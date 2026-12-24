@@ -899,32 +899,39 @@ impl Behavior for Workflow {
     ) -> Hook<Option<Veto>> {
         let config = view.config();
         if let Some(named) = &config.named {
-            match request {
+            // What an update of the row's own fields patches, but the use's
+            // own; a restore's patch is an update of the row it brings back
+            // (#1360).
+            let patched = match request {
                 GuardRequest::Update { patch, writer, .. } if *writer != Some(view.use_id()) => {
-                    if patch.contains_key(&named.key) || patch.contains_key(&named.field) {
-                        return Ok(Some(
-                            Veto::new(format!(
-                                "{}'s {} is {}'s named state: only {TRANSITION} sets it",
-                                row(view),
-                                named.field,
-                                subject(view)
-                            ))
-                            .with_code("named_state_owned"),
-                        ));
-                    }
+                    Some(*patch)
+                }
+                GuardRequest::Restore { patch, .. } => Some(*patch),
+                _ => None,
+            };
+            if let Some(patch) = patched {
+                if patch.contains_key(&named.key) || patch.contains_key(&named.field) {
+                    return Ok(Some(
+                        Veto::new(format!(
+                            "{}'s {} is {}'s named state: only {TRANSITION} sets it",
+                            row(view),
+                            named.field,
+                            subject(view)
+                        ))
+                        .with_code("named_state_owned"),
+                    ));
+                }
+                return Ok(None);
+            }
+            if let GuardRequest::Create { own, .. } = request {
+                let Some(key) = own.get(&named.key).filter(|key| !key.is_null()) else {
                     return Ok(None);
+                };
+                let key = key_text(key);
+                if let Some(veto) = foreign(view, named, &key, own)? {
+                    return Ok(Some(veto));
                 }
-                GuardRequest::Create { own, .. } => {
-                    let Some(key) = own.get(&named.key).filter(|key| !key.is_null()) else {
-                        return Ok(None);
-                    };
-                    let key = key_text(key);
-                    if let Some(veto) = foreign(view, named, &key, own)? {
-                        return Ok(Some(veto));
-                    }
-                    return not_initial(view, named, &key);
-                }
-                _ => {}
+                return not_initial(view, named, &key);
             }
         }
         let Some(params) = request.operation_of(view.use_id(), TRANSITION) else {

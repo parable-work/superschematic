@@ -1,4 +1,5 @@
-//! What the core is asked to run (D103): a create, an update, a delete, an
+//! What the core is asked to run (D103): a create, an update, a delete, a
+//! restore of a soft-deleted row (#1360), an
 //! operation of one use on a row, an operation of one use on the table as a
 //! whole (D104), a deadline that fell due, a write of a row the outbox hands
 //! it, a read of the fields its uses compute through reads, or the define
@@ -6,7 +7,7 @@
 //! the time it runs at, in epoch milliseconds, since the core reads no
 //! clock, and the host's id for the request, which the keys a behavior
 //! makes are derived from, since the core makes no id; a create carries
-//! the id the host will write. An update, a delete and an operation may
+//! the id the host will write. An update, a delete, a restore and an operation may
 //! carry the caller's preconditions too, which the uses' guards hold the
 //! command to (D16, D104).
 //!
@@ -218,7 +219,7 @@ pub struct Command {
     /// "token": 3 } }`), checked against the use's behavior before the row
     /// is read, and handed to that use's guard as the request's
     /// precondition ([`crate::View::precondition`]). Only an update, a
-    /// delete and an operation present them; empty for none.
+    /// delete, a restore and an operation present them; empty for none.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub preconditions: Map<String, Value>,
     /// The namespace the command runs in; absent or empty reads as `default`.
@@ -314,8 +315,18 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         list_ops: BTreeMap<String, ListOp>,
     },
-    Delete {
+    /// A row's delete, with the rows its uses take along
+    /// ([`crate::Behavior::along`], #1360). The core does not say whether a
+    /// table keeps deleted rows: the host's layout does.
+    Delete { key: String },
+    /// A soft-deleted row made live again (#1360), with the rows its uses
+    /// bring back ([`crate::Behavior::along`]), and a merge patch of its own
+    /// fields, held to an update's validation; absent in JSON when empty. A
+    /// row that is not soft-deleted, a live one among them, is not found.
+    Restore {
         key: String,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        patch: Map<String, Value>,
     },
     /// An operation of one use, by the use's id and the operation's
     /// declared name.
@@ -359,10 +370,7 @@ pub enum Action {
     /// key and the change. The core runs the uses that hear the row's
     /// writes on the row as it is now, and the listeners of other types the
     /// row's relations reach.
-    Change {
-        key: String,
-        change: RowChange,
-    },
+    Change { key: String, change: RowChange },
     /// A read of a row (D103, D104's step 4): the fields each use computes
     /// at a read, beyond its owned columns, by use id, as the change set's
     /// result: the ones it computes from the row and its own sub-tables at
@@ -373,9 +381,7 @@ pub enum Action {
     /// point at the row, Dependencies' blocked over its blockers). It runs no
     /// guard and writes nothing; a host reads the row's own and owned fields
     /// itself.
-    Read {
-        key: String,
-    },
+    Read { key: String },
     /// A caller's signal about a row (D77's primitive 2): the use whose
     /// behavior declares it, its name and its data. The core holds it to the
     /// declaration (a signal its operations alone send is `forbidden`), to
@@ -412,7 +418,7 @@ fn empty_object() -> Value {
 
 impl Action {
     /// What a refusal names as refused: `define`, `publish`, `create`,
-    /// `update`, `delete`, the operation's name (of a row, of the table or of
+    /// `update`, `delete`, `restore`, the operation's name (of a row, of the table or of
     /// the namespace), the deadline's, the signal's, `change` or `read`.
     pub fn name(&self) -> &str {
         match self {
@@ -421,6 +427,7 @@ impl Action {
             Action::Create { .. } => "create",
             Action::Update { .. } => "update",
             Action::Delete { .. } => "delete",
+            Action::Restore { .. } => "restore",
             Action::Operation { operation, .. }
             | Action::TableOperation { operation, .. }
             | Action::NamespaceOperation { operation, .. } => operation,
@@ -431,7 +438,7 @@ impl Action {
     }
 
     /// The action's kind, as its JSON tag writes it: `define`, `publish`,
-    /// `create`, `update`, `delete`, `operation`, `tableOperation`,
+    /// `create`, `update`, `delete`, `restore`, `operation`, `tableOperation`,
     /// `deadline`, `change`, `read`, `signal` or `namespaceOperation`.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -440,6 +447,7 @@ impl Action {
             Action::Create { .. } => "create",
             Action::Update { .. } => "update",
             Action::Delete { .. } => "delete",
+            Action::Restore { .. } => "restore",
             Action::Operation { .. } => "operation",
             Action::TableOperation { .. } => "tableOperation",
             Action::Deadline { .. } => "deadline",
@@ -462,6 +470,7 @@ impl Action {
             Action::Create { id, .. } => id.as_deref(),
             Action::Update { key, .. }
             | Action::Delete { key }
+            | Action::Restore { key, .. }
             | Action::Operation { key, .. }
             | Action::Deadline { key, .. }
             | Action::Change { key, .. }

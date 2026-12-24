@@ -32,10 +32,10 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
-    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead,
-    CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
-    Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session, Table, UpsertManyOptions,
-    UpsertOptions, Upserted, Values, WriteOptions,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
+    CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun,
+    Definition, Dialect, Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session,
+    Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::batch::{ended, run_on_pool, Batch, BatchResult, BatchRows};
@@ -66,6 +66,13 @@ pub trait Rules<C>: Send + Sync {
     fn update<'a>(&'a self, client: &'a C, update: CoreUpdate<'a>) -> CoreFuture<'a, ()>;
     /// Deletes the live row a command names, or stamps it deleted.
     fn delete<'a>(&'a self, client: &'a C, delete: CoreDelete<'a>) -> CoreFuture<'a, ()>;
+    /// Restores the soft-deleted row a command names (#1360). Rules written
+    /// before they could restore one refuse it.
+    fn restore<'a>(&'a self, client: &'a C, restore: CoreRestore<'a>) -> CoreFuture<'a, ()> {
+        let _ = client;
+        let refused = super::no_restores(&restore);
+        Box::pin(async move { Err(refused) })
+    }
     /// Runs an operation of one of the table's behaviors on the live row
     /// a command names, and answers its result.
     fn operation<'a>(
@@ -838,6 +845,20 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().delete_one(key, options).await
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub async fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        self.runner().restore(key, patch, options).await
+    }
+
     /// Removes the row whose key is `key`, deleted or not, whatever the
     /// table; [`Error::NotFound`] when there is none. On a table that
     /// composes behaviors a live row is removed by the core's delete, with
@@ -901,6 +922,16 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
     /// write so is [`Error::AccessRefused`] with what it needs. Opened for no caller, and as the system, every row passes.
     pub async fn reach(&self, key: &Value, write: impl Into<AudienceNeed>) -> Result<(), Error> {
         self.runner().require_reach(key, write).await
+    }
+
+    /// Refuses the rows an operation made beside its own (Tree's copy,
+    /// #1360), whose keys `created` takes, unless the grants the caller calls
+    /// through reach each (D156), as a create of one is refused:
+    /// [`Self::operation`] asks it itself, and a caller that runs the
+    /// behaviors' core, a Rust server's behavior route, asks it here before
+    /// it commits.
+    pub async fn reach_created(&self, created: &CreatedKeys) -> Result<(), Error> {
+        self.runner().reach_created(created).await
     }
 
     /// Refuses `change`, members of the row whose key is `key` by name, when
@@ -1257,6 +1288,23 @@ where
         self.repository.delete_one(&wire(key)?, options).await
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub async fn restore(
+        &self,
+        key: &Key,
+        patch: &Update,
+        options: &WriteOptions,
+    ) -> Result<Row, Error> {
+        row(self
+            .repository
+            .restore(&wire(key)?, &values(patch)?, options)
+            .await?)
+    }
+
     /// Removes the row whose key is `key`, deleted or not.
     pub async fn hard_delete_one(&self, key: &Key) -> Result<(), Error> {
         self.repository.hard_delete_one(&wire(key)?).await
@@ -1512,6 +1560,13 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
         self.ensure_tenant_local(delete.table).await?;
         self.rules(&delete.table.name)?
             .delete(self.client, delete)
+            .await
+    }
+
+    async fn core_restore(&self, restore: CoreRestore<'_>) -> Result<(), Error> {
+        self.ensure_tenant_local(restore.table).await?;
+        self.rules(&restore.table.name)?
+            .restore(self.client, restore)
             .await
     }
 

@@ -77,6 +77,13 @@
 //! (100 when absent) is `too_many_items`, and an item whose supply does not
 //! exist, or implements no Supply, is `no_supply`.
 //!
+//! A soft delete lets go as any delete does and keeps the claim's items. A
+//! restore (#1360) takes what was held again, under the same locks and
+//! refusals as a take (`unavailable` when another claim has it now), at the
+//! price its supply gives now, and has each supply make its record of what
+//! was committed live again. Its patch may change what the held items ask,
+//! and is `held_fields` while an item is committed.
+//!
 //! The fields: `Holds.items`, computed at a read, each `{ hold, item,
 //! schema, id, quantity | startMs and endMs, state, unitPrice?, currency?
 //! }`, by hold name in byte order and then index: every item the claim has
@@ -103,7 +110,7 @@ use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, Declaration,
+    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, Declaration,
     GuardRequest, Hook, Row, SchemaIssue, SubRow, TypeSpec, UseSpec, Veto, View,
 };
 
@@ -1129,6 +1136,88 @@ fn check(view: &View<'_, HoldsConfig>, items: &[HolderItem]) -> Hook<Option<Veto
     )))
 }
 
+// moved_reads are the fields the holds read whose value differs between two
+// states of the claim's own fields.
+fn moved_reads(
+    config: &HoldsConfig,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Vec<String> {
+    config
+        .reads()
+        .into_iter()
+        .filter(|field| !same_field(before.get(field), after.get(field)))
+        .collect()
+}
+
+// held_fields is the veto of a change of fields that read what the claim
+// holds.
+fn held_fields(config: &HoldsConfig, changed: &[String]) -> Veto {
+    let mut details = Map::new();
+    // A move of a link hold's relation names the link, as the engine's
+    // Links move did.
+    if let [only] = changed {
+        if let Some(link) = config.link_of(only) {
+            details.insert("fields".into(), json!([link]));
+            return veto(
+                format!(
+                    "link {link} names what the claim holds; it does not move while the claim holds"
+                ),
+                HELD_FIELDS,
+                Some(details),
+            );
+        }
+    }
+    details.insert("fields".into(), json!(changed));
+    veto(
+        format!(
+            "{} {} what the claim holds; {} not change while it holds",
+            changed.join(", "),
+            if changed.len() == 1 { "reads" } else { "read" },
+            if changed.len() == 1 {
+                "it does"
+            } else {
+                "they do"
+            }
+        ),
+        HELD_FIELDS,
+        Some(details),
+    )
+}
+
+/// The items a restored claim keeps and takes (#1360), from the items its
+/// rows show and its own fields after the restore: what its delete let go
+/// of, every item that stood held, is pending, to be held again at what the
+/// fields ask now, and a restore that moved what they ask (`moved`) takes
+/// every item in a `takeOn` state, as an update does. The rest stay as they
+/// are. A pending item the restore does not take is left out.
+fn restored(
+    config: &HoldsConfig,
+    status: Option<&str>,
+    items: &[HolderItem],
+    own: &Map<String, Value>,
+    moved: bool,
+) -> Vec<HolderItem> {
+    let same = |a: &HolderItem, b: &HolderItem| a.hold == b.hold && a.item == b.item;
+    let (held, kept): (Vec<HolderItem>, Vec<HolderItem>) = items
+        .iter()
+        .cloned()
+        .partition(|item| item.state == ItemState::Held);
+    let takes = moved && config.takes_in(status);
+    merge(&kept, &plan(config, own))
+        .into_iter()
+        .filter(|item| {
+            item.state != ItemState::Pending || takes || held.iter().any(|held| same(held, item))
+        })
+        .collect()
+}
+
+// kept_supply says whether a restore calls an item's supply: to hold it
+// again, or to make the record of what it committed live again.
+fn kept_supply(item: &HolderItem) -> bool {
+    matches!(item.state, ItemState::Pending | ItemState::Committed) && out_of_range(item).is_none()
+}
+
 // put writes one item's row, with the Workflow entry it was taken at.
 fn put(cx: &Cx<'_, HoldsConfig>, item: &HolderItem, taken_at: Option<i64>) -> Hook<()> {
     let key = item_key(&item.hold, item.item);
@@ -1341,6 +1430,84 @@ fn let_go(cx: &Cx<'_, HoldsConfig>) -> Hook<()> {
     Ok(())
 }
 
+// restore brings a soft-deleted claim's holds back (#1360): what let_go
+// released is held again, each item at the entry it was taken at, so no
+// later write reads its state as entered anew; what it committed is live
+// again at its supply. The guard checked that all of it fits, and a supply
+// that refuses still refuses the command.
+fn restore(cx: &Cx<'_, HoldsConfig>, before: &Map<String, Value>) -> Hook<()> {
+    let config = cx.config();
+    let (status, entered_at) = status_of(cx);
+    let taken = stored(cx)?;
+    let own = cx.own();
+    let stood: Vec<HolderItem> = taken.iter().map(|stored| stored.item.clone()).collect();
+    let mut items = restored(
+        config,
+        status.as_deref(),
+        &stood,
+        &own,
+        !moved_reads(config, before, &own).is_empty(),
+    );
+    for item in &stood {
+        // An item the patch asks no more: its supply let it go already.
+        if item.state == ItemState::Held
+            && !items
+                .iter()
+                .any(|known| known.hold == item.hold && known.item == item.item)
+        {
+            cx.delete_row(ITEMS, &item_key(&item.hold, item.item))?;
+        }
+    }
+    lock_supplies(cx, items.iter().filter(|item| kept_supply(item)))?;
+    for item in items.iter_mut() {
+        match item.state {
+            ItemState::Pending => {
+                let taken_at = taken
+                    .iter()
+                    .find(|stored| stored.item.hold == item.hold && stored.item.item == item.item)
+                    .and_then(|stored| stored.taken_at)
+                    .or(entered_at);
+                moved(cx, item, SupplyOperation::Hold, taken_at)?;
+            }
+            ItemState::Committed => commit_again(cx, item)?,
+            _ => {}
+        }
+    }
+    settle(cx, &mut items, &taken, status.as_deref())?;
+    write_summary(cx, &merge(&items, &plan(config, &own)))
+}
+
+// commit_again has a supply make the record of an item the claim committed
+// live again. A supply that is gone, or has no such record any more, has
+// nothing to keep: the item stays committed, as a claim whose supply is
+// deleted after it committed keeps it.
+fn commit_again(cx: &Cx<'_, HoldsConfig>, item: &HolderItem) -> Hook<()> {
+    let Ok(use_id) = supply_use(cx, &item.supply)? else {
+        return Ok(());
+    };
+    if cx.row_of(&item.supply.schema, &item.supply.id)?.is_none() {
+        return Ok(());
+    }
+    let call = item.call(&RowRef::of(cx));
+    match cx.call_on(
+        &item.supply.schema,
+        &item.supply.id,
+        &use_id,
+        supply::COMMIT_FOR,
+        &call.to_params(),
+    ) {
+        Ok(_) => Ok(()),
+        Err(stop)
+            if stop
+                .refusal()
+                .is_some_and(|refusal| refusal.code == Code::Vetoed) =>
+        {
+            Ok(())
+        }
+        Err(stop) => Err(stop),
+    }
+}
+
 // write_summary sets the state and the total the items give, when they
 // moved.
 fn write_summary(cx: &Cx<'_, HoldsConfig>, items: &[HolderItem]) -> Hook<()> {
@@ -1524,51 +1691,41 @@ impl Behavior for Holds {
                 }
                 check(view, &items_now(view)?)
             }
+            // A restore takes what the delete let go of again, or is refused
+            // as a take is (#1360). What is committed stayed so, and holds
+            // the fields it reads.
+            GuardRequest::Restore { after, .. } => {
+                let changed = moved_reads(config, &view.own(), after);
+                let items = taken(view)?;
+                if !changed.is_empty()
+                    && items.iter().any(|item| item.state == ItemState::Committed)
+                {
+                    return Ok(Some(held_fields(config, &changed)));
+                }
+                let (status, _) = status_of(view);
+                let items = restored(
+                    config,
+                    status.as_deref(),
+                    &items,
+                    after,
+                    !changed.is_empty(),
+                );
+                // Every lock the after-change hook needs, in the keys'
+                // order, before the first read made under one.
+                lock_supplies(view, items.iter().filter(|item| kept_supply(item)))?;
+                check(view, &items)
+            }
             GuardRequest::Update { patch, after, .. } => {
-                let before = view.own();
-                let changed: Vec<String> = config
-                    .reads()
+                let changed: Vec<String> = moved_reads(config, &view.own(), after)
                     .into_iter()
-                    .filter(|field| {
-                        patch.contains_key(field)
-                            && !same_field(before.get(field), after.get(field))
-                    })
+                    .filter(|field| patch.contains_key(field))
                     .collect();
                 if changed.is_empty() {
                     return Ok(None);
                 }
                 let items = taken(view)?;
                 if holding(&items) {
-                    let mut details = Map::new();
-                    // A move of a link hold's relation names the link, as
-                    // the engine's Links move did.
-                    if let [only] = changed.as_slice() {
-                        if let Some(link) = config.link_of(only) {
-                            details.insert("fields".into(), json!([link]));
-                            return Ok(Some(veto(
-                                format!(
-                                    "link {link} names what the claim holds; it does not move while the claim holds"
-                                ),
-                                HELD_FIELDS,
-                                Some(details),
-                            )));
-                        }
-                    }
-                    details.insert("fields".into(), json!(changed));
-                    return Ok(Some(veto(
-                        format!(
-                            "{} {} what the claim holds; {} not change while it holds",
-                            changed.join(", "),
-                            if changed.len() == 1 { "reads" } else { "read" },
-                            if changed.len() == 1 {
-                                "it does"
-                            } else {
-                                "they do"
-                            }
-                        ),
-                        HELD_FIELDS,
-                        Some(details),
-                    )));
+                    return Ok(Some(held_fields(config, &changed)));
                 }
                 let (status, _) = status_of(view);
                 if !config.takes_in(status.as_deref()) {
@@ -1631,6 +1788,14 @@ impl Behavior for Holds {
     fn after_change(&self, cx: &Cx<'_, HoldsConfig>, change: &Change<'_>) -> Hook<()> {
         if matches!(change, Change::Delete) {
             return let_go(cx);
+        }
+        // The delete before a purge let go of them, and the rows that say
+        // they are held stayed as they were (#1360).
+        if change.removes() {
+            return Ok(());
+        }
+        if let Change::Restore { before } = change {
+            return restore(cx, before);
         }
         let config = cx.config();
         let (status, entered_at) = status_of(cx);

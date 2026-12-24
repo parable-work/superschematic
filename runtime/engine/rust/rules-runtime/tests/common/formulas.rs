@@ -50,7 +50,8 @@ fn lines(source: &str) -> Value {
     json!({"Line": {"name": "Line", "role": "DBTable",
         "behaviors": [formulas(json!({"fields": {
             "total": {"from": ["quantity", "price"], "source": source}}}))],
-        "fields": [super::key(), field("quantity", "number"), field("price", "number"), field("total", "number")]
+        "fields": [super::key(), field("quantity", "number"), field("price", "number"), field("total", "number"),
+            field("deletedAt", "Temporal.DateTime")]
     }})
 }
 
@@ -108,6 +109,18 @@ pub fn sources(open: Open<'_>, binaries: &Binaries) {
     );
     assert_eq!(batch["results"][0]["total"], json!(2), "{batch}");
     assert_eq!(batch["results"][1]["total"], json!(4), "{batch}");
+
+    // A restore that moves an input answers with what the source gives.
+    ok(
+        &mut runtime,
+        json!({"kind": "delete", "type": "Line", "id": id}),
+    );
+    let line = ok(
+        &mut runtime,
+        json!({"kind": "restore", "type": "Line", "id": id, "patch": {"price": 5}}),
+    );
+    assert_eq!(line["total"], json!(20), "{line}");
+    assert_eq!(get(&mut runtime, "Line", &id)["total"], json!(20));
 
     publish(
         &mut runtime,

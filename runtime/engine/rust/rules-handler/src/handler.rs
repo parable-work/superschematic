@@ -138,7 +138,25 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<i64>,
     },
-    /// A page of a type's rows a filter keeps, in a sort's order.
+    /// Brings back a row a delete kept (#1360), and the rows its behaviors
+    /// bring back with it: `patch` is a merge patch of the row's own fields,
+    /// as an update takes one, for a value the row may no longer hold. The
+    /// row a delete kept is the one with `deletedAt`, in runtime mode; no
+    /// other is there to restore, and it is `not_found`.
+    Restore {
+        #[serde(rename = "type")]
+        type_name: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        patch: Map<String, Value>,
+        #[serde(default)]
+        preconditions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<i64>,
+    },
+    /// A page of a type's rows a filter keeps, in a sort's order. With
+    /// `deleted`, of the rows a delete kept in place of the live ones
+    /// (#1360), newest first when it names no sort.
     List {
         #[serde(rename = "type")]
         type_name: String,
@@ -150,6 +168,8 @@ pub enum Request {
         limit: Option<usize>,
         #[serde(default)]
         cursor: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        deleted: bool,
     },
     /// A page of the groups of a type's rows a filter keeps, each with its
     /// measures (#1318): the rows folded by up to three fields, a
@@ -253,7 +273,7 @@ pub enum Request {
         #[serde(default)]
         params: Value,
     },
-    /// Several writes as one act (#1317): creates, updates, upserts, deletes and
+    /// Several writes as one act (#1317): creates, updates, upserts, deletes, restores and
     /// operations of rows, of one type or several, in order, all of them or
     /// none ([`crate::batch`]). Each item is the request it would be alone.
     /// A host whose store holds a transaction open runs the items one at a
@@ -268,9 +288,43 @@ pub enum Request {
     },
 }
 
+impl Request {
+    // The row a request that writes names: its type and its id.
+    fn row(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Update { type_name, id, .. }
+            | Self::Delete { type_name, id, .. }
+            | Self::Restore { type_name, id, .. }
+            | Self::Operation { type_name, id, .. }
+            | Self::Deadline { type_name, id, .. }
+            | Self::Change { type_name, id, .. }
+            | Self::Signal { type_name, id, .. } => Some((type_name, id)),
+            _ => None,
+        }
+    }
+
+    fn row_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Update { id, .. }
+            | Self::Delete { id, .. }
+            | Self::Restore { id, .. }
+            | Self::Operation { id, .. }
+            | Self::Deadline { id, .. }
+            | Self::Change { id, .. }
+            | Self::Signal { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 /// What a request runs with beside itself: its caller, the time in epoch
@@ -405,6 +459,17 @@ impl<'a> Reads<'a> {
         None
     }
 
+    /// A row a delete kept, of a store that keeps one (#1360).
+    pub fn kept(&mut self, type_name: &str, id: &str) -> Option<Option<&'a StoredRow>> {
+        match self.ask(StoreRead::Deleted {
+            type_name: type_name.to_owned(),
+            id: id.to_owned(),
+        })? {
+            StoreAnswer::Row(row) => Some(row.as_ref()),
+            _ => None,
+        }
+    }
+
     pub fn rows(&mut self, type_name: &str) -> Option<&'a [StoredRow]> {
         if let Some(rows) = rows_of(self.answers, type_name) {
             return Some(rows);
@@ -533,6 +598,10 @@ pub(crate) struct Live {
     pub versions: BTreeMap<String, i64>,
     pub specs: BTreeMap<String, TypeSpec>,
     pub hearing: BTreeSet<String>,
+    /// The types whose deleted rows the store keeps (#1360): those with
+    /// `deletedAt`, of a store that answers queries. A store that reads
+    /// rows, development mode's, removes what a delete deletes.
+    pub keeps: BTreeSet<String>,
     /// A type whose version declares an audience the store holds no row to
     /// ([`Reading::Rows`]): one an earlier release published in development
     /// mode. No request about a row is answered while one is live.
@@ -883,7 +952,8 @@ impl<'a> Handler<'a> {
         if let Err(refusal) = self.admit(request, context) {
             return refused(refusal);
         }
-        let outcome = match request {
+        let named = self.named_as_stored(request, answers);
+        let outcome = match named.as_ref().unwrap_or(request) {
             Request::Define { document } => self.define(document, context),
             Request::Publish {
                 type_name,
@@ -932,17 +1002,33 @@ impl<'a> Handler<'a> {
                 context,
                 &mut reads,
             ),
+            Request::Restore {
+                type_name,
+                id,
+                patch,
+                preconditions,
+                expected_version,
+            } => self.restore(
+                type_name,
+                id,
+                patch,
+                preconditions,
+                *expected_version,
+                context,
+                &mut reads,
+            ),
             Request::List {
                 type_name,
                 filter,
                 sort,
                 limit,
                 cursor,
+                deleted,
             } => self.list(
                 type_name,
                 filter,
                 sort,
-                (*limit, cursor.as_deref()),
+                (*limit, cursor.as_deref(), *deleted),
                 context,
                 &mut reads,
             ),
@@ -1031,10 +1117,31 @@ impl<'a> Handler<'a> {
                 params,
             } => self.namespace_operation(behavior, operation, params, context, &mut reads),
             Request::Batch { .. } => Err(Refusal::invalid_argument(
-                "a batch's item is a create, an update, an upsert, a delete or an operation, not a batch",
+                "a batch's item is a create, an update, an upsert, a delete, a restore or an operation, not a batch",
             )),
         };
         outcome.unwrap_or_else(refused)
+    }
+
+    /// The request with its row's id as the store has it, when the caller
+    /// wrote a UUID key hyphenated (#1360): the core compares keys, locks
+    /// them and has a row name another by its text. None for any other, a
+    /// text key that looks like a UUID among them, and while the store has
+    /// not answered what the key is, for which the request waits itself.
+    fn named_as_stored(&self, request: &Request, answers: &StoreAnswers) -> Option<Request> {
+        let (type_name, id) = request.row()?;
+        let id = uuid_of(id).filter(|_| id.len() == 36).map(base62)?;
+        let mut reads = Reads {
+            answers,
+            need: Vec::new(),
+        };
+        let live = self.live(&mut reads).ok()??;
+        if live.models.get(type_name)?.key.kind != Kind::Uuid {
+            return None;
+        }
+        let mut named = request.clone();
+        *named.row_mut()? = id;
+        Some(named)
     }
 
     /// Every type's live version, read; `Ok(None)` while the store has not
@@ -1071,6 +1178,14 @@ impl<'a> Handler<'a> {
             live.models.insert(version.type_name.clone(), model);
         }
         live.resolve(self.core);
+        if self.reading == Reading::Queries {
+            live.keeps = live
+                .models
+                .values()
+                .filter(|model| model.field(bridge::DELETE_STAMPS[0]).is_some())
+                .map(|model| model.name.clone())
+                .collect();
+        }
         Ok(Some(live))
     }
 
@@ -1700,6 +1815,7 @@ impl<'a> Handler<'a> {
                 id: row.id.clone(),
                 expected: Some(row.version),
                 by: by.map(str::to_owned),
+                owned: BTreeMap::new(),
             });
             if live.hearing.contains(type_name) {
                 heard.push(bridge::change_of(type_name, &row.id, at, Some(row), None));
@@ -1748,10 +1864,40 @@ impl<'a> Handler<'a> {
         let reader = live.reader(&context.caller);
         let row = held(model, id, row, reader.as_ref(), &Need::Write)?;
         check_version(type_name, id, row.version, expected_version)?;
-        let start = [(type_name.to_owned(), id.to_owned())];
+        let action = Action::Delete { key: id.to_owned() };
+        // The rows the core deletes, the named one last (#1360): a behavior
+        // may take others of the type along.
+        let mut taken: Vec<(String, String)> = Vec::new();
+        let step = self.run_core(
+            &live,
+            model,
+            action,
+            preconditions,
+            context,
+            reads,
+            |changed| {
+                taken.extend(
+                    changed
+                        .rows
+                        .iter()
+                        .filter(|(_, _, row)| row.is_none())
+                        .map(|(type_name, id, _)| (type_name.clone(), id.clone())),
+                );
+                Value::Null
+            },
+        )?;
+        let HandlerStep::Done(Done {
+            response: Ok(_),
+            mut unit,
+        }) = step
+        else {
+            return Ok(step);
+        };
+        // What the relations of every row deleted reach, the rows deleted
+        // together among them reaching none of each other.
         let Some(cascade) = Self::cascade(
             &live,
-            &start,
+            &taken,
             &BTreeSet::new(),
             self.reading,
             reader.as_ref(),
@@ -1760,48 +1906,56 @@ impl<'a> Handler<'a> {
         else {
             return Ok(take(reads).wait());
         };
-        let action = Action::Delete { key: id.to_owned() };
-        let step = self.run_core(&live, model, action, preconditions, context, reads, |_| {
-            let mut deleted = vec![json!({"type": type_name, "id": id})];
-            deleted.extend(
-                cascade
-                    .deleted
-                    .iter()
-                    // A row the caller may not read goes with the one it
-                    // deletes, and is not named.
-                    .filter(|(type_name, row)| {
-                        live.models
-                            .get(type_name)
-                            .is_none_or(|model| audience::reads(model, row, reader.as_ref()))
-                    })
-                    .map(|(type_name, row)| json!({"type": type_name, "id": row.id})),
-            );
-            json!({"deleted": deleted})
-        })?;
-        Ok(match step {
-            HandlerStep::Done(Done {
-                response: Ok(response),
-                mut unit,
-            }) => {
-                let by =
-                    (!context.caller.subject.is_empty()).then_some(context.caller.subject.as_str());
-                unit.writes
-                    .extend(Self::cascade_writes(&live, &cascade, context.now, by));
-                HandlerStep::Done(Done {
-                    response: Ok(response),
-                    unit,
-                })
-            }
-            other => other,
-        })
+        // A row the caller may not read goes with the one it deletes, and is
+        // not named.
+        let named = |type_name: &str, row: &StoredRow| {
+            live.models
+                .get(type_name)
+                .is_none_or(|model| audience::reads(model, row, reader.as_ref()))
+        };
+        let walked = bridge::walked(reads.answers, false);
+        let along = taken
+            .iter()
+            .rev()
+            .filter(|(t, key)| !(t == type_name && key == id))
+            .filter(|(t, key)| {
+                walked
+                    .get(&(t.as_str(), key.as_str()))
+                    .copied()
+                    .or_else(|| row_of(reads.answers, t, key).flatten())
+                    .is_some_and(|row| named(t, row))
+            })
+            .map(|(t, key)| json!({"type": t, "id": key}));
+        let mut deleted = vec![json!({"type": type_name, "id": id})];
+        deleted.extend(along);
+        deleted.extend(
+            cascade
+                .deleted
+                .iter()
+                .filter(|(type_name, row)| named(type_name, row))
+                .map(|(type_name, row)| json!({"type": type_name, "id": row.id})),
+        );
+        let by = (!context.caller.subject.is_empty()).then_some(context.caller.subject.as_str());
+        unit.writes
+            .extend(Self::cascade_writes(&live, &cascade, context.now, by));
+        Ok(HandlerStep::Done(Done {
+            response: Ok(json!({"deleted": deleted})),
+            unit,
+        }))
     }
 
-    fn list(
+    /// Restores a row a delete kept (#1360), held to what an update of it is
+    /// held to: the caller writes the row, the patch is one an update takes,
+    /// and the row's unique values, which another row may have taken since,
+    /// are free again.
+    #[allow(clippy::too_many_arguments)]
+    fn restore(
         &self,
         type_name: &str,
-        filter_given: &Value,
-        sort: &[Sort],
-        (limit, cursor): (Option<usize>, Option<&str>),
+        id: &str,
+        patch: &Map<String, Value>,
+        preconditions: &Map<String, Value>,
+        expected_version: Option<i64>,
         context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
@@ -1809,14 +1963,131 @@ impl<'a> Handler<'a> {
             return Ok(take(reads).wait());
         };
         let model = live.model(type_name)?;
+        if !live.keeps.contains(type_name) {
+            let why = if self.reading == Reading::Rows {
+                "development mode deletes a row for good".to_owned()
+            } else {
+                format!("{type_name} has no deletedAt, so a delete of its rows is for good")
+            };
+            return Err(Refusal::not_found(format!(
+                "{type_name} {id} is not a deleted row: {why}"
+            )));
+        }
+        let Some(row) = reads.kept(type_name, id) else {
+            return Ok(take(reads).wait());
+        };
+        let not_deleted = || Refusal::not_found(format!("{type_name} {id} is not a deleted row"));
+        let reader = live.reader(&context.caller);
+        let row = row.ok_or_else(not_deleted)?;
+        match audience::reach(model, &row.data, reader.as_ref(), &Need::Write) {
+            Reach::Held => {}
+            Reach::Lacks(level) => return Err(audience::lacks(type_name, id, &level)),
+            Reach::Hidden => return Err(not_deleted()),
+        }
+        check_version(type_name, id, row.version, expected_version)?;
+        if let Some(stamp) = bridge::DELETE_STAMPS
+            .iter()
+            .find(|stamp| patch.contains_key(**stamp))
+        {
+            return Err(Refusal::invalid_instance(
+                type_name,
+                vec![ValidationIssue::new(
+                    format!("/{stamp}"),
+                    "kept",
+                    format!("a restore clears {stamp} itself"),
+                )],
+            ));
+        }
+        let before = bridge::unstamped(row);
+        let (patch, merged) = if patch.is_empty() {
+            (Map::new(), before.data.clone())
+        } else {
+            let validate::Patched { patch, fields } = self
+                .validate_patched_fields(model, &before.data, patch)
+                .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
+            (patch, fields)
+        };
+        let relation = Self::relation_issues(
+            &live,
+            model,
+            &patch,
+            Some(&before.data),
+            reader.as_ref(),
+            reads,
+        )?;
+        let rows = reads.unique_rows(self.reading, model, &merged);
+        if reads.waiting() {
+            return Ok(take(reads).wait());
+        }
+        if !relation.is_empty() {
+            return Err(Refusal::invalid_instance(type_name, relation));
+        }
+        audience::hold_sharing(
+            model,
+            &before,
+            &patch,
+            &context.caller,
+            reader.as_ref(),
+            self.core.matcher(),
+        )?;
+        if let Some(conflict) = Self::unique_conflict(
+            model,
+            id,
+            &merged,
+            &rows.unwrap_or_default(),
+            reader.as_ref(),
+        ) {
+            return Err(conflict);
+        }
+        let action = Action::Restore {
+            key: id.to_owned(),
+            patch,
+        };
+        self.run_core(
+            &live,
+            model,
+            action,
+            preconditions,
+            context,
+            reads,
+            |changed| render_written(model, &changed.rows, id),
+        )
+        .map(|step| resolved(step, model, id))
+    }
+
+    fn list(
+        &self,
+        type_name: &str,
+        filter_given: &Value,
+        sort: &[Sort],
+        (limit, cursor, deleted): (Option<usize>, Option<&str>, bool),
+        context: &Context,
+        reads: &mut Reads<'_>,
+    ) -> Result<HandlerStep, Refusal> {
+        let Some(live) = self.live(reads)? else {
+            return Ok(take(reads).wait());
+        };
+        let model = live.model(type_name)?;
+        let stamp = bridge::DELETE_STAMPS[0];
+        if deleted && model.field(stamp).is_none() {
+            return Err(Refusal::invalid_argument(format!(
+                "list of {type_name}: it has no {stamp}, so it keeps no deleted rows"
+            )));
+        }
         let conds = filter::compile(model, &live.models, filter_given)?;
         self.ask_reached(&conds, context)?;
         // A list with no sort of a type whose rows a person orders reads
-        // them in that order (#1316).
-        let ordered = if sort.is_empty() {
-            filter::ordered_sort(model)
-        } else {
+        // them in that order (#1316), and one of deleted rows reads the last
+        // deleted first (#1360).
+        let ordered = if !sort.is_empty() {
             Vec::new()
+        } else if deleted {
+            vec![Sort {
+                field: stamp.to_owned(),
+                desc: true,
+            }]
+        } else {
+            filter::ordered_sort(model)
         };
         let sort = if sort.is_empty() { &ordered[..] } else { sort };
         let order = filter::ordering(model, sort)?;
@@ -1827,6 +2098,8 @@ impl<'a> Handler<'a> {
             )));
         }
         let mut kept: Vec<&StoredRow> = match self.reading {
+            // Development mode removes what a delete deletes.
+            Reading::Rows if deleted => Vec::new(),
             Reading::Rows => {
                 let Some(mut kept) = self.filtered(type_name, model, &conds, reads) else {
                     return Ok(take(reads).wait());
@@ -1850,6 +2123,7 @@ impl<'a> Handler<'a> {
                     cursor: cursor.map(str::to_owned),
                     limit: limit + 1,
                     reader: live.reader(&context.caller),
+                    deleted,
                 }) else {
                     return Ok(take(reads).wait());
                 };
@@ -1863,9 +2137,12 @@ impl<'a> Handler<'a> {
         } else {
             None
         };
-        let Some(views) = self.views(&live, model, &kept, context, reads)? else {
+        // A computed field is of a live row alone.
+        let shown: &[&StoredRow] = if deleted { &[] } else { &kept };
+        let Some(mut views) = self.views(&live, model, shown, context, reads)? else {
             return Ok(take(reads).wait());
         };
+        views.resize(kept.len(), Map::new());
         let items: Vec<Value> = kept
             .iter()
             .zip(views)
@@ -2198,6 +2475,7 @@ impl<'a> Handler<'a> {
             own: None,
             readable: Some(&readable),
             reading: self.reading,
+            keeps: &live.keeps,
             namespace,
             holds: holds(&live, reader.as_ref(), Held::Every),
         };
@@ -2549,6 +2827,7 @@ impl<'a> Handler<'a> {
             own: Some(&own),
             readable: Some(&readable),
             reading: self.reading,
+            keeps: &live.keeps,
             namespace,
             holds: holds(live, reader.as_ref(), reaches),
         };

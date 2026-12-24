@@ -14,15 +14,16 @@
 //! | GET | `/namespaces/{namespace}/schemas/{type}` | the live version's document |
 //! | GET | `/namespaces/{namespace}/schemas/{type}/describe` | describe |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/publish` | publish (`?discard=true` deletes the rows it fails) |
-//! | GET | `/namespaces/{namespace}/schemas/{type}/instances` | list |
+//! | GET | `/namespaces/{namespace}/schemas/{type}/instances` | list (`?deleted=true` lists the rows a delete kept, #1360) |
 //! | GET | `/namespaces/{namespace}/schemas/{type}/aggregate` | aggregate (`groupBy`, `measures`, `timeZone`, a list's filters) |
 //! | GET | `/namespaces/{namespace}/schemas/{type}/lookup` | lookup (#1315): `key`, a JSON object of one unique key's values (`?key={"slug":"a/b"}`) |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances` | create (`{id?, data, behaviors?}`) |
 //! | GET, PATCH, DELETE | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | get, update (a merge patch), delete |
+//! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/restore` | restore a row a delete kept (#1360), with an optional merge patch of its own fields as the body |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | a use's operation of a row |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/operations/{operation}` | a use's operation of the table |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | a caller's signal about a row (D77's primitive 2, [`crate::signals`]): its data the body, 204 |
-//! | POST | `/namespaces/{namespace}/batch` | a batch (#1317): `{items}`, creates, updates, upserts, deletes and operations of rows, applied in order, all of them or none ([`crate::batch::request_of`] reads an item) |
+//! | POST | `/namespaces/{namespace}/batch` | a batch (#1317): `{items}`, creates, updates, upserts, deletes, restores and operations of rows, applied in order, all of them or none ([`crate::batch::request_of`] reads an item) |
 //! | POST | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | an operation of the namespace as a whole (D77's primitive 3), over the types that compose the behavior and that the caller may read |
 //! | GET | `/namespaces/{namespace}/events` | the event queue: a page, or server-sent events ([`crate::events`]), with signals beside them on `signals=1` |
 //! | POST, GET, DELETE | `/namespaces/{namespace}/mcp` | the MCP endpoint, which the host serves |
@@ -34,8 +35,8 @@
 //! `<use>.<operation>` where two uses declare it. A list takes the engine's
 //! `where` (a JSON filter), the generated servers' bracket filters
 //! (`filter[field]=value`, `filter[field][op]=value`, D106's `FilterBy`),
-//! `sort` (`field` or `-field`, separated by commas), `limit` and `cursor`.
-//! An update, a delete and an operation take the `Preconditions` header, a
+//! `sort` (`field` or `-field`, separated by commas), `limit`, `cursor` and
+//! `deleted`. An update, a delete, a restore and an operation take the `Preconditions` header, a
 //! JSON object of each use's entry by its id.
 //!
 //! The host keeps authentication (it hands the handler the caller), request
@@ -527,8 +528,14 @@ fn list_request(
     let mut sort = Vec::new();
     let mut limit = None;
     let mut cursor = None;
+    let mut deleted = false;
     for (name, value) in query {
         match name.as_str() {
+            "deleted" => {
+                deleted = value.parse::<bool>().map_err(|_| {
+                    bad_request("Invalid query parameter deleted: true or false", request_id)
+                })?;
+            }
             "where" => match serde_json::from_str::<Value>(value) {
                 Ok(Value::Object(object)) => {
                     filter.insert("allOf".into(), json!([Value::Object(object)]));
@@ -575,6 +582,7 @@ fn list_request(
         sort,
         limit,
         cursor,
+        deleted,
     })
 }
 
@@ -923,6 +931,28 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
             },
             Answer::Data,
         ),
+        ("POST", ["schemas", name, "instances", id, "restore"]) => {
+            let patch = match optional_body(request, request_id)? {
+                Value::Null => Map::new(),
+                Value::Object(patch) => patch,
+                _ => {
+                    return Err(bad_request(
+                        "A restore's body is a JSON object, a merge patch of the row",
+                        request_id,
+                    ))
+                }
+            };
+            handle(
+                Request::Restore {
+                    type_name: (*name).to_owned(),
+                    id: (*id).to_owned(),
+                    patch,
+                    preconditions: preconditions(request, request_id)?,
+                    expected_version: if_match(request, request_id)?,
+                },
+                Answer::Row,
+            )
+        }
         ("POST", ["schemas", name, "instances", id, "operations", op]) => {
             let params = optional_body(request, request_id)?;
             let (use_id, operation) = operation(op);

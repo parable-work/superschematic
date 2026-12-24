@@ -16,12 +16,12 @@ import (
 
 // coreBehaviorNames are the behaviors New registers, sorted.
 var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Ordered",
-	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow"}
+	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Tree", "Waitlist", "Workflow"}
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone
 // implements (RulesPackage, D104), which only a table composes; the rest
 // name ComposablePackage, since a General schema's @behavior composes them.
-var rulesOnlyBehaviorNames = []string{"Aliased", "Checklist", "Collaborative", "EffectiveDates", "Evidence", "ExternalAction", "Moderation", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats", "ServiceClock", "Waitlist"}
+var rulesOnlyBehaviorNames = []string{"Aliased", "Checklist", "Collaborative", "EffectiveDates", "Evidence", "ExternalAction", "Moderation", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats", "ServiceClock", "Tree", "Waitlist"}
 
 // A registry with no extension declares the core's behaviors under bare
 // names, each with the package its registration names, and holds each

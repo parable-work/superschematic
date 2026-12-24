@@ -542,6 +542,15 @@ type Operation struct {
 	// any other table, where Writes says what it needs, and for an operation
 	// of the table as a whole.
 	Level string `json:"level,omitempty"`
+	// Asks is "read", on a table with no levels, for an operation that writes
+	// and declares that its caller need only read the row
+	// (registry.BehaviorOperation.Asks): the adapters then ask no more, as a
+	// table with levels asks its level read (#1360). Empty for any other.
+	Asks string `json:"asks,omitempty"`
+	// Creates is true for an operation beside its row that makes rows of the
+	// table (registry.BehaviorOperation.Creates, Tree's copy, #1360): a
+	// server stamps them as rows its caller made.
+	Creates bool `json:"creates,omitempty"`
 }
 
 // OperationLevel is the level of td's @audience the operation op of its use
@@ -585,8 +594,18 @@ type FieldSpec struct {
 	Relation *RelationSpec `json:"relation,omitempty"`
 	// Schema is the field's JSON Schema, given for a field a Derived use
 	// of the table derives: the output a deriver asks for (D73,
-	// DerivedOutput); absent for any other field.
+	// DerivedOutput), for one a Collaborative use names, and for a RichText
+	// field of a table that composes Tree, whose copy rewrites the
+	// document's references (#1360); absent for any other field.
 	Schema json.RawMessage `json:"schema,omitempty"`
+	// Uncopied marks a field a copy of a row leaves out (#1360), so the new
+	// row takes its own: given on a table that composes Tree
+	// (uncopiedFields), false on any other.
+	Uncopied bool `json:"uncopied,omitempty"`
+	// Owner marks the own field @audience names as the row's owner, given as
+	// Uncopied is (#1360): a copy of a row belongs to who makes it. An owner
+	// a write stamps (createdBy) is uncopied, and stamped anew.
+	Owner bool `json:"owner,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1015,7 +1034,9 @@ func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableMo
 // whose refund asks the origin's row and settles it. Blueprint's children
 // are created, not updated, and their updatedAt column's default stamps
 // them.
-var calledOnBehaviors = []string{"Lease", "Derived", "Budget", "Payments"}
+// Tree (#1360) is there too: a delete, a restore and a purge write the rows
+// below their row, a delete's deletedWith among them.
+var calledOnBehaviors = []string{"Lease", "Derived", "Budget", "Payments", "Tree"}
 
 // supplyContract is the contract whose implementers Holds calls on the
 // supply row an item names (holdFor, commitFor, releaseFor, D70): Stock,
@@ -1219,6 +1240,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 	for _, c := range t.Audit {
 		t.Spec.Fields = append(t.Spec.Fields, FieldSpec{Name: c.Field, Type: c.Type, DateTime: c.Convert == ConvertEpochMillis})
 	}
+	treeSpec(schema, td, model, t)
 	armsDeadlines := false
 	for _, ref := range td.TableBehaviors() {
 		where := fmt.Sprintf("behaviorlayout: table %s: field %s", td.Name, ref.Field)
@@ -1267,7 +1289,11 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			}
 			switch op.Scope {
 			case "", registry.OperationScopeInstance:
-				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op)})
+				operation := Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op), Creates: op.Creates}
+				if operation.Level == "" {
+					operation.Asks = op.Asks
+				}
+				use.Operations = append(use.Operations, operation)
 			case registry.OperationScopeSchema:
 				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes, Table: true, AnswersRow: registry.TableOperationRow(ref.Name, op.Name)})
 			}

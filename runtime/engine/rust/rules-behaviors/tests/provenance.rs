@@ -7,10 +7,13 @@
 //! a column a list filters on; the gate on a move of the type's Workflow;
 //! a write acting for a subject (D77); and the config change.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, provenance};
 use support::{changed, refused, result, rule, shape, undescribed, veto_of};
@@ -490,4 +493,37 @@ fn the_config_may_change_and_provenance_stays_on_a_table_with_rows() {
         "{}",
         removed.message
     );
+}
+
+/// A restore's patch of a tracked field is its caller's write, as an update
+/// is (#1360).
+#[test]
+fn a_restores_patch_is_recorded_as_its_callers() {
+    let mut host = Soft::new(
+        core(),
+        [ticket(vec![UseSpec::on_type(
+            USE,
+            json!({"fields": ["category"]}),
+        )])],
+    );
+    host.create("Ticket", &alice(), T0, "t1", json!({"category": "bug"}))
+        .unwrap();
+    let sources = |host: &Soft| host.sub_rows("Ticket", "t1", USE, "records");
+    let first = sources(&host);
+    assert_eq!(first.len(), 1);
+    host.delete("Ticket", &alice(), T0 + 1, "t1").unwrap();
+    host.restore("Ticket", &rae(), T0 + 2, "t1", json!({}))
+        .unwrap();
+    assert_eq!(sources(&host), first);
+    host.delete("Ticket", &alice(), T0 + 3, "t1").unwrap();
+    host.restore(
+        "Ticket",
+        &rae(),
+        T0 + 4,
+        "t1",
+        json!({"category": "billing"}),
+    )
+    .unwrap();
+    let written = serde_json::to_string(&sources(&host)).unwrap();
+    assert!(written.contains("rae"), "{written}");
 }

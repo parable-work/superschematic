@@ -989,7 +989,7 @@ impl Behavior for Stock {
     // Keeps Stock.low in sync when an own lowAt field changes on create,
     // update, or another behavior's operation; never writes on delete.
     fn after_change(&self, cx: &Cx<'_, StockConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete) {
+        if change.removes() {
             return Ok(());
         }
         let counts = Counts::read(cx);

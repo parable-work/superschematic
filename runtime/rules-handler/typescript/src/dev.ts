@@ -114,6 +114,8 @@ export interface Responses {
   /** The row that holds the key, updated or created (#1315). */
   upsert: Row;
   delete: { deleted: { type: string; id: string }[] };
+  /** The row as the restore brought it back (#1360). */
+  restore: Row;
   list: { items: Row[]; next: string | null };
   /** A page of groups in their keys' order (#1318). */
   aggregate: { groups: AggregateGroup[]; next: string | null };

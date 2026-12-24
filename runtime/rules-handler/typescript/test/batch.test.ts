@@ -229,7 +229,7 @@ test('the route and the tool take a batch', async () => {
   // An item the route cannot read is a 400 that names it.
   const unread = await post([{ kind: 'list', type: 'Sheet' }]);
   expect(unread.status).toBe(400);
-  expect(((await unread.json()) as { detail: string }).detail).toBe('batch item 0: kind is create, update, upsert, delete or operation, not list');
+  expect(((await unread.json()) as { detail: string }).detail).toBe('batch item 0: kind is create, update, upsert, delete, restore or operation, not list');
 
   const tool = dev.tools(alice).find(entry => entry.tool.name === 'batch');
   expect(tool?.call).toEqual({ kind: 'batch' });

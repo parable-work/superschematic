@@ -24,7 +24,7 @@
 //! another row, an event, a deadline) is a defect. It takes no precondition
 //! but its own use's.
 //!
-//! An update, a delete and an operation may carry the caller's
+//! An update, a delete, a restore and an operation may carry the caller's
 //! preconditions, each use's entry by its id (D16, D104): the run holds
 //! them to the type's uses and their behaviors' checks before it reads the
 //! row, and hands each use's guard its entry when the guard is asked about
@@ -53,6 +53,19 @@
 //! sub-table row, an event, a deadline, a call on its row) is a defect. It
 //! takes no lock of its own. A run whose calls wrote nothing writes no row.
 //!
+//! A delete, a restore of a soft-deleted row ([`Action::Restore`]) and a
+//! purge of one (a deadline its declaration says purges,
+//! [`crate::Declaration::purges`]) ask each use once which rows of the type
+//! they take along ([`crate::Behavior::along`], #1360), after the guards of
+//! the command's own row. Each row taken joins the run as the walk read it,
+//! in a frame of its own: its guards run (a purge asks none), with no
+//! precondition, then the after-change hooks of the command's row and of
+//! each row taken, nearest first. A hook that waits on a read or a lock does
+//! not hold up the rows after it: every row's is run and all they ask for is
+//! asked at once, so a thousand rows cost the rounds of one. A refusal stops
+//! the loop, and the reads the rows before it lack are answered first, so
+//! the refusal the caller is told is the first row's in order.
+//!
 //! A change command ([`Action::Change`]) runs on a write of a row the outbox
 //! hands the core (D103): the uses of the row's type whose declaration hears
 //! changes, on the row as it is now, and then each listener a relation of
@@ -65,17 +78,19 @@
 //! is left, its sub-table rows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use serde_json::{Map, Value};
 
 use crate::behavior::{
-    Change, ConfigError, ConfigTarget, ContractQuery, Declaration, GuardRequest, Heard, Hook,
-    Listen, OperationDecl, Stop, TableDecl, ValidationRequest, Written, CONCERNED_PAGE,
+    Along, AlongOf, Change, ConfigError, ConfigTarget, ContractQuery, Declaration, GuardRequest,
+    Heard, Hook, Listen, OperationDecl, Stop, TableDecl, ValidationRequest, Written,
+    CONCERNED_PAGE,
 };
 use crate::changes::{
-    ChangeSet, DeadlineChange, DecisionReceiptRecord, OutboxEvent, RowChange, RowImage, RowRef,
-    RowWrite, SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite,
+    ChangeSet, DeadlineChange, DeadlineRef, DecisionReceiptRecord, OutboxEvent, RowChange,
+    RowImage, RowRef, RowWrite, SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite,
     MAX_SIGNAL_DATA_BYTES,
 };
 use crate::command::{Action, Command, ListOp};
@@ -131,11 +146,24 @@ pub(crate) enum Write {
     /// An update, with the merge patch of its own fields.
     Update(Map<String, Value>),
     Delete,
-    /// A change command's row the host does not have.
-    Gone,
+    /// A restore of a soft-deleted row (#1360), with the merge patch of its
+    /// own fields. The run has the row as live from here on.
+    Restore(Map<String, Value>),
+    /// A delete for good of a soft-deleted row (#1360).
+    Purge,
+    /// A change command's row the host does not have, with the deadlines a
+    /// soft-deleted one keeps.
+    Gone(Vec<DeadlineRef>),
     /// The table as a whole, which an operation of the table runs on
     /// (D104): no row, and nothing the change set writes.
     Table,
+}
+
+impl Write {
+    /// Whether the run has no row any more: it deleted it, or found it gone.
+    fn is_gone(&self) -> bool {
+        matches!(self, Write::Delete | Write::Purge | Write::Gone(_))
+    }
 }
 
 /// The action a change command's hooks run under, as a veto names it.
@@ -154,6 +182,10 @@ pub(crate) struct Touched {
     pub write: Write,
     /// The owned fields the run set, by use id.
     pub set: BTreeMap<String, Map<String, Value>>,
+    /// The owned fields a delete writes with its stamp, by use id
+    /// ([`crate::Along::set`], #1360), kept from the ones a hook set, which
+    /// a deleted row takes none of.
+    pub stamped: BTreeMap<String, Map<String, Value>>,
     /// The own fields as the run reached the row, once an operation wrote
     /// them ([`crate::Cx::update`]): what its after-change hooks hear as
     /// the fields before it.
@@ -176,6 +208,7 @@ impl Touched {
             version: Some(row.version),
             write: Write::Read,
             set: BTreeMap::new(),
+            stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
         }
@@ -190,20 +223,22 @@ impl Touched {
             version: None,
             write: Write::Create,
             set: BTreeMap::new(),
+            stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
         }
     }
 
-    fn gone(type_name: &str, key: &str) -> Self {
+    fn gone(type_name: &str, key: &str, keeps: Vec<DeadlineRef>) -> Self {
         Touched {
             type_name: type_name.to_owned(),
             key: Some(key.to_owned()),
             own: Map::new(),
             owned: BTreeMap::new(),
             version: None,
-            write: Write::Gone,
+            write: Write::Gone(keeps),
             set: BTreeMap::new(),
+            stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
         }
@@ -220,6 +255,7 @@ impl Touched {
             version: None,
             write: Write::Table,
             set: BTreeMap::new(),
+            stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
         }
@@ -253,10 +289,24 @@ impl Touched {
                 type_name: self.type_name,
                 key: self.key.unwrap_or_default(),
                 expected_version,
+                owned: self.stamped,
             }),
-            Write::Gone => Some(RowWrite::Gone {
+            Write::Restore(patch) => Some(RowWrite::Restore {
                 type_name: self.type_name,
                 key: self.key.unwrap_or_default(),
+                expected_version,
+                own: patch,
+                owned: self.set,
+            }),
+            Write::Purge => Some(RowWrite::Purge {
+                type_name: self.type_name,
+                key: self.key.unwrap_or_default(),
+                expected_version,
+            }),
+            Write::Gone(keeps) => Some(RowWrite::Gone {
+                type_name: self.type_name,
+                key: self.key.unwrap_or_default(),
+                keeps,
             }),
         }
     }
@@ -291,10 +341,40 @@ pub(crate) struct Missing {
     pub locks: Vec<LockKey>,
 }
 
-/// What a call undoes when it is refused.
+/// What a call undoes when it is refused: the rows as they were, and how
+/// long each list of the pending writes was, which only grow. A run holds
+/// thousands of rows when a command takes them along (#1360) and each may
+/// make a call, so a save copies no row's fields and no write.
 struct Saved {
-    rows: Vec<Touched>,
-    pending: Pending,
+    rows: Vec<Rc<Touched>>,
+    sub_rows: usize,
+    shared_rows: usize,
+    events: usize,
+    deadlines: usize,
+    signals: usize,
+    receipts: usize,
+}
+
+/// The rows a command took along ([`Run::take_along`], #1360): each one's
+/// place in the run's rows and its key, nearest first, and whether the
+/// command's own row stays as it is.
+struct Taken {
+    rows: Vec<(usize, String)>,
+    stays: bool,
+}
+
+impl Taken {
+    // frames are the rows' frames, of the command's own type.
+    fn frames<'t>(&'t self, top: Frame<'t>) -> Vec<Frame<'t>> {
+        self.rows
+            .iter()
+            .map(|(row, key)| Frame {
+                row: *row,
+                key: Some(key),
+                ..top
+            })
+            .collect()
+    }
 }
 
 pub(crate) struct Run<'a> {
@@ -304,14 +384,19 @@ pub(crate) struct Run<'a> {
     /// The command's frame: its type, on its row, which is the first the
     /// run reaches.
     pub top: Frame<'a>,
-    pub rows: RefCell<Vec<Touched>>,
+    pub rows: RefCell<Vec<Rc<Touched>>>,
     pub pending: RefCell<Pending>,
     pub missing: RefCell<Missing>,
     /// How many keys each use has made, by type, use and label.
     keys: RefCell<BTreeMap<(String, String, String), u64>>,
     depth: Cell<usize>,
+    // Whether the command is an operation beside its row that makes new
+    // ones (OperationDecl::creates, #1360).
+    creates: Cell<bool>,
     /// Set once the command's own operation said it writes nothing.
     pub unchanged: Cell<bool>,
+    /// The places of the rows the command took along, nearest first (#1360).
+    taken: RefCell<Vec<usize>>,
 }
 
 impl<'a> Run<'a> {
@@ -473,7 +558,9 @@ impl<'a> Run<'a> {
             missing: RefCell::new(Missing::default()),
             keys: RefCell::new(BTreeMap::new()),
             depth: Cell::new(0),
+            creates: Cell::new(false),
             unchanged: Cell::new(false),
+            taken: RefCell::new(Vec::new()),
         }
     }
 
@@ -589,7 +676,7 @@ impl<'a> Run<'a> {
         if let Some(at) = self.find_row(type_name, key) {
             let rows = self.rows.borrow();
             let touched = &rows[at];
-            if matches!(touched.write, Write::Delete | Write::Gone) {
+            if touched.write.is_gone() {
                 return Ok(None);
             }
             return Ok(Some(Row {
@@ -612,6 +699,16 @@ impl<'a> Run<'a> {
         Ok(self
             .read_row(&ReadRequest::row_as_caller(type_name, key))?
             .cloned())
+    }
+
+    /// A row of any type as the run has it, when the command's caller may
+    /// write it (#1360): the host is asked about one the run reached too.
+    pub fn row_of_to_write(&self, type_name: &str, key: &str) -> Hook<Option<Row>> {
+        let writable = self.read_row(&ReadRequest::row_to_write(type_name, key))?;
+        match writable {
+            Some(_) if self.find_row(type_name, key).is_some() => self.row_of(type_name, key),
+            row => Ok(row.cloned()),
+        }
     }
 
     pub fn read_sub_rows(&self, request: &ReadRequest) -> Hook<&'a [SubRow]> {
@@ -829,10 +926,7 @@ impl<'a> Run<'a> {
         }
         let reached = self.find_row(type_name, key).map(|at| {
             let rows = self.rows.borrow();
-            (
-                rows[at].version.is_none(),
-                matches!(rows[at].write, Write::Delete | Write::Gone),
-            )
+            (rows[at].version.is_none(), rows[at].write.is_gone())
         });
         let mut rows: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         match reached {
@@ -1242,7 +1336,7 @@ impl<'a> Run<'a> {
 
     pub fn set_owned(&self, row: usize, use_id: &str, field: &str, value: Value) {
         let mut rows = self.rows.borrow_mut();
-        let touched = &mut rows[row];
+        let touched = Rc::make_mut(&mut rows[row]);
         touched
             .owned
             .entry(use_id.to_owned())
@@ -1272,6 +1366,7 @@ impl<'a> Run<'a> {
         patch: &Map<String, Value>,
         attribution: &Map<String, Value>,
     ) -> Hook<bool> {
+        self.creates_alone(frame, index, "update()")?;
         let (before, after) = self.validate_own(frame, index, patch)?;
         if after == before {
             return Ok(false);
@@ -1295,7 +1390,7 @@ impl<'a> Run<'a> {
             .collect();
         let behavior = frame.uses[index].spec.behavior.as_str();
         let mut rows = self.rows.borrow_mut();
-        let touched = &mut rows[frame.row];
+        let touched = Rc::make_mut(&mut rows[frame.row]);
         touched.initial.get_or_insert(before);
         for field in patch.keys() {
             let mut entry = Map::new();
@@ -1309,7 +1404,7 @@ impl<'a> Run<'a> {
         }
         match &mut touched.write {
             Write::Read => touched.write = Write::Update(written),
-            Write::Update(own) => own.extend(written),
+            Write::Update(own) | Write::Restore(own) => own.extend(written),
             _ => {}
         }
         touched.own = after;
@@ -1347,7 +1442,7 @@ impl<'a> Run<'a> {
             let touched = &rows[frame.row];
             if !matches!(
                 touched.write,
-                Write::Read | Write::Create | Write::Update(_)
+                Write::Read | Write::Create | Write::Update(_) | Write::Restore(_)
             ) {
                 return Err(self.defect_of(
                     frame,
@@ -1428,12 +1523,17 @@ impl<'a> Run<'a> {
             return stop;
         }
         let entry = frame.uses[index].spec;
+        // A row the command takes along may be one its caller cannot read,
+        // so the core does not name it (#1360); the behavior may.
+        let key = frame
+            .key
+            .filter(|_| !self.taken.borrow().contains(&frame.row));
         Refusal::veto(
             &entry.behavior,
             entry.id(),
             action,
             &frame.spec.name,
-            frame.key,
+            key,
             veto,
         )
         .into()
@@ -1465,17 +1565,29 @@ impl<'a> Run<'a> {
         ))
     }
 
-    // save is what a refused call undoes; restore undoes it.
+    // save is what a refused call undoes; undo undoes it.
     fn save(&self) -> Saved {
+        let pending = self.pending.borrow();
         Saved {
             rows: self.rows.borrow().clone(),
-            pending: self.pending.borrow().clone(),
+            sub_rows: pending.sub_rows.len(),
+            shared_rows: pending.shared_rows.len(),
+            events: pending.events.len(),
+            deadlines: pending.deadlines.len(),
+            signals: pending.signals.len(),
+            receipts: pending.receipts.len(),
         }
     }
 
-    fn restore(&self, saved: Saved) {
+    fn undo(&self, saved: Saved) {
         *self.rows.borrow_mut() = saved.rows;
-        *self.pending.borrow_mut() = saved.pending;
+        let mut pending = self.pending.borrow_mut();
+        pending.sub_rows.truncate(saved.sub_rows);
+        pending.shared_rows.truncate(saved.shared_rows);
+        pending.events.truncate(saved.events);
+        pending.deadlines.truncate(saved.deadlines);
+        pending.signals.truncate(saved.signals);
+        pending.receipts.truncate(saved.receipts);
     }
 
     // undoing runs a call and undoes its effects when it stops: refused, or
@@ -1486,9 +1598,42 @@ impl<'a> Run<'a> {
         let saved = self.save();
         let result = call();
         if result.is_err() {
-            self.restore(saved);
+            self.undo(saved);
         }
         result
+    }
+
+    // creates_alone refuses, as a defect, a write the handler of an operation
+    // that only makes rows (OperationDecl::creates, #1360) asks of a row that
+    // was there. The command's own operation is the first level of the calls,
+    // so what a create of a row goes on to write, deeper, is the create's.
+    fn creates_alone(&self, from: Frame<'_>, index: usize, what: &str) -> Hook<()> {
+        if self.creates.get() && self.depth.get() == 1 {
+            return Err(self.defect_of(
+                from,
+                index,
+                format!("an operation beside its row that creates rows writes no other: {what}"),
+            ));
+        }
+        Ok(())
+    }
+
+    // creates_alone_on is creates_alone for a write of a row by its type and
+    // key, which one the run created may take.
+    fn creates_alone_on(
+        &self,
+        from: Frame<'_>,
+        index: usize,
+        (type_name, key): (&str, &str),
+        what: &str,
+    ) -> Hook<()> {
+        let created = self
+            .find_row(type_name, key)
+            .is_some_and(|row| self.rows.borrow()[row].write == Write::Create);
+        if created {
+            return Ok(());
+        }
+        self.creates_alone(from, index, what)
     }
 
     // nested runs a call one level deeper, refusing one past the limit.
@@ -1541,6 +1686,9 @@ impl<'a> Run<'a> {
                 from_index,
                 format!("a read-only operation cannot call {use_id}.{operation}, which writes"),
             ));
+        }
+        if declared.writes && !declared.beside {
+            self.creates_alone(from, from_index, &format!("call({use_id}.{operation})"))?;
         }
         let caller = from.uses[from_index].spec.id();
         self.undoing(|| {
@@ -1606,6 +1754,14 @@ impl<'a> Run<'a> {
                             "a read-only operation cannot call {use_id}.{operation} of {type_name} {key}, which writes"
                         ),
                     ));
+                }
+                if declared.writes && !declared.beside {
+                    self.creates_alone_on(
+                        from,
+                        from_index,
+                        (type_name, key),
+                        &format!("{use_id}.{operation} of {type_name} {key}"),
+                    )?;
                 }
                 let calling = Calling {
                     caller: Some(caller),
@@ -1731,13 +1887,14 @@ impl<'a> Run<'a> {
             ));
         }
         self.unchanged_write(from, from_index, &what)?;
+        self.creates_alone_on(from, from_index, (type_name, key), &what)?;
         let update = |frame: Frame<'_>| -> Hook<bool> {
             let before = {
                 let rows = self.rows.borrow();
                 let touched = &rows[frame.row];
                 if !matches!(
                     touched.write,
-                    Write::Read | Write::Create | Write::Update(_)
+                    Write::Read | Write::Create | Write::Update(_) | Write::Restore(_)
                 ) {
                     return Err(self.defect_of(
                         from,
@@ -1780,10 +1937,10 @@ impl<'a> Run<'a> {
                 .collect();
             {
                 let mut rows = self.rows.borrow_mut();
-                let touched = &mut rows[frame.row];
+                let touched = Rc::make_mut(&mut rows[frame.row]);
                 match &mut touched.write {
                     Write::Read => touched.write = Write::Update(written),
-                    Write::Update(own) => own.extend(written),
+                    Write::Update(own) | Write::Restore(own) => own.extend(written),
                     _ => {}
                 }
                 touched.own = after;
@@ -1836,7 +1993,7 @@ impl<'a> Run<'a> {
     // touch adds a row the run reached and returns its place.
     fn touch(&self, touched: Touched) -> usize {
         let mut rows = self.rows.borrow_mut();
-        rows.push(touched);
+        rows.push(Rc::new(touched));
         rows.len() - 1
     }
 
@@ -1854,7 +2011,7 @@ impl<'a> Run<'a> {
         let gone =
             || -> Stop { Refusal::not_found(format!("{type_name} {key} does not exist")).into() };
         if let Some(at) = self.find_row(type_name, key) {
-            if matches!(self.rows.borrow()[at].write, Write::Delete | Write::Gone) {
+            if self.rows.borrow()[at].write.is_gone() {
                 return Err(gone());
             }
             return Ok(at);
@@ -1870,7 +2027,7 @@ impl<'a> Run<'a> {
     fn mark_updated(&self, row: usize) {
         let mut rows = self.rows.borrow_mut();
         if rows[row].write == Write::Read {
-            rows[row].write = Write::Update(Map::new());
+            Rc::make_mut(&mut rows[row]).write = Write::Update(Map::new());
         }
     }
 
@@ -1880,7 +2037,10 @@ impl<'a> Run<'a> {
         let action = &self.command.action;
         if !matches!(
             action,
-            Action::Update { .. } | Action::Delete { .. } | Action::Operation { .. }
+            Action::Update { .. }
+                | Action::Delete { .. }
+                | Action::Restore { .. }
+                | Action::Operation { .. }
         ) && !self.command.preconditions.is_empty()
         {
             return Err(Refusal::preconditions(
@@ -1888,7 +2048,7 @@ impl<'a> Run<'a> {
                 vec![SchemaIssue::new(
                     "",
                     format!(
-                        "a {} takes no preconditions: an update, a delete or an operation of a row presents them",
+                        "a {} takes no preconditions: an update, a delete, a restore or an operation of a row presents them",
                         action.kind()
                     ),
                 )],
@@ -1914,6 +2074,7 @@ impl<'a> Run<'a> {
                 list_ops,
             } => self.update(key, patch, list_ops),
             Action::Delete { key } => self.delete(key),
+            Action::Restore { key, patch } => self.restore(key, patch),
             Action::Operation {
                 key,
                 use_id,
@@ -2202,8 +2363,9 @@ impl<'a> Run<'a> {
         )?;
         {
             let mut rows = self.rows.borrow_mut();
-            rows[self.top.row].own = after;
-            rows[self.top.row].write = Write::Update(patch.clone());
+            let touched = Rc::make_mut(&mut rows[self.top.row]);
+            touched.own = after;
+            touched.write = Write::Update(patch.clone());
         }
         self.after_change(
             self.top,
@@ -2220,25 +2382,379 @@ impl<'a> Run<'a> {
         self.check_preconditions()?;
         self.load(key)?;
         self.guards(self.top, &GuardRequest::Delete)?;
-        self.rows.borrow_mut()[self.top.row].write = Write::Delete;
-        self.after_change(self.top, &Change::Delete, "delete")?;
-        self.deleted_writes(self.top)?;
+        self.remove(AlongOf::Delete, false)?;
         Ok(self.changes(Value::Null))
     }
 
-    // deleted_writes refuses writes recorded on the deleted row during
-    // delete's after-change hooks (owned fields, sub-table rows, or
+    // purge runs a deadline that purges a deleted row (#1360): the row and
+    // what its uses have it take along, deleted for good. A row that is not
+    // soft-deleted, restored or gone since, writes nothing: the message is
+    // spent all the same, as the change set's host spends any.
+    fn purge(&self, key: &str) -> Hook<ChangeSet> {
+        let type_name = &self.top.spec.name;
+        let Some(row) = self.read_row(&ReadRequest::row_deleted(type_name, key))? else {
+            return Ok(self.changes(Value::Null));
+        };
+        self.touch(Touched::read(type_name, key, row));
+        self.remove(AlongOf::Purge, true)?;
+        Ok(self.changes(Value::Null))
+    }
+
+    // remove takes the command's own row away with the rows its uses have
+    // it take along (#1360), a delete's or a purge's: the guards of each row
+    // taken (a purge asks none), the writes, the after-change hooks of every
+    // row, and the check that no hook wrote to one of them.
+    fn remove(&self, what: AlongOf, fired: bool) -> Hook<()> {
+        let taken = self.take_along(what, fired)?;
+        let frames = taken.frames(self.top);
+        let (write, change) = match what {
+            AlongOf::Purge => (Write::Purge, Change::Purge),
+            _ => {
+                self.each(&frames, |_, frame| {
+                    self.guards_presenting(frame, &GuardRequest::Delete, false, None)
+                })?;
+                (Write::Delete, Change::Delete)
+            }
+        };
+        let mut removed = Vec::with_capacity(frames.len() + 1);
+        if !taken.stays {
+            removed.push(self.top);
+        }
+        removed.extend(&frames);
+        {
+            let mut rows = self.rows.borrow_mut();
+            for frame in &removed {
+                Rc::make_mut(&mut rows[frame.row]).write = write.clone();
+            }
+        }
+        self.each(&removed, |_, frame| {
+            self.after_change(frame, &change, what.as_str())
+        })?;
+        // A row that stays is a deleted row still.
+        if taken.stays {
+            removed.push(self.top);
+        }
+        self.deleted_writes(&removed, what)
+    }
+
+    // restore makes a soft-deleted row live again with the rows its uses
+    // bring back (#1360).
+    fn restore(&self, key: &str, patch: &Map<String, Value>) -> Hook<ChangeSet> {
+        self.check_preconditions()?;
+        let type_name = &self.top.spec.name;
+        let Some(row) = self.read_row(&ReadRequest::row_deleted(type_name, key))? else {
+            return Err(
+                Refusal::not_found(format!("{type_name} {key} is not a deleted row")).into(),
+            );
+        };
+        self.touch(Touched {
+            write: Write::Restore(Map::new()),
+            ..Touched::read(type_name, key, row)
+        });
+        let after = merge_patch(&row.own, patch);
+        if !patch.is_empty() {
+            self.validation(
+                self.top,
+                &ValidationRequest::Update {
+                    before: &row.own,
+                    after: &after,
+                },
+                anchored_writes(self.top, patch),
+            )?;
+        }
+        self.guards(
+            self.top,
+            &GuardRequest::Restore {
+                patch,
+                after: &after,
+            },
+        )?;
+        {
+            let mut rows = self.rows.borrow_mut();
+            let touched = Rc::make_mut(&mut rows[self.top.row]);
+            touched.own = after;
+            touched.write = Write::Restore(patch.clone());
+        }
+        let taken = self.take_along(AlongOf::Restore, false)?;
+        let mut restored = vec![self.top];
+        restored.extend(taken.frames(self.top));
+        // The own fields each row had before the restore, which a row taken
+        // along keeps: it has no patch.
+        let before: Vec<Map<String, Value>> = {
+            let rows = self.rows.borrow();
+            std::iter::once(row.own.clone())
+                .chain(taken.rows.iter().map(|(at, _)| rows[*at].own.clone()))
+                .collect()
+        };
+        let none = Map::new();
+        self.each(&restored[1..], |at, frame| {
+            self.guards_presenting(
+                frame,
+                &GuardRequest::Restore {
+                    patch: &none,
+                    after: &before[at + 1],
+                },
+                false,
+                None,
+            )
+        })?;
+        self.clear_purges(&restored);
+        self.each(&restored, |at, frame| {
+            self.after_change(
+                frame,
+                &Change::Restore {
+                    before: &before[at],
+                },
+                "restore",
+            )
+        })?;
+        Ok(self.changes(Value::Null))
+    }
+
+    // clear_purges clears the deadlines that would purge a row the command
+    // restores: the arming a deleted row keeps goes when it is live again.
+    fn clear_purges(&self, restored: &[Frame<'_>]) {
+        let purges = self.purges(self.top);
+        let mut pending = self.pending.borrow_mut();
+        for frame in restored {
+            for purge in &purges {
+                pending.deadlines.push(DeadlineChange::Clear {
+                    row: frame.row_ref(),
+                    use_id: purge.use_id.clone(),
+                    name: purge.name.clone(),
+                });
+            }
+        }
+    }
+
+    // purges are the deadlines of a type's uses that purge a deleted row.
+    fn purges(&self, frame: Frame<'_>) -> Vec<DeadlineRef> {
+        frame
+            .uses
+            .iter()
+            .flat_map(|bound| {
+                bound
+                    .registered
+                    .declaration
+                    .purges
+                    .iter()
+                    .map(|name| DeadlineRef::new(bound.spec.id(), name))
+            })
+            .collect()
+    }
+
+    // each runs a step on every row of a list, past the ones that wait on a
+    // read or a lock, so all they ask for is asked in one round, and stops
+    // at the first that refuses. A refusal after a row that waits is not the
+    // run's outcome yet: finish asks for what is missing first, and the run
+    // with the answers may refuse on the earlier row.
+    fn each(&self, frames: &[Frame<'_>], step: impl Fn(usize, Frame<'_>) -> Hook<()>) -> Hook<()> {
+        let mut waiting = None;
+        for (at, frame) in frames.iter().enumerate() {
+            match step(at, *frame) {
+                Ok(()) => {}
+                Err(stop) if stop.is_waiting() => {
+                    waiting.get_or_insert(stop);
+                }
+                Err(stop) => return Err(stop),
+            }
+        }
+        waiting.map_or(Ok(()), Err)
+    }
+
+    // take_along asks every use what the command's delete, restore or purge
+    // takes along (#1360), and adds each row to the run as the walk read it,
+    // with the fields the use sets on it. Every use is asked before any
+    // answer is applied, so no use's rows depend on another's.
+    fn take_along(&self, what: AlongOf, fired: bool) -> Hook<Taken> {
+        let top = self.top;
+        let mut asked: Vec<(usize, Along)> = Vec::new();
+        let mut waiting = None;
+        for (index, bound) in top.uses.iter().enumerate() {
+            let scope = Scope {
+                fired,
+                ..self.scope(top, index, what.as_str(), true)
+            };
+            match bound.registered.behavior.along(scope, what) {
+                Ok(along) => asked.push((index, along)),
+                Err(stop) if stop.is_waiting() => {
+                    waiting.get_or_insert(stop);
+                }
+                Err(stop) => return Err(stop),
+            }
+        }
+        if let Some(stop) = waiting {
+            return Err(stop);
+        }
+        let mut places: BTreeMap<String, usize> = self
+            .rows
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.type_name == top.spec.name)
+            .filter_map(|(at, row)| Some((row.key.clone()?, at)))
+            .collect();
+        let mut taken = Taken {
+            rows: Vec::new(),
+            stays: false,
+        };
+        let mut seen = BTreeSet::from([top.row]);
+        for (index, along) in asked {
+            self.check_along(index, what, &along)?;
+            taken.stays |= along.stays;
+            for row in along.rows {
+                let at = match places.get(&row.key) {
+                    Some(at) => *at,
+                    None => {
+                        let at = self.touch(Touched::read(&top.spec.name, &row.key, &row.row));
+                        places.insert(row.key.clone(), at);
+                        at
+                    }
+                };
+                if seen.insert(at) {
+                    if what == AlongOf::Restore {
+                        let mut rows = self.rows.borrow_mut();
+                        Rc::make_mut(&mut rows[at]).write = Write::Restore(Map::new());
+                    }
+                    taken.rows.push((at, row.key));
+                }
+                self.set_along(at, index, what, row.set);
+            }
+            self.set_along(top.row, index, what, along.set);
+            self.patch_along(&along.patch)?;
+        }
+        *self.taken.borrow_mut() = taken.rows.iter().map(|(at, _)| *at).collect();
+        Ok(taken)
+    }
+
+    /// Whether the run wrote an owned field of a use of the row at a place.
+    pub(crate) fn wrote(&self, row: usize, use_id: &str, field: &str) -> bool {
+        self.rows.borrow()[row]
+            .set
+            .get(use_id)
+            .is_some_and(|fields| fields.contains_key(field))
+    }
+
+    /// Whether a use had the command take the row at a place along.
+    pub(crate) fn is_taken(&self, row: usize) -> bool {
+        self.taken.borrow().contains(&row)
+    }
+
+    // check_along holds what a use takes along to what it may ask for: rows
+    // of other keys than the command's, fields it declares, and only what
+    // the action writes.
+    fn check_along(&self, index: usize, what: AlongOf, along: &Along) -> Hook<()> {
+        let top = self.top;
+        let name = what.as_str();
+        let defect = |message: String| Err(self.defect_of(top, index, message));
+        if what != AlongOf::Restore && !along.patch.is_empty() {
+            return defect(format!(
+                "along({name}): only a restore patches the row's own fields"
+            ));
+        }
+        if what != AlongOf::Purge && along.stays {
+            return defect(format!("along({name}): only a purge leaves the row"));
+        }
+        let declaration = self.declaration(top, index);
+        for set in std::iter::once(&along.set).chain(along.rows.iter().map(|row| &row.set)) {
+            let Some(field) = set.keys().next() else {
+                continue;
+            };
+            if what == AlongOf::Purge {
+                return defect(format!(
+                    "along({name}): a row deleted for good takes no field ({field})"
+                ));
+            }
+            if let Some(field) = set.keys().find(|field| !declaration.has_field(field)) {
+                return defect(format!(
+                    "along({name}): {field} is not a field it declares ({})",
+                    listed(&declaration.fields)
+                ));
+            }
+        }
+        for row in &along.rows {
+            if row.key.is_empty() || top.key == Some(row.key.as_str()) {
+                return defect(format!(
+                    "along({name}) takes other rows than the command's own, each by a non-empty key"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // set_along sets the fields a use writes on a row it has the command
+    // take along, or on the command's own: with a delete's stamp, or as any
+    // owned field of a row that comes back.
+    fn set_along(&self, row: usize, index: usize, what: AlongOf, set: Map<String, Value>) {
+        if set.is_empty() {
+            return;
+        }
+        let use_id = self.top.uses[index].spec.id();
+        if what == AlongOf::Restore {
+            for (field, value) in set {
+                self.set_owned(row, use_id, &field, value);
+            }
+            return;
+        }
+        let mut rows = self.rows.borrow_mut();
+        let touched = Rc::make_mut(&mut rows[row]);
+        touched
+            .owned
+            .entry(use_id.to_owned())
+            .or_default()
+            .extend(set.clone());
+        touched
+            .stamped
+            .entry(use_id.to_owned())
+            .or_default()
+            .extend(set);
+    }
+
+    // patch_along applies a use's patch of the restored row's own fields
+    // after the caller's, held to an update's validation as the caller's is.
+    fn patch_along(&self, patch: &Map<String, Value>) -> Hook<()> {
+        if patch.is_empty() {
+            return Ok(());
+        }
+        let before = self.rows.borrow()[self.top.row].own.clone();
+        let after = merge_patch(&before, patch);
+        self.validation(
+            self.top,
+            &ValidationRequest::Update {
+                before: &before,
+                after: &after,
+            },
+            anchored_writes(self.top, patch),
+        )?;
+        let mut rows = self.rows.borrow_mut();
+        let touched = Rc::make_mut(&mut rows[self.top.row]);
+        if let Write::Restore(own) = &mut touched.write {
+            for field in patch.keys() {
+                own.insert(
+                    field.clone(),
+                    after.get(field).cloned().unwrap_or(Value::Null),
+                );
+            }
+        }
+        touched.own = after;
+        Ok(())
+    }
+
+    // deleted_writes refuses writes recorded on a deleted row during a
+    // delete's or a purge's hooks (owned fields, sub-table rows, or
     // deadlines) instead of silently dropping them when building the change
     // set. Events, signals, shared-table writes, and writes on other rows
-    // remain allowed.
-    fn deleted_writes(&self, frame: Frame<'_>) -> Hook<()> {
-        let own = frame.row_ref();
+    // remain allowed, and so is arming a deadline that purges the row: a
+    // soft delete keeps it (#1360).
+    fn deleted_writes(&self, frames: &[Frame<'_>], what: AlongOf) -> Hook<()> {
+        let deleted: BTreeSet<RowRef> = frames.iter().map(Frame::row_ref).collect();
+        let purges = self.purges(self.top);
         let found: Option<(String, String)> = {
             let rows = self.rows.borrow();
             let pending = self.pending.borrow();
-            rows[frame.row]
-                .set
+            frames
                 .iter()
+                .flat_map(|frame| &rows[frame.row].set)
                 .find_map(|(use_id, fields)| {
                     fields
                         .keys()
@@ -2249,7 +2765,7 @@ impl<'a> Run<'a> {
                     pending
                         .sub_rows
                         .iter()
-                        .find(|write| write.row == own)
+                        .find(|write| deleted.contains(&write.row))
                         .map(|write| {
                             (
                                 write.use_id.clone(),
@@ -2261,25 +2777,34 @@ impl<'a> Run<'a> {
                     pending
                         .deadlines
                         .iter()
-                        .find(|change| *change.row() == own)
-                        .map(|change| {
+                        .filter(|change| deleted.contains(change.row()))
+                        .find_map(|change| {
                             let what = match change {
-                                DeadlineChange::Arm { name, .. } => format!("arm({name})"),
+                                DeadlineChange::Arm { use_id, name, .. } => {
+                                    if purges.contains(&DeadlineRef::new(use_id, name)) {
+                                        return None;
+                                    }
+                                    format!("arm({name})")
+                                }
                                 DeadlineChange::Clear { name, .. } => format!("clear({name})"),
                             };
-                            (change.use_id().to_owned(), what)
+                            Some((change.use_id().to_owned(), what))
                         })
                 })
         };
         match found {
-            Some((use_id, what)) => {
-                let behavior = frame
+            Some((use_id, wrote)) => {
+                let behavior = self
+                    .top
                     .spec
                     .use_of(&use_id)
                     .map_or(use_id.as_str(), |(_, entry)| entry.behavior.as_str());
                 Err(Refusal::defect(
                     behavior,
-                    format!("after_change of delete cannot write to the deleted row ({what})"),
+                    format!(
+                        "after_change of {} cannot write to the deleted row ({wrote})",
+                        what.as_str()
+                    ),
                 )
                 .into())
             }
@@ -2297,9 +2822,11 @@ impl<'a> Run<'a> {
         self.check_preconditions()?;
         self.load(key)?;
         let (index, declared) = self.find_operation(self.top, use_id, operation)?;
+        self.creates.set(declared.beside && declared.creates);
         let invoked = self.invoke(self.top, index, declared, params, Calling::default(), true)?;
         // One beside the row writes its use's tables alone: no row, and no
-        // after-change hook (D77's primitive 1).
+        // after-change hook (D77's primitive 1). One that creates rows
+        // writes those too (#1360).
         if declared.beside {
             self.beside_writes(self.top, index, &declared.name)?;
             return Ok(self.changes(invoked.result));
@@ -2327,10 +2854,20 @@ impl<'a> Run<'a> {
 
     // beside_writes holds an operation beside its row to what it may write:
     // sub-table rows of its row and shared-table rows, never a row's own or
-    // owned fields, another row, an event or a deadline, each a defect.
+    // owned fields, another row, an event or a deadline, each a defect. Of one
+    // that creates rows (OperationDecl::creates, #1360) this holds what its
+    // own use wrote of the row itself: creates_alone has held each write it
+    // asked of a row that was there, and what the rows it made wrote, of this
+    // row too, is theirs.
     fn beside_writes(&self, frame: Frame<'_>, index: usize, operation: &str) -> Hook<()> {
         let own = frame.row_ref();
-        let found = {
+        let found = if self.creates.get() {
+            self.rows.borrow()[frame.row]
+                .set
+                .get(frame.uses[index].spec.id())
+                .and_then(|fields| fields.keys().next())
+                .map(|field| format!("set({field})"))
+        } else {
             let rows = self.rows.borrow();
             let pending = self.pending.borrow();
             rows.iter()
@@ -2411,6 +2948,11 @@ impl<'a> Run<'a> {
     }
 
     fn deadline(&self, key: &str, use_id: &str, name: &str, payload: &Value) -> Hook<ChangeSet> {
+        if let Some((index, _)) = self.top.spec.use_of(use_id) {
+            if self.declaration(self.top, index).is_purge(name) {
+                return self.purge(key);
+            }
+        }
         self.load(key)?;
         let Some((index, _)) = self.top.spec.use_of(use_id) else {
             return Err(self.no_use(self.top, use_id));
@@ -2451,7 +2993,7 @@ impl<'a> Run<'a> {
                 true
             }
             None => {
-                self.touch(Touched::gone(type_name, key));
+                self.touch(Touched::gone(type_name, key, self.purges(self.top)));
                 false
             }
         };
@@ -2746,12 +3288,31 @@ impl<'a> Run<'a> {
     }
 
     // changes is the run's change set: each row it writes, in the order it
-    // reached them, the command's own first, and the rest it built.
+    // reached them, the command's own first, and the rest it built. The rows
+    // a delete, a restore or a purge took along come before the command's own,
+    // the farthest first (#1360): no row goes before one that points at it, and
+    // each row is written before a write above it has an audience's trigger
+    // write it too, which would move the version it is held to.
     fn changes(&self, result: Value) -> ChangeSet {
-        let rows = self.rows.take();
+        let mut rows = self.rows.take();
         let pending = self.pending.take();
+        let taken = self.taken.borrow();
+        let first: Vec<_> = taken.iter().rev().map(|at| rows[*at].clone()).collect();
+        if !first.is_empty() {
+            let taken: BTreeSet<usize> = taken.iter().copied().collect();
+            let mut at = 0;
+            rows.retain(|_| {
+                at += 1;
+                !taken.contains(&(at - 1))
+            });
+        }
         ChangeSet {
-            rows: rows.into_iter().filter_map(Touched::into_write).collect(),
+            rows: first
+                .into_iter()
+                .chain(rows)
+                .map(Rc::unwrap_or_clone)
+                .filter_map(Touched::into_write)
+                .collect(),
             sub_rows: pending.sub_rows,
             shared_rows: pending.shared_rows,
             events: pending.events,
@@ -3177,7 +3738,7 @@ impl<'a> Run<'a> {
     }
 
     /// Asks every use's guard in list order; the first veto refuses. A
-    /// guard asked about the command's own update, delete or operation, or
+    /// guard asked about the command's own update, delete, restore or operation, or
     /// about a call made as the caller's own request
     /// ([`crate::Cx::call_as_caller`]), is handed its use's entry of the
     /// command's preconditions; one asked about a create, any other
@@ -3187,6 +3748,7 @@ impl<'a> Run<'a> {
             request,
             GuardRequest::Update { .. }
                 | GuardRequest::Delete
+                | GuardRequest::Restore { .. }
                 | GuardRequest::Operation { caller: None, .. }
                 | GuardRequest::Operation {
                     as_caller: true,

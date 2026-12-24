@@ -622,12 +622,16 @@ impl Behavior for Budget {
         view: &View<'_, BudgetConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
-        let GuardRequest::Update { patch, after, .. } = request else {
-            return Ok(None);
+        // A restore's patch is an update of the row (#1360), but for its
+        // scopes: the delete gave back what was held through them.
+        let (patch, after, restores) = match request {
+            GuardRequest::Update { patch, after, .. } => (patch, after, false),
+            GuardRequest::Restore { patch, after } => (patch, after, true),
+            _ => return Ok(None),
         };
         let config = view.config();
         for (name, spec) in &config.meters {
-            let Some(scope) = &spec.scope else {
+            let Some(scope) = spec.scope.as_ref().filter(|_| !restores) else {
                 continue;
             };
             if !patch.contains_key(&scope.field)
@@ -705,22 +709,34 @@ impl Behavior for Budget {
     }
 
     // A delete passes everything the row reserved back to where it is held,
-    // and the scope reads the row as gone; a Lease operation or deadline
-    // settles what a lease that is no longer the active one reserved.
+    // and the scope reads the row as gone; a scope deleted already, before
+    // it or in the same command (Tree), passed all it held on when it went.
+    // A restore reserves up the chain again (#1360). A Lease operation or
+    // deadline settles what a lease that is no longer the active one
+    // reserved.
     fn after_change(&self, cx: &Cx<'_, BudgetConfig>, change: &Change<'_>) -> Hook<()> {
         match change {
             Change::Delete => {
                 for row in cx.sub_rows(METERS)? {
                     let meter = Meter::of(&row);
-                    if meter.reserved > 0 {
+                    let Some(scope) = meter.scope.as_ref().filter(|_| meter.reserved > 0) else {
+                        continue;
+                    };
+                    if cx.row_of(&scope.type_name, &scope.key)?.is_some() {
                         pass_up(
                             cx,
                             &row.key,
                             "settleFor",
                             &[("amount", meter.reserved)],
-                            meter.scope.as_ref(),
+                            Some(scope),
                         )?;
                     }
+                }
+                Ok(())
+            }
+            Change::Restore { .. } => {
+                for name in cx.config().names() {
+                    reserve_again(cx, name)?;
                 }
                 Ok(())
             }
@@ -1358,6 +1374,102 @@ fn take(
         scope.as_ref(),
     )?;
     Ok(row)
+}
+
+// reserve_again brings a restored row's reservation of a meter back
+// (#1360). Its delete gave all of it back up the chain and kept the row's
+// own account of it. What it holds for the rows inside it comes back for
+// those that still draw on it, at most what each has reserved; its own
+// reservation does too, but for one made under a lease, which its delete
+// ended. The scope the row points at now then holds the total again: it
+// refuses over_limit when that no longer fits, and so the restore. A row
+// restored in one command with its scope finds the scope holding what it
+// held, and moves only the difference.
+fn reserve_again(cx: &Cx<'_, BudgetConfig>, meter: &str) -> Hook<()> {
+    if !cx.sub_rows(METERS)?.iter().any(|row| row.key == meter) {
+        return Ok(());
+    }
+    let spec = spec_of(cx, meter)?;
+    let row = load(cx, meter)?;
+    let mut held = 0;
+    for hold_row in cx.sub_rows(HOLDS)? {
+        let text = |name: &str| hold_row.value(name).and_then(Value::as_str);
+        if text("meter") != Some(meter) {
+            continue;
+        }
+        let inner = Target {
+            type_name: text("innerType").unwrap_or_default().to_owned(),
+            key: text("innerKey").unwrap_or_default().to_owned(),
+        };
+        let amount = hold_row.value("amount").and_then(integer).unwrap_or(0);
+        let still = if draws_here(cx, meter, &inner)? {
+            inner_reserved(cx, meter, &inner)?.min(amount)
+        } else {
+            0
+        };
+        if still != amount {
+            hold(cx, meter, &inner, still)?;
+        }
+        held += still;
+    }
+    let own = if cx.config().lease.is_some() {
+        0
+    } else {
+        row.reservation
+    };
+    let reserved = own + held;
+    let scope = scope_of(cx, spec);
+    let mut values = vec![
+        ("reserved", Value::from(reserved)),
+        ("reservation", Value::from(own)),
+        (
+            "scopeType",
+            scope
+                .as_ref()
+                .map_or(Value::Null, |scope| Value::from(scope.type_name.as_str())),
+        ),
+        (
+            "scopeKey",
+            scope
+                .as_ref()
+                .map_or(Value::Null, |scope| Value::from(scope.key.as_str())),
+        ),
+    ];
+    if own == 0 {
+        values.push(("token", Value::Null));
+    }
+    save(cx, meter, &values)?;
+    let Some(scope) = &scope else {
+        return Ok(());
+    };
+    let there = held_at(cx, meter, scope)?;
+    let (operation, amount) = if reserved > there {
+        ("reserveFor", reserved - there)
+    } else if reserved < there {
+        ("settleFor", there - reserved)
+    } else {
+        return Ok(());
+    };
+    pass_up(cx, meter, operation, &[("amount", amount)], Some(scope))?;
+    Ok(())
+}
+
+// held_at is what a scope holds of a meter for this row, as the run has it.
+fn held_at(cx: &Cx<'_, BudgetConfig>, meter: &str, scope: &Target) -> Hook<i64> {
+    let use_id = budget_use(cx, &scope.type_name)?;
+    let key = hold_key(
+        meter,
+        &Target {
+            type_name: cx.type_name().to_owned(),
+            key: cx.key().unwrap_or_default().to_owned(),
+        },
+    );
+    Ok(cx
+        .sub_rows_of(&scope.type_name, &scope.key, &use_id, HOLDS)?
+        .iter()
+        .find(|row| row.key == key)
+        .and_then(|row| row.value("amount").and_then(integer))
+        .unwrap_or(0))
 }
 
 // release releases an amount of reserved here, and passes it on to the

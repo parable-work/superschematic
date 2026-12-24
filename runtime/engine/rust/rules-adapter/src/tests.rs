@@ -2574,6 +2574,61 @@ fn a_soft_delete_stamps_the_live_row_held_to_its_version_in_place_of_deleting_it
 }
 
 #[test]
+fn a_restore_clears_the_stamp_of_the_deleted_row_held_to_its_version_and_stamps_a_patch() {
+    let core = workflow();
+    let layout = Layout::new([Table {
+        live: Some(crate::Live {
+            column: "deleted_at".into(),
+        }),
+        ..order_table()
+    }]);
+    let host = Host::new(&core, &layout);
+    let restore = |patch: Value, own_columns: Option<Value>| {
+        let store = MemoryStore::new(Dialect::Postgres, Some(draft_row()));
+        let options = ExecuteOptions {
+            own_columns: own_columns.map(own),
+            now_columns: vec!["updated_at".into()],
+            restore: crate::RestoreColumns {
+                clear: vec!["deleted_by".into()],
+                stamp: own(json!({"updated_by": "u1"})),
+            },
+            ..ExecuteOptions::default()
+        };
+        let patch = own(patch);
+        block(run::run_restore(
+            &host,
+            &store,
+            "Order",
+            KEY,
+            patch,
+            alice(),
+            &options,
+        ))
+        .expect("restored");
+        assert!(store.queries()[0]
+            .0
+            .ends_with(r#"WHERE "id" = $1 AND "deleted_at" IS NOT NULL"#));
+        store.applied()
+    };
+    // No patch: the row is as its delete found it.
+    assert_eq!(
+        restore(json!({}), Some(json!({}))),
+        [[write(
+            r#"UPDATE "order" SET "deleted_at" = NULL, "deleted_by" = NULL, "_version" = "_version" + 1 WHERE "id" = $1 AND "_version" = $2 AND "deleted_at" IS NOT NULL"#,
+            vec![text(KEY_COLUMN), Bind::Int(1)]
+        )]]
+    );
+    // A patch binds as its caller encoded it and is an update's too.
+    assert_eq!(
+        restore(json!({"title": "Two"}), Some(json!({"title": "encoded"}))),
+        [[write(
+            r#"UPDATE "order" SET "title" = $1, "updated_by" = $2, "updated_at" = statement_timestamp(), "deleted_at" = NULL, "deleted_by" = NULL, "_version" = "_version" + 1 WHERE "id" = $3 AND "_version" = $4 AND "deleted_at" IS NOT NULL"#,
+            vec![text("encoded"), text("u1"), text(KEY_COLUMN), Bind::Int(1)]
+        )]]
+    );
+}
+
+#[test]
 fn a_key_that_is_no_uuid_for_a_uuid_keyed_table_is_the_callers_400() {
     // A row key the caller gives that is no UUID, hyphenated or base62, is
     // refused as the caller's argument, worded as Go's and TypeScript's
@@ -3107,7 +3162,8 @@ fn a_row_a_change_finds_gone_has_its_deadlines_and_sub_table_rows_deleted_unless
         executed.changes.rows,
         [RowWrite::Gone {
             type_name: "Probe".into(),
-            key: KEY.into()
+            key: KEY.into(),
+            keeps: Vec::new(),
         }]
     );
     let any = |text: &str| Statement {
@@ -3402,7 +3458,7 @@ fn neighbor(store: &MemoryStore, params: Value) -> Result<Value, Error> {
 /// bytes and then by key. The column is compared as it is, under the
 /// collation an Ordered position's column and its index are laid out with,
 /// so the index answers it. Under a lock on a store that fences its reads
-/// it is refused, since no check holds that no row came between.
+/// the unit checks that the same read still answers the same (#1360).
 #[test]
 fn a_neighbor_read_selects_the_one_row_past_a_value_in_its_columns_order() {
     let probe = r#"to_jsonb("id") AS k, to_jsonb("title") AS c0, to_jsonb("at") AS c1, to_jsonb("owner_id") AS c2, to_jsonb("done") AS c3, to_jsonb("data") AS c4, to_jsonb("toy_seen") AS c5, "_version" AS v FROM "probe""#;
@@ -3470,19 +3526,44 @@ fn a_neighbor_read_selects_the_one_row_past_a_value_in_its_columns_order() {
         )
     );
 
-    // Under a lock, on a store that fences its reads, it is refused.
+    // Under a lock, on a store that fences its reads, the unit checks that
+    // the same read still finds the same row, or still none.
+    let read = r#"FROM "probe" WHERE "deleted_at" IS NULL AND "toy_seen" COLLATE BINARY > ?1 ORDER BY "toy_seen" COLLATE BINARY ASC, "id" LIMIT 1"#;
+    let asked = json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after", "lock": true});
+    let own = Statement::check(
+        r#"EXISTS (SELECT 1 FROM "order" WHERE "id" = ?1 AND "_version" = ?2)"#.to_owned(),
+        vec![text(KEY_COLUMN), Bind::Int(1)],
+    );
+    for (rows, check, values) in [
+        (
+            Vec::new(),
+            format!("NOT EXISTS (SELECT 1 {read})"),
+            vec![text("V")],
+        ),
+        (
+            vec![linked_row(2)],
+            format!(
+                r#"EXISTS (SELECT 1 FROM (SELECT "id" AS k, "_version" AS v {read}) AS n WHERE n.k = ?2 AND n.v = ?3)"#
+            ),
+            vec![
+                text("V"),
+                text("00000000-0000-0000-0000-000000000002"),
+                Bind::Int(1),
+            ],
+        ),
+    ] {
+        let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
+            .fenced()
+            .responding(r#"SELECT "id" AS k"#, rows);
+        neighbor(&fenced, asked.clone()).expect("read");
+        assert_eq!(
+            fenced.applied(),
+            [[own.clone(), Statement::check(check, values)]]
+        );
+    }
     let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
         .fenced()
         .responding(r#"SELECT "id" AS k"#, Vec::new());
-    assert_eq!(
-        refusal(neighbor(
-            &fenced,
-            json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after", "lock": true})
-        )),
-        Refusal::internal(
-            "rules: a neighbor read under a lock of rows of Probe cannot be checked when the command writes on a store that holds no lock (D103)"
-        )
-    );
     // With no lock it is read once and held by no check, as on any store.
     assert_eq!(
         neighbor(
@@ -3990,7 +4071,7 @@ fn the_callers_preconditions_reach_the_command_and_its_uses_guard_and_a_malforme
     );
     assert_eq!(
         refused.message,
-        "preconditions of Order: a create takes no preconditions: an update, a delete or an operation of a row presents them"
+        "preconditions of Order: a create takes no preconditions: an update, a delete, a restore or an operation of a row presents them"
     );
     let prepared = block(run::prepare_create(
         &host,

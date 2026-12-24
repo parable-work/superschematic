@@ -18,7 +18,7 @@ database's orm.ts, with no implementation method. The route runs every
 step an implemented route runs (the service step, the end-user step and
 the permission check among them) and decodes the request as an implemented
 route's is; the handler then does what the operation's kind says, a read,
-a list, a create, an update or a delete, and answers the row's view: the
+a list, a create, an update, a delete or a restore, and answers the row's view: the
 members the operation's result lists, each the row's member of the same
 name, and nothing else of the row.
 
@@ -87,7 +87,7 @@ whichever copy of the runtime or the driver threw it.
 const DEFAULT_TABLE_OPERATION_MAX = 500;
 
 /** What a table operation does, which its HTTP method and shape decide (ir.TableOperationKinds). */
-export type TableOperationKind = 'read' | 'list' | 'create' | 'update' | 'upsert' | 'delete' | 'merge' | 'add' | 'remove';
+export type TableOperationKind = 'read' | 'list' | 'create' | 'update' | 'upsert' | 'delete' | 'merge' | 'restore' | 'add' | 'remove';
 
 /**
  * One nested view a table operation's result loads through a to-one or
@@ -167,7 +167,7 @@ export interface TableOperation {
    * the rows the caller may not read. A value the read leaves out is null.
    */
   readonly computed?: Readonly<Record<string, string>>;
-  /** The members of a create's and an update's body, each the row's member it sets. */
+  /** The members of a create's, an update's and a restore's body, each the row's member it sets. Absent for a restore that takes none. */
   readonly body?: readonly string[];
   /** A list's SearchQuery argument (D62), by its query parameter. */
   readonly search?: string;
@@ -217,6 +217,8 @@ export interface TableOperation {
   readonly max?: number;
   /** Nested views loaded through to-one and one-to-many relations via ORM include (D90, #679). */
   readonly include?: Readonly<Record<string, TableInclude>>;
+  /** True for a list of the table's soft-deleted rows (#1360), the last deleted first unless the request sorts them. */
+  readonly deleted?: boolean;
 }
 
 /** The request a table operation's handler takes: what the route decoded of it. */
@@ -256,10 +258,11 @@ interface ColumnShape {
 
 /**
  * A table's repository, as the handlers run it, with the definition it
- * holds, the mergeInto of a Mergeable table (D147), and the repositories of
+ * holds, the mergeInto of a Mergeable table (D147), the restore of one that
+ * keeps its deleted rows (#1360), and the repositories of
  * the ORM's tables, by member, which a path through a relation steps to.
  */
-type RepositoryShape = Pick<PlainRepository<Row>, 'def' | 'findOne' | 'findPage' | 'createOne' | 'createMany' | 'updateOne' | 'updateOneIfVersion' | 'upsertOne' | 'deleteOne' | 'deleteOneIfVersion'> &
+type RepositoryShape = Pick<PlainRepository<Row>, 'def' | 'findOne' | 'findPage' | 'createOne' | 'createMany' | 'updateOne' | 'updateOneIfVersion' | 'upsertOne' | 'deleteOne' | 'deleteOneIfVersion' | 'restore'> &
   Partial<Pick<MergeableRepository<unknown>, 'mergeInto'>> & { readonly peers?: Readonly<Record<string, RepositoryShape>> };
 
 /** A Workflow's operations on a repository, under the field's member (orm.ts's UseOperations): what a create that names a starting state runs. */
@@ -549,7 +552,7 @@ function refusalOf(
       // A delete breaks a foreign key only from the other side: a row of
       // another table still points at this one.
       if (operation.kind === 'delete') return conflict(`${operation.type} is still referenced`, { cause: error });
-      if (operation.kind !== 'create' && operation.kind !== 'update' && operation.kind !== 'upsert') return error;
+      if (operation.kind !== 'create' && operation.kind !== 'update' && operation.kind !== 'upsert' && operation.kind !== 'restore') return error;
       for (const column of violatedColumns(failed.detail, columns, tenantColumn) ?? []) {
         const related = column.relation ?? 'row';
         if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
@@ -993,7 +996,25 @@ function parentsOf(operation: TableOperation, request: TableRequest): Values {
  * 404: a row that names another caller is not told apart from one that is
  * not there.
  */
-async function liveRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, withInclude = false): Promise<Row> {
+function liveRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, withInclude = false): Promise<Row> {
+  return keyedRow(repository, operation, ctx, request, withInclude, false);
+}
+
+/**
+ * The soft-deleted row a restore's path names (#1360), held as liveRow
+ * holds the live one, and the 404 for a key that holds a live row. It is
+ * asked for by its deletedAt, not by deletedOnly, which leaves out the rows
+ * a Tree's delete took along with another: a caller may restore one of
+ * those by its key.
+ */
+function deletedRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<Row> {
+  if (!repository.restore || !repository.def?.softDelete) {
+    throw new Error(`table operation: ${operation.type}'s repository has no restore: its table keeps no deleted rows; rebuild the database's types`);
+  }
+  return keyedRow(repository, operation, ctx, request, false, true);
+}
+
+async function keyedRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, withInclude: boolean, deleted: boolean): Promise<Row> {
   const key = operation.key;
   if (key === undefined) throw new Error(`table operation: a ${operation.kind} of ${operation.type} names no key`);
   const reach = reachOf(operation, repository, ctx);
@@ -1002,9 +1023,11 @@ async function liveRow(repository: RepositoryShape, operation: TableOperation, c
   const where = {
     ...parentsOf(operation, request),
     [key]: { eq: request.path[key] },
+    ...(deleted ? { deletedAt: { isNull: false } } : {}),
     ...(reach === undefined ? {} : { allOf: [reach] }),
   };
-  const row = include !== undefined ? await repository.findOne(where, { include }) : await repository.findOne(where);
+  const options = { ...(include !== undefined ? { include } : {}), ...(deleted ? { includeDeleted: true } : {}) };
+  const row = Object.keys(options).length > 0 ? await repository.findOne(where, options) : await repository.findOne(where);
   if (row === null) throw notFound(`${operation.type} not found`);
   return row;
 }
@@ -1213,7 +1236,9 @@ function pathTo(operation: TableOperation, repository: RepositoryShape, name: st
  * argument that
  * holds text, whose search fields hold each of its words (D62); the page
  * holds the request's limit of them in its sort's order, the repository's
- * own, by key, without one, after the request's cursor. A cursor is the
+ * own, by key, without one, after the request's cursor. A list of deleted
+ * rows (#1360) holds the soft-deleted ones in the live ones' place, the last
+ * deleted first. A cursor is the
  * repository's page key, as encodeCursor writes it; one that names no row
  * of the order is the refused-cursor 400. The router binds a sorted page's
  * next to its sort as it binds an implementation's (bindPage).
@@ -1262,6 +1287,7 @@ export function tableList(
       ...(sortOption !== undefined ? { sort: sortOption } : {}),
       ...(after !== undefined ? { after } : {}),
       ...(include !== undefined ? { include } : {}),
+      ...(operation.deleted ? { deletedOnly: true } : {}),
     });
     return {
       items: await viewsOf(operation, repository, found.rows, ctx, tx),
@@ -1401,6 +1427,37 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
 }
 
 /**
+ * The members a body sets on a row that is there, an update's or a
+ * restore's (#1360): one the request left out is absent, and one that is
+ * null for a column that may not be is the 400 at that member, validator
+ * required.
+ */
+function patchOf(operation: TableOperation, columns: readonly ColumnShape[], request: TableRequest): Values {
+  const body = bodyOf(operation, request);
+  const patch: Values = {};
+  for (const member of operation.body ?? []) {
+    if (!Object.hasOwn(body, member) || body[member] === undefined) continue;
+    if (body[member] === null && columns.find(column => column.name === member)?.required) {
+      throw memberRefusal(member, 'required', 'required field', undefined);
+    }
+    patch[member] = body[member];
+  }
+  return patch;
+}
+
+/** Refuses a patch that moves a @stateMachine field of row where its machine does not (D118), 409 naming both states. */
+function refuseMoves(operation: TableOperation, row: Row, patch: Values): void {
+  for (const [member, canTransition] of Object.entries(operation.transitions ?? {})) {
+    if (!Object.hasOwn(patch, member)) continue;
+    const from = row[member] ?? null;
+    const to = patch[member] ?? null;
+    if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
+      throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
+    }
+  }
+}
+
+/**
  * An update (D106): of the live row under the path's key and parents, 404
  * without one, the members the body sets. A member the request left out
  * leaves its column as it is; one that is null sets a column that may be
@@ -1412,7 +1469,6 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
     const requestedVersion = expectedVersionOf(ctx, request);
     const row = await liveRow(repository, operation, ctx, request, true);
-    const body = bodyOf(operation, request);
     const columns = columnsOf(repository);
     const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
     if (requestedVersion !== undefined) {
@@ -1423,25 +1479,9 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
         throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
       }
     }
-    const update: Values = {};
-    for (const member of operation.body ?? []) {
-      if (!Object.hasOwn(body, member) || body[member] === undefined) continue;
-      if (body[member] === null && columns.find(column => column.name === member)?.required) {
-        throw memberRefusal(member, 'required', 'required field', undefined);
-      }
-      update[member] = body[member];
-    }
+    const update = patchOf(operation, columns, request);
     if (Object.keys(update).length === 0) return (await viewsOf(operation, repository, [row], ctx, tx))[0];
-    if (operation.transitions) {
-      for (const [member, canTransition] of Object.entries(operation.transitions)) {
-        if (!Object.hasOwn(update, member)) continue;
-        const from = row[member] ?? null;
-        const to = update[member] ?? null;
-        if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
-          throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
-        }
-      }
-    }
+    refuseMoves(operation, row, update);
     const expectedVersion = requestedVersion ?? (hasVersion ? (row._version as number) : undefined);
     let updated: Row;
     try {
@@ -1604,6 +1644,61 @@ export function tableDelete(orm: object, operation: TableOperation, ctx: Request
 }
 
 /**
+ * What a restore runs on (#1360): the deleted row of the path's key, the
+ * patch its body sets, if it takes one, held to the row's columns and state
+ * machines, and the version the write is fenced on, If-Match's or the one
+ * the row was read at.
+ */
+async function restoring(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<{ row: Row; patch: Values; expectedVersion: number | undefined }> {
+  const requestedVersion = expectedVersionOf(ctx, request);
+  const row = await deletedRow(repository, operation, ctx, request);
+  const columns = columnsOf(repository);
+  const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
+  if (requestedVersion !== undefined) {
+    if (!hasVersion) throw badRequest(`${operation.type} does not support version-fenced restores`);
+    if (row._version !== requestedVersion) throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
+  }
+  const patch = operation.body === undefined ? {} : patchOf(operation, columns, request);
+  refuseMoves(operation, row, patch);
+  return { row, patch, expectedVersion: requestedVersion ?? (hasVersion ? (row._version as number) : undefined) };
+}
+
+/**
+ * A restore (#1360): the soft-deleted row under the path's key and parents
+ * is live again, with the members its body sets when it takes one, through
+ * the repository's restore, which holds the caller to what a delete does
+ * and the patch to what an update does. 404 for a key that holds no
+ * deleted row, a live row's among them, and for one the row rule or the
+ * caller's audience hides. It answers the view of the row as it is live.
+ */
+export function tableRestore(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
+    const { row, patch, expectedVersion } = await restoring(repository, operation, ctx, request);
+    const columns = columnsOf(repository);
+    let restored: Row;
+    try {
+      restored = await repository.restore!(row[operation.key!], patch, expectedVersion !== undefined ? { expectedVersion } : {});
+    } catch (error) {
+      await probeForeignKeys(operation, columns, tx, patch, error);
+      throw error;
+    }
+    const hydrated = await hydrateWrittenRow(repository, operation, columns, restored);
+    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
+  });
+}
+
+/**
+ * Dry-run pre-check for tableRestore (D98, #1360): the deleted row exists,
+ * is reachable by the caller and matches the optional `_version` fence, and
+ * the patch sets what it may, without writing.
+ */
+export async function tableRestoreCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, request, async repository => {
+    await restoring(repository, operation, ctx, request);
+  });
+}
+
+/**
  * Dry-run pre-check for tableUpdate (D98, #675, #679): reads the target row as
  * the caller (enforcing existence, parent scope, @audience, and row rules),
  * verifies optional `_version` fencing, checks required-field null writes, and
@@ -1623,25 +1718,8 @@ export async function tableUpdateCheck(orm: object, operation: TableOperation, c
         throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
       }
     }
-    const body = bodyOf(operation, request);
-    const update: Values = {};
-    for (const member of operation.body ?? []) {
-      if (!Object.hasOwn(body, member) || body[member] === undefined) continue;
-      if (body[member] === null && columns.find(column => column.name === member)?.required) {
-        throw memberRefusal(member, 'required', 'required field', undefined);
-      }
-      update[member] = body[member];
-    }
-    if (operation.transitions) {
-      for (const [member, canTransition] of Object.entries(operation.transitions)) {
-        if (!Object.hasOwn(update, member)) continue;
-        const from = row[member] ?? null;
-        const to = update[member] ?? null;
-        if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
-          throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
-        }
-      }
-    }
+    const update = patchOf(operation, columns, request);
+    refuseMoves(operation, row, update);
   });
 }
 

@@ -940,6 +940,7 @@ export interface OperationSetMCP {
   merge?: string;
   read?: string;
   reads?: string;
+  restore?: string;
   update?: string;
   writes?: string;
 }
@@ -1272,6 +1273,7 @@ export interface TableOperation {
   behaviors?: string[];
   by?: string[];
   database?: string;
+  deleted?: boolean;
   export?: boolean;
   include?: TableOperationInclude[];
   input?: string;

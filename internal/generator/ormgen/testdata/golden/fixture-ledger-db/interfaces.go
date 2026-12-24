@@ -67,6 +67,7 @@ type EntryRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *EntryFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *EntryUpdate) (*types.Entry, error)
 }
 
 // ReadOnlyDatabaseInterface is the reads of a database (D150): each
@@ -394,6 +395,10 @@ func (r *NoOpEntryRepository) DeleteMany(_ context.Context, _ *EntryFilter) (int
 
 func (r *NoOpEntryRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpEntryRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *EntryUpdate) (*types.Entry, error) {
+	return nil, ErrNotFound
 }
 
 var (

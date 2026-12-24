@@ -1,0 +1,2284 @@
+{
+  "file": "core-tree",
+  "source": "runtime/engine/testdata/rules/scenarios/core-tree.json",
+  "behaviors": [
+    "Workflow",
+    "Reactions",
+    "Constants",
+    "StateRules",
+    "Approvals",
+    "Timers",
+    "Lease",
+    "Presence",
+    "Budget",
+    "Retries",
+    "Seats",
+    "Reconcile",
+    "Schedules",
+    "Pool",
+    "Rollups",
+    "Dependencies",
+    "Numbering",
+    "Revisions",
+    "Comments",
+    "Derived",
+    "Provenance",
+    "Stock",
+    "Holds",
+    "Calendar",
+    "Payments",
+    "Recurrence",
+    "Blueprint",
+    "Aliased",
+    "Moderation",
+    "Collaborative",
+    "ServiceClock",
+    "Checklist",
+    "Evidence",
+    "Waitlist",
+    "EffectiveDates",
+    "ExternalAction",
+    "Formulas",
+    "Ordered",
+    "Tree"
+  ],
+  "scenarios": [
+    {
+      "name": "Tree > rows under one another: a move under a row below is refused, one beside a row or last writes the place, and one that changes nothing writes nothing; the rows above and below; a copy and a delete take the rows below along",
+      "clock": {
+        "fixed": 1772323200000
+      },
+      "types": [
+        {
+          "name": "Page",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "size",
+              "type": "number"
+            },
+            {
+              "name": "parentId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Page",
+              "uses": [
+                {
+                  "behavior": "Ordered",
+                  "config": {
+                    "within": "parent"
+                  },
+                  "anchor": {
+                    "field": "rank"
+                  }
+                },
+                {
+                  "behavior": "Tree",
+                  "config": {
+                    "parent": "parent",
+                    "order": "rank",
+                    "label": "title",
+                    "maxDepth": 4
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "size",
+                  "type": "number"
+                },
+                {
+                  "name": "parentId",
+                  "type": "string",
+                  "relation": {
+                    "name": "parent",
+                    "type": "Page"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page",
+            "uses": [
+              {
+                "behavior": "Ordered",
+                "config": {
+                  "within": "parent"
+                },
+                "anchor": {
+                  "field": "rank"
+                }
+              },
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "parent",
+                  "order": "rank",
+                  "label": "title",
+                  "maxDepth": 4
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              },
+              {
+                "name": "parentId",
+                "type": "string",
+                "relation": {
+                  "name": "parent",
+                  "type": "Page"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page",
+            "uses": [
+              {
+                "behavior": "Ordered",
+                "config": {
+                  "within": "parent"
+                },
+                "anchor": {
+                  "field": "rank"
+                }
+              },
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "parent",
+                  "order": "rank",
+                  "label": "title",
+                  "maxDepth": 4
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              },
+              {
+                "name": "parentId",
+                "type": "string",
+                "relation": {
+                  "name": "parent",
+                  "type": "Page"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200100,
+            "action": {
+              "kind": "create",
+              "id": "p1",
+              "own": {
+                "title": "Handbook"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "p1",
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200200,
+            "action": {
+              "kind": "create",
+              "id": "p2",
+              "own": {
+                "title": "Leave",
+                "parentId": "p1"
+              },
+              "params": {}
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "key": "p2",
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p1"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200300,
+            "action": {
+              "kind": "create",
+              "id": "p3",
+              "own": {
+                "title": "Travel",
+                "parentId": "p1"
+              },
+              "params": {}
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "key": "p3",
+            "row": {
+              "own": {
+                "title": "Travel",
+                "parentId": "p1"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V0001"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200400,
+            "action": {
+              "kind": "create",
+              "id": "p4",
+              "own": {
+                "title": "Trains",
+                "parentId": "p3"
+              },
+              "params": {}
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "key": "p4",
+            "row": {
+              "own": {
+                "title": "Trains",
+                "parentId": "p3"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200500,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "p4"
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Tree vetoes update of Page p1: Page p4 is the row itself or below it: a row cannot be under itself",
+              "details": {
+                "behavior": "Tree",
+                "action": "update",
+                "reason": "Page p4 is the row itself or below it: a row cannot be under itself",
+                "vetoCode": "cycle"
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200600,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "p1"
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Tree vetoes update of Page p1: Page p1 is the row itself or below it: a row cannot be under itself",
+              "details": {
+                "behavior": "Tree",
+                "action": "update",
+                "reason": "Page p1 is the row itself or below it: a row cannot be under itself",
+                "vetoCode": "cycle"
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200700,
+            "action": {
+              "kind": "operation",
+              "key": "p4",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "p1",
+                "before": "p3"
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "parent": "p1",
+              "position": "V0000V"
+            },
+            "row": {
+              "own": {
+                "title": "Trains",
+                "parentId": "p1"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V0000V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200900,
+            "action": {
+              "kind": "operation",
+              "key": "p4",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "p1"
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "result": {
+              "parent": "p1",
+              "position": "V0000V"
+            },
+            "row": {
+              "own": {
+                "title": "Trains",
+                "parentId": "p1"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V0000V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201000,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "p4"
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "result": {
+              "parent": "p4",
+              "position": "V"
+            },
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p4"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201100,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "ancestors",
+              "params": {}
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "result": {
+              "ancestors": [
+                {
+                  "id": "p1",
+                  "label": "Handbook"
+                },
+                {
+                  "id": "p4",
+                  "label": "Trains"
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p4"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201200,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Tree",
+              "operation": "subtree",
+              "params": {
+                "limit": 2
+              }
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "result": {
+              "rows": [
+                {
+                  "id": "p3",
+                  "label": "Travel",
+                  "depth": 1,
+                  "position": "V0001",
+                  "parent": "p1"
+                },
+                {
+                  "id": "p4",
+                  "label": "Trains",
+                  "depth": 1,
+                  "position": "V0000V",
+                  "parent": "p1"
+                }
+              ],
+              "next": "1:p4"
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201300,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Tree",
+              "operation": "subtree",
+              "params": {
+                "limit": 2,
+                "after": "1:p4"
+              }
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "result": {
+              "rows": [
+                {
+                  "id": "p2",
+                  "label": "Leave",
+                  "depth": 2,
+                  "position": "V",
+                  "parent": "p4"
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201400,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Tree",
+              "operation": "subtree",
+              "params": {
+                "depth": 1
+              }
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "result": {
+              "rows": [
+                {
+                  "id": "p3",
+                  "label": "Travel",
+                  "depth": 1,
+                  "position": "V0001",
+                  "parent": "p1"
+                },
+                {
+                  "id": "p4",
+                  "label": "Trains",
+                  "depth": 1,
+                  "position": "V0000V",
+                  "parent": "p1"
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 18,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201500,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "nope"
+              }
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "refused": {
+              "code": "not_found",
+              "status": 404,
+              "class": "EngineError",
+              "message": "Page nope not found"
+            },
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p4"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 19,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201600,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": null,
+                "before": "p3"
+              }
+            },
+            "request": "request-15"
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_argument",
+              "status": 400,
+              "class": "EngineError",
+              "message": "moveBefore: Page p3 is of another parent: rows are ordered within one"
+            },
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p4"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 20,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201700,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": null,
+                "before": "p3",
+                "after": "p1"
+              }
+            },
+            "request": "request-16"
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_argument",
+              "status": 400,
+              "class": "EngineError",
+              "message": "moveTo: it takes before or after, not both"
+            },
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p4"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 21,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201800,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Tree",
+              "operation": "copy",
+              "params": {
+                "deep": true
+              }
+            },
+            "request": "request-17"
+          },
+          "expect": {
+            "result": {
+              "id": "6pX3wMfCuObGWn5ul8SBa7",
+              "copied": 4
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "others": [
+              {
+                "type": "Page",
+                "key": "6pX3wMfCuObGWn5ul8SBa7",
+                "row": {
+                  "own": {
+                    "title": "Handbook"
+                  },
+                  "owned": {
+                    "rank": {
+                      "position": "V0001"
+                    }
+                  }
+                }
+              },
+              {
+                "type": "Page",
+                "key": "ajIwFhTTauptC0smwluFo",
+                "row": {
+                  "own": {
+                    "title": "Trains",
+                    "parentId": "6pX3wMfCuObGWn5ul8SBa7"
+                  },
+                  "owned": {
+                    "rank": {
+                      "position": "V"
+                    }
+                  }
+                }
+              },
+              {
+                "type": "Page",
+                "key": "4CA6KU0QZ5eIra6eQGplIk",
+                "row": {
+                  "own": {
+                    "title": "Travel",
+                    "parentId": "6pX3wMfCuObGWn5ul8SBa7"
+                  },
+                  "owned": {
+                    "rank": {
+                      "position": "V0001"
+                    }
+                  }
+                }
+              },
+              {
+                "type": "Page",
+                "key": "3CPXilvsmFTBhB2scVkACJ",
+                "row": {
+                  "own": {
+                    "title": "Leave",
+                    "parentId": "ajIwFhTTauptC0smwluFo"
+                  },
+                  "owned": {
+                    "rank": {
+                      "position": "V"
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 23,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323202000,
+            "action": {
+              "kind": "operation",
+              "key": "6pX3wMfCuObGWn5ul8SBa7",
+              "useId": "Tree",
+              "operation": "subtree",
+              "params": {}
+            },
+            "request": "request-18"
+          },
+          "expect": {
+            "result": {
+              "rows": [
+                {
+                  "id": "4CA6KU0QZ5eIra6eQGplIk",
+                  "label": "Travel",
+                  "depth": 1,
+                  "position": "V0001",
+                  "parent": "6pX3wMfCuObGWn5ul8SBa7"
+                },
+                {
+                  "id": "ajIwFhTTauptC0smwluFo",
+                  "label": "Trains",
+                  "depth": 1,
+                  "position": "V",
+                  "parent": "6pX3wMfCuObGWn5ul8SBa7"
+                },
+                {
+                  "id": "3CPXilvsmFTBhB2scVkACJ",
+                  "label": "Leave",
+                  "depth": 2,
+                  "position": "V",
+                  "parent": "ajIwFhTTauptC0smwluFo"
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "title": "Handbook"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V0001"
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 24,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323202100,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "copy",
+              "params": {
+                "parent": null,
+                "before": "p1"
+              }
+            },
+            "request": "request-19"
+          },
+          "expect": {
+            "result": {
+              "id": "1l89cuDfTnUMmdBdUencsp",
+              "copied": 1
+            },
+            "row": {
+              "own": {
+                "title": "Leave",
+                "parentId": "p4"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V"
+                }
+              }
+            },
+            "others": [
+              {
+                "type": "Page",
+                "key": "1l89cuDfTnUMmdBdUencsp",
+                "row": {
+                  "own": {
+                    "title": "Leave"
+                  },
+                  "owned": {
+                    "rank": {
+                      "position": "F"
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 26,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323202300,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": null,
+                "after": "p1"
+              }
+            },
+            "request": "request-20"
+          },
+          "expect": {
+            "result": {
+              "parent": null,
+              "position": "V0000V"
+            },
+            "row": {
+              "own": {
+                "title": "Leave"
+              },
+              "owned": {
+                "rank": {
+                  "position": "V0000V"
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 27,
+          "call": "instances.delete",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323202400,
+            "action": {
+              "kind": "delete",
+              "key": "p1"
+            },
+            "request": "request-21"
+          },
+          "expect": {
+            "others": [
+              {
+                "type": "Page",
+                "key": "p4"
+              },
+              {
+                "type": "Page",
+                "key": "p3"
+              }
+            ]
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 11,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 22,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 25,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 28,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 29,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 30,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 31,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        }
+      ]
+    },
+    {
+      "name": "Tree > maxDepth holds a create and a move with what is below it, maxRows a delete and a copy; a type with no order and no label",
+      "clock": {
+        "fixed": 1772323200000
+      },
+      "types": [
+        {
+          "name": "Page",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "size",
+              "type": "number"
+            },
+            {
+              "name": "parentId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Page",
+              "uses": [
+                {
+                  "behavior": "Tree",
+                  "config": {
+                    "parent": "parent",
+                    "maxDepth": 2,
+                    "maxRows": 1
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "size",
+                  "type": "number"
+                },
+                {
+                  "name": "parentId",
+                  "type": "string",
+                  "relation": {
+                    "name": "parent",
+                    "type": "Page"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page",
+            "uses": [
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "parent",
+                  "maxDepth": 2,
+                  "maxRows": 1
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              },
+              {
+                "name": "parentId",
+                "type": "string",
+                "relation": {
+                  "name": "parent",
+                  "type": "Page"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page",
+            "uses": [
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "parent",
+                  "maxDepth": 2,
+                  "maxRows": 1
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              },
+              {
+                "name": "parentId",
+                "type": "string",
+                "relation": {
+                  "name": "parent",
+                  "type": "Page"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200100,
+            "action": {
+              "kind": "create",
+              "id": "a",
+              "own": {
+                "title": "A"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "a",
+            "row": {
+              "own": {
+                "title": "A"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200200,
+            "action": {
+              "kind": "create",
+              "id": "b",
+              "own": {
+                "title": "B",
+                "parentId": "a"
+              },
+              "params": {}
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "key": "b",
+            "row": {
+              "own": {
+                "title": "B",
+                "parentId": "a"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200300,
+            "action": {
+              "kind": "create",
+              "id": "c",
+              "own": {
+                "title": "C",
+                "parentId": "b"
+              },
+              "params": {}
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Tree vetoes create of Page c: it would be more than 2 levels deep, the most a tree of Page has",
+              "details": {
+                "behavior": "Tree",
+                "action": "create",
+                "reason": "it would be more than 2 levels deep, the most a tree of Page has",
+                "vetoCode": "too_deep",
+                "vetoDetails": {
+                  "maxDepth": 2
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200400,
+            "action": {
+              "kind": "create",
+              "id": "c",
+              "own": {
+                "title": "C"
+              },
+              "params": {}
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "key": "c",
+            "row": {
+              "own": {
+                "title": "C"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200500,
+            "action": {
+              "kind": "create",
+              "id": "d",
+              "own": {
+                "title": "D",
+                "parentId": "c"
+              },
+              "params": {}
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "key": "d",
+            "row": {
+              "own": {
+                "title": "D",
+                "parentId": "c"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200600,
+            "action": {
+              "kind": "operation",
+              "key": "c",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "a"
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Tree vetoes update of Page c: it would be more than 2 levels deep, the most a tree of Page has",
+              "details": {
+                "behavior": "Tree",
+                "action": "update",
+                "reason": "it would be more than 2 levels deep, the most a tree of Page has",
+                "vetoCode": "too_deep",
+                "vetoDetails": {
+                  "maxDepth": 2
+                }
+              }
+            },
+            "row": {
+              "own": {
+                "title": "C"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200700,
+            "action": {
+              "kind": "operation",
+              "key": "d",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": "a"
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "parent": "a"
+            },
+            "row": {
+              "own": {
+                "title": "D",
+                "parentId": "a"
+              },
+              "owned": {}
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200800,
+            "action": {
+              "kind": "operation",
+              "key": "d",
+              "useId": "Tree",
+              "operation": "ancestors",
+              "params": {}
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "result": {
+              "ancestors": [
+                {
+                  "id": "a"
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "title": "D",
+                "parentId": "a"
+              },
+              "owned": {}
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.delete",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200900,
+            "action": {
+              "kind": "delete",
+              "key": "a"
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Tree vetoes delete of Page a: more than 1 rows are below it, the most one delete takes: delete a part of them first",
+              "details": {
+                "behavior": "Tree",
+                "action": "delete",
+                "reason": "more than 1 rows are below it, the most one delete takes: delete a part of them first",
+                "vetoCode": "too_many",
+                "vetoDetails": {
+                  "maxRows": 1
+                }
+              }
+            },
+            "row": {
+              "own": {
+                "title": "A"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201000,
+            "action": {
+              "kind": "operation",
+              "key": "a",
+              "useId": "Tree",
+              "operation": "copy",
+              "params": {
+                "deep": true
+              }
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "refused": {
+              "code": "vetoed",
+              "status": 409,
+              "class": "BehaviorVetoError",
+              "message": "behavior Tree vetoes copy of Page a: the row and those below it are more than 1 rows, the most one copy makes",
+              "details": {
+                "behavior": "Tree",
+                "action": "copy",
+                "reason": "the row and those below it are more than 1 rows, the most one copy makes",
+                "vetoCode": "too_many",
+                "vetoDetails": {
+                  "maxRows": 1
+                }
+              }
+            },
+            "row": {
+              "own": {
+                "title": "A"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201100,
+            "action": {
+              "kind": "operation",
+              "key": "a",
+              "useId": "Tree",
+              "operation": "copy",
+              "params": {
+                "before": "c"
+              }
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_argument",
+              "status": 400,
+              "class": "EngineError",
+              "message": "copy: Page's Tree names no order, so its rows have no place among the rows of their parent"
+            },
+            "row": {
+              "own": {
+                "title": "A"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201200,
+            "action": {
+              "kind": "operation",
+              "key": "d",
+              "useId": "Tree",
+              "operation": "copy",
+              "params": {}
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "result": {
+              "id": "6EHs3DTzln6RY8gINy38xO",
+              "copied": 1
+            },
+            "row": {
+              "own": {
+                "title": "D",
+                "parentId": "a"
+              },
+              "owned": {}
+            },
+            "others": [
+              {
+                "type": "Page",
+                "key": "6EHs3DTzln6RY8gINy38xO",
+                "row": {
+                  "own": {
+                    "title": "D",
+                    "parentId": "a"
+                  },
+                  "owned": {}
+                }
+              }
+            ],
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201300,
+            "action": {
+              "kind": "operation",
+              "key": "b",
+              "useId": "Tree",
+              "operation": "moveTo",
+              "params": {
+                "parent": null
+              }
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "result": {
+              "parent": null
+            },
+            "row": {
+              "own": {
+                "title": "B"
+              },
+              "owned": {}
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "instances.delete",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323201400,
+            "action": {
+              "kind": "delete",
+              "key": "b"
+            },
+            "request": "request-14"
+          },
+          "expect": {}
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        }
+      ]
+    },
+    {
+      "name": "Tree > the define refusals",
+      "clock": {
+        "fixed": 1772323200000
+      },
+      "types": [],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page1",
+            "uses": [
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "above"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Page1: behavior Tree config: parent above is no to-one relation of Page1 to itself, so its rows have no tree",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Tree",
+                    "index": 0,
+                    "behavior": "Tree",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Page1: behavior Tree config: parent above is no to-one relation of Page1 to itself, so its rows have no tree"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page2",
+            "uses": [
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "title"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Page2: behavior Tree config: parent title is no to-one relation of Page2 to itself, so its rows have no tree",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Tree",
+                    "index": 0,
+                    "behavior": "Tree",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Page2: behavior Tree config: parent title is no to-one relation of Page2 to itself, so its rows have no tree"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 4,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page3",
+            "uses": [
+              {
+                "behavior": "Tree",
+                "config": {
+                  "parent": "parent",
+                  "maxDepth": 0
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Page3: behavior Tree config: /maxDepth: must be >= 1",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Tree",
+                    "index": 0,
+                    "behavior": "Tree",
+                    "kind": "schema",
+                    "path": "/config/maxDepth",
+                    "message": "must be >= 1"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 5,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Page4",
+            "uses": [
+              {
+                "behavior": "Tree",
+                "config": {
+                  "maxRows": 10
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "number"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Page4: behavior Tree config: must have required property 'parent'",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Tree",
+                    "index": 0,
+                    "behavior": "Tree",
+                    "kind": "schema",
+                    "path": "/config",
+                    "message": "must have required property 'parent'"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        }
+      ]
+    }
+  ]
+}

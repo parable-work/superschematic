@@ -144,6 +144,10 @@ func TestFiltersAreHeldToTheirListAndItem(t *testing.T) {
 			[]string{"Orders.listOrders: filter argument filter names OrderView.deletedBy, which says a row is deleted, and a list holds no deleted row to compare it on"}},
 		{"when a row was deleted", []string{"deletedAt"}, sourced,
 			[]string{"Orders.listOrders: filter argument filter names OrderView.deletedAt, which says a row is deleted, and a list holds no deleted row to compare it on"}},
+		{"who deleted a row, of a deleted list", []string{"deletedBy"}, func(op *ir.FieldDef, item *ir.TypeDef) {
+			sourced(op, item)
+			op.TableOperation = &ir.TableOperation{Deleted: true}
+		}, []string{"Orders.listOrders: filter argument filter names OrderView.deletedBy, which says when or by whom a row was deleted; a list of deleted rows is sorted by when, and filters by neither"}},
 		{"another kind written", []string{"status"}, func(op *ir.FieldDef, _ *ir.TypeDef) { op.Filter.Fields[0].Kind = "string" },
 			[]string{"Orders.listOrders: filter argument filter gives status the kind string, and OrderView.status is enum; leave the kind out, the loader fills it"}},
 		{"other operators written", []string{"status"}, func(op *ir.FieldDef, _ *ir.TypeDef) { op.Filter.Fields[0].Operators = []string{"eq", "contains"} },

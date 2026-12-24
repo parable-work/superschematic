@@ -1875,7 +1875,9 @@ pub const POSTGRES: &str = r#"{
         "softDeleteIfVersion": "UPDATE depot SET deleted_at = $1, revision = depot.revision + 1 WHERE id = $2 AND _version = $3 AND deleted_at IS NULL",
         "delete": "DELETE FROM depot WHERE id = $1",
         "deleteIfVersion": "DELETE FROM depot WHERE id = $1 AND _version = $2",
-        "version": "SELECT _version FROM depot WHERE id = $1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM depot WHERE id = $1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "depot.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "fences": [
@@ -2706,7 +2708,9 @@ pub const SQLITE: &str = r#"{
         "softDeleteIfVersion": "UPDATE depot SET deleted_at = ?1, revision = depot.revision + 1 WHERE id = ?2 AND _version = ?3 AND deleted_at IS NULL",
         "delete": "DELETE FROM depot WHERE id = ?1",
         "deleteIfVersion": "DELETE FROM depot WHERE id = ?1 AND _version = ?2",
-        "version": "SELECT _version FROM depot WHERE id = ?1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM depot WHERE id = ?1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "depot.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "fences": [

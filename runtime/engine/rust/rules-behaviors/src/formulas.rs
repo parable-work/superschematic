@@ -1246,18 +1246,10 @@ impl Behavior for Formulas {
                 .filter(|field| !field.overridable && values::held(own, &field.name))
                 .collect(),
             GuardRequest::Update { patch, writer, .. } if *writer != Some(view.use_id()) => {
-                let before = view.own();
-                config
-                    .fields
-                    .iter()
-                    .filter(|field| {
-                        !field.overridable
-                            && patch.get(&field.name).is_some_and(|value| {
-                                !values::equal(before.get(&field.name), Some(value))
-                            })
-                    })
-                    .collect()
+                changed(view, patch)
             }
+            // A restore's patch is a caller's update (#1360).
+            GuardRequest::Restore { patch, .. } => changed(view, patch),
             _ => return Ok(None),
         };
         if written.is_empty() {
@@ -1353,7 +1345,7 @@ impl Behavior for Formulas {
     // its formulas read and what they were settled under, and records the
     // override of an overridable field a caller or another behavior wrote.
     fn after_change(&self, cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete) {
+        if change.removes() {
             return Ok(());
         }
         record_overrides(cx, change)?;
@@ -1396,6 +1388,25 @@ impl Behavior for Formulas {
     }
 }
 
+// changed are the formula fields no caller may write that a patch of the
+// row's own fields would change.
+fn changed<'c>(
+    view: &View<'c, FormulasConfig>,
+    patch: &Map<String, Value>,
+) -> Vec<&'c FormulaField> {
+    let before = view.own();
+    view.config()
+        .fields
+        .iter()
+        .filter(|field| {
+            !field.overridable
+                && patch
+                    .get(&field.name)
+                    .is_some_and(|value| !values::equal(before.get(&field.name), Some(value)))
+        })
+        .collect()
+}
+
 // record_overrides records, for each overridable field a write changed
 // that was not the use's own, who wrote it and when: the field's settled
 // record is then the override alone. A create that gives a field no value
@@ -1408,7 +1419,7 @@ fn record_overrides(cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()
     let empty = Map::new();
     let (before, create): (&Map<String, Value>, bool) = match change {
         Change::Create => (&empty, true),
-        Change::Update { before, .. } => (before, false),
+        Change::Update { before, .. } | Change::Restore { before } => (before, false),
         Change::Operation {
             before: Some(before),
             ..

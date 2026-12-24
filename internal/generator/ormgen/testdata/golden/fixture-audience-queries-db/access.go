@@ -70,6 +70,18 @@ func asSystemAccess(ctx context.Context) context.Context {
 // transaction the write rolls back with it.
 var ErrAccessRefused = errors.New("the row is not one the caller's grants reach")
 
+// restoredOutOfReach is err, of the read of a row a restore through the
+// behaviors' core just brought back, as the restore answers it (#1360): a
+// row its caller does not find inherited its audience from a parent it did
+// not come back under, and the restore, which would lose its caller the row,
+// is refused and writes nothing.
+func restoredOutOfReach(err error, table string, id any, parent string) error {
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return fmt.Errorf("%s %v: restored without a live %s, the caller could not read the row; name one: %w", table, id, parent, ErrAccessRefused)
+}
+
 // accessKeyText is key, as a statement binds a key of table, in its wire
 // form.
 func accessKeyText(table string, key any) string {

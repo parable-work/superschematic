@@ -631,6 +631,10 @@ type NoteFindOptions struct {
 	Offset int
 	// IncludeDeleted includes soft-deleted records in results (default false)
 	IncludeDeleted bool
+	// DeletedOnly reads the soft-deleted records alone, the last deleted
+	// first unless an order is named (#1360). It takes precedence over
+	// IncludeDeleted.
+	DeletedOnly bool
 	// SkipCount reads the rows without counting them first: FindMany's
 	// total is then -1 (D89).
 	SkipCount bool
@@ -747,6 +751,10 @@ type NotePageOptions struct {
 	Limit int
 	// IncludeDeleted includes soft-deleted records in results (default false)
 	IncludeDeleted bool
+	// DeletedOnly reads the soft-deleted records alone, the last deleted
+	// first unless an order is named (#1360). It takes precedence over
+	// IncludeDeleted.
+	DeletedOnly bool
 }
 
 // NotePage is a page of Note rows in FindPage's order: at most

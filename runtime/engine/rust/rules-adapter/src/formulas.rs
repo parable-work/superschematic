@@ -58,6 +58,12 @@ pub(crate) fn stale_rows(
                 key,
                 owned,
                 ..
+            }
+            | RowWrite::Restore {
+                type_name,
+                key,
+                owned,
+                ..
             } => (type_name, Some(key.as_str()), owned),
             _ => continue,
         };
@@ -69,7 +75,7 @@ pub(crate) fn stale_rows(
         let set = owned.get(FORMULAS).and_then(|owned| owned.get("hasStale"));
         let stale = match set {
             Some(set) => set == &Value::Bool(true),
-            None => matches!(write, RowWrite::Update { .. }) && was_stale(answers, &row),
+            None => !matches!(write, RowWrite::Create { .. }) && was_stale(answers, &row),
         };
         if stale {
             rows.push(row);
@@ -78,19 +84,32 @@ pub(crate) fn stale_rows(
     rows
 }
 
-// was_stale is whether the row the core read held a stale formula.
+// was_stale is whether the row the core read held a stale formula: read by
+// its key, live or deleted, or by the walk that found a row a restore brings
+// back beside the command's own (#1360).
 fn was_stale(answers: &Answers, (type_name, key): &StaleRow) -> bool {
-    [false, true].into_iter().any(|as_caller| {
-        let read = ReadRequest::Row {
-            type_name: type_name.clone(),
-            key: key.clone(),
-            as_caller,
+    answers.reads.iter().any(|read| {
+        let row = match (&read.request, &read.answer) {
+            (
+                ReadRequest::Row {
+                    type_name: of,
+                    key: at,
+                    ..
+                },
+                Answer::Row(Some(row)),
+            ) if of == type_name && at == key => Some(row),
+            (ReadRequest::Below { type_name: of, .. }, Answer::Linked(found))
+                if of == type_name =>
+            {
+                found
+                    .rows
+                    .iter()
+                    .find(|found| found.key == *key)
+                    .map(|found| &found.row)
+            }
+            _ => None,
         };
-        let Some(Answer::Row(Some(row))) = answers.get(&read) else {
-            return false;
-        };
-        row.owned
-            .get(FORMULAS)
+        row.and_then(|row| row.owned.get(FORMULAS))
             .and_then(|owned| owned.get("hasStale"))
             == Some(&Value::Bool(true))
     })

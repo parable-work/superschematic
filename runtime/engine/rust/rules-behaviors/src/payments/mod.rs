@@ -902,7 +902,7 @@ pub(crate) fn veto(reason: String, code: &str, more: Option<Value>) -> Veto {
 // after_change follows the status as the change left it, then holds the
 // amount from holds to an attempt in flight and sets the summary.
 fn after_change(cx: &Cx<'_, PaymentsConfig>, change: &Change<'_>) -> Hook<()> {
-    if matches!(change, Change::Delete) {
+    if change.removes() {
         // The row's tables go with it; the events stay, kept for the
         // table, so a provider's redelivery is still a repeat.
         return Ok(());
@@ -974,7 +974,9 @@ fn guard(view: &View<'_, PaymentsConfig>, request: &GuardRequest<'_>) -> Hook<Op
             let to = params.get("to").and_then(Value::as_str).unwrap_or_default();
             guard_move(view, to)
         }
-        GuardRequest::Update { patch, after, .. } => guard_update(view, patch, after),
+        GuardRequest::Update { patch, after, .. } | GuardRequest::Restore { patch, after } => {
+            guard_update(view, patch, after)
+        }
         GuardRequest::Delete => {
             let flight = attempts(view)?
                 .into_iter()

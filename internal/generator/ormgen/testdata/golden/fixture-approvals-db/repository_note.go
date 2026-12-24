@@ -772,8 +772,16 @@ func (r *NoteRepository) FindOne(ctx context.Context, filter *NoteFilter, opts *
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"note"."id", "note"."slug", "note"."title", "note"."body", "note"."author", "note"."pinned", "note"."views", "note"."created_by", "note"."deleted_at", "note"."status", "note"."status_entered_at", "note"."_version"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `note.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY note.deleted_at DESC, note.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `note.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -929,8 +937,16 @@ func (r *NoteRepository) FindMany(ctx context.Context, filter *NoteFilter, opts 
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `note.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY note.deleted_at DESC, note.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `note.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1203,6 +1219,13 @@ func (r *NoteRepository) FindPage(ctx context.Context, filter *NoteFilter, opts 
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[NoteSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `note.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -1248,7 +1271,9 @@ func (r *NoteRepository) FindPage(ctx context.Context, filter *NoteFilter, opts 
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `note.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `note.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -1324,7 +1349,9 @@ func (r *NoteRepository) FindPage(ctx context.Context, filter *NoteFilter, opts 
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -1337,9 +1364,13 @@ func (r *NoteRepository) FindPage(ctx context.Context, filter *NoteFilter, opts 
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *NoteRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *NoteRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM note WHERE note.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -2438,6 +2469,48 @@ func (r *NoteRepository) behaviorDeleteOne(ctx context.Context, id types.Identit
 		return struct{}{}, nil
 	})
 	return err
+}
+
+// Restore brings back the deleted Note whose key is id, with patch, own
+// fields to set with it, or nil, through the behaviors' core (#1360): it is
+// held to what a delete is, and patch to what an update of the row is.
+func (r *NoteRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *NoteUpdate) (*types.Note, error) {
+	return r.behaviorRestore(ctx, id, patch, nil)
+}
+
+// RestoreIfVersion restores a deleted Note through the behaviors' core only
+// if its current _version matches expectedVersion.
+func (r *NoteRepository) RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *NoteUpdate) (*types.Note, error) {
+	return r.behaviorRestore(ctx, id, patch, &expectedVersion)
+}
+
+func (r *NoteRepository) behaviorRestore(ctx context.Context, id types.IdentityUUID, patch *NoteUpdate, expectedVersion *int64) (*types.Note, error) {
+	if !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
+	}
+	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (*types.Note, error) {
+		return (&NoteRepository{tx: tx, txDB: r.database()}).restoreThroughCore(ctx, id, patch, expectedVersion)
+	})
+}
+
+// restoreThroughCore runs a restore of the deleted row whose key is id
+// through the behaviors' core, in the repository's transaction (#1360): the row and those its
+// behaviors bring back with it live again, deletedAt cleared on
+// each, and update's fields set on the row alone. One that sets no field
+// leaves the row as its delete found it. The core reads the deleted row, so
+// a live row's key is ErrNotFound.
+func (r *NoteRepository) restoreThroughCore(ctx context.Context, id types.IdentityUUID, update *NoteUpdate, expectedVersion *int64) (*types.Note, error) {
+	if update == nil {
+		update = &NoteUpdate{}
+	}
+	columns, err := r.updateColumns(ctx, update)
+	if err != nil {
+		return nil, err
+	}
+	if err := rules.RunRestore(ctx, rulesHost(r.tx), "Note", id.String(), r.corePatch(update), behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
+		return nil, behaviorNotFound(err, "Note", id)
+	}
+	return r.GetOne(ctx, id, nil)
 }
 
 // DeleteMany soft deletes multiple Note records matching the filter

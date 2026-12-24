@@ -48,6 +48,10 @@ const (
 	// the row folded into the other by the repository's mergeInto, which
 	// answers the view of the row that stays.
 	TableOperationMerge = "merge"
+	// TableOperationRestore is a POST whose path holds the key and ends in
+	// /restore (#1360), of a table with deletedAt: the soft-deleted row
+	// live again, with the members its body sets when it takes one.
+	TableOperationRestore = "restore"
 	// TableOperationAdd is a PUT with the key and Member naming an ID-list
 	// column (#814): adds the caller (when Of is TableOperationOfCaller) or
 	// the {member} path parameter to that column, bounded by EffectiveMax.
@@ -60,12 +64,17 @@ const (
 
 // TableOperationKinds are the kinds of a table operation.
 var TableOperationKinds = []string{
-	TableOperationRead, TableOperationList, TableOperationCreate, TableOperationUpdate, TableOperationUpsert, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove,
+	TableOperationRead, TableOperationList, TableOperationCreate, TableOperationUpdate, TableOperationUpsert, TableOperationDelete, TableOperationMerge, TableOperationRestore, TableOperationAdd, TableOperationRemove,
 }
 
 // TableOperationInto is the path parameter of a merge that names the row
 // that stays (D147).
 const TableOperationInto = "into"
+
+// TableOperationRestoreSegment is the last segment of a restore's path
+// (#1360): folders/{id}/restore. It is what tells a restore from the other
+// POSTs that hold a key.
+const TableOperationRestoreSegment = "restore"
 
 // Member-list table operation constants (#814).
 const (
@@ -140,8 +149,9 @@ type TableOperation struct {
 	// writes them, as it writes Fixed.
 	Own []string `json:"own,omitempty" yaml:"own,omitempty" jsonschema:"-"`
 
-	// Input is the body argument of a create and an update, by its name;
-	// its type is a @source view of the table.
+	// Input is the body argument of a create, an update, an upsert and a
+	// restore that takes one, by its name; its type is a @source view of
+	// the table.
 	Input string `json:"input,omitempty" yaml:"input,omitempty"`
 
 	// By is the row rule (D108): the members of the row that name who may
@@ -195,6 +205,11 @@ type TableOperation struct {
 	// kind.
 	Export bool `json:"export,omitempty" yaml:"export,omitempty"`
 
+	// Deleted makes a list a list of the soft-deleted rows alone (#1360),
+	// the last deleted first, and on a table that composes Tree only the
+	// ones somebody deleted. Author-supplied; false for every other kind.
+	Deleted bool `json:"deleted,omitempty" yaml:"deleted,omitempty"`
+
 	// Include are the nested views the result view loads through the table's
 	// relations (D90, D106, #679), in the result view's field order. The
 	// loader fills them from result view fields whose type is a @source view
@@ -246,14 +261,21 @@ type TableOperationParent struct {
 	Relation string `json:"relation" yaml:"relation"`
 }
 
+// TakesPatch reports whether the operation's body holds members it writes
+// on a row that is there, each optional: an update's, and a restore's when
+// it takes one (#1360).
+func (t *TableOperation) TakesPatch() bool {
+	return t != nil && (t.Kind == TableOperationUpdate || (t.Kind == TableOperationRestore && t.Input != ""))
+}
+
 // Writes reports whether the operation changes the table: a create, an
-// update, an upsert, a delete, a merge, an add or a remove.
+// update, an upsert, a delete, a merge, a restore, an add or a remove.
 func (t *TableOperation) Writes() bool {
 	if t == nil {
 		return false
 	}
 	switch t.Kind {
-	case TableOperationCreate, TableOperationUpdate, TableOperationUpsert, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove:
+	case TableOperationCreate, TableOperationUpdate, TableOperationUpsert, TableOperationDelete, TableOperationMerge, TableOperationRestore, TableOperationAdd, TableOperationRemove:
 		return true
 	}
 	return false

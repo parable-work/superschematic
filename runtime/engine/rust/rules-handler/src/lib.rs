@@ -82,6 +82,7 @@ pub mod tools;
 mod validate;
 pub mod values;
 mod view;
+mod walk;
 
 pub use access::Policy;
 pub use batch::MAX_BATCH_ITEMS;
@@ -102,6 +103,6 @@ pub use settle::{recalculate_page, Recalculated, RECALCULATE_PAGE};
 pub use signals::HostSignal;
 pub use store::{
     Armed, Draft, DueDeadline, Fresh, HeldSubRow, QueuedChange, QueuedEvent, Reading, Store,
-    StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit, Version,
+    StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit, Version, WalkedRow,
 };
 pub use validate::{own_fields, stored_fields, Mode};

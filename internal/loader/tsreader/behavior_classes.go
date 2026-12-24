@@ -39,6 +39,7 @@ const (
 	tagWrites     = "@writes"
 	tagScope      = "@scope"
 	tagBeside     = "@beside"
+	tagCreates    = "@creates"
 	tagLog        = "@log"
 	tagAsks       = "@asks"
 	tagLevel      = "@level"
@@ -288,6 +289,13 @@ func (r *behaviorClassReader) readOptions(class string, marker decoratorRef, out
 			} else {
 				decl.Conflicts = names
 			}
+		case "purges":
+			names, ok := stringList(value)
+			if !ok {
+				bad("a list of the names of the deadlines that purge a deleted row")
+			} else {
+				decl.Purges = names
+			}
 		case "armsDeadlines", "hearsChanges":
 			if value != true {
 				bad("true, or left out")
@@ -335,7 +343,7 @@ func (r *behaviorClassReader) readOptions(class string, marker decoratorRef, out
 			}
 			decl.Rules = data
 		default:
-			r.fail(p, "behavior class %s: @declaresBehavior has no option %s (name, requires, conflicts, armsDeadlines, hearsChanges, vetoes, provides, asks, crate, rules)", class, key)
+			r.fail(p, "behavior class %s: @declaresBehavior has no option %s (name, requires, conflicts, armsDeadlines, hearsChanges, purges, vetoes, provides, asks, crate, rules)", class, key)
 		}
 	}
 	// A behavior's rules are its crate's hooks or its declaration's, not
@@ -535,6 +543,7 @@ func (r *behaviorClassReader) readMethod(class string, member *astNode, decl *re
 	}
 	op.Writes = doc.has(tagWrites)
 	op.Beside = doc.has(tagBeside)
+	op.Creates = doc.has(tagCreates)
 	op.Scope = doc.tag(tagScope)
 	op.Asks = doc.tag(tagAsks)
 	op.Level = doc.tag(tagLevel)
@@ -564,7 +573,7 @@ func (r *behaviorClassReader) raw(node *astNode, schema map[string]any) json.Raw
 
 // classTags are the JSDoc tags a behavior's class reads.
 var classTags = map[string]bool{
-	tagWrites: true, tagScope: true, tagBeside: true, tagLog: true, tagAsks: true, tagLevel: true, tagInvocation: true,
+	tagWrites: true, tagScope: true, tagBeside: true, tagCreates: true, tagLog: true, tagAsks: true, tagLevel: true, tagInvocation: true,
 	tagChecks: true, tagReturns: true, tagParam: true, tagEvent: true, tagSignal: true,
 }
 

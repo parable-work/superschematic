@@ -1,7 +1,23 @@
 // The wiki as one person sees it: the generated SDK with their token, the
-// titles of the pages, and the search.
+// titles of the pages, the pages inside one, the trash, and the search.
 import { WikiApiSDK } from '@schemas/wiki-api-sdk';
-import type { Person } from '../../server/people.ts';
+import { parseIdentityUUID } from 'superscalar/scalars';
+import { people, type Person } from '../../server/people.ts';
+
+export interface TreePage {
+  readonly id: string;
+  readonly title: string;
+  readonly parentId?: string | null;
+  /** Whether there are pages inside it. */
+  readonly holds?: boolean;
+}
+
+export interface DeletedPage {
+  readonly id: string;
+  readonly title: string;
+  readonly at: Date;
+  readonly by: string;
+}
 
 export interface Hit {
   readonly key: string;
@@ -28,6 +44,39 @@ export class Wiki {
       pages.push(page);
     }
     return pages.sort((a, b) => a.title.localeCompare(b.title));
+  }
+
+  /** The pages inside a page, or those at the top, in the order people gave them. */
+  async pagesIn(parent: string | null): Promise<TreePage[]> {
+    const pages: TreePage[] = [];
+    for await (const page of this.sdk.pages.listPagesAll({ where: { parentId: parent ?? { isNull: true } } })) {
+      this.titles.set(page.id, page.title);
+      pages.push(page);
+    }
+    // The pages one level further down say which of these have any.
+    const holding = new Set<string>();
+    for (let at = 0; at < pages.length; at += 50) {
+      const ids = pages.slice(at, at + 50).map(page => page.id);
+      for await (const page of this.sdk.pages.listPagesAll({ where: { parentId: { in: ids } } })) if (page.parentId) holding.add(page.parentId);
+    }
+    return pages.map(page => ({ ...page, holds: holding.has(page.id) }));
+  }
+
+  /** The pages a page is in, from the top down. */
+  async above(id: string): Promise<TreePage[]> {
+    const { ancestors } = await this.sdk.page.tree.ancestors(id);
+    return ancestors.map(page => ({ id: page.id, title: page.label ?? '' }));
+  }
+
+  /** What was deleted, the last first. A page that went along with another is not listed. */
+  async trash(): Promise<DeletedPage[]> {
+    const pages = [];
+    for await (const { id, title, deletedAt, deletedBy } of this.sdk.pages.listDeletedPagesAll()) {
+      // An id column answers a UUID's short form, and the token's person holds the long one.
+      const by = people.find(one => parseIdentityUUID(one.id) === deletedBy)?.name ?? 'someone';
+      pages.push({ id, title, at: new Date(String(deletedAt)), by });
+    }
+    return pages;
   }
 
   /** A page's title, for a link that holds the page's id alone. */

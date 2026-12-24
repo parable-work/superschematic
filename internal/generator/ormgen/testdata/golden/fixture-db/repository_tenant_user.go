@@ -891,8 +891,16 @@ func (r *TenantUserRepository) FindOne(ctx context.Context, filter *TenantUserFi
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"tenant_user"."created_at", "tenant_user"."updated_at", "tenant_user"."id", "tenant_user"."tenant_id", "tenant_user"."display_name", "tenant_user"."deleted_at", "tenant_user"."deleted_by", "tenant_user"."_version"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `tenant_user.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY tenant_user.deleted_at DESC, tenant_user.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `tenant_user.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1065,8 +1073,16 @@ func (r *TenantUserRepository) FindMany(ctx context.Context, filter *TenantUserF
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildTenantUserOrderByPlan(opts.OrderBy, `tenant_user`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `tenant_user.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY tenant_user.deleted_at DESC, tenant_user.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `tenant_user.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1364,6 +1380,13 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[TenantUserSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `tenant_user.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -1409,7 +1432,9 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `tenant_user.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `tenant_user.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -1485,7 +1510,9 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -1498,9 +1525,13 @@ func (r *TenantUserRepository) FindPage(ctx context.Context, filter *TenantUserF
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *TenantUserRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *TenantUserRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM tenant_user WHERE tenant_user.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -2419,21 +2450,25 @@ func (r *TenantUserRepository) createBatch(ctx context.Context, batch [][]batchI
 
 // UpdateOne updates a single TenantUser record by ID
 func (r *TenantUserRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *TenantUserUpdate) (*types.TenantUser, error) {
-	return r.updateOne(ctx, id, update, nil)
+	return r.updateOne(ctx, id, update, nil, false)
 }
 
 // UpdateOneIfVersion updates a single TenantUser only if its current _version matches expectedVersion.
 // It returns ErrVersionConflict when the row exists at another version and
 // ErrNotFound when it does not exist.
 func (r *TenantUserRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TenantUserUpdate) (*types.TenantUser, error) {
-	return r.updateOne(ctx, id, update, &expectedVersion)
+	return r.updateOne(ctx, id, update, &expectedVersion, false)
 }
 
 // versionMiss tells apart why a write fenced on _version matched no row:
 // ErrVersionConflict when the row exists at another version, ErrNotFound when
-// it does not exist or is soft-deleted.
-func (r *TenantUserRepository) versionMiss(ctx context.Context, id types.IdentityUUID) error {
+// it does not exist or is soft-deleted, or, of a restore, when it is
+// not soft-deleted.
+func (r *TenantUserRepository) versionMiss(ctx context.Context, id types.IdentityUUID, restore bool) error {
 	query := `SELECT _version FROM tenant_user WHERE id = $1 AND deleted_at IS NULL`
+	if restore {
+		query = `SELECT _version FROM tenant_user WHERE id = $1 AND deleted_at IS NOT NULL`
+	}
 
 	var version int64
 	var row pgx.Row
@@ -2451,9 +2486,31 @@ func (r *TenantUserRepository) versionMiss(ctx context.Context, id types.Identit
 	return ErrVersionConflict
 }
 
-func (r *TenantUserRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *TenantUserUpdate, expectedVersion *int64) (*types.TenantUser, error) {
+// Restore brings back the deleted TenantUser whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt
+// and deletedBy, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *TenantUserRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *TenantUserUpdate) (*types.TenantUser, error) {
+	return r.updateOne(ctx, id, patch, nil, true)
+}
+
+// RestoreIfVersion restores a deleted TenantUser only if its current _version
+// matches expectedVersion. It returns ErrVersionConflict when the deleted
+// row is at another version and ErrNotFound when no deleted row holds id.
+func (r *TenantUserRepository) RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *TenantUserUpdate) (*types.TenantUser, error) {
+	return r.updateOne(ctx, id, patch, &expectedVersion, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *TenantUserRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *TenantUserUpdate, expectedVersion *int64, restore bool) (*types.TenantUser, error) {
 	if update == nil {
 		update = &TenantUserUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Build UPDATE query
 	var setClauses []string
@@ -2475,11 +2532,19 @@ func (r *TenantUserRepository) updateOne(ctx context.Context, id types.IdentityU
 		setClauses = append(setClauses, fmt.Sprintf("tenant_id = $%d", paramNum))
 		values = append(values, update.TenantID.ToUUID())
 	}
+	// A restore that sets nothing leaves the row as its delete found it, so
+	// only one with a patch stamps who updated it, and when.
+	stamps := !restore || len(setClauses) > 0
 
 	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	if stamps {
+		setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	}
 
 	// Set updated_by
+	if restore {
+		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
+	}
 
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
@@ -2498,7 +2563,11 @@ func (r *TenantUserRepository) updateOne(ctx context.Context, id types.IdentityU
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-	query += " AND deleted_at IS NULL"
+	if restore {
+		query += " AND deleted_at IS NOT NULL"
+	} else {
+		query += " AND deleted_at IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "created_at", "updated_at", "id", "tenant_id", "display_name", "deleted_at", "deleted_by", "_version"`
@@ -2541,7 +2610,7 @@ func (r *TenantUserRepository) updateOne(ctx context.Context, id types.IdentityU
 	); err != nil {
 		if err == pgx.ErrNoRows {
 			if expectedVersion != nil {
-				return nil, r.versionMiss(ctx, id)
+				return nil, r.versionMiss(ctx, id, restore)
 			}
 			return nil, ErrNotFound
 		}
@@ -2671,7 +2740,7 @@ func (r *TenantUserRepository) DeleteOneIfVersion(ctx context.Context, id types.
 	}
 
 	if result.RowsAffected() == 0 {
-		return r.versionMiss(ctx, id)
+		return r.versionMiss(ctx, id, false)
 	}
 
 	return nil

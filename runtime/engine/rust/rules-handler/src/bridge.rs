@@ -30,10 +30,15 @@ use superschematic_rules::{
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
 use crate::access::DEFAULT_NAMESPACE;
-use crate::audience::{self, Reader};
+use crate::audience::{self, Need, Reach, Reader};
 use crate::document::Model;
 use crate::store::{Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow};
 use crate::values::same;
+use crate::walk;
+
+/// The own fields a delete stamps on the row it keeps, and a restore clears
+/// (#1360).
+pub const DELETE_STAMPS: [&str; 2] = ["deletedAt", "deletedBy"];
 
 /// What one run of a command over the store came to.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +96,9 @@ pub struct Bridge<'a> {
     /// reads: full-table scans (`Reading::Rows`) or targeted store queries
     /// (`Reading::Queries`).
     pub reading: Reading,
+    /// The types whose deleted rows the store keeps, for a restore or a
+    /// purge (#1360): none for a store that removes what a delete deletes.
+    pub keeps: &'a BTreeSet<String>,
     /// The active namespace for refusals; empty reads as `default`.
     pub namespace: &'a str,
     /// Which of the core's reads are held to the caller's audience (D156);
@@ -146,10 +154,11 @@ impl Holds<'_> {
             .filter(|model| model.audience.is_some())
     }
 
-    // reads is whether the caller may read a row of a type.
-    fn reads(&self, type_name: &str, row: &StoredRow) -> bool {
-        self.model(type_name)
-            .is_none_or(|model| audience::reads(model, row, Some(self.reader)))
+    // reaches is whether the caller reaches a row of a type as a read needs.
+    fn reaches(&self, type_name: &str, row: &StoredRow, need: &Need) -> bool {
+        self.model(type_name).is_none_or(|model| {
+            audience::reach(model, &row.data, Some(self.reader), need) == Reach::Held
+        })
     }
 }
 
@@ -235,6 +244,57 @@ pub fn rows_of<'b>(answers: &'b StoreAnswers, type_name: &str) -> Option<&'b [St
     }
 }
 
+/// The deleted row of a type the store keeps, by its id, from a read of it
+/// or from a walk that reached it: `Some(None)` when the store keeps none,
+/// `None` when no answer says (#1360).
+pub(crate) fn kept_row_of<'b>(
+    answers: &'b StoreAnswers,
+    type_name: &str,
+    id: &str,
+) -> Option<Option<&'b StoredRow>> {
+    let read = StoreRead::Deleted {
+        type_name: type_name.to_owned(),
+        id: id.to_owned(),
+    };
+    match answers.get(&read) {
+        Some(StoreAnswer::Row(row)) => Some(row.as_ref()),
+        _ => None,
+    }
+}
+
+/// The rows the walks of a run reached, by type and id: the live ones, or
+/// the ones a delete kept. A row a command takes along (#1360) was read by a
+/// walk alone.
+pub(crate) fn walked(answers: &StoreAnswers, kept: bool) -> BTreeMap<(&str, &str), &StoredRow> {
+    let mut rows = BTreeMap::new();
+    for (read, answer) in &answers.reads {
+        let type_name = match read {
+            StoreRead::Above { type_name, .. } if !kept => type_name,
+            StoreRead::Below {
+                type_name, deleted, ..
+            } if *deleted == kept => type_name,
+            _ => continue,
+        };
+        if let StoreAnswer::Walked(found) = answer {
+            rows.extend(
+                found
+                    .iter()
+                    .map(|walked| ((type_name.as_str(), walked.row.id.as_str()), &walked.row)),
+            );
+        }
+    }
+    rows
+}
+
+/// A deleted row as a restore starts from it, its delete's stamps gone.
+pub(crate) fn unstamped(row: &StoredRow) -> StoredRow {
+    let mut live = row.clone();
+    for stamp in DELETE_STAMPS {
+        live.data.shift_remove(stamp);
+    }
+    live
+}
+
 // UUID_TYPES are the IR types of an own field whose values compare in
 // either written form, as an adapter binds both against a uuid column.
 const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
@@ -291,8 +351,125 @@ impl Bridge<'_> {
     // sees is whether a read of a type answers a row: every one for a read
     // that is held to no one.
     fn sees(&self, own: &TypeSpec, type_name: &str, as_caller: bool, row: &StoredRow) -> bool {
+        self.reaches(own, type_name, (as_caller, false), row)
+    }
+
+    // reaches is whether a read of a type answers a row, `write` a read of
+    // the rows the caller may write (#1360).
+    fn reaches(
+        &self,
+        own: &TypeSpec,
+        type_name: &str,
+        (as_caller, write): (bool, bool),
+        row: &StoredRow,
+    ) -> bool {
+        let need = if write { Need::Write } else { Need::Read };
         self.holds.as_ref().is_none_or(|holds| {
-            holds.of(own, type_name, as_caller).is_none() || holds.reads(type_name, row)
+            holds.of(own, type_name, as_caller).is_none() || holds.reaches(type_name, row, &need)
+        })
+    }
+
+    // walk answers a walk of a type's rows (#1360): from every live row for
+    // a store that reads rows, and by the store's own statement for one that
+    // answers queries. A store that keeps no deleted row has none to walk.
+    fn walk(
+        &self,
+        own: &TypeSpec,
+        request: &ReadRequest,
+        answers: &StoreAnswers,
+        ask: &mut dyn FnMut(StoreRead),
+    ) -> Option<LinkedRows> {
+        let (type_name, field, key, depth) = match request {
+            ReadRequest::Above {
+                type_name,
+                field,
+                key,
+                depth,
+                ..
+            }
+            | ReadRequest::Below {
+                type_name,
+                field,
+                key,
+                depth,
+                ..
+            } => (type_name, field, key, *depth),
+            _ => return None,
+        };
+        let (after, limit, as_caller, write, deleted) = match request {
+            ReadRequest::Below {
+                after,
+                limit,
+                as_caller,
+                write,
+                deleted,
+                ..
+            } => (after.as_ref(), Some(*limit), *as_caller, *write, *deleted),
+            ReadRequest::Above { as_caller, .. } => (None, None, *as_caller, false, false),
+            _ => return None,
+        };
+        if self.spec_of(own, type_name).is_none() || (deleted && !self.keeps.contains(type_name)) {
+            return Some(LinkedRows::default());
+        }
+        let found: Vec<(u32, &StoredRow)> = match self.reading {
+            Reading::Rows => {
+                let Some(rows) = rows_of(answers, type_name) else {
+                    ask(StoreRead::Rows {
+                        type_name: type_name.clone(),
+                    });
+                    return None;
+                };
+                let walked = match limit {
+                    Some(_) => walk::below(rows, field, key, depth, after),
+                    None => walk::above(rows, field, key, depth),
+                };
+                walked
+                    .into_iter()
+                    .filter(|(_, row)| self.reaches(own, type_name, (as_caller, write), row))
+                    .collect()
+            }
+            Reading::Queries => {
+                let reader = self.reader(own, type_name, as_caller);
+                let read = match limit {
+                    Some(limit) => StoreRead::Below {
+                        type_name: type_name.clone(),
+                        field: field.clone(),
+                        key: key.clone(),
+                        depth,
+                        after: after.cloned(),
+                        limit: limit.saturating_add(1),
+                        reader,
+                        write,
+                        deleted,
+                    },
+                    None => StoreRead::Above {
+                        type_name: type_name.clone(),
+                        field: field.clone(),
+                        key: key.clone(),
+                        depth,
+                        reader,
+                    },
+                };
+                match answers.get(&read) {
+                    Some(StoreAnswer::Walked(rows)) => rows
+                        .iter()
+                        .map(|walked| (walked.depth, &walked.row))
+                        .collect(),
+                    _ => {
+                        ask(read);
+                        return None;
+                    }
+                }
+            }
+        };
+        let limit = limit.unwrap_or(usize::MAX);
+        Some(LinkedRows {
+            more: found.len() > limit,
+            rows: found
+                .into_iter()
+                .take(limit)
+                .map(|(depth, row)| KeyedRow::new(row.id.clone(), core_row(row)).at_depth(depth))
+                .collect(),
         })
     }
 
@@ -369,6 +546,8 @@ impl Bridge<'_> {
                 type_name,
                 key,
                 as_caller,
+                write,
+                deleted,
             } => {
                 if *as_caller {
                     // A caller-scoped reference cannot distinguish a hidden
@@ -379,15 +558,25 @@ impl Bridge<'_> {
                 } else {
                     self.check_readable(own, caller, type_name)?;
                 }
-                match row_of(answers, type_name, key) {
+                if *deleted && !self.keeps.contains(type_name) {
+                    return Ok(Some(Answer::Row(None)));
+                }
+                let found = if *deleted {
+                    kept_row_of(answers, type_name, key)
+                } else {
+                    row_of(answers, type_name, key)
+                };
+                match found {
                     Some(row) => Some(Answer::Row(
-                        row.filter(|row| self.sees(own, type_name, *as_caller, row))
+                        row.filter(|row| self.reaches(own, type_name, (*as_caller, *write), row))
                             .map(core_row),
                     )),
                     None => {
-                        ask(StoreRead::Row {
-                            type_name: type_name.clone(),
-                            id: key.clone(),
+                        let (type_name, id) = (type_name.clone(), key.clone());
+                        ask(if *deleted {
+                            StoreRead::Deleted { type_name, id }
+                        } else {
+                            StoreRead::Row { type_name, id }
                         });
                         None
                     }
@@ -551,6 +740,11 @@ impl Bridge<'_> {
                         }
                     }
                 }
+            }
+            ReadRequest::Above { type_name, .. } | ReadRequest::Below { type_name, .. } => {
+                self.check_readable(own, caller, type_name)?;
+                self.walk(own, request, answers, &mut ask)
+                    .map(Answer::Linked)
             }
             ReadRequest::Holding {
                 type_name,
@@ -1014,7 +1208,10 @@ impl Bridge<'_> {
     // is; a deadline command's spend of its arming; the sub-table rows, the
     // events and the deadline changes, a deleted row's sub-table rows and
     // deadlines left out, since they go with it. A row's delete leaves the
-    // shared tables' rows.
+    // shared tables' rows. A deleted row the store keeps (#1360) may be armed
+    // still: its delete clears its deadlines, and the arm that purges it
+    // comes after. A command that removes the row whose deadline it runs
+    // spends the arming first, before the row's deadlines go.
     fn written(
         &self,
         spec: &TypeSpec,
@@ -1022,35 +1219,7 @@ impl Bridge<'_> {
         mut changes: ChangeSet,
         answers: &StoreAnswers,
     ) -> Ran {
-        let create_key = match &command.action {
-            Action::Create { id, .. } => id.clone(),
-            _ => None,
-        };
-        let fill = |row: &mut superschematic_rules::RowRef| {
-            if row.key.is_none() && row.type_name == spec.name {
-                row.key.clone_from(&create_key);
-            }
-        };
-        for write in &mut changes.rows {
-            if let RowWrite::Create { type_name, key, .. } = write {
-                if key.is_none() && *type_name == spec.name {
-                    key.clone_from(&create_key);
-                }
-            }
-        }
-        for sub in &mut changes.sub_rows {
-            fill(&mut sub.row);
-        }
-        for event in &mut changes.events {
-            fill(&mut event.row);
-        }
-        for change in &mut changes.deadlines {
-            match change {
-                DeadlineChange::Arm { row, .. } | DeadlineChange::Clear { row, .. } => fill(row),
-                _ => {}
-            }
-        }
-
+        name_created(spec, command, &mut changes);
         let mut writes = Vec::new();
         for shared in &changes.shared_rows {
             let change = match &shared.change {
@@ -1082,6 +1251,35 @@ impl Bridge<'_> {
         let mut need = Vec::new();
         let mut now_rows: Vec<(String, String, Option<StoredRow>)> = Vec::new();
         let mut deleted: BTreeSet<(String, String)> = BTreeSet::new();
+        // The deleted rows that are not there to arm a deadline on.
+        let mut removed: BTreeSet<(String, String)> = BTreeSet::new();
+        // Where each row's last write is among now_rows.
+        let mut latest: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let (live, kept) = (walked(answers, false), walked(answers, true));
+        let mut spend = match &command.action {
+            Action::Deadline {
+                key,
+                use_id,
+                name,
+                at,
+                ..
+            } => Some(StoreWrite::Spend {
+                type_name: spec.name.clone(),
+                id: key.clone(),
+                use_id: use_id.clone(),
+                name: name.clone(),
+                at: *at,
+            }),
+            _ => None,
+        };
+        let removes = |write: &RowWrite| {
+            matches!(write, RowWrite::Delete { .. } | RowWrite::Purge { .. })
+                && write.type_name() == spec.name
+                && write.key() == command.action.key()
+        };
+        if changes.rows.iter().any(removes) {
+            writes.extend(spend.take());
+        }
         let actor = (!command.caller.subject.is_empty()).then(|| command.caller.subject.clone());
         let at = command.now;
         for write in &changes.rows {
@@ -1091,12 +1289,15 @@ impl Bridge<'_> {
                     "a create of {type_name} reached the store without a key"
                 )));
             };
-            let held: Option<StoredRow> = now_rows
-                .iter()
-                .rev()
-                .find(|(t, k, _)| *t == type_name && *k == id)
-                .map(|(_, _, row)| row.clone())
-                .unwrap_or_else(|| row_of(answers, &type_name, &id).flatten().cloned());
+            let place = (type_name.clone(), id.clone());
+            let held: Option<StoredRow> = match latest.get(&place) {
+                Some(index) => now_rows.get(*index).and_then(|(_, _, row)| row.clone()),
+                None => row_of(answers, &type_name, &id)
+                    .flatten()
+                    .or_else(|| live.get(&(type_name.as_str(), id.as_str())).copied())
+                    .cloned(),
+            };
+            latest.insert(place, now_rows.len());
             let hears = self.hearing.contains(&type_name);
             match write {
                 RowWrite::Create { own, owned, .. } => {
@@ -1183,24 +1384,91 @@ impl Bridge<'_> {
                     now_rows.push((type_name, id, Some(after)));
                 }
                 RowWrite::Delete {
-                    expected_version, ..
+                    expected_version,
+                    owned,
+                    ..
                 } => {
                     writes.push(StoreWrite::Delete {
                         type_name: type_name.clone(),
                         id: id.clone(),
                         expected: Some(*expected_version),
                         by: actor.clone(),
+                        owned: owned.clone(),
                     });
                     if hears {
                         queued.push(change_of(&type_name, &id, at, held.as_ref(), None));
                     }
                     deleted.insert((type_name.clone(), id.clone()));
+                    if !self.keeps.contains(&type_name) {
+                        removed.insert((type_name.clone(), id.clone()));
+                    }
                     now_rows.push((type_name, id, None));
                 }
-                RowWrite::Gone { .. } => {
+                RowWrite::Restore {
+                    expected_version,
+                    own,
+                    owned,
+                    ..
+                } => {
+                    let found = match kept_row_of(answers, &type_name, &id) {
+                        Some(row) => row,
+                        None => match kept.get(&(type_name.as_str(), id.as_str())) {
+                            Some(row) => Some(*row),
+                            None => {
+                                latest.remove(&(type_name.clone(), id.clone()));
+                                need.push(StoreRead::Deleted { type_name, id });
+                                continue;
+                            }
+                        },
+                    };
+                    // A row the store keeps no more moves the command, by
+                    // the fence.
+                    let before = found.map(unstamped).unwrap_or_default();
+                    let data = match self.own.filter(|_| !own.is_empty()) {
+                        Some(hold) => match hold(&type_name, Some(&before.data), own) {
+                            Ok(data) => data,
+                            Err(refusal) => return Ran::Refused(refusal),
+                        },
+                        None => merge_patch(&before.data, own),
+                    };
+                    let after = StoredRow {
+                        id: id.clone(),
+                        version: expected_version + 1,
+                        data,
+                        owned: set_owned(&before.owned, owned),
+                    };
+                    writes.push(StoreWrite::Restore {
+                        type_name: type_name.clone(),
+                        id: id.clone(),
+                        expected: *expected_version,
+                        data: after.data.clone(),
+                        owned: after.owned.clone(),
+                    });
+                    // A restore is heard as an update, as the change trigger
+                    // of its table writes it.
+                    if hears {
+                        queued.push(change_of(&type_name, &id, at, Some(&before), Some(&after)));
+                    }
+                    now_rows.push((type_name, id, Some(after)));
+                }
+                // The delete was heard; a purge of the row is not.
+                RowWrite::Purge {
+                    expected_version, ..
+                } => {
+                    writes.push(StoreWrite::Purge {
+                        type_name: type_name.clone(),
+                        id: id.clone(),
+                        expected: *expected_version,
+                    });
+                    deleted.insert((type_name.clone(), id.clone()));
+                    removed.insert((type_name.clone(), id.clone()));
+                    now_rows.push((type_name, id, None));
+                }
+                RowWrite::Gone { keeps, .. } => {
                     writes.push(StoreWrite::Gone {
                         type_name: type_name.clone(),
                         id: id.clone(),
+                        keeps: keeps.clone(),
                     });
                     now_rows.push((type_name, id, None));
                 }
@@ -1214,22 +1482,7 @@ impl Bridge<'_> {
         if !need.is_empty() {
             return Ran::Read(need);
         }
-        if let Action::Deadline {
-            key,
-            use_id,
-            name,
-            at: armed_at,
-            ..
-        } = &command.action
-        {
-            writes.push(StoreWrite::Spend {
-                type_name: spec.name.clone(),
-                id: key.clone(),
-                use_id: use_id.clone(),
-                name: name.clone(),
-                at: *armed_at,
-            });
-        }
+        writes.extend(spend);
         let gone =
             |type_name: &str, id: &str| deleted.contains(&(type_name.to_owned(), id.to_owned()));
         for sub in &changes.sub_rows {
@@ -1292,7 +1545,9 @@ impl Bridge<'_> {
                     row.type_name
                 )));
             };
-            if gone(&row.type_name, &id) {
+            let spared = matches!(change, DeadlineChange::Arm { .. })
+                && !removed.contains(&(row.type_name.clone(), id.clone()));
+            if gone(&row.type_name, &id) && !spared {
                 continue;
             }
             writes.push(match change {
@@ -1394,6 +1649,39 @@ pub fn hearing(core: &Core, specs: &BTreeMap<String, TypeSpec>) -> BTreeSet<Stri
     hearing
 }
 
+// name_created gives the row a create makes without an id the key the
+// command holds, wherever the change set names the row.
+fn name_created(spec: &TypeSpec, command: &Command, changes: &mut ChangeSet) {
+    let create_key = match &command.action {
+        Action::Create { id, .. } => id.clone(),
+        _ => None,
+    };
+    let fill = |row: &mut superschematic_rules::RowRef| {
+        if row.key.is_none() && row.type_name == spec.name {
+            row.key.clone_from(&create_key);
+        }
+    };
+    for write in &mut changes.rows {
+        if let RowWrite::Create { type_name, key, .. } = write {
+            if key.is_none() && *type_name == spec.name {
+                key.clone_from(&create_key);
+            }
+        }
+    }
+    for sub in &mut changes.sub_rows {
+        fill(&mut sub.row);
+    }
+    for event in &mut changes.events {
+        fill(&mut event.row);
+    }
+    for change in &mut changes.deadlines {
+        match change {
+            DeadlineChange::Arm { row, .. } | DeadlineChange::Clear { row, .. } => fill(row),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1407,6 +1695,7 @@ mod tests {
             own: None,
             readable: Some(&|name| name != "Source"),
             reading: Reading::Rows,
+            keeps: &BTreeSet::new(),
             namespace: "",
             holds: None,
         };

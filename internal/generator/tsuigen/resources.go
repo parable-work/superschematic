@@ -210,6 +210,13 @@ func (g *generator) resources() error {
 // tableOperation adds the table operation op, whose model is m, to r.
 func (g *generator) tableOperation(r *Resource, op *ir.FieldDef, m modeled) {
 	top := op.TableOperation
+	if top.Deleted || top.Kind == ir.TableOperationRestore {
+		// A resource's items are live rows, which its detail and its
+		// actions take: a deleted one has none, and is no item to restore
+		// (#1360).
+		g.note(fmt.Sprintf("the resource %s shows its live rows: %s, over its deleted ones, is an operation model alone", r.Table, m.op.Tool))
+		return
+	}
 	if top.Key != "" && r.Key == "" {
 		r.Key = top.Key
 	}

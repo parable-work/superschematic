@@ -410,6 +410,7 @@ fn a_list_filters_sorts_and_pages_as_a_tables_orm_does() {
             }],
             limit: Some(2),
             cursor,
+            deleted: false,
         })
     };
     let first = page(&mut host, None);
@@ -440,8 +441,54 @@ fn a_list_filters_sorts_and_pages_as_a_tables_orm_does() {
         sort: Vec::new(),
         limit: None,
         cursor: None,
+        deleted: false,
     });
     assert_eq!(wrong.code, Code::InvalidArgument);
+}
+
+/// Development mode deletes a row for good, whatever the type declares
+/// (#1360): it lists no deleted row, restores none and offers no tool that
+/// would. A type that declares no `deletedAt` has no deleted rows to ask of.
+#[test]
+fn development_mode_keeps_no_deleted_row() {
+    let mut host = Host::new();
+    host.publish(json!({"name": "Page", "kind": "DB", "types": {"Page": {"name": "Page", "role": "DBTable", "fields": [
+        {"name": "title", "typeRef": {"name": "string"}},
+        {"name": "deletedAt", "typeRef": {"name": "Temporal.DateTime"}}
+    ]}}}));
+    host.publish(note(
+        json!([{"name": "title", "typeRef": {"name": "string"}}]),
+    ));
+    let page = host
+        .create("Page", json!({"title": "Plan"}))
+        .expect("created");
+    let id = page["id"].as_str().expect("an id").to_owned();
+    host.ok(&Request::Delete {
+        type_name: "Page".into(),
+        id: id.clone(),
+        preconditions: Map::new(),
+        expected_version: None,
+    });
+    let deleted = |type_name: &str| Request::List {
+        type_name: type_name.into(),
+        filter: Value::Null,
+        sort: Vec::new(),
+        limit: None,
+        cursor: None,
+        deleted: true,
+    };
+    assert_eq!(host.ok(&deleted("Page"))["items"], json!([]));
+    assert_eq!(host.refused(&deleted("Note")).code, Code::InvalidArgument);
+    let gone = host.refused(&Request::Restore {
+        type_name: "Page".into(),
+        id,
+        patch: Map::new(),
+        preconditions: Map::new(),
+        expected_version: None,
+    });
+    assert_eq!(gone.code, Code::NotFound);
+    let tools = host.ok(&Request::Tools).to_string();
+    assert!(tools.contains("page_delete") && !tools.contains("restore_deleted"));
 }
 
 fn note(fields: Value) -> Value {
@@ -1094,6 +1141,7 @@ fn blueprint_stamps_children_with_defaults_and_normalizes_their_own_fields() {
         }],
         limit: None,
         cursor: None,
+        deleted: false,
     });
     let items = listed["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);

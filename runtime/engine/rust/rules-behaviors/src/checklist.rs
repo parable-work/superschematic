@@ -172,7 +172,8 @@ impl Behavior for Checklist {
         let c = view.config();
         if c.frozen(view) {
             let changes_inputs = match request {
-                GuardRequest::Update { after, .. } => {
+                // A restore's patch is an update of the row (#1360).
+                GuardRequest::Update { after, .. } | GuardRequest::Restore { after, .. } => {
                     let own = view.own();
                     c.items
                         .values()
@@ -248,6 +249,7 @@ impl Behavior for Checklist {
         if !matches!(
             change,
             Change::Update { .. }
+                | Change::Restore { .. }
                 | Change::Deadline { .. }
                 | Change::Heard
                 | Change::Operation {

@@ -1,6 +1,6 @@
 //! A batch (#1317): several writes of rows as one act, all of them or
 //! none. A paste of cells, a fill-down and an undo of either are one act to
-//! a person, and each is a list of creates, updates, upserts, deletes and
+//! a person, and each is a list of creates, updates, upserts, deletes, restores and
 //! operations of rows, of one type or several.
 //!
 //! Each item is the request it would be alone, run as that request: its own
@@ -67,7 +67,7 @@ impl Handler<'_> {
             if !writes_rows(item) {
                 return refused(named(
                     Refusal::invalid_argument(
-                        "a batch's item is a create, an update, an upsert, a delete or an operation of a row",
+                        "a batch's item is a create, an update, an upsert, a delete, a restore or an operation of a row",
                     ),
                     offset + at,
                     item,
@@ -145,15 +145,16 @@ impl Handler<'_> {
 /// | `update` | `id`; `patch`, a merge patch of the row's own fields |
 /// | `upsert` | `key`, the fields of one unique key; `data`, the row's other fields; `behaviors`, for a row it creates |
 /// | `delete` | `id` |
+/// | `restore` | `id`; `patch`, own fields the restored row takes (#1360) |
 /// | `operation` | `id`; `operation`, by its name alone or as `<use>.<operation>`; `params` |
 ///
-/// An update, a delete and an operation take `expectedVersion`, the
+/// An update, a delete, a restore and an operation take `expectedVersion`, the
 /// version the row is held to, and `preconditions`, each use's entry by
 /// its id.
 pub fn request_of(items: &Value) -> Result<Request, Refusal> {
     let Value::Array(given) = items else {
         return Err(Refusal::invalid_argument(
-            "batch: items is a list of creates, updates, upserts, deletes and operations",
+            "batch: items is a list of creates, updates, upserts, deletes, restores and operations",
         ));
     };
     if given.len() > MAX_BATCH_ITEMS {
@@ -210,7 +211,7 @@ fn item_of(item: &Value) -> Result<Request, String> {
     let kind = text("kind")?;
     let allowed: &[&str] = match kind.as_str() {
         "create" => &["kind", "type", "id", "data", "behaviors"],
-        "update" => &[
+        "update" | "restore" => &[
             "kind",
             "type",
             "id",
@@ -232,7 +233,7 @@ fn item_of(item: &Value) -> Result<Request, String> {
         ],
         other => {
             return Err(format!(
-                "kind is create, update, upsert, delete or operation, not {other}"
+                "kind is create, update, upsert, delete, restore or operation, not {other}"
             ))
         }
     };
@@ -290,6 +291,13 @@ fn item_of(item: &Value) -> Result<Request, String> {
             preconditions: object("preconditions")?,
             expected_version: expected_version()?,
         },
+        "restore" => Request::Restore {
+            type_name,
+            id: text("id")?,
+            patch: object("patch")?,
+            preconditions: object("preconditions")?,
+            expected_version: expected_version()?,
+        },
         _ => {
             let named = text("operation")?;
             let (use_id, operation) = match (member("use"), named.rsplit_once('.')) {
@@ -319,6 +327,7 @@ fn writes_rows(request: &Request) -> bool {
             | Request::Update { .. }
             | Request::Upsert { .. }
             | Request::Delete { .. }
+            | Request::Restore { .. }
             | Request::Operation { .. }
     )
 }
@@ -362,6 +371,7 @@ fn described(item: &Request) -> String {
         Request::Update { type_name, id, .. } => format!("update {type_name} {id}"),
         Request::Upsert { type_name, .. } => format!("upsert {type_name}"),
         Request::Delete { type_name, id, .. } => format!("delete {type_name} {id}"),
+        Request::Restore { type_name, id, .. } => format!("restore {type_name} {id}"),
         Request::Operation {
             type_name,
             id,
@@ -403,7 +413,9 @@ fn shown(read: &StoreRead) -> String {
     match read {
         StoreRead::Live => "the live versions".to_owned(),
         StoreRead::Draft { type_name } => format!("the draft of {type_name}"),
-        StoreRead::Row { type_name, id } => format!("{type_name} {id}"),
+        StoreRead::Row { type_name, id } | StoreRead::Deleted { type_name, id } => {
+            format!("{type_name} {id}")
+        }
         StoreRead::Rows { type_name }
         | StoreRead::Page { type_name, .. }
         | StoreRead::Holders { type_name, .. }
@@ -412,6 +424,8 @@ fn shown(read: &StoreRead) -> String {
         | StoreRead::Holding { type_name, .. }
         | StoreRead::Matching { type_name, .. }
         | StoreRead::Neighbor { type_name, .. }
+        | StoreRead::Above { type_name, .. }
+        | StoreRead::Below { type_name, .. }
         | StoreRead::Groups { type_name, .. } => format!("rows of {type_name}"),
         StoreRead::SubRows {
             type_name,
@@ -454,15 +468,17 @@ fn touches(read: &StoreRead, write: &StoreWrite) -> bool {
         | StoreWrite::Update { type_name, id, .. }
         | StoreWrite::Rewrite { type_name, id, .. }
         | StoreWrite::Delete { type_name, id, .. }
-        | StoreWrite::Gone { type_name, id } => Some((type_name.as_str(), id.as_str())),
+        | StoreWrite::Restore { type_name, id, .. }
+        | StoreWrite::Purge { type_name, id, .. }
+        | StoreWrite::Gone { type_name, id, .. } => Some((type_name.as_str(), id.as_str())),
         _ => None,
     };
     // The row a write drops what is kept of: its sub-table rows and its
     // deadlines.
     let dropped = match write {
-        StoreWrite::Delete { type_name, id, .. } | StoreWrite::Gone { type_name, id } => {
-            Some((type_name.as_str(), id.as_str()))
-        }
+        StoreWrite::Delete { type_name, id, .. }
+        | StoreWrite::Purge { type_name, id, .. }
+        | StoreWrite::Gone { type_name, id, .. } => Some((type_name.as_str(), id.as_str())),
         _ => None,
     };
     match read {
@@ -472,7 +488,7 @@ fn touches(read: &StoreRead, write: &StoreWrite) -> bool {
             StoreWrite::PutDraft { type_name: written, .. }
                 | StoreWrite::PutVersion { type_name: written, .. } if written == type_name
         ),
-        StoreRead::Row { type_name, id } => {
+        StoreRead::Row { type_name, id } | StoreRead::Deleted { type_name, id } => {
             row.is_some_and(|(written, row)| written == type_name && same_row(row, id))
         }
         StoreRead::Rows { type_name }
@@ -483,6 +499,8 @@ fn touches(read: &StoreRead, write: &StoreWrite) -> bool {
         | StoreRead::Holding { type_name, .. }
         | StoreRead::Matching { type_name, .. }
         | StoreRead::Neighbor { type_name, .. }
+        | StoreRead::Above { type_name, .. }
+        | StoreRead::Below { type_name, .. }
         | StoreRead::Groups { type_name, .. } => {
             row.is_some_and(|(written, _)| written == type_name)
         }
@@ -645,6 +663,7 @@ mod tests {
             id: "t1".into(),
             expected: None,
             by: None,
+            owned: Default::default(),
         };
         let kept = StoreRead::SubRows {
             type_name: "Task".into(),

@@ -608,8 +608,9 @@ type ormFence struct {
 type ormBehaviors struct {
 	Owned    []string `json:"owned"`
 	NoUpsert bool     `json:"noUpsert,omitempty"`
-	// Reads are the operations on a row that write nothing, by the member
-	// they sit under, which a caller who sees the row may run (D156).
+	// Reads are the operations on a row that write nothing or ask only to
+	// read it, by the member they sit under, which a caller who sees the
+	// row may run (D156, #1360).
 	Reads map[string][]string `json:"reads,omitempty"`
 	// Answers are the table's operations of the table as a whole whose
 	// answer names one of its rows (the layout's answersRow), which the
@@ -734,6 +735,11 @@ var ormStatements = []string{
 // one has none of, and its definition leaves out.
 var ormEncryptedStatements = []string{"stale", "reseal"}
 
+// ormSoftDeleteStatements are the statements of a soft-deletable table the
+// Rust runtime restores its rows and lists its deleted ones with (#1360),
+// left out of any other table, which has none.
+var ormSoftDeleteStatements = []string{"deleted", "deletedCondition"}
+
 // ormTenantStatements are the statements of a @tenantScoped table the Rust
 // runtime runs (#923), left out of non-tenant tables so their definitions stay
 // byte-identical.
@@ -748,10 +754,15 @@ var ormMaterializedStatements = []string{"refresh", "refreshConcurrently"}
 
 // tableStatements are a table's statements the Rust runtime runs, by the
 // names its orm::Statements declares: ormStatements, then each of
-// ormEncryptedStatements, ormTenantStatements and ormMaterializedStatements
-// the table has.
+// ormSoftDeleteStatements, ormEncryptedStatements, ormTenantStatements and
+// ormMaterializedStatements the table has.
 func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 	out := named(all, ormStatements)
+	for _, st := range named(all, ormSoftDeleteStatements) {
+		if st.SQL != "" {
+			out = append(out, st)
+		}
+	}
 	for _, st := range named(all, ormEncryptedStatements) {
 		if st.SQL != "" {
 			out = append(out, st)
@@ -977,7 +988,9 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 					if op.AnswersRow != "" {
 						behaviors.Answers = append(behaviors.Answers, ormAnsweredRow{Member: use.Member, Operation: op.Name, Row: op.AnswersRow})
 					}
-					if op.Table || op.Writes {
+					// An operation that asks to read the row may write beside
+					// it (Comments' markRead, Tree's copy, #1360).
+					if op.Table || op.Writes && op.Asks != "read" {
 						continue
 					}
 					member := use.Member

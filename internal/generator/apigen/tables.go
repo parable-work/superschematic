@@ -84,13 +84,13 @@ func (o *APIOutput) TakesDatabase() bool {
 }
 
 // TablesWrite reports whether a table operation of the view creates, updates,
-// upserts, or mutates a list column of a row: tables.go then reads the
-// database's refusal of one.
+// upserts, restores, or mutates a list column of a row: tables.go then reads
+// the database's refusal of one.
 func (o *APIOutput) TablesWrite() bool {
 	// What an importer's worker runs for a line (#820) creates a row.
 	return o.HasImporters() || slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
 		kind := ep.TableOperation().Kind
-		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
+		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationRestore || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
 	})
 }
 
@@ -625,6 +625,9 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if to.Projection && to.Writes() {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation %s writes the projection %s, which is read-only (D90)", owner, to.Kind, to.Type)
 	}
+	if to.Deleted && (to.Kind != ir.TableOperationList || to.Projection) {
+		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation lists the deleted rows of %s on a %s; the loader takes deleted on a list of a table alone (#1360)", owner, to.Type, to.Kind)
+	}
 	if len(to.Starts) > 0 && to.Kind != ir.TableOperationCreate {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names start states on a %s; the loader fills them on a create alone (D109)", owner, to.Kind)
 	}
@@ -759,14 +762,22 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		return nil, err
 	}
 	conditions = append(conditions, held...)
-	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || to.Kind == ir.TableOperationMerge || isListMutation
+	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || to.Kind == ir.TableOperationMerge || to.Kind == ir.TableOperationRestore || isListMutation
 	if needsKey != keyed {
 		return nil, fmt.Errorf("apigen: operation %s: a %s of %s %s; the loader fills a @tableOperation's key (D106)", owner, to.Kind, to.Type, map[bool]string{true: "names its row by the table's key, and its path holds none", false: "takes no key, and its path holds one"}[needsKey])
 	}
 	where := "&orm." + to.Type + "Filter{" + strings.Join(conditions, ", ") + "}"
 	findOpts := "nil"
 	var findFieldsSetup []string
-	if len(to.Include) > 0 && !to.Projection {
+	switch {
+	case to.Kind == ir.TableOperationRestore:
+		// A restore's row is one of the deleted (#1360), whatever deleted
+		// it: a list of deleted rows leaves out one that went with the row
+		// above it, and a caller who knows its key may still restore it.
+		findFieldsSetup = []string{"deleted := false"}
+		where = "&orm." + to.Type + "Filter{" + strings.Join(append(slices.Clone(conditions), "DeletedAt: &orm.DateTimeFilter{IsNull: &deleted}"), ", ") + "}"
+		findOpts = "&orm." + to.Type + "FindOptions{IncludeDeleted: true}"
+	case len(to.Include) > 0 && !to.Projection:
 		findFieldsSetup = b.fieldsLines(to.Type, to.Include, "findFields")
 		findOpts = "&orm." + to.Type + "FindOptions{Fields: findFields}"
 	}
@@ -842,8 +853,8 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		}
 
 	case ir.TableOperationCreate, ir.TableOperationUpdate, ir.TableOperationUpsert:
-		if !endpoint.HasInput || endpoint.InputType == "" || endpoint.HasFileUpload || len(endpoint.ScalarArgs) > 0 || len(endpoint.QueryParams) > 0 || endpoint.Filter != nil || endpoint.Page != nil {
-			return nil, fmt.Errorf("apigen: operation %s: a %s takes one body, a @source view of %s, beside its path's parameters; the loader holds a @tableOperation to it (D106)", owner, to.Kind, to.Type)
+		if err := oneBody(owner, endpoint, to); err != nil {
+			return nil, err
 		}
 		body, err := b.viewOf(owner, "body", endpoint.InputType, to)
 		if err != nil {
@@ -866,6 +877,29 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			if err := b.upsert(owner, h, result, body, parents, writeEndpoint, keyParam, keyCond, asView, to); err != nil {
 				return nil, err
 			}
+		}
+
+	case ir.TableOperationRestore:
+		h.Body = append(h.Body, "repo := "+repo)
+		h.Body = append(h.Body, find...)
+		if !to.TakesPatch() {
+			if err := b.noArguments(owner, endpoint, to.Kind); err != nil {
+				return nil, err
+			}
+			h.Body = append(h.Body, b.restoreLines(to, rowKey, "nil", asView)...)
+			break
+		}
+		if err := oneBody(owner, endpoint, to); err != nil {
+			return nil, err
+		}
+		body, err := b.viewOf(owner, "body", endpoint.InputType, to)
+		if err != nil {
+			return nil, err
+		}
+		params = append(params, "input *types."+endpoint.InputType, "raw json.RawMessage")
+		b.info.UsesJSON = true
+		if err := b.update(owner, h, body, rowKey, asView, to); err != nil {
+			return nil, err
 		}
 
 	case ir.TableOperationMerge:
@@ -1310,6 +1344,15 @@ func (b *tableBuilder) owner(endpoint EndpointInfo) string {
 func (b *tableBuilder) noArguments(owner string, endpoint EndpointInfo, kind string) error {
 	if endpoint.HasInput || len(endpoint.ScalarArgs) > 0 || len(endpoint.QueryParams) > 0 || endpoint.Filter != nil || endpoint.Page != nil {
 		return fmt.Errorf("apigen: operation %s: a %s takes its path's parameters alone; the loader holds a @tableOperation to it (D106)", owner, kind)
+	}
+	return nil
+}
+
+// oneBody refuses a write that takes anything but one body beside its
+// path's parameters.
+func oneBody(owner string, endpoint EndpointInfo, to *ir.TableOperation) error {
+	if !endpoint.HasInput || endpoint.InputType == "" || endpoint.HasFileUpload || len(endpoint.ScalarArgs) > 0 || len(endpoint.QueryParams) > 0 || endpoint.Filter != nil || endpoint.Page != nil {
+		return fmt.Errorf("apigen: operation %s: a %s takes one body, a @source view of %s, beside its path's parameters; the loader holds a @tableOperation to it (D106)", owner, to.Kind, to.Type)
 	}
 	return nil
 }
@@ -2260,6 +2303,10 @@ func (b *tableBuilder) list(owner string, endpoint EndpointInfo, h *TableHandler
 		)
 		options += ", Sorts: sorts"
 	}
+	if to.Deleted {
+		// The deleted rows alone, the last deleted first (#1360).
+		options += ", DeletedOnly: true"
+	}
 	body = append(body,
 		"options := &orm."+typeName+"PageOptions{"+options+"}",
 		"if page.Cursor != \"\" {",
@@ -3178,7 +3225,9 @@ var tableMembersLines = []string{
 // holds, a value set and a null clearing a column that may be null, through
 // the repository's UpdateOne, which a body of no member does not call. A
 // null for a column that may not be null is refused at its member, once
-// the row is found.
+// the row is found. A restore's body (#1360) is an update's, whose members
+// the repository's Restore writes in the statement that brings the row
+// back, which it runs for a body of no member too.
 func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, rowKey, asView string, operation *ir.TableOperation) error {
 	members, err := b.bodyMembers(owner, body, nil)
 	if err != nil {
@@ -3192,7 +3241,13 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 	b.info.UsesMembers = true
 	h.Before = append(h.Before, tableMembersLines...)
 	var required []string
-	lines := []string{"update := &orm." + typeName + "Update{}", "changed := false"}
+	restores := operation != nil && operation.Kind == ir.TableOperationRestore
+	lines := []string{"update := &orm." + typeName + "Update{}"}
+	var changed []string
+	if !restores {
+		lines = append(lines, "changed := false")
+		changed = []string{"changed = true"}
+	}
 	for _, m := range members {
 		if m.field.Required {
 			return fmt.Errorf("apigen: operation %s: its body %s requires %s; an update's members are all optional, which the loader holds a @tableOperation to (D106)", owner, body.def.Name, m.field.Name)
@@ -3248,7 +3303,7 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 					`return ConflictError(`+label+`+string(row.`+goField+`)+" to "+string(*`+target+`), nil).WithCode("conflict")`,
 					"}")
 			}
-			lines = append(lines, "changed = true", "}")
+			lines = append(append(lines, changed...), "}")
 			continue
 		}
 		lines = append(lines, "switch {", "case members.null("+name+"):")
@@ -3260,7 +3315,7 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 				`return ConflictError(`+label+`+tableStateName(row.`+goField+`)+" to null", nil).WithCode("conflict")`,
 				"}")
 		}
-		lines = append(lines, target+"SetNull = true", "changed = true", "case members.set("+name+"):")
+		lines = append(append(append(lines, target+"SetNull = true"), changed...), "case members.set("+name+"):")
 		lines = append(lines, value...)
 		if canTransition != "" {
 			b.info.UsesStateTransition = true
@@ -3270,10 +3325,14 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 				`return ConflictError(`+label+`+tableStateName(row.`+goField+`)+" to "+tableStateName(`+target+`), nil).WithCode("conflict")`,
 				"}")
 		}
-		lines = append(lines, "changed = true", "}")
+		lines = append(append(lines, changed...), "}")
 	}
 	h.Body = append(h.Body, b.refusals(required, members, true)...)
 	h.Body = append(h.Body, lines...)
+	if restores {
+		h.Body = append(h.Body, b.restoreLines(operation, rowKey, "update", asView)...)
+		return nil
+	}
 	h.Body = append(h.Body,
 		"if changed {",
 		"if row, err = repo.UpdateOne(ctx, "+rowKey+", update); err != nil {",
@@ -3290,6 +3349,26 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 	h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
 	h.Body = append(h.Body, "result = &view", "return nil")
 	return nil
+}
+
+// restoreLines bring back the deleted row a restore found, with patch, the
+// members its body sets, or nil, and answer its view as it is live (#1360).
+func (b *tableBuilder) restoreLines(to *ir.TableOperation, rowKey, patch, asView string) []string {
+	lines := []string{
+		"restored, err := repo.Restore(ctx, " + rowKey + ", " + patch + ")",
+		"if err != nil {",
+		"return err",
+		"}",
+	}
+	if len(to.Include) > 0 {
+		lines = append(lines, b.fieldsLines(to.Type, to.Include, "readFields")...)
+		lines = append(lines,
+			"if restored, err = repo.GetOne(ctx, "+rowKey+", &orm."+to.Type+"GetOptions{Fields: readFields}); err != nil {",
+			"return err",
+			"}")
+	}
+	lines = append(lines, b.viewLines(asView, "restored", "view", true)...)
+	return append(lines, "result = &view", "return nil")
 }
 
 // upsert models the body of a PUT upsert (#679): creates or replaces the row

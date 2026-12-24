@@ -201,9 +201,11 @@ one that uses `states` lists the three `states` vetoes.
 { "on": ["flag"], "require": { "owner": { "ne": { "caller": true } } }, "veto": "own_row", "message": "the row's owner does not flag it" }
 ```
 
-`on` names what it guards: `create`, `update`, `delete`, an operation of
-the behavior's own, or `<use>.<operation>`, another use's (`Lease.acquire`,
-`status.transition`). `require` is read on the row as it is before the
+`on` names what it guards: `create`, `update`, `delete`, `restore`, an
+operation of the behavior's own, or `<use>.<operation>`, another use's
+(`Lease.acquire`, `status.transition`). A guard on `delete` does not hold
+the restore of a soft-deleted row, and one on `update` holds a restore
+that patches the row too (#1360). `require` is read on the row as it is before the
 request, a create's on its new own fields, with the request's parameters
 as `{ "param": ... }`. A request that fails it is vetoed with `veto`, a
 code the declaration lists, and `message`, its reason; the veto's details

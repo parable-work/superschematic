@@ -83,6 +83,7 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"waitlist", RulesPackage},
 	{"effectivedates", RulesPackage},
 	{"externalaction", RulesPackage},
+	{"tree", RulesPackage},
 }
 
 // GeneralSchemaComposes reports whether a General schema's @behavior may
@@ -188,6 +189,9 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	// #1316's Ordered: a table's rows in an order a person sets, a
 	// position each on a field.
 	"Ordered",
+	// #1360's Tree: a table's rows as a tree, by a relation of the table to
+	// itself.
+	"Tree",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that
@@ -328,9 +332,20 @@ func TableArmsDeadlines(name string, armsDeadlines bool, config json.RawMessage)
 // tableArmsByConfig are the behaviors whose use arms a deadline only when
 // its config says what it is for, each with the check of a config:
 // Reactions arms one to go on with the rows of a rule's then.each (#818),
-// so a table whose rules have none keeps no deadline queue.
+// so a table whose rules have none keeps no deadline queue, and Tree arms
+// its purge when it has a trash (#1360).
 var tableArmsByConfig = map[string]func(json.RawMessage) bool{
 	"Reactions": reactionsArmsDeadlines,
+	"Tree":      treeArmsDeadlines,
+}
+
+// treeArmsDeadlines reports whether a Tree config has a trash, whose
+// purgeAfterDays a delete arms the purge with (#1360).
+func treeArmsDeadlines(config json.RawMessage) bool {
+	var parsed struct {
+		Trash *struct{} `json:"trash"`
+	}
+	return json.Unmarshal(config, &parsed) == nil && parsed.Trash != nil
 }
 
 // reactionsArmsDeadlines reports whether a Reactions config has a rule

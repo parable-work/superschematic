@@ -30,8 +30,13 @@ use serde_json::{Map, Value};
 pub struct ChangeSet {
     /// The rows the command writes, each held to its own version: the
     /// command's own row first, when it writes it, then each other row in
-    /// the order the run reached it. Empty for a command that writes no row
-    /// (a read-only operation, the define and publish checks).
+    /// the order the run reached it. The rows a delete, a restore or a
+    /// purge takes along ([`crate::Behavior::along`], #1360) come before the
+    /// command's own, the farthest first, so a row goes before the row it
+    /// points at;
+    /// a host tells the command's own by its type and key, never by its
+    /// place. Empty for a command that writes no row (a read-only
+    /// operation, the define and publish checks).
     #[serde(default)]
     pub rows: Vec<RowWrite>,
     /// Sub-table row writes, in the order the behaviors made them.
@@ -86,8 +91,9 @@ impl ChangeSet {
             .find(|write| write.type_name() == type_name && write.key() == Some(key))
     }
 
-    /// An owned field the first row write sets, which is the command's own
-    /// row's: by use id and field name.
+    /// An owned field the first row write sets, by use id and field name:
+    /// the command's own row's, unless the command took rows along (#1360),
+    /// whose writes come first ([`ChangeSet::row`] finds one by its key).
     pub fn owned(&self, use_id: &str, field: &str) -> Option<&Value> {
         self.rows.first().and_then(|row| row.owned(use_id, field))
     }
@@ -153,8 +159,40 @@ pub enum RowWrite {
         owned: BTreeMap<String, Map<String, Value>>,
     },
     /// The row's delete, held to the version the host read. Its sub-table
-    /// rows and deadlines go with it.
+    /// rows and deadlines go with it. On a table with soft delete, a host
+    /// stamps every one of the command's own type's (#1360), with one time
+    /// for the whole command, and writes `owned` with the stamp: the owned
+    /// fields a use set on a row the delete takes, by use id, absent in
+    /// JSON when none. A delete for good ignores it. A soft delete clears
+    /// the row's deadline messages before the change set's own `Arm`s are
+    /// written, which are of deadlines that purge
+    /// ([`crate::Declaration::purges`]) alone; a delete for good writes no
+    /// `Arm` of the row.
     Delete {
+        #[serde(rename = "type")]
+        type_name: String,
+        key: String,
+        expected_version: i64,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        owned: BTreeMap<String, Map<String, Value>>,
+    },
+    /// A soft-deleted row made live again (#1360): the host clears its
+    /// stamp (the time and the actor of its delete), writes the merge patch
+    /// of its own fields and the owned fields set, by use id, and moves the
+    /// version on, held to the version it read and to the row being
+    /// soft-deleted.
+    Restore {
+        #[serde(rename = "type")]
+        type_name: String,
+        key: String,
+        expected_version: i64,
+        own: Map<String, Value>,
+        owned: BTreeMap<String, Map<String, Value>>,
+    },
+    /// The delete for good of a soft-deleted row (#1360), with its
+    /// sub-table rows and its deadline messages, held to the version the
+    /// host read and to the row being soft-deleted.
+    Purge {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
@@ -163,12 +201,34 @@ pub enum RowWrite {
     /// A row a change command found gone (D103): no write of the row, which
     /// is not there. Its deadlines go, and so do its sub-table rows when no
     /// row of the key is left at all (a soft-deleted row keeps them, as a
-    /// soft delete through the core does).
+    /// soft delete through the core does). A soft-deleted row keeps the
+    /// deadlines `keeps` names too, those of the type's uses that purge it
+    /// ([`crate::Declaration::purges`], #1360): they are armed on a deleted
+    /// row. Absent in JSON when none; a row that is not there keeps none.
     Gone {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keeps: Vec<DeadlineRef>,
     },
+}
+
+/// One deadline of a use, by the use's id and the deadline's name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadlineRef {
+    pub use_id: String,
+    pub name: String,
+}
+
+impl DeadlineRef {
+    pub fn new(use_id: impl Into<String>, name: impl Into<String>) -> Self {
+        DeadlineRef {
+            use_id: use_id.into(),
+            name: name.into(),
+        }
+    }
 }
 
 impl RowWrite {
@@ -178,6 +238,8 @@ impl RowWrite {
             RowWrite::Create { type_name, .. }
             | RowWrite::Update { type_name, .. }
             | RowWrite::Delete { type_name, .. }
+            | RowWrite::Restore { type_name, .. }
+            | RowWrite::Purge { type_name, .. }
             | RowWrite::Gone { type_name, .. } => type_name,
         }
     }
@@ -188,6 +250,8 @@ impl RowWrite {
             RowWrite::Create { key, .. } => key.as_deref(),
             RowWrite::Update { key, .. }
             | RowWrite::Delete { key, .. }
+            | RowWrite::Restore { key, .. }
+            | RowWrite::Purge { key, .. }
             | RowWrite::Gone { key, .. } => Some(key),
         }
     }
@@ -207,6 +271,12 @@ impl RowWrite {
             }
             | RowWrite::Delete {
                 expected_version, ..
+            }
+            | RowWrite::Restore {
+                expected_version, ..
+            }
+            | RowWrite::Purge {
+                expected_version, ..
             } => Some(*expected_version),
         }
     }
@@ -214,10 +284,13 @@ impl RowWrite {
     /// An owned field the write sets.
     pub fn owned(&self, use_id: &str, field: &str) -> Option<&Value> {
         match self {
-            RowWrite::Create { owned, .. } | RowWrite::Update { owned, .. } => {
+            RowWrite::Create { owned, .. }
+            | RowWrite::Update { owned, .. }
+            | RowWrite::Delete { owned, .. }
+            | RowWrite::Restore { owned, .. } => {
                 owned.get(use_id).and_then(|fields| fields.get(field))
             }
-            RowWrite::Delete { .. } | RowWrite::Gone { .. } => None,
+            RowWrite::Purge { .. } | RowWrite::Gone { .. } => None,
         }
     }
 }
@@ -556,7 +629,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(RowWrite::Gone {
                 type_name: "Task".into(),
-                key: "t1".into()
+                key: "t1".into(),
+                keeps: Vec::new(),
             })
             .unwrap(),
             json!({"kind": "gone", "type": "Task", "key": "t1"})

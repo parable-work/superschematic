@@ -38,7 +38,8 @@ const AnyRows = -1
 // ErrBusy is what a store's error wraps when the database would not let
 // the transaction read or write for another's lock: SQLite's SQLITE_BUSY,
 // another connection holding its one writer or having written since the
-// transaction began to read. A command whose store returns it is refused
+// transaction began to read, and on Postgres a deadlock it ended, a
+// serialization failure and a lock or statement timeout. A command whose store returns it is refused
 // as busy (BusyRefusal) with nothing of it written, and the caller's
 // transaction, rolled back, may be tried again.
 var ErrBusy = errors.New("rules: the database is busy")

@@ -42,10 +42,10 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{finish, Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
-    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead,
-    CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
-    Error, FieldKeys, FindOptions, Found, Marks, PageOptions, RowPage, Session, Table,
-    UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
+    CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun,
+    Definition, Dialect, Error, FieldKeys, FindOptions, Found, Marks, PageOptions, RowPage,
+    Session, Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::batch::{run_on_file, Batch, BatchResult};
@@ -69,6 +69,12 @@ pub trait Rules: Send + Sync {
     fn update(&self, connection: &Connection, update: CoreUpdate<'_>) -> Result<(), Error>;
     /// Deletes the live row a command names, or stamps it deleted.
     fn delete(&self, connection: &Connection, delete: CoreDelete<'_>) -> Result<(), Error>;
+    /// Restores the soft-deleted row a command names (#1360). Rules written
+    /// before they could restore one refuse it.
+    fn restore(&self, connection: &Connection, restore: CoreRestore<'_>) -> Result<(), Error> {
+        let _ = connection;
+        Err(super::no_restores(&restore))
+    }
     /// Runs an operation of one of the table's behaviors on the live row
     /// a command names, and answers its result.
     fn operation(
@@ -677,6 +683,17 @@ where
         self.repository.delete_one(&wire(key)?, options)
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub fn restore(&self, key: &Key, patch: &Update, options: &WriteOptions) -> Result<Row, Error> {
+        row(self
+            .repository
+            .restore(&wire(key)?, &values(patch)?, options)?)
+    }
+
     /// Removes the row whose key is `key`, deleted or not.
     pub fn hard_delete_one(&self, key: &Key) -> Result<(), Error> {
         self.repository.hard_delete_one(&wire(key)?)
@@ -913,6 +930,20 @@ impl Repository<'_> {
         finish(self.runner().delete_one(key, options))
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        finish(self.runner().restore(key, patch, options))
+    }
+
     /// Removes the row whose key is `key`, deleted or not, whatever the
     /// table; [`Error::NotFound`] when there is none. On a table that
     /// composes behaviors a live row is removed by the core's delete, with
@@ -961,6 +992,16 @@ impl Repository<'_> {
     /// write so is [`Error::AccessRefused`] with what it needs. Opened for no caller, and as the system, every row passes.
     pub fn reach(&self, key: &Value, write: impl Into<AudienceNeed>) -> Result<(), Error> {
         finish(self.runner().require_reach(key, write))
+    }
+
+    /// Refuses the rows an operation made beside its own (Tree's copy,
+    /// #1360), whose keys `created` takes, unless the grants the caller calls
+    /// through reach each (D156), as a create of one is refused:
+    /// [`Self::operation`] asks it itself, and a caller that runs the
+    /// behaviors' core, a Rust server's behavior route, asks it here before
+    /// it commits.
+    pub fn reach_created(&self, created: &CreatedKeys) -> Result<(), Error> {
+        finish(self.runner().reach_created(created))
     }
 
     /// Refuses `change`, members of the row whose key is `key` by name, when
@@ -1247,6 +1288,11 @@ impl Client for SqliteClient<'_> {
     async fn core_delete(&self, delete: CoreDelete<'_>) -> Result<(), Error> {
         self.rules(&delete.table.name)?
             .delete(self.connection, delete)
+    }
+
+    async fn core_restore(&self, restore: CoreRestore<'_>) -> Result<(), Error> {
+        self.rules(&restore.table.name)?
+            .restore(self.connection, restore)
     }
 
     async fn core_operation(&self, operation: CoreOperation<'_>) -> Result<Value, Error> {
@@ -2042,6 +2088,81 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(reads(&statements).len(), 1);
+    }
+
+    /// The rows an operation makes (Tree's copy, #1360) are held to the
+    /// caller's grants as a create's are, and its row is asked as the
+    /// definition's reads say.
+    #[test]
+    fn an_operation_that_makes_a_row_no_grant_reaches_is_refused() {
+        struct Copies;
+        impl Rules for Copies {
+            fn create(&self, _: &Connection, _: CoreCreate<'_>) -> Result<String, Error> {
+                unreachable!()
+            }
+            fn update(&self, _: &Connection, _: CoreUpdate<'_>) -> Result<(), Error> {
+                unreachable!()
+            }
+            fn delete(&self, _: &Connection, _: CoreDelete<'_>) -> Result<(), Error> {
+                unreachable!()
+            }
+            fn operation(&self, on: &Connection, made: CoreOperation<'_>) -> Result<Value, Error> {
+                let id = made.params["id"].as_str().expect("the id").to_owned();
+                on.execute(
+                    "INSERT INTO memo (id, title) VALUES (?1, 'copy')",
+                    [id.as_str()],
+                )
+                .map_err(|err| failure("insert", &err))?;
+                made.created.lock().unwrap().push(id);
+                Ok(Value::Null)
+            }
+        }
+        let mut memo: Value = serde_json::from_str(MEMO).expect("the definition");
+        memo["tables"][0]["behaviors"] = serde_json::json!({"reads": {"tree": ["copy"]}});
+        let definition = Definition::parse(&memo.to_string()).expect("the definition");
+        let connection = Connection::open_in_memory().expect("open");
+        connection
+            .execute_batch(
+                "CREATE TABLE memo (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+                 INSERT INTO memo VALUES ('m1', 'one'), ('m9', 'nine')",
+            )
+            .expect("create the table");
+        let grant = |target: &str| crate::auth::GrantReach {
+            id: format!("g-{target}"),
+            target_type: "Memo".to_owned(),
+            target_id: target.to_owned(),
+            reaches: Default::default(),
+        };
+        let rules = Copies;
+        let orm = Repositories::new(&connection, &definition)
+            .expect("the repositories")
+            .with_rules(&rules)
+            .with_session(Session {
+                access: Some(AccessCaller {
+                    subject: Some("party".to_owned()),
+                    grants: Some(vec![grant("m1"), grant("m2")]),
+                    ..AccessCaller::default()
+                }),
+                ..Session::default()
+            });
+        let memos = orm.table("Memo").expect("the table");
+        let copy = |of: &str, to: &str| {
+            memos.operation(
+                "tree",
+                "copy",
+                &Value::from(of),
+                &serde_json::json!({"id": to}),
+                &WriteOptions::default(),
+            )
+        };
+        copy("m1", "m2").expect("a grant reaches the copy");
+        let refused = copy("m1", "m3");
+        assert!(
+            matches!(&refused, Err(Error::AccessRefused { message, needs: None }) if message == "Memo: the row is not one the caller's grants reach"),
+            "{refused:?}"
+        );
+        let hidden = copy("m9", "m2");
+        assert!(matches!(&hidden, Err(Error::NotFound(_))), "{hidden:?}");
     }
 
     #[test]

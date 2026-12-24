@@ -20,9 +20,12 @@
 //! naming one of two Workflows; pruning; and every run payload held to the
 //! file's payloadSchema.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, Declaration, OutboxEvent, Outcome, RowChange, RowImage, TableDecl,
     TypeSpec, UseSpec, WriteKind,
@@ -1643,4 +1646,62 @@ fn a_new_config_holds_new_sets_alone() {
     // The schedule of a dropped kind runs.
     assert_eq!(payloads(&mut host, T0 + 600_000).len(), 2);
     assert_eq!(one(&mut host, "d")["endedBy"], "run");
+}
+
+/// A restore arms each active schedule at its due time (#1360): the runs that
+/// passed while the row was deleted fire once between them, as a late
+/// worker's do, and the next is ahead. A paused one and one whose endOn
+/// state the row is in arm nothing.
+#[test]
+fn a_restore_arms_the_active_schedules_and_catches_up_once() {
+    let mut host = Soft::new(core(), [problem(wakes())]);
+    host.create("Problem", &agent(), T0, "p1", json!({}))
+        .unwrap();
+    for (name, params) in [
+        ("hourly", json!({"name": "hourly", "every": HOUR})),
+        ("nudge", json!({"name": "nudge", "after": 48 * HOUR})),
+        ("quiet", json!({"name": "quiet", "every": HOUR})),
+    ] {
+        host.call(
+            "Problem",
+            &agent(),
+            T0,
+            "p1",
+            "Schedules.setSchedule",
+            params,
+        )
+        .unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
+    }
+    host.call(
+        "Problem",
+        &agent(),
+        T0,
+        "p1",
+        "Schedules.pauseSchedule",
+        json!({"name": "quiet"}),
+    )
+    .unwrap();
+    host.delete("Problem", &agent(), T0 + 1, "p1").unwrap();
+    assert!(host.armed("Problem", "p1").is_empty());
+    let back = T0 + 10 * HOUR + MINUTE;
+    host.restore("Problem", &agent(), back, "p1", json!({}))
+        .unwrap();
+    let mut times: Vec<i64> = host
+        .armed("Problem", "p1")
+        .iter()
+        .map(|(_, _, at)| *at)
+        .collect();
+    times.sort_unstable();
+    assert_eq!(times, [T0 + HOUR, T0 + 48 * HOUR]);
+    let before = host.events().len();
+    assert_eq!(host.fall_due(back).len(), 1);
+    assert_eq!(host.events().len(), before + 1);
+    let mut times: Vec<i64> = host
+        .armed("Problem", "p1")
+        .iter()
+        .map(|(_, _, at)| *at)
+        .collect();
+    times.sort_unstable();
+    assert!(times[0] > back && times[0] <= back + HOUR, "{times:?}");
+    assert_eq!(times.len(), 2);
 }

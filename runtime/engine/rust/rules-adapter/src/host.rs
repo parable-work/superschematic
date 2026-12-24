@@ -24,8 +24,8 @@ pub enum TenantScope {
 /// Callback returning extra SQL `WHERE` conditions and bound values (with
 /// placeholders numbered from `offset + 1`) restricting a caller-scoped read
 /// (`ReadRequest::Linked { as_caller: true }`, `ReadRequest::Row { as_caller:
-/// true }`) of `type_name` to rows the caller may read (by `@audience` and
-/// row access rules).
+/// true }`, a walk's) of `type_name` to rows the caller may read, or for a
+/// write filter may write (by `@audience` and row access rules).
 pub type ReadFilter<'a> =
     Box<dyn Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a>;
 
@@ -44,6 +44,7 @@ pub struct Host<'a> {
     signals: Option<Signals<'a>>,
     tenant: Option<TenantScope>,
     read_filter: Option<ReadFilter<'a>>,
+    write_filter: Option<ReadFilter<'a>>,
     formulas: Option<(&'a dyn FormulaRunner, Caller)>,
 }
 
@@ -62,6 +63,7 @@ impl<'a> Host<'a> {
             signals: None,
             tenant: None,
             read_filter: None,
+            write_filter: None,
             formulas: SETTLING
                 .get()
                 .map(|(runner, caller)| (&**runner, caller.clone())),
@@ -165,6 +167,19 @@ impl<'a> Host<'a> {
         self
     }
 
+    /// Attaches a per-caller write filter beside the read filter (#1360): it
+    /// keeps a read of the rows the caller may write (a walk's or a row's
+    /// `write: true`) to those the read table's `@audience`, at the level a
+    /// write needs, and row access rules let the caller write. A host with a
+    /// read filter and none of these refuses such a read as internal.
+    pub fn with_write_filter(
+        mut self,
+        filter: impl Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a,
+    ) -> Self {
+        self.write_filter = Some(Box::new(filter));
+        self
+    }
+
     #[cfg_attr(
         not(any(feature = "postgres", feature = "sqlite", test)),
         allow(dead_code)
@@ -173,17 +188,30 @@ impl<'a> Host<'a> {
         self.tenant.as_ref()
     }
 
+    /// The conditions that keep a read as the caller to the rows it may
+    /// read, or with `write` to the ones it may write (#1360). A host that
+    /// filters what is read and says nothing of what may be written refuses
+    /// the second, rather than answer rows the caller may not write.
     #[cfg_attr(
         not(any(feature = "postgres", feature = "sqlite", test)),
         allow(dead_code)
     )]
-    pub(crate) fn read_filter(
+    pub(crate) fn caller_filter(
         &self,
         type_name: &str,
         offset: usize,
+        write: bool,
     ) -> Result<(Vec<String>, Vec<Value>), String> {
-        match &self.read_filter {
+        let filter = if write {
+            &self.write_filter
+        } else {
+            &self.read_filter
+        };
+        match filter {
             Some(filter) => filter(type_name, offset),
+            None if write && self.read_filter.is_some() => Err(format!(
+                "a read of the rows of {type_name} its caller may write reached a host with a read filter and no write filter (#1360)"
+            )),
             None => Ok((Vec::new(), Vec::new())),
         }
     }

@@ -42,8 +42,8 @@ use crate::behavior::{ContractQuery, Hook, Stop};
 use crate::changes::{DeadlineChange, OutboxEvent, SharedRowChange, SubRowChange, SubRowWrite};
 use crate::command::Caller;
 use crate::reads::{
-    Answer, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, Side, SubRow,
-    TableRef,
+    Answer, Condition, Cursor, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, Side,
+    SubRow, TableRef, Walk,
 };
 use crate::refusal::{Refusal, Veto};
 use crate::run::{Frame, Run};
@@ -192,14 +192,33 @@ impl<'r, C> View<'r, C> {
         self.run.rows.borrow()[self.frame.row].version
     }
 
+    /// Whether the command wrote one of the use's owned fields of the row, by
+    /// its declared name, at the value it held too (#1360): what an
+    /// after-change hook tells a value an operation of the command gave from
+    /// one the row came with.
+    pub fn wrote(&self, field: &str) -> bool {
+        self.run.wrote(self.frame.row, self.use_id(), field)
+    }
+
+    /// Whether a use had the command take the row along (#1360): in the
+    /// guards and the after-change hooks of a delete, a restore or a purge,
+    /// true of every row but the command's own.
+    pub fn taken_along(&self) -> bool {
+        self.run.is_taken(self.frame.row)
+    }
+
     /// The host's answer to a request, or a stop that asks for it.
     pub fn read(&self, request: &ReadRequest) -> Hook<&'r Answer> {
+        self.held_to_a_caller(request)?;
         self.run.read(request)
     }
 
     /// The answers to several requests, in order, or a stop that asks for
     /// every one the host has not answered.
     pub fn read_many(&self, requests: &[ReadRequest]) -> Hook<Vec<&'r Answer>> {
+        for request in requests {
+            self.held_to_a_caller(request)?;
+        }
         self.run.read_many(requests)
     }
 
@@ -390,6 +409,73 @@ impl<'r, C> View<'r, C> {
     /// never depends on the caller.
     pub fn row_of_as_caller(&self, type_name: &str, key: &str) -> Hook<Option<Row>> {
         self.run.row_of_as_caller(type_name, key)
+    }
+
+    /// A row of any type that the command's caller may write (by the edit
+    /// level of its table's `@audience` and its grants, #1360), as
+    /// [`Self::row_of`] has it; `None` when the type has none of the key the
+    /// caller may write. The host is asked even about a row the run reached,
+    /// since reaching a row says nothing of what its caller may do with it.
+    pub fn row_of_to_write(&self, type_name: &str, key: &str) -> Hook<Option<Row>> {
+        self.run.row_of_to_write(type_name, key)
+    }
+
+    /// A soft-deleted row of a type by its key, as the host holds it
+    /// (#1360); `None` when the type has none, a live row of the key and a
+    /// table that keeps no deleted rows among them. What the run did to the
+    /// row is not in it.
+    pub fn row_deleted(&self, type_name: &str, key: &str) -> Hook<Option<&'r Row>> {
+        self.run.read_row(&ReadRequest::row_deleted(type_name, key))
+    }
+
+    /// The live rows above a row of a type, nearest first, at most `depth`
+    /// ([`ReadRequest::Above`], #1360): `field` is an own field that holds
+    /// the key of another row of the type. With `as_caller`, those the
+    /// command's caller may read alone, whatever hidden rows the walk went
+    /// through. A key that comes twice is a cycle. The walk is the host's:
+    /// a row the run wrote, its field among them, is where the host still
+    /// holds it, so a rule that moves a row reads before it writes.
+    pub fn read_above(
+        &self,
+        type_name: &str,
+        field: &str,
+        key: &str,
+        depth: u32,
+        as_caller: bool,
+    ) -> Hook<&'r LinkedRows> {
+        self.run
+            .read_linked(&ReadRequest::above(type_name, field, key, depth, as_caller))
+    }
+
+    /// One page of the rows below a row of a type, by distance and then key
+    /// ([`ReadRequest::Below`], #1360): at most `depth` levels down and
+    /// `limit` rows, after the cursor when given, of the rows `walk` names
+    /// (the live ones by default). As in [`Self::read_above`], the walk is
+    /// the host's, and the run's own writes are not in it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_below(
+        &self,
+        type_name: &str,
+        field: &str,
+        key: &str,
+        depth: u32,
+        limit: usize,
+        after: Option<Cursor>,
+        walk: Walk,
+    ) -> Hook<&'r LinkedRows> {
+        let request = ReadRequest::below(type_name, field, key, depth, limit, after, walk);
+        self.held_to_a_caller(&request)?;
+        self.run.read_linked(&request)
+    }
+
+    // held_to_a_caller refuses a read of the rows a caller may write that
+    // does not ask as the caller (#1360): a host would have to guess whose
+    // rows it means.
+    fn held_to_a_caller(&self, request: &ReadRequest) -> Hook<()> {
+        if request.writes_as_no_one() {
+            return Err(self.defect("a read of the rows a caller may write asks as the caller"));
+        }
+        Ok(())
     }
 
     /// A sub-table's rows of any row, as the host read them, in key order:

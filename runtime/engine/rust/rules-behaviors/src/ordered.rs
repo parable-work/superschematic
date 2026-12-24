@@ -24,7 +24,15 @@
 //! With `within`, an own field or a to-one relation of the table, the rows
 //! are ordered within each of its values: a sheet's rows among themselves.
 //! The rows whose field holds none are a group too. A row whose `within`
-//! moves goes to the end of the group it joins.
+//! moves goes to the end of the group it joins, unless a move placed it
+//! there in the same command (Tree's moveTo, #1360).
+//!
+//! A row restored after a soft delete (#1360) keeps its position, which
+//! nothing gave another row while it was away, since a placement goes past
+//! the ends its group ever gave or between two rows it holds. `arrange` and
+//! a move between two rows may have given it since, and then the row takes
+//! the key just after the row that holds it. Restored into another group, it
+//! goes to that group's end.
 //!
 //! The operations of a row: `moveBefore` and `moveAfter` another row of its
 //! group, `moveToStart` and `moveToEnd`. A move beside a row that would
@@ -67,6 +75,7 @@ use superschematic_rules::{
 use crate::declared;
 use crate::order_keys::{self, is_order_key, keys, rearrange};
 use crate::schema::{self, Issues};
+use crate::subjects::{holds_uuid, row_key};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Ordered";
@@ -113,6 +122,12 @@ pub struct OrderedConfig {
     /// The own field that holds it: the relation's key field for a
     /// relation.
     pub within_field: Option<String>,
+    /// Whether it holds a UUID, which a caller may write in either form.
+    pub within_uuid: bool,
+    /// Whether the table's Tree has its rows under the same relation: a row
+    /// its restore takes along comes back with the row its group is under,
+    /// so the group holds no live row its position could meet (#1360).
+    pub under_tree: bool,
 }
 
 impl OrderedConfig {
@@ -129,9 +144,24 @@ impl OrderedConfig {
             Some(named) => Some(within_field(target, named)?),
             None => None,
         };
+        let within_uuid = within_field.as_ref().is_some_and(|name| {
+            let mut fields = target.fields().iter();
+            fields.any(|field| field.name == *name && holds_uuid(&field.type_name))
+        });
+        let under_tree = within.is_some()
+            && target.uses().iter().any(|entry| {
+                entry.behavior == crate::tree::NAME
+                    && entry
+                        .config_or_empty()
+                        .get("parent")
+                        .and_then(Value::as_str)
+                        == within.as_deref()
+            });
         Ok(OrderedConfig {
             within,
             within_field,
+            within_uuid,
+            under_tree,
         })
     }
 }
@@ -270,27 +300,77 @@ impl Behavior for Ordered {
         }
     }
 
-    // A row whose within moved joins another group, at its end.
+    // A row whose within moved joins another group, at its end, unless a
+    // move of the same command placed it there. A restored row keeps its
+    // place where it can.
     fn after_change(&self, cx: &Cx<'_, OrderedConfig>, change: &Change<'_>) -> Hook<()> {
-        let Some(field) = &cx.config().within_field else {
-            return Ok(());
-        };
+        let restored = matches!(change, Change::Restore { .. });
         let before = match change {
-            Change::Update { before, .. } => before,
+            Change::Update { before, .. } | Change::Restore { before } => before,
             Change::Operation {
                 before: Some(before),
                 ..
             } => before,
             _ => return Ok(()),
         };
-        let held = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
-        if held(before.get(field)) == held(cx.own_field(field).as_ref()) {
+        let group = Group::of(cx.config(), &cx.own());
+        if Group::of(cx.config(), before).scope == group.scope {
+            return if restored {
+                settle_back(cx, &group)
+            } else {
+                Ok(())
+            };
+        }
+        // A row the command creates holds a position from its create, in the
+        // group it was made in.
+        if !restored && cx.version().is_some() && cx.wrote(POSITION) {
             return Ok(());
         }
-        let group = Group::of(cx.config(), &cx.own());
         let position = to_end(cx, &group)?;
         cx.set(POSITION, position.as_str())
     }
+}
+
+// Whether the row's group is not the one the host has it in: the command
+// moved its within, so the position it holds is of the group it left, and
+// says nothing of its place in this one.
+fn joined_in_this_run(cx: &Cx<'_, OrderedConfig>, group: &Group) -> Hook<bool> {
+    if cx.config().within_field.is_none() || cx.version().is_none() {
+        return Ok(false);
+    }
+    let held = cx.read_row(cx.type_name(), cx.key().unwrap_or_default())?;
+    Ok(held.is_some_and(|row| Group::of(cx.config(), &row.own).scope != group.scope))
+}
+
+// settle_back keeps a restored row at its position in the group it was in,
+// unless a live row took the position while it was away: then it takes the
+// key just after that row. The group's ends widen to hold it, which arrange
+// may have drawn in.
+fn settle_back(cx: &Cx<'_, OrderedConfig>, group: &Group) -> Hook<()> {
+    let Some(held) = position_of(cx) else {
+        return Ok(());
+    };
+    if cx.config().under_tree && cx.taken_along() {
+        return Ok(());
+    }
+    let own_key = cx.key().unwrap_or_default();
+    // The key that follows a position directly is the position and a 0, so
+    // the nearest row before that one holds the position or a lower one.
+    let next = format!("{held}0");
+    let found = neighbor_of(cx, group, &next, Side::Before, own_key);
+    let ends = ends(cx, group);
+    let (found, (first, last)) = (found?, ends?);
+    if found.as_deref() == Some(held.as_str()) {
+        let after = neighbor_of(cx, group, &held, Side::After, own_key)?;
+        let position = between(cx, Some(&held), after.as_deref())?;
+        note(cx, group, &[position.as_str()], false)?;
+        return cx.set(POSITION, position.as_str());
+    }
+    let inside = first.is_some_and(|first| first <= held) && last.is_some_and(|last| held <= last);
+    if inside {
+        return Ok(());
+    }
+    note(cx, group, &[held.as_str()], false)
 }
 
 // A group of rows ordered among themselves: its key in the ends, and what
@@ -304,7 +384,7 @@ impl Group {
     fn of(config: &OrderedConfig, own: &Map<String, Value>) -> Group {
         match &config.within_field {
             None => Group::whole(),
-            Some(field) => Group::holding(field, own.get(field)),
+            Some(field) => Group::holding(config, field, own.get(field)),
         }
     }
 
@@ -316,13 +396,16 @@ impl Group {
     }
 
     // The group of the rows whose field holds a value, or none.
-    fn holding(field: &str, value: Option<&Value>) -> Group {
-        let value = value.filter(|value| !value.is_null());
-        let scope = match value {
+    fn holding(config: &OrderedConfig, field: &str, value: Option<&Value>) -> Group {
+        let value = value.filter(|value| !value.is_null()).map(|value| {
+            let uuid = value.as_str().filter(|_| config.within_uuid);
+            uuid.map_or_else(|| value.clone(), |key| row_key(true, key.to_owned()).into())
+        });
+        let scope = match &value {
             None => NONE.to_owned(),
             Some(value) => format!("={}", key_of(value).unwrap_or_else(|| value.to_string())),
         };
-        let equal = [(field.to_owned(), value.cloned().unwrap_or(Value::Null))]
+        let equal = [(field.to_owned(), value.unwrap_or(Value::Null))]
             .into_iter()
             .collect();
         Group { scope, equal }
@@ -481,7 +564,7 @@ fn to_an_end(cx: &Cx<'_, OrderedConfig>, side: Side) -> Hook<Value> {
     let (first, last) = ends(cx, &group)?;
     let held = position_of(cx);
     let end = if side == Side::Before { &first } else { &last };
-    if held.is_some() && held == *end {
+    if held.is_some() && held == *end && !joined_in_this_run(cx, &group)? {
         cx.unchanged()?;
         return Ok(json!({ "position": held }));
     }
@@ -513,7 +596,7 @@ fn beside(cx: &Cx<'_, OrderedConfig>, params: &Value, side: Side) -> Hook<Value>
     let config = cx.config();
     let group = Group::of(config, &cx.own());
     if let (Some(field), Some(within)) = (&config.within_field, &config.within) {
-        if Group::holding(field, target.own.get(field)).scope != group.scope {
+        if Group::holding(config, field, target.own.get(field)).scope != group.scope {
             return Err(Refusal::invalid_argument(format!(
                 "{operation}: {type_name} {id} is of another {within}: rows are ordered within one"
             ))
@@ -539,14 +622,13 @@ fn beside(cx: &Cx<'_, OrderedConfig>, params: &Value, side: Side) -> Hook<Value>
         Side::Before => (neighbor, Some(beside)),
         Side::After => (Some(beside), neighbor),
     };
-    let held = position_of(cx);
-    if let Some(held) = &held {
-        let above = low.is_none_or(|low| low < held.as_str());
-        let below = high.is_none_or(|high| held.as_str() < high);
-        if above && below {
-            cx.unchanged()?;
-            return Ok(json!({ "position": held }));
-        }
+    let held = position_of(cx).filter(|held| {
+        low.is_none_or(|low| low < held.as_str()) && high.is_none_or(|high| held.as_str() < high)
+    });
+    let joined = joined_in_this_run(cx, &group)?;
+    if let (Some(held), false) = (&held, joined) {
+        cx.unchanged()?;
+        return Ok(json!({ "position": held }));
     }
     let position = between(cx, low, high)?;
     note(cx, &group, &[position.as_str()], false)?;
@@ -619,7 +701,7 @@ fn arrange(cx: &Cx<'_, OrderedConfig>, params: &Value) -> Hook<Value> {
             ))
             .into())
         }
-        (Some(field), _, Some(value)) => Group::holding(field, Some(value)),
+        (Some(field), _, Some(value)) => Group::holding(config, field, Some(value)),
         (Some(_), within, None) => {
             return Err(Refusal::invalid_argument(format!(
                 "{ARRANGE}: {type_name}'s rows are ordered within {}, so it takes within, the group to arrange (null for the rows that hold none)",
@@ -828,20 +910,50 @@ mod tests {
 
     #[test]
     fn a_group_is_keyed_by_what_within_holds() {
+        let config = OrderedConfig {
+            within: None,
+            within_field: None,
+            within_uuid: false,
+            under_tree: false,
+        };
         assert_eq!(Group::whole().scope, "*");
-        assert_eq!(Group::holding("sheet", None).scope, "-");
-        assert_eq!(Group::holding("sheet", Some(&Value::Null)).scope, "-");
-        assert_eq!(Group::holding("sheet", Some(&json!("s1"))).scope, "=s1");
-        assert_eq!(Group::holding("sheet", Some(&json!(7))).scope, "=7");
-        assert_eq!(Group::holding("done", Some(&json!(true))).scope, "=true");
+        assert_eq!(Group::holding(&config, "sheet", None).scope, "-");
         assert_eq!(
-            Group::holding("sheet", Some(&json!("s1"))).equal,
+            Group::holding(&config, "sheet", Some(&Value::Null)).scope,
+            "-"
+        );
+        assert_eq!(
+            Group::holding(&config, "sheet", Some(&json!("s1"))).scope,
+            "=s1"
+        );
+        assert_eq!(
+            Group::holding(&config, "sheet", Some(&json!(7))).scope,
+            "=7"
+        );
+        assert_eq!(
+            Group::holding(&config, "done", Some(&json!(true))).scope,
+            "=true"
+        );
+        assert_eq!(
+            Group::holding(&config, "sheet", Some(&json!("s1"))).equal,
             json!({"sheet": "s1"}).as_object().cloned().unwrap()
         );
         assert_eq!(
-            Group::holding("sheet", None).equal,
+            Group::holding(&config, "sheet", None).equal,
             json!({"sheet": null}).as_object().cloned().unwrap()
         );
+        // One UUID is one group whichever way it is written, and only where
+        // the field holds UUIDs (#1360).
+        let hyphenated = json!("00000000-0000-0000-0000-00000000003e");
+        let text = Group::holding(&config, "sheet", Some(&hyphenated));
+        assert_eq!(text.scope, "=00000000-0000-0000-0000-00000000003e");
+        let config = OrderedConfig {
+            within_uuid: true,
+            ..config
+        };
+        let uuid = Group::holding(&config, "sheet", Some(&hyphenated));
+        assert_eq!(uuid.scope, "=10");
+        assert_eq!(uuid.equal["sheet"], json!("10"));
     }
 
     #[test]

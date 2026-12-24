@@ -277,6 +277,7 @@ impl Replay {
                 sort: Vec::new(),
                 limit: None,
                 cursor: None,
+                deleted: false,
             },
             "instances.update" => Request::Update {
                 type_name: text(args, 0),

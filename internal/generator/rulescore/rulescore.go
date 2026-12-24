@@ -336,6 +336,7 @@ mod tests {
             }
             assert_eq!(actual.arms_deadlines, expected.arms_deadlines, "{} armsDeadlines", expected.name);
             assert_eq!(actual.hears_changes, expected.hears_changes, "{} hearsChanges", expected.name);
+            assert_eq!(actual.purges, expected.purges, "{} purges", expected.name);
             for op in &expected.operations {
                 assert_eq!(actual.find_operation(&op.name), Some(op), "{}.{}", expected.name, op.name);
             }

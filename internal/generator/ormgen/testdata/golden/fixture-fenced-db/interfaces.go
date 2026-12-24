@@ -99,6 +99,7 @@ type DepotRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *DepotFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *DepotUpdate) (*types.Depot, error)
 }
 
 // ReadOnlyParcelRepositoryInterface is the reads of ParcelRepositoryInterface (D150).
@@ -574,6 +575,10 @@ func (r *NoOpDepotRepository) DeleteMany(_ context.Context, _ *DepotFilter) (int
 
 func (r *NoOpDepotRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpDepotRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *DepotUpdate) (*types.Depot, error) {
+	return nil, ErrNotFound
 }
 
 func (db *NoOpDatabase) GetParcelRepository() ParcelRepositoryInterface {

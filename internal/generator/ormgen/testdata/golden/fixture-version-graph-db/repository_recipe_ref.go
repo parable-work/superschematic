@@ -1582,8 +1582,16 @@ func (r *RecipeRefRepository) FindOne(ctx context.Context, filter *RecipeRefFilt
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"recipe_ref"."id", "recipe_ref"."root_id", "recipe_ref"."parent_ref_id", "recipe_ref"."base_commit_id", "recipe_ref"."head_commit_id", "recipe_ref"."name", "recipe_ref"."sealed_at", "recipe_ref"."created_at", "recipe_ref"."created_by", "recipe_ref"."updated_at", "recipe_ref"."updated_by", "recipe_ref"."deleted_at", "recipe_ref"."deleted_by", "recipe_ref"."_version"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `recipe_ref.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY recipe_ref.deleted_at DESC, recipe_ref.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1902,8 +1910,16 @@ func (r *RecipeRefRepository) FindMany(ctx context.Context, filter *RecipeRefFil
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildRecipeRefOrderByPlan(opts.OrderBy, `recipe_ref`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `recipe_ref.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY recipe_ref.deleted_at DESC, recipe_ref.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -2391,6 +2407,13 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[RecipeRefSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `recipe_ref.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -2436,7 +2459,9 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `recipe_ref.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `recipe_ref.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -2512,7 +2537,9 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -2525,9 +2552,13 @@ func (r *RecipeRefRepository) FindPage(ctx context.Context, filter *RecipeRefFil
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *RecipeRefRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *RecipeRefRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM recipe_ref WHERE recipe_ref.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -3825,21 +3856,25 @@ func (r *RecipeRefRepository) createBatch(ctx context.Context, batch [][]batchIn
 
 // UpdateOne updates a single RecipeRef record by ID
 func (r *RecipeRefRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *RecipeRefUpdate) (*types.RecipeRef, error) {
-	return r.updateOne(ctx, id, update, nil)
+	return r.updateOne(ctx, id, update, nil, false)
 }
 
 // UpdateOneIfVersion updates a single RecipeRef only if its current _version matches expectedVersion.
 // It returns ErrVersionConflict when the row exists at another version and
 // ErrNotFound when it does not exist.
 func (r *RecipeRefRepository) UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *RecipeRefUpdate) (*types.RecipeRef, error) {
-	return r.updateOne(ctx, id, update, &expectedVersion)
+	return r.updateOne(ctx, id, update, &expectedVersion, false)
 }
 
 // versionMiss tells apart why a write fenced on _version matched no row:
 // ErrVersionConflict when the row exists at another version, ErrNotFound when
-// it does not exist or is soft-deleted.
-func (r *RecipeRefRepository) versionMiss(ctx context.Context, id types.IdentityUUID) error {
+// it does not exist or is soft-deleted, or, of a restore, when it is
+// not soft-deleted.
+func (r *RecipeRefRepository) versionMiss(ctx context.Context, id types.IdentityUUID, restore bool) error {
 	query := `SELECT _version FROM recipe_ref WHERE id = $1 AND deleted_at IS NULL`
+	if restore {
+		query = `SELECT _version FROM recipe_ref WHERE id = $1 AND deleted_at IS NOT NULL`
+	}
 
 	var version int64
 	var row pgx.Row
@@ -3857,9 +3892,31 @@ func (r *RecipeRefRepository) versionMiss(ctx context.Context, id types.Identity
 	return ErrVersionConflict
 }
 
-func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *RecipeRefUpdate, expectedVersion *int64) (*types.RecipeRef, error) {
+// Restore brings back the deleted RecipeRef whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt
+// and deletedBy, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *RecipeRefRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *RecipeRefUpdate) (*types.RecipeRef, error) {
+	return r.updateOne(ctx, id, patch, nil, true)
+}
+
+// RestoreIfVersion restores a deleted RecipeRef only if its current _version
+// matches expectedVersion. It returns ErrVersionConflict when the deleted
+// row is at another version and ErrNotFound when no deleted row holds id.
+func (r *RecipeRefRepository) RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *RecipeRefUpdate) (*types.RecipeRef, error) {
+	return r.updateOne(ctx, id, patch, &expectedVersion, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *RecipeRefUpdate, expectedVersion *int64, restore bool) (*types.RecipeRef, error) {
 	if update == nil {
 		update = &RecipeRefUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Build UPDATE query
 	var setClauses []string
@@ -3919,19 +3976,27 @@ func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUU
 		setClauses = append(setClauses, fmt.Sprintf("head_commit_id = $%d", paramNum))
 		values = append(values, update.HeadCommitID.ToUUID())
 	}
+	// A restore that sets nothing leaves the row as its delete found it, so
+	// only one with a patch stamps who updated it, and when.
+	stamps := !restore || len(setClauses) > 0
 
 	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	if stamps {
+		setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	}
 
 	// Set updated_by
-	if update.UpdatedBy != nil {
+	if stamps && update.UpdatedBy != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
 		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
+	} else if stamps && HasUserID(ctx) {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
 		values = append(values, GetUserID(ctx))
+	}
+	if restore {
+		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
 	}
 
 	if len(setClauses) == 0 {
@@ -3951,7 +4016,11 @@ func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUU
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-	query += " AND deleted_at IS NULL"
+	if restore {
+		query += " AND deleted_at IS NOT NULL"
+	} else {
+		query += " AND deleted_at IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "root_id", "parent_ref_id", "base_commit_id", "head_commit_id", "name", "sealed_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version"`
@@ -4009,7 +4078,7 @@ func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUU
 	); err != nil {
 		if err == pgx.ErrNoRows {
 			if expectedVersion != nil {
-				return nil, r.versionMiss(ctx, id)
+				return nil, r.versionMiss(ctx, id, restore)
 			}
 			return nil, ErrNotFound
 		}
@@ -4199,7 +4268,7 @@ func (r *RecipeRefRepository) DeleteOneIfVersion(ctx context.Context, id types.I
 	}
 
 	if result.RowsAffected() == 0 {
-		return r.versionMiss(ctx, id)
+		return r.versionMiss(ctx, id, false)
 	}
 
 	return nil

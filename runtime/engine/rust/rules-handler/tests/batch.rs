@@ -129,6 +129,7 @@ fn titles(host: &mut Host, type_name: &str) -> Vec<String> {
         sort: Vec::new(),
         limit: None,
         cursor: None,
+        deleted: false,
     });
     page["items"]
         .as_array()
@@ -441,6 +442,7 @@ fn a_batch_is_bounded_and_holds_writes_of_rows_alone() {
                 sort: Vec::new(),
                 limit: None,
                 cursor: None,
+                deleted: false,
             },
             "list",
         ),
@@ -456,7 +458,7 @@ fn a_batch_is_bounded_and_holds_writes_of_rows_alone() {
         );
         assert_eq!(
             refused.message,
-            format!("batch item 1 ({kind}): a batch's item is a create, an update, an upsert, a delete or an operation of a row")
+            format!("batch item 1 ({kind}): a batch's item is a create, an update, an upsert, a delete, a restore or an operation of a row")
         );
     }
     assert!(titles(&mut host, "Task").is_empty());
@@ -605,11 +607,11 @@ fn the_route_reads_a_batchs_items_as_the_requests_they_are() {
         ),
         (
             json!({"items": {}}),
-            "batch: items is a list of creates, updates, upserts, deletes and operations",
+            "batch: items is a list of creates, updates, upserts, deletes, restores and operations",
         ),
         (
             json!({"items": [{"kind": "list", "type": "Task"}]}),
-            "batch item 0: kind is create, update, upsert, delete or operation, not list",
+            "batch item 0: kind is create, update, upsert, delete, restore or operation, not list",
         ),
         (
             json!({"items": [{"kind": "delete", "type": "Task", "id": "t1"}, {"kind": "update", "type": "Task", "id": "t1"}]}),

@@ -1,7 +1,10 @@
 //! Definition checks and the identity of the values covered by a check.
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{checklist::NAME, core};
 use support::{caller, changed, define, refused, result, rule, veto_of, Host};
@@ -113,4 +116,37 @@ fn significant_decimal_digits_are_never_rounded_away() {
     changed(host.update(&alice, "r", patch));
     let checks = result(host.invoke(&alice, "r", NAME, "getChecklist", json!({})));
     assert_eq!(checks["missing"]["released"], json!(["qa"]));
+}
+
+/// A check stays over a delete and a restore, unless the restore's patch
+/// changes what the check was of, which a frozen state refuses (#1360).
+#[test]
+fn a_restores_patch_resets_the_checks_it_invalidates() {
+    let alice = caller("alice", &[]);
+    let checked = |patch| {
+        let mut host = Soft::new(core(), [release(config())]);
+        host.create("Release", &alice, 1, "r", json!({"build": 1}))
+            .unwrap();
+        let check = json!({"item": "qa", "complete": true, "evidence": "run"});
+        host.call("Release", &alice, 2, "r", "Checklist.recordCheck", check)
+            .unwrap();
+        host.delete("Release", &alice, 3, "r").unwrap();
+        host.restore("Release", &alice, 4, "r", patch).unwrap();
+        let moved = host.call(
+            "Release",
+            &alice,
+            5,
+            "r",
+            "status.transition",
+            json!({"to": "released"}),
+        );
+        (host, moved)
+    };
+    let (_, moved) = checked(json!({"build": 2}));
+    soft::vetoed(moved);
+    let (mut host, moved) = checked(json!({}));
+    moved.unwrap();
+    host.delete("Release", &alice, 6, "r").unwrap();
+    soft::vetoed(host.restore("Release", &alice, 7, "r", json!({"build": 2})));
+    host.restore("Release", &alice, 7, "r", json!({})).unwrap();
 }

@@ -109,6 +109,10 @@
 //! [`Ordered`] (#1316): a table's rows in an order a person sets, each
 //! row's position an order key on a field, with a key between any two.
 //!
+//! [`Tree`] (#1360): a table's rows as a tree by a relation of the table to
+//! itself, with no cycle, a delete that takes the rows below along, a
+//! restore that brings them back and a purge.
+//!
 //! [`Formulas`] (#1312, #1313): own fields a host's function computes from
 //! other own fields of the row, each stale while the hash of its function
 //! and inputs differs from the one it was settled under, kept in dependency
@@ -189,6 +193,7 @@ pub mod stock;
 pub mod subjects;
 pub mod supply;
 pub mod timers;
+pub mod tree;
 mod values;
 pub mod waitlist;
 pub mod workflow;
@@ -242,6 +247,7 @@ pub use timers::{
     deadlines_field, parse_date_time, Timers, TimersConfig, TimersDeadline, TimersStart,
     TimersThen, TimersUntil,
 };
+pub use tree::{Tree, TreeConfig};
 pub use waitlist::{Waitlist, WaitlistConfig};
 pub use workflow::{
     entered_at_of, is_terminal_state, state_outcome, status_of, Workflow, WorkflowConfig,
@@ -254,7 +260,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 38] = [
+pub const NAMES: [&str; 39] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -293,6 +299,7 @@ pub const NAMES: [&str; 38] = [
     external_action::NAME,
     formulas::NAME,
     ordered::NAME,
+    tree::NAME,
 ];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
@@ -300,7 +307,7 @@ pub const NAMES: [&str; 38] = [
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 38] = [
+pub const DECLARATIONS: [&str; 39] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -339,6 +346,7 @@ pub const DECLARATIONS: [&str; 38] = [
     external_action::DECLARATION,
     formulas::DECLARATION,
     ordered::DECLARATION,
+    tree::DECLARATION,
 ];
 
 /// The contracts between behaviors the core defines (D104), each a name a
@@ -389,6 +397,7 @@ pub fn core() -> Core {
         .with(ExternalAction)
         .with(Formulas)
         .with(Ordered)
+        .with(Tree)
 }
 
 #[cfg(all(

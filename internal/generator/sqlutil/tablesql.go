@@ -136,12 +136,16 @@ type TableStatements struct {
 	SoftDeleteIfVersion string
 	SoftDeleteMany      string
 
-	// Restore clears deleted_at, and deleted_by on a table with it, on the
-	// deleted row whose key is $1 (#1042): the row is live again, as it was
-	// before its soft delete but for its fences. It advances each @fenced
-	// field a soft delete advances (D119), and takes no row that is live.
-	// Empty for a table without deletedAt.
-	Restore string
+	// Deleted keeps a statement that names a row by its key to a deleted
+	// one, as Live keeps it to a live one: a restore (#1042, #1360) is an
+	// Update that sets deleted_at and deleted_by NULL, with the own fields
+	// it is given, and Deleted where an update has Live. DeletedCondition,
+	// qualified, is the condition of a list of deleted rows (deletedOnly,
+	// #1360): on a table that composes Tree it leaves out the rows another
+	// row's delete took along, which come back with that row. Empty for a
+	// table without deletedAt.
+	Deleted          string
+	DeletedCondition string
 
 	// Delete removes the row whose key is $1, and DeleteIfVersion the one
 	// at _version $2 too; DeleteMany the rows of the WHERE %s. On a
@@ -624,6 +628,11 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 		s.Live = " AND " + deletedAt + " IS NULL"
 		s.LiveWhere = " WHERE " + deletedAt + " IS NULL"
 		s.LiveCondition = t + "." + deletedAt + " IS NULL"
+		s.Deleted = " AND " + deletedAt + " IS NOT NULL"
+		s.DeletedCondition = t + "." + deletedAt + " IS NOT NULL"
+		if with := table.deletedWith(); with != nil {
+			s.DeletedCondition += " AND " + with.Qualified + " IS NULL"
+		}
 		s.Version += s.Live
 		if table.DeletedBy {
 			// The stamps, then each fence they advance (D119).
@@ -631,13 +640,11 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 			s.SoftDelete = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(3) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteIfVersion = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(3) + " AND _version = " + p(4) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteMany = "UPDATE " + t + " SET " + stamps + "%s"
-			s.Restore = "UPDATE " + t + " SET " + deletedAt + " = NULL, " + deletedBy + " = NULL" + table.fenced(deletedAt, deletedBy) + " WHERE " + key + " = " + p(1) + " AND " + deletedAt + " IS NOT NULL"
 		} else {
 			stamps := deletedAt + " = " + p(1) + table.fenced(deletedAt)
 			s.SoftDelete = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(2) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteIfVersion = "UPDATE " + t + " SET " + stamps + " WHERE " + key + " = " + p(2) + " AND _version = " + p(3) + " AND " + deletedAt + " IS NULL"
 			s.SoftDeleteMany = "UPDATE " + t + " SET " + stamps + "%s"
-			s.Restore = "UPDATE " + t + " SET " + deletedAt + " = NULL" + table.fenced(deletedAt) + " WHERE " + key + " = " + p(1) + " AND " + deletedAt + " IS NOT NULL"
 		}
 	} else if table.LiveRoot != "" {
 		// The released rows of a soft-deleted root (D139): every read
@@ -829,7 +836,7 @@ func (s TableStatements) AllStatements() []NamedStatement {
 		{"updateMany", s.UpdateMany}, {"updatedAt", s.UpdatedAt}, {"updatedBy", s.UpdatedBy},
 		{"upsert", s.Upsert},
 		{"softDelete", s.SoftDelete}, {"softDeleteIfVersion", s.SoftDeleteIfVersion}, {"softDeleteMany", s.SoftDeleteMany},
-		{"restore", s.Restore},
+		{"deleted", s.Deleted}, {"deletedCondition", s.DeletedCondition},
 		{"delete", s.Delete}, {"deleteIfVersion", s.DeleteIfVersion}, {"deleteMany", s.DeleteMany},
 		{"version", s.Version}, {"nearest", s.Nearest},
 		{"stale", s.Stale}, {"reseal", s.Reseal},

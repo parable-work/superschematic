@@ -1492,6 +1492,9 @@ pub fn tools() -> Vec<Value> {
 }
 
 #[cfg(test)]
+mod walk_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

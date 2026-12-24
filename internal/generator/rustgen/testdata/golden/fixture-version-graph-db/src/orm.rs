@@ -8443,7 +8443,9 @@ pub const POSTGRES: &str = r#"{
         "softDeleteIfVersion": "UPDATE recipe_ref SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
         "delete": "DELETE FROM recipe_ref USING history_actor WHERE id = $2",
         "deleteIfVersion": "DELETE FROM recipe_ref USING history_actor WHERE id = $2 AND _version = $3",
-        "version": "SELECT _version FROM recipe_ref WHERE id = $1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM recipe_ref WHERE id = $1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "recipe_ref.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "historyActor": true,

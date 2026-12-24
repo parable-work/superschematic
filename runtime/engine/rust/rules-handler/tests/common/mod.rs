@@ -107,6 +107,7 @@ impl Host {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         });
         page["items"]
             .as_array()

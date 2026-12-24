@@ -86,6 +86,7 @@ fn layout() -> Layout {
         "table": "line",
         "key": {"field": "id", "column": "id", "type": "string"},
         "version": "_version",
+        "live": {"column": "deleted_at"},
         "own": [
             {"field": "label", "column": "label", "type": "string"},
             number("quantity", "quantity"), number("unitPrice", "unit_price"),
@@ -114,8 +115,8 @@ fn layout() -> Layout {
 fn ddl(postgres: bool) -> Vec<String> {
     let t = common::column_types(postgres);
     let mut statements = vec![format!(
-        "CREATE TABLE line (id {}, label {}, quantity {n}, unit_price {n}, tax_rate {n}, subtotal {n}, total {n}, halved {n}, discount {n}, formulas_settled {}, formulas_has_stale {b}, formulas_has_error {b}, _version {})",
-        t.key, t.text, t.json, t.version, n = t.number, b = t.boolean
+        "CREATE TABLE line (id {}, label {}, quantity {n}, unit_price {n}, tax_rate {n}, subtotal {n}, total {n}, halved {n}, discount {n}, formulas_settled {}, formulas_has_stale {b}, formulas_has_error {b}, deleted_at {}, _version {})",
+        t.key, t.text, t.json, t.timestamp, t.version, n = t.number, b = t.boolean
     )];
     if postgres {
         statements.extend(common::postgres_bump("line"));
@@ -136,6 +137,8 @@ enum Db {
 enum Run {
     Create(Value),
     Update(Value),
+    /// A soft delete, then a restore with a patch.
+    Back(Value),
     Operation(&'static str, Value),
 }
 
@@ -170,6 +173,13 @@ impl Db {
                     }
                     Run::Update(patch) => {
                         superschematic_rules_adapter::$module::run_update(host, $tx, "Line", id, object(patch), alice(), &ExecuteOptions::default())$(.$wait)?
+                            .map(|()| Value::Null)
+                    }
+                    Run::Back(patch) => {
+                        let stamp = object(json!({"deleted_at": "2026-06-01T00:00:00.000Z"}));
+                        let gone = ExecuteOptions { soft_delete: Some(stamp), ..ExecuteOptions::default() };
+                        superschematic_rules_adapter::$module::run_delete(host, $tx, "Line", id, alice(), &gone)$(.$wait)??;
+                        superschematic_rules_adapter::$module::run_restore(host, $tx, "Line", id, object(patch), alice(), &ExecuteOptions::default())$(.$wait)?
                             .map(|()| Value::Null)
                     }
                     Run::Operation(name, params) => {
@@ -283,6 +293,24 @@ async fn a_command_settles_the_sources_it_leaves_stale(db: &mut Db) {
     assert_eq!(
         values(&row, &COMPUTED),
         [Some(20.0), Some(20.0), Some(2.0), None]
+    );
+
+    // A restore settles as an update does (#1360): the fields whose input
+    // its patch moves, and those of a row that was deleted stale.
+    let (_, row) = db
+        .run(&settles, "l2", Run::Back(json!({"quantity": 6})))
+        .await
+        .unwrap();
+    assert_eq!(
+        values(&row, &COMPUTED),
+        [Some(30.0), Some(30.0), Some(3.0), None]
+    );
+    let own = json!({"label": "g", "quantity": 8, "unitPrice": 2});
+    db.run(&bare, "l5", Run::Create(own)).await.unwrap();
+    let (_, row) = db.run(&settles, "l5", Run::Back(json!({}))).await.unwrap();
+    assert_eq!(
+        values(&row, &COMPUTED),
+        [Some(16.0), Some(16.0), Some(4.0), None]
     );
 }
 

@@ -713,6 +713,8 @@ fn bridge(input: BridgeInput) -> Result<Value, Failure> {
         own: None,
         readable: None,
         reading: Reading::Rows,
+        // A store behind this module reads rows, and a delete removes them.
+        keeps: &BTreeSet::new(),
         holds: None,
     };
     Ok(

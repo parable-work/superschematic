@@ -237,10 +237,10 @@ func (p *plan) tableBatch(api, db *ir.Schema, set *ir.OperationSet, op *ir.Field
 	}
 	switch method := strings.ToUpper(op.HTTPMethod); {
 	case op.TableOperation.Member != "":
-		p.refuse("%s: batch repeats an update or a delete for each id, and this one adds or removes a member of %s; leave batch out", owner, op.TableOperation.Member)
+		p.refuse("%s: batch repeats an update, a delete or a restore for each id, and this one adds or removes a member of %s; leave batch out", owner, op.TableOperation.Member)
 		return
-	case method != "PATCH" && method != "DELETE":
-		p.refuse("%s: batch repeats an update (PATCH) or a delete (DELETE) for each id, and this is a %s; leave batch out", owner, method)
+	case method != "PATCH" && method != "DELETE" && !restores(op):
+		p.refuse("%s: batch repeats an update (PATCH), a delete (DELETE) or a restore (a POST whose path ends in /restore) for each id, and this is a %s; leave batch out", owner, method)
 		return
 	case set.Encrypted || op.Encrypted:
 		p.refuse("%s: batch on an encrypted operation, whose payload is one row's; leave batch out", owner)
@@ -273,6 +273,13 @@ func (p *plan) tableBatch(api, db *ir.Schema, set *ir.OperationSet, op *ir.Field
 		return
 	}
 	p.batch(set, op, batch, key, input, base, BatchPath(op.RestPath, key, op.Name))
+}
+
+// restores reports whether op is a restore as the pass will read it
+// (#1360): a POST whose path ends in /restore. One that holds no key is
+// refused by the pass, or is no batch's below.
+func restores(op *ir.FieldDef) bool {
+	return strings.EqualFold(op.HTTPMethod, "POST") && strings.HasSuffix(strings.TrimRight(op.RestPath, "/"), "/"+ir.TableOperationRestoreSegment)
 }
 
 // behaviorBatches plans the batches a @behaviorOperations set names, once

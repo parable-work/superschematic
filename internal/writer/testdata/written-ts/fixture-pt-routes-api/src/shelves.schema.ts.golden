@@ -1,0 +1,252 @@
+import { Folder, Label, Memo, Slip } from "@schemas/fixture-pt-routes-db";
+import { Authenticated, HttpMethod, SortBy, docs as apiDocs, mcp, paginated, requirePermission, rest, tableOperation } from "@superschematic/api";
+import { Nullable, Validate, source } from "@superschematic/schema";
+import { Identity, Temporal } from "superscalar";
+
+// What a caller sets to make a folder, and whom it shares it with.
+@source(Folder)
+export abstract class CreateFolderInput {
+  parentId: Nullable<Identity.UUID>;
+
+  name: Validate<string, { minLength: 1, maxLength: 40 }>;
+
+  audience: Nullable<string>;
+
+  audienceEveryone: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// What a caller sets to write a memo of its own.
+@source(Memo)
+export abstract class CreateMemoInput {
+  text: Validate<string, { minLength: 1 }>;
+}
+
+// A folder as its readers see it, in the tree and in the trash.
+@source(Folder)
+export abstract class FolderView {
+  id: Identity.UUID;
+
+  parentId: Nullable<Identity.UUID>;
+
+  name: string;
+
+  createdAt: Temporal.DateTime;
+
+  deletedAt: Nullable<Temporal.DateTime>;
+
+  deletedBy: Nullable<Identity.UUID>;
+}
+
+// A label, whose delete keeps nothing.
+@source(Label)
+export abstract class LabelView {
+  id: Identity.UUID;
+
+  name: string;
+}
+
+// A memo as its owner sees it.
+@source(Memo)
+export abstract class MemoView {
+  id: Identity.UUID;
+
+  owner: Identity.UUID;
+
+  text: string;
+
+  deletedAt: Nullable<Temporal.DateTime>;
+}
+
+// What a caller may set of a folder it restores: where it goes, and a name
+// no live folder has.
+@source(Folder)
+export abstract class PlaceFolderInput {
+  parentId: Nullable<Identity.UUID>;
+
+  name: Nullable<Validate<string, { minLength: 1, maxLength: 40 }>>;
+}
+
+// A slip.
+@source(Slip)
+export abstract class SlipView {
+  id: Identity.UUID;
+
+  title: string;
+}
+
+export class Folders extends Authenticated {
+  // The live folders the caller may read.
+  @apiDocs({ title: "List folders", description: "The live folders the caller may read.", capability: "folders.list-folders", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_folders", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "folders")
+  @tableOperation()
+  @paginated({ defaultLimit: 50, maxLimit: 100 })
+  listFolders(): FolderView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // The deleted folders the caller may read, the last deleted first, and
+  // every one of them as a stream.
+  @apiDocs({ title: "List deleted folders", description: "The deleted folders the caller may read, the last deleted first, and every one of them as a stream.", capability: "folders.list-deleted-folders", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_deleted_folders", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "trash/folders")
+  @tableOperation({ export: true, deleted: true })
+  @paginated({ defaultLimit: 2, maxLimit: 3 })
+  listDeletedFolders(): FolderView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // The deleted folders of the one the path names, by name unless the
+  // request asks otherwise.
+  @apiDocs({ title: "List deleted children", description: "The deleted folders of the one the path names, by name unless the request asks otherwise.", capability: "folders.list-deleted-children", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_deleted_children", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "folders/{parentId}/trash")
+  @tableOperation({ deleted: true })
+  @paginated({ defaultLimit: 20, maxLimit: 100, defaultSort: "name" })
+  listDeletedChildren(parentId: Identity.UUID, sort: SortBy<FolderView, ["name", "createdAt"]>): FolderView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // One live folder.
+  @apiDocs({ title: "Get folder", description: "One live folder.", capability: "folders.get-folder", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "get_folder", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "folders/{id}")
+  @tableOperation()
+  getFolder(id: Identity.UUID): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // A new folder.
+  @apiDocs({ title: "Create folder", description: "A new folder.", capability: "folders.create-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_folder", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "folders")
+  @tableOperation()
+  createFolder(input: CreateFolderInput): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a folder's place or name.
+  @apiDocs({ title: "Update folder", description: "Changes a folder's place or name.", capability: "folders.update-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_folder", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "folders/{id}")
+  @tableOperation()
+  updateFolder(id: Identity.UUID, input: PlaceFolderInput): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Deletes a folder, which is kept.
+  @apiDocs({ title: "Delete folder", description: "Deletes a folder, which is kept.", capability: "folders.delete-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "delete_folder", invocationPolicy: "auto" })
+  @rest(HttpMethod.DELETE, "folders/{id}")
+  @requirePermission(["folders.write"])
+  @tableOperation()
+  deleteFolder(id: Identity.UUID): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted folder as it was, or up to four of them.
+  @apiDocs({ title: "Restore folder", description: "Restores a deleted folder as it was, or up to four of them.", capability: "folders.restore-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "restore_folder", invocationPolicy: "auto", additive: true })
+  @rest(HttpMethod.POST, "folders/{id}/restore")
+  @requirePermission(["folders.write"])
+  @tableOperation({ batch: { max: 4 } })
+  restoreFolder(id: Identity.UUID): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted folder into another place, or under another name.
+  @apiDocs({ title: "Place folder", description: "Restores a deleted folder into another place, or under another name.", capability: "folders.place-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "place_folder", invocationPolicy: "auto", additive: true })
+  @rest(HttpMethod.POST, "folders/{id}/place/restore")
+  @requirePermission(["folders.write"])
+  @tableOperation()
+  placeFolder(id: Identity.UUID, input: PlaceFolderInput): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted folder of the one the path names.
+  @apiDocs({ title: "Restore child", description: "Restores a deleted folder of the one the path names.", capability: "folders.restore-child", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "restore_child", invocationPolicy: "auto", additive: true })
+  @rest(HttpMethod.POST, "folders/{parentId}/children/{id}/restore")
+  @requirePermission(["folders.write"])
+  @tableOperation()
+  restoreChild(parentId: Identity.UUID, id: Identity.UUID): FolderView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Memos extends Authenticated {
+  // A new memo of the caller's.
+  @apiDocs({ title: "Create memo", description: "A new memo of the caller's.", capability: "memos.create-memo", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_memo", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "memos")
+  @tableOperation({ by: ["owner"] })
+  createMemo(input: CreateMemoInput): MemoView {
+    throw new Error("schema declaration only");
+  }
+
+  // Deletes a memo of the caller's.
+  @apiDocs({ title: "Delete memo", description: "Deletes a memo of the caller's.", capability: "memos.delete-memo", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "delete_memo", invocationPolicy: "auto" })
+  @rest(HttpMethod.DELETE, "memos/{id}")
+  @tableOperation({ by: ["owner"] })
+  deleteMemo(id: Identity.UUID): MemoView {
+    throw new Error("schema declaration only");
+  }
+
+  // The caller's deleted memos, and everyone's for a memos.admin.
+  @apiDocs({ title: "List deleted memos", description: "The caller's deleted memos, and everyone's for a memos.admin.", capability: "memos.list-deleted-memos", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_deleted_memos", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "trash/memos")
+  @tableOperation({ by: ["owner"], overridePermission: "memos.admin", deleted: true })
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  listDeletedMemos(): MemoView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted memo of the caller's.
+  @apiDocs({ title: "Restore memo", description: "Restores a deleted memo of the caller's.", capability: "memos.restore-memo", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "restore_memo", invocationPolicy: "auto", additive: true })
+  @rest(HttpMethod.POST, "memos/{id}/restore")
+  @tableOperation({ by: ["owner"], overridePermission: "memos.admin" })
+  restoreMemo(id: Identity.UUID): MemoView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Slips extends Authenticated {
+  // The deleted slips, of a table that composes a behavior.
+  @apiDocs({ title: "List deleted slips", description: "The deleted slips, of a table that composes a behavior.", capability: "slips.list-deleted-slips", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_deleted_slips", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "trash/slips")
+  @tableOperation({ deleted: true })
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  listDeletedSlips(): SlipView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted slip, through the behaviors' core.
+  @apiDocs({ title: "Restore slip", description: "Restores a deleted slip, through the behaviors' core.", capability: "slips.restore-slip", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "restore_slip", invocationPolicy: "auto", additive: true })
+  @rest(HttpMethod.POST, "slips/{id}/restore")
+  @tableOperation()
+  restoreSlip(id: Identity.UUID): SlipView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Labels extends Authenticated {
+  // The labels.
+  @apiDocs({ title: "List labels", description: "The labels.", capability: "labels.list-labels", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_labels", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "labels")
+  @tableOperation()
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  listLabels(): LabelView[] {
+    throw new Error("schema declaration only");
+  }
+}

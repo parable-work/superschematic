@@ -247,7 +247,7 @@ export abstract class Issues { /* @tableOperation methods */ }
 ```
 
 The most specific key wins: the kind (`list`, `read`, `create`,
-`update`, `delete`, `merge`), then `reads` (`list`, `read`) or `writes`
+`update`, `delete`, `merge`, `restore`), then `reads` (`list`, `read`) or `writes`
 (every kind that writes, `add` and `remove` among them), then `default`,
 then the policy's default. It hides no tool and makes none of a
 `@requireService` or encrypted operation visible. On a class with no
@@ -737,6 +737,8 @@ route reads it: a path argument into the path, a query argument into the
 query string (a list as repeated keys), a filter (`FilterBy`, D106) into
 the query string as the bracket form, and an input type's fields or the
 body arguments into the JSON body, as `tools/mcp-binding.json` binds them.
+A call that gives no body argument sends `{}` when the route requires a
+body and none of its members is required, as Tree's `subtree` does (#1360).
 A filter's member that holds a value is `filter[field]=value`, and one
 that holds an object of operators is `filter[field][op]=value` for each,
 an `in`'s list joined by commas.
@@ -818,7 +820,7 @@ a value the route refuses is its 400, a body over the route's limit its
 413, and a caller the route refuses its 401 or 403. A confirmation sent
 with such a call, as a token or as a `requestState` with any answer, is
 not used up, so it still runs the call it was given for. In TypeScript a
-generated `@tableOperation` update, delete or merge checks more before it
+generated `@tableOperation` update, delete, restore or merge checks more before it
 asks, writing nothing (#675): a row the caller cannot reach or that does
 not exist, a required field set to null, a merge of a row into itself,
 and a state change its Workflow does not allow.

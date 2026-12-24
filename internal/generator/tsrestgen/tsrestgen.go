@@ -295,8 +295,11 @@ type TableRoute struct {
 	// view's order: the handler fills each from the use's view, read
 	// through the behaviors' core as the caller.
 	Computed [][2]string
-	// Body are the members of a create's and an update's body.
+	// Body are the members of a create's, an update's and a restore's body;
+	// nil for a restore that takes none (#1360).
 	Body []string
+	// Deleted makes a list one of the soft-deleted rows (#1360).
+	Deleted bool
 	// Search is a list's SearchQuery argument, by its query parameter.
 	Search string
 	// Paths are a list's filter's paths (#811), each the name the request
@@ -353,8 +356,8 @@ type TableInclude struct {
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
-// tableList, tableCreate, tableUpdate, tableDelete, tableMerge, tableAdd or
-// tableRemove.
+// tableList, tableCreate, tableUpdate, tableDelete, tableMerge,
+// tableRestore, tableAdd or tableRemove.
 func (r *TableRoute) Handler() string {
 	return "table" + codegen.ToPascalCase(r.Kind)
 }
@@ -371,6 +374,8 @@ func (r *TableRoute) CheckHandler() string {
 		return "tableDeleteCheck"
 	case ir.TableOperationMerge:
 		return "tableMergeCheck"
+	case ir.TableOperationRestore:
+		return "tableRestoreCheck"
 	case ir.TableOperationAdd:
 		return "tableAddCheck"
 	case ir.TableOperationRemove:
@@ -435,8 +440,12 @@ func (r *TableRoute) Literal() string {
 		}
 		fields = append(fields, "computed: { "+strings.Join(entries, ", ")+" }")
 	}
-	if r.Kind == ir.TableOperationCreate || r.Kind == ir.TableOperationUpdate || r.Kind == ir.TableOperationUpsert {
+	if r.Kind == ir.TableOperationCreate || r.Kind == ir.TableOperationUpdate || r.Kind == ir.TableOperationUpsert ||
+		(r.Kind == ir.TableOperationRestore && r.Body != nil) {
 		fields = append(fields, "body: "+tsStringList(r.Body))
+	}
+	if r.Deleted {
+		fields = append(fields, "deleted: true")
 	}
 	if r.Search != "" {
 		fields = append(fields, "search: "+tsString(r.Search))
@@ -559,7 +568,9 @@ type BehaviorRoute struct {
 	// parameters when they are null (behaviorParams, D104), as the Go
 	// ORM's typed parameters omit one that is none, since a behavior's
 	// paramsSchema types an optional parameter without null (Workflow's
-	// from). None for an input without one. The preconditions member is
+	// from). None for an input without one, and not a parameter whose null
+	// is a value of its own (BehaviorOperation.Nulls, #1360). The
+	// preconditions member is
 	// not among them: Preconditions says the handler presents it apart.
 	Optional []string
 	// Preconditions reports whether the input has the preconditions member
@@ -2213,7 +2224,7 @@ func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperat
 					route.Preconditions = true
 					continue
 				}
-				if !field.Required {
+				if !field.Required && !slices.Contains(op.Nulls, field.Name) {
 					route.Optional = append(route.Optional, field.Name)
 				}
 			}
@@ -2279,6 +2290,7 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		Behaviors:  len(op.Behaviors) > 0,
 		Member:     op.Member,
 		Of:         op.Of,
+		Deleted:    op.Deleted,
 	}
 	if op.Kind == ir.TableOperationAdd {
 		route.Max = op.EffectiveMax()
@@ -2298,6 +2310,12 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	}
 	if op.OverridePermission != "" && len(op.By) == 0 {
 		return refuse("whose overridePermission lifts a row rule it does not have")
+	}
+	if op.Deleted && (op.Kind != ir.TableOperationList || op.Projection) {
+		return refuse("whose %s lists no deleted rows of a table", op.Kind)
+	}
+	if op.Kind == ir.TableOperationRestore && op.Projection {
+		return refuse("whose restore is over a projection")
 	}
 	if op.Kind == ir.TableOperationMerge {
 		if op.Projection {
@@ -2408,9 +2426,10 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		route.Include = inc
 	}
 
-	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert
+	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpsert || op.TakesPatch()
 	switch {
 	case writesBody:
+		route.Body = []string{}
 		body := b.viewType(ep.InputType)
 		if !endpoint.HasInput || op.Input == "" || body == nil || body.Source == nil {
 			return refuse("whose %s takes no body the router decodes as an input type (input %q)", op.Kind, op.Input)
@@ -2427,7 +2446,7 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	case endpoint.HasInput || len(endpoint.BodyParams) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)
 	}
-	if (op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert) && len(route.Body) > 0 {
+	if (op.TakesPatch() || op.Kind == ir.TableOperationUpsert) && len(route.Body) > 0 {
 		if db := b.databaseSchema(op.Database); db != nil {
 			if td := db.Types[op.Type]; td != nil {
 				pkg := b.opts.Naming.NpmTypesPackage(op.Database)

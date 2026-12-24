@@ -69,7 +69,7 @@ pub mod triage_routes;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
@@ -86,7 +86,7 @@ pub use audience_resolve::resolve_audience;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use audience_resolve::{AudienceResolving, AUDIENCE_RESOLVE_BATCH};
 pub use fieldcrypt::FieldKeyring;
-pub use plan::{access_read_filter, fill};
+pub use plan::{access_read_filter, access_write_filter, fill};
 // A value in its wire form, as a member of [`Values`] holds one, for a
 // types crate's `orm` module to name without a serde_json of its own.
 pub use serde_json::Value;
@@ -381,6 +381,11 @@ pub struct Statements {
     pub upsert: String,
     pub soft_delete: String,
     pub soft_delete_if_version: String,
+    /// A soft-deletable table's: what keeps a statement that names a row by
+    /// its key to a deleted one, as `live` keeps it to a live one, and the
+    /// condition of a list of deleted rows (#1360).
+    pub deleted: String,
+    pub deleted_condition: String,
     pub delete: String,
     pub delete_if_version: String,
     pub version: String,
@@ -977,8 +982,10 @@ pub struct Behaviors {
     /// insert would leave unwritten, so the table has no upserts.
     #[serde(default)]
     pub no_upsert: bool,
-    /// The operations on a row that write nothing, by the member they sit
-    /// under (`comments`: `listMessages`), as the core declares them: a
+    /// The operations on a row that ask only to read it, by the member they
+    /// sit under, as the core declares them: those that write nothing
+    /// (`comments`: `listMessages`) and those that write beside the row and
+    /// ask to read it (`markRead`, Tree's `copy`, #1360). A
     /// caller who sees the row may run one of them, and every other
     /// operation needs a caller who may write it (D156).
     #[serde(default)]
@@ -1513,6 +1520,11 @@ pub struct FindOptions {
     pub offset: Option<u32>,
     /// Reads soft-deleted rows too.
     pub include_deleted: bool,
+    /// Reads soft-deleted rows alone (#1360), the last deleted first unless
+    /// `order_by` orders them. On a table that composes `Tree` it leaves out
+    /// the rows another row's delete took along. [`Error::Invalid`] on a
+    /// table without `deletedAt`.
+    pub deleted_only: bool,
     /// Reads the rows without counting them first: `find_many`'s total is
     /// then `None` (D89).
     pub skip_count: bool,
@@ -1545,6 +1557,11 @@ pub struct PageOptions {
     pub limit: Option<u32>,
     /// Reads soft-deleted rows too.
     pub include_deleted: bool,
+    /// Reads soft-deleted rows alone (#1360), the last deleted first unless
+    /// a sort orders them, as [`FindOptions::deleted_only`] does. A page
+    /// after a key whose row was restored since is [`Error::PageKey`] in
+    /// that order, which the row has no place in.
+    pub deleted_only: bool,
 }
 
 /// A page of rows in `find_page`'s order, and the key of its last row when
@@ -2311,6 +2328,40 @@ pub struct CoreDelete<'a> {
     pub session: &'a Session<'a>,
 }
 
+/// A restore of a soft-deleted row through the core (#1360), with the rows
+/// its behaviors bring back with it.
+#[derive(Clone, Debug)]
+pub struct CoreRestore<'a> {
+    /// The table.
+    pub table: &'a Table,
+    /// The row's key, in its wire form.
+    pub key: String,
+    /// The fields the restore's patch sets, in their wire form, by unquoted
+    /// column, as an update's are.
+    pub fields: Values,
+    /// The own columns as the restore binds them, by unquoted column, a
+    /// `None` setting NULL.
+    pub columns: CoreColumns,
+    /// The unquoted columns of the delete's stamp cleared on every row that
+    /// comes back beside `deleted_at`, which the behaviors' layout names:
+    /// `deleted_by`.
+    pub clear: Vec<String>,
+    /// The stamps of an update, by unquoted column, that the row takes when
+    /// the restore changes its own fields: `updated_by`.
+    pub stamps: CoreColumns,
+    /// The unquoted columns such a restore sets to the database's clock:
+    /// `updated_at`.
+    pub now: Vec<String>,
+    /// The version the deleted row must be at, when the caller names one.
+    pub expected_version: Option<i64>,
+    /// The caller's preconditions.
+    pub preconditions: Option<&'a Values>,
+    /// Who the command runs as.
+    pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
+}
+
 /// A field of a table as the behaviors' layout names it (D103): the name
 /// the core gives it, its unquoted column, and whether the core holds it
 /// as epoch milliseconds, a timestamp.
@@ -2373,6 +2424,12 @@ pub struct CoreOperation<'a> {
     /// The stamps the operation's write of the row binds, by unquoted
     /// column: `updated_by` when the repositories act as a user.
     pub columns: CoreColumns,
+    /// The stamps of a row of the table the operation makes (#1360), by
+    /// unquoted column: those of `columns`, and `created_by`.
+    pub created_columns: CoreColumns,
+    /// Takes the keys, in their wire form, of the rows of the table the
+    /// operation made.
+    pub created: CreatedKeys,
     /// The unquoted columns the operation's write of the row sets to the
     /// database's clock: `updated_at`.
     pub now: Vec<String>,
@@ -2382,6 +2439,24 @@ pub struct CoreOperation<'a> {
     pub caller: Caller,
     /// The repository session (active tenant, system bypass, access caller).
     pub session: &'a Session<'a>,
+}
+
+/// Takes the keys, in their wire form, of the rows an operation made beside
+/// its own (Tree's copy, #1360), once they are applied.
+pub type CreatedKeys = Arc<Mutex<Vec<String>>>;
+
+impl CoreOperation<'_> {
+    /// Of `created`, [`Self::created_columns`] as a dialect's `core_columns`
+    /// gives them, the stamps of the operation's own row: those of
+    /// [`Self::columns`].
+    pub fn own_columns(&self, created: &Values) -> Values {
+        let mine = |column: &str| self.columns.iter().any(|(name, _)| name == column);
+        created
+            .iter()
+            .filter(|(column, _)| mine(column))
+            .map(|(column, value)| (column.clone(), value.clone()))
+            .collect()
+    }
 }
 
 /// An operation of one of a table's behaviors on the table as a whole
@@ -2492,6 +2567,16 @@ pub(crate) fn no_deadlines(deadline: &CoreDeadline<'_>) -> Error {
     Error::Definition(format!(
         "{}.{} has a deadline {}, and the repositories' rules run none: regenerate the types crate, whose rules do (#622)",
         deadline.table.name, deadline.use_id, deadline.name
+    ))
+}
+
+/// The refusal of a restore by a dialect's `Rules` that run none: a binding
+/// written before they could (#1360).
+#[allow(dead_code)]
+pub(crate) fn no_restores(restore: &CoreRestore<'_>) -> Error {
+    Error::Definition(format!(
+        "{} composes behaviors, and the repositories' rules restore no row through the core: regenerate the types crate, whose rules do (#1360)",
+        restore.table.name
     ))
 }
 

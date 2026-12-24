@@ -106,20 +106,21 @@ func TestTableStatementsOfALedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"getOneFields":   "SELECT %s FROM entry WHERE id = $1",
-		"live":           " AND deleted_at IS NULL",
-		"liveCondition":  "entry.deleted_at IS NULL",
-		"findMany":       "SELECT %s FROM entry%s%s%s",
-		"pageAfter":      "(%s, entry.id) %s ((SELECT %s FROM entry AS page_key WHERE page_key.id = %s), %s)",
-		"pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM entry AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, entry.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS entry",
-		"pageOrder":      " ORDER BY %s %s",
-		"pageOrderNulls": " ORDER BY %s %s NULLS LAST",
-		"insertMany":     "INSERT INTO entry (%s) VALUES %s RETURNING %s",
-		"softDelete":     "UPDATE entry SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND deleted_at IS NULL",
-		"softDeleteMany": "UPDATE entry SET deleted_at = $1, deleted_by = $2%s",
-		"restore":        "UPDATE entry SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL",
-		"delete":         "DELETE FROM entry WHERE id = $1",
-		"updatedBy":      "updated_by = $%d",
+		"getOneFields":     "SELECT %s FROM entry WHERE id = $1",
+		"live":             " AND deleted_at IS NULL",
+		"liveCondition":    "entry.deleted_at IS NULL",
+		"findMany":         "SELECT %s FROM entry%s%s%s",
+		"pageAfter":        "(%s, entry.id) %s ((SELECT %s FROM entry AS page_key WHERE page_key.id = %s), %s)",
+		"pageAfterNulls":   "WITH _pk AS (SELECT %s AS _v FROM entry AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, entry.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS entry",
+		"pageOrder":        " ORDER BY %s %s",
+		"pageOrderNulls":   " ORDER BY %s %s NULLS LAST",
+		"insertMany":       "INSERT INTO entry (%s) VALUES %s RETURNING %s",
+		"softDelete":       "UPDATE entry SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND deleted_at IS NULL",
+		"softDeleteMany":   "UPDATE entry SET deleted_at = $1, deleted_by = $2%s",
+		"deleted":          " AND deleted_at IS NOT NULL",
+		"deletedCondition": "entry.deleted_at IS NOT NULL",
+		"delete":           "DELETE FROM entry WHERE id = $1",
+		"updatedBy":        "updated_by = $%d",
 	} {
 		var got string
 		for _, st := range entry.AllStatements() {
@@ -138,7 +139,7 @@ func TestTableStatementsOfALedger(t *testing.T) {
 		t.Errorf("Entry's upsert = %q", entry.Upsert)
 	}
 	account := TableStatementsOf(tables["Account"])
-	if account.Live != "" || account.SoftDelete != "" || account.Restore != "" || !strings.Contains(account.Upsert, "DO UPDATE SET %s%s RETURNING") {
+	if account.Live != "" || account.SoftDelete != "" || account.Deleted != "" || account.DeletedCondition != "" || !strings.Contains(account.Upsert, "DO UPDATE SET %s%s RETURNING") {
 		t.Errorf("Account, which has no deletedAt, has %+v", account)
 	}
 	c := ColumnStatementsOf(tables["Account"].Column("name"))
@@ -181,13 +182,14 @@ func TestSQLiteTableStatementsOfALedger(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]string{
-		"getOne":        `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id = ?1`,
-		"pageKeyExists": "SELECT EXISTS (SELECT 1 FROM entry WHERE entry.id = ?1)",
-		"update":        "UPDATE entry SET %s WHERE id = ?%d",
-		"updatedAt":     "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
-		"softDelete":    "UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL",
-		"restore":       "UPDATE entry SET deleted_at = NULL, deleted_by = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
-		"delete":        "DELETE FROM entry WHERE id = ?1",
+		"getOne":           `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id = ?1`,
+		"pageKeyExists":    "SELECT EXISTS (SELECT 1 FROM entry WHERE entry.id = ?1)",
+		"update":           "UPDATE entry SET %s WHERE id = ?%d",
+		"updatedAt":        "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
+		"softDelete":       "UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+		"deleted":          " AND deleted_at IS NOT NULL",
+		"deletedCondition": "entry.deleted_at IS NOT NULL",
+		"delete":           "DELETE FROM entry WHERE id = ?1",
 	} {
 		var got string
 		for _, st := range entry.AllStatements() {
@@ -526,5 +528,31 @@ func TestVectorArrayColumnDistinction(t *testing.T) {
 	vectors := doc.VectorColumns()
 	if len(vectors) != 2 || vectors[0].Name != "primary" || vectors[1].Name != "half" {
 		t.Errorf("VectorColumns() = %+v, want primary and half (excluding the lists)", vectors)
+	}
+}
+
+// TestPtRoutesDeletedConditionOfATree holds the condition of a list of
+// deleted rows (#1360): the deleted rows of the table, and on one that
+// composes Tree the ones somebody deleted, so a subpage its parent's delete
+// took along is not listed beside it. The key's condition of a restore says
+// only that the row is deleted: what came with the row is the behaviors' to
+// decide. Tree is not in the core yet, so a column stands in for the one it
+// owns.
+func TestPtRoutesDeletedConditionOfATree(t *testing.T) {
+	entry := ledgerTables(t)["Entry"]
+	memo := entry.Column("memo")
+	def := *memo.Def
+	memo.Def = &def
+	for _, tc := range []struct{ behavior, field, want string }{
+		{"Tree", "deletedWith", "entry.deleted_at IS NOT NULL AND entry.memo IS NULL"},
+		{"Tree", "position", "entry.deleted_at IS NOT NULL"},
+		{"Ordered", "deletedWith", "entry.deleted_at IS NOT NULL"},
+	} {
+		def.Behavior = &ir.FieldBehavior{Behavior: tc.behavior, Field: tc.field}
+		for dialect, s := range map[string]TableStatements{"postgres": TableStatementsOf(entry), "sqlite": SQLiteTableStatementsOf(entry)} {
+			if s.DeletedCondition != tc.want || s.Deleted != " AND deleted_at IS NOT NULL" {
+				t.Errorf("%s: with %s.%s the deleted rows are %q and %q, want %q", dialect, tc.behavior, tc.field, s.DeletedCondition, s.Deleted, tc.want)
+			}
+		}
 	}
 }

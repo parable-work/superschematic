@@ -99,6 +99,7 @@ var coreNarrowers = map[string]narrower{
 	"Provenance":   narrowProvenance,
 	"Formulas":     narrowFormulas,
 	"Ordered":      narrowOrdered,
+	"Tree":         narrowTree,
 	"Assignment":   narrowAssignment,
 	"Lease":        narrowLease,
 	"Presence":     narrowPresence,
@@ -736,6 +737,12 @@ func narrowNumbering(n *Narrowing, _ map[string]any, _ Target) error {
 // nothing, so a nil config narrows as any does.
 func narrowOrdered(n *Narrowing, _ map[string]any, _ Target) error {
 	return setFields(n, typedField{"position", map[string]any{"type": "string"}, false})
+}
+
+// Tree: deletedWith is absent on every row but one another row's delete
+// took (#1360). The config changes its type in nothing, as Ordered's does.
+func narrowTree(n *Narrowing, _ map[string]any, _ Target) error {
+	return setFields(n, typedField{"deletedWith", map[string]any{"type": "string"}, false})
 }
 
 // timersOutcomes are what a fire's move meets, as a deadline's outcome

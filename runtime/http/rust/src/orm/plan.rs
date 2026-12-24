@@ -6,14 +6,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use super::{
-    audience_conditions, invalid, AudienceNeed, Bound, Column, CoreCreate, CoreDeadline,
-    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition,
-    Dialect, Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp, Marks, OrderBy, PageOptions,
-    Session, Table, UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
+    audience_conditions, invalid, AudienceNeed, Bound, Column, CoreColumns, CoreCreate,
+    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
+    DeadlineClaim, Definition, Dialect, Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp,
+    Marks, OrderBy, PageOptions, Session, Table, UniqueKey, UpsertStatus, Upserted, Values,
+    WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -46,10 +48,16 @@ fn canonical_subject(subject: &str) -> String {
     subject.to_owned()
 }
 
+/// Whether a page reads the last deleted row first (#1360): a page of deleted
+/// rows that names no sort.
+fn last_deleted_first(options: &PageOptions) -> bool {
+    options.deleted_only && options.sorts.is_empty() && options.sort.is_none()
+}
+
 /// The sorts a page reads by, each a field and whether it descends: the
 /// options' terms, or their one sort, or the key; and none for a page that
-/// names no sort of a table with an order of its own (#1316), which reads
-/// by [`Table::table_order`].
+/// names no sort and reads by an order of its own, which is that of a table
+/// with a [`Table::table_order`] (#1316) and of deleted rows (#1360).
 fn page_sorts<'a>(table: &'a Table, options: &'a PageOptions) -> Vec<(&'a str, bool)> {
     if !options.sorts.is_empty() {
         return options
@@ -60,7 +68,9 @@ fn page_sorts<'a>(table: &'a Table, options: &'a PageOptions) -> Vec<(&'a str, b
     }
     match options.sort.as_deref() {
         Some(field) => vec![(field, options.desc)],
-        None if table.table_order.is_empty() => vec![(table.key.as_str(), options.desc)],
+        None if table.table_order.is_empty() && !options.deleted_only => {
+            vec![(table.key.as_str(), options.desc)]
+        }
         None => Vec::new(),
     }
 }
@@ -162,6 +172,16 @@ struct NullsPageArgs<'a> {
     order: &'a str,
     direction: &'a str,
     page_limit: u64,
+}
+
+/// One term of a page's order: the term qualified by the table, as the
+/// order and the keyset write it, and the field a sort names it by.
+struct ResolvedTerm<'a> {
+    sql: &'a str,
+    name: &'a str,
+    desc: bool,
+    nulls: bool,
+    page_key: String,
 }
 
 pub(crate) struct PagePlan {
@@ -313,6 +333,16 @@ pub(crate) fn row_key_text(columns: &[&Column], row: &Values) -> Option<String> 
 /// updatedAt and updatedBy (`sqlutil.UpsertStamps`).
 const UPSERT_STAMPS: usize = 2;
 
+/// What a write of a row through the core sets of its own.
+struct CoreSets {
+    /// The fields as the core reads them, by unquoted column.
+    fields: Values,
+    /// The own columns as the write binds them.
+    columns: CoreColumns,
+    /// The changes of lists, by schema field name (#814).
+    list_ops: BTreeMap<String, ListOp>,
+}
+
 /// An upsert of a table that composes behaviors (D103, D116): the read of
 /// whether a row holds the key, before the core's create or update.
 pub(crate) struct CoreUpsertPlan {
@@ -400,7 +430,7 @@ impl<'a> Plan<'a> {
         parse_uuid(user).map(|uuid| uuid.hyphenated().to_string())
     }
 
-    fn require_user(&self) -> Result<String, Error> {
+    pub(crate) fn require_user(&self) -> Result<String, Error> {
         self.user().ok_or(Error::NoUser)
     }
 
@@ -800,6 +830,27 @@ pub fn access_read_filter(
     type_name: &str,
     offset: usize,
 ) -> Result<(Vec<String>, Vec<Value>), Error> {
+    access_filter(definition, session, type_name, offset, false)
+}
+
+/// [`access_read_filter`] of the rows the session's caller may write (#1360):
+/// at the edit level of a table with levels, as an update of a row is held.
+pub fn access_write_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
+    access_filter(definition, session, type_name, offset, true)
+}
+
+fn access_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+    write: bool,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
     if session.access.is_none() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -818,7 +869,7 @@ pub fn access_read_filter(
         };
         offset
     ];
-    let conditions = plan.access_conditions(table, &mut args, false)?;
+    let conditions = plan.access_conditions(table, &mut args, write)?;
     let mut values = Vec::with_capacity(args.len().saturating_sub(offset));
     for bound in args.into_iter().skip(offset) {
         let value = match bound.value {
@@ -876,11 +927,13 @@ impl<'a> Plan<'a> {
     /// The read of the live row whose key is `key` if the caller sees it,
     /// or with `write` may write it (D156), at a level on a table with some
     /// (#1324): what a write of a row checks first, so a row the caller may
-    /// not write is not there.
+    /// not write is not there. `include_deleted` reads a deleted row too,
+    /// which a restore writes (#1360).
     pub(crate) fn reach(
         &self,
         key: &Value,
         write: impl Into<AudienceNeed>,
+        include_deleted: bool,
     ) -> Result<Statement, Error> {
         let table = self.table;
         let column = table.key_column();
@@ -893,7 +946,7 @@ impl<'a> Plan<'a> {
             conditions.push(cond);
         }
         conditions.extend(self.access_conditions(table, &mut args, write)?);
-        let where_ = self.live_where(self.where_of(&conditions), false);
+        let where_ = self.live_where(self.where_of(&conditions), include_deleted);
         let s = &table.statements;
         let sql = fill(&s.find_one, &[&s.columns, &where_, &""])?;
         Ok(Statement { sql, args })
@@ -952,13 +1005,15 @@ impl<'a> Plan<'a> {
     /// The read of the live row whose key is `key` when it holds the value
     /// `change` gives each of `members`, as the database compares them, or,
     /// with `owner`, when that column names the caller. A list's delta may
-    /// change it whatever it holds.
+    /// change it whatever it holds. `include_deleted` asks it of a deleted
+    /// row too, which a restore changes (#1360).
     pub(crate) fn holds_values(
         &self,
         key: &Value,
         change: &Values,
         members: &[&str],
         owner: Option<&str>,
+        include_deleted: bool,
     ) -> Result<Statement, Error> {
         let c = &self.definition.clauses;
         let mut args = vec![self.key(key)?];
@@ -1007,7 +1062,7 @@ impl<'a> Plan<'a> {
         if let Some(cond) = self.tenant_condition(self.table, &mut args)? {
             conditions.push(cond);
         }
-        let where_ = self.live_where(self.where_of(&conditions), false);
+        let where_ = self.live_where(self.where_of(&conditions), include_deleted);
         let s = &self.table.statements;
         let sql = fill(&s.find_one, &[&s.columns, &where_, &""])?;
         Ok(Statement { sql, args })
@@ -1658,6 +1713,73 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// The condition of a list of deleted rows (#1360); a table that keeps
+    /// none of its own has none for `method` to read.
+    pub(crate) fn deleted_condition(&self, method: &str) -> Result<&'a str, Error> {
+        let table = self.table;
+        let condition = table.statements.deleted_condition.as_str();
+        if !condition.is_empty() {
+            return Ok(condition);
+        }
+        if table.audit("deletedAt").is_some() {
+            return Err(Error::Definition(format!(
+                "{} holds no statement for {method}; regenerate the types crate",
+                table.name
+            )));
+        }
+        Err(invalid(format!(
+            "{} keeps no deleted rows of its own, so it has none for {method}",
+            table.name
+        )))
+    }
+
+    /// The WHERE of a filter, then what the options say of deleted rows:
+    /// the live rows alone, the deleted ones alone, or both.
+    fn read_where(
+        &self,
+        where_: String,
+        options: &FindOptions,
+        qualified: bool,
+    ) -> Result<String, Error> {
+        if !options.deleted_only {
+            return Ok(self.live_where_qualified(where_, options.include_deleted, qualified));
+        }
+        let c = &self.definition.clauses;
+        let lead = if where_.is_empty() { &c.where_ } else { &c.and };
+        Ok(format!(
+            "{where_}{lead}{}",
+            self.deleted_condition("deleted_only")?
+        ))
+    }
+
+    /// The order of a read, that of a list of deleted rows that names none
+    /// the last deleted first (#1360).
+    fn read_order(&self, options: &FindOptions) -> Result<(String, String), Error> {
+        if !options.deleted_only || !options.order_by.is_empty() {
+            return self.order_by_plan(&options.order_by);
+        }
+        self.deleted_condition("deleted_only")?;
+        let deleted_at = self.audit_column("deletedAt")?;
+        self.order_by_plan(&[
+            OrderBy {
+                field: deleted_at.name.clone(),
+                desc: true,
+            },
+            OrderBy {
+                field: self.table.key.clone(),
+                desc: true,
+            },
+        ])
+    }
+
+    /// The table's stamp `role`, which its statements say it has.
+    fn audit_column(&self, role: &str) -> Result<&'a Column, Error> {
+        let table = self.table;
+        table
+            .audit(role)
+            .ok_or_else(|| Error::Definition(format!("{} has no column {role}", table.name)))
+    }
+
     fn order_by_plan(&self, order_by: &[OrderBy]) -> Result<(String, String), Error> {
         if order_by.is_empty() {
             return Ok((String::new(), String::new()));
@@ -1768,13 +1890,9 @@ impl<'a> Plan<'a> {
     ) -> Result<Statement, Error> {
         let mut args = Vec::new();
         let conditions = self.conditions(self.table, filter, &mut args)?;
-        let (joins, order) = self.order_by_plan(&options.order_by)?;
+        let (joins, order) = self.read_order(options)?;
         let has_joins = !joins.is_empty();
-        let where_ = self.live_where_qualified(
-            self.where_of(&conditions),
-            options.include_deleted,
-            has_joins,
-        );
+        let where_ = self.read_where(self.where_of(&conditions), options, has_joins)?;
         let s = &self.table.statements;
         let columns = if has_joins {
             &s.qualified_columns
@@ -1795,13 +1913,9 @@ impl<'a> Plan<'a> {
     ) -> Result<(Option<Statement>, Statement), Error> {
         let mut args = Vec::new();
         let conditions = self.conditions(self.table, filter, &mut args)?;
-        let (joins, order) = self.order_by_plan(&options.order_by)?;
+        let (joins, order) = self.read_order(options)?;
         let has_joins = !joins.is_empty();
-        let where_ = self.live_where_qualified(
-            self.where_of(&conditions),
-            options.include_deleted,
-            has_joins,
-        );
+        let where_ = self.read_where(self.where_of(&conditions), options, has_joins)?;
         let c = &self.definition.clauses;
         let limit = options
             .limit
@@ -1828,6 +1942,49 @@ impl<'a> Plan<'a> {
         Ok((count, Statement { sql, args }))
     }
 
+    /// The terms the order of a page that names no sort starts with, before
+    /// the key, which the keyset appends.
+    fn unsorted_order(&self, options: &PageOptions) -> Result<Vec<ResolvedTerm<'a>>, Error> {
+        let table = self.table;
+        // A page of deleted rows reads the last deleted first (#1360). Every
+        // row it reads holds a deletedAt, so the order needs no place for
+        // nulls.
+        if last_deleted_first(options) {
+            self.deleted_condition("deleted_only")?;
+            let deleted_at = self.audit_column("deletedAt")?;
+            return Ok(vec![ResolvedTerm {
+                sql: &deleted_at.qualified,
+                name: &deleted_at.name,
+                desc: true,
+                nulls: false,
+                page_key: fill(&self.definition.clauses.page_key, &[&deleted_at.column])?,
+            }]);
+        }
+        // The rows of a table that composes Ordered read in the order a
+        // person set (#1316), where any other table's read by the key.
+        Ok(table
+            .table_order
+            .iter()
+            .map(|term| ResolvedTerm {
+                sql: &term.sql,
+                name: "",
+                desc: options.desc,
+                nulls: term.nulls,
+                page_key: term.page_key.clone(),
+            })
+            .collect())
+    }
+
+    /// The condition that keeps a page to the live rows, or to the deleted
+    /// ones (#1360).
+    fn page_rows(&self, options: &PageOptions) -> Result<Option<String>, Error> {
+        if options.deleted_only {
+            return Ok(Some(self.deleted_condition("deleted_only")?.to_owned()));
+        }
+        let live = self.table.soft_delete && !options.include_deleted;
+        Ok(live.then(|| self.table.statements.live_condition.clone()))
+    }
+
     pub(crate) fn find_page(
         &self,
         filter: Option<&Values>,
@@ -1840,32 +1997,13 @@ impl<'a> Plan<'a> {
             .unwrap_or(self.definition.default_limit);
         let s = &table.statements;
         let c = &self.definition.clauses;
+        let by_deleted_at = last_deleted_first(options);
         let raw_sorts = page_sorts(table, options);
-        struct ResolvedTerm<'a> {
-            /// The term qualified by the table, as the order and the
-            /// keyset write it, and the field a sort names it by.
-            sql: &'a str,
-            name: &'a str,
-            desc: bool,
-            nulls: bool,
-            page_key: String,
-        }
-        // A page that names no sort reads the rows of a table that composes
-        // Ordered in the order a person set (#1316), where any other
-        // table's reads them by the key: the table's order, then the key,
-        // which the keyset below appends.
-        let mut resolved: Vec<ResolvedTerm<'_>> = table
-            .table_order
-            .iter()
-            .filter(|_| raw_sorts.is_empty())
-            .map(|term| ResolvedTerm {
-                sql: &term.sql,
-                name: "",
-                desc: options.desc,
-                nulls: term.nulls,
-                page_key: term.page_key.clone(),
-            })
-            .collect();
+        let mut resolved = if raw_sorts.is_empty() {
+            self.unsorted_order(options)?
+        } else {
+            Vec::new()
+        };
         let mut key_index = None;
         for (i, (field, desc)) in raw_sorts.into_iter().enumerate() {
             let column = table
@@ -1914,9 +2052,7 @@ impl<'a> Plan<'a> {
         let first_is_key = key_index == Some(0);
         let mut args = Vec::new();
         let mut conditions = self.conditions(table, filter, &mut args)?;
-        if table.soft_delete && !options.include_deleted {
-            conditions.push(s.live_condition.clone());
-        }
+        conditions.extend(self.page_rows(options)?);
         let (comparison, direction) = if primary.desc {
             ("<", "DESC")
         } else {
@@ -1984,7 +2120,7 @@ impl<'a> Plan<'a> {
                 }
                 // A key whose row no longer exists places no row: only
                 // then is the page empty without being the last.
-                key_exists = Some(self.page_key_exists_statement(table, bound)?);
+                key_exists = Some(self.page_key_exists_statement(table, bound, by_deleted_at)?);
             } else {
                 let pk_page_key = fill(&c.page_key, &[&key.column])?;
                 let last_desc = resolved.last().is_some_and(|term| term.desc);
@@ -2042,7 +2178,7 @@ impl<'a> Plan<'a> {
                     table.table,
                     branches.join(" OR ")
                 ));
-                key_exists = Some(self.page_key_exists_statement(table, bound)?);
+                key_exists = Some(self.page_key_exists_statement(table, bound, by_deleted_at)?);
             }
         }
         let order = if resolved.len() == 1 {
@@ -2113,8 +2249,21 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn page_key_exists_statement(&self, table: &Table, bound: Bound) -> Result<Statement, Error> {
+    /// The read of whether the page key's row places a page. With `deleted`
+    /// it is one of the deleted rows, in the order they were deleted in: a
+    /// row restored since has no place in it (#1360).
+    fn page_key_exists_statement(
+        &self,
+        table: &Table,
+        bound: Bound,
+        deleted: bool,
+    ) -> Result<Statement, Error> {
         let mut sql = table.statements.page_key_exists.clone();
+        if deleted {
+            if let Some(open) = sql.trim_end().strip_suffix(')') {
+                sql = format!("{open}{})", table.statements.deleted);
+            }
+        }
         let mut args = vec![bound];
         self.append_tenant_to_exists(table, &mut sql, &mut args)?;
         Ok(Statement { sql, args })
@@ -4561,6 +4710,89 @@ impl<'a> Plan<'a> {
         })
     }
 
+    /// A restore of the deleted row whose key is `key` (#1042, #1360): its
+    /// deletedAt and deletedBy cleared, and `patch`'s own fields set, in one
+    /// statement, held as an update's are. One that failed on a unique key
+    /// another live row took could not be patched past it in two. It asks
+    /// for an acting user, as the delete does.
+    pub(crate) fn restore_one(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Statement, Error> {
+        self.refuse_expected_fences(options, "restore")?;
+        let table = self.table;
+        let s = &table.statements;
+        self.deleted_condition("restore")?;
+        self.require_user()?;
+        let key_bound = self.key(key)?;
+        let version = self.version(options)?;
+        self.check_restore_members(patch)?;
+        let patch = self.sealed_update(patch.clone(), key, "restore")?;
+        let mut args = Vec::new();
+        let mut sets = self.set_clauses(&patch, &mut args, None)?;
+        // A restore that sets nothing leaves the row as its delete found
+        // it, so only one with a patch stamps who updated it.
+        if !sets.is_empty() {
+            self.stamp(&mut sets, &patch, &mut args)?;
+        }
+        for role in ["deletedAt", "deletedBy"] {
+            if let Some(column) = table.audit(role) {
+                sets.push(fill(&self.definition.clauses.set_null, &[&column.column])?);
+            }
+        }
+        self.advance(&mut sets);
+        args.push(key_bound);
+        let mut sql = fill(&s.update, &[&sets.join(", "), &args.len()])?;
+        if let Some(version) = version {
+            args.push(version);
+            sql.push_str(&fill(&s.version_fence, &[&args.len()])?);
+        }
+        sql.push_str(&s.deleted);
+        self.append_tenant_and(table, &mut sql, &mut args)?;
+        sql.push_str(&s.returning);
+        Ok(Statement { sql, args })
+    }
+
+    /// Refuses a restore's patch a member an update takes none of, and a
+    /// change of a list, which an update alone takes.
+    fn check_restore_members(&self, patch: &Values) -> Result<(), Error> {
+        self.check_update_members(patch)?;
+        let table = self.table;
+        for (member, value) in patch {
+            let delta = value.is_object()
+                && table
+                    .column(member)
+                    .is_some_and(|column| !column.json && !column.point);
+            if delta {
+                return Err(invalid(format!(
+                    "restore {}: {member} takes a list, not a change of one, which update_one takes",
+                    table.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The read of the `_version` of the row whose key is `key`, deleted,
+    /// which tells a fenced restore's miss from a conflict.
+    pub(crate) fn deleted_version_of(&self, key: &Value) -> Result<Statement, Error> {
+        let table = self.table;
+        let mut sql = format!(
+            "SELECT _version FROM {} WHERE {}{}",
+            table.table,
+            fill(
+                &self.definition.clauses.eq,
+                &[&table.key_column().column, &1]
+            )?,
+            table.statements.deleted
+        );
+        let mut args = vec![self.key(key)?];
+        self.append_tenant_and(table, &mut sql, &mut args)?;
+        Ok(Statement { sql, args })
+    }
+
     /// A removal of the row whose key is `key`, deleted or not. A
     /// versioned table with an actor column's follows the statement that
     /// sets the transaction's history actor, whose parameter is the acting
@@ -4764,28 +4996,17 @@ impl<'a> Plan<'a> {
         })
     }
 
-    /// An update of a row through the core: the fields it sets, its own
-    /// columns as the update binds them, with updatedBy, and updatedAt,
-    /// which takes the database's clock; an owned column is left to the
-    /// core, which refuses it.
-    pub(crate) fn core_update<'p>(
-        &self,
-        key: &Value,
-        update: &Values,
-        options: &'p WriteOptions,
-    ) -> Result<CoreUpdate<'p>, Error>
-    where
-        'a: 'p,
-    {
-        let table = self.table;
-        let _ = self.require_tenant_id(table, false)?;
-        let expected_fences = self.resolve_expected_fences(options, update)?;
-        let sealed = self.sealed_update(update.clone(), key, "update")?;
+    /// What a write of a row through the core sets of its own: `sealed`'s
+    /// fields as the core reads them, its columns as the write binds them, an
+    /// owned column left to the core, which refuses it, and its changes of
+    /// lists. `what` names the write in a refusal.
+    fn core_sets(&self, sealed: &Values, what: &str) -> Result<CoreSets, Error> {
         let owned = self.owned();
+        let table = self.table;
         let mut columns = Vec::new();
         let mut list_ops = BTreeMap::new();
         let mut list_op_unquoted: Vec<&str> = Vec::new();
-        for column in &table.columns {
+        for column in &self.table.columns {
             if column.key
                 || column.audit.is_some()
                 || column.internal
@@ -4814,7 +5035,7 @@ impl<'a> Plan<'a> {
             if value.is_null() && !column.json_null() {
                 if column.required {
                     return Err(invalid(format!(
-                        "update {}: {} cannot be null",
+                        "{what} {}: {} cannot be null",
                         table.name, column.name
                     )));
                 }
@@ -4823,13 +5044,42 @@ impl<'a> Plan<'a> {
             }
             columns.push((
                 column.unquoted().to_owned(),
-                Some(self.bind(value, column, "update")?),
+                Some(self.bind(value, column, what)?),
             ));
         }
-        let mut fields = self.core_fields(&sealed);
+        let mut fields = self.core_fields(sealed);
         for unquoted in list_op_unquoted {
             fields.remove(unquoted);
         }
+        Ok(CoreSets {
+            fields,
+            columns,
+            list_ops,
+        })
+    }
+
+    /// An update of a row through the core: the fields it sets, its own
+    /// columns as the update binds them, with updatedBy, and updatedAt,
+    /// which takes the database's clock; an owned column is left to the
+    /// core, which refuses it.
+    pub(crate) fn core_update<'p>(
+        &self,
+        key: &Value,
+        update: &Values,
+        options: &'p WriteOptions,
+    ) -> Result<CoreUpdate<'p>, Error>
+    where
+        'a: 'p,
+    {
+        let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
+        let expected_fences = self.resolve_expected_fences(options, update)?;
+        let sealed = self.sealed_update(update.clone(), key, "update")?;
+        let CoreSets {
+            fields,
+            mut columns,
+            list_ops,
+        } = self.core_sets(&sealed, "update")?;
         if fields.is_empty() && columns.is_empty() && list_ops.is_empty() {
             return Err(invalid(format!(
                 "update {}: no fields to update",
@@ -4866,6 +5116,60 @@ impl<'a> Plan<'a> {
             columns,
             list_ops,
             now: self.now_columns(),
+            preconditions: options.preconditions.as_ref(),
+            caller: self.session.caller(),
+            session: self.session,
+        })
+    }
+
+    /// A restore of the deleted row whose key is `key` through the core
+    /// (#1360), `patch` checked and bound as [`Self::restore_one`] checks and
+    /// binds it: the row's stamp of an update is apart, since a behavior's
+    /// own patch may change a field where the caller's changes none.
+    pub(crate) fn core_restore<'p>(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &'p WriteOptions,
+    ) -> Result<CoreRestore<'p>, Error>
+    where
+        'a: 'p,
+    {
+        self.refuse_expected_fences(options, "restore")?;
+        self.deleted_condition("restore")?;
+        let user = self.require_user()?;
+        let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
+        self.check_restore_members(patch)?;
+        // The version is checked here as any fenced write's is, and the core
+        // compares it with the row it reads.
+        let _ = self.version(options)?;
+        let sealed = self.sealed_update(patch.clone(), key, "restore")?;
+        let CoreSets {
+            fields, columns, ..
+        } = self.core_sets(&sealed, "restore")?;
+        let mut stamps = Vec::new();
+        if let Some(updated_by) = table.audit("updatedBy") {
+            let by = sealed
+                .get(&updated_by.name)
+                .filter(|value| !value.is_null())
+                .cloned()
+                .unwrap_or(Value::String(user));
+            stamps.push((
+                updated_by.unquoted().to_owned(),
+                Some(self.bind(&by, updated_by, "updatedBy")?),
+            ));
+        }
+        let clear = table.audit("deletedBy").map(|by| by.unquoted().to_owned());
+        Ok(CoreRestore {
+            table,
+            key: self.wire_key(key)?,
+            fields,
+            columns,
+            clear: clear.into_iter().collect(),
+            stamps,
+            now: self.now_columns(),
+            expected_version: options.expected_version,
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
             session: self.session,
@@ -4950,6 +5254,13 @@ impl<'a> Plan<'a> {
                 Some(self.bind(&Value::String(user), updated_by, "updatedBy")?),
             ));
         }
+        let mut created_columns = columns.clone();
+        if let (Some(created_by), Some(user)) = (table.audit("createdBy"), self.user()) {
+            created_columns.push((
+                created_by.unquoted().to_owned(),
+                Some(self.bind(&Value::String(user), created_by, "createdBy")?),
+            ));
+        }
         Ok(CoreOperation {
             table,
             key: self.wire_key(key)?,
@@ -4960,6 +5271,8 @@ impl<'a> Plan<'a> {
                 params => params.clone(),
             },
             columns,
+            created_columns,
+            created: Arc::default(),
             now: self.now_columns(),
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
@@ -5108,6 +5421,18 @@ impl<'a> Plan<'a> {
             Value::Number(number) => Ok(number.to_string()),
             _ => Err(refused()),
         }
+    }
+
+    /// Whether the message of a not_found of the core's is of the row a
+    /// command names, `{type} {key} ...`, or of no row by its key.
+    pub(crate) fn names(&self, message: &str, key: &Value) -> bool {
+        let table = format!("{} ", self.table.name);
+        message.strip_prefix(&table).is_none_or(|rest| {
+            self.wire_key(key).is_ok_and(|key| {
+                rest.strip_prefix(&key)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })
+        })
     }
 
     /// The statements a delete through the core of a versioned table's row

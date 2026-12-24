@@ -17,9 +17,12 @@
 //! declaration file's schemas, and resultField writing kept results through
 //! an update.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, ConfigError, ConfigTarget, Declaration, FieldSpec, GuardRequest,
     Hook, Outcome, TableDecl, TypeSpec, UseSpec, Veto, View,
@@ -1293,4 +1296,73 @@ fn result_field_writes_kept_results_through_update() {
     assert_eq!(veto["code"], "vetoed");
     assert_eq!(frozen.row("j1").own["report"], json!({"v": 0}));
     assert_eq!(owned(&frozen, "Retries")["total"], 0);
+}
+
+/// A restore arms the retry a failure scheduled, at its own time (#1360), and
+/// one whose time passed runs at once; the counts stay. Its patch of the
+/// limits needs what an update of them needs, and a new key starts the
+/// counts again.
+#[test]
+fn a_restore_arms_the_retry_the_row_waits_for() {
+    let config = base(json!({
+        "classes": {"timeout": {"attempts": 3, "backoff": {"firstMs": 1000, "factor": 2, "maxMs": 60_000}}},
+        "then": {"transition": "queued", "from": ["waiting"]},
+        "keyField": "revision",
+        "limitsField": "caps",
+        "limitsPermission": "jobs.limits"
+    }));
+    let mut host = Soft::new(core(), [job(config)]);
+    for key in ["j1", "j2"] {
+        host.create(
+            "Job",
+            &alice(),
+            START,
+            key,
+            json!({"title": "Build", "revision": 1}),
+        )
+        .unwrap();
+        for to in ["running", "waiting"] {
+            host.call(
+                "Job",
+                &alice(),
+                START,
+                key,
+                "status.transition",
+                json!({"to": to}),
+            )
+            .unwrap();
+        }
+        host.call(
+            "Job",
+            &alice(),
+            START,
+            key,
+            "Retries.recordAttempt",
+            json!({"failure": "timeout"}),
+        )
+        .unwrap();
+        host.delete("Job", &alice(), START, key).unwrap();
+        assert!(host.armed("Job", key).is_empty());
+    }
+    let refused = host
+        .restore(
+            "Job",
+            &alice(),
+            START + 1,
+            "j1",
+            json!({"caps": {"totalAttempts": 9}}),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, superschematic_rules::Code::Forbidden);
+    host.restore("Job", &alice(), START + 5000, "j1", json!({}))
+        .unwrap();
+    assert_eq!(host.owned("Job", "j1", "Retries", "total"), 1);
+    assert_eq!(host.armed("Job", "j1")[0].2, START + 1000);
+    assert_eq!(host.fall_due(START + 5000).len(), 1);
+    assert_eq!(host.owned("Job", "j1", "status", "status"), "queued");
+    // Another key: what the row waited for was the last one's.
+    host.restore("Job", &alice(), START + 1, "j2", json!({"revision": 2}))
+        .unwrap();
+    assert_eq!(host.owned("Job", "j2", "Retries", "total"), 0);
+    assert!(host.armed("Job", "j2").is_empty());
 }

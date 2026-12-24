@@ -1,6 +1,6 @@
 ---
 title: Build linked, collaborative pages
-description: A small wiki from schema to editor. Pages people write together, links that become backlinks, comments on words, a block of your own, and search.
+description: A small wiki from schema to editor. Pages people write together, a tree of them with a trash, links that become backlinks, comments on words, a block of your own, and search.
 sidebar:
   order: 5.76
 ---
@@ -9,7 +9,8 @@ import Snippet from '../../../components/Snippet.astro';
 
 This guide builds a small wiki. Two people write one page at once. A page
 links to other pages, and lists the pages that link to it. People comment on
-the words of a page, and a search finds pages by their text.
+the words of a page, and a search finds pages by their text. A sidebar shows
+the pages as a tree, and a deleted page waits in a trash.
 
 The code is [`examples/linked-pages`](https://github.com/parable-work/superschematic/tree/main/examples/linked-pages).
 Every snippet here is read from it. From a checkout that `make setup` has
@@ -42,6 +43,11 @@ One class says what a page is and what people do with it:
   keeps the pages that a page points at. The build reads them out of the
   body: words linked to a page, mentions of one and cards of one.
 - `Comments` gives each page a conversation.
+- [`Tree`](/superschematic/guides/tree/) puts pages inside pages. `parent`
+  is the page one is in, and none at the top. `rank` is the page's place
+  among those beside it, which people set
+  ([`Ordered`](/superschematic/guides/ordered/)). With `trash`, a page that
+  was deleted 30 days ago is deleted for good.
 - [`@searchable`](/superschematic/guides/database-tables/#search-across-tables)
   indexes the title and the body's text. `SearchIndexing` is the queue that
   a changed page is put on.
@@ -50,11 +56,13 @@ One class says what a page is and what people do with it:
 
 The API has no code of its own. The build serves every operation:
 
-<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// A page's own operations" to="export abstract class PageLinks {}" />
+<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// A page's own operations" to="export abstract class PageTimers {}" />
 
-`Pages` lists, reads, makes and renames pages. `PageActions` serves what the
-page's behaviors do: the draft, its stream and the comments. `PageLinks`
-serves the pages that a page links to and those that link to it.
+`Pages` lists, reads, makes and renames pages, deletes them, lists the
+deleted ones and restores them. `PageActions` serves what the page's
+behaviors do: the draft, its stream, the comments, and the moves and copies
+of the tree. `PageLinks` serves the pages that a page links to and those
+that link to it. `PageTimers` is the worker that empties the trash.
 
 `superschematic build-all schemas/services` writes the tables, the
 repositories, the router and a TypeScript SDK.
@@ -68,7 +76,9 @@ The server opens a SQLite file and mounts the generated router on it:
 Three things run beside the router:
 
 - The hub tells the open streams of a page's draft that someone wrote in it.
-- The worker takes the pages whose text changed and indexes them.
+- The worker takes the pages whose text changed and indexes them. It also
+  runs `pageTimersQueues`, which deletes a page for good when its time in
+  the trash is over.
 - The search route answers `GET /api/search`.
 
 This server is short so that you can read it.
@@ -98,6 +108,50 @@ The session calls `onReset` when the server refuses an edit or someone
 discards the draft. The binding then shows the server's document.
 
 `user` and `sendPresence` show each person's cursor to the others.
+
+## Show the pages as a tree
+
+The sidebar lists the pages at the top, and the pages inside a page when a
+person opens it. Each is one list, filtered by `parentId`. It comes in the
+order people gave the pages, because `Page` has a `rank`. A second list, of
+the pages inside any of those, tells which of them get an arrow:
+
+<Snippet example="linked-pages" file="web/src/wiki.ts" from="/** The pages inside a page" to="return ancestors.map" />
+
+`ancestors` gives the pages above a page. They stand over its title, and the
+sidebar opens them when someone follows a link.
+
+Dragging a page, and Alt with an arrow key, end in the same call:
+
+<Snippet example="linked-pages" file="web/src/tree.ts" from="async move(id" to="this.options.onChange?.();" />
+
+`moveTo` changes the page a page is in and its place there in one write.
+Name the page to stand before or after, or neither to stand last. A `parent`
+of `null` is the top.
+
+Two people may move pages at once. If both moves together would put a page
+inside itself, the second is refused, with the code `cycle`. The web page
+has a sentence for each code:
+
+<Snippet example="linked-pages" file="web/src/refusals.ts" from="const sentences" to="};" />
+
+`copy` duplicates a page, and with `deep` the pages inside it. A link from
+one copied page to another then names the copy.
+
+## Delete a page and bring it back
+
+A delete takes the pages inside along. The web page asks `subtree` first, so
+that it can say how many:
+
+<Snippet example="linked-pages" file="web/src/tree.ts" from="const title = await wiki.title(id);" to="await wiki.sdk.pages.deletePage(id);" />
+
+The trash lists one entry for each delete. `restorePage` brings back the
+page and what went along with it. A page deleted before that stays in the
+trash, with its own entry. If the page it was in is still in the trash, the
+restored page goes to the top.
+
+The search and the backlinks leave out a deleted page, and have it again
+after a restore. The web page does nothing for that.
 
 ## Link to a page
 

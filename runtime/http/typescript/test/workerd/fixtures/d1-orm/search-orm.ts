@@ -456,7 +456,8 @@ export const noteTable: TableDefinition = {
     softDeleteMany: "UPDATE note SET deleted_at = ?1%s",
     delete: "DELETE FROM note WHERE id = ?1",
     deleteMany: "DELETE FROM note%s",
-    restore: "UPDATE note SET deleted_at = NULL WHERE id = ?1 AND deleted_at IS NOT NULL",
+    deleted: " AND deleted_at IS NOT NULL",
+    deletedCondition: "note.deleted_at IS NOT NULL",
   },
   softDelete: true,
   searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"note","key":"id","keyType":"text","uuid":true,"title":"title","body":["text"],"scope":"project","deletedAt":"deleted_at"},
@@ -1208,11 +1209,13 @@ export const fixtureSearchDbRules: RulesLayout = {
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",

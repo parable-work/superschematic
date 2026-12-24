@@ -98,11 +98,13 @@ const rulesLayoutJSON = `{
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",
@@ -695,11 +697,13 @@ const rulesLayoutJSON = `{
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",

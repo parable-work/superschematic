@@ -260,6 +260,10 @@ var {{ $v }} = &sqliteTable{
 		live:                {{ goRawString .SQLite.Statements.Live }},
 		liveWhere:           {{ goRawString .SQLite.Statements.LiveWhere }},
 		liveCondition:       {{ goRawString .SQLite.Statements.LiveCondition }},
+		{{- if .KeepsDeleted }}
+		deleted:             {{ goRawString .SQLite.Statements.Deleted }},
+		deletedCondition:    {{ goRawString .SQLite.Statements.DeletedCondition }},
+		{{- end }}
 		findOne:             {{ goRawString .SQLite.Statements.FindOne }},
 		findMany:            {{ goRawString .SQLite.Statements.FindMany }},
 		count:               {{ goRawString .SQLite.Statements.Count }},
@@ -1169,10 +1173,10 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 		args = append(args, tenantID)
 		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
 	}
-	where := {{ $v }}.where(conditions, opts.IncludeDeleted)
+	where := {{ $v }}.where(conditions, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }})
 	{{- else }}
 	var args []any
-	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }}, false){{ else }}r.where(filter, &args, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }}){{ end }}
 	{{- end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if keyErr != nil && *keyErr != nil {
@@ -1180,6 +1184,16 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	}
 	{{- end }}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	{{- if .KeepsDeleted }}
+	if opts.DeletedOnly {
+		// The deleted rows alone, the last deleted first unless the options
+		// name an order (#1360).
+		where = {{ $v }}.deletedWhere(where)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = {{ goRawString .DeletedOrder }}
+		}
+	}
+	{{- end }}
 	record, err := {{ $v }}.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
@@ -1215,10 +1229,10 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 		args = append(args, tenantID)
 		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
 	}
-	where := {{ $v }}.where(conditions, opts.IncludeDeleted)
+	where := {{ $v }}.where(conditions, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }})
 	{{- else }}
 	var args []any
-	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }}, false){{ else }}r.where(filter, &args, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }}){{ end }}
 	{{- end }}
 	// A read with no Limit and no total reads one row past DefaultFindLimit,
 	// so it can tell "every row" from "the first rows" and refuse the second.
@@ -1237,6 +1251,16 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	{{- end }}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	{{- if .KeepsDeleted }}
+	if opts.DeletedOnly {
+		// The deleted rows alone, the last deleted first unless the options
+		// name an order (#1360).
+		where = {{ $v }}.deletedWhere(where)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = {{ goRawString .DeletedOrder }}
+		}
+	}
+	{{- end }}
 	records, total, err := {{ $v }}.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, queryLimit, opts.Offset, !opts.WithTotal)
 	if err != nil {
 		return nil, 0, err
@@ -1286,10 +1310,10 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 		args = append(args, tenantID)
 		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
 	}
-	where := {{ $v }}.where(conditions, opts.IncludeDeleted)
+	where := {{ $v }}.where(conditions, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }})
 	{{- else }}
 	var args []any
-	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }}, false){{ else }}r.where(filter, &args, opts.IncludeDeleted{{ if .KeepsDeleted }} || opts.DeletedOnly{{ end }}){{ end }}
 	{{- end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if keyErr != nil && *keyErr != nil {
@@ -1297,6 +1321,16 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	{{- end }}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	{{- if .KeepsDeleted }}
+	if opts.DeletedOnly {
+		// The deleted rows alone, the last deleted first unless the options
+		// name an order (#1360).
+		where = {{ $v }}.deletedWhere(where)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = {{ goRawString .DeletedOrder }}
+		}
+	}
+	{{- end }}
 	records, total, err := {{ $v }}.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
@@ -1459,6 +1493,16 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
 	keyIndex := -1
+	{{- if .KeepsDeleted }}
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: {{ goRawString .DeletedAtSQL }}, key: {{ goRawString .DeletedAtPageKey }}, desc: true})
+		rawSorts = nil
+	}
+	includeDeleted := opts.IncludeDeleted || opts.DeletedOnly
+	{{- end }}
 	{{- if .SQLite.TableOrder }}
 	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
 		// A page that names no sort reads the rows in the order a person
@@ -1532,12 +1576,17 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		pageKeyTenant = fmt.Sprintf(` AND page_key."%s" = ?%d`, {{ $v }}.st.tenantColumn, len(args))
 	}
 	{{- end }}
+	{{- if .KeepsDeleted }}
+	if opts.DeletedOnly {
+		conditions = append(conditions, {{ $v }}.st.deletedCondition)
+	}
+	{{- end }}
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = {{ $v }}.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = {{ $v }}.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, {{ if .KeepsDeleted }}includeDeleted{{ else }}opts.IncludeDeleted{{ end }}, pageKeyTenant)
 	} else {
-		if {{ $v }}.softDelete && !opts.IncludeDeleted {
+		if {{ $v }}.softDelete && !{{ if .KeepsDeleted }}includeDeleted{{ else }}opts.IncludeDeleted{{ end }} {
 			conditions = append(conditions, {{ $v }}.st.liveCondition)
 		}
 		if after != nil {
@@ -1592,6 +1641,15 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	if err != nil {
 		return nil, err
 	}
+	{{- if .KeepsDeleted }}
+	if byDeletedAt && after != nil && len(records) == 0 {
+		// In the order of the deletes, a key whose row was restored since
+		// places no row, as one that no longer exists.
+		if err := {{ $v }}.requireDeletedKey(ctx, r.q(), after); err != nil {
+			return nil, err
+		}
+	}
+	{{- end }}
 	// Next is the key of the page's last row, so the page reads its
 	// primary key whatever Fields selects.
 	fields := opts.Fields
@@ -2356,7 +2414,7 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 	}
 	{{- end }}
 	{{- if .AudienceWrites }}
-	if err := r.requireChange(ctx, key, update); err != nil {
+	if err := r.requireChange(ctx, key, update{{ if .HasSoftDelete }}, false{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -2446,7 +2504,7 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	}
 	{{- end }}
 	{{- if .AudienceWrites }}
-	if err := r.requireChange(ctx, key, update); err != nil {
+	if err := r.requireChange(ctx, key, update{{ if .HasSoftDelete }}, false{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -2686,6 +2744,99 @@ func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- end }}
 	{{- end }}
 }
+{{- if .RestoresRow }}
+
+// Restore brings back the deleted row whose key is id, with patch, own
+// fields to set in the same statement, or nil, as the Postgres repository's
+// does (#1360).
+func (r *{{ $repo }}) Restore(ctx context.Context, id {{ .PrimaryKeyType }}, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return r.restore(ctx, id, patch, nil)
+}
+{{- if .HasIfVersion }}
+
+// RestoreIfVersion restores a deleted {{ .TypeName }} only if its current _version
+// matches expectedVersion.
+func (r *{{ $repo }}) RestoreIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return r.restore(ctx, id, patch, &expectedVersion)
+}
+{{- end }}
+
+func (r *{{ $repo }}) restore(ctx context.Context, id {{ .PrimaryKeyType }}, patch *{{ .TypeName }}Update, version *int64) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
+	if patch == nil {
+		patch = &{{ .TypeName }}Update{}
+	}
+	key, err := {{ $v }}.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HeldByAccess }}
+	{{- if .HasLevels }}
+	if err := r.requireLevel(ctx, key, accessNeed(true), true); err != nil {
+	{{- else }}
+	if err := r.requireReach(ctx, key, true); err != nil {
+	{{- end }}
+		return nil, err
+	}
+	{{- end }}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
+	}
+	{{- if .AudienceWrites }}
+	if err := r.requireChange(ctx, key, patch, true); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- range .SQLite.UpdatableIDLists }}
+	if len(patch.{{ .GoField }}Add) > 0 || len(patch.{{ .GoField }}Remove) > 0 {
+		return nil, fmt.Errorf("Restore does not support Add/Remove list operations on {{ .Name }}; use UpdateOne once the {{ $.TypeName }} is restored")
+	}
+	{{- end }}
+	{{- if and .EncryptedFields (not .UseSealedValues) }}
+	if patch, err = r.sealUpdate(id, patch); err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	var args []any
+	sets, _, _, err := r.sets(patch, &args)
+	if err != nil {
+		return nil, err
+	}
+	{{- if .UseSealedValues }}
+	if err := r.sealedSets(id, patch, &sets, &args); err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	if len(sets) > 0 {
+		// A restore that sets nothing leaves the row as its delete found it,
+		// so only one with a patch stamps who updated it, and when.
+		by, err := r.updatedBy(ctx, patch)
+		if err != nil {
+			return nil, err
+		}
+		sets, args = {{ $v }}.stamp(sets, args, by)
+	}
+	sets = append(sets, {{ range .Fields }}{{ if eq .Name "deletedAt" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ if .HasDeletedBy }}, {{ range .Fields }}{{ if eq .Name "deletedBy" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ end }})
+	{{- if .Fences }}
+	sets = append(sets, fenceBumps({{ lowerFirst .TypeName }}Fences, sets)...)
+	{{- end }}
+	record, err := {{ $v }}.restore(ctx, r.q(), key, sets, args, version)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.decode(ctx, []sqliteRecord{record}, {{ .TypeName }}Fields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- if .SearchQueue }}
+	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
+	return rows[0], nil
+}
+{{- end }}
 {{- if .HasSoftDelete }}
 
 // HardDeleteOne removes the row whose key is id, deleted or not.
@@ -3645,6 +3796,16 @@ func (r *{{ $repo }}) DeleteMany(context.Context, *{{ .TypeName }}Filter) (int, 
 func (r *{{ $repo }}) HardDeleteOne(context.Context, {{ .PrimaryKeyType }}) error {
 	return {{ $refused }}
 }
+
+func (r *{{ $repo }}) Restore(context.Context, {{ .PrimaryKeyType }}, *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return nil, {{ $refused }}
+}
+{{- if .HasIfVersion }}
+
+func (r *{{ $repo }}) RestoreIfVersion(context.Context, {{ .PrimaryKeyType }}, int64, *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return nil, {{ $refused }}
+}
+{{- end }}
 {{- end }}
 {{- if .Merge }}
 
@@ -3723,6 +3884,11 @@ func (r *{{ $repo }}) operationOptions(ctx context.Context) (*rules.ExecuteOptio
 		return nil, err
 	}
 	converted.OwnColumns = columns
+	{{- if and .CreatesRows (or (.HasField "createdBy") (.HasField "updatedBy")) }}
+	if converted.CreatedColumns, err = {{ $v }}.coreColumns(opts.CreatedColumns); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	return &converted, nil
 }
 
@@ -3881,7 +4047,7 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 	}
 	{{- end }}
 	{{- if .AudienceWrites }}
-	if err := r.requireChange(ctx, key, update); err != nil {
+	if err := r.requireChange(ctx, key, update{{ if .HasSoftDelete }}, false{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -4010,6 +4176,109 @@ func (r *{{ $repo }}) behaviorDeleteOne(ctx context.Context, id {{ .PrimaryKeyTy
 		return nil
 	})
 }
+{{- if .KeepsDeleted }}
+
+// Restore brings back the deleted row whose key is id, with patch, own
+// fields to set with it, or nil, through the behaviors' core, as the
+// Postgres repository's does (#1360).
+func (r *{{ $repo }}) Restore(ctx context.Context, id {{ .PrimaryKeyType }}, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	{{- if .HasIfVersion }}
+	return r.behaviorRestore(ctx, id, patch, nil)
+}
+
+// RestoreIfVersion restores a deleted {{ .TypeName }} through the behaviors' core only
+// if its current _version matches expectedVersion.
+func (r *{{ $repo }}) RestoreIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return r.behaviorRestore(ctx, id, patch, &expectedVersion)
+}
+
+func (r *{{ $repo }}) behaviorRestore(ctx context.Context, id {{ .PrimaryKeyType }}, patch *{{ .TypeName }}Update, expectedVersion *int64) (*types.{{ .TypeName }}, error) {
+	{{- end }}
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
+	{{- if $.HeldByAccess }}
+	key, err := {{ $v }}.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	{{- if .HasLevels }}
+	if err := r.requireLevel(ctx, key, accessNeed(true), true); err != nil {
+	{{- else }}
+	if err := r.requireReach(ctx, key, true); err != nil {
+	{{- end }}
+		return nil, err
+	}
+	{{- end }}
+	if !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
+	}
+	{{- if .AudienceWrites }}
+	if err := r.requireChange(ctx, key, patch, true); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	var out *types.{{ .TypeName }}
+	{{ if not $.HeldByAccess }}err := {{ else }}err = {{ end }}r.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = (&{{ $repo }}{db: r.db, tx: tx}).restoreThroughCore(ctx, id, patch, {{ if .HasIfVersion }}expectedVersion{{ else }}nil{{ end }})
+		return err
+	})
+	return out, err
+}
+
+// restoreThroughCore runs a restore of the deleted row whose key is id
+// through the behaviors' core, in the repository's transaction, as the
+// Postgres repository's does (#1360).
+func (r *{{ $repo }}) restoreThroughCore(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, expectedVersion *int64) (*types.{{ .TypeName }}, error) {
+	if update == nil {
+		update = &{{ .TypeName }}Update{}
+	}
+	pg := r.pg()
+	{{- if .HasCoreIDLists }}
+	if len(pg.coreListOps(update)) > 0 {
+		return nil, fmt.Errorf("Restore does not support Add/Remove list operations; use UpdateOne once the {{ .TypeName }} is restored")
+	}
+	{{- end }}
+	{{- if .UseSealedValues }}
+	// Each encrypted field the restore sets, sealed for the row (D85, #661).
+	sealedVals, err := seal{{ .TypeName }}UpdateValues(r.keyring(), id, update)
+	if err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- else if .EncryptedFields }}
+	update, err := r.sealUpdate(id, update)
+	if err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	columns, err := pg.updateColumns(ctx, update{{ if .UseSealedValues }}, sealedVals{{ end }})
+	if err != nil {
+		return nil, err
+	}
+	{{- if .HasField "updatedBy" }}
+	// One that sets no other column leaves who updated the row.
+	if _, stamped := columns[{{ printf "%q" (.FieldColumn "updatedBy") }}]; stamped && len(columns) == 1 {
+		columns = nil
+	}
+	{{- end }}
+	if columns, err = {{ $v }}.coreColumns(columns); err != nil {
+		return nil, err
+	}
+	if err := rules.RunRestore(ctx, sqliteRulesHost(r.tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, pg.corePatch(update), behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .HasDeletedBy }}, RestoreClears: []string{ {{- printf "%q" (.FieldColumn "deletedBy") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}, ExpectedVersion: expectedVersion}); err != nil {
+		return nil, sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
+	}
+	{{- if and .AudienceWrites .AudienceWrites.Parent }}
+	restored, err := r.GetOne(ctx, id, nil)
+	if err != nil {
+		return nil, restoredOutOfReach(err, {{ printf "%q" .TypeName }}, id, {{ printf "%q" .AudienceWrites.Parent.Member }})
+	}
+	return restored, nil
+	{{- else }}
+	return r.GetOne(ctx, id, nil)
+	{{- end }}
+}
+{{- end }}
 {{- if not .NoUpsert }}
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -4329,7 +4598,7 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 	{{- if .Level }}
 	} else if err := o.r.requireLevel(ctx, key, {{ printf "%q" .Level }}, false); err != nil {
 	{{- else }}
-	} else if err := o.r.requireReach(ctx, key, {{ .Writes }}); err != nil {
+	} else if err := o.r.requireReach(ctx, key, {{ .NeedsWrite }}); err != nil {
 	{{- end }}
 		var none {{ .ResultReturn }}
 		return none, behaviorOutOfReach(err, {{ printf "%q" $r.TypeName }}, {{ $r.WireKey "id" }}, id)
@@ -4365,6 +4634,19 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 		if err != nil {
 			return err
 		}
+		{{- if and .Creates $.HeldByAccess }}
+		if opts == nil {
+			opts = &rules.ExecuteOptions{}
+		}
+		// A row the caller's grants do not reach rolls the operation back, as
+		// it does a create (D156, #1360).
+		opts.Created = func(ctx context.Context, keys []any) error {
+			if !accessGranted(ctx) {
+				return nil
+			}
+			return sqliteRequireCreated(ctx, tx, {{ printf "%q" $r.TypeName }}, {{ $v }}.quoted, keys)
+		}
+		{{- end }}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), {{ printf "%q" $r.TypeName }}, {{ $r.WireKey "id" }}, {{ printf "%q" $use.ID }}, {{ printf "%q" .Name }}, {{ if eq .Params "json.RawMessage" }}given{{ else }}params{{ end }}, behaviorCaller(ctx), opts)
 		if err != nil {
 			return sqliteBehaviorError(err, {{ printf "%q" $r.TypeName }}, id)
@@ -4623,13 +4905,13 @@ func (r *{{ $repo }}) requireParentKeys(ctx context.Context, keys ...any) error 
 // requireChange holds update, of the row whose key binds as key, to what
 // the row's audience asks beside writing the row, as the Postgres
 // repository's does.
-func (r *{{ $repo }}) requireChange(ctx context.Context, key any, update *{{ .TypeName }}Update) error {
+func (r *{{ $repo }}) requireChange(ctx context.Context, key any, update *{{ .TypeName }}Update{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
 	if _, ok := PrincipalOf(ctx); !ok || update == nil {
 		return nil
 	}
 	{{- with $writes.Parent }}
 	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
-		if err := r.requireMove(ctx, key, update.{{ .GoField }}.ToUUID()); err != nil {
+		if err := r.requireMove(ctx, key, update.{{ .GoField }}.ToUUID(){{ if $.HasSoftDelete }}, deleted{{ end }}); err != nil {
 			return err
 		}
 	}
@@ -4639,7 +4921,7 @@ func (r *{{ $repo }}) requireChange(ctx context.Context, key any, update *{{ .Ty
 	if err != nil {
 		return fmt.Errorf("update {{ .TypeName }}: %w", err)
 	}
-	return r.requireShare(ctx, key, shared)
+	return r.requireShare(ctx, key, shared{{ if .HasSoftDelete }}, deleted{{ end }})
 	{{- else }}
 	return nil
 	{{- end }}
@@ -4649,19 +4931,19 @@ func (r *{{ $repo }}) requireChange(ctx context.Context, key any, update *{{ .Ty
 // requireMove holds the row whose key binds as key, which a write puts
 // under the {{ .Type }} whose key is parent as Postgres binds it, to a caller
 // who may write that one, unless the row is under it already.
-func (r *{{ $repo }}) requireMove(ctx context.Context, key, parent any) error {
+func (r *{{ $repo }}) requireMove(ctx context.Context, key, parent any{{ if $.HasSoftDelete }}, deleted bool{{ end }}) error {
 	held, err := {{ $v }}.heldValue({{ $type }}Parent.column, parent)
 	if err != nil {
 		return err
 	}
-	same, err := r.rowHolds(ctx, key, false, func(args *[]any) []string {
+	same, err := r.rowHolds(ctx, key, {{ if $.HasSoftDelete }}deleted{{ else }}false{{ end }}, func(args *[]any) []string {
 		return []string{heldValues([]accessValue{ {name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, value: held} }, "%s IS ?%d", args)}
 	})
 	if err != nil || same {
 		return err
 	}
 	{{- if $.HasSoftDelete }}
-	if err := r.requireLive(ctx, key); err != nil {
+	if err := r.requireThere(ctx, key, deleted); err != nil {
 		return err
 	}
 	{{- end }}
@@ -4674,7 +4956,7 @@ func (r *{{ $repo }}) requireMove(ctx context.Context, key, parent any) error {
 // key binds as key is shared with, each as Postgres binds it, to its owner{{ if $writes.Permission }}
 // or a caller who holds the permission to share it{{ end }}, unless the row holds
 // each value already.
-func (r *{{ $repo }}) requireShare(ctx context.Context, key any, shared []accessValue) error {
+func (r *{{ $repo }}) requireShare(ctx context.Context, key any, shared []accessValue{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
 	if len(shared) == 0 || accessShares(ctx, {{ printf "%q" .TypeName }}) {
 		return nil
 	}
@@ -4687,7 +4969,7 @@ func (r *{{ $repo }}) requireShare(ctx context.Context, key any, shared []access
 		each.value = held
 		values[i] = each
 	}
-	may, err := r.rowHolds(ctx, key, false, func(args *[]any) []string {
+	may, err := r.rowHolds(ctx, key, {{ if .HasSoftDelete }}deleted{{ else }}false{{ end }}, func(args *[]any) []string {
 		held := heldValues(values, "%s IS ?%d", args)
 		return []string{ownedOr(ctx, {{ printf "%q" .TypeName }}, held, "?%d", args)}
 	})
@@ -4695,7 +4977,7 @@ func (r *{{ $repo }}) requireShare(ctx context.Context, key any, shared []access
 		return err
 	}
 	{{- if .HasSoftDelete }}
-	if err := r.requireLive(ctx, key); err != nil {
+	if err := r.requireThere(ctx, key, deleted); err != nil {
 		return err
 	}
 	{{- end }}
@@ -4704,10 +4986,16 @@ func (r *{{ $repo }}) requireShare(ctx context.Context, key any, shared []access
 {{- end }}
 {{- if .HasSoftDelete }}
 
-// requireLive returns ErrNotFound unless a live row holds key.
-func (r *{{ $repo }}) requireLive(ctx context.Context, key any) error {
-	live, err := r.rowHolds(ctx, key, false, func(*[]any) []string { return nil })
-	if err == nil && !live {
+// requireThere returns ErrNotFound unless a live row holds key, or with
+// deleted a deleted one, which a restore writes (#1360).
+func (r *{{ $repo }}) requireThere(ctx context.Context, key any, deleted bool) error {
+	there, err := r.rowHolds(ctx, key, deleted, func(*[]any) []string {
+		if deleted {
+			return []string{ {{- goRawString .IsDeleted -}} }
+		}
+		return nil
+	})
+	if err == nil && !there {
 		return ErrNotFound
 	}
 	return err
@@ -4748,13 +5036,13 @@ func (r *{{ $repo }}) requireProposal(ctx context.Context, key, params any) erro
 	}
 	{{- if $writes.Parent }}
 	if parent != nil {
-		if err := r.requireMove(ctx, key, parent); err != nil {
+		if err := r.requireMove(ctx, key, parent{{ if .HasSoftDelete }}, false{{ end }}); err != nil {
 			return err
 		}
 	}
 	{{- end }}
 	{{- if $writes.Shared }}
-	return r.requireShare(ctx, key, shared)
+	return r.requireShare(ctx, key, shared{{ if .HasSoftDelete }}, false{{ end }})
 	{{- else }}
 	return nil
 	{{- end }}

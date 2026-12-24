@@ -2957,6 +2957,7 @@ dependencies = [
  "superschematic-dataplane-jit",
  "superschematic-rules",
  "superschematic-rules-document",
+ "superschematic-rules-testkit",
 ]
 
 [[package]]

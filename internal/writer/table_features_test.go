@@ -47,6 +47,7 @@ var featureServices = []string{
 	tsFixtures + "/fixture-providers-api",
 	tsFixtures + "/fixture-providers-db",
 	tsFixtures + "/fixture-providers-go-api",
+	tsFixtures + "/fixture-pt-routes-api",
 	tsFixtures + "/fixture-recurrence-api",
 	tsFixtures + "/fixture-recurrence-db",
 	tsFixtures + "/fixture-references-db",

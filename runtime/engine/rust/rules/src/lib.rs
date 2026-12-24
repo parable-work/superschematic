@@ -71,6 +71,14 @@
 //! never by a behavior's name, and each answers through its pure
 //! [`Behavior::answer`], over the row as the read across the table gave it.
 //!
+//! A row of a table that keeps its deleted rows comes back with
+//! [`Action::Restore`] and goes for good when a deadline that purges it
+//! falls due ([`Declaration::purges`]). A delete, a restore and a purge may
+//! take rows of the same type along ([`Behavior::along`], #1360): a page's
+//! subpages, which a use finds with one walk of the host's
+//! ([`ReadRequest::Below`]). Each is written in the same change set, held to
+//! its own version, under its own guards and after-change hooks.
+//!
 //! A write of a row, whoever made it, comes back to the core from the
 //! table's outbox as a change command ([`Action::Change`]): the uses whose
 //! declaration hears changes run [`Behavior::heard`] on the row as it is
@@ -95,14 +103,14 @@ mod run;
 mod spec;
 
 pub use behavior::{
-    Behavior, Change, Concerned, ConfigError, ConfigTarget, ContractQuery, Declaration,
-    GuardRequest, Heard, Hook, Listen, OperationDecl, SignalAccess, SignalDecl, Stop, TableDecl,
-    ValidationRequest, Written, CONCERNED_PAGE,
+    Along, AlongOf, AlongRow, Behavior, Change, Concerned, ConfigError, ConfigTarget,
+    ContractQuery, Declaration, GuardRequest, Heard, Hook, Listen, OperationDecl, SignalAccess,
+    SignalDecl, Stop, TableDecl, ValidationRequest, Written, CONCERNED_PAGE,
 };
 pub use changes::{
-    ChangeSet, DeadlineChange, DecisionReceiptRecord, OutboxEvent, RowChange, RowImage, RowRef,
-    RowWrite, SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite, WriteKind,
-    MAX_SIGNAL_DATA_BYTES,
+    ChangeSet, DeadlineChange, DeadlineRef, DecisionReceiptRecord, OutboxEvent, RowChange,
+    RowImage, RowRef, RowWrite, SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite,
+    WriteKind, MAX_SIGNAL_DATA_BYTES,
 };
 pub use command::{Action, Assurance, Caller, Command, ListOp};
 pub use context::{ConfigCx, Cx, View};
@@ -113,8 +121,8 @@ pub use namespace::{
 pub use patch::merge_patch;
 pub use permissions::{covers, has_any_permission, DottedPermissions, PermissionMatcher};
 pub use reads::{
-    key_of, nearest, Answer, Answered, Answers, Condition, KeyedRow, LinkedRows, LockKey,
-    ReadRequest, Row, SharedRow, Side, SubRow, TableRef, LINKED_PAGE,
+    key_of, nearest, Answer, Answered, Answers, Condition, Cursor, KeyedRow, LinkedRows, LockKey,
+    ReadRequest, Row, SharedRow, Side, SubRow, TableRef, Walk, LINKED_PAGE,
 };
 pub use refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,

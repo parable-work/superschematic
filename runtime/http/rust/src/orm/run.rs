@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 #[cfg(feature = "sqlite")]
 use std::pin::pin;
+use std::sync::Arc;
 #[cfg(feature = "sqlite")]
 use std::task::{Context, Poll, Waker};
 
@@ -15,10 +16,10 @@ use serde_json::Value;
 use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
     AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate, CoreDeadline,
-    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, CreateOptions,
-    DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions, Found, MergeResult,
-    PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
-    WriteOptions, VERSION,
+    CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
+    CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
+    Found, MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions,
+    UpsertStatus, Upserted, Values, WriteOptions, VERSION,
 };
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -72,6 +73,9 @@ pub(crate) trait Client {
 
     /// Deletes a row through the core, or stamps it deleted.
     fn core_delete(&self, delete: CoreDelete<'_>) -> impl Future<Output = Result<(), Error>>;
+
+    /// Restores a soft-deleted row through the core (#1360).
+    fn core_restore(&self, restore: CoreRestore<'_>) -> impl Future<Output = Result<(), Error>>;
 
     /// Runs an operation of one of the table's behaviors on a row through
     /// the core, and answers its result.
@@ -165,7 +169,7 @@ impl<C: Client> Runner<'_, C> {
         if !self.plan.kept(self.table) {
             return Ok(());
         }
-        self.reached(key, write.into()).await
+        self.reached(key, write.into(), false).await
     }
 
     /// [`Self::require_reach`] before a write whose statements name the
@@ -184,15 +188,22 @@ impl<C: Client> Runner<'_, C> {
         if !self.plan.kept(self.table) && !self.table.tenant_scoped {
             return Ok(());
         }
-        self.reached(key, write.into()).await
+        self.reached(key, write.into(), false).await
     }
 
     /// Reads the live row whose key is `key` as [`Plan::reach`] finds it,
     /// in the active tenant and within the caller's reach, and is not
     /// found when there is none, or on a table with levels the refusal of
-    /// the level the caller lacks on a row it reads.
-    async fn reached(&self, key: &Value, need: AudienceNeed) -> Result<(), Error> {
-        if self.finds(self.table, &self.plan.reach(key, need)?).await? {
+    /// the level the caller lacks on a row it reads. `include_deleted`
+    /// reads a deleted row too, which a restore writes (#1360).
+    async fn reached(
+        &self,
+        key: &Value,
+        need: AudienceNeed,
+        include_deleted: bool,
+    ) -> Result<(), Error> {
+        let read = self.plan.reach(key, need, include_deleted)?;
+        if self.finds(self.table, &read).await? {
             return Ok(());
         }
         let level = self
@@ -206,7 +217,7 @@ impl<C: Client> Runner<'_, C> {
             Some(level)
                 if level != AudienceLevel::Read
                     && self
-                        .finds(self.table, &self.plan.reach(key, false)?)
+                        .finds(self.table, &self.plan.reach(key, false, include_deleted)?)
                         .await? =>
             {
                 Err(lacks_level(&self.table.name, key, level))
@@ -299,6 +310,17 @@ impl<C: Client> Runner<'_, C> {
     /// value it holds changes nothing, so a client that writes back a row
     /// it read is held to neither.
     pub(crate) async fn require_change(&self, key: &Value, change: &Values) -> Result<(), Error> {
+        self.require_change_of(key, change, false).await
+    }
+
+    /// [`Self::require_change`], with `include_deleted` of a deleted row
+    /// too, which a restore changes (#1360).
+    async fn require_change_of(
+        &self,
+        key: &Value,
+        change: &Values,
+        include_deleted: bool,
+    ) -> Result<(), Error> {
         let Some(audience) = self
             .table
             .audience
@@ -312,9 +334,13 @@ impl<C: Client> Runner<'_, C> {
                 .get(&parent.member)
                 .is_some_and(|value| !value.is_null());
             if moved {
-                let read = self
-                    .plan
-                    .holds_values(key, change, &[&parent.member], None)?;
+                let read = self.plan.holds_values(
+                    key,
+                    change,
+                    &[&parent.member],
+                    None,
+                    include_deleted,
+                )?;
                 if !self.finds(self.table, &read).await? {
                     self.require_parents(std::slice::from_ref(change)).await?;
                 }
@@ -327,9 +353,9 @@ impl<C: Client> Runner<'_, C> {
         if shared.is_empty() || self.shares_any(sharing) {
             return Ok(());
         }
-        let read = self
-            .plan
-            .holds_values(key, change, &shared, Some(&sharing.owner))?;
+        let read =
+            self.plan
+                .holds_values(key, change, &shared, Some(&sharing.owner), include_deleted)?;
         if self.finds(self.table, &read).await? {
             return Ok(());
         }
@@ -1769,6 +1795,100 @@ impl<C: Client> Runner<'_, C> {
         }
     }
 
+    /// Restores the deleted row whose key is `key` (#1042, #1360) and
+    /// answers it: held to what [`Self::delete_one`] is, the row read among
+    /// the deleted ones, and `patch`, the own fields it sets in the same
+    /// statement, to what [`Self::update_one`] holds it to, a new parent
+    /// and a change of whom the row is shared with among it. A key that
+    /// holds no deleted row, a live row's among them, is not found.
+    pub(crate) async fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        self.plan.deleted_condition("restore")?;
+        if self.plan.kept(self.table)
+            || (self.table.behaviors.is_some() && self.table.tenant_scoped)
+        {
+            self.reached(key, AudienceNeed::Write, true).await?;
+        }
+        self.plan.require_user()?;
+        self.require_change_of(key, patch, true).await?;
+        if self.table.behaviors.is_some() {
+            return self.restore_through_core(key, patch, options).await;
+        }
+        self.plan.refuse_preconditions(options)?;
+        let restore = self.plan.restore_one(key, patch, options)?;
+        if let Some(row) = self.query(&restore).await?.into_iter().next() {
+            self.wake_search();
+            return Ok(row);
+        }
+        if options.expected_version.is_some() {
+            let read = self.plan.deleted_version_of(key)?;
+            if self.scalar(&read).await?.is_some() {
+                return Err(Error::VersionConflict(format!(
+                    "{} {} conflicts with a concurrent write",
+                    self.table.name,
+                    text_of(key)
+                )));
+            }
+        }
+        Err(self.not_deleted(key))
+    }
+
+    /// [`Self::restore`] through the core, its caller held to the row, to
+    /// an acting user and to `patch`'s audience already (#1360): its uses'
+    /// guards run, and the rows its delete took come back as they say. The
+    /// core's host wakes the queues of every row that came back, as it does
+    /// of every row a delete took.
+    async fn restore_through_core(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        let restore = self.plan.core_restore(key, patch, options)?;
+        self.client
+            .core_restore(restore)
+            .await
+            .map_err(|err| match err {
+                Error::Refused(refusal)
+                    if refusal.code == "not_found" && self.plan.names(&refusal.message, key) =>
+                {
+                    self.not_deleted(key)
+                }
+                other => self.core_miss(other, key),
+            })?;
+        if let Some(parent) = self.table.audience.as_ref().and_then(|a| a.parent.as_ref()) {
+            // The row inherited its audience from a parent it did not come
+            // back under, so its caller would lose it: the restore writes
+            // nothing.
+            self.require_reach(key, false).await.map_err(|err| match err {
+                Error::NotFound(_) => Error::AccessRefused {
+                    message: format!(
+                        "{} {}: restored without a live {}, the caller could not read the row; name one",
+                        self.table.name,
+                        text_of(key),
+                        parent.member
+                    ),
+                    needs: None,
+                },
+                other => other,
+            })?;
+        }
+        self.read_back(key).await
+    }
+
+    /// The error of a restore of a key that holds no deleted row.
+    fn not_deleted(&self, key: &Value) -> Error {
+        Error::NotFound(format!(
+            "{} {} not found among its deleted rows",
+            self.table.name,
+            text_of(key)
+        ))
+    }
+
     /// Runs `operation` of the behavior under `member` on the row whose
     /// key is `key`, through the core (D103), and answers its result.
     /// Opened for a caller (D156), it runs only on a row the caller may
@@ -1799,10 +1919,26 @@ impl<C: Client> Runner<'_, C> {
         let command = self
             .plan
             .core_operation(member, operation, key, params, options)?;
-        self.client
+        let created = Arc::clone(&command.created);
+        let result = self
+            .client
             .core_operation(command)
             .await
-            .map_err(|err| self.core_miss(err, key))
+            .map_err(|err| self.core_miss(err, key))?;
+        self.reach_created(&created).await?;
+        Ok(result)
+    }
+
+    /// Refuses the rows an operation made (Tree's copy, #1360), whose keys
+    /// `created` takes in their wire form, unless the caller's grants reach
+    /// each, as [`Self::require_created_reach`] holds a row a create makes.
+    pub(crate) async fn reach_created(&self, created: &CreatedKeys) -> Result<(), Error> {
+        let created = std::mem::take(&mut *created.lock().unwrap_or_else(|held| held.into_inner()));
+        for key in created {
+            let row = Values::from_iter([(self.table.key.clone(), Value::String(key))]);
+            self.require_created_reach(&row).await?;
+        }
+        Ok(())
     }
 
     /// Reseals under the current field key every envelope another key
@@ -1913,7 +2049,17 @@ impl<C: Client> Runner<'_, C> {
         claim: Option<DeadlineClaim>,
     ) -> Result<DeadlineRun, Error> {
         let due = self.plan.core_deadline(deadline, claim)?;
-        self.client.core_deadline(due).await
+        // The deadline that purges a deleted row deletes it for good, whose
+        // tombstone records who ran it (#1360).
+        let actor = self.plan.core_delete_actor(true);
+        if let Some((set, _)) = &actor {
+            self.execute(set).await?;
+        }
+        let run = self.client.core_deadline(due).await?;
+        if let Some((_, clear)) = &actor {
+            self.execute(clear).await?;
+        }
+        Ok(run)
     }
 
     /// Folds the row `from` into the row `into` (D147), as the Go ORM's and
@@ -2265,10 +2411,17 @@ impl<C: Client> Runner<'_, C> {
         ))
     }
 
-    /// The core's not_found of the row as the repository's own.
+    /// The core's not_found as the repository's own: of the row, or, where
+    /// the core names another, a new parent among them, of that one.
     fn core_miss(&self, err: Error, key: &Value) -> Error {
         match err {
-            Error::Refused(refusal) if refusal.code == "not_found" => self.not_found(key),
+            Error::Refused(refusal) if refusal.code == "not_found" => {
+                if self.plan.names(&refusal.message, key) {
+                    self.not_found(key)
+                } else {
+                    Error::NotFound(refusal.message)
+                }
+            }
             other => other,
         }
     }
@@ -2606,6 +2759,9 @@ mod tests {
             unreachable!()
         }
         async fn core_delete(&self, _delete: CoreDelete<'_>) -> Result<(), Error> {
+            unreachable!()
+        }
+        async fn core_restore(&self, _restore: CoreRestore<'_>) -> Result<(), Error> {
             unreachable!()
         }
         async fn core_operation(&self, _operation: CoreOperation<'_>) -> Result<Value, Error> {

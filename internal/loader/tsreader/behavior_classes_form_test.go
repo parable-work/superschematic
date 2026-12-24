@@ -103,6 +103,7 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
    * Marks a rating read.
    * @writes
    * @beside
+   * @creates
    * @log false
    * @asks read
    */
@@ -226,6 +227,7 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
       "resultSchema": {"oneOf":[{"additionalProperties":false,"properties":{"ok":{"const":true}},"required":["ok"],"type":"object"},{"type":"null"}]},
       "writes": true,
       "beside": true,
+      "creates": true,
       "log": false,
       "asks": "read"
     }
@@ -384,6 +386,34 @@ export abstract class Tally<C extends {}> {
 				t.Fatalf("error %v, want one that says %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A class names the deadlines that purge its soft-deleted row (#1360), as a
+// list of strings.
+func TestPtCoreClassNamesThePurges(t *testing.T) {
+	class := func(purges string) string {
+		return `
+import { declaresBehavior } from "@superschematic/db";
+@declaresBehavior({
+  name: "test.Trash",
+  armsDeadlines: true,
+  purges: ` + purges + `,
+  crate: { crate: "test-trash", path: "crates/trash", register: "test_trash::Trash" },
+})
+export abstract class Trash<C extends {}> {}
+`
+	}
+	classes, err := ReadBehaviorClasses(writeBehaviorClasses(t, map[string]string{"trash.behavior.ts": class(`["purge"]`)}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := classes[0].Declaration.Purges; len(got) != 1 || got[0] != "purge" {
+		t.Errorf("purges = %q", got)
+	}
+	_, err = ReadBehaviorClasses(writeBehaviorClasses(t, map[string]string{"trash.behavior.ts": class(`true`)}), nil)
+	if want := "is not assignable to type 'readonly string[]'"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error %v, want one that says %q", err, want)
 	}
 }
 

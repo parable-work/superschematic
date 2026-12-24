@@ -36,6 +36,10 @@ import (
 //     list whose page may hold more than 100 rows draws a warning;
 //   - a create's body sets only columns a caller may set and every column
 //     the table requires; an update's members are all optional;
+//   - a restore (#1360), a POST whose path holds the key and ends in
+//     /restore, is of a table that keeps its deleted rows, and its body,
+//     when it takes one, is an update's; so is the table of a list of the
+//     deleted rows (deleted: true);
 //   - a list is @paginated, sorts by columns the repositories sort by, and
 //     searches a table with search fields;
 //   - no guard asks an implementation to run: @requireOwnership and
@@ -359,8 +363,11 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			// A merge (D147): the row of the key folded into the row of
 			// {into}.
 			kind = ir.TableOperationMerge
+		case keyArg != nil && lastSegment(op.RestPath) == ir.TableOperationRestoreSegment:
+			// A restore (#1360): the soft-deleted row of the key, live again.
+			kind = ir.TableOperationRestore
 		case keyArg != nil:
-			r.errorf("", "%s: a POST creates a row of %s, and its path holds {%s}, a row's key; an update of that row is a PATCH", owner, result.source.Name, key)
+			r.errorf("", "%s: a POST creates a row of %s, and its path holds {%s}, a row's key; an update of that row is a PATCH, and a restore of it a POST whose path ends in /%s", owner, result.source.Name, key, ir.TableOperationRestoreSegment)
 		default:
 			kind = ir.TableOperationCreate
 		}
@@ -425,7 +432,11 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	}
 	writes := kind != ir.TableOperationRead && kind != ir.TableOperationList
 	if !op.Required {
-		r.errorf("", "%s: its result is Nullable; a %s answers the row's view, and 404 when the key holds no live row", owner, kind)
+		holds := "live"
+		if kind == ir.TableOperationRestore {
+			holds = "deleted"
+		}
+		r.errorf("", "%s: its result is Nullable; a %s answers the row's view, and 404 when the key holds no %s row", owner, kind, holds)
 	}
 	if result.projection && writes {
 		r.errorf("", "%s: its result %s is @source(%s), a projection, which is read-only; a %s writes a table", owner, result.view.Name, result.source.Name, kind)
@@ -443,9 +454,23 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		r.errorf("", "%s: its result %s is @source(%s), a table a version graph generates, which the graph's operations write; a @tableOperation reads and lists its rows, and a %s would write past the graph", owner, result.view.Name, result.source.Name, kind)
 		return
 	}
-	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge) {
+	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge || kind == ir.TableOperationRestore) {
 		r.errorf("", "%s: its result %s is @source(%s), an append-only audit table (#925); @tableOperation %s is refused because audit chain rows cannot be updated or deleted", owner, result.view.Name, result.source.Name, kind)
 		return
+	}
+
+	if kind == ir.TableOperationRestore && !result.model.SoftDelete {
+		r.errorf("", "%s: a restore brings back a row a delete kept, and %s has no deletedAt: a delete removes its rows, and none is left to restore", owner, result.source.Name)
+		return
+	}
+	if (kind == ir.TableOperationDelete || kind == ir.TableOperationRestore) && len(op.TableOperation.By) > 0 && result.model.SoftDelete && implementsTree(result.source) {
+		// The rule is asked of the row the route names; Tree's delete and
+		// restore write the rows below it too (#1360).
+		r.errorf("", "%s: by names who may %s the row of its key, and Tree's %s of a %s takes the rows below it, which the rule is not asked of; hold the rows with @audience, whose reach every row a tree's delete takes is held to, or leave by out", owner, kind, kind, result.source.Name)
+		return
+	}
+	if op.TableOperation.Deleted {
+		checkDeletedList(owner, kind, result, r)
 	}
 
 	isMemberOp := kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
@@ -568,8 +593,9 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	inputName := ""
 	var starts []string
 	var behaviors []string
-	switch kind {
-	case ir.TableOperationCreate, ir.TableOperationUpdate, ir.TableOperationUpsert:
+	switch {
+	case kind == ir.TableOperationCreate, kind == ir.TableOperationUpdate, kind == ir.TableOperationUpsert,
+		kind == ir.TableOperationRestore && len(body) > 0:
 		if len(body) != 1 {
 			names := make([]string, len(body))
 			for i, arg := range body {
@@ -621,7 +647,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
 		Starts: starts, Behaviors: behaviors,
 		Member: op.TableOperation.Member, Of: op.TableOperation.Of, Max: op.TableOperation.Max,
-		Batch: op.TableOperation.Batch, Export: op.TableOperation.Export,
+		Batch: op.TableOperation.Batch, Export: op.TableOperation.Export, Deleted: op.TableOperation.Deleted,
 		Include: includes,
 	}
 	if keyArg != nil {
@@ -641,6 +667,33 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	if len(r.Errors) == failed {
 		op.TableOperation = filled
 	}
+}
+
+// lastSegment is the last segment of a route's path: restore, of
+// folders/{id}/restore.
+func lastSegment(path string) string {
+	path = strings.TrimRight(path, "/")
+	return path[strings.LastIndex(path, "/")+1:]
+}
+
+// checkDeletedList holds @tableOperation({ deleted: true }) (#1360) to a
+// list of a table whose deletes keep the row. A projection shows its
+// table's live rows, and a released table keeps no deleted ones: the
+// repositories of neither have a list of them.
+func checkDeletedList(owner, kind string, result *tableView, r *Result) {
+	switch {
+	case kind != ir.TableOperationList:
+		r.errorf("", "%s: deleted lists the soft-deleted rows of a table, and this is a %s; leave deleted out", owner, kind)
+	case result.projection:
+		r.errorf("", "%s: deleted lists the soft-deleted rows of a table, and its result %s is @source(%s), a projection, which shows the live rows of the table it projects; list the table", owner, result.view.Name, result.source.Name)
+	case result.source.ReleasedOf != "" || !result.model.SoftDelete:
+		r.errorf("", "%s: deleted lists the rows a delete kept, and %s has no deletedAt: a delete removes its rows; leave deleted out", owner, result.source.Name)
+	}
+}
+
+// implementsTree reports whether the table's rows are a Tree.
+func implementsTree(td *ir.TypeDef) bool {
+	return slices.ContainsFunc(td.ImplementsBehaviors(), func(use ir.BehaviorRef) bool { return use.Name == treeBehavior })
 }
 
 // checkMemberColumn holds a member-list add/remove @tableOperation's member
@@ -1054,7 +1107,8 @@ func viewMember(c *sqlutil.ColumnModel) string {
 // checkBodyView holds a create's or an update's body to the columns a
 // caller may set (D106). A create also sets every column the table
 // requires and gives no value itself; an update's members are all
-// optional. parents are the path parameters that set a relation, and
+// optional, and so are a restore's (#1360), which are held as an update's
+// are. parents are the path parameters that set a relation, and
 // callerSets the members a create's row rule sets to the caller (D108),
 // and tenantSets the member of a membership's tenant, the request's
 // (#1123): the body may set none. A create's body may hold the field of a
@@ -1063,6 +1117,9 @@ func viewMember(c *sqlutil.ColumnModel) string {
 // in the view's order. An update's may not: a row changes state through
 // the Workflow's operations.
 func checkBodyView(owner, kind string, body *tableView, variantUnion func(string) *ir.UnionDef, parents, callerSets, tenantSets map[string]bool, r *Result) ([]string, bool) {
+	// An update and a restore write the members the body sets on a row
+	// that is there.
+	patches := kind == ir.TableOperationUpdate || kind == ir.TableOperationRestore
 	set := map[string]bool{}
 	hasField := make(map[string]bool, len(body.view.Fields))
 	for _, f := range body.view.Fields {
@@ -1094,8 +1151,8 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			if !hasField[u.By] {
 				r.errorf("", "%s: its body %s sets the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, body.view.Name, f.Name, u.Name, u.By, u.By)
 			}
-			if kind == ir.TableOperationUpdate {
-				r.errorf("", "%s: its body %s sets the variant field %s (%s); a generated PATCH updates columns independently and cannot validate %s against the row's existing %s; leave %s out of the update body, or write the operation by hand (D149)", owner, body.view.Name, f.Name, u.Name, f.Name, u.By, f.Name)
+			if patches {
+				r.errorf("", "%s: its body %s sets the variant field %s (%s); a generated %s updates columns independently and cannot validate %s against the row's existing %s; leave %s out of the %s body, or write the operation by hand (D149)", owner, body.view.Name, f.Name, u.Name, patchWord(kind), f.Name, u.By, f.Name, kind)
 			}
 		}
 		use, anchors := body.source.FieldBehavior(column.Field)
@@ -1115,7 +1172,7 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			why = "the key, which the path's {" + f.Name + "} sets"
 		case column.Key && (column.AutoGenerated || column.Def == nil):
 			why = "the key, which " + body.source.Name + " generates"
-		case column.Key && kind == ir.TableOperationUpdate:
+		case column.Key && patches:
 			why = "the key, which names the row and never changes"
 		case column.Audit != "":
 			why = "an audit field, which the repository stamps"
@@ -1126,12 +1183,12 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			if anchors && use.Name == ir.WorkflowBehavior {
 				why = "the state of a Workflow, which a row changes through its transition (" + ownerOperation(body.source.Name, column.Field) + "); only a create's body names the state a row starts in"
 			}
-		case (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert) && column.Relation != "" && workflowNamedOf(body.source, column.Field) != "":
+		case (patches || kind == ir.TableOperationUpsert) && column.Relation != "" && workflowNamedOf(body.source, column.Field) != "":
 			// A Workflow's named state (#817): the Workflow vetoes an
 			// update that sets it; a create may name one of the initial
 			// state's category, which the core holds it to.
 			named := workflowNamedOf(body.source, column.Field)
-			why = "the named state of the Workflow on " + body.source.Name + "." + named + ", which a row changes through its transition (" + ownerOperation(body.source.Name, named) + ") and an " + kind + " may not set; only a create's body names the state a row starts in"
+			why = "the named state of the Workflow on " + body.source.Name + "." + named + ", which a row changes through its transition (" + ownerOperation(body.source.Name, named) + ") and " + article(kind) + " " + kind + " may not set; only a create's body names the state a row starts in"
 		case parents[f.Name]:
 			why = "the relation the path's {" + f.Name + "} sets"
 		case callerSets[f.Name]:
@@ -1143,15 +1200,15 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			r.errorf("", "%s: its body %s sets %s, %s; leave the field out of the view", owner, body.view.Name, f.Name, why)
 			continue
 		}
-		if kind == ir.TableOperationUpdate && f.Required {
-			r.errorf("", "%s: its body %s requires %s; an update's members are all optional, each one left out leaving its column as it is: write %s: Nullable<…>", owner, body.view.Name, f.Name, f.Name)
+		if patches && f.Required {
+			r.errorf("", "%s: its body %s requires %s; %s %s's members are all optional, each one left out leaving its column as it is: write %s: Nullable<…>", owner, body.view.Name, f.Name, article(kind), kind, f.Name)
 		}
 	}
 	if kind != ir.TableOperationCreate && kind != ir.TableOperationUpsert {
-		if kind == ir.TableOperationUpdate {
+		if patches {
 			for _, sf := range body.source.Fields {
 				if u := variantUnion(sf.TypeRef.Name); u.IsVariant() && hasField[u.By] {
-					r.errorf("", "%s: its body %s sets %s, the discriminator of %s's variant field %s (%s); a generated PATCH updates columns independently and cannot keep %s valid when %s changes; leave %s out of the update body, or write the operation by hand (D149)", owner, body.view.Name, u.By, body.source.Name, sf.Name, u.Name, sf.Name, u.By, u.By)
+					r.errorf("", "%s: its body %s sets %s, the discriminator of %s's variant field %s (%s); a generated %s updates columns independently and cannot keep %s valid when %s changes; leave %s out of the %s body, or write the operation by hand (D149)", owner, body.view.Name, u.By, body.source.Name, sf.Name, u.Name, patchWord(kind), sf.Name, u.By, u.By, kind)
 				}
 			}
 		}
@@ -1181,6 +1238,23 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 		r.errorf("", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could %s a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, kind, pluralIt(len(missing)))
 	}
 	return starts, hasBehaviors
+}
+
+// patchWord names a write of a body's members to a row that is there, for a
+// message: a PATCH, or a restore.
+func patchWord(kind string) string {
+	if kind == ir.TableOperationUpdate {
+		return "PATCH"
+	}
+	return kind
+}
+
+// article is the article a kind takes in a message: an update, a restore.
+func article(kind string) string {
+	if strings.ContainsRune("aeiou", rune(kind[0])) {
+		return "an"
+	}
+	return "a"
 }
 
 // tenantMemberOf is the member of a @tenantMembers table's row that holds

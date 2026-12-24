@@ -21,7 +21,8 @@ import (
 //     method ("issues.list-issues"); active, public and mapped; and a read
 //     and a list replay as read-only.
 //   - @mcp: a visible tool whose handle is the method's name in snake_case
-//     (list_issues), with the policy's default invocation. An operation
+//     (list_issues), with the policy's default invocation; a restore's is
+//     additive (#1360). An operation
 //     only a calling service reaches is hidden, with that reason (D37), and
 //     so is one whose payload is encrypted, which no tool call seals.
 //
@@ -106,7 +107,11 @@ func documentTableOperations(schema *ir.Schema, policy registry.ToolInvocationPo
 					invocationValue = override
 				}
 			}
-			op.MCP = &ir.OperationMCP{Handle: handle, Invocation: ir.MCPInvocation{Key: policy.Key, Value: invocationValue}}
+			op.MCP = &ir.OperationMCP{
+				Handle: handle, Invocation: ir.MCPInvocation{Key: policy.Key, Value: invocationValue},
+				// A restore brings a row back and takes nothing away (#1360).
+				Additive: op.TableOperation.Kind == ir.TableOperationRestore,
+			}
 			handles[handle] = true
 		}
 	}
@@ -145,6 +150,9 @@ func checkOperationSetMCP(set *ir.OperationSet, hasTableOp bool, policy registry
 func tableOperationSentence(to *ir.TableOperation) string {
 	switch to.Kind {
 	case ir.TableOperationList:
+		if to.Deleted {
+			return "Lists the deleted " + to.Type + " rows, the last deleted first, a page at a time."
+		}
 		return "Lists the " + to.Type + " rows, a page at a time."
 	case ir.TableOperationRead:
 		return "Reads the " + to.Type + " its key names."
@@ -152,6 +160,11 @@ func tableOperationSentence(to *ir.TableOperation) string {
 		return "Creates a " + to.Type + "."
 	case ir.TableOperationUpdate:
 		return "Updates the " + to.Type + " its key names: a member left out stays as it is."
+	case ir.TableOperationRestore:
+		if to.Input != "" {
+			return "Restores the deleted " + to.Type + " its key names, and sets the members it is given."
+		}
+		return "Restores the deleted " + to.Type + " its key names."
 	case ir.TableOperationUpsert:
 		return "Creates or replaces the " + to.Type + " its key names."
 	case ir.TableOperationAdd:

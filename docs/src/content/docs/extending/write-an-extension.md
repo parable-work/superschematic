@@ -1123,8 +1123,8 @@ r.RegisterBehavior(registry.BehaviorSpec{Extension: Name, Declaration: ratingDec
   with a code the declaration does not list.
 - `preconditionSchema`, a closed object schema, declares what a caller
   may assert to the behavior with a write: the entry it sends under the
-  behavior's name in the preconditions of an update, a delete or an
-  operation, which the core checks and hands to the behavior's guard.
+  behavior's name in the preconditions of an update, a delete, a restore
+  or an operation, which the core checks and hands to the behavior's guard.
   Lease's is `{ token }`.
 - `rules`, optional, states the behavior's rules in the declarative
   vocabulary the behaviors' core interprets (D103's step 5), so a table
@@ -1268,7 +1268,8 @@ Each part of the class is one member of the declaration:
 
 - The class's JSDoc is its `description`. The options of
   `@declaresBehavior` give its `name` (the class's own when absent),
-  `requires`, `conflicts`, `armsDeadlines`, `hearsChanges`, the contracts
+  `requires`, `conflicts`, `armsDeadlines`, `hearsChanges`, `purges` (the
+  deadlines that purge a soft-deleted row), the contracts
   it `provides` and `asks`, its `vetoes` (an enum: each member is a code, and its JSDoc
   is the code's description), and its `crate` or its `rules`.
 - The last type parameter's constraint is the config. A first one, when
@@ -1284,8 +1285,8 @@ Each part of the class is one member of the declaration:
   `RowKey` types a field that holds the key of a row of the table.
 - An abstract method is an operation. Its parameter's type is its
   `paramsSchema`, its return type its `resultSchema`, and its JSDoc's
-  tags say the rest: `@writes`, `@scope schema`, `@beside`, `@log false`,
-  `@asks read`, `@level <level>`, `@invocation <value>`,
+  tags say the rest: `@writes`, `@scope schema`, `@beside`, `@creates`,
+  `@log false`, `@asks read`, `@level <level>`, `@invocation <value>`,
   `@checks <paths>` and `@returns <description>`. A method tagged `@event` is an event, one
   tagged `@signal <access>` a signal. The methods `create` and
   `precondition` are the create's parameters and a caller's precondition.

@@ -112,8 +112,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Row, SchemaIssue, SubRow,
-    View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Row, SchemaIssue,
+    SubRow, View,
 };
 
 use crate::declared;
@@ -439,6 +439,14 @@ impl Behavior for Comments {
             return drafts::idle(cx, name, payload);
         }
         Err(cx.defect(format!("deadline {name} is not one Comments arms")))
+    }
+
+    // A restore arms the idle deadlines again (#1360).
+    fn after_change(&self, cx: &Cx<'_, CommentsConfig>, change: &Change<'_>) -> Hook<()> {
+        match change {
+            Change::Restore { .. } => drafts::arm_composing(cx),
+            _ => Ok(()),
+        }
     }
 
     // The reader's unread: others' standing top-level messages above its

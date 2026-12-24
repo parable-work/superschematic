@@ -287,7 +287,10 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
                 .deadlines
                 .retain(|(t, i, _, _), _| !(t == type_name && i == id));
         }
-        StoreWrite::Gone { type_name, id } => {
+        StoreWrite::Restore { .. } | StoreWrite::Purge { .. } => {
+            return Err(Stop::Refused(crate::store::unkept(write)))
+        }
+        StoreWrite::Gone { type_name, id, .. } => {
             let there = state
                 .rows
                 .get(type_name)
@@ -692,6 +695,9 @@ impl Store for MemoryStore {
             | StoreRead::Holding { .. }
             | StoreRead::Matching { .. }
             | StoreRead::Neighbor { .. }
+            | StoreRead::Deleted { .. }
+            | StoreRead::Above { .. }
+            | StoreRead::Below { .. }
             | StoreRead::Groups { .. } => return Err(crate::store::unqueried(read)),
         })
     }

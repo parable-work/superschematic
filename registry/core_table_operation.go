@@ -18,7 +18,8 @@ import (
 // row rule (D108) — `{ by: [...], overridePermission? }` — and/or the
 // member-list mutation options (#814) — `{ member, of?, max? }`; batch
 // (#819) adds a batch route beside an update's or a delete's, and export
-// (#820) a stream of every row beside a list's. The loader holds each
+// (#820) a stream of every row beside a list's; deleted (#1360) makes a
+// list one of the soft-deleted rows. The loader holds each
 // member to the table and to the method.
 func tableOperationDecorator() DecoratorSpec {
 	return DecoratorSpec{
@@ -34,7 +35,7 @@ func tableOperationDecorator() DecoratorSpec {
 			case 1:
 				rule, ok := args[0].(map[string]any)
 				if !ok {
-					return ArgErrorf(0, "@tableOperation takes no argument, or its options, { by?: [...], overridePermission?, member?, of?, max?, batch?, export? }")
+					return ArgErrorf(0, "@tableOperation takes no argument, or its options, { by?: [...], overridePermission?, member?, of?, max?, batch?, export?, deleted? }")
 				}
 				for _, key := range slices.Sorted(maps.Keys(rule)) {
 					value := rule[key]
@@ -90,8 +91,14 @@ func tableOperationDecorator() DecoratorSpec {
 							return ArgErrorf(0, "@tableOperation: export is true, or left out")
 						}
 						operation.Export = true
+					case "deleted":
+						deleted, ok := value.(bool)
+						if !ok || !deleted {
+							return ArgErrorf(0, "@tableOperation: deleted is true, or left out")
+						}
+						operation.Deleted = true
 					default:
-						return ArgErrorf(0, "@tableOperation takes by, overridePermission, member, of, max, batch and export, not %s: the method's HTTP method says what it does, and its @source views which table it reads or writes", key)
+						return ArgErrorf(0, "@tableOperation takes by, overridePermission, member, of, max, batch, export and deleted, not %s: the method's HTTP method says what it does, and its @source views which table it reads or writes", key)
 					}
 				}
 				if operation.OverridePermission != "" && len(operation.By) == 0 {

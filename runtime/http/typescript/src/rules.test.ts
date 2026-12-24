@@ -29,6 +29,7 @@ import {
 } from './rules';
 import { setProcessQueueWaker } from './queue-wake';
 import { rulesCore } from './rules.testing';
+import { databaseError } from './table-routes';
 import { uuidToDb } from './uuid';
 
 // The adapter's host loop over an in-memory transaction (a store that
@@ -488,8 +489,19 @@ describe('the host loop on any core', () => {
     errors.push(new Error('D1_ERROR: UNIQUE constraint failed: t.a: SQLITE_CONSTRAINT'), new Error('D1_ERROR: not three: SQLITE_CONSTRAINT'));
     expect(errors.length).toBe(15);
     for (const error of errors) expect(await refusedBy(error)).toEqual([{ code: 'db_constraint', message: error.message }]);
-    for (const error of [coded('no such column', '42703'), coded('serialize', '40001'), coded('locked', 'SQLITE_BUSY'), Object.assign(new Error('locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })]) {
+    for (const error of [coded('no such column', '42703'), coded('locked', 'SQLITE_BUSY'), Object.assign(new Error('locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })]) {
       await expect(refusedBy(error)).rejects.toBe(error);
+    }
+    // Another transaction's lock is busy, and keeps the database's error for
+    // a batch to run again for (#1360).
+    for (const code of ['40001', '40P01', '55P03', '57014']) {
+      const error = coded('held', code);
+      const refusal = await refusedBy(error).then(
+        () => undefined,
+        thrown => thrown as RulesRefusal
+      );
+      expect(refusal).toBeInstanceOf(RulesRefusal);
+      expect([refusal!.code, refusal!.status, databaseError(refusal)?.code]).toEqual(['busy', 503, code]);
     }
   });
 

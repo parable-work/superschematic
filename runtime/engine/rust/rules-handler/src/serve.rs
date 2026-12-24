@@ -333,8 +333,14 @@ pub fn run_due<S: Store>(
                     change: change.change,
                     seq: Some(change.seq),
                 };
-                ran.push(served(handler, store, request, &context(fresh)));
+                let one = served(handler, store, request, &context(fresh));
+                let refused = one.outcome.is_err();
+                ran.push(one);
                 progressed = true;
+                // Another runner may have taken the rest of what was read.
+                if refused {
+                    break;
+                }
             }
         }
         for due in store.due(now)? {

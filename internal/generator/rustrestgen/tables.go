@@ -122,6 +122,7 @@ type tableOperation struct {
 	// field a behavior computes at a read, by member.
 	Computed           map[string]string                `json:"computed,omitempty"`
 	Body               []string                         `json:"body,omitempty"`
+	Deleted            bool                             `json:"deleted,omitempty"`
 	Search             string                           `json:"search,omitempty"`
 	Paths              map[string]string                `json:"paths,omitempty"`
 	Starts             []string                         `json:"starts,omitempty"`
@@ -161,6 +162,9 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 	if !slices.Contains(ir.TableOperationKinds, op.Kind) || op.Type == "" || op.Database == "" {
 		return refuse("whose kind, table and database are not all set (kind %q, type %q, database %q); the loader fills an operation's tableOperation and checks it, so load the schema before generating", op.Kind, op.Type, op.Database)
 	}
+	if op.Deleted && (op.Kind != ir.TableOperationList || op.Projection) {
+		return refuse("whose %s lists no deleted rows of a table (#1360)", op.Kind)
+	}
 	if op.Kind == ir.TableOperationMerge {
 		if op.Projection {
 			return refuse("whose merge is over a projection")
@@ -192,6 +196,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		Behaviors:          len(op.Behaviors) > 0,
 		By:                 op.By,
 		OverridePermission: op.OverridePermission,
+		Deleted:            op.Deleted,
 		Member:             op.Member,
 		Of:                 op.Of,
 		Own:                op.Own,
@@ -304,7 +309,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		data.Include = buildRustTableIncludes(schema, db, op.Include)
 	}
 
-	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert
+	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpsert || op.TakesPatch()
 	switch {
 	case writesBody:
 		body := schema.Inputs[endpoint.InputType]
@@ -327,7 +332,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 	case info.Input != nil || len(info.BodyArgs) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)
 	}
-	if (op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert) && len(data.Body) > 0 {
+	if (op.TakesPatch() || op.Kind == ir.TableOperationUpsert) && len(data.Body) > 0 {
 		if db != nil {
 			if td := db.Types[op.Type]; td != nil {
 				for _, member := range data.Body {

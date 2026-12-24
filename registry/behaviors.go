@@ -125,6 +125,12 @@ type BehaviorDeclaration struct {
 	// a table that composes it gets a change queue, which its change
 	// trigger writes and a @behaviorWorker runs (D103).
 	HearsChanges bool `json:"hearsChanges,omitempty"`
+	// Purges names the deadlines the behavior arms that purge a
+	// soft-deleted row (superschematic_rules::Declaration::purges, #1360):
+	// the only ones a deleted row keeps, each of which deletes it for good
+	// when it falls due. Only a behavior a Rust implementation runs, whose
+	// declaration arms deadlines, names any.
+	Purges []string `json:"purges,omitempty"`
 	// Operations are the operations the behavior adds to a type, beside
 	// the create, get, list, update and delete every schema has.
 	Operations []BehaviorOperation `json:"operations,omitempty"`
@@ -143,8 +149,8 @@ type BehaviorDeclaration struct {
 	// typing indicator, a draft being written.
 	Signals []BehaviorSignal `json:"signals,omitempty"`
 	// PreconditionSchema is the JSON Schema of the entry a caller sends
-	// for the behavior in the preconditions of an update, a delete or an
-	// operation: an object schema that sets "additionalProperties": false,
+	// for the behavior in the preconditions of an update, a delete, a
+	// restore or an operation: an object schema that sets "additionalProperties": false,
 	// as a paramsSchema does. An engine checks a caller's entry against it
 	// and hands it to the behavior's guard. Absent, the behavior takes
 	// none.
@@ -314,14 +320,18 @@ type BehaviorOperation struct {
 	// guard, and appends an operation event of no sequence. A behavior
 	// that declares one declares every field volatile.
 	Beside bool `json:"beside,omitempty"`
+	// Creates is true for a beside operation that makes new rows (#1360),
+	// each as a caller's create makes one, and writes nothing of a row that
+	// was there, the one it runs on among them: Tree's copy.
+	Creates bool `json:"creates,omitempty"`
 	// Log, false, says a beside operation appends no event at all, for a
 	// write only its writer reads back. Absent, it appends one.
 	Log *bool `json:"log,omitempty"`
 	// Asks, "read", says the access policy is asked read for the operation
 	// though it writes (D77): a beside operation with "log": false that
-	// writes only its caller's own state, a read marker or a follow, which a
-	// caller who may only read the instance may call. Empty, a writing
-	// operation asks write.
+	// writes only its caller's own state, a read marker, a follow or a copy
+	// of the row, which a caller who may only read the instance may call.
+	// Empty, a writing operation asks write.
 	Asks string `json:"asks,omitempty"`
 	// Level is the level of a table's @audience an operation on a row needs
 	// when the table lists levels (#1324): read, comment for one that adds
@@ -519,7 +529,9 @@ const behaviorNameDescriptor = "a letter A-Z followed by letters and digits"
 // sub-table whose name is not camelCase or repeats, whose key names no
 // string field of it, or whose field is untyped, volatile or named id
 // (checkBehaviorTables); a veto code that is not lowercase snake case of at
-// most 64 characters, or repeats; a Package that is not an npm package
+// most 64 characters, or repeats; a deadline that purges on a behavior that
+// arms none or whose rules are declarative, or one that is not an identifier
+// or repeats (checkBehaviorPurges); a Package that is not an npm package
 // name, or that is RulesPackage on an extension's behavior; a rules crate on a
 // core behavior, or one whose crate is not a Cargo package name, whose
 // path is empty, absolute or not clean, or whose register expression is
@@ -604,6 +616,9 @@ func (r *Registry) RegisterBehavior(spec BehaviorSpec) error {
 		return err
 	}
 	if err := checkBehaviorVetoes(decl); err != nil {
+		return err
+	}
+	if err := checkBehaviorPurges(decl); err != nil {
 		return err
 	}
 	if err := checkBehaviorPaths(decl); err != nil {
@@ -712,6 +727,33 @@ func checkBehaviorCreateParams(decl BehaviorDeclaration) error {
 	}
 	if _, isSchema := params.AdditionalProperties.(map[string]any); params.AdditionalProperties != false && !isSchema {
 		return fmt.Errorf("registry: behavior %s createParamsSchema must set \"additionalProperties\": false or a schema, so no create parameter goes unchecked", decl.Name)
+	}
+	return nil
+}
+
+// checkBehaviorPurges holds the deadlines that purge a soft-deleted row
+// (#1360) to a camelCase name each, named once, on a behavior that arms
+// deadlines and has a Rust implementation: no declarative rule runs on a
+// delete, where one is armed.
+func checkBehaviorPurges(decl BehaviorDeclaration) error {
+	if len(decl.Purges) == 0 {
+		return nil
+	}
+	if !decl.ArmsDeadlines {
+		return fmt.Errorf("registry: behavior %s purges by a deadline (%s) and arms none: set \"armsDeadlines\": true", decl.Name, strings.Join(decl.Purges, ", "))
+	}
+	if decl.Declarative() {
+		return fmt.Errorf("registry: behavior %s purges by a deadline (%s) and its rules are declarative, and none of them runs on a delete, which arms one", decl.Name, strings.Join(decl.Purges, ", "))
+	}
+	seen := map[string]bool{}
+	for _, name := range decl.Purges {
+		if !behaviorFieldName.MatchString(name) {
+			return fmt.Errorf("registry: behavior %s purges deadline %q, which is not an identifier", decl.Name, name)
+		}
+		if seen[name] {
+			return fmt.Errorf("registry: behavior %s purges deadline %q twice", decl.Name, name)
+		}
+		seen[name] = true
 	}
 	return nil
 }
@@ -1074,9 +1116,14 @@ func checkLevel(decl BehaviorDeclaration, op BehaviorOperation) error {
 
 // checkBesideOperation holds a beside operation to its rule (D77): it
 // writes, on an instance, and its behavior's fields are all volatile, since
-// no event records their moves; only a beside operation appends no event.
+// no event records their moves; only a beside operation appends no event,
+// and only one creates rows (#1360). One that creates rows moves no field of
+// a row that was there, so it asks nothing of its behavior's fields.
 func checkBesideOperation(decl BehaviorDeclaration, op BehaviorOperation) error {
 	if !op.Beside {
+		if op.Creates {
+			return fmt.Errorf("registry: behavior %s operation %s sets \"creates\" and is not beside the instance: an operation that writes its row may create others without saying so", decl.Name, op.Name)
+		}
 		if !op.Logged() {
 			return fmt.Errorf("registry: behavior %s operation %s sets \"log\": false and is not beside the instance: only a beside operation appends no event", decl.Name, op.Name)
 		}
@@ -1087,6 +1134,9 @@ func checkBesideOperation(decl BehaviorDeclaration, op BehaviorOperation) error 
 	}
 	if op.Scope == OperationScopeSchema {
 		return fmt.Errorf("registry: behavior %s operation %s is beside the instance and has scope %q: a beside operation runs on an instance", decl.Name, op.Name, OperationScopeSchema)
+	}
+	if op.Creates {
+		return nil
 	}
 	for _, field := range decl.Fields {
 		if !field.Volatile {

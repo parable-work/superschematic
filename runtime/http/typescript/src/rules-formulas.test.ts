@@ -167,6 +167,16 @@ describe('the rows a change set left stale', () => {
       { kind: 'update', type: 'Line', key: 'l2', expectedVersion: 1, own: { label: 'b' }, owned: {} },
     ] as CoreChangeSet['rows']);
     expect(staleFormulaRows(layout, { type: 'Line', key: 'l1' }, update, [read('l1', true), read('l2', false)])).toEqual([{ type: 'Line', key: 'l1' }]);
+    // A restored row is judged as an updated one is (#1360).
+    const restored = changes([
+      { kind: 'restore', type: 'Line', key: 'l1', expectedVersion: 1, own: {}, owned: {} },
+      { kind: 'restore', type: 'Line', key: 'l2', expectedVersion: 1, own: { quantity: 2 }, owned: { Formulas: { hasStale: true } } },
+      { kind: 'restore', type: 'Line', key: 'l3', expectedVersion: 1, own: {}, owned: {} },
+    ] as CoreChangeSet['rows']);
+    expect(staleFormulaRows(layout, { type: 'Line', key: 'l1' }, restored, [read('l1', true), read('l3', false)])).toEqual([
+      { type: 'Line', key: 'l1' },
+      { type: 'Line', key: 'l2' },
+    ]);
   });
 
   test('a later write of the row that settles it takes it off, and a table with no source is never listed', () => {

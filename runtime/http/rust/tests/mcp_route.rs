@@ -250,6 +250,23 @@ fn a_call_is_a_request_to_its_route_with_the_arguments_where_it_reads_them() {
     assert_eq!(query(&sent), pairs(&[("q", "{\"k\":[1,\"\u{e9}\"]}")]));
 }
 
+/// A route that requires a body gets one, though its call gives no member
+/// (#1360).
+#[test]
+fn a_call_with_no_member_of_a_required_body_sends_an_empty_one() {
+    let mut subtree = tool(
+        "subtree",
+        &[("id", "path", "id"), ("limit", "body", "limit")],
+    );
+    for (empty_body, sent) in [(false, ""), (true, "{}")] {
+        subtree.empty_body = empty_body;
+        let request =
+            request(&subtree, Method::POST, "/pages/{id}", json!({"id": "p1"})).expect("a request");
+        assert_eq!(request.body(), &Bytes::from_static(sent.as_bytes()));
+        assert_eq!(header(&request, "content-type").is_some(), empty_body);
+    }
+}
+
 #[test]
 fn a_call_carries_the_endpoint_requests_headers_but_the_transports_and_its_request_id() {
     let ping = tool("ping", &[]);

@@ -56,7 +56,7 @@ import (
 // Postgres. tx begins IMMEDIATE (SQLiteDSN), so two commands on one file
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter, Signals: signalsIn(tx)}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter, WriteFilter: sqliteRulesWriteFilter, Signals: signalsIn(tx)}
 }
 
 // sqliteRulesReadFilter restricts caller-scoped linked reads (such as Rollups'
@@ -64,6 +64,12 @@ func sqliteRulesHost(tx *sql.Tx) rules.Host {
 // @audience and row access grants (D156, D182).
 func sqliteRulesReadFilter(ctx context.Context, typeName string, args *[]any, _ int) ([]string, error) {
 	return sqliteAccessConditions(ctx, typeName, args, false), nil
+}
+
+// sqliteRulesWriteFilter restricts a read of what ctx's caller may write
+// (#1360) on SQLite, as rulesWriteFilter does on Postgres.
+func sqliteRulesWriteFilter(ctx context.Context, typeName string, args *[]any, _ int) ([]string, error) {
+	return sqliteAccessConditions(ctx, typeName, args, true), nil
 }
 
 // sqliteBehaviorError maps an error from the behaviors' core on SQLite: a
@@ -1304,7 +1310,8 @@ func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets
 // ErrVersionConflict when a live row holds the key, ErrNotFound when none
 // does.
 func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any) error {
-	rows, err := q.QueryContext(ctx, t.st.version, key)
+	query := t.st.version
+	rows, err := q.QueryContext(ctx, query, key)
 	if err != nil {
 		return sqliteFailure(err)
 	}

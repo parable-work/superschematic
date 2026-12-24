@@ -28,8 +28,8 @@ pub(crate) struct Settling<'a> {
 }
 
 // stale_rows is the rows a unit wrote that hold a stale formula field, each
-// once and in the order they were written last: an insert, an update or a
-// rewrite whose Formulas use owns `hasStale` true.
+// once and in the order they were written last: an insert, an update, a
+// rewrite or a restore whose Formulas use owns `hasStale` true.
 fn stale_rows(unit: &Unit) -> Vec<(&str, &str)> {
     let mut rows: Vec<(&str, &str)> = Vec::new();
     for write in &unit.writes {
@@ -50,6 +50,12 @@ fn stale_rows(unit: &Unit) -> Vec<(&str, &str)> {
             id,
             owned,
             ..
+        }
+        | StoreWrite::Restore {
+            type_name,
+            id,
+            owned,
+            ..
         }) = write
         else {
             continue;
@@ -64,15 +70,18 @@ fn stale_rows(unit: &Unit) -> Vec<(&str, &str)> {
     rows
 }
 
-/// What reads again the row a create, an update or an upsert answers with:
+/// What reads again the row a create, an update, an upsert or a restore
+/// answers with:
 /// the row of the request's type its unit created, the row it names, or
 /// the one that holds its key. `None` for any other request.
 pub(crate) fn answered(request: &Request, unit: &Unit) -> Option<Request> {
     match request {
-        Request::Update { type_name, id, .. } => Some(Request::Get {
-            type_name: type_name.clone(),
-            id: id.clone(),
-        }),
+        Request::Update { type_name, id, .. } | Request::Restore { type_name, id, .. } => {
+            Some(Request::Get {
+                type_name: type_name.clone(),
+                id: id.clone(),
+            })
+        }
         Request::Upsert { type_name, key, .. } => Some(Request::Lookup {
             type_name: type_name.clone(),
             key: key.clone(),

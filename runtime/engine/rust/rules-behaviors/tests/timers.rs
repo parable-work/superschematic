@@ -15,9 +15,13 @@
 //! a namespace or a version, the core's leaves them out and a host writes
 //! them (the core's README).
 
+#[path = "support/soft.rs"]
+mod soft;
+
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     merge_patch, Action, Answer, Behavior, Caller, ChangeSet, Command, ConfigError, ConfigTarget,
     Core, DeadlineChange, Declaration, FieldSpec, GuardRequest, Hook, Outcome, ReadRequest,
@@ -1528,4 +1532,76 @@ fn a_write_start_is_held_to_its_config() {
         json!({"deadlines": {"stale": {"start": {"write": true}, "afterMs": HOUR}}})
     )))
     .is_ok());
+}
+
+/// A soft delete keeps the deadlines' rows and drops what was armed; a
+/// restore arms each pending one at its own time, and one whose time passed
+/// while the row was deleted fires at once, as a late worker fires it. One
+/// that fired stays fired, and a patch of a date a deadline starts from
+/// moves it (#1360).
+#[test]
+fn a_restore_arms_what_was_pending() {
+    let timers = json!({"deadlines": {
+        "respond": {"start": {"create": true}, "afterMs": HOUR, "then": {"transition": "escalated"}},
+        "close": {"start": {"create": true}, "afterMs": 5 * HOUR, "then": {"transition": "closed"}},
+        "visit": {"start": {"field": "visitAt"}, "afterMs": HOUR}
+    }});
+    let mut host = Soft::new(
+        core(),
+        [TypeSpec::new("Ticket")
+            .with(UseSpec::on_field("status", "Workflow", flow()))
+            .with(UseSpec::on_type("Timers", timers))
+            .with_field(FieldSpec::date_time("visitAt", "Temporal.DateTime"))],
+    );
+    host.create("Ticket", &alice(), START, "t1", json!({}))
+        .unwrap();
+    host.delete("Ticket", &alice(), START + 1, "t1").unwrap();
+    assert!(host.armed("Ticket", "t1").is_empty());
+    host.restore(
+        "Ticket",
+        &alice(),
+        START + 3 * HOUR,
+        "t1",
+        json!({"visitAt": "2026-10-10T00:00:00Z"}),
+    )
+    .unwrap();
+    let armed = |host: &Soft, name| host.armed_at("Ticket", "t1", "Timers", name);
+    let visit = 1_791_590_400_000 + HOUR;
+    assert_eq!(armed(&host, "respond"), Some(START + HOUR));
+    assert_eq!(armed(&host, "close"), Some(START + 5 * HOUR));
+    assert_eq!(armed(&host, "visit"), Some(visit));
+    // The late one fires; its transition needs a permission the worker
+    // lacks, which it records.
+    assert_eq!(host.fall_due(START + 3 * HOUR), ["respond"]);
+    host.delete("Ticket", &alice(), START + 3 * HOUR, "t1")
+        .unwrap();
+    host.restore("Ticket", &alice(), START + 4 * HOUR, "t1", json!({}))
+        .unwrap();
+    assert_eq!(armed(&host, "respond"), None);
+    assert_eq!(host.fall_due(START + 5 * HOUR), ["close"]);
+    assert_eq!(host.owned("Ticket", "t1", "status", "status"), "closed");
+}
+
+/// A restore is a write, so a deadline that starts at each write starts
+/// again at it (#1360).
+#[test]
+fn a_restore_starts_a_write_start_again() {
+    let timers = json!({"deadlines": {
+        "stale": {"start": {"write": true}, "afterMs": HOUR, "then": {"transition": "closed", "from": ["open"]}}
+    }});
+    let mut host = Soft::new(
+        core(),
+        [TypeSpec::new("Ticket")
+            .with(UseSpec::on_field("status", "Workflow", flow()))
+            .with(UseSpec::on_type("Timers", timers))],
+    );
+    host.create("Ticket", &alice(), START, "t1", json!({}))
+        .unwrap();
+    host.delete("Ticket", &alice(), START, "t1").unwrap();
+    host.restore("Ticket", &alice(), START + 9 * HOUR, "t1", json!({}))
+        .unwrap();
+    assert_eq!(
+        host.armed_at("Ticket", "t1", "Timers", "stale"),
+        Some(START + 10 * HOUR)
+    );
 }

@@ -73,7 +73,7 @@ func TestRegisterBehavior(t *testing.T) {
 	}
 	finalizeWithCoreGenerators(t, reg)
 
-	if got := reg.BehaviorNames(); !slices.Equal(got, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Ordered", "Payments", "Pinned", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow", "acme.Flag", "acme.Rating"}) {
+	if got := reg.BehaviorNames(); !slices.Equal(got, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Ordered", "Payments", "Pinned", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Tree", "Waitlist", "Workflow", "acme.Flag", "acme.Rating"}) {
 		t.Fatalf("BehaviorNames() = %v", got)
 	}
 	rating, ok := reg.Behavior("acme.Rating")
@@ -155,6 +155,17 @@ func TestRegisterBehaviorBesideOperations(t *testing.T) {
 		},
 	})}); err != nil {
 		t.Fatal(err)
+	}
+	// One that creates rows (#1360) moves no field of the row, so its
+	// behavior may keep fields a column holds.
+	if err := reg.RegisterBehavior(BehaviorSpec{Extension: "acme", Declaration: declaration("acme.Press", map[string]any{
+		"fields":     []any{map[string]any{"name": "last"}},
+		"operations": []any{operation("print", map[string]any{"writes": true, "beside": true, "creates": true, "log": false, "asks": "read"})},
+	})}); err != nil {
+		t.Fatal(err)
+	}
+	if press, _ := reg.Behavior("acme.Press"); !press.Operations[0].Creates || press.Operations[0].AudienceLevel() != "read" {
+		t.Errorf("acme.Press print = %+v, want one that creates rows and needs the level read", press.Operations[0])
 	}
 	chat, _ := reg.Behavior("acme.Chat")
 	got := make([][2]bool, len(chat.Operations))
@@ -338,6 +349,7 @@ func TestRegisterBehaviorRejects(t *testing.T) {
 		{"unlogged not beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"writes": true, "log": false})}}), `behavior acme.Chat operation mark sets "log": false and is not beside the instance: only a beside operation appends no event`},
 		{"beside not a boolean", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"beside": "yes"})}}), "behavior declaration of extension acme: "},
 		{"log not a boolean", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"beside": true, "writes": true, "log": "no"})}}), "behavior declaration of extension acme: "},
+		{"creates not beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"writes": true, "creates": true})}}), `behavior acme.Chat operation post sets "creates" and is not beside the instance`},
 		{"namespace beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("inbox", map[string]any{"scope": "namespace", "beside": true, "writes": true})}}), `behavior acme.Chat operation inbox has scope "namespace" and is beside the instance: a namespace operation runs on no instance`},
 		{"namespace log", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("inbox", map[string]any{"scope": "namespace", "log": true})}}), `behavior acme.Chat operation inbox has scope "namespace" and sets "log": a namespace operation appends no event`},
 		{"asks not read", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"beside": true, "writes": true, "log": false, "asks": "write"})}}), `behavior acme.Chat operation mark asks "write": the only value is "read"`},
@@ -678,6 +690,40 @@ func TestFinalizeHoldsARustCrateToOnePath(t *testing.T) {
 	}
 }
 
+// A behavior names the deadlines that purge its soft-deleted row (#1360):
+// identifiers, each once, on one that arms deadlines and whose rules are no
+// declarative ones.
+func TestPtCoreRegisterBehaviorHoldsThePurges(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		members map[string]any
+		want    string
+	}{
+		{"taken", map[string]any{"armsDeadlines": true, "purges": []any{"purge"}}, ""},
+		{"arms none", map[string]any{"purges": []any{"purge"}}, `registry: behavior acme.Trash purges by a deadline (purge) and arms none: set "armsDeadlines": true`},
+		{"declarative", map[string]any{"armsDeadlines": true, "purges": []any{"purge"}, "rules": map[string]any{}}, "its rules are declarative"},
+		{"no identifier", map[string]any{"armsDeadlines": true, "purges": []any{"a b"}}, `purges deadline "a b", which is not an identifier`},
+		{"twice", map[string]any{"armsDeadlines": true, "purges": []any{"purge", "purge"}}, `purges deadline "purge" twice`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := New(naming.Default())
+			err := reg.RegisterBehavior(BehaviorSpec{Extension: "acme", Declaration: declaration("acme.Trash", tc.members)})
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if b, _ := reg.Behavior("acme.Trash"); len(b.Purges) != 1 || b.Purges[0] != "purge" {
+					t.Errorf("purges = %q", b.Purges)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want one that says %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // An operation's params schema sets "additionalProperties": false, the
 // engine's rule (D16): an operation's parameters are exactly the ones it
 // declares, so no alias of one reaches the handler without its guards
@@ -773,7 +819,7 @@ func TestFinalizeChecksBehaviorReferences(t *testing.T) {
 		want  string
 	}{
 		{"requires unregistered", []json.RawMessage{declaration("acme.Review", map[string]any{"requires": []string{"acme.Rating"}})},
-			`behavior acme.Review requires "acme.Rating", which is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Checklist, Collaborative, Comments, Constants, Dependencies, Derived, EffectiveDates, Evidence, ExternalAction, Formulas, Holds, Lease, Moderation, Numbering, Ordered, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, ServiceClock, StateRules, Stock, Timers, Waitlist, Workflow, acme.Review)`},
+			`behavior acme.Review requires "acme.Rating", which is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Checklist, Collaborative, Comments, Constants, Dependencies, Derived, EffectiveDates, Evidence, ExternalAction, Formulas, Holds, Lease, Moderation, Numbering, Ordered, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, ServiceClock, StateRules, Stock, Timers, Tree, Waitlist, Workflow, acme.Review)`},
 		{"conflicts unregistered", []json.RawMessage{declaration("acme.Review", map[string]any{"conflicts": []string{"acme.Hidden"}})},
 			`behavior acme.Review conflicts "acme.Hidden", which is not a registered behavior`},
 		{"requires itself", []json.RawMessage{declaration("acme.Review", map[string]any{"requires": []string{"acme.Review"}})},

@@ -63,6 +63,9 @@ pub enum Kind {
     /// One row folded into another through the repository's `merge_into`
     /// (D147): the row of the path's key into the row of `{into}`.
     Merge,
+    /// One deleted row brought back, with the members a body sets when the
+    /// operation takes one (#1360).
+    Restore,
 }
 
 /// The path parameter of a merge that names the row that stays (D147),
@@ -211,10 +214,14 @@ pub struct TableOperation {
     /// null.
     #[serde(default)]
     pub computed: BTreeMap<String, String>,
-    /// The members of a create's and an update's body, each the row's
-    /// member it sets.
+    /// The members of a create's, an update's and a restore's body, each
+    /// the row's member it sets; none for a restore that takes no body.
     #[serde(default)]
     pub body: Vec<String>,
+    /// Whether a list is of the table's deleted rows alone, the last
+    /// deleted first unless it names a sort (#1360).
+    #[serde(default)]
+    pub deleted: bool,
     /// A list's search argument (D62), by its query parameter.
     #[serde(default)]
     pub search: Option<String>,
@@ -1211,6 +1218,7 @@ impl<C: Client> Routes<'_, C> {
                 .await
                 .map(TableOutcome::Row),
             Kind::Merge => self.merge(request).await.map(TableOutcome::Row),
+            Kind::Restore => self.restore(request).await.map(TableOutcome::Row),
         }
     }
 
@@ -1632,6 +1640,14 @@ impl<C: Client> Routes<'_, C> {
     /// or the 404: a row that names another caller is not told apart from
     /// one that is not there.
     async fn live_row(&self, request: &TableRequest) -> Result<Values, ApiError> {
+        self.keyed_row(request, false).await
+    }
+
+    /// [`Self::live_row`] of the live rows, or, with `deleted`, of the
+    /// deleted ones (#1360), whatever deleted the row: a list of deleted
+    /// rows leaves out one that went with the row above it, and a caller
+    /// who knows its key may still restore it.
+    async fn keyed_row(&self, request: &TableRequest, deleted: bool) -> Result<Values, ApiError> {
         let key = self.operation.key.as_deref().ok_or_else(|| {
             ApiError::internal(format!(
                 "table operation: a {:?} of {} names no key",
@@ -1641,6 +1657,9 @@ impl<C: Client> Routes<'_, C> {
         let mut filter = parents_of(self.operation, request);
         let value = request.path.get(key).cloned().unwrap_or(Value::Null);
         filter.extend(condition(key, "eq", value));
+        if deleted {
+            filter.extend(condition("deletedAt", "isNull", Value::Bool(false)));
+        }
         match reach_of(
             self.operation,
             self.runner.plan.definition,
@@ -1653,8 +1672,12 @@ impl<C: Client> Routes<'_, C> {
                 filter.insert("allOf".to_owned(), Value::Array(vec![Value::Object(reach)]));
             }
         }
+        let options = FindOptions {
+            include_deleted: deleted,
+            ..Default::default()
+        };
         self.runner
-            .find_one(Some(&filter), &super::FindOptions::default())
+            .find_one(Some(&filter), &options)
             .await
             .map_err(|err| self.refused(err))?
             .ok_or_else(|| self.not_found())
@@ -1667,8 +1690,8 @@ impl<C: Client> Routes<'_, C> {
         self.view(&row).await
     }
 
-    /// A list (D106): a page of the live rows' views through the
-    /// repository's `find_page`. The rows are the ones under the path's
+    /// A list (D106): a page of the live rows' views, or of the deleted
+    /// rows' (#1360), through the repository's `find_page`. The rows are the ones under the path's
     /// parents that the request's filter keeps and, with a search argument
     /// that holds text, whose search fields hold each of its words (D62).
     /// A cursor is the repository's page key; one that names no row of the
@@ -1760,6 +1783,7 @@ impl<C: Client> Routes<'_, C> {
             after,
             limit: u32::try_from(page.limit).ok().filter(|limit| *limit > 0),
             include_deleted: false,
+            deleted_only: operation.deleted,
         };
         let found = self
             .runner
@@ -1897,11 +1921,34 @@ impl<C: Client> Routes<'_, C> {
     /// column that may not; a body that sets no member writes nothing
     /// (D105).
     async fn update(&self, request: &TableRequest) -> Result<Value, ApiError> {
+        let row = self.live_row(request).await?;
+        let update = self.patch_of(request, &row)?;
+        if update.is_empty() {
+            return self.view(&row).await;
+        }
+        let key = row
+            .get(&self.runner.table.key)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let updated = match self
+            .runner
+            .update_one(&key, &update, &WriteOptions::default())
+            .await
+        {
+            Ok(updated) => updated,
+            Err(err) => return Err(self.refused_write(err, &update).await),
+        };
+        self.view(&updated).await
+    }
+
+    /// The members the request's body sets on `row`, a null for a column
+    /// that may not be null refused at its member and a move no
+    /// `@stateMachine` allows with 409.
+    fn patch_of(&self, request: &TableRequest, row: &Values) -> Result<Values, ApiError> {
         let operation = self.operation;
         let table = self.runner.table;
-        let row = self.live_row(request).await?;
         let body = body_of(operation, request)?;
-        let mut update = Values::new();
+        let mut patch = Values::new();
         for member in &operation.body {
             let Some(value) = body.get(member) else {
                 continue;
@@ -1909,13 +1956,10 @@ impl<C: Client> Routes<'_, C> {
             if value.is_null() && table.column(member).is_some_and(|column| column.required) {
                 return Err(member_refusal(member, "required", "required field"));
             }
-            update.insert(member.clone(), value.clone());
-        }
-        if update.is_empty() {
-            return self.view(&row).await;
+            patch.insert(member.clone(), value.clone());
         }
         for (member, rule) in &operation.transitions {
-            let Some(target) = update.get(member) else {
+            let Some(target) = patch.get(member) else {
                 continue;
             };
             let current = row.get(member).and_then(Value::as_str);
@@ -1929,16 +1973,34 @@ impl<C: Client> Routes<'_, C> {
                 )));
             }
         }
-        let key = row.get(&table.key).cloned().unwrap_or(Value::Null);
-        let updated = match self
+        Ok(patch)
+    }
+
+    /// A restore (#1360): the deleted row under the path's key and parents
+    /// brought back through the repository's `restore`, with the members a
+    /// body sets, held as an update's are and written in the same
+    /// statement. A key that holds no deleted row, a live row's among
+    /// them, is 404. It answers the view of the row as it is live.
+    async fn restore(&self, request: &TableRequest) -> Result<Value, ApiError> {
+        let row = self.keyed_row(request, true).await?;
+        let patch = if self.operation.body.is_empty() {
+            Values::new()
+        } else {
+            self.patch_of(request, &row)?
+        };
+        let key = row
+            .get(&self.runner.table.key)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let restored = match self
             .runner
-            .update_one(&key, &update, &WriteOptions::default())
+            .restore(&key, &patch, &WriteOptions::default())
             .await
         {
-            Ok(updated) => updated,
-            Err(err) => return Err(self.refused_write(err, &update).await),
+            Ok(restored) => restored,
+            Err(err) => return Err(self.refused_write(err, &patch).await),
         };
-        self.view(&updated).await
+        self.view(&restored).await
     }
 
     /// An upsert (`PUT`, #679): creates or replaces the row named by the
@@ -2321,8 +2383,8 @@ mod tests {
 
         use super::super::plan::Statement;
         use super::super::{
-            CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
-            CoreUpdate, DeadlineRun, Session,
+            CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
+            CoreTableOperation, CoreUpdate, DeadlineRun, Session,
         };
 
         struct FakeClient {
@@ -2380,6 +2442,9 @@ mod tests {
             }
 
             async fn core_delete(&self, _delete: CoreDelete<'_>) -> Result<(), Error> {
+                Ok(())
+            }
+            async fn core_restore(&self, _restore: CoreRestore<'_>) -> Result<(), Error> {
                 Ok(())
             }
 

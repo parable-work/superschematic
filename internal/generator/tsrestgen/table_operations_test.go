@@ -757,6 +757,15 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 						Key:      "id",
 						Input:    "CreateTeamInput",
 					},
+				}, &ir.FieldDef{
+					Name:           "restoreTeam",
+					HTTPMethod:     "POST",
+					RestPath:       "teams/{id}/restore",
+					Auth:           true,
+					Required:       true,
+					Arguments:      []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+					TypeRef:        ir.TypeRef{Name: "TeamView"},
+					TableOperation: &ir.TableOperation{Kind: ir.TableOperationRestore, Database: "fixture-tracker-db", Type: "Team", Key: "id"},
 				})
 			}
 		}

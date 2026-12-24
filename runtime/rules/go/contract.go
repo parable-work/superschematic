@@ -96,6 +96,12 @@ type FieldSpec struct {
 	// behavior hands a model: the output a deriver asks for a field Derived
 	// derives (D73); nil for none.
 	Schema json.RawMessage `json:"schema,omitempty"`
+	// Uncopied is true for a field a copy of a row leaves out (#1360).
+	Uncopied bool `json:"uncopied,omitempty"`
+	// Owner is true for a field that names the row's owner, of its own and
+	// not a stamp (@audience's owner): in a copy of a row it holds the
+	// command's caller (#1360).
+	Owner bool `json:"owner,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -166,6 +172,10 @@ const (
 	ActionCreate  ActionKind = "create"
 	ActionUpdate  ActionKind = "update"
 	ActionDelete  ActionKind = "delete"
+	// ActionRestore brings a soft-deleted row back (#1360), with a patch of
+	// its own fields that lands with it: not_found for a key that names no
+	// deleted row, a live one's among them.
+	ActionRestore ActionKind = "restore"
 	// ActionRead reads a row through the core as the caller (D104's step
 	// 4, #713): {"kind","key"}, each use's fields it computes through its
 	// reads, by use id, as the result. It runs no guard and writes nothing.
@@ -217,8 +227,8 @@ type Action struct {
 	// operation's parameters; {} when nil.
 	Params json.RawMessage
 	// Key is the row of an update {"kind","key","patch","listOps"?} (patch
-	// {} when nil, listOps omitted when empty), a delete {"kind","key"}, an
-	// operation or a deadline.
+	// {} when nil, listOps omitted when empty), a delete {"kind","key"}, a
+	// restore {"kind","key","patch"}, an operation or a deadline.
 	Key     string
 	Patch   map[string]json.RawMessage
 	ListOps map[string]ListOp
@@ -355,6 +365,12 @@ func (a Action) MarshalJSON() ([]byte, error) {
 			Patch   map[string]json.RawMessage `json:"patch"`
 			ListOps map[string]ListOp          `json:"listOps,omitempty"`
 		}{a.Kind, a.Key, objectOf(a.Patch), a.ListOps})
+	case ActionRestore:
+		return json.Marshal(struct {
+			Kind  ActionKind                 `json:"kind"`
+			Key   string                     `json:"key"`
+			Patch map[string]json.RawMessage `json:"patch"`
+		}{a.Kind, a.Key, objectOf(a.Patch)})
 	case ActionDelete, ActionRead:
 		return json.Marshal(struct {
 			Kind ActionKind `json:"kind"`
@@ -448,6 +464,8 @@ func (a *Action) UnmarshalJSON(data []byte) error {
 		out.Own, out.Params = wire.Own, wire.Params
 	case ActionUpdate:
 		out.Key, out.Patch, out.ListOps = wire.Key, wire.Patch, wire.ListOps
+	case ActionRestore:
+		out.Key, out.Patch = wire.Key, wire.Patch
 	case ActionDelete, ActionRead:
 		out.Key = wire.Key
 	case ActionOperation:
@@ -484,7 +502,7 @@ type Command struct {
 	// each use's entry by its use id: an implements use's id is its
 	// behavior's name, so Lease's fencing token is {"Lease": {"token": 3}}.
 	// The core checks them against each use's behavior before it reads the
-	// row of an update, a delete or an operation, hands each use's guard
+	// row of an update, a delete, a restore or an operation, hands each use's guard
 	// its own entry, and refuses any other command that presents one.
 	// Empty for none.
 	Preconditions Preconditions `json:"preconditions,omitempty"`
@@ -558,6 +576,21 @@ const (
 	// moveAfter). The core cannot tell the nearest row from rows it was not
 	// answered, so the adapter answers it whole or refuses it as internal.
 	ReadKindNeighbor ReadKind = "neighbor"
+	// ReadKindAbove is the live rows above a row by its own field Field,
+	// which holds the key of a row of the same type (#1360): the row that
+	// field of row Key names, then the one that row's names, at most Depth,
+	// nearest first, answered as a linked read is with each row's Depth and
+	// More false. Row Key may be live or deleted, and is not answered. With
+	// AsCaller a row the caller may not read is left out, and the walk goes
+	// on past it.
+	ReadKindAbove ReadKind = "above"
+	// ReadKindBelow is the rows below a row by such a field (#1360): the
+	// live ones whose field holds Key, then those whose field holds one of
+	// theirs, at most Depth levels, by level and then by key, after Cursor
+	// when it is not nil, at most Limit; with Deleted, the soft-deleted ones
+	// alone. AsCaller and Write keep the rows as a row read's do. A cycle
+	// ends the walk.
+	ReadKindBelow ReadKind = "below"
 	// ReadKindSharedRow is the row of a key of a use's shared table (D103's
 	// step 4), UseID, Table and Key naming it: what a rule over the state a
 	// behavior keeps for the table as a whole reads (Numbering's counts).
@@ -627,6 +660,19 @@ type ReadRequest struct {
 	After    string    `json:"after,omitempty"`
 	Limit    int       `json:"limit,omitempty"`
 	AsCaller bool      `json:"asCaller,omitempty"`
+	// Write keeps a row read, or a walk below a row, of the command's
+	// caller to the rows it may write (#1360); it comes with AsCaller.
+	Write bool `json:"write,omitempty"`
+	// Deleted asks a row read, or a walk below a row, for soft-deleted rows
+	// and no live one (#1360).
+	Deleted bool `json:"deleted,omitempty"`
+	// Depth is how many levels a walk above or below a row goes at most
+	// (#1360); 0 for every other kind.
+	Depth int `json:"depth,omitempty"`
+	// Cursor is where the last page of a walk below a row ended (#1360),
+	// which the request writes as its after; nil for the first page and for
+	// every other kind.
+	Cursor *Cursor `json:"-"`
 	// Behavior is a composing read's behavior (D77's primitive 3); "" for
 	// every other kind.
 	Behavior string `json:"behavior,omitempty"`
@@ -642,6 +688,13 @@ type ReadRequest struct {
 	// Except are the keys of the rows a neighbor read leaves out (#1316);
 	// nil for none, and for every other kind.
 	Except []string `json:"except,omitempty"`
+}
+
+// Cursor is where a page of a walk below a row ended (#1360): the last
+// row's distance from the row the walk starts at, and its key.
+type Cursor struct {
+	Depth int    `json:"depth"`
+	Key   string `json:"key"`
 }
 
 // TableRef is one sub-table of a use, as a read across a table names it:
@@ -715,6 +768,28 @@ func (r ReadRequest) MarshalJSON() ([]byte, error) {
 			Side   string                     `json:"side"`
 			Except []string                   `json:"except,omitempty"`
 		}{r.Kind, r.Type, r.UseID, r.Field, r.Equal, value, r.Side, r.Except})
+	case ReadKindAbove:
+		return json.Marshal(struct {
+			Kind     ReadKind `json:"kind"`
+			Type     string   `json:"type"`
+			Field    string   `json:"field"`
+			Key      string   `json:"key"`
+			Depth    int      `json:"depth"`
+			AsCaller bool     `json:"asCaller,omitempty"`
+		}{r.Kind, r.Type, r.Field, r.Key, r.Depth, r.AsCaller})
+	case ReadKindBelow:
+		return json.Marshal(struct {
+			Kind     ReadKind `json:"kind"`
+			Type     string   `json:"type"`
+			Field    string   `json:"field"`
+			Key      string   `json:"key"`
+			Depth    int      `json:"depth"`
+			After    *Cursor  `json:"after,omitempty"`
+			Limit    int      `json:"limit"`
+			AsCaller bool     `json:"asCaller,omitempty"`
+			Write    bool     `json:"write,omitempty"`
+			Deleted  bool     `json:"deleted,omitempty"`
+		}{r.Kind, r.Type, r.Field, r.Key, r.Depth, r.Cursor, r.Limit, r.AsCaller, r.Write, r.Deleted})
 	case ReadKindComposing:
 		return json.Marshal(struct {
 			Kind     ReadKind `json:"kind"`
@@ -736,17 +811,29 @@ func (r ReadRequest) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON reads a request of any kind, a holding read's value as its
-// compact JSON text.
+// compact JSON text, and what a page comes after as the key or, for a walk
+// below a row, the cursor it is.
 func (r *ReadRequest) UnmarshalJSON(data []byte) error {
 	type plain ReadRequest
 	var out struct {
 		plain
 		Value json.RawMessage `json:"value"`
+		After json.RawMessage `json:"after"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
-	*r = ReadRequest(out.plain)
+	request := ReadRequest(out.plain)
+	if len(out.After) > 0 {
+		var after any = &request.After
+		if request.Kind == ReadKindBelow {
+			after = &request.Cursor
+		}
+		if err := json.Unmarshal(out.After, after); err != nil {
+			return err
+		}
+	}
+	*r = request
 	if len(out.Value) > 0 {
 		r.Value = compactText(out.Value)
 	}
@@ -794,6 +881,10 @@ type KeyedRow struct {
 	// each table's rows in key order, an empty list for a row that has
 	// none; nil, and absent in JSON, for a linked or a holding read.
 	Tables map[string]map[string][]SubRow `json:"tables,omitempty"`
+	// Depth is, with a walk above or below a row (#1360), the row's distance
+	// from it, 1 for the nearest; 0, and absent in JSON, for every other
+	// read.
+	Depth int `json:"depth,omitempty"`
 }
 
 // Answer is the host's answer to one request, of its kind:
@@ -1097,6 +1188,10 @@ const (
 	RowCreate RowWriteKind = "create"
 	RowUpdate RowWriteKind = "update"
 	RowDelete RowWriteKind = "delete"
+	// RowRestore is a soft-deleted row live again (#1360), and RowPurge one
+	// deleted for good, with its sub-table rows and its deadlines.
+	RowRestore RowWriteKind = "restore"
+	RowPurge   RowWriteKind = "purge"
 	// RowGone is a row a change command found gone (D103): no write of the
 	// row; its deadlines go, and its sub-table rows when no row of the key
 	// is left at all.
@@ -1105,16 +1200,21 @@ const (
 
 // RowWrite is the write of one row a change set holds: a create of a key
 // with its own and owned fields, an update of a row held to the version
-// the host read it at, a delete held alike, or a row a change command found
-// gone.
+// the host read it at, a delete held alike, a restore or a purge of a
+// soft-deleted row held alike (#1360), or a row a change command found gone.
 type RowWrite struct {
 	Kind RowWriteKind `json:"kind"`
 	Type string       `json:"type"`
 	// Key is the row's key; nil only for a create without an id.
-	Key             *string                               `json:"key"`
-	ExpectedVersion int64                                 `json:"expectedVersion,omitempty"`
-	Own             map[string]json.RawMessage            `json:"own,omitempty"`
-	Owned           map[string]map[string]json.RawMessage `json:"owned,omitempty"`
+	Key             *string                    `json:"key"`
+	ExpectedVersion int64                      `json:"expectedVersion,omitempty"`
+	Own             map[string]json.RawMessage `json:"own,omitempty"`
+	// Owned are a delete's too: the owned fields a soft delete writes with
+	// its stamp (#1360), which a hard delete ignores.
+	Owned map[string]map[string]json.RawMessage `json:"owned,omitempty"`
+	// Keeps names the deadlines a soft-deleted row a change command found
+	// gone keeps, the ones that purge it (#1360); nil for none.
+	Keeps []DeadlineRef `json:"keeps,omitempty"`
 	// Raw is the write as the core wrote it, for an unknown kind's message.
 	Raw json.RawMessage `json:"-"`
 }
@@ -1131,16 +1231,17 @@ func (w *RowWrite) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// DeadlineRef is a deadline of a row by its use and name (#1360).
+type DeadlineRef struct {
+	UseID string `json:"useId"`
+	Name  string `json:"name"`
+}
+
 // RowRef is a row a change set names: its type and its key, nil only for
 // the row a create without an id makes.
 type RowRef struct {
 	Type string  `json:"type"`
 	Key  *string `json:"key"`
-}
-
-// is reports whether ref names the row of a type by its key.
-func (ref RowRef) is(typeName, key string) bool {
-	return ref.Type == typeName && ref.Key != nil && *ref.Key == key
 }
 
 // SubRowChangeKind is what a SubRowChange does. The list is open: a kind

@@ -1294,6 +1294,8 @@ mod tests {
                     type_name: "Board".to_owned(),
                 }),
                 schema: None,
+                uncopied: false,
+                owner: false,
             }],
             validated_by: Vec::new(),
             heard_by: Vec::new(),

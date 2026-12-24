@@ -118,7 +118,8 @@ export function behaviorCaller(ctx: RequestContext, options?: BehaviorCallerOpti
  * paramsSchema types an optional parameter without null (Workflow's from,
  * the state the caller read), so the core would refuse a null one as
  * invalid_argument. optional names the input's optional members, by their
- * wire names; omit the members that are no parameter of the operation
+ * wire names, a parameter whose null is a value of its own not among them
+ * (Tree's parent, whose null is the top, #1360); omit the members that are no parameter of the operation
  * (preconditions, which the handler presents apart, behaviorPreconditions);
  * any other member, and an input that is no object, is handed on as it is.
  */

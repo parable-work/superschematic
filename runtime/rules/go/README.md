@@ -15,7 +15,9 @@ binding.go           RunJSON, DeclarationsJSON, CheckJSON over the C ABI; Core, 
 contract.go          the core's JSON: TypeSpec, Command, Preconditions, Action, Answers, Step, Outcome, ChangeSet, RowWrite
 layout.go            the layout document internal/generator/behaviorlayout writes: Layout, ParseLayout, MustParseLayout
 store.go             Store, the caller's transaction: Dialect, LockMode, Statement
-adapter.go           Host, Execute, RunOperation, RunTableOperation, RunCreate, RunUpdate, RunDelete, PrepareCreate, ReadRow
+adapter.go           Host, Execute, RunOperation, RunTableOperation, RunCreate, RunUpdate, RunDelete, RunRestore, PrepareCreate, ReadRow
+walks.go             the walks above and below a row (#1360): one recursive query each, and the check of one made under a lock
+held.go              the writes held to a version (#1360): deletes, restores and purges of one kind grouped into statements of at most 98 bound values
 subtables.go         a use's sub-table rows: the subRows read, the change set's writes, ReadSubRows
 condition.go         a subRows read's condition (#588) as SQL clauses over a sub-table's columns
 deadlines.go         a table's deadline queue: arms and clears, the spend, RunDeadline, Deadline, Claim, ReadDeadlines
@@ -111,41 +113,52 @@ commands with.
   the live row whose use's string field holds the nearest value before or
   after a value, by the column's bytes, among the rows `equal` keeps and no
   key of `except`, in one read on that column's index; a field that is no
-  string column is `internal`, and so is the read under a lock on SQLite,
-  which has no check for it. On
+  string column is `internal`. On
   SQLite (fenced locks) the unit checks each read made under a lock before
   it writes (#893): a row still at the version read or still absent, a
   page of a `linked`, `holding` or `rows` read still the rows it was, each
-  at its version, with none inserted before its end, a `count` read
+  at its version, with none inserted before its end, a `neighbor` read
+  still the row it found at its version, or none (#1360), a `count` read
   still the number counted, and a `subRows` read
   held to its row's version, or, for a use that writes beside its rows
   (Comments'), to the exact sub-table rows and values read. A page of a
   table with no version column (D152) is refused as `internal`, and so is
   a `subRows` read under a lock whose row the run did not read under it.
+- It answers a `row` read with `Deleted`, and the `above` and `below` walks,
+  from soft-deleted rows as well as live ones (#1360), a walk in one
+  recursive query that ends on a cycle, and checks a walk made under a lock
+  on SQLite by walking again in the unit. A read with `AsCaller` and `Write`
+  goes by `Host.WriteFilter`; a host with a `ReadFilter` and no
+  `WriteFilter` refuses it as `internal`.
 - It hands the core a command's `Preconditions` (D16, D104), each use's
   entry by its use id (`{"Lease": {"token": 3}}`), as the command presents
   them, or as `ExecuteOptions.Preconditions` gives them to a command that
   presents none; the core checks them before it reads the row of an
-  update, a delete or an operation, and refuses any other command that
+  update, a delete, a restore or an operation, and refuses any other command that
   presents one. Nothing of the adapter's reads an entry.
 - It applies a change set as one unit (`Store.Apply`): a create's insert
   after a check that the table holds no row of the key (`conflict`), an
   update's set and `_version = _version + 1`, a delete, each held to its
   key, the version the change set expects and, for a soft-deletable
-  table, the row's being live. A unit that finds a row moved applies
+  table, the row's being live; and a restore and a purge (#1360), each held
+  to its key, its version and the row's being soft-deleted. Every row of the
+  command's type a delete takes is stamped with `SoftDelete`'s columns,
+  not the command's own alone. A unit that finds a row moved applies
   nothing, and the command runs again from fresh state, `MaxAttempts` (8)
   times, before it is refused as `busy`. After the row writes come a
   deadline command's spend of its arming or a change command's of its
   claimed message (deleted after the row writes), the sub-table rows (an insert
   `ON CONFLICT (row, key) DO NOTHING`, an update and a delete, each held to
-  one row), the deadline changes, messages of the layout's
+  one row), the events, for a row the change set deletes or purges every
+  message of the row and, on a hard delete and a purge, its sub-table rows,
+  and last the deadline changes, messages of the layout's
   `Table.Deadlines` (an arm deletes the key's messages, a dead one among
-  them, and inserts one due at its time; a clear deletes them), and, for a row
-  the change set deletes, every message of the row and, on a hard delete,
-  its sub-table rows; a deleted row's sub-table writes and deadline
-  changes are skipped. A row a change command found gone (`RowGone`) is
+  them, and inserts one due at its time; a clear deletes them), so the
+  purge a soft delete arms on its row stays; a deleted row's sub-table
+  writes, and the deadline changes of a row no longer there, are skipped. A row a change command found gone (`RowGone`) is
   applied in the row writes' place with two `NOT EXISTS` deletes: its
-  deadline messages unless a live row of the key exists, and its sub-table
+  deadline messages unless a live row of the key exists (those `Keeps` names
+  unless any row of it does), and its sub-table
   rows unless any row of the key does. A run still asking after
   `MaxRounds` (256) is `internal`, as are a kind of read, step, outcome or
   write the adapter does not know, and a type the layout lacks. A change
@@ -163,14 +176,18 @@ driver's error, wrapped, but one a store wraps as `ErrBusy` (SQLite's
 `SQLITE_BUSY`), which is refused as `busy`.
 
 The wrappers build the command: `RunOperation` returns an operation's
-result, `RunCreate` the key, `RunUpdate` and `RunDelete` nothing.
+result, `RunCreate` the key, `RunUpdate`, `RunDelete` and `RunRestore`
+nothing. `RunRestore` brings a soft-deleted row back with a patch of its own
+fields (#1360).
 `RunTableOperation` returns the result of an operation of a table as a
 whole (D104), a command without a row, which names no key and presents no
 preconditions; each row its calls write is held to its version, and one
 that writes no row applies nothing.
 `ExecuteOptions.OwnColumns` binds a repository's encoding of the command's
 own row's own columns in place of the change set's (audit stamps among
-them), `SoftDelete` the columns a delete stamps in place of deleting, and
+them), `SoftDelete` the columns a delete stamps in place of deleting,
+`RestoreClears` the columns a restore clears beside the soft-delete column
+(a repository's `deleted_by`), and
 `Preconditions` the caller's preconditions, which a generated repository
 takes from `orm.WithPreconditions` for every command it runs through the
 core (`PrepareCreate` presents them too, for the core to refuse).
@@ -198,7 +215,8 @@ the arming is read before each run, as `Execute` reads it for a deadline
 command: none armed at `At` is refused `not_found`, one not due yet
 `invalid_argument`, in the reference host's words, and the unit spends the
 live message armed at `At`. A core `not_found` whose row or use is gone
-(the table holds no live row of the key, or the layout no such use) spends
+(the table holds no live row of the key, nor a soft-deleted one for a
+deadline that purges, #1360, or the layout no such use) spends
 the arming in a unit of its own and is `gone`, with the core's refusal;
 any other refusal, a `not_found` of something else a rule reached among
 them, is the error, nothing applied. With a claim, a `vetoed` refusal (a
@@ -211,7 +229,8 @@ minute, and its sub-table row stays pending; without a claim the veto is
 the error. Whether a deadline is still armed is this check, never the
 core's. A generated Go
 ORM's repository wraps it as `RunDeadline(ctx, message, claim)` in its
-transaction, and a generated API's behavior worker calls that for each
+transaction, naming the actor to a `@versioned` table's history when
+`Host.Purges(type, useID, name)` says the deadline purges, and a generated API's behavior worker calls that for each
 claimed message. Values passed as
 `any` are what `encoding/json` writes: a date-time as epoch milliseconds,
 a UUID as its base62 wire form; `TimeOfMillis` reads a date-time back.

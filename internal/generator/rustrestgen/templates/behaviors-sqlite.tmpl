@@ -310,6 +310,30 @@ impl From<orm::Error> for Failure {
         Failure::File(err)
     }
 }
+{{- if .BehaviorsHeld }}
+
+/// `host` for a caller: a behavior's read of rows keeps to those `access`
+/// reaches by `@audience` and its grants, and a read of the rows it may write
+/// (a Tree's move, delete and restore) to those it may write, as the
+/// repositories' own hosts do (#1360).
+fn reaching(host: Host<'static>, access: orm::AccessCaller) -> Result<Host<'static>, ApiError> {
+    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
+    let reads = std::sync::Arc::new(orm::Session {
+        access: Some(access),
+        ..orm::Session::default()
+    });
+    let writes = std::sync::Arc::clone(&reads);
+    Ok(host
+        .with_read_filter(move |type_name, offset| {
+            orm::access_read_filter(definition, &reads, type_name, offset)
+                .map_err(|err| err.to_string())
+        })
+        .with_write_filter(move |type_name, offset| {
+            orm::access_write_filter(definition, &writes, type_name, offset)
+                .map_err(|err| err.to_string())
+        }))
+}
+{{- end }}
 
 /// Runs `operation` of the use `use_id` on the row of `type_name` whose key
 /// is `key`, with `params`, in a transaction of the file's writing
@@ -345,6 +369,10 @@ where
     {{- if .BehaviorStamps }}
     let options = stamped(ctx, type_name, ExecuteOptions::default());
     {{- end }}
+    {{- if and .BehaviorsHeld .BehaviorCreates }}
+    let created = orm::CreatedKeys::default();
+    let options = ExecuteOptions { created: Some(created.clone()), ..{{ if .BehaviorStamps }}options{{ else }}ExecuteOptions::default(){{ end }} };
+    {{- end }}
     let caller = {{ if .BehaviorMatcher }}caller(behaviors, ctx){{ else }}caller(ctx){{ end }};
     {{- if .BehaviorsHeld }}
     let access = orm::AccessCaller::of(ctx.principal.as_ref());
@@ -360,15 +388,7 @@ where
     }
     {{- end }}
     {{- if .BehaviorsHeld }}
-    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
-    let session = orm::Session {
-        access: Some(access.clone()),
-        ..orm::Session::default()
-    };
-    host = host.with_read_filter(move |type_name, offset| {
-        orm::access_read_filter(definition, &session, type_name, offset)
-            .map_err(|err| err.to_string())
-    });
+    host = reaching(host, access.clone())?;
     {{- end }}
     {{- end }}
     {{- if .BehaviorLevels }}
@@ -389,6 +409,12 @@ where
     let host = sent.held_by(host);
     {{- else }}
     let held = sent.clone();
+    {{- end }}
+    {{- end }}
+    {{- if and .BehaviorsHeld .BehaviorCreates }}
+    let granted = access.clone();
+    {{- if .HasTenancy }}
+    let granted_tenant = tenant.clone();
     {{- end }}
     {{- end }}
     let ran = behaviors
@@ -444,6 +470,12 @@ where
             )
             {{- end }}
             .map_err(Failure::Rules)
+            {{- if and .BehaviorsHeld .BehaviorCreates }}
+            .and_then(|result| {
+                reach_created(connection, granted, {{ if .HasTenancy }}granted_tenant, {{ end }}&type_name, &created)?;
+                Ok(result)
+            })
+            {{- end }}
         })
         .await;
     {{- if .BehaviorSignals }}
@@ -492,15 +524,7 @@ where
     }
     {{- end }}
     {{- if .BehaviorsHeld }}
-    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
-    let session = orm::Session {
-        access: Some(access.clone()),
-        ..orm::Session::default()
-    };
-    host = host.with_read_filter(move |type_name, offset| {
-        orm::access_read_filter(definition, &session, type_name, offset)
-            .map_err(|err| err.to_string())
-    });
+    host = reaching(host, access.clone())?;
     {{- end }}
     {{- end }}
     let (type_name, use_id) = (type_name.to_owned(), use_id.to_owned());
@@ -563,15 +587,7 @@ where
     }
     {{- end }}
     {{- if .BehaviorsHeld }}
-    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
-    let session = orm::Session {
-        access: Some(access.clone()),
-        ..orm::Session::default()
-    };
-    host = host.with_read_filter(move |type_name, offset| {
-        orm::access_read_filter(definition, &session, type_name, offset)
-            .map_err(|err| err.to_string())
-    });
+    host = reaching(host, access.clone())?;
     {{- end }}
     {{- end }}
     let (type_name, use_id, operation) = (
@@ -723,6 +739,10 @@ where
     {{- if .BehaviorStamps }}
     let options = stamped(ctx, type_name, options);
     {{- end }}
+    {{- if and .BehaviorsHeld .BehaviorCreates }}
+    let created = orm::CreatedKeys::default();
+    let options = ExecuteOptions { created: Some(created.clone()), ..options };
+    {{- end }}
     let caller = {{ if .BehaviorMatcher }}caller(behaviors, ctx){{ else }}caller(ctx){{ end }};
     {{- if .BehaviorsHeld }}
     let access = orm::AccessCaller::of(ctx.principal.as_ref());
@@ -738,15 +758,7 @@ where
     }
     {{- end }}
     {{- if .BehaviorsHeld }}
-    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
-    let session = orm::Session {
-        access: Some(access.clone()),
-        ..orm::Session::default()
-    };
-    host = host.with_read_filter(move |type_name, offset| {
-        orm::access_read_filter(definition, &session, type_name, offset)
-            .map_err(|err| err.to_string())
-    });
+    host = reaching(host, access.clone())?;
     {{- end }}
     {{- end }}
     {{- if .BehaviorLevels }}
@@ -767,6 +779,12 @@ where
     let host = sent.held_by(host);
     {{- else }}
     let held = sent.clone();
+    {{- end }}
+    {{- end }}
+    {{- if and .BehaviorsHeld .BehaviorCreates }}
+    let granted = access.clone();
+    {{- if .HasTenancy }}
+    let granted_tenant = tenant.clone();
     {{- end }}
     {{- end }}
     let ran = behaviors
@@ -816,6 +834,12 @@ where
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
             )
             .map_err(Failure::Rules)
+            {{- if and .BehaviorsHeld .BehaviorCreates }}
+            .and_then(|result| {
+                reach_created(connection, granted, {{ if .HasTenancy }}granted_tenant, {{ end }}&type_name, &created)?;
+                Ok(result)
+            })
+            {{- end }}
         })
         .await;
     {{- if .BehaviorSignals }}
@@ -880,7 +904,7 @@ fn reach(
         });
     let needs = orm::AudienceNeed::of_operation(
         declared.and_then(|declared| declared.level.as_deref()),
-        declared.is_none_or(|declared| declared.writes),
+        declared.is_none_or(|declared| declared.asks_write()),
     );
     {{- else }}
     let writes = layout()
@@ -891,7 +915,7 @@ fn reach(
                 .iter()
                 .find(|declared| declared.name == operation)
         })
-        .is_none_or(|declared| declared.writes);
+        .is_none_or(|declared| declared.asks_write());
     {{- end }}
     reach_row(connection, access, {{ if .HasTenancy }}tenant, {{ end }}type_name, key, {{ if .BehaviorLevels }}needs{{ else }}writes{{ end }})
 }
@@ -927,6 +951,31 @@ fn reach_row(
         Err(err) => Err(Failure::File(err)),
     }
 }
+{{- if .BehaviorCreates }}
+
+/// Refuses the rows of `type_name` an operation made, whose keys `created`
+/// holds (Tree's copy, #1360), when its caller calls through grants that do
+/// not reach them (D156), as the repositories refuse a create of one.
+fn reach_created(
+    connection: &Connection,
+    access: orm::AccessCaller,
+    {{- if .HasTenancy }}
+    tenant: Option<TenantContext>,
+    {{- end }}
+    type_name: &str,
+    created: &orm::CreatedKeys,
+) -> Result<(), Failure> {
+    let definition = crate::database_types::orm::sqlite_definition()?;
+    let {{ if .HasTenancy }}mut {{ end }}repositories =
+        orm::sqlite::Repositories::new(connection, definition)?.with_access(access);
+    {{- if .HasTenancy }}
+    if let Some(tenant) = tenant {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- end }}
+    Ok(repositories.table(type_name)?.reach_created(created)?)
+}
+{{- end }}
 {{- if .BehaviorLevels }}
 
 /// The caller a proposal's change of whom a row{{ if .BehaviorMatcher }} of `type_name`{{ end }} is shared with is
@@ -1068,15 +1117,7 @@ where
     {{- if .HasTenancy }}
     let tenant = ctx.tenant().cloned();
     {{- end }}
-    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
-    let session = orm::Session {
-        access: Some(access.clone()),
-        ..orm::Session::default()
-    };
-    host = host.with_read_filter(move |type_name, offset| {
-        orm::access_read_filter(definition, &session, type_name, offset)
-            .map_err(|err| err.to_string())
-    });
+    host = reaching(host, access.clone())?;
     {{- end }}
     {{- if .BehaviorLevels }}
     let sharer = {{ if .BehaviorMatcher }}sharer(behaviors, ctx, type_name)?{{ else }}sharer(ctx){{ end }};
@@ -1128,6 +1169,10 @@ where
                 )?;
             }
             {{- end }}
+            {{- if and .BehaviorsHeld .BehaviorCreates }}
+            let created = orm::CreatedKeys::default();
+            let options = ExecuteOptions { created: Some(created.clone()), ..options.clone() };
+            {{- end }}
             sqlite::run_operation_with(
                 &host,
                 connection,
@@ -1140,6 +1185,12 @@ where
                 &options,
             )
             .map_err(Failure::Rules)
+            {{- if and .BehaviorsHeld .BehaviorCreates }}
+            .and_then(|result| {
+                reach_created(connection, access.clone(), {{ if .HasTenancy }}tenant.clone(), {{ end }}&type_name, &created)?;
+                Ok(result)
+            })
+            {{- end }}
         };
         answer::<R>(run())
             .and_then(|result| serde_json::to_value(result).map_err(internal))
@@ -1168,10 +1219,31 @@ fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> Ex
         {{- end }}
         _ => return options,
     };
+    {{- if $.BehaviorCreates }}
+    // The rows an operation makes are its caller's (#1360).
+    let created_by: Option<&str> = match type_name {
+        {{- range . }}
+        {{- if .CreatedBy }}
+        "{{ .Type }}" => Some("{{ .CreatedBy }}"),
+        {{- end }}
+        {{- end }}
+        _ => None,
+    };
+    {{- end }}
     let user = ctx
         .principal
         .as_ref()
         .and_then(|principal| orm::audit_user(&principal.subject));
+    {{- if $.BehaviorCreates }}
+    let stamp = |column: Option<&str>| {
+        column
+            .zip(user.clone())
+            .map(|(column, user)| (column.to_owned(), Value::String(user)))
+    };
+    ExecuteOptions {
+        own_columns: Some(stamp(updated_by).into_iter().collect()),
+        created_columns: stamp(updated_by).into_iter().chain(stamp(created_by)).collect(),
+    {{- else }}
     let own_columns = updated_by
         .zip(user)
         .map(|(column, user)| (column.to_owned(), Value::String(user)))
@@ -1179,6 +1251,7 @@ fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> Ex
         .collect();
     ExecuteOptions {
         own_columns: Some(own_columns),
+    {{- end }}
         now_columns: updated_at.map(str::to_owned).into_iter().collect(),
         ..options
     }
@@ -1216,6 +1289,9 @@ fn answer<R: DeserializeOwned>(ran: Result<Value, Failure>) -> Result<R, ApiErro
             err @ (orm::Error::AccessRefused { needs: Some(_), .. }
             | orm::Error::ParentNotFound { .. }),
         )) => Err(err.into()),
+        {{- end }}
+        {{- if and .BehaviorsHeld .BehaviorCreates }}
+        Err(Failure::File(err @ orm::Error::AccessRefused { needs: None, .. })) => Err(err.into()),
         {{- end }}
         Err(Failure::File(err)) => Err(internal(err)),
     }

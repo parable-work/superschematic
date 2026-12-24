@@ -197,7 +197,7 @@ func operationMCP(args []any, invocation ToolInvocationPolicy) (*ir.OperationMCP
 }
 
 // operationSetMCP reads @mcp({ default?, <policy key>?, reads?, writes?,
-// list?, read?, create?, update?, delete?, merge? }) on an operation-set
+// list?, read?, create?, update?, delete?, merge?, restore? }) on an operation-set
 // class of @tableOperation methods (D111, #683).
 func operationSetMCP(args []any, invocation ToolInvocationPolicy) (*ir.OperationSetMCP, error) {
 	if len(args) != 1 {
@@ -280,11 +280,17 @@ func operationSetMCP(args []any, invocation ToolInvocationPolicy) (*ir.Operation
 				return nil, err
 			}
 			out.Merge = text
+		case ir.TableOperationRestore:
+			text, err := checkVal(key, value)
+			if err != nil {
+				return nil, err
+			}
+			out.Restore = text
 		default:
 			if key == apigen.DefaultToolInvocationKey {
 				return nil, ArgErrorf(0, "@mcp config has unknown key %q; this build's invocation policy key is %q", key, invocation.Key)
 			}
-			return nil, ArgErrorf(0, "@mcp config on an operation set has unknown key %q; it takes default, %s, reads, writes, list, read, create, update, delete and merge", key, invocation.Key)
+			return nil, ArgErrorf(0, "@mcp config on an operation set has unknown key %q; it takes default, %s, reads, writes, list, read, create, update, delete, merge and restore", key, invocation.Key)
 		}
 	}
 	if err := ir.ValidateOperationSetMCP(out); err != nil {

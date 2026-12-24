@@ -1518,9 +1518,10 @@ impl Behavior for Approvals {
     // change left it: the sign-offs of a gate the config no longer has, of
     // each gate an update's change of its fields resets (D104), and of the
     // gate of the state the row is in. A delete takes the row's sub-table
-    // rows with it.
+    // rows with it; a soft delete keeps the sign-offs, and a restore's patch
+    // resets them as an update does (#1360).
     fn after_change(&self, cx: &Cx<'_, ApprovalsConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete) {
+        if change.removes() {
             return Ok(());
         }
         let rows = cx.sub_rows(SIGN_OFFS)?;
@@ -1604,7 +1605,7 @@ impl Behavior for Approvals {
                     // that leaves them as they were changes nothing, as the
                     // engine answered it with no write.
                     let before = match change {
-                        Change::Update { before, .. } => Some(*before),
+                        Change::Update { before, .. } | Change::Restore { before } => Some(*before),
                         Change::Operation {
                             before: Some(before),
                             ..

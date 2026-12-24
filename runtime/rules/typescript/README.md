@@ -59,7 +59,13 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   each row's `tables` by use id and table name, D104), or the one live row
   next before or after a value in the order of a use's owned field
   (`neighbor`: `{ kind: 'neighbor', type, useId, field, equal?, value, side,
-  except? }`, answered as a linked read is, with one row or none, #1316).
+  except? }`, answered as a linked read is, with one row or none, #1316),
+  or the rows above or below a row by an own field that holds the key of a
+  row of its own type (`above`: `{ kind: 'above', type, field, key, depth,
+  asCaller? }`; `below`: `{ kind: 'below', type, field, key, depth, after?,
+  limit, asCaller?, write?, deleted? }`, answered as a linked read is, each
+  row with its `depth`, #1360). A row read may ask for a soft-deleted row
+  (`deleted`) or one the caller may write (`write` beside `asCaller`).
   A spec may list the type's own fields (`TypeSpec.fields`, each a
   `FieldSpec`: `name`, `type`, `dateTime` and, for a to-one relation's,
   `relation`: `{ name, type }`), which a config that names a field is held
@@ -67,10 +73,13 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   its target. A command's action may be a change of a row from its table's
   change queue (`{ kind: 'change', key, change: { write, at, before?,
   after? } }`, D103), and a change set may write a row gone (`{ kind:
-  'gone', type, key }`); it may be an operation of a use on the table as a
+  'gone', type, key, keeps? }`); it may be a restore of a soft-deleted row
+  (`{ kind: 'restore', key, patch? }`, #1360), which writes `{ kind:
+  'restore', type, key, expectedVersion, own, owned }`, as a deadline that
+  purges one writes `{ kind: 'purge', type, key, expectedVersion }`; it may be an operation of a use on the table as a
   whole (`{ kind: 'tableOperation', useId, operation, params }`, D104), a
   command without a row, which writes rows only through its calls on them
-  and presents no preconditions. An update, a delete and an operation may carry the
+  and presents no preconditions. An update, a delete, a restore and an operation may carry the
   caller's `preconditions`, each use's entry by its use id (`{ Lease: {
   token: 3 } }`, D16, D104), which the core checks before it reads the
   row; any other action that carries one is refused.
@@ -78,7 +87,8 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   each field's column type and the value field among them, its sub-tables
   (`tables`: each its name, key and typed fields), whether it arms
   deadlines (`armsDeadlines`) and whether it hears its row's writes
-  (`hearsChanges`), and the entry a caller presents it as a precondition
+  (`hearsChanges`), the deadlines that purge its soft-deleted row
+  (`purges`, #1360), and the entry a caller presents it as a precondition
   (`preconditionSchema`), in the order Workflow, Reactions, Constants,
   StateRules, Approvals, Timers, Lease, Presence, Budget, Retries, Seats,
   Reconcile, Schedules, Pool, Rollups, Dependencies, Numbering, Revisions,

@@ -69,6 +69,9 @@ type RouteTool struct {
 	Path   string `json:"path"`
 	// Arguments are where each argument goes in the route's request.
 	Arguments []ToolArgument `json:"arguments"`
+	// EmptyBody is true when the route requires a body none of whose
+	// members is required: a call that gives none sends {} (#1360).
+	EmptyBody bool `json:"emptyBody,omitempty"`
 	// Confirm is true for a tool whose call runs only once the person
 	// confirms it (D93).
 	Confirm bool `json:"confirm,omitempty"`
@@ -361,7 +364,7 @@ func ToolRequest(ctx context.Context, tool RouteTool, args map[string]any, endpo
 	path := tool.Path
 	var query []string
 	body := map[string]any{}
-	hasBody := false
+	hasBody := tool.EmptyBody
 	for _, argument := range tool.Arguments {
 		value, present := args[argument.Key]
 		switch argument.In {

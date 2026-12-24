@@ -958,8 +958,16 @@ func (r *EntryRepository) FindOne(ctx context.Context, filter *EntryFilter, opts
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"entry"."id", "entry"."account_id", "entry"."transfer_id", "entry"."amount_cents", "entry"."booked_on", "entry"."kind", "entry"."memo", "entry"."external_id", "entry"."tags", "entry"."metadata", "entry"."reviewed_at", "entry"."settles_at", "entry"."created_at", "entry"."created_by", "entry"."updated_at", "entry"."updated_by", "entry"."deleted_at", "entry"."deleted_by"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `entry.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY entry.deleted_at DESC, entry.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `entry.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1272,8 +1280,16 @@ func (r *EntryRepository) FindMany(ctx context.Context, filter *EntryFilter, opt
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildEntryOrderByPlan(opts.OrderBy, `entry`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `entry.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY entry.deleted_at DESC, entry.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `entry.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1711,6 +1727,13 @@ func (r *EntryRepository) FindPage(ctx context.Context, filter *EntryFilter, opt
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[EntrySortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `entry.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -1756,7 +1779,9 @@ func (r *EntryRepository) FindPage(ctx context.Context, filter *EntryFilter, opt
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `entry.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `entry.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -1832,7 +1857,9 @@ func (r *EntryRepository) FindPage(ctx context.Context, filter *EntryFilter, opt
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -1845,9 +1872,13 @@ func (r *EntryRepository) FindPage(ctx context.Context, filter *EntryFilter, opt
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *EntryRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *EntryRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM entry WHERE entry.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -3426,8 +3457,27 @@ func (r *EntryRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Entry record by ID
 func (r *EntryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *EntryUpdate) (*types.Entry, error) {
+	return r.updateOne(ctx, id, update, false)
+}
+
+// Restore brings back the deleted Entry whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt
+// and deletedBy, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *EntryRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *EntryUpdate) (*types.Entry, error) {
+	return r.updateOne(ctx, id, patch, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *EntryRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *EntryUpdate, restore bool) (*types.Entry, error) {
 	if update == nil {
 		update = &EntryUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Build UPDATE query
 	var setClauses []string
@@ -3524,19 +3574,27 @@ func (r *EntryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 		setClauses = append(setClauses, fmt.Sprintf("transfer_id = $%d", paramNum))
 		values = append(values, update.TransferID.ToUUID())
 	}
+	// A restore that sets nothing leaves the row as its delete found it, so
+	// only one with a patch stamps who updated it, and when.
+	stamps := !restore || len(setClauses) > 0
 
 	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	if stamps {
+		setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	}
 
 	// Set updated_by
-	if update.UpdatedBy != nil {
+	if stamps && update.UpdatedBy != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
 		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
+	} else if stamps && HasUserID(ctx) {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
 		values = append(values, GetUserID(ctx))
+	}
+	if restore {
+		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
 	}
 
 	if len(setClauses) == 0 {
@@ -3551,7 +3609,11 @@ func (r *EntryRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-	query += " AND deleted_at IS NULL"
+	if restore {
+		query += " AND deleted_at IS NOT NULL"
+	} else {
+		query += " AND deleted_at IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`

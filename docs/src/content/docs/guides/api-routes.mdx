@@ -1507,9 +1507,10 @@ decorator off and the operation is one you implement, with the same route,
 types, SDK method and tool. A set may hold both kinds, so one operation
 that needs code of yours does not cost the others theirs. The decorator
 takes no argument, or one, its [row rule](#row-rules) (`by`,
-`overridePermission`) and/or its
+`overridePermission`), its
 [member-list options](#adding-and-removing-list-members) (`member`, `of`,
-`max`); the JSON and YAML forms write `tableOperation: {}` on the
+`max`), its [batch](#a-batch-of-rows) or [export](#an-export-of-a-list),
+and `deleted` for [a list of deleted rows](#a-trash); the JSON and YAML forms write `tableOperation: {}` on the
 operation, with those keys inside it.
 
 ### The table and the kind
@@ -1535,6 +1536,7 @@ The HTTP method and the shape say what the handler does:
 | `PUT`, the key, `{ member }` (with `{member}` in the path or `of: "caller"`), no body | add | appends the id to the row's id-list column, bounded by `max` (default `500`) (#814) | the view of the row as the write left it |
 | `DELETE`, the key, `{ member }` (with `{member}` in the path or `of: "caller"`), no body | remove | removes the id from the row's id-list column (#814) | the view of the row as the write left it |
 | `POST`, the key and `{into}`, no body, of a table that implements `Mergeable` | merge | folds the row into the row of `{into}` with the repository's `mergeInto` (D147) | the view of the row that stays |
+| `POST`, the key, a path that ends in `/restore`, no body or one, of a table with `deletedAt` | restore | brings the deleted row back, with the members the body sets (#1360) | the view of the row, live again |
 
 A merge (`@rest(HttpMethod.POST, "labels/{id}/merge/{into}")`, `mergeLabel(id:
 Identity.UUID, into: Identity.UUID): LabelView`) reads both live rows, 404
@@ -1582,8 +1584,8 @@ operation) is named for the key of one of the table's to-one relations,
 
 - a create sets the relation from the path, and its body may not carry
   the same field;
-- a read, a list, an update, a delete, an add and a remove keep only the
-  rows whose relation is the path's, so a row under another parent is a
+- a read, a list, an update, a delete, a restore, an add and a remove keep
+  only the rows whose relation is the path's, so a row under another parent is a
   404, as `DELETE /api/issues/{issueId}/comments/{id}` is for a comment
   of another issue;
 - a create under a parent that does not exist is a 404 that names the
@@ -1660,7 +1662,7 @@ nested view holds none. A list reads each row's once, so a list whose
 `maxLimit` is over 100 draws a warning.
 
 A create's body is a `@source` view of the columns a caller may set. The
-loader refuses, in it and in an update's body:
+loader refuses, in it and in the body of an update or a restore:
 
 | A field that is | Because |
 | --- | --- |
@@ -1797,6 +1799,76 @@ and `deletedBy`, stamped with the caller, and a hard delete of any other.
 It answers the view of the row as it was before. A read, a list, an
 update, a delete, an add and a remove leave soft-deleted rows out, so
 each answers 404 for one.
+
+### A trash
+
+A table with `deletedAt` keeps its deleted rows, and two shapes serve them
+(#1360):
+
+```ts
+export class Folders extends Authenticated {
+  // The deleted folders the caller may read, the last deleted first.
+  @rest(HttpMethod.GET, "trash/folders")
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  @tableOperation({ deleted: true })
+  listDeletedFolders(): FolderView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted folder as it was.
+  @rest(HttpMethod.POST, "folders/{id}/restore")
+  @requirePermission(["folders.write"])
+  @tableOperation()
+  restoreFolder(id: Identity.UUID): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Restores a deleted folder under the parent and the name the body gives.
+  @rest(HttpMethod.POST, "folders/{id}/place/restore")
+  @requirePermission(["folders.write"])
+  @tableOperation()
+  placeFolder(id: Identity.UUID, input: PlaceFolderInput): FolderView {
+    throw new Error("schema declaration only");
+  }
+}
+```
+
+`deleted: true` goes on a list, and the list then holds the deleted rows
+alone. Everything else about it is a list's: its page, its filter, its
+parents, its row rule, its audience and its `export`. Without a `SortBy`
+the last deleted row comes first. With one, its `defaultSort` says the
+order, as on any list. A row restored between two pages can be the one the
+cursor names, and the next page is then the 400 of a refused cursor: ask
+for the first page again.
+
+A restore reads the deleted row of the path's key, so a live row's key is
+a 404, as a key that holds nothing is. It asks what a delete asks: the
+route's permission, the row rule, the write level of an `@audience` table,
+and an acting user. Its body is held as [an update's](#an-updates-members)
+is: every member is optional, a null for a column that may not be null is
+a 400 at that member, and a move under a parent the caller may not write
+is refused with the row still deleted. A restore whose unique key a live
+row took since is the 409 of a unique key: send a body that frees it, to
+an operation that takes one. On a table with `_version`, the TypeScript
+server fences it on `If-Match`, as an update.
+
+On a table that composes [Tree](/superschematic/guides/tree/#delete-and-restore)
+a restore also brings back the rows its delete took along. The body
+applies to the restored row alone, and the answer is that row. A batch
+restores the rows in the order of its ids, and a row whose parent is
+still deleted comes back at the top: put parents first.
+
+It takes a [`batch`](#a-batch-of-rows), at
+`POST /api/folders/batch-restore-folder`. Its MCP tool says it is not
+destructive. The TypeScript, Go and Rust servers serve both shapes, on
+Postgres and SQLite. The load refuses them on a table with no `deletedAt`
+and on a projection. A table that composes behaviors restores through
+their core, which may refuse it
+([Restore a row that has behaviors](/superschematic/guides/database-tables/#restore-a-row-that-has-behaviors)).
+
+A generated resource UI shows live rows, so it leaves both out and the
+build says so. Their operation models are there to build a trash page
+from.
 
 ### Adding and removing list members
 
@@ -1943,11 +2015,11 @@ back, and none carries a statement's or the driver's words:
 
 | The request | Status and code |
 | --- | --- |
-| a key that holds no live row under the path's parents, a parent the path names that does not exist, or any operation under a parent that is soft-deleted | 404 `not_found` |
+| a key that holds no live row, or for a restore no deleted row, under the path's parents, a parent the path names that does not exist, or any operation under a parent that is soft-deleted | 404 `not_found` |
 | a write that breaks a unique key | 409 `conflict` |
 | a delete of a row another table's row still references | 409 `conflict` |
-| a create or an update whose relation's key names no row | 400 `bad_request`, at the body's member |
-| an update that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
+| a create, an update or a restore whose relation's key names no row | 400 `bad_request`, at the body's member |
+| an update or a restore that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
 | an `add` that would grow an id-list column past `max` | 422 `unprocessable_entity` |
 | a write that stamps its caller, on a route that admitted none | 401 `unauthorized` |
 
@@ -2073,7 +2145,7 @@ export class Notes extends Authenticated {
 
 | Kind | With a rule |
 | --- | --- |
-| read, update, delete, add, remove | the live row under the path's key and parents that also names the caller; a row that names someone else is the 404 of a row that is not there, and nothing is written |
+| read, update, delete, restore, add, remove | the live row, for a restore the deleted one, under the path's key and parents that also names the caller; a row that names someone else is the 404 of a row that is not there, and nothing is written |
 | list | the rows that name the caller, beside the path's parents and whatever the request's filter says: `filter[owner]=<someone else>` finds only what the rule already reaches |
 | create | each member the rule names is set to the caller, and the body's view may not hold one; `createdBy` is the repository's stamp as on any create |
 
@@ -2102,7 +2174,9 @@ The loader holds the rule to the table. It fails the load for a rule on a
 route that admits a request with no caller (`@publicRoute`, or no guard
 at all), for a member the table does not have, for one that holds no
 subject (a number, a time, `updatedBy`, a secret, a field a behavior
-owns), for a rule over a projection, for an `overridePermission` with no
+owns), for a rule over a projection, for a delete or a restore of a table
+that composes [Tree](/superschematic/guides/tree/#delete-and-restore) and
+keeps its deleted rows, since each writes the rows below too, for an `overridePermission` with no
 `by`, and for a create whose rule names the table's key or a relation its
 path sets.
 
@@ -2285,7 +2359,8 @@ drops the grants on it. SQLite gets no view.
 
 ### A batch of rows
 
-An update, a delete and a behavior's operation write one row a request.
+An update, a delete, a restore and a behavior's operation write one row a
+request.
 `batch` adds a second route beside the operation's own that runs it for a
 list of rows (#819):
 
@@ -3883,7 +3958,7 @@ A refusal of the core is the problem every route answers
 | 409 | `vetoed` | the behavior refuses the change, a move no transition leads to, say; `details.vetoCode` names the rule (`transition_not_allowed`; `not_principal` and `stale`, [below](#who-may-move-a-row-and-a-move-that-changes-nothing)) |
 | 409 | `conflict` | a row the operation would write collides with one that exists |
 | 422 | `invalid_instance` | the behavior's validation refuses the fields the operation would store |
-| 503 | `busy` | the row kept changing while the operation ran again, and it gave up; try again |
+| 503 | `busy` | the row kept changing while the operation ran again, and it gave up, or another transaction kept it from the database: a deadlock, a serialization failure, or a lock or statement timeout. Nothing is written; try again |
 
 A malformed key or body is the 400 any route answers, before the core
 runs, and any other failure is the server's own 500.
@@ -4168,7 +4243,9 @@ fired again, and neither do Timers' own operations (`fireTimer`,
 `resetTimer`, `snoozeTimer`) and its other deadlines: they write Timers'
 state alone, and a snooze outlasts the command that made it. A write
 beside the row, a message of its conversation (`Comments`), moves no
-version of the row and starts nothing. An `updatedAt` column is no
+version of the row and starts nothing. A soft delete drops a row's
+deadlines, and a restore arms the pending ones again, each at its own
+time, and starts this one again (#1360). An `updatedAt` column is no
 substitute: a repository stamps it in its statement, after the behaviors
 have run. Each write of the row rewrites the deadline's sub-table row and
 replaces its message in the deadline queue, in the write's transaction.
@@ -4818,7 +4895,7 @@ Content-Type: application/json
 | Types | `JobPreconditions`, whose `Lease` is `JobLeasePrecondition` (`token`, an integer of at least 0); every input of the table's behavior operations has it, optional |
 | SDK | `sdk.job.lease.heartbeat(id, { preconditions: { Lease: { token } } })`, `sdk.job.status.transition(id, { to: "running", preconditions: { Lease: { token } } })` |
 | MCP tool | the tool's `preconditions` argument, `job_lease_heartbeat` with `{ id, preconditions: { Lease: { token: 3 } } }` |
-| Repositories | TypeScript's `updateOne(id, update, { preconditions })`, `deleteOne(id, { preconditions })`; Go's `orm.WithPreconditions(ctx, ...)`; Rust's `ExecuteOptions.preconditions` |
+| Repositories | TypeScript's `updateOne(id, update, { preconditions })`, `deleteOne(id, { preconditions })`, `restore(id, patch, { preconditions })`; Go's `orm.WithPreconditions(ctx, ...)`; Rust's `ExecuteOptions.preconditions` |
 
 It is a member of the body rather than a header, so an SDK's call and an
 MCP tool carry it as any other member, and the build refuses a parameter
@@ -5085,8 +5162,11 @@ names the members whose field holds no value, so
 `{ "match": { "owner": "...", "rank": null } }` keeps the owner's
 accounts that have no rank, and leaving `rank` out keeps them whatever
 their rank. A Go and a TypeScript server hand the core a body's null; a
-Rust server's input types hold an optional member as an `Option`, which
-reads a null as absent, so it answers as if the member were left out.
+Rust server's input types hold a member of `match` as an `Option`, which
+reads a null as absent, so it answers as if the member were left out. A
+parameter of the operation itself that takes null, such as the `parent` of
+[Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo`, reaches the
+core as null on every server.
 `pick`'s `key` is the
 member's key as its routes take it, a UUID in base62. The SDK methods
 and MCP tools follow the use: `sdk.account.pool.pick({ match: { owner }

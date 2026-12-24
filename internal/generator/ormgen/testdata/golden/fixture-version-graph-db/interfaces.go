@@ -350,6 +350,8 @@ type RecipeRefRepositoryInterface interface {
 	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *RecipeRefFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *RecipeRefUpdate) (*types.RecipeRef, error)
+	RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *RecipeRefUpdate) (*types.RecipeRef, error)
 }
 
 // ReadOnlyRecipeReleaseRepositoryInterface is the reads of RecipeReleaseRepositoryInterface (D150).
@@ -1764,6 +1766,14 @@ func (r *NoOpRecipeRefRepository) DeleteMany(_ context.Context, _ *RecipeRefFilt
 
 func (r *NoOpRecipeRefRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpRecipeRefRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *RecipeRefUpdate) (*types.RecipeRef, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpRecipeRefRepository) RestoreIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *RecipeRefUpdate) (*types.RecipeRef, error) {
+	return nil, ErrNotFound
 }
 
 func (db *NoOpDatabase) GetRecipeReleaseRepository() RecipeReleaseRepositoryInterface {

@@ -1,6 +1,6 @@
 # Table behaviors and bundles
 
-Read this when declaring stateful behaviors on DB tables (`Workflow`, `Timers`, `Reactions`, `Constants`, `StateRules`, `Approvals`, `Lease`, `Retries`, `Presence`, `Budget`, `Seats`, `Reconcile`, `Schedules`, `Pool`, `Rollups`, `Dependencies`, `Blueprint`, `Numbering`, `Revisions`, `Comments`, `Moderation`, `Collaborative`, `Derived`, `Provenance`, commerce behaviors, or custom `@declaresBehavior`). `superschematic catalog behaviors` prints the configs of the behaviors a General schema composes with `@behavior`; the table-only ones (`Seats`, `Schedules`, `Pool`, `Reconcile`, `Moderation`, `Collaborative`, the bundles) are types in `superschematic catalog decorators` (`grep -n 'type Seats<'`).
+Read this when declaring stateful behaviors on DB tables (`Workflow`, `Timers`, `Reactions`, `Constants`, `StateRules`, `Approvals`, `Lease`, `Retries`, `Presence`, `Budget`, `Seats`, `Reconcile`, `Schedules`, `Pool`, `Rollups`, `Dependencies`, `Blueprint`, `Tree`, `Numbering`, `Revisions`, `Comments`, `Moderation`, `Collaborative`, `Derived`, `Provenance`, commerce behaviors, or custom `@declaresBehavior`). `superschematic catalog behaviors` prints the configs of the behaviors a General schema composes with `@behavior`; the table-only ones (`Seats`, `Schedules`, `Pool`, `Tree`, `Reconcile`, `Moderation`, `Collaborative`, the bundles) are types in `superschematic catalog decorators` (`grep -n 'type Seats<'`).
 
 ## Core wiring rules
 
@@ -27,6 +27,7 @@ Read this when declaring stateful behaviors on DB tables (`Workflow`, `Timers`, 
   - `Retries`: class backoff (`retryAt` -> `backing_off`), `then`, `window`, `keyField` (never `version`), `resultField`.
   - `Presence`: `principalField`, `ttlByState`, `onMissed`, `releaseLeases` (give worker the target Lease's `overridePermission`).
   - `Budget`: `hourly`/`daily`/`weekly`/`monthly`/`{ everyMs }`, rolling windows, relational `scope`, `observe(...)` for external meters; a meter's `limitField` holds its limit, which `setLimit` writes for a caller with `limitPermission` (#1064).
+- **`Tree` (`guides/tree/`, #1360):** `implements Tree<Page, { parent: "parent", order: "rank", label: "title", trash: { purgeAfterDays: 30 } }>` on a table with `parent: Nullable<Relation<Page, { onDelete: "SET NULL" }>>` (`onDelete` is needed only with `deletedAt`): no cycles, `maxDepth`; a delete takes the rows below along, a restore brings back what it took; `tree.moveTo`, `ancestors`, `subtree`, `copy`. `order` is an `Ordered<{ within: "parent" }>` field. Prefer it to a hand-written recursive query.
 - **`Seats`:** named row roles (`take`, `assign`, `max`, `onFull: "displace"`, `fromField` frozen via `Constants`); referenced as `seat:<name>` in `by`.
 - **Bundles (D103):** prefer `Reservation`, `Barrier`, `Mailbox`, or `Assignment` over wiring parts manually; do not also declare expanded parts.
 

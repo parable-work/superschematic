@@ -16,7 +16,9 @@
 //! layout's `live`) serves its live rows alone, as the compiled adapter
 //! does: a delete stamps the row's `deletedAt` with the database's clock
 //! and moves its version, keeping its sub-table rows, and reaches no row
-//! through a foreign key, which an update does not fire.
+//! through a foreign key, which an update does not fire. A restore clears the
+//! stamp and a purge removes the row for good (#1360); only these two and the
+//! reads that ask for deleted rows reach one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -31,7 +33,7 @@ use superschematic_rules_handler::document::{Field, Kind};
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
     Armed, Declarations, DueDeadline, HeldSubRow, QueuedChange, QueuedEvent, Store, StoreAnswer,
-    StoreRead, StoreWrite, StoredRow, Unit, Version,
+    StoreRead, StoreWrite, StoredRow, Unit, Version, WalkedRow,
 };
 
 use crate::conn::Conn;
@@ -71,6 +73,9 @@ pub struct RuntimeStore {
     /// number's queue table and message id.
     queued: BTreeMap<i64, (String, Value)>,
     next_seq: i64,
+    /// The time the unit being applied stamps its deletes with, once one has
+    /// asked: one time for every row a command deletes (#1360).
+    stamp: Option<Value>,
     rests: Rests,
     /// The record whose searchable tables were read for rows with no index
     /// row, by when it was written, and those of them that hold none left.
@@ -172,6 +177,7 @@ impl RuntimeStore {
             types: Arc::new(Types::default()),
             queued: BTreeMap::new(),
             next_seq: 0,
+            stamp: None,
             rests: Rests::default(),
             indexed: (String::new(), BTreeSet::new()),
             bucket: None,
@@ -573,6 +579,73 @@ impl RuntimeStore {
             .transpose()
     }
 
+    /// A row a delete kept, by its id (#1360).
+    fn kept(&mut self, served: &Served, id: &str) -> Result<Option<StoredRow>, Refusal> {
+        let Some(live) = Self::live_column(served).map(str::to_owned) else {
+            return Ok(None);
+        };
+        let key = Self::key(served, id)?;
+        let rows = select_rows(
+            &mut self.db,
+            &served.table.table,
+            &[(&served.table.key.column, key)],
+        )?;
+        rows.iter()
+            .find(|row| row.get(&live).is_some_and(|at| !at.is_null()))
+            .map(|row| self.stored_row(served, row))
+            .transpose()
+    }
+
+    /// The rows a walk reaches, nearest first (#1360).
+    fn walked(
+        &mut self,
+        served: &Served,
+        walk: &query::Walk<'_>,
+    ) -> Result<Vec<WalkedRow>, Refusal> {
+        let Some((sql, params)) = query::walk(served, walk, self.dialect())? else {
+            return Ok(Vec::new());
+        };
+        let rows = self.db.query(&sql, &params)?;
+        rows.iter()
+            .map(|row| {
+                let depth = row
+                    .get(query::WALK_DEPTH)
+                    .and_then(Value::as_i64)
+                    .and_then(|depth| u32::try_from(depth).ok())
+                    .ok_or_else(|| {
+                        internal(format!("a walk of {} read no distance", served.table.table))
+                    })?;
+                Ok(WalkedRow {
+                    depth,
+                    row: self.stored_row(served, row)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The time a unit's deletes are stamped with: the database's clock, read
+    /// once, since SQLite's is each statement's own and a delete of many rows
+    /// would stamp them apart.
+    fn stamped(&mut self) -> Result<Value, Refusal> {
+        if let Some(stamp) = &self.stamp {
+            return Ok(stamp.clone());
+        }
+        let rows = self.db.query(
+            match self.dialect() {
+                Dialect::Sqlite => "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS at",
+                Dialect::Postgres => "SELECT to_json(now()) #>> '{}' AS at",
+            },
+            &[],
+        )?;
+        let stamp = rows
+            .first()
+            .and_then(|row| row.get("at"))
+            .cloned()
+            .ok_or_else(|| internal("the database read no time".to_owned()))?;
+        self.stamp = Some(stamp.clone());
+        Ok(stamp)
+    }
+
     /// Whether the table holds a row of the id, live or not.
     fn holds(&mut self, served: &Served, id: &str) -> Result<bool, Refusal> {
         let key = Self::key(served, id)?;
@@ -868,6 +941,47 @@ impl RuntimeStore {
         Ok(())
     }
 
+    // hold_kept holds a write of a deleted row to the row being one at the
+    // version its command read (#1360).
+    fn hold_kept(&mut self, served: &Served, id: &str, expected: i64) -> Result<(), Stop> {
+        match self.kept(served, id)? {
+            Some(row) if row.version == expected => Ok(()),
+            _ => Err(Stop::Moved),
+        }
+    }
+
+    // owned_columns is the columns of the owned fields a write names, each
+    // with its value, a null clearing it.
+    fn owned_columns(
+        served: &Served,
+        owned: &BTreeMap<String, Map<String, Value>>,
+        dialect: Dialect,
+    ) -> Result<Map<String, Value>, Refusal> {
+        let mut columns = Map::new();
+        for (use_id, fields) in owned {
+            for (name, value) in fields {
+                let field = served
+                    .table
+                    .uses
+                    .iter()
+                    .find(|used| used.id == *use_id)
+                    .and_then(|used| used.fields.iter().find(|field| field.name == *name))
+                    .ok_or_else(|| {
+                        internal(format!(
+                            "{}'s use {use_id} has no owned field {name} in its layout",
+                            served.table.type_name
+                        ))
+                    })?;
+                let what = format!("{}.{}", served.table.type_name, field.column.field);
+                columns.insert(
+                    field.column.column.clone(),
+                    core_to_column(&field.column, value, dialect, &what)?,
+                );
+            }
+        }
+        Ok(columns)
+    }
+
     fn one(changed: u64) -> Result<(), Stop> {
         if changed == 1 {
             Ok(())
@@ -950,7 +1064,11 @@ impl RuntimeStore {
                 }
             }
             StoreWrite::Delete {
-                type_name, id, by, ..
+                type_name,
+                id,
+                by,
+                owned,
+                ..
             } => {
                 let served = types.get(type_name)?;
                 let key = Self::key(served, id)?;
@@ -963,43 +1081,30 @@ impl RuntimeStore {
                         if let Some(queue) = &served.table.deadlines {
                             delete_rows(&mut self.db, &queue.table, &[(&queue.row_key, key.clone())])?;
                         }
-                        let stamp = match dialect {
-                            Dialect::Sqlite => "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-                            Dialect::Postgres => "now()",
-                        };
-                        let mut params: Vec<Value> = Vec::new();
-                        let mut sets = vec![format!("{} = {stamp}", quote(live))];
+                        // The stamp and what the delete's behaviors note on
+                        // the row (#1360) are one write, so the table's
+                        // change trigger hears one delete.
+                        let mut set = Self::owned_columns(served, owned, dialect)?;
+                        set.insert(live.to_owned(), self.stamped()?);
                         if let Some(actor) = by.as_deref() {
                             if let Some((field, col)) =
                                 served.own.iter().find(|(f, _)| f.name == "deletedBy")
                             {
                                 let what = format!("{}.deletedBy", served.table.type_name);
-                                if let Some(val) = stamp_actor(field, actor, dialect, &what)? {
-                                    params.push(val);
-                                    let bound = match (dialect, &field.kind) {
-                                        (Dialect::Postgres, Kind::Uuid) => {
-                                            format!("{}::uuid", placeholder(dialect, params.len()))
-                                        }
-                                        _ => placeholder(dialect, params.len()),
-                                    };
-                                    sets.push(format!("{} = {bound}", quote(&col.column)));
+                                if let Some(value) = stamp_actor(field, actor, dialect, &what)? {
+                                    set.insert(col.column.clone(), value);
                                 }
                             }
                         }
-                        if !served.table.version.is_empty() {
-                            sets.push(format!("{v} = {v} + 1", v = quote(&served.table.version)));
-                        }
-                        params.push(key);
-                        self.db.execute(
-                            &format!(
-                                "UPDATE {} SET {} WHERE {} = {} AND {} IS NULL",
-                                quote(&served.table.table),
-                                sets.join(", "),
-                                quote(&served.table.key.column),
-                                placeholder(dialect, params.len()),
-                                quote(live)
-                            ),
-                            &params,
+                        let bump = (!served.table.version.is_empty())
+                            .then_some(served.table.version.as_str());
+                        update_live(
+                            &mut self.db,
+                            &served.table.table,
+                            &set,
+                            bump,
+                            &[(&served.table.key.column, key)],
+                            Some(live),
                         )?;
                     }
                     None => {
@@ -1012,16 +1117,74 @@ impl RuntimeStore {
                     }
                 }
             }
-            StoreWrite::Gone { type_name, id } => {
+            // A delete reaches no row twice, so the row is at the version the
+            // command read unless another writer moved it: a restore and a
+            // purge are held to it, and to the row being deleted (#1360).
+            StoreWrite::Restore {
+                type_name,
+                id,
+                expected,
+                data,
+                owned,
+            } => {
+                let served = types.get(type_name)?;
+                self.hold_kept(served, id, *expected)?;
+                let set = self.row_columns(served, data, owned, true)?;
+                let bump = (!served.table.version.is_empty()).then_some(served.table.version.as_str());
+                Self::one(update_rows(
+                    &mut self.db,
+                    &served.table.table,
+                    &set,
+                    bump,
+                    &[(&served.table.key.column, Self::key(served, id)?)],
+                )?)?;
+            }
+            StoreWrite::Purge {
+                type_name,
+                id,
+                expected,
+            } => {
+                let served = types.get(type_name)?;
+                self.hold_kept(served, id, *expected)?;
+                self.drop_row(served, id)?;
+                Self::one(delete_rows(
+                    &mut self.db,
+                    &served.table.table,
+                    &[(&served.table.key.column, Self::key(served, id)?)],
+                )?)?;
+            }
+            StoreWrite::Gone {
+                type_name,
+                id,
+                keeps,
+            } => {
                 // Its deadlines go unless a live row of the id is there, and
-                // its sub-table rows unless any row is, as the adapter's.
+                // its sub-table rows unless any row is, as the adapter's. The
+                // deadlines that purge a row a delete kept stay (#1360).
                 if let Ok(served) = types.get(type_name) {
                     if !self.holds(served, id)? {
                         self.drop_row(served, id)?;
                     } else if self.row_of(served, id)?.is_none() {
                         if let Some(queue) = &served.table.deadlines {
-                            let key = Self::key(served, id)?;
-                            delete_rows(&mut self.db, &queue.table, &[(&queue.row_key, key)])?;
+                            let mut params = vec![Self::key(served, id)?];
+                            let mut clear = format!(
+                                "DELETE FROM {} WHERE {} = {}",
+                                quote(&queue.table),
+                                quote(&queue.row_key),
+                                placeholder(dialect, 1)
+                            );
+                            for kept in keeps {
+                                params.push(Value::String(kept.use_id.clone()));
+                                params.push(Value::String(kept.name.clone()));
+                                clear.push_str(&format!(
+                                    " AND NOT ({} = {} AND {} = {})",
+                                    quote(&queue.use_id),
+                                    placeholder(dialect, params.len() - 1),
+                                    quote(&queue.name),
+                                    placeholder(dialect, params.len())
+                                ));
+                            }
+                            self.db.execute(&clear, &params)?;
                         }
                     }
                 }
@@ -1758,6 +1921,57 @@ impl Store for RuntimeStore {
                 Some(served) => StoreAnswer::Row(self.row_of(served, id)?),
                 None => StoreAnswer::Row(None),
             },
+            StoreRead::Deleted { type_name, id } => match types.types.get(type_name) {
+                Some(served) => StoreAnswer::Row(self.kept(served, id)?),
+                None => StoreAnswer::Row(None),
+            },
+            StoreRead::Above {
+                type_name,
+                field,
+                key,
+                depth,
+                reader,
+            } => match types.types.get(type_name) {
+                Some(served) => StoreAnswer::Walked(self.walked(
+                    served,
+                    &query::Walk {
+                        field,
+                        key,
+                        depth: *depth,
+                        reader: reader.as_ref(),
+                        below: None,
+                    },
+                )?),
+                None => StoreAnswer::Walked(Vec::new()),
+            },
+            StoreRead::Below {
+                type_name,
+                field,
+                key,
+                depth,
+                after,
+                limit,
+                reader,
+                write,
+                deleted,
+            } => match types.types.get(type_name) {
+                Some(served) => StoreAnswer::Walked(self.walked(
+                    served,
+                    &query::Walk {
+                        field,
+                        key,
+                        depth: *depth,
+                        reader: reader.as_ref(),
+                        below: Some(query::Below {
+                            after: after.as_ref(),
+                            limit: *limit,
+                            write: *write,
+                            deleted: *deleted,
+                        }),
+                    },
+                )?),
+                None => StoreAnswer::Walked(Vec::new()),
+            },
             StoreRead::Rows { type_name } => match types.types.get(type_name) {
                 Some(served) => StoreAnswer::Rows(self.rows(served)?),
                 None => StoreAnswer::Rows(Vec::new()),
@@ -1809,6 +2023,7 @@ impl Store for RuntimeStore {
                 cursor,
                 limit,
                 reader,
+                deleted,
             } => {
                 let served = types.get(type_name)?;
                 let page = query::page(
@@ -1817,6 +2032,7 @@ impl Store for RuntimeStore {
                     self.dialect(),
                     (filter, sort, cursor.as_deref(), *limit),
                     reader.as_ref(),
+                    *deleted,
                 )?;
                 let rows = self.queried(served, Some(page))?;
                 StoreAnswer::Rows(query::sorted(&served.model, sort, rows)?)
@@ -1984,6 +2200,7 @@ impl Store for RuntimeStore {
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
         let types = self.types.clone();
+        self.stamp = None;
         self.db.batch("SAVEPOINT runtime_unit")?;
         for write in &unit.writes {
             if let Err(stop) = self.apply_one(&types, write) {

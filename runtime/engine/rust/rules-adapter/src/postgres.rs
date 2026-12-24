@@ -17,6 +17,7 @@
 //! object's JSON into a `JSONB`); a row's columns read as `to_jsonb`'s
 //! JSON, whatever their types, and its version as the integer it is.
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 
 use serde_json::{Map, Value};
@@ -193,6 +194,33 @@ pub async fn run_delete<C: GenericClient + Sync>(
     options: &ExecuteOptions,
 ) -> Result<(), Error> {
     run::run_delete(host, &PgStore { client }, type_name, key, caller, options).await
+}
+
+/// Restores a soft-deleted row through the core (#1360), its uses' guards
+/// run, with a merge patch of its own fields and the rows its uses bring back
+/// with it. The options' `restore` names the columns of the delete's stamp to
+/// clear beside the live one, and `own_columns` encodes the patch, as an
+/// update's does. A key that holds no soft-deleted row is the core's
+/// `not_found`.
+pub async fn run_restore<C: GenericClient + Sync>(
+    host: &Host<'_>,
+    client: &C,
+    type_name: &str,
+    key: &str,
+    patch: Map<String, Value>,
+    caller: Caller,
+    options: &ExecuteOptions,
+) -> Result<(), Error> {
+    run::run_restore(
+        host,
+        &PgStore { client },
+        type_name,
+        key,
+        patch,
+        caller,
+        options,
+    )
+    .await
 }
 
 /// Runs a create of a row through the core to its change set and applies
@@ -375,7 +403,11 @@ pub(crate) struct PgStore<'c, C> {
 }
 
 impl<C: GenericClient + Sync> PgStore<'_, C> {
-    async fn applied(&self, statement: &Statement) -> Result<bool, tokio_postgres::Error> {
+    async fn applied(
+        &self,
+        statement: &Statement,
+        prepared: Option<&tokio_postgres::Statement>,
+    ) -> Result<bool, tokio_postgres::Error> {
         let values = texts(&statement.values);
         let params = params(&values);
         if statement.check {
@@ -383,8 +415,34 @@ impl<C: GenericClient + Sync> PgStore<'_, C> {
             let row = self.client.query_one(&text, &params).await?;
             return Ok(row.try_get::<_, Option<bool>>(0)? == Some(true));
         }
-        let changed = self.client.execute(&statement.text, &params).await?;
+        let changed = match prepared {
+            Some(prepared) => self.client.execute(prepared, &params).await?,
+            None => self.client.execute(&statement.text, &params).await?,
+        };
         Ok(statement.expect.is_none_or(|expect| changed == expect))
+    }
+
+    /// Runs a unit's statements in order; false at the first that changed
+    /// another number of rows than it expects, or whose check does not hold.
+    /// A write whose text the unit has more than once, as a delete that takes
+    /// a thousand rows along has, is prepared once (#1360).
+    async fn unit(&self, statements: &[Statement]) -> Result<bool, tokio_postgres::Error> {
+        let mut times: HashMap<&str, usize> = HashMap::new();
+        for statement in statements.iter().filter(|statement| !statement.check) {
+            *times.entry(&statement.text).or_default() += 1;
+        }
+        let mut prepared: HashMap<&str, tokio_postgres::Statement> = HashMap::new();
+        for statement in statements {
+            let text = statement.text.as_str();
+            let again = times.get(text).is_some_and(|times| *times > 1);
+            if again && !prepared.contains_key(text) {
+                prepared.insert(text, self.client.prepare(text).await?);
+            }
+            if !self.applied(statement, prepared.get(text)).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Rolls a unit back to its savepoint and releases it. A rollback that
@@ -423,17 +481,15 @@ impl<C: GenericClient + Sync> Store for PgStore<'_, C> {
         self.client
             .batch_execute(&format!("SAVEPOINT {APPLY_SAVEPOINT}"))
             .await?;
-        for statement in statements {
-            match self.applied(statement).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.undo().await;
-                    return Ok(false);
-                }
-                Err(error) => {
-                    self.undo().await;
-                    return Err(error.into());
-                }
+        match self.unit(statements).await {
+            Ok(true) => {}
+            Ok(false) => {
+                self.undo().await;
+                return Ok(false);
+            }
+            Err(error) => {
+                self.undo().await;
+                return Err(error.into());
             }
         }
         self.client

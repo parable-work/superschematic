@@ -322,7 +322,8 @@ pub mod rules {
             })
     }
     /// Attaches the repository session's tenant scope (#923) and per-caller
-    /// read filter (`@audience` and row access grants) to `host`.
+    /// read and write filters (`@audience` and row access grants, #1360) to
+    /// `host`.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     fn configure_host<'a>(
         mut host: adapter::Host<'a>,
@@ -335,10 +336,15 @@ pub mod rules {
             host = host.with_tenant_bypass();
         }
         if session.access.is_some() {
-            host = host.with_read_filter(move |type_name, offset| {
-                orm::access_read_filter(definition, session, type_name, offset)
-                    .map_err(|err| err.to_string())
-            });
+            host = host
+                .with_read_filter(move |type_name, offset| {
+                    orm::access_read_filter(definition, session, type_name, offset)
+                        .map_err(|err| err.to_string())
+                })
+                .with_write_filter(move |type_name, offset| {
+                    orm::access_write_filter(definition, session, type_name, offset)
+                        .map_err(|err| err.to_string())
+                });
         }
         host
     }
@@ -472,6 +478,9 @@ pub mod rules {
 
     /// The core's refusal, or the adapter's own, as a repository's error.
     pub(super) fn refused(refusal: adapter::Refusal) -> orm::Error {
+        if refusal.class == adapter::VERSION_CONFLICT {
+            return orm::Error::VersionConflict(refusal.message);
+        }
         orm::Error::refused(
             refusal.code.as_str(),
             refusal.status,
@@ -858,6 +867,43 @@ pub mod postgres {
             })
         }
 
+        fn restore<'a>(
+            &'a self,
+            client: &'a C,
+            restore: orm::CoreRestore<'a>,
+        ) -> orm::postgres::CoreFuture<'a, ()> {
+            Box::pin(async move {
+                let table = restore.table;
+                let transaction = orm::postgres::core_transaction(client, table)?;
+                let own_columns = orm::postgres::core_columns(client, table, &restore.columns).await?;
+                let options = adapter::ExecuteOptions {
+                    own_columns: Some(own_columns),
+                    now_columns: restore.now,
+                    restore: adapter::RestoreColumns {
+                        clear: restore.clear,
+                        stamp: orm::postgres::core_columns(client, table, &restore.stamps).await?,
+                    },
+                    expected_version: restore.expected_version,
+                    preconditions: restore.preconditions.cloned().unwrap_or_default(),
+                    ..Default::default()
+                };
+                let patch = rules::own(table, &restore.fields)?;
+                let host = rules::postgres_host(restore.session)?;
+                let caller = rules::caller(restore.caller);
+                adapter::postgres::run_restore(
+                    &host,
+                    transaction,
+                    &table.name,
+                    &restore.key,
+                    patch,
+                    caller,
+                    &options,
+                )
+                .await
+                .map_err(|err| failed(table, err))
+            })
+        }
+
         fn operation<'a>(
             &'a self,
             client: &'a C,
@@ -866,9 +912,11 @@ pub mod postgres {
             Box::pin(async move {
                 let table = operation.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
-                let own_columns = orm::postgres::core_columns(client, table, &operation.columns).await?;
+                let created_columns = orm::postgres::core_columns(client, table, &operation.created_columns).await?;
                 let options = adapter::ExecuteOptions {
-                    own_columns: Some(own_columns),
+                    own_columns: Some(operation.own_columns(&created_columns)),
+                    created_columns,
+                    created: Some(operation.created),
                     now_columns: operation.now,
                     preconditions: operation.preconditions.cloned().unwrap_or_default(),
                     ..Default::default()
@@ -1553,14 +1601,48 @@ pub mod sqlite {
                 .map_err(|err| failed(table, err))
         }
 
+        fn restore(
+            &self,
+            connection: &rusqlite::Connection,
+            restore: orm::CoreRestore<'_>,
+        ) -> Result<(), orm::Error> {
+            let table = restore.table;
+            let options = adapter::ExecuteOptions {
+                own_columns: Some(orm::sqlite::core_columns(table, &restore.columns)?),
+                now_columns: restore.now,
+                restore: adapter::RestoreColumns {
+                    clear: restore.clear,
+                    stamp: orm::sqlite::core_columns(table, &restore.stamps)?,
+                },
+                expected_version: restore.expected_version,
+                preconditions: restore.preconditions.cloned().unwrap_or_default(),
+                ..Default::default()
+            };
+            let patch = rules::own(table, &restore.fields)?;
+            let caller = rules::caller(restore.caller);
+            adapter::sqlite::run_restore(
+                &rules::host(restore.session)?,
+                connection,
+                &table.name,
+                &restore.key,
+                patch,
+                caller,
+                &options,
+            )
+            .map_err(|err| failed(table, err))
+        }
+
         fn operation(
             &self,
             connection: &rusqlite::Connection,
             operation: orm::CoreOperation<'_>,
         ) -> Result<orm::Value, orm::Error> {
             let table = operation.table;
+            let created_columns = orm::sqlite::core_columns(table, &operation.created_columns)?;
             let options = adapter::ExecuteOptions {
-                own_columns: Some(orm::sqlite::core_columns(table, &operation.columns)?),
+                own_columns: Some(operation.own_columns(&created_columns)),
+                created_columns,
+                created: Some(operation.created),
                 now_columns: operation.now,
                 preconditions: operation.preconditions.cloned().unwrap_or_default(),
                 ..Default::default()

@@ -12,9 +12,12 @@
 //! seat's rows and a lowered max; a take on a leased row; and `by` naming a
 //! seat on a Workflow transition, read through Seats' own rule.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{
     Behavior, Caller, ConfigError, ConfigTarget, Declaration, FieldSpec, GuardRequest, Hook,
     Outcome, TableDecl, TypeSpec, UseSpec, Veto, View,
@@ -1320,4 +1323,55 @@ fn a_transitions_by_seat_is_held_through_seats_rule() {
     let (code, details) = veto_of(transition(&mut host, &closer, "done"));
     assert_eq!(code, "not_principal");
     assert_eq!(details["by"], json!(["seat:accountable"]));
+}
+
+/// A row keeps its seats while it is deleted, and a restore's patch of a
+/// field that seats is an update of it (#1360): the subject it names takes
+/// the seat, and the one a displacing seat held leaves.
+#[test]
+fn a_restores_patch_seats_as_an_update_does() {
+    let seat = |on_full| {
+        json!({"seats": {
+            "responsible": {"fromField": "agent", "max": 1, "onFull": on_full, "take": "problems.work"}
+        }})
+    };
+    let mut host = Soft::new(core(), [problem(seat("displace"))]);
+    host.create("Problem", &alice(), 1, "p1", json!({"title": "Flaky"}))
+        .unwrap();
+    let worker = caller("wren", &["problems.work"]);
+    host.call(
+        "Problem",
+        &worker,
+        2,
+        "p1",
+        "Seats.takeSeat",
+        json!({"seat": "responsible"}),
+    )
+    .unwrap();
+    let seated = |host: &Soft| host.sub_rows("Problem", "p1", "Seats", "occupants").len();
+    host.delete("Problem", &alice(), 3, "p1").unwrap();
+    host.restore("Problem", &alice(), 4, "p1", json!({"title": "Still"}))
+        .unwrap();
+    assert_eq!(seated(&host), 1);
+    host.delete("Problem", &alice(), 5, "p1").unwrap();
+    host.restore("Problem", &alice(), 6, "p1", json!({"agent": "otto"}))
+        .unwrap();
+    assert_eq!(seated(&host), 0);
+
+    let mut host = Soft::new(core(), [problem(seat("refuse"))]);
+    host.create("Problem", &alice(), 1, "p1", json!({}))
+        .unwrap();
+    host.call(
+        "Problem",
+        &worker,
+        2,
+        "p1",
+        "Seats.takeSeat",
+        json!({"seat": "responsible"}),
+    )
+    .unwrap();
+    host.delete("Problem", &alice(), 3, "p1").unwrap();
+    let (code, _) =
+        soft::vetoed(host.restore("Problem", &alice(), 4, "p1", json!({"agent": "otto"})));
+    assert_eq!(code, "seat_full");
 }

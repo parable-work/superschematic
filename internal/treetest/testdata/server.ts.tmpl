@@ -1,0 +1,95 @@
+/*
+The generated TypeScript API {{ .API }} as a server treetest drives (#1360),
+in the API's package. It serves /_sql, which runs raw SQL on the database's
+own connection, and /_start, after which it serves the API and runs its
+behavior workers. It prints the port it listens on.
+*/
+import { Hono } from 'hono';
+import { createLogger, type Principal, type RequestContext } from '@superschematic/http-runtime';
+import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
+import { runWorker, type WorkerQueue } from '@superschematic/http-runtime/worker';
+{{- if .SQLite }}
+import { Database } from 'bun:sqlite';
+import { openSqlite } from '@superschematic/http-runtime/sqlite';
+import { createOrm } from '@schemas/{{ .DB }}-types/orm/sqlite';
+{{- else }}
+import pg from 'pg';
+import { createOrm } from '@schemas/{{ .DB }}-types/orm';
+{{- end }}
+import { buildRouter{{ range .Workers }}, {{ lower . }}Queues{{ end }} } from './index';
+
+const env = process.env as Record<string, string>;
+
+/** Reads a request's caller from its Authorization header, a user as <subject>~<permissions>. */
+const authenticate = async (ctx: RequestContext): Promise<Principal | null> => {
+  const [subject, held = ''] = (ctx.headers.get('authorization') ?? '').slice('Bearer '.length).split('~');
+  return subject ? { subject, kind: 'user', permissions: held.split(',').filter(Boolean) } : null;
+};
+
+const tenants = new Map(env.TENANTS!.split(',').map(entry => entry.split('=') as [string, string]));
+
+function start(): Hono {
+{{- if .SQLite }}
+  const db = openSqlite(env.SQLITE_FILE!);
+{{- else }}
+  const db = new pg.Pool({ connectionString: env.APP_DSN, max: 6 });
+{{- end }}
+  const orm = createOrm(db);
+  const app = new Hono();
+  const options = { authenticate, orm, logger: createLogger(), tenancy: { lookupHost: (host: string) => tenants.get(host) ?? null } };
+  app.route('/', buildRouter({}, options as never));
+  app.notFound(notFoundHandler());
+  app.onError(errorHandler());
+  const queues: WorkerQueue[] = [{{ range $i, $w := .Workers }}{{ if $i }}, {{ end }}...{{ lower $w }}Queues(db, orm){{ end }}];
+  for (const queue of queues) void runWorker(queue, { signal: new AbortController().signal, concurrency: 2, idleMs: 50 });
+  return app;
+}
+
+{{- if .SQLite }}
+
+let raw: Database | undefined;
+
+async function sql(text: string, read: boolean): Promise<string[]> {
+  if (!raw) {
+    raw = new Database(env.SQLITE_FILE!, { create: true });
+    raw.run('PRAGMA journal_mode = WAL');
+    raw.run('PRAGMA busy_timeout = 10000');
+    raw.run('PRAGMA foreign_keys = ON');
+  }
+  if (read) return raw.query(text).values().map(row => String(row[0]));
+  raw.exec(text);
+  return [];
+}
+{{- else }}
+
+const admin = new pg.Pool({ connectionString: env.ADMIN_DSN, max: 1 });
+
+async function sql(text: string, read: boolean): Promise<string[]> {
+  const result = await admin.query({ text, rowMode: 'array' });
+  return read ? result.rows.map(row => String(row[0])) : [];
+}
+{{- end }}
+
+let app: Hono | undefined;
+const server = Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  idleTimeout: 120,
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    try {
+      if (path === '/_sql') {
+        const asked = (await request.json()) as { sql: string; read: boolean };
+        return Response.json(await sql(asked.sql, asked.read));
+      }
+      if (path === '/_start') {
+        app = start();
+        return Response.json([]);
+      }
+    } catch (error) {
+      return new Response(String(error), { status: 500 });
+    }
+    return app!.fetch(request);
+  },
+});
+console.log(`port ${server.port}`);

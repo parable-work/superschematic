@@ -1386,6 +1386,17 @@ impl<C: PgClient> StoreRepository<'_, C> {
         on_table!(self, true, |r| r.delete_one(key, options))
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members, and answers it (#1042, #1360).
+    pub async fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        on_table!(self, true, |r| r.restore(key, patch, options))
+    }
+
     /// Removes the row whose key is `key`, deleted or not.
     pub async fn hard_delete_one(&self, key: &Value) -> Result<(), Error> {
         on_table!(self, true, |r| r.hard_delete_one(key))

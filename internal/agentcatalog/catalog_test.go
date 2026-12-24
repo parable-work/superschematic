@@ -71,7 +71,7 @@ func TestEveryDecoratorIsListed(t *testing.T) {
 
 // Every behavior @behavior composes is listed, and one the behaviors' core
 // alone implements (Seats, Reconcile, Schedules, Pool, D104, Recurrence,
-// D152, and Aliased, D147) is not: only a table composes it. One D103
+// D152, Aliased, D147, and Tree, #1360) is not: only a table composes it. One D103
 // folds into a schema feature (Links, Search, Queue and Branches) is no
 // registered behavior since the engine went (D103, #587).
 func TestEveryBehaviorIsListed(t *testing.T) {
@@ -92,8 +92,8 @@ func TestEveryBehaviorIsListed(t *testing.T) {
 			t.Errorf("behavior %s has no entry", beh.Name)
 		}
 	}
-	if coreOnly != 14 {
-		t.Errorf("%d behaviors only a table composes, want Seats, Reconcile, Schedules, Pool, Recurrence, Aliased, Moderation, Collaborative, ServiceClock, Checklist, Evidence, Waitlist, EffectiveDates and ExternalAction", coreOnly)
+	if coreOnly != 15 {
+		t.Errorf("%d behaviors only a table composes, want Seats, Reconcile, Schedules, Pool, Recurrence, Aliased, Moderation, Collaborative, ServiceClock, Checklist, Evidence, Waitlist, EffectiveDates, ExternalAction and Tree", coreOnly)
 	}
 	if folded != 0 {
 		t.Errorf("%d folded behaviors registered, want none", folded)
@@ -141,7 +141,8 @@ func TestNamespaceOperationsAndAsksReadAreListed(t *testing.T) {
 	closed := `"paramsSchema": {"type": "object", "additionalProperties": false}, "resultSchema": true`
 	chat := json.RawMessage(`{"name": "Chatter", "operations": [
 		{"name": "inbox", "description": "The caller's mentions.", "scope": "namespace", ` + closed + `},
-		{"name": "markRead", "writes": true, "beside": true, "log": false, "asks": "read", ` + closed + `}
+		{"name": "markRead", "writes": true, "beside": true, "log": false, "asks": "read", ` + closed + `},
+		{"name": "print", "writes": true, "beside": true, "creates": true, ` + closed + `}
 	]}`)
 	if err := reg.RegisterBehavior(registry.BehaviorSpec{Declaration: chat}); err != nil {
 		t.Fatal(err)
@@ -152,7 +153,8 @@ func TestNamespaceOperationsAndAsksReadAreListed(t *testing.T) {
 	catalog := render(t, Behaviors, reg)
 	want := "\nOperations:\n\n" +
 		"- `inbox` (reads, across the namespace's schemas, called by the behavior's name): The caller's mentions.\n" +
-		"- `markRead` (writes, on an instance, beside the instance, no event, asks read)\n"
+		"- `markRead` (writes, on an instance, beside the instance, no event, asks read)\n" +
+		"- `print` (writes, on an instance, beside the instance, creates rows)\n"
 	if !strings.Contains(catalog, want) {
 		t.Errorf("Chatter's entry lacks its operations:\n%s", catalog[strings.Index(catalog, "## `Chatter`"):])
 	}

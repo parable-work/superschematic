@@ -354,6 +354,7 @@ pub(crate) fn publish(
         }
         if discarded.contains(&(type_name.to_owned(), row.id.clone())) {
             writes.push(StoreWrite::Delete {
+                owned: BTreeMap::new(),
                 type_name: type_name.to_owned(),
                 id: row.id.clone(),
                 expected: None,

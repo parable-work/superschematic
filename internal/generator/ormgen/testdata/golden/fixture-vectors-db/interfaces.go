@@ -39,6 +39,7 @@ type ChunkRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *ChunkFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *ChunkUpdate) (*types.Chunk, error)
 	Reencrypt(ctx context.Context, batch int) (int, error)
 	Nearest(ctx context.Context, field ChunkVectorField, vector types.EmbeddingVector, opts *ChunkNearestOptions) ([]ChunkNeighbour, error)
 }
@@ -101,6 +102,7 @@ type PassageRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *PassageFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *PassageUpdate) (*types.Passage, error)
 	Nearest(ctx context.Context, field PassageVectorField, vector types.EmbeddingVector, opts *PassageNearestOptions) ([]PassageNeighbour, error)
 }
 
@@ -437,6 +439,10 @@ func (r *NoOpChunkRepository) HardDeleteOne(_ context.Context, _ types.IdentityU
 	return nil
 }
 
+func (r *NoOpChunkRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *ChunkUpdate) (*types.Chunk, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpChunkRepository) Reencrypt(_ context.Context, _ int) (int, error) {
 	return 0, nil
 }
@@ -619,6 +625,10 @@ func (r *NoOpPassageRepository) DeleteMany(_ context.Context, _ *PassageFilter) 
 
 func (r *NoOpPassageRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpPassageRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *PassageUpdate) (*types.Passage, error) {
+	return nil, ErrNotFound
 }
 
 func (r *NoOpPassageRepository) Nearest(_ context.Context, _ PassageVectorField, _ types.EmbeddingVector, _ *PassageNearestOptions) ([]PassageNeighbour, error) {

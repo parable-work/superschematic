@@ -111,6 +111,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         },
         Request::List {
             type_name: "Order".into(),
@@ -118,6 +119,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         },
         Request::List {
             type_name: "Order".into(),
@@ -125,6 +127,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         },
         Request::List {
             type_name: "Order".into(),
@@ -132,6 +135,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         },
         Request::List {
             type_name: "Order".into(),
@@ -139,6 +143,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         },
     ];
 

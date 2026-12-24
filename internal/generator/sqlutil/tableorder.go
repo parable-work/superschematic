@@ -20,6 +20,27 @@ import (
 // position in the order a person sets (#1316).
 const orderedBehavior = "Ordered"
 
+// The core's Tree and its owned field that holds the key of the row whose
+// delete took a row along (#1360).
+const (
+	treeBehavior         = "Tree"
+	treeDeletedWithField = "deletedWith"
+)
+
+// deletedWith is the column of a table that composes Tree which holds the
+// key of the row whose delete took a row along (#1360), or nil for any
+// other table: a list of deleted rows shows the rows somebody deleted, not
+// those.
+func (t *TableModel) deletedWith() *ColumnModel {
+	for i := range t.Columns {
+		c := &t.Columns[i]
+		if c.Def.Owned() && c.Def.Behavior.Behavior == treeBehavior && c.Def.Behavior.Field == treeDeletedWithField {
+			return c
+		}
+	}
+	return nil
+}
+
 // OrderTerm is one term of a table's own order (TableModel.TableOrder).
 type OrderTerm struct {
 	// Column is the column the term orders by, unquoted.

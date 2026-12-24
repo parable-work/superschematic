@@ -162,7 +162,13 @@ func (s *stopped) Unwrap() error { return s.err }
 // of it was written, so it may run again.
 func ended(err error) bool {
 	var state interface{ SQLState() string }
-	return errors.As(err, &state) && (state.SQLState() == "40001" || state.SQLState() == "40P01")
+	if errors.As(err, &state) {
+		return state.SQLState() == "40001" || state.SQLState() == "40P01"
+	}
+	// A command of the behaviors' core is refused as busy for either
+	// (rules.Refusal), and the refusal does not unwrap to it (#1360).
+	var refused interface{ TransactionEnded() bool }
+	return errors.As(err, &refused) && refused.TransactionEnded()
 }
 
 // Run runs row once for each id of b, in the order asked, in one

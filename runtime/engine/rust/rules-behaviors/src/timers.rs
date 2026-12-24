@@ -448,10 +448,12 @@ impl Behavior for Timers {
     // start's, but for the use's own deadlines and operations, which write
     // its own state, and a hearing hook's write, whose own change is heard
     // in its turn (#813). A delete takes the row's sub-table rows and
-    // deadlines with it.
+    // deadlines with it; a soft delete keeps the sub-table rows, and a
+    // restore, a write of the row, arms each pending deadline again
+    // (#1360).
     fn after_change(&self, cx: &Cx<'_, TimersConfig>, change: &Change<'_>) -> Hook<()> {
         let written = match change {
-            Change::Delete => return Ok(()),
+            Change::Delete | Change::Purge => return Ok(()),
             Change::Deadline { use_id, .. } | Change::Operation { use_id, .. }
                 if *use_id == cx.use_id() =>
             {
@@ -464,7 +466,11 @@ impl Behavior for Timers {
             cx,
             matches!(change, Change::Create).then(|| cx.now()),
             written,
-        )
+        )?;
+        if matches!(change, Change::Restore { .. }) {
+            arm_pending(cx)?;
+        }
+        Ok(())
     }
 
     // A write of the row, heard from its table's change queue, reconciles
@@ -565,6 +571,19 @@ fn reconcile(cx: &Cx<'_, TimersConfig>, created_at: Option<i64>, written: Writte
         if config.deadline(&row.key).is_none() {
             cx.delete_row(DEADLINES, &row.key)?;
             cx.clear(&row.key)?;
+        }
+    }
+    Ok(())
+}
+
+// arm_pending arms every deadline the row's sub-table holds as pending, at
+// the due time it holds: a soft delete dropped the messages and kept the
+// rows (#1360). One whose time passed while the row was deleted falls due
+// at once, as it would for a late worker.
+fn arm_pending(cx: &Cx<'_, TimersConfig>) -> Hook<()> {
+    for row in cx.sub_rows(DEADLINES)?.iter().filter(|row| is_pending(row)) {
+        if let Some(due_at) = millis(row.value("dueAt")) {
+            cx.arm(&row.key, due_at, Value::Null)?;
         }
     }
     Ok(())

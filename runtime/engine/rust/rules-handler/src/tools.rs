@@ -443,7 +443,7 @@ impl Handler<'_> {
                 policy,
                 "batch".into(),
                 "Batch".into(),
-                format!("Several writes as one: creates, updates, upserts, deletes and operations of rows, of one type or several, applied in order in one transaction, all of them or none. Each item is checked as the request it would be alone, and the first one refused refuses the batch and names the item. At most {} items.", crate::batch::MAX_BATCH_ITEMS),
+                format!("Several writes as one: creates, updates, upserts, deletes, restores and operations of rows, of one type or several, applied in order in one transaction, all of them or none. Each item is checked as the request it would be alone, and the first one refused refuses the batch and names the item. At most {} items.", crate::batch::MAX_BATCH_ITEMS),
                 input(
                     json!({"items": {
                         "type": "array",
@@ -451,16 +451,16 @@ impl Handler<'_> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "kind": {"type": "string", "enum": ["create", "update", "upsert", "delete", "operation"]},
+                                "kind": {"type": "string", "enum": ["create", "update", "upsert", "delete", "restore", "operation"]},
                                 "type": {"type": "string", "description": "The row's type"},
-                                "id": {"type": "string", "description": "The row's key: an update's, a delete's and an operation's, and a create's when its data names none"},
+                                "id": {"type": "string", "description": "The row's key: an update's, a delete's, a restore's and an operation's, and a create's when its data names none"},
                                 "data": {"type": "object", "description": "A create's own fields, and an upsert's beside its key"},
                                 "key": {"type": "object", "description": "An upsert's row: the values of one unique key's fields. The row that holds them is updated, and one is created when none does"},
                                 "behaviors": {"type": "object", "description": "A create's parameters for each use, by its id"},
-                                "patch": {"type": "object", "description": "An update's merge patch of the row's own fields"},
+                                "patch": {"type": "object", "description": "An update's or a restore's merge patch of the row's own fields"},
                                 "operation": {"type": "string", "description": "An operation's name, or <use>.<operation> where two uses declare it"},
                                 "params": {"type": "object", "description": "An operation's parameters"},
-                                "expectedVersion": {"type": "integer", "description": "The version an update, a delete or an operation holds its row to"},
+                                "expectedVersion": {"type": "integer", "description": "The version an update, a delete, a restore or an operation holds its row to"},
                             },
                             "required": ["kind", "type"],
                         },
@@ -522,20 +522,21 @@ impl Handler<'_> {
                         call("lookup"),
                     ));
                 }
+                let mut page = json!({
+                    "filter": {"type": "object"},
+                    "sort": {"type": "array", "items": {"type": "object"}},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": crate::handler::MAX_LIMIT},
+                    "cursor": {"type": "string"},
+                });
+                if live.keeps.contains(name) {
+                    page["deleted"] = json!({"type": "boolean", "description": "The deleted rows in place of the live ones, the last deleted first"});
+                }
                 tools.push(tool(
                     policy,
                     format!("{snake}_list"),
                     format!("List {name}"),
                     format!("A page of {name} rows a filter keeps, in a sort's order: describe_schema gives each field's filters."),
-                    input(
-                        json!({
-                            "filter": {"type": "object"},
-                            "sort": {"type": "array", "items": {"type": "object"}},
-                            "limit": {"type": "integer", "minimum": 1, "maximum": crate::handler::MAX_LIMIT},
-                            "cursor": {"type": "string"},
-                        }),
-                        &[],
-                    ),
+                    input(page, &[]),
                     true,
                     call("list"),
                 ));
@@ -604,6 +605,24 @@ impl Handler<'_> {
                     false,
                     call("delete"),
                 ));
+                // Not `_restore`, which a behavior's operation of that name
+                // takes (Moderation's).
+                if live.keeps.contains(name) {
+                    let mut restore = tool(
+                        policy,
+                        format!("{snake}_restore_deleted"),
+                        format!("Restore a deleted {name}"),
+                        format!("Brings back a deleted {name}, with the rows its delete took along. The patch, a merge patch of its own fields, is optional: for a value another row took since, or a parent that is gone."),
+                        input(
+                            json!({"id": id, "patch": fields_schema(model, false)}),
+                            &["id"],
+                        ),
+                        false,
+                        call("restore"),
+                    );
+                    restore["tool"]["annotations"] = annotations(false, true, false);
+                    tools.push(restore);
+                }
             }
             let mut declared_ops: Vec<(&str, &str, &crate::declarations::DeclaredOperation)> =
                 Vec::new();
@@ -785,6 +804,12 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
                 Some(_) => Some(text_argument(arguments, "cursor")?),
                 None => None,
             },
+            deleted: match argument(arguments, "deleted") {
+                Some(deleted) => deleted
+                    .as_bool()
+                    .ok_or_else(|| Refusal::invalid_argument("deleted is true or false"))?,
+                None => false,
+            },
         },
         "aggregate" => Request::Aggregate {
             type_name: type_of()?,
@@ -835,6 +860,13 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
         "delete" => Request::Delete {
             type_name: type_of()?,
             id: text_argument(arguments, "id")?,
+            preconditions: Map::new(),
+            expected_version: None,
+        },
+        "restore" => Request::Restore {
+            type_name: type_of()?,
+            id: text_argument(arguments, "id")?,
+            patch: object_argument(arguments, "patch")?,
             preconditions: Map::new(),
             expected_version: None,
         },

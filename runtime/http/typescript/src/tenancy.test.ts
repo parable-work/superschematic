@@ -461,7 +461,8 @@ function makeItemOrmDef(dialect: 'sqlite' | 'postgres'): OrmDefinition {
     softDeleteMany: isSqlite
       ? 'UPDATE "items" SET "deleted_at" = ?1%s'
       : 'UPDATE "items" SET "deleted_at" = $1%s',
-    restore: `UPDATE "items" SET "deleted_at" = NULL WHERE "id" = ${p1} AND "deleted_at" IS NOT NULL`,
+    deleted: ' AND "deleted_at" IS NOT NULL',
+    deletedCondition: '"items"."deleted_at" IS NOT NULL',
     delete: `DELETE FROM "items" WHERE "id" = ${p1}`,
     deleteMany: 'DELETE FROM "items"%s',
   };
@@ -483,7 +484,7 @@ function makeItemOrmDef(dialect: 'sqlite' | 'postgres'): OrmDefinition {
           { name: 'id', column: '"id"', field: 'id', qualified: '"items"."id"', key: true, required: true, filter: ['eq', 'in'], sort: true },
           { name: 'slug', column: '"slug"', field: 'slug', qualified: '"items"."slug"', required: true, filter: ['eq', 'in'], sort: true },
           { name: 'title', column: '"title"', field: 'title', qualified: '"items"."title"', required: true, filter: ['eq', 'contains'], sort: true },
-          { name: 'deletedAt', column: '"deleted_at"', field: 'deletedAt', qualified: '"items"."deleted_at"', timestamp: true },
+          { name: 'deletedAt', column: '"deleted_at"', field: 'deletedAt', qualified: '"items"."deleted_at"', timestamp: true, audit: 'deletedAt' },
         ],
         uniqueKeys: {
           slug: {

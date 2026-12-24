@@ -145,13 +145,17 @@ type RepositoryOperation struct {
 	// scope schema: its method takes no key, and runs as a command without
 	// a row (rules.RunTableOperation).
 	Table bool
-	// Writes is an operation that writes, as the core's declaration has
-	// it: on a row of a held table (D156, D180) its caller must reach the
-	// row to write it, and to read it for one that writes nothing.
-	Writes bool
+	// NeedsWrite is an operation whose caller must be able to write its row
+	// (D156, D180), on a held table: one that writes, but for one that asks
+	// only to read it (#1360). A caller of any other reaches the row to read.
+	NeedsWrite bool
+	// Creates is an operation that makes rows of the table (#1360, Tree's
+	// copy): on a held table its caller's grants must reach each, as they
+	// must a row CreateOne makes.
+	Creates bool
 	// Level is, on a table whose @audience lists levels (#1324), the level
 	// the operation's caller needs on the row; "" on any other table, where
-	// Writes says it.
+	// NeedsWrite says it.
 	Level string
 	// AnswersRow is, of an operation of the table as a whole, the member of
 	// its answer that names one of the table's rows (Aliased's resolve's
@@ -673,7 +677,7 @@ var repositoryMethods = []string{
 	"GetOne", "GetManyByIDs", "FindOne", "FindMany", "FindPage",
 	"CreateOne", "CreateMany", "UpsertOne", "UpsertOneResult", "UpsertMany",
 	"UpdateOne", "UpdateOneIfVersion", "UpdateMany", "DeleteOne", "DeleteOneIfVersion",
-	"DeleteMany", "HardDeleteOne", "MergeInto", "GetVersion", "ListVersions", "GetAsOf",
+	"DeleteMany", "HardDeleteOne", "Restore", "RestoreIfVersion", "MergeInto", "GetVersion", "ListVersions", "GetAsOf",
 	"PruneHistory", "PruneHistoryFunctionName", "Nearest", "Reencrypt", "RunDeadline", "RunChange", "RunEvent",
 }
 
@@ -1026,14 +1030,19 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 		}
 		for _, op := range use.Operations {
 			var doc string
+			creates := false
 			for _, declared := range declaration.Operations {
 				if declared.Name == op.Name {
 					doc = declared.Description
+					creates = declared.Creates
 				}
 			}
+			repo.CreatesRows = repo.CreatesRows || creates
 			opGo := codegen.ToPascalCase(op.Name)
+			b.sent = true
 			params, _, err := b.typeOf(narrowed.Params[op.Name], base+opGo+"Params",
 				fmt.Sprintf("%s are the parameters of %s's %s.", base+opGo+"Params", member, op.Name))
+			b.sent = false
 			if err != nil {
 				return fmt.Errorf("ormgen: table %s: use %s: operation %s's parameters: %w", repo.TypeName, use.ID, op.Name, err)
 			}
@@ -1054,7 +1063,8 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 				Result:         result,
 				ResultIsStruct: isStruct,
 				Table:          op.Table,
-				Writes:         op.Writes,
+				Creates:        creates,
+				NeedsWrite:     op.Writes && op.Asks != registry.OperationAsksRead,
 				Level:          op.Level,
 				AnswersRow:     answersRow,
 			})
@@ -1098,6 +1108,10 @@ type goTypeBuilder struct {
 	enums   []GoEnum
 	structs []GoStruct
 	named   map[string]bool
+	// sent types what a caller sends the core rather than what it answers:
+	// a required member that takes null tells one left out from null, so
+	// the core refuses the first, as it does TypeScript's (#1360).
+	sent bool
 }
 
 func newGoTypeBuilder(aliases []behaviortypes.Alias, scalars map[string]*ir.ScalarDef) *goTypeBuilder {
@@ -1225,7 +1239,8 @@ func (b *goTypeBuilder) valueTypeOf(schema any, name, doc string) (valueType str
 // order of their keys: a required member by value (or pointer if nullable),
 // an optional non-nullable member a pointer (or slice / json.RawMessage) with
 // omitempty, and an optional nullable member rules.Optional[T] with omitzero
-// so explicit null stays distinct from absent.
+// so explicit null stays distinct from absent, as a required nullable one of
+// an operation's parameters is (sent).
 func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) error {
 	if err := b.claim(name); err != nil {
 		return err
@@ -1257,7 +1272,7 @@ func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) e
 		goType := valueType
 		omitZero := false
 		switch {
-		case optional && nullable && valueType != "json.RawMessage":
+		case (optional || b.sent) && nullable && valueType != "json.RawMessage":
 			goType = "rules.Optional[" + valueType + "]"
 			omitZero = true
 		case (optional || nullable) && !strings.HasPrefix(goType, "*") && !strings.HasPrefix(goType, "[]") && goType != "json.RawMessage":

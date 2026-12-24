@@ -41,7 +41,8 @@ Each module has the same functions: `execute` (a command the caller built),
 the caller's preconditions among them), `run_table_operation` (an operation
 of the table as a whole, a command without a row, D104), `run_create`,
 `run_update`,
-`run_delete`, `prepare_create`
+`run_delete`, `run_restore` (a soft-deleted row made live again, #1360),
+`prepare_create`
 (a create run to its change set and applied nowhere, for an upsert's
 insert), `read_row`, `read_sub_rows` (a use's sub-table rows of a row, in
 key order), `run_deadline` (a due deadline, below) and `run_change` (a write
@@ -91,7 +92,8 @@ brief:
    use id as the core's command carries them (`{"Lease": {"token": 3}}`),
    set over the command's own entry of the same use. The core checks them
    against each use's behavior before it reads the row and hands each to
-   its use's guard; an update, a delete and an operation present them, and
+   its use's guard; an update, a delete, a restore and an operation present
+   them, and
    any other command that does (a create, `prepare_create`'s among them) is
    refused (`PreconditionsError`), so none is ignored. A create that names
    no key gets one: a UUID's base62 wire form for an `Identity.UUID` or
@@ -110,7 +112,9 @@ brief:
    writes one: a change set that names one is `internal`;
    `hasRows` asks whether the table has a row; `spec` answers from the
    layout. A soft-deletable table's reads and writes see its live rows
-   alone (`live`), so a row the repository holds deleted is `not_found`.
+   alone (`live`), so a row the repository holds deleted is `not_found`; a
+   read that says `deleted` finds the soft-deleted row in its place, and
+   none on a table with no soft delete (#1360).
 4. A lock key is, on Postgres, the transaction's advisory lock,
    `pg_advisory_xact_lock(hashtextextended(key, 0))`, taken before the
    reads it guards and held until the transaction ends. SQLite takes none:
@@ -118,7 +122,8 @@ brief:
    begins with a check of each read made under a lock (a row still at the
    version read or still absent, a table that still has rows or still
    none, a page of a `linked`, `holding` or `rows` read still the rows it
-   was, each at the version read). A page of rows of a table with no
+   was, each at the version read, a walk still the same rows at the same
+   distances and versions, in one check however many it reached). A page of rows of a table with no
    version column, one the layout holds read-only (D152), is `internal`:
    nothing in such a row says a write moved it, so the page is not checked
    by key and filter alone.
@@ -126,8 +131,13 @@ brief:
    create's insert of its key, own and owned columns, after a probe of the
    key (a row the table holds under it, live or not, is `conflict`); an
    update's set of its columns and `_version = _version + 1` held to the
-   version read; a delete held alike, or, for the command's own row with
-   `ExecuteOptions::soft_delete`, the columns that stamp it deleted. A row
+   version read; a delete held alike, or, for every row of the command's
+   type with `ExecuteOptions::soft_delete`, the columns that stamp it
+   deleted, one time for them all, and the owned fields a use marks it with
+   (#1360); a restore, which clears the live column and the columns
+   `ExecuteOptions::restore` names, held to the version and to the row being
+   soft-deleted; a purge, a delete held to the same. The rows go in
+   the change set's order. A row
    that moved or a check that failed rolls the unit back, and the command
    runs again from fresh state, up to `MAX_ATTEMPTS` (8) runs, then is
    refused as `busy`. A run still asking after `MAX_ROUNDS` (256) is
@@ -136,12 +146,15 @@ brief:
    (an insert `ON CONFLICT (row, key) DO NOTHING`, an update of the values
    present and a delete, each held to one row; an update that sets no
    values writes nothing; a value the layout's table does not hold, or the
-   key among the values, is `internal`), the deadline changes (an arm
-   deletes the key's messages of the table's deadline queue, a dead one
-   among them, and inserts one due at its time, `to_timestamp` on Postgres and
-   `strftime` on SQLite, its payload as JSON; a clear deletes them), then
-   for a row the change set deletes, hard or soft, every message of the
-   row, and on a hard delete its sub-table rows. A `subRows` read is
+   key among the values, is `internal`), the messages of each row the
+   change set deletes, soft or for good, and of one deleted for good its
+   sub-table rows, whose own writes the unit leaves out; then the deadline
+   changes (an arm deletes the key's messages of the table's deadline queue,
+   a dead one among them, and inserts one due at its time, `to_timestamp` on
+   Postgres and `strftime` on SQLite, its payload as JSON; a clear deletes
+   them), but for those of a row that is no longer there: one armed on a
+   soft-deleted row, which purges it, is written after the row's others go
+   (#1360). A `subRows` read is
    answered from the layout's columns in key order (`COLLATE "C"` on
    Postgres), with a clause for each test of its condition (#588) that
    maps onto a column (`condition.rs`; a test that does not is left for
@@ -188,12 +201,21 @@ brief:
    `COLLATE BINARY` on SQLite), among the rows its `equal` keeps and no key
    of its `except`, `ORDER BY` that column and then the key, `LIMIT 1`, so
    the column's index answers it. A field that is no string column is
-   `internal`, and so is one made under a lock on SQLite, which has no
-   check for it. A row a
+   `internal`. One made under a lock on SQLite, as Ordered's move is inside
+   Tree's `moveTo`, is fenced in the unit: the same read finds the same row
+   at its version, or still none (#1360). An `above` and a `below` read (#1360: the rows above and
+   below a row by an own field that holds the key of another of its rows)
+   are each one recursive statement, every step of it joined to the table
+   and so held to the tenant: `above` runs to its depth or to a row whose
+   field no live row's key is, and `below` leaves out the row it starts from,
+   so it ends on a cycle and reaches each row once. The caller's filter is
+   the answer's, not the walk's. An index on the field's column is what
+   makes a step of `below` cheap. A row a
    change command found gone (`RowWrite::Gone`) is applied in the row
    writes' place with two `NOT EXISTS` deletes: its deadline messages
-   unless a live row of the key exists, then its sub-table rows unless any
-   row of the key does. A change set's events (`Cx::emit`, D104) are
+   unless a live row of the key exists, but for those its `keeps` names while
+   a soft-deleted row of the key does (#1360), then its sub-table rows unless
+   any row of the key does. A change set's events (`Cx::emit`, D104) are
    written to their row's table's event queue (the layout's `events`) in
    the unit, after the sub-table rows and before the deadline changes, in
    the change set's order, each with the command's time and its payload's
@@ -271,6 +293,11 @@ above. The layout's `changes` is `Table.changes: Option<Changes>`.
 own row (its audit stamps among them) in place of the change set's own
 fields, as the generated repositories pass theirs.
 
+`ExecuteOptions::expected_version` refuses a command whose own row is at
+another version when the command reads it: a `conflict` of the class
+`VERSION_CONFLICT`, nothing written (#1360). A row that moves after that read
+runs the command again, as any other does.
+
 A raw SQL write of an owned column is never refused: no trigger or check
 guards one, and the core reads what was written. The version moves with
 every update (`@optimistic`'s trigger: `BEFORE UPDATE` on Postgres, `AFTER
@@ -316,7 +343,10 @@ block's row, Rollups' view, #1037, #1087) to the rows the caller may
 read: `f(type, offset)` answers the conditions to add to the read's
 `WHERE`, their placeholders numbered from `offset + 1`, and their values.
 A generated server hands it the ORM's `access_read_filter`. Without one,
-such a read is answered as any other.
+such a read is answered as any other. `Host::with_write_filter(f)` does the
+same for a read of the rows the caller may write (`write` beside
+`as_caller`, #1360); a host with a read filter and no write filter refuses
+such a read as `internal`, rather than answer rows the caller may not write.
 
 ## Wakes
 
@@ -444,6 +474,10 @@ armed again in one change set, the holding read, and the caller's
 preconditions on an update, a delete and an operation, a malformed one
 refused before the row is read
 (`a_leased_row_keeps_its_token_its_sub_tables_and_its_deadline_and_a_write_presents_the_token`).
+`tests/soft_deletes.rs` runs a toy behavior that keeps a table's rows in a
+tree (#1360) on both databases: the walks, a delete, a restore and a purge of
+a thousand rows, another tenant's rows left alone, and on Postgres two
+commands at once; `src/walk_tests.rs` holds the check of a walk.
 `tests/transcript.rs`
 replays the transcripts in `runtime/engine/testdata/rules` on rusqlite and
 on Postgres, each command over a layout of every type of its database:

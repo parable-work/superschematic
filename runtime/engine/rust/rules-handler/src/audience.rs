@@ -42,7 +42,9 @@ pub const EFFECTIVE_AGENTS: &str = "effectiveAgents";
 /// The column a table with levels adds: the level everyone holds.
 pub const EVERYONE: &str = "audienceEveryone";
 
-const AGENT_ACCESSES: [&str; 3] = ["followRole", "readOnly", "none"];
+/// What a row lets an agent run do, the first of them all its principals
+/// may.
+pub const AGENT_ACCESSES: [&str; 3] = ["followRole", "readOnly", "none"];
 const UUID: &str = "Identity.UUID";
 
 /// What a caller lacks when it may not change whom a row is shared with, in
@@ -438,7 +440,7 @@ pub enum Need {
 
 impl Need {
     /// Whether the need is more than seeing the row.
-    fn writes(&self) -> bool {
+    pub fn writes(&self) -> bool {
         match self {
             Need::Read => false,
             Need::Write => true,

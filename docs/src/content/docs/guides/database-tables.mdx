@@ -1457,6 +1457,8 @@ soft-deletable:
 - `FindMany` and `FindOne` leave deleted rows out unless the options set
   `IncludeDeleted`.
 - Unique indexes cover live rows only, as above.
+- On a table that composes [Tree](/superschematic/guides/tree/#delete-and-restore)
+  a delete takes the rows below along, and a restore brings them back.
 
 <Snippet file="testdata/generated/orm/shop-db/interfaces.go" symbol="ReviewRepositoryInterface" />
 
@@ -1467,30 +1469,62 @@ a job or a worker the user it names.
 A read that includes deleted rows tells them from the live ones by a
 filter on `deletedAt`, which takes what any time that may be null takes
 (`DeletedAt` in Go, `deleted_at` in Rust). In TypeScript, the rows in the
-bin are:
+bin deleted this week are:
 
 ```ts
-const { rows } = await orm.review.findMany({ deletedAt: { isNull: false } }, { includeDeleted: true });
+const { rows } = await orm.review.findMany({ deletedAt: { gte: monday } }, { includeDeleted: true });
 ```
 
-`isNull: true` keeps the live rows, and `gte`, `lt` and `between` the rows
-deleted in a range of time. Without `includeDeleted` a read holds live
-rows alone, whatever the filter keeps, so a filter for deleted rows finds
-none. `deletedBy` takes no filter.
+`isNull: true` keeps the live rows, `isNull: false` the deleted ones, and
+`gte`, `lt` and `between` the rows deleted in a range of time. Without
+`includeDeleted` a read holds live rows alone, whatever the filter keeps,
+so a filter for deleted rows finds none. `deletedBy` takes no filter.
 
-The TypeScript repository of a soft-deletable table restores a row:
+### List the deleted rows
 
-```ts
-await orm.review.restore(id);
-```
+`deletedOnly` reads the deleted rows alone, the last deleted first unless
+the read names an order (#1360):
 
-`restore(id)` clears the row's `deletedAt` and `deletedBy`, so every read
-holds it again, and resolves to nothing: `getOne(id)` reads the row. It
-changes no other column, `updatedAt` and `updatedBy` among them, and
-advances each [fence](#fences) a soft delete advances. It is held to
-what `deleteOne` is:
+| Language | A page of the bin |
+| --- | --- |
+| TypeScript | `orm.review.findPage(undefined, { deletedOnly: true, limit: 20 })` |
+| Go | `reviews.FindPage(ctx, nil, &orm.ReviewPageOptions{DeletedOnly: true, Limit: 20})` |
+| Rust | `orm.review()?.find_page(None, &PageOptions { deleted_only: true, limit: Some(20), ..Default::default() })` |
 
-- it needs an acting user, and throws `NoUserError` without one;
+`findOne`, `findMany` with its `total`, and `findPage` take it, in the
+three languages and on both databases. It wins over `includeDeleted`, and
+the filter, the caller's reach and the tenant hold as on any read. The
+page after a row that was restored since is refused as a cursor that names
+no row: ask for the first page again. In Go only the options of a
+soft-deletable table have the field. In TypeScript and Rust the option on
+a table without `deletedAt` is an error.
+
+### Restore a row
+
+The repositories of a soft-deletable table bring a deleted row back:
+
+| Language | A restore | At a version, on a table with `_version` |
+| --- | --- | --- |
+| TypeScript | `restore(id, patch?)` | `restore(id, patch, { expectedVersion })` |
+| Go | `Restore(ctx, id, patch)`, `patch` a `*ReviewUpdate` or nil | `RestoreIfVersion(ctx, id, version, patch)` |
+| Rust | `restore(&id, &patch, &options)`, `patch` a `ReviewUpdate` whose default sets nothing | `options.expected_version` |
+
+It clears the row's `deletedAt` and `deletedBy`, so every read holds it
+again, and answers the row. It advances each [fence](#fences) a soft
+delete advances.
+
+The patch sets fields of the row in the same statement, for a row that
+cannot come back as it was: its name was taken, or its parent is gone. It
+is held to what an update of those fields is, so a move under a parent the
+caller may not write is refused, and the row stays deleted. Without a
+patch no other column changes, `updatedAt` and `updatedBy` among them.
+With one, both are stamped. A patch takes no `add` or `remove` of a list
+of ids.
+
+A restore is held to what `deleteOne` is:
+
+- it needs an acting user, and fails without one, `NoUserError` in
+  TypeScript;
 - on a table with [per-record access](/superschematic/guides/api-routes/#per-record-access),
   the row must be one the caller may write, read among the deleted rows;
   any other is `NotFoundError`, as a row that is not there is;
@@ -1500,10 +1534,52 @@ A key that holds no deleted row is `NotFoundError`, a live row's among
 them, as `deleteOne` of a row already deleted is. A unique index covers
 live rows only, so a restore of a row whose key another live row took in
 the meantime fails with the database's unique violation, and the row stays
-deleted. A table that composes behaviors deletes through the behaviors'
-core, whose guards a restore would not run, so its repository throws for
-`restore`. The Go and Rust repositories have no restore yet; there, clear
-the two columns with a statement of your own.
+deleted: restore it with a patch that frees the key. A table that composes
+behaviors restores through the behaviors' core
+([below](#restore-a-row-that-has-behaviors)): each behavior may refuse the
+restore, and [Tree](/superschematic/guides/tree/#delete-and-restore) brings
+back the rows its delete took along. The patch applies to the restored row
+alone.
+
+An API serves both without code of yours: a list with
+`@tableOperation({ deleted: true })`, and a `POST` whose path ends in
+`/restore` ([A trash](/superschematic/guides/api-routes/#a-trash)).
+
+### Restore a row that has behaviors
+
+A soft delete keeps what a table's behaviors store about the row: its
+status, its history, its sub-tables. It drops the row's deadlines, and it
+gives back what the row held of other rows. A restore puts both right in
+its own transaction, at the time it runs (#1360):
+
+| Behavior | A restore |
+| --- | --- |
+| Timers, Presence, Reconcile, Retries, Pool, ServiceClock, Comments | Arms the deadlines that were pending, each at its own time. One whose time passed runs at once, as it does after a late worker. |
+| Schedules, Recurrence | Arm the next run. What came due while the row was deleted is caught up once, not run by run. |
+| Holds, over Stock and Calendar | Takes again what the row held, at today's price, and keeps what it committed. |
+| Budget | Reserves again up the chain of scopes. |
+| Aliased | Takes the row's name and its aliases again. |
+| Lease | Ends the lease the row held, as an expiry. A Budget reservation made under it ends with it. |
+
+When another row took it in the meantime, the restore is refused with the
+code a create or an operation gets, `unavailable`, `over_limit` or
+`name_taken`, and the row stays deleted with everything it had. Restore it
+with a patch that asks for less, or free what it needs first.
+
+A patch is an update of the row, so it meets the rules an update meets: a
+constant does not change, a state's frozen field stays, a sign-off that
+watches a field is reset. A rule a declared behavior puts on `delete` does
+not hold a restore; one may name
+[`restore`](/superschematic/reference/declarative-behaviors/#guards). A
+restore is a write, so a deadline that starts at each write starts again
+from it. The row enters no state, so no `enters` rule of Reactions runs
+again. Rules and rollups that count rows count it again.
+
+Three things do not come back. An event a declared behavior armed for
+later, and the rest of a Reactions `each` over many rows that the delete
+cut short, exist only as the messages the delete dropped. A row restored
+with raw SQL arms nothing and holds nothing: restore it through the
+repository.
 
 ## Who wrote a row
 
@@ -3641,6 +3717,7 @@ or a bundle of them, Reservation, Barrier, Mailbox or Assignment
 ([Bundles: behaviors with their wiring preset](#bundles-behaviors-with-their-wiring-preset)),
 or Moderation ([Moderation](/superschematic/guides/moderation/)), or
 Collaborative ([Collaborative editing](/superschematic/guides/collaborative/), #697),
+or Tree ([Keep rows in a tree](/superschematic/guides/tree/)),
 stays a table: the behavior's fields are its
 columns, its sub-tables, its deadline queue, its change queue and its
 event queue are tables beside it, and its operations change them through
@@ -4324,7 +4401,7 @@ base62 is one holder whichever route acquired the lease (#588).
   the token. A write presents it as the `Lease` entry of its
   preconditions, `{ Lease: { token } }`: an API's request in its body
   ([A table's leases](/superschematic/guides/api-routes/#a-tables-leases-retries-presence-and-budgets)),
-  a repository's update or delete in its options:
+  a repository's update, delete or restore in its options:
 
   ```ts
   const { token } = await sdk.job.lease.acquire(id, {});
@@ -4871,6 +4948,9 @@ retryAt?, runs, attempt?, lastAt?, lastOutcome?, finishedAt?, endedBy?
   with. When a write finishes a schedule, the finished ones beyond `max`
   go, those finished longest ago first, so a pruned one's late report is
   `no_schedule`.
+- **Restores.** A soft-deleted row runs nothing. A restore arms its active
+  schedules again: the runs that passed fire once between them, and the
+  next comes at its time (#1360).
 
 It holds every write through the core: its operations, its deadlines,
 and the repositories' updates of one row by its key. It keeps a
@@ -4987,6 +5067,8 @@ the read-only `listOccurrences({ from?, to?, states? })`.
   it was set, an open occurrence stays, and a moved one keeps its date.
   `setRecurrence` with the same rule still plans again at once, and
   answers `unchanged: true` when the date is where the plan last read it.
+- **Restores.** A restore of a soft-deleted row plans again. An occurrence
+  that opened or was missed in the meantime is told once (#1360).
 - **A recurrence at create.** A create may give the row its recurrence
   (#729): `orm.filing.createOne({ title }, { behaviors: { recurrence: {
   recurrence: { anchor: "calendar", rule: "FREQ=MONTHLY", start } } } })`
@@ -5266,7 +5348,9 @@ change queue. A new member is open.
   Ask the provider there and report what it says with `reportRoom`,
   through the event's transaction; the core calls no provider. An event
   may come twice: the row's key and `dueAt` say which fire it is. A check
-  with room clears the recheck; one without moves it.
+  with room clears the recheck; one without moves it. A restore of a
+  soft-deleted member that is out arms its recheck again, at once when its
+  `outUntil` passed (#1360).
 - **Capacity.** A member whose table also implements Budget counts as out
   at a pick while a meter of its own has no room for one more (used, a
   provider's figure while an `observe` holds, and reserved, within the
@@ -5597,7 +5681,9 @@ that holds it: its details are the name and its normalized form
 key nor its fields, since the caller may be one that row is hidden from.
 Ask `resolve` for the row, which answers it to a caller who may read it.
 A removed alias frees its name for any row, and so does a delete of the
-row, through the repository, for all of its names. A name whose holder is
+row, through the repository, for all of its names. A restore of a
+soft-deleted row takes them all again, or is refused with `name_taken`
+when another row has one (#1360). A name whose holder is
 no live row, deleted past the repository, is taken over by the next row
 that takes it. Aliased cannot be added to a table with rows, nor removed
 from one, and its `normalize` stays while the table has rows. A table
