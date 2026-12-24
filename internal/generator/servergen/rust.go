@@ -657,6 +657,10 @@ type RustAPI struct {
 	// Implementations::new takes the service Wired.moderation builds.
 	Moderation bool
 
+	// Erasure is true when the API serves @erasureOperations (#926):
+	// Implementations::new takes the service Wired.erasure builds.
+	Erasure bool
+
 	// Idempotency is true when the API has @idempotent operations (D140):
 	// Implementations::new then takes Database's pool too, over which it
 	// builds the store of their keys.
@@ -1297,6 +1301,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose moderation operations (#931) run on %s, and opens no connection to it", in.Stack, in.Server, o.SchemaName, o.ModerationDatabase())
 			}
 			api.Moderation = true
+		}
+		if o.HasErasureOperations() && !background {
+			if !o.HasErasureService() || api.Database == nil {
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose erasure operations (#926) run on %s, a Postgres database, and opens no connection to it", in.Stack, in.Server, o.SchemaName, o.ErasureDatabase())
+			}
+			api.Erasure = true
 		}
 		if o.HasIdempotent() && !background {
 			if api.Database == nil {
@@ -2736,6 +2746,9 @@ func (a *RustAPI) ImplementationsArgs() []string {
 			users = "Arc::clone(&" + a.Database.Store + ")"
 		}
 		args = append(args, a.Wiring.Wired+".moderation("+users+")?")
+	}
+	if a.Erasure && a.Wiring != nil {
+		args = append(args, a.Wiring.Wired+".erasure()?")
 	}
 	return args
 }

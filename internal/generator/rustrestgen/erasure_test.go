@@ -94,12 +94,13 @@ func TestErasureOperationsRustGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"pub trait ErasureHandler",
-		"pub struct ExecutorHandler",
-		"handler.submit",
-		"handler.approve",
-		"handler.abort",
-		"handler.drain",
+		`Operations::new(service, "Workspace")`,
+		".submit(principal.as_ref(), &args.input)",
+		".status(&args.request)",
+		".inventory(&args.request)",
+		".approve(principal.as_ref(), &args.request, &args.input)",
+		".abort(&args.request)",
+		".drain(&args.request)",
 	} {
 		if !strings.Contains(string(erasureRS), want) {
 			t.Errorf("src/erasure.rs missing %q", want)

@@ -173,9 +173,9 @@ exactly as a server does.
 	{{ .Package }}.TraceparentFromContext(telemetry.Traceparent)
 {{- end }}
 {{- template "go-behavior-signals" . }}
-{{- if and .Moderation (not (or .Identity .Idempotency .MCPStores)) }}
-	// The handle the moderation in {{ .Service }} is read and written through
-	// (#931), over the same pool.
+{{- if and (or .Moderation .Erasure) (not (or .Identity .Idempotency .MCPStores)) }}
+	// The handle the {{ if .Moderation }}moderation{{ end }}{{ if and .Moderation .Erasure }} and the {{ end }}{{ if .Erasure }}erasures{{ end }} in {{ .Service }} {{ if .Erasure }}are{{ else }}is{{ end }} read and written through
+	// ({{ if .Moderation }}#931{{ end }}{{ if and .Moderation .Erasure }}, {{ end }}{{ if .Erasure }}#926{{ end }}), over the same pool.
 	{{ .Var }}SQL := stdlib.OpenDBFromPool({{ .Var }}Pool)
 	defer {{ .Var }}SQL.Close()
 {{- end }}
