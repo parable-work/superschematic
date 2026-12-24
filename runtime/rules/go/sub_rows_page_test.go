@@ -290,7 +290,7 @@ func TestAPageOfASubTableIsHeldToItsRowsVersion(t *testing.T) {
 			if n > 0 {
 				return nil
 			}
-			_, err := tx.Exec(ctx, `UPDATE "ticket" SET title = 'Plotter', _version = _version + 1 WHERE id = ?1`, uuidColumn)
+			_, err := tx.Exec(ctx, `UPDATE "ticket" SET title = 'Scanner', _version = _version + 1 WHERE id = ?1`, uuidColumn)
 			return err
 		}
 		return wrapped
