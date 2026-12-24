@@ -1397,15 +1397,16 @@ impl Agents {
 
     // ---- the repositories ----
 
-    /// The repositories over `client` as the dispatcher: the system, whose
-    /// behaviors' commands run as the dispatcher's caller.
+    /// The repositories over `client` as the dispatcher: the system in the
+    /// task's tenant (#923), whose behaviors' commands run as the
+    /// dispatcher's caller.
     pub(super) fn sys<'c, C: PgClient>(
         &'c self,
         client: Db<'c, C>,
     ) -> Result<StoreRepositories<'c, C>> {
         let mut repositories = client
             .repositories(self.inner.definition)?
-            .as_system()
+            .system_of_task()
             .with_caller(self.inner.dispatcher.clone());
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
@@ -1413,8 +1414,9 @@ impl Agents {
         Ok(repositories)
     }
 
-    /// The repositories of `tx` as the system, whose behaviors' commands
-    /// run as `caller` (the dispatcher's unless given), through the core.
+    /// The repositories of `tx` as the system in the task's tenant (#923),
+    /// whose behaviors' commands run as `caller` (the dispatcher's unless
+    /// given), through the core.
     pub(super) fn sys_tx<'c, 't>(
         &'c self,
         tx: Db<'c, PoolTransaction<'t>>,
@@ -1422,7 +1424,7 @@ impl Agents {
     ) -> Result<StoreRepositories<'c, PoolTransaction<'t>>> {
         let mut repositories = tx
             .repositories(self.inner.definition)?
-            .as_system()
+            .system_of_task()
             .with_caller(caller.unwrap_or_else(|| self.inner.dispatcher.clone()));
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
@@ -1434,6 +1436,7 @@ impl Agents {
     /// The repositories of `tx` acting as `principal`: its reads and writes
     /// keep to its reach, and its behaviors' commands run with its
     /// permissions and, when set, the inbound channel (`via`) it came over.
+    /// A tenant's rows are the task's tenant's (#923).
     pub(super) fn as_principal<'c, 't>(
         &'c self,
         tx: Db<'c, PoolTransaction<'t>>,
@@ -1448,6 +1451,7 @@ impl Agents {
             .repositories(self.inner.definition)?
             .acting(acting(Some(principal)))
             .with_access(AccessCaller::of(Some(principal)))
+            .in_tenant_of_task()
             .with_caller(caller);
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
@@ -1456,7 +1460,9 @@ impl Agents {
         Ok(repositories)
     }
 
-    /// [`Self::sys`] in `tenant`'s rows alone, when there is one (#923).
+    /// [`Self::sys`] in `tenant`'s rows alone, when there is one (#923);
+    /// with none, over a bare client, whose reads row-level security
+    /// answers no tenant's rows.
     fn sys_of<'c, C: PgClient>(
         &'c self,
         client: Db<'c, C>,
@@ -1465,7 +1471,7 @@ impl Agents {
         let repositories = self.sys(client)?;
         Ok(match tenant {
             Some(_) => repositories.system_in(tenant),
-            None => repositories,
+            None => repositories.as_system(),
         })
     }
 
@@ -2090,24 +2096,23 @@ impl Agents {
     }
 
     async fn revoke_grants_of(&self, run: &str) -> Result<()> {
-        let client = self.store().client().await?;
-        for grant in client
-            .db()
-            .active_grants(
-                self.inner.definition,
-                &ActiveGrantsFilter {
-                    holder: Some(run.to_owned()),
-                    now: Some(self.now()),
-                    ..ActiveGrantsFilter::default()
-                },
-            )
-            .await?
-        {
-            client
-                .db()
-                .revoke_grant(self.inner.definition, &string(&grant, "id"), self.now())
-                .await?;
+        let held = self.grants_of(run).await?;
+        let ids: Vec<String> = held.iter().map(|grant| string(grant, "id")).collect();
+        self.revoke_grants(&ids).await
+    }
+
+    /// Revokes the grants `ids` now, in the task's tenant (#923).
+    async fn revoke_grants(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
         }
+        let now = self.now();
+        in_task_tenant!(self.store(), |db, _tenant| {
+            let system = self.sys(db)?;
+            for id in ids {
+                system.revoke_grant(id, now).await?;
+            }
+        });
         Ok(())
     }
 
@@ -2335,19 +2340,7 @@ impl Agents {
                     "an inbound message names its party and the party's grant".to_owned(),
                 ));
             };
-            let client = self.store().client().await?;
-            let grants = client
-                .db()
-                .active_grants(
-                    self.inner.definition,
-                    &ActiveGrantsFilter {
-                        holder: Some(party.key.clone()),
-                        now: Some(self.now()),
-                        ..ActiveGrantsFilter::default()
-                    },
-                )
-                .await?;
-            drop(client);
+            let grants = self.grants_of(&party.key).await?;
             let Some(grant) = grants
                 .iter()
                 .find(|g| super::super::parties::same_uuid(&string(g, "id"), grant_id))
@@ -2593,29 +2586,30 @@ impl Agents {
         targets: &[RowRef],
         ends_at: SystemTime,
     ) -> Result<(String, Vec<String>)> {
-        let mut token = String::new();
-        let mut grants: Vec<String> = Vec::new();
-        let client = self.store().client().await?;
-        let system = self.sys(client.db())?;
-        for target in targets {
-            let issued = system
-                .issue_grant(&IssueGrant {
-                    holder: run_id.to_owned(),
-                    holder_kind: PrincipalKind::Agent,
-                    role: role.to_owned(),
-                    target_type: target.table.clone(),
-                    target_id: target.key.clone(),
-                    starts_at: None,
-                    ends_at: Some(ends_at),
-                    ends_when: None,
-                })
-                .await?;
-            grants.push(string(&issued.grant, "id"));
-            if token.is_empty() {
-                token = issued.token;
+        Ok(in_task_tenant!(self.store(), |db, _tenant| {
+            let system = self.sys(db)?;
+            let mut token = String::new();
+            let mut grants: Vec<String> = Vec::new();
+            for target in targets {
+                let issued = system
+                    .issue_grant(&IssueGrant {
+                        holder: run_id.to_owned(),
+                        holder_kind: PrincipalKind::Agent,
+                        role: role.to_owned(),
+                        target_type: target.table.clone(),
+                        target_id: target.key.clone(),
+                        starts_at: None,
+                        ends_at: Some(ends_at),
+                        ends_when: None,
+                    })
+                    .await?;
+                grants.push(string(&issued.grant, "id"));
+                if token.is_empty() {
+                    token = issued.token;
+                }
             }
-        }
-        Ok((token, grants))
+            (token, grants)
+        }))
     }
 
     async fn start(&self, request: AgentRunRequest) -> Result<()> {
@@ -2756,14 +2750,7 @@ impl Agents {
             }
             Err(detail) => {
                 tracing::warn!(run = %run_id, detail = %detail, "a sandbox instance did not start");
-                let client = self.store().client().await?;
-                for id in &grants {
-                    client
-                        .db()
-                        .revoke_grant(self.inner.definition, id, self.now())
-                        .await?;
-                }
-                drop(client);
+                self.revoke_grants(&grants).await?;
                 self.update(
                     &runs,
                     &run_id,
@@ -2827,14 +2814,7 @@ impl Agents {
             }
             Err(detail) => {
                 tracing::warn!(run = %run_id, detail = %detail, "a remote agent body did not launch");
-                let client = self.store().client().await?;
-                for id in grants {
-                    client
-                        .db()
-                        .revoke_grant(self.inner.definition, id, self.now())
-                        .await?;
-                }
-                drop(client);
+                self.revoke_grants(grants).await?;
                 self.update(
                     &runs,
                     &run_id,

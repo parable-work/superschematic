@@ -778,6 +778,38 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
         })
     }
 
+    /// The task's tenant (#923), where the database holds a tenant's tables.
+    fn task_tenant(&self) -> Option<TenantContext> {
+        crate::tenancy::current_tenant().filter(|_| {
+            let tables = &self.definition().tables;
+            tables.iter().any(|table| table.tenant_scoped)
+        })
+    }
+
+    /// The repositories acting as the system actor in the task's tenant
+    /// (#923), as the notifier, the agent dispatcher and the inbound path
+    /// keep their own rows. With no tenant they refuse a tenant's table on
+    /// Postgres ([`Error::NoTenant`]), whose bypass a transaction would
+    /// carry to every statement after; on SQLite, which has no policies,
+    /// they read as [`StoreRepositories::as_system`] does.
+    #[must_use]
+    pub(crate) fn system_of_task(self) -> Self {
+        let tenant = self.task_tenant();
+        if tenant.is_none() && self.db.is_sqlite() {
+            return self.as_system();
+        }
+        self.system_in(tenant.as_ref())
+    }
+
+    /// The repositories in the task's tenant, if any (#923).
+    #[must_use]
+    pub(crate) fn in_tenant_of_task(self) -> Self {
+        match self.task_tenant() {
+            Some(tenant) => self.with_tenant(tenant),
+            None => self,
+        }
+    }
+
     /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
     /// Postgres `SET LOCAL app.tenant_id` (#923).
     #[must_use]
@@ -863,6 +895,39 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
             Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
                 crate::access::sqlite::active_grants_as(r, filter)
             }),
+        }
+    }
+
+    /// Why `grant` is not active at `now`, or none when it is (D156), its
+    /// target read through the repositories as they are.
+    pub(crate) async fn grant_ended(
+        &self,
+        grant: &Values,
+        now: SystemTime,
+    ) -> Result<Option<&'static str>, Error> {
+        match &self.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(repositories) => {
+                crate::access::grant_ended_as(repositories, grant, now).await
+            }
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
+                crate::access::sqlite::grant_ended_as(r, grant, now)
+            }),
+        }
+    }
+
+    /// Revokes the grant `id` at `at` through the repositories as they are.
+    pub(crate) async fn revoke_grant(&self, id: &str, at: SystemTime) -> Result<(), Error> {
+        match &self.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(repositories) => {
+                crate::access::revoke_grant_as(repositories, id, at).await
+            }
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(repositories, _) => {
+                repositories.run(true, |r| crate::access::sqlite::revoke_grant_as(r, id, at))
+            }
         }
     }
 
