@@ -55,7 +55,7 @@ export class Versions {
   async restore(version: Version): Promise<void> {
     await this.run(async () => {
       const { restored } = await this.options.wiki.sdk.page.revisions.restoreRevision(this.options.id, { revision: version.number });
-      this.options.say(restored ? `The page is as it was on ${version.at.toLocaleString()}.` : 'The page already reads like that.');
+      this.options.say(restored ? `The text is as it was on ${version.at.toLocaleString()}.` : 'The text is already like that.');
     });
   }
 

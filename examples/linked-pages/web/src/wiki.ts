@@ -103,7 +103,7 @@ export class Wiki {
         ...(name ? { name } : {}),
         ...(restoredFrom ? { restoredFrom } : {}),
       })),
-      next,
+      next: next ?? null,
     };
   }
 

@@ -282,7 +282,7 @@ function panel(wiki: Wiki, id: string, names: (string | null)[] = []) {
   const said: string[] = [];
   const looked: number[] = [];
   const versions = new Versions({ wiki, id, place, onOpen: version => void looked.push(version.number), say: words => void said.push(words), askName: () => names.shift() ?? null });
-  const rows = () => [...place.querySelectorAll('ul > li')].map(row => row.querySelector('small')!.textContent!.replace(/^.*? · (?=[A-Z])/, ''));
+  const rows = () => [...place.querySelectorAll('small')].map(row => row.textContent);
   return { versions, place, said, looked, rows };
 }
 const numbers = async (id: string) => (await ann.versions(id)).items.map(version => version.number);
@@ -337,7 +337,7 @@ test('a version is named, looked at and restored', async () => {
   page.close();
   expect((await ann.versions(id)).items.map(version => [version.number, version.name, version.restoredFrom])).toEqual([[3, undefined, 1], [2, undefined, undefined], [1, 'Sent to Bob', undefined]]);
   await versions.restore((await ann.versions(id)).items[2]!);
-  expect(said).toEqual([expect.stringMatching(/^The page is as it was on /), 'The page already reads like that.']);
+  expect(said).toEqual([expect.stringMatching(/^The text is as it was on /), 'The text is already like that.']);
   expect(await numbers(id)).toEqual([3, 2, 1]);
 });
 
