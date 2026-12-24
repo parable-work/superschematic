@@ -183,7 +183,9 @@ func ends(t *testing.T, m *memos) {
 	m.pause(t, id, 4)
 	m.update(t, m.ann, id, body{"title": "Ends 1"})
 	m.holds(t, id, 1)
-	m.pause(t, id, 5)
+	// A minute past the five, since the database's clock, which pause reads,
+	// may be a little ahead of the server's.
+	m.pause(t, id, 6)
 	m.update(t, m.ann, id, body{"title": "Ends 2"})
 	m.holds(t, id, 1, 2)
 
