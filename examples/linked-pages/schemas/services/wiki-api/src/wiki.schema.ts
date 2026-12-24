@@ -98,7 +98,7 @@ export class Pages extends Authenticated {
 }
 
 // What the page's behaviors do: its draft, which people edit together, its
-// comments, and its place among the pages.
+// comments, its versions, and its place among the pages.
 @behaviorOperations(Page)
 @auth
 export abstract class PageActions {}
@@ -108,6 +108,7 @@ export abstract class PageActions {}
 @auth
 export abstract class PageLinks {}
 
-// Deletes a page for good once its 30 days in the trash are over.
+// Deletes a page for good once its 30 days in the trash are over, and a
+// version nobody named once its 90 days are.
 @behaviorWorker(Page)
 export abstract class PageTimers {}
