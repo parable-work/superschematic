@@ -634,6 +634,11 @@ type API struct {
 	// runs through Deps.Inbound (#746).
 	Triage bool
 
+	// Moderation is true when the API serves @moderationOperations (#931),
+	// which run through the moderation service the API package builds over
+	// its database.
+	Moderation bool
+
 	// CORS is true when a site of the stack calls the API, whose server
 	// then answers CORS for the origins its CORS field lists, with
 	// CORSMethods, the methods of its operations, sorted (D55).
@@ -862,8 +867,11 @@ type Database struct {
 	// through, as the identity store does. MCPStores is true when an
 	// API's MCP endpoint keeps its tasks or events in it (#1106), which
 	// read through that handle too.
+	// Moderation is true when an API's moderation service runs on it (#931),
+	// through that handle again.
 	Idempotency bool
 	MCPStores   bool
+	Moderation  bool
 
 	// Field is the derived config field the connection is read from, and
 	// From the expression that reads it from the first API's config.
@@ -1197,6 +1205,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].RowFeatures = o.HasRowFeatureEndpoints()
 				apis[i].AccessGrants = o.HasAccessGrantEndpoints()
 				apis[i].Triage = o.HasTriageEndpoints()
+				apis[i].Moderation = o.HasModerationService()
 				apis[i].Attachments = o.RowFeatureBucket() != ""
 				// A provider that calls the app with its key runs as itself on
 				// the API's routes (#744), whether the API authenticates with
@@ -1322,6 +1331,17 @@ func Plan(in Input) (*Server, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose @idempotent operations keep their keys in its database (D140), and it has no database", in.Stack, in.Server, o.SchemaName)
 			}
 			api.Database.Idempotency = true
+		}
+		if api.Moderation {
+			if api.Database == nil {
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose moderation operations run over the tables of its database (#931), and it has no database", in.Stack, in.Server, o.SchemaName)
+			}
+			if table := o.Moderation.TenantTable; table != "" {
+				// The Go runtime's service names no tenant in what it writes,
+				// and would hold no read to one (#923).
+				return nil, fmt.Errorf("stack %s: server %s serves %s in Go, whose moderation operations (#931) moderate %s, and its table %s is a tenant's: the Go runtime's moderation service keeps to no tenant; serve the API in TypeScript, or in Rust over SQLite", in.Stack, in.Server, o.SchemaName, api.Database.Service, table)
+			}
+			api.Database.Moderation = true
 		}
 		if o.HasSubscribableEndpoints() && !s.Background() && s.App == nil && api.Database != nil {
 			if api.Database.SubscriptionsHub == "" {
@@ -2166,7 +2186,9 @@ func templateFuncs() template.FuncMap {
 			return slices.ContainsFunc(databases, func(d *Database) bool { return d.SubscriptionsHub != "" })
 		},
 		"anyPostgresHandle": func(databases []*Database) bool {
-			return slices.ContainsFunc(databases, func(d *Database) bool { return !d.SQLite && (d.Identity || d.Idempotency || d.MCPStores) })
+			return slices.ContainsFunc(databases, func(d *Database) bool {
+				return !d.SQLite && (d.Identity || d.Idempotency || d.MCPStores || d.Moderation)
+			})
 		},
 		"anyMCPStores": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.MCPTasks != nil || a.MCPEvents != nil })

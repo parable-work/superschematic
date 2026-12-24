@@ -126,22 +126,99 @@ Both forms of a UUID name the row, and its open reports.
 
 ### Give the server its moderation service
 
-The routes run on a service the server's host builds. It names the
-structural tables, and each reportable table with the settings of its
-`Moderation` behavior:
+The routes run on a moderation service. A server that a
+[stack](/superschematic/guides/stacks/) generates builds it from the
+schema: the structural tables, and each reportable table with the settings
+of its `Moderation` behavior. You write no code for it. A report reads its
+row as the caller, who gets `404` for a row they may not see. `act` reads
+the row whether or not the moderator sees it.
 
-- TypeScript: `createModeration({ orm, targets, tables })` of
-  `@superschematic/http-runtime`, as the router's `moderation`. It finds
-  the reports, restrictions and audit tables in the ORM; name the
-  escalations queue, `tables: { escalations: 'platform_escalation_queue' }`,
-  since a queue has no repository.
-- Go: `moderation.NewService(moderation.ServiceOptions{...})`, as
-  `Config.Moderation`. A caller sees every row unless `ReadTarget` reads the
-  target as the caller.
+| Language | Databases |
+| --- | --- |
+| TypeScript | Postgres, SQLite and D1 |
+| Go | Postgres and SQLite, for tables that are not `@tenantScoped`: the Go service does not separate tenants |
+| Rust | SQLite only |
+
+The stack's build refuses the other cases with an error that says what to
+change: a Rust API on Postgres, and a Go API that moderates
+`@tenantScoped` tables.
+
+#### Say who else moderates
+
+A moderator may not restrict another moderator or an owner. The service has
+to know which permissions the author holds:
+
+- An API with a [user model](/superschematic/guides/auth-and-permissions/) needs
+  nothing from you: the service reads the author's roles from the identity
+  store.
+- Any other API sets `permissionsOf` in its implementation. Without it the
+  service knows no moderators, and one can ban another.
+
+The implementation may also set the notifier, the memory store a ban is
+published on, and how a report reads its row. None of them has a default
+that sends or publishes anything.
+
+In TypeScript, export `moderationOptions`:
+
+```ts
+import type { Deps } from '@schemas/forum-api-api';
+
+export const moderationOptions = (deps: Deps) => ({
+  permissionsOf: async (principalId: string) => permissionsIn(deps, principalId),
+});
+```
+
+In Go, set `Moderation` in what `New` returns:
+
+```go
+return api.Implementations{
+	Moderation: api.ModerationOptions{
+		PermissionsOf: func(ctx context.Context, principalID, _ string) ([]string, error) {
+			return permissionsIn(ctx, deps, principalID)
+		},
+	},
+}, nil
+```
+
+In Rust, implement `moderation` of the `Wire` trait, which gets the options
+as the server built them:
+
+```rust
+impl Wire for ForumApiWiring {
+    fn moderation(
+        &self,
+        mut options: SqliteServiceOptions,
+    ) -> Result<SqliteServiceOptions, BoxError> {
+        options.permissions_of = Some(Arc::new(|principal, _| {
+            let principal = principal.to_owned();
+            Box::pin(async move { permissions_in(&principal).await })
+        }));
+        Ok(options)
+    }
+}
+```
+
+#### Build the service in a host of your own
+
+A host you write, without a stack, passes the service itself:
+
+- TypeScript: `moderationService(implementation, deps)` of the generated
+  API package, as the router's `moderation`. Or
+  `createModeration({ orm, targets, tables })` of
+  `@superschematic/http-runtime`, where you name the escalations queue,
+  `tables: { escalations: 'platform_escalation_queue' }`, since a queue has
+  no repository.
+- Go: `NewModeration(db, handle, logger, options)` of the generated API
+  package, as `Config.Moderation`; with a user model it also takes the
+  identity store, after `handle`. Or
+  `moderation.NewService(moderation.ServiceOptions{...})`, where a caller
+  sees every row unless `ReadTarget` reads the target as the caller.
 - Rust: `SqliteModerationService::new(SqliteServiceOptions { ... })`, as the
   last argument of `Implementations::new`. A caller sees every row unless
-  `read_target` reads the target as the caller. The runtime has no service
-  for Postgres: implement `ModerationHandler` there.
+  `read_target` reads the target as the caller, as `read_as_caller(tables)`
+  does. For Postgres, implement `ModerationHandler`.
+
+#### What the service refuses and sends
 
 Hierarchy guardrails refuse restricting yourself, a peer moderator, or an
 owner unless the actor holds explicit `ownerPermission`

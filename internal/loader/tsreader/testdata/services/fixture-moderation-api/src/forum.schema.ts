@@ -1,6 +1,6 @@
 import { Identity, Temporal } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { HttpMethod, auth, moderationOperations, rest, source, tableOperation } from "@superschematic/api";
+import { HttpMethod, auth, behaviorWorker, moderationOperations, rest, source, tableOperation } from "@superschematic/api";
 import { Post, Topic } from "@schemas/fixture-moderation-db";
 
 // A post as its readers see it.
@@ -73,3 +73,11 @@ export abstract class PostModeration {}
 
 @moderationOperations(Topic)
 export abstract class TopicModeration {}
+
+// Drain what Moderation emits of each table, which an environment that runs
+// the database needs a worker for.
+@behaviorWorker(Post)
+export abstract class PostEvents {}
+
+@behaviorWorker(Topic)
+export abstract class TopicEvents {}

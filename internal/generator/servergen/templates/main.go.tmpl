@@ -383,6 +383,11 @@ func run(logger *zap.Logger) error {
 		// The inbound path its triage operations run through (#746).
 		Inbound: {{ .Var }}Deps.Inbound,
 {{- end }}
+{{- if .Moderation }}
+		// The service its moderation operations run through (#931), with
+		// what the implementation's New sets of it.
+		Moderation: {{ .Package }}.NewModeration({{ .Database.Var }}, {{ .Database.Var }}SQL, {{ if .Identity }}{{ .ConfigDB.Var }}IdentityStore, {{ end }}logger, {{ .Var }}Implementations.Moderation),
+{{- end }}
 {{- if and .CustomAuth (not .Identity) }}
 		AuthMiddleware: {{ if .UsesAuthenticate }}{{ .AuthenticateVar }}{{ else }}{{ .Var }}Auth{{ end }},
 {{- end }}

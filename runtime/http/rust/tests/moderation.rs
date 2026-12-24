@@ -730,6 +730,13 @@ async fn refusal(
 async fn restrictions_hold_an_author_whose_field_is_a_uuid() {
     let now = UNIX_EPOCH + Duration::from_secs(1_780_315_200); // 2026-06-01T12:00:00Z
     let conn = open_moderation_db();
+    conn.lock()
+        .unwrap()
+        .execute(
+            "UPDATE post SET created_by = ?1 WHERE id = 'post-1'",
+            [AUTHOR],
+        )
+        .unwrap();
     let target = TargetConfig {
         table: "Post".to_owned(),
         sql_table: "post".to_owned(),
@@ -749,14 +756,11 @@ async fn restrictions_hold_an_author_whose_field_is_a_uuid() {
         audit_table: "moderation_decision".to_owned(),
         escalations_table: None,
         targets: BTreeMap::from([("Post".to_owned(), target)]),
-        // The row as its table holds it.
-        read_target: Some(Arc::new(|_: &Principal, _: &str, _: &str| {
-            Box::pin(async {
-                Ok(Some(Map::from_iter([(
-                    "created_by".to_owned(),
-                    json!(AUTHOR),
-                )])))
-            })
+        // The caller sees the post alone, whose row leaves its author out,
+        // as a generated repository's does a relation's key.
+        read_target: Some(Arc::new(|caller: &Principal, _: &str, id: &str| {
+            let seen = caller.subject == "reader" && id == "post-1";
+            Box::pin(async move { Ok(seen.then(Map::new)) })
         })),
         permissions_of: None,
         memory_store: None,
@@ -774,6 +778,39 @@ async fn restrictions_hold_an_author_whose_field_is_a_uuid() {
         duration_seconds: Some(60),
         report_ids: vec![],
     };
+
+    // A report reads the post as its caller, and its author from the stored
+    // row; an act reads the stored row alone, which the moderator's caller
+    // may not see.
+    let report = |by: &str| {
+        let (svc, by) = (&svc, Principal::new(by, Vec::<String>::new()));
+        async move {
+            svc.report(
+                &by,
+                ReportInput {
+                    scope_id: String::new(),
+                    target_type: "Post".to_owned(),
+                    target_id: "post-1".to_owned(),
+                    reason: "spam".to_owned(),
+                    note: None,
+                },
+            )
+            .await
+        }
+    };
+    report("reader").await.unwrap();
+    assert_eq!(
+        report("stranger").await.unwrap_err().status,
+        StatusCode::NOT_FOUND
+    );
+    let reported: String = conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT target_author_id FROM moderation_report", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(reported, AUTHOR);
 
     // The generated servers' reader, over a file with the same table.
     let dir = std::env::temp_dir().join(format!("moderation-{}", uuid::Uuid::new_v4()));

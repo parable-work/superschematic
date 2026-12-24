@@ -3,13 +3,62 @@
 //! Composable moderation routes of {{ .SchemaName }} (#931), expanded from
 //! `@moderationOperations` and dispatched through `Implementations.moderation`.
 
+{{ if .HasModerationService -}}
+use std::sync::{Arc, Mutex};
+
+{{ end -}}
 {{ .ModerationInterfacesUse }}
 use crate::runtime;
+{{- if .HasModerationService }}
+use crate::runtime::moderation::sqlite::{read_as_caller, SqliteServiceOptions};
+{{- end }}
 use crate::runtime::moderation::{
-    recode, wire_text, ActInput, ModerationHandler, QueueQuery, ReportInput,
+    recode, wire_text, ActInput, ModerationHandler, QueueQuery, ReportInput,{{ if .HasModerationService }} TargetConfig,{{ end }}
 };
-use crate::runtime::{ApiError, Principal};
+{{- if .HasModerationService }}
+use crate::runtime::orm::sqlite::Tables;
+{{- end }}
+use crate::runtime::{ApiError,{{ if .HasModerationService }} BoxError,{{ end }} Principal};
 use crate::types;
+{{- if .HasModerationService }}
+
+/// The options of the API's moderation service over `tables`, its
+/// database's: the tables {{ .Deps.Database }} keeps its moderation in and
+/// those {{ .SchemaName }} moderates, as the schema names them, on a
+/// connection of its own. A report reads its target as its caller, who gets
+/// a 404 of a row they may not see. What the schema does not say is the
+/// implementation's `Wire::moderation`'s to set.
+pub fn service_options(tables: &Tables) -> Result<SqliteServiceOptions, BoxError> {
+    let targets = [
+{{- range .Deps.Moderation.Targets }}
+        TargetConfig {
+{{- range moderationTargetLines . }}
+            {{ . }}
+{{- end }}
+        },
+{{- end }}
+    ];
+    Ok(SqliteServiceOptions {
+        connection: Arc::new(Mutex::new(tables.database().connect()?)),
+        reports_table: {{ rustString .Deps.Moderation.Reports }}.to_owned(),
+        restrictions_table: {{ rustString .Deps.Moderation.Restrictions }}.to_owned(),
+        audit_table: {{ rustString .Deps.Moderation.Audit }}.to_owned(),
+        escalations_table: {{ if .Deps.Moderation.Escalations }}Some({{ rustString .Deps.Moderation.Escalations }}.to_owned()){{ else }}None{{ end }},
+        targets: targets
+            .into_iter()
+            .map(|target| (target.table.clone(), target))
+            .collect(),
+        read_target: Some(read_as_caller(tables.clone())),
+        permissions_of: None,
+        memory_store: None,
+        notifier: None,
+        clock: None,
+        on_best_effort_err: Some(Arc::new(|phase, err| {
+            tracing::warn!(phase, error = err, "moderation");
+        })),
+    })
+}
+{{- end }}
 {{- range .ModerationEndpoints }}
 {{- $m := .Moderation }}
 {{- if eq $m.Operation "report" }}

@@ -173,6 +173,12 @@ exactly as a server does.
 	{{ .Package }}.TraceparentFromContext(telemetry.Traceparent)
 {{- end }}
 {{- template "go-behavior-signals" . }}
+{{- if and .Moderation (not (or .Identity .Idempotency .MCPStores)) }}
+	// The handle the moderation in {{ .Service }} is read and written through
+	// (#931), over the same pool.
+	{{ .Var }}SQL := stdlib.OpenDBFromPool({{ .Var }}Pool)
+	defer {{ .Var }}SQL.Close()
+{{- end }}
 {{- if and (or .Idempotency .MCPStores) (not .Identity) }}
 	// The handle the {{ if .Idempotency }}idempotency keys{{ end }}{{ if and .Idempotency .MCPStores }} and the {{ end }}{{ if .MCPStores }}MCP tasks and events{{ end }} in {{ .Service }} are read and written
 	// through ({{ if .Idempotency }}D140{{ end }}{{ if and .Idempotency .MCPStores }}, {{ end }}{{ if .MCPStores }}#1106{{ end }}), over the same pool.

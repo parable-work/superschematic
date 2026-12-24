@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/parable-work/superschematic/runtime/http/go/identity"
 	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 	"github.com/parable-work/superschematic/runtime/http/go/paging"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
@@ -540,12 +541,19 @@ type ServiceOptions struct {
 	AuditTable        string
 	EscalationsTable  string
 	Targets           map[string]TargetConfig
-	ReadTarget        func(ctx context.Context, actor session.Caller, targetType, targetID string) (map[string]any, error)
-	PermissionsOf     func(ctx context.Context, principalID, scopeID string) ([]string, error)
-	Notifier          Notifier
-	MemoryStore       memorystore.Store
-	Now               func() time.Time
-	OnBestEffortErr   func(phase string, err error)
+	// ReadTarget reads the row a report names as its caller sees it, nil for
+	// none or one they may not see. Without it a report reads the stored row.
+	// A row it answers without its author has the stored row's.
+	ReadTarget func(ctx context.Context, actor session.Caller, targetType, targetID string) (map[string]any, error)
+	// PermissionsOf answers the permissions a restriction's target holds,
+	// which refuse the restriction of a moderator's peer and of an owner.
+	// principalID is the author as the row's column holds it, a UUID in
+	// either form.
+	PermissionsOf   func(ctx context.Context, principalID, scopeID string) ([]string, error)
+	Notifier        Notifier
+	MemoryStore     memorystore.Store
+	Now             func() time.Time
+	OnBestEffortErr func(phase string, err error)
 }
 
 // Service implements Report, Queue, and Act over SQLite or Postgres.
@@ -580,6 +588,36 @@ func (s *Service) ph(i int) string {
 		return fmt.Sprintf("$%d", i)
 	}
 	return "?"
+}
+
+// authorOf is row's author, by the target's field or its column, or "".
+func (t TargetConfig) authorOf(row map[string]any) string {
+	for _, name := range []string{t.AuthorField, t.AuthorColumn} {
+		if raw := row[name]; raw != nil && fmt.Sprint(raw) != "" {
+			return fmt.Sprint(raw)
+		}
+	}
+	return ""
+}
+
+// IdentityPermissions is ServiceOptions.PermissionsOf over an identity
+// store's UserRoles: the permissions of the roles a user holds now, and none
+// for someone who is no user of the store.
+func IdentityPermissions(userRoles func(ctx context.Context, userID string) ([]identity.Role, error)) func(ctx context.Context, principalID, scopeID string) ([]string, error) {
+	return func(ctx context.Context, principalID, _ string) ([]string, error) {
+		roles, err := userRoles(ctx, principalID)
+		if errors.Is(err, identity.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var permissions []string
+		for _, role := range roles {
+			permissions = append(permissions, role.Permissions...)
+		}
+		return permissions, nil
+	}
 }
 
 // ReportInput is the input to Service.Report.
@@ -624,14 +662,16 @@ func (s *Service) Report(ctx context.Context, actor session.Caller, in ReportInp
 		return nil, &ProblemError{Status: http.StatusNotFound, Code: "not_found", Message: fmt.Sprintf("%s %s not found", in.TargetType, in.TargetID)}
 	}
 
-	var authorID sql.NullString
-	if raw := row[target.AuthorField]; raw != nil && fmt.Sprint(raw) != "" {
-		authorID = sql.NullString{String: fmt.Sprint(raw), Valid: true}
-	} else if target.AuthorColumn != "" {
-		if raw := row[target.AuthorColumn]; raw != nil && fmt.Sprint(raw) != "" {
-			authorID = sql.NullString{String: fmt.Sprint(raw), Valid: true}
+	author := target.authorOf(row)
+	if author == "" && s.opts.ReadTarget != nil {
+		// The caller's row may leave its author out, as a generated ORM's
+		// does a relation's key.
+		if row, err = s.readTarget(ctx, actor, in.TargetType, in.TargetID, false); err != nil {
+			return nil, err
 		}
+		author = target.authorOf(row)
 	}
+	authorID := sql.NullString{String: author, Valid: author != ""}
 
 	var note sql.NullString
 	if in.Note != "" {

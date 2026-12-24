@@ -933,6 +933,8 @@ type PackageImport struct {
 
 // APIOutput is the template data for the generated package.
 type APIOutput struct {
+	// moderation is what the API's moderation service runs on (#931).
+	moderation *sqlutil.Moderation
 	// IdempotencyTable names the table of the API's database that keeps
 	// the keys of its @idempotent operations (D140), nil for an API with
 	// none: router.ts exports the names for the entrypoint's store.
@@ -1635,6 +1637,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	filterTableCache := map[string]map[string]*sqlutil.TableModel{}
 	// The operation each batch and export runs, by their keys.
 	repeats := map[string]string{}
+	var moderationOperations []*ir.ModerationOperation
 	for _, ep := range apiOutput.Endpoints {
 		// The user model's operations are the identity runtime's (D50): the
 		// implementation interfaces leave them out, and the router mounts
@@ -1745,6 +1748,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			continue
 		}
 		if ep.Operation != nil && ep.Operation.ModerationOperation != nil {
+			moderationOperations = append(moderationOperations, ep.Operation.ModerationOperation)
 			endpoint, err := b.moderationEndpoint(ep, ep.Operation.ModerationOperation)
 			if err != nil {
 				return nil, err
@@ -1799,6 +1803,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		}
 	}
 	if err := output.bindRepeated(repeats); err != nil {
+		return nil, err
+	}
+	if err := b.setModeration(output, moderationOperations); err != nil {
 		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(byNamespace)) {
@@ -3291,6 +3298,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{output.HasDirectorySync(), "directory.tmpl", DirectoryFile},
 		{output.HasAudienceQueues(), "audience.tmpl", AudienceFile},
 		{output.HasFilterCopies(), "filters.tmpl", FiltersFile},
+		{output.HasModerationService(), "moderation.tmpl", ModerationFile},
 	} {
 		if file.write {
 			if err := generateFile(file.template, filepath.Join(outputDir, file.name), output); err != nil {
@@ -3348,8 +3356,10 @@ const ConfigFile = "config.ts"
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"tsString":   tsString,
-		"jsonString": jsonStringLiteral,
+		"tsString": tsString,
+		// moderationTarget is a reportable table's config (#931).
+		"moderationTarget": ModerationTargetLiteral,
+		"jsonString":       jsonStringLiteral,
 		// jsonQuote is a JSON string, as a package.json writes it: unlike
 		// jsonString it leaves <, > and & as they are.
 		"jsonQuote":    tsutil.QuoteDouble,

@@ -8,13 +8,27 @@ package {{ toPackageName .SchemaName }}
 
 import (
 	"context"
+{{- if .HasModerationService }}
+	"database/sql"
+{{- end }}
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+{{- if .HasModerationService }}
+	"go.uber.org/zap"
+
+	orm "{{ .Deps.ORMModule }}"
+{{- end }}
 	runtimeapperror "{{ $.Naming.HTTPRuntimeGoModule }}/apperror"
+{{- if and .HasModerationService .Auth.Identity }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/identity"
+{{- end }}
+{{- if .HasModerationService }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/memorystore"
+{{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/moderation"
 {{- if .ModerationUsesPaging }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/paging"
@@ -22,6 +36,126 @@ import (
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 	types "{{ .TypesModule }}"
 )
+
+{{- if .HasModerationService }}
+
+// ModerationOptions is what a project may set of the moderation service:
+// what its schema does not say.
+type ModerationOptions struct {
+	// PermissionsOf answers the permissions someone holds, their id as a
+	// row's author column holds it, a UUID in either form: a restriction of
+	// someone who holds the moderator or the owner permission is refused by
+	// it.
+{{- if .Auth.Identity }} Without it they are those of the user's roles in the
+	// identity store.
+{{- else }} Without it no one is known to hold either, and a moderator
+	// may restrict a peer.
+{{- end }}
+	PermissionsOf func(ctx context.Context, principalID, scopeID string) ([]string, error)
+	// ReadTarget reads the row a report names as its caller sees it, nil for
+	// a 404. Without it the repositories of {{ .Deps.Database }} read it as the
+	// caller.
+	ReadTarget func(ctx context.Context, actor runtimesession.Caller, targetType, targetID string) (map[string]any, error)
+	// Notifier tells an author and a report's reporters of a decision.
+	// Without it no one is told.
+	Notifier moderation.Notifier
+	// MemoryStore is where a ban is published, for a host that ends its open
+	// connections by it.
+	MemoryStore memorystore.Store
+	// OnBestEffortErr is told of a notice or a publication that failed after
+	// the decision was kept. Without it the server logs it.
+	OnBestEffortErr func(phase string, err error)
+}
+
+// NewModeration is the moderation service Config.Moderation takes: over the
+// tables {{ .Deps.Database }} keeps its moderation in and those
+// {{ .SchemaName }} moderates, as the schema names them, with what options
+// sets. db is the ORM and handle the database/sql handle over the same
+// database{{ if .Auth.Identity }}, and store the identity store of its users{{ end }}. A report reads its target
+// as the caller, who gets a 404 of a row they may not see; an act reads it as
+// the system. A stack's server builds it, and so may a host of your own.
+func NewModeration(db orm.DatabaseInterface, handle *sql.DB, {{ if .Auth.Identity }}store identity.Store, {{ end }}logger *zap.Logger, options ModerationOptions) *moderation.Service {
+{{- if .Auth.Identity }}
+	if options.PermissionsOf == nil {
+		options.PermissionsOf = moderation.IdentityPermissions(store.UserRoles)
+	}
+{{- end }}
+	if options.ReadTarget == nil {
+		options.ReadTarget = func(ctx context.Context, _ runtimesession.Caller, targetType, targetID string) (map[string]any, error) {
+			return moderationTarget(ctx, db, targetType, targetID)
+		}
+	}
+	if options.OnBestEffortErr == nil {
+		options.OnBestEffortErr = func(phase string, err error) {
+			logger.Warn("moderation", zap.String("phase", phase), zap.Error(err))
+		}
+	}
+	return moderation.NewService(moderation.ServiceOptions{
+		DB:                handle,
+		Postgres:          {{ not .Deps.SQLite }},
+		ReportsTable:      {{ printf "%q" .Moderation.Reports }},
+		RestrictionsTable: {{ printf "%q" .Moderation.Restrictions }},
+		AuditTable:        {{ printf "%q" .Moderation.Audit }},
+{{- if .Moderation.Escalations }}
+		EscalationsTable:  {{ printf "%q" .Moderation.Escalations }},
+{{- end }}
+		Targets: map[string]moderation.TargetConfig{
+{{- range .Moderation.Targets }}
+			{{ printf "%q" .Table }}: {
+				Table:               {{ printf "%q" .Table }},
+				SQLTable:            {{ printf "%q" .SQLTable }},
+				KeyColumn:           {{ printf "%q" .KeyColumn }},
+				Reasons:             []string{ {{- range $i, $reason := .Reasons }}{{ if $i }}, {{ end }}{{ printf "%q" $reason }}{{ end -}} },
+				ModeratorPermission: {{ printf "%q" .ModeratorPermission }},
+				EscalatePermission:  {{ printf "%q" .EscalatePermission }},
+{{- if .OwnerPermission }}
+				OwnerPermission:     {{ printf "%q" .OwnerPermission }},
+{{- end }}
+				TombstoneField:      {{ printf "%q" .TombstoneColumn }},
+				AuthorField:         {{ printf "%q" .AuthorField }},
+				AuthorColumn:        {{ printf "%q" .AuthorColumn }},
+			},
+{{- end }}
+		},
+		ReadTarget:      options.ReadTarget,
+		PermissionsOf:   options.PermissionsOf,
+		Notifier:        options.Notifier,
+		MemoryStore:     options.MemoryStore,
+		OnBestEffortErr: options.OnBestEffortErr,
+	})
+}
+
+// moderationTarget reads the row a report names as the request's caller: nil
+// for none, or one they may not see. The service reads its author from the
+// stored row.
+func moderationTarget(ctx context.Context, db orm.DatabaseInterface, targetType, targetID string) (map[string]any, error) {
+	ctx = callerContext(ctx)
+	switch targetType {
+{{- range .Moderation.Targets }}
+	case {{ printf "%q" .Table }}:
+		return moderationSeen(ctx, db.Get{{ .Table }}Repository().GetOne, targetID)
+{{- end }}
+	}
+	return nil, nil
+}
+
+// moderationSeen is an empty row when getOne, a repository's, reads the row
+// whose key is id, and nil when it reads none, or id is no such key.
+func moderationSeen[K, O, R any](ctx context.Context, getOne func(context.Context, K, *O) (*R, error), id string) (map[string]any, error) {
+	var key K
+	if text, err := json.Marshal(id); err != nil {
+		return nil, err
+	} else if json.Unmarshal(text, &key) != nil && json.Unmarshal([]byte(id), &key) != nil {
+		return nil, nil
+	}
+	if _, err := getOne(ctx, key, nil); errors.Is(err, orm.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return map[string]any{}, nil
+}
+{{- end }}
 
 func moderationErr(err error) error {
 	var pe *moderation.ProblemError

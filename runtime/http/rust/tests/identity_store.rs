@@ -1879,3 +1879,42 @@ async fn mcp_task_permissions_follow_the_users_roles() {
     );
     db.close().await;
 }
+
+/// The moderation service's `permissions_of` over the store (#931): the
+/// permissions of a user's roles, by their id as a row holds it or as the
+/// wire does, and none for someone the store has no user for.
+#[tokio::test]
+async fn moderation_reads_the_roles_a_user_holds() {
+    for db in databases().await {
+        let store: std::sync::Arc<dyn Store> = std::sync::Arc::new(db.store(&descriptor(|_| {})));
+        let user = store
+            .create_user(new_user("mod@example.com", "Mod"))
+            .await
+            .unwrap();
+        let role = store
+            .create_role("moderator", &["moderation.act".to_owned()])
+            .await
+            .unwrap();
+        store
+            .grant_role(&user.id, &role.id, at(Duration::ZERO))
+            .await
+            .unwrap();
+        let permissions_of =
+            superschematic_http_runtime::moderation::identity_permissions(store.clone());
+        let stored = parse_uuid(&user.id).unwrap().to_string();
+        for (id, held) in [
+            (user.id.as_str(), vec!["moderation.act".to_owned()]),
+            (stored.as_str(), vec!["moderation.act".to_owned()]),
+            (MISSING, vec![]),
+            ("nobody", vec![]),
+        ] {
+            assert_eq!(
+                permissions_of(id, "").await.unwrap(),
+                held,
+                "{}: {id}",
+                db.name
+            );
+        }
+        db.close().await;
+    }
+}

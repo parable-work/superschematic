@@ -1,0 +1,18 @@
+# fixture-moderation-api on the local target, in the language the test
+# generates it in: its default server builds the moderation service its
+# @moderationOperations routes run, over fixture-moderation-db (#931).
+kind: Stack
+types:
+  Moderation:
+    name: Moderation
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-moderation-api, kind: API }
+      expose:
+        - service: { name: fixture-moderation-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

@@ -1,10 +1,11 @@
 import { unwrapPrincipal, type Authenticator, type PermissionMatcher, type Principal } from '../auth.js';
 import type { RequestContext } from '../operation.js';
 import { currentTenant } from '../tenancy.js';
+import { isHyphenatedUUID, uuidFromDb } from '../uuid.js';
 import { requestHost } from './crossorigin.js';
 import { effectivePermissions } from './permissions.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
-import type { IdentityStore } from './store.js';
+import { isStoreError, type IdentityStore } from './store.js';
 import { extractCredential } from './token.js';
 
 /*
@@ -145,6 +146,29 @@ export function identityEventSubscriberPrincipal(service: { readonly store: Iden
   return async subscriber => {
     if (subscriber.subject === undefined || (subscriber.kind !== undefined && subscriber.kind !== 'user')) return null;
     return lookup('', { subject: subscriber.subject });
+  };
+}
+
+/**
+ * The permissions a user holds now by their roles (in the active tenant,
+ * for a role granted in one), which the moderation service asks of a
+ * restriction's subject to refuse a peer moderator or an owner (#931,
+ * CreateModerationOptions.permissionsOf). principalId is the author as a
+ * row holds it, a UUID hyphenated. Someone the store has no user for holds
+ * none, and so does a user an external issuer signs in (#1323), whose
+ * permissions are their token's.
+ */
+export function identityPermissionsOf(service: { readonly store: IdentityStore }): (principalId: string) => Promise<readonly string[]> {
+  return async principalId => {
+    const forms = isHyphenatedUUID(principalId) ? [uuidFromDb(principalId), principalId] : [principalId];
+    for (const id of forms) {
+      try {
+        return effectivePermissions((await service.store.getUser(id)).roles);
+      } catch (error) {
+        if (!isStoreError(error, 'not_found')) throw error;
+      }
+    }
+    return [];
   };
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -93,6 +94,11 @@ type DepsInfo struct {
 	// #622, #617, #610), which SetDeps reads from its schema: nil for a
 	// database on SQLite or with none of them.
 	Wiring *DepsWiring
+
+	// Moderation is what the moderation service of the API's
+	// @moderationOperations (#931) runs on, which SetDeps reads from
+	// Database's schema: nil for an API with none.
+	Moderation *sqlutil.Moderation
 }
 
 // DatabaseTypesCrateIdent is DatabaseTypesCrate as Rust source spells it.
