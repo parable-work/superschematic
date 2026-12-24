@@ -59,6 +59,10 @@ func (r run) rustRuntimeQueues(services []stack.Service, api string) map[string]
 			for queue := range rustrestgen.RuntimeQueues(schema) {
 				out[queue] = true
 			}
+			if work := schema.ImportsPart(ir.ImportsPartWork); work != nil {
+				// The runtime's importers settle its lines (#820).
+				out[work.Name] = true
+			}
 		}
 	}
 	return out

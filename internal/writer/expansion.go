@@ -110,13 +110,18 @@ func setHasExpansion(set *ir.OperationSet) bool {
 			return true
 		}
 	}
-	return false
+	return set.IsImporter() && set.Importer.Rows != nil
 }
 
 // authoredSet returns a copy of set without the operations the loader
 // added. A route set keeps an empty list, as the data forms write it.
 func authoredSet(set *ir.OperationSet) *ir.OperationSet {
 	copied := *set
+	if set.IsImporter() {
+		importer := *set.Importer
+		importer.Rows = nil
+		copied.Importer = &importer
+	}
 	copied.Operations = []*ir.FieldDef{}
 	for _, op := range set.Operations {
 		if op.Origin == "" {

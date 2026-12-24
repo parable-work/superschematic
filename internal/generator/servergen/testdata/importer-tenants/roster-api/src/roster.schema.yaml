@@ -1,0 +1,23 @@
+name: roster-api
+kind: API
+imports:
+  - package: "@schemas/roster-db"
+    types: [Player, RosterImportWork]
+operationSets:
+  - name: Accounts
+    userSessions: { register: true }
+    operations: []
+  # Players from a file, each found by its number.
+  - name: PlayerImports
+    auth: true
+    operations: []
+    importer:
+      type: Player
+      key: [number]
+      fields: [number, name]
+workers:
+  # Settles the lines of every import.
+  - name: RunImports
+    queue: RosterImportWork
+    concurrency: 1
+    grace: 2s

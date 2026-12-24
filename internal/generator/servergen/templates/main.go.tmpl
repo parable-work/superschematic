@@ -358,6 +358,9 @@ func run(logger *zap.Logger) error {
 	}()
 {{- end }}
 {{- end }}
+{{- if .Importers }}
+{{- template "importers" . }}
+{{- end }}
 	{{ .Var }}Router := chi.NewRouter()
 {{- if not .Public }}
 	{{ .Var }}Router.Use(runtimemiddleware.Logger({{ .Var }}Logger, {{ .Package }}.ContextWithLogger))
@@ -382,6 +385,10 @@ func run(logger *zap.Logger) error {
 {{- if .Triage }}
 		// The inbound path its triage operations run through (#746).
 		Inbound: {{ .Var }}Deps.Inbound,
+{{- end }}
+{{- if .Importers }}
+		// The starts and the cancels of its imports (#820).
+		Imports: {{ .Var }}Imports,
 {{- end }}
 {{- if and .CustomAuth (not .Identity) }}
 		AuthMiddleware: {{ if .UsesAuthenticate }}{{ .AuthenticateVar }}{{ else }}{{ .Var }}Auth{{ end }},

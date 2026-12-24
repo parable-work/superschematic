@@ -10,6 +10,9 @@ pub mod behaviors;
 {{ if .HasTableOperations -}}
 pub mod tables;
 {{ end -}}
+{{ if and .HasImporters .Deps -}}
+pub mod importers;
+{{ end -}}
 {{ if .HasFilterCopies -}}
 mod filters;
 {{ end -}}

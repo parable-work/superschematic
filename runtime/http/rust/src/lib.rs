@@ -68,6 +68,10 @@ pub mod identity;
 pub mod idempotency;
 // Information-flow control (IFC) confidentiality lattice and egress checker (#924).
 pub mod ifc;
+/// A declared importer (#820): the start and cancel routes of an
+/// `@importer` class, and the worker of its queue.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod importer;
 #[cfg(feature = "http-client")]
 pub mod in_process;
 mod jws;

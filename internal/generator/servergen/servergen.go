@@ -534,6 +534,13 @@ func (s *Server) EventWorker() bool {
 	return s.BehaviorWorker() && s.Worker.Behavior.Emits()
 }
 
+// ImportWorker reports whether the entrypoint is the worker of an API's
+// @imports("work") queue (#820): it builds the implementation, whose
+// ImportPerson and PermissionMatcher its importers use, and no Workers.
+func (s *Server) ImportWorker() bool {
+	return s.Worker != nil && s.Worker.Runtime == apigen.RuntimeImports
+}
+
 // QueuesFunc is the function of the API package that returns a behavior
 // worker's queues (D103), as apigen writes it.
 func (w *Worker) QueuesFunc() string {
@@ -633,6 +640,12 @@ type API struct {
 	// Triage is true when the API serves the inbound path's triage, which
 	// runs through Deps.Inbound (#746).
 	Triage bool
+	// Importers is true when the entrypoint builds the API's importers
+	// (#820): a server for the start and cancel routes, and the worker of
+	// their queue. ImportsIdentity is true when they look a person up in
+	// the identity store of the API's user model.
+	Importers       bool
+	ImportsIdentity bool
 
 	// CORS is true when a site of the stack calls the API, whose server
 	// then answers CORS for the origins its CORS field lists, with
@@ -1197,6 +1210,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].RowFeatures = o.HasRowFeatureEndpoints()
 				apis[i].AccessGrants = o.HasAccessGrantEndpoints()
 				apis[i].Triage = o.HasTriageEndpoints()
+				apis[i].Importers = o.HasImporters()
 				apis[i].Attachments = o.RowFeatureBucket() != ""
 				// A provider that calls the app with its key runs as itself on
 				// the API's routes (#744), whether the API authenticates with
@@ -1208,6 +1222,12 @@ func Plan(in Input) (*Server, error) {
 				}
 			}
 		}
+	}
+	if s.ImportWorker() {
+		apis[0].Importers = true
+	}
+	for i, a := range in.APIs {
+		apis[i].ImportsIdentity = apis[i].Importers && a.Output.Auth.Identity
 	}
 	if s.App != nil {
 		s.App.Package = taken.Take(apigen.AppPackageName(s.App.Name))
@@ -1335,7 +1355,7 @@ func Plan(in Input) (*Server, error) {
 		if jitter := o.SubscriptionsDrainJitterMs(); jitter > s.DrainJitterMs {
 			s.DrainJitterMs = jitter
 		}
-		if api.Identity {
+		if api.Identity || api.ImportsIdentity {
 			d := api.ConfigDB()
 			if d == nil {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime and has no database to build its identity store over", in.Stack, in.Server, o.SchemaName)
@@ -2135,7 +2155,7 @@ func templateFuncs() template.FuncMap {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.ServiceAuth })
 		},
 		"anyIdentity": func(apis []*API) bool {
-			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity })
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity || a.ImportsIdentity })
 		},
 		"anyIdentityWired": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.Identity && a.Wiring != nil && a.Wiring.Serves() })

@@ -1,0 +1,176 @@
+{
+  "tenant": false,
+  "postgres": {
+    "begin": "INSERT INTO import_run (id, importer, existing, dry_run, file_name, started_by, caller, request_key, state, files_kept) VALUES ($1::text::uuid, $2::text, $3::text, ($4::bigint = 1), $5::text, $6::text, $7::text::jsonb, $8::text, 'uploading', true) ON CONFLICT DO NOTHING",
+    "repeat": "SELECT json_build_object('id', id, 'importer', importer, 'state', state, 'existing', existing, 'dryRun', dry_run, 'columns', columns, 'startedBy', started_by, 'caller', caller, 'partCount', part_count, 'nextPart', next_part, 'nextLine', next_line, 'filesKept', files_kept, 'requestDigest', request_digest)::text FROM import_run WHERE importer = $1::text AND started_by = $2::text AND request_key = $3::text",
+    "upload": "UPDATE import_run SET part_count = $1::bigint, moved_at = now() WHERE id = $2::text::uuid AND state = 'uploading'",
+    "queue": "UPDATE import_run SET file_name = $1::text, existing = $2::text, dry_run = ($3::bigint = 1), columns = $4::text::jsonb, ignored_columns = $5::text::jsonb, line_count = $6::bigint, request_digest = $7::text, state = 'queued', moved_at = now() WHERE id = $8::text::uuid AND state = 'uploading'",
+    "discard": "DELETE FROM import_run WHERE id = $1::text::uuid AND state = 'uploading'",
+    "load": "SELECT json_build_object('id', id, 'importer', importer, 'state', state, 'existing', existing, 'dryRun', dry_run, 'columns', columns, 'startedBy', started_by, 'caller', caller, 'partCount', part_count, 'nextPart', next_part, 'nextLine', next_line, 'filesKept', files_kept, 'requestDigest', request_digest)::text FROM import_run WHERE id = $1::text::uuid",
+    "lock": "SELECT json_build_object('id', id, 'importer', importer, 'state', state, 'existing', existing, 'dryRun', dry_run, 'columns', columns, 'startedBy', started_by, 'caller', caller, 'partCount', part_count, 'nextPart', next_part, 'nextLine', next_line, 'filesKept', files_kept, 'requestDigest', request_digest)::text FROM import_run WHERE id = $1::text::uuid FOR UPDATE",
+    "run": "UPDATE import_run SET state = 'running', started_at = now(), moved_at = now() WHERE id = $1::text::uuid AND state = 'queued'",
+    "line": "INSERT INTO import_line (id, run_id, importer, started_by, line, outcome, row_id, status, code, detail, errors) VALUES ($1::text::uuid, $2::text::uuid, $3::text, $4::text, $5::bigint, $6::text, $7::text, $8::bigint, $9::text, $10::text, $11::text::jsonb)",
+    "settle": "UPDATE import_run SET next_line = $1::bigint, created = created + $2::bigint, updated = updated + $3::bigint, skipped = skipped + $4::bigint, refused = refused + $5::bigint, moved_at = now() WHERE id = $6::text::uuid",
+    "nextPart": "UPDATE import_run SET next_part = $1::bigint, moved_at = now() WHERE id = $2::text::uuid AND next_part = $3::bigint AND state = 'running'",
+    "finish": "UPDATE import_run SET state = 'done', finished_at = now(), moved_at = now() WHERE id = $1::text::uuid AND state = 'running'",
+    "fail": "UPDATE import_run SET state = 'failed', problem_code = $1::text, problem_detail = $2::text, finished_at = now(), moved_at = now() WHERE id = $3::text::uuid AND state IN ('queued', 'running')",
+    "cancel": "UPDATE import_run SET state = 'cancelled', finished_at = now(), moved_at = now() WHERE id = $1::text::uuid AND importer = $2::text AND state IN ('queued', 'running')",
+    "kept": "UPDATE import_run SET files_kept = false WHERE id = $1::text::uuid",
+    "stalled": "UPDATE import_run SET state = 'failed', problem_code = $1::text, problem_detail = $2::text, finished_at = now() WHERE state IN ('uploading', 'queued', 'running') AND moved_at < now() - make_interval(secs => $3::bigint)",
+    "ended": "SELECT json_build_object('id', id, 'importer', importer, 'partCount', part_count)::text FROM import_run WHERE state IN ('done', 'cancelled', 'failed') AND files_kept ORDER BY moved_at LIMIT $1::bigint",
+    "forget": "UPDATE import_run SET files_kept = false WHERE id = $1::text::uuid",
+    "prune": "DELETE FROM import_run WHERE id IN (SELECT id FROM import_run WHERE importer = $1::text AND state IN ('done', 'cancelled', 'failed') AND NOT files_kept AND finished_at < now() - make_interval(secs => $2::bigint) LIMIT $3::bigint)"
+  },
+  "sqlite": {
+    "begin": "INSERT INTO import_run (id, importer, existing, dry_run, file_name, started_by, caller, request_key, state, files_kept) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'uploading', 1) ON CONFLICT DO NOTHING",
+    "repeat": "SELECT json_object('id', id, 'importer', importer, 'state', state, 'existing', existing, 'dryRun', json(CASE WHEN dry_run THEN 'true' ELSE 'false' END), 'columns', json(columns), 'startedBy', started_by, 'caller', json(caller), 'partCount', CAST(part_count AS INTEGER), 'nextPart', CAST(next_part AS INTEGER), 'nextLine', CAST(next_line AS INTEGER), 'filesKept', json(CASE WHEN files_kept THEN 'true' ELSE 'false' END), 'requestDigest', request_digest) FROM import_run WHERE importer = ?1 AND started_by = ?2 AND request_key = ?3",
+    "upload": "UPDATE import_run SET part_count = ?1, moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?2 AND state = 'uploading'",
+    "queue": "UPDATE import_run SET file_name = ?1, existing = ?2, dry_run = ?3, columns = ?4, ignored_columns = ?5, line_count = ?6, request_digest = ?7, state = 'queued', moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?8 AND state = 'uploading'",
+    "discard": "DELETE FROM import_run WHERE id = ?1 AND state = 'uploading'",
+    "load": "SELECT json_object('id', id, 'importer', importer, 'state', state, 'existing', existing, 'dryRun', json(CASE WHEN dry_run THEN 'true' ELSE 'false' END), 'columns', json(columns), 'startedBy', started_by, 'caller', json(caller), 'partCount', CAST(part_count AS INTEGER), 'nextPart', CAST(next_part AS INTEGER), 'nextLine', CAST(next_line AS INTEGER), 'filesKept', json(CASE WHEN files_kept THEN 'true' ELSE 'false' END), 'requestDigest', request_digest) FROM import_run WHERE id = ?1",
+    "lock": "SELECT json_object('id', id, 'importer', importer, 'state', state, 'existing', existing, 'dryRun', json(CASE WHEN dry_run THEN 'true' ELSE 'false' END), 'columns', json(columns), 'startedBy', started_by, 'caller', json(caller), 'partCount', CAST(part_count AS INTEGER), 'nextPart', CAST(next_part AS INTEGER), 'nextLine', CAST(next_line AS INTEGER), 'filesKept', json(CASE WHEN files_kept THEN 'true' ELSE 'false' END), 'requestDigest', request_digest) FROM import_run WHERE id = ?1",
+    "run": "UPDATE import_run SET state = 'running', started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1 AND state = 'queued'",
+    "line": "INSERT INTO import_line (id, run_id, importer, started_by, line, outcome, row_id, status, code, detail, errors) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    "settle": "UPDATE import_run SET next_line = ?1, created = created + ?2, updated = updated + ?3, skipped = skipped + ?4, refused = refused + ?5, moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?6",
+    "nextPart": "UPDATE import_run SET next_part = ?1, moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?2 AND next_part = ?3 AND state = 'running'",
+    "finish": "UPDATE import_run SET state = 'done', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1 AND state = 'running'",
+    "fail": "UPDATE import_run SET state = 'failed', problem_code = ?1, problem_detail = ?2, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3 AND state IN ('queued', 'running')",
+    "cancel": "UPDATE import_run SET state = 'cancelled', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), moved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1 AND importer = ?2 AND state IN ('queued', 'running')",
+    "kept": "UPDATE import_run SET files_kept = 0 WHERE id = ?1",
+    "stalled": "UPDATE import_run SET state = 'failed', problem_code = ?1, problem_detail = ?2, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE state IN ('uploading', 'queued', 'running') AND moved_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?3 || ' seconds')",
+    "ended": "SELECT json_object('id', id, 'importer', importer, 'partCount', CAST(part_count AS INTEGER)) FROM import_run WHERE state IN ('done', 'cancelled', 'failed') AND files_kept ORDER BY moved_at LIMIT ?1",
+    "forget": "UPDATE import_run SET files_kept = 0 WHERE id = ?1",
+    "prune": "DELETE FROM import_run WHERE id IN (SELECT id FROM import_run WHERE importer = ?1 AND state IN ('done', 'cancelled', 'failed') AND NOT files_kept AND finished_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' seconds') LIMIT ?3)"
+  },
+  "importers": [
+    {
+      "name": "ContactImports",
+      "type": "Contact",
+      "bucket": "fixture-importer-files",
+      "permissions": [
+        "contacts.write"
+      ],
+      "readPermission": "imports.read",
+      "key": [
+        "handle"
+      ],
+      "fields": [
+        {
+          "name": "handle",
+          "kind": "text"
+        },
+        {
+          "name": "name",
+          "kind": "text"
+        },
+        {
+          "name": "note",
+          "kind": "text",
+          "nullable": true,
+          "default": true
+        },
+        {
+          "name": "score",
+          "kind": "number",
+          "default": true
+        },
+        {
+          "name": "vip",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "name": "kind",
+          "kind": "text",
+          "nullable": true,
+          "default": true
+        },
+        {
+          "name": "birthday",
+          "kind": "text",
+          "nullable": true,
+          "default": true
+        },
+        {
+          "name": "tags",
+          "kind": "json",
+          "nullable": true,
+          "default": true
+        },
+        {
+          "name": "about",
+          "kind": "json",
+          "nullable": true,
+          "default": true
+        },
+        {
+          "name": "teamId",
+          "kind": "text",
+          "nullable": true,
+          "default": true
+        },
+        {
+          "name": "status",
+          "kind": "text",
+          "default": true,
+          "createOnly": true
+        }
+      ],
+      "maxBytes": 200000,
+      "maxLines": 1000,
+      "maxLineBytes": 2000,
+      "retentionSeconds": 2592000
+    },
+    {
+      "name": "MemberImports",
+      "type": "Member",
+      "bucket": "fixture-importer-files",
+      "permissions": [],
+      "key": [
+        "teamId",
+        "externalId"
+      ],
+      "fields": [
+        {
+          "name": "teamId",
+          "kind": "text"
+        },
+        {
+          "name": "externalId",
+          "kind": "text"
+        },
+        {
+          "name": "title",
+          "kind": "text"
+        }
+      ],
+      "maxBytes": 104857600,
+      "maxLines": 100000,
+      "maxLineBytes": 1048576,
+      "retentionSeconds": 2592000
+    },
+    {
+      "name": "LabelImports",
+      "type": "Label",
+      "bucket": "fixture-importer-files",
+      "permissions": [],
+      "key": [
+        "code"
+      ],
+      "fields": [
+        {
+          "name": "code",
+          "kind": "text"
+        },
+        {
+          "name": "title",
+          "kind": "text"
+        }
+      ],
+      "maxBytes": 104857600,
+      "maxLines": 100000,
+      "maxLineBytes": 1048576,
+      "retentionSeconds": 3600
+    }
+  ]
+}
