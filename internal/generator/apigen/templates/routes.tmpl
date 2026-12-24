@@ -30,7 +30,7 @@ package {{ toPackageName .SchemaName }}
 {{- end }}
 
 import (
-{{- if or .HasSubscribableEndpoints .DefaultTenantLookupFromDB .RepeatedEndpoints }}
+{{- if or .HasSubscribableEndpoints .DefaultTenantLookupFromDB .RepeatedEndpoints .HasImporters }}
 	"context"
 {{- end }}
 	"encoding/json"
@@ -79,6 +79,9 @@ import (
 {{- end }}
 {{- if .HasBatches }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/batch"
+{{- end }}
+{{- if .HasImporters }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/importer"
 {{- end }}
 {{- if .HasTriageEndpoints }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/inbound"
@@ -214,6 +217,12 @@ type Config struct {
 	// Erasure is the staged cross-store erasure executor (#926) serving
 	// @erasureOperations routes.
 	Erasure *runtimeerasure.Executor
+{{- end }}
+{{- if .HasImporters }}
+
+	// Imports are the API's importers (#820), which serve the starts and
+	// the cancels of its imports: NewImports builds them from Deps.
+	Imports importer.Imports
 {{- end }}
 {{- if .HasModerationEndpoints }}
 
@@ -427,6 +436,11 @@ func (c *Config) Validate() error {
 {{- if .HasErasureEndpoints }}
 	if c.Erasure == nil {
 		return fmt.Errorf("Config.Erasure is required: the erasure operations of {{ .SchemaName }} run through it (#926)")
+	}
+{{- end }}
+{{- if .HasImporters }}
+	if c.Imports == nil {
+		return fmt.Errorf("Config.Imports is required: the importers of {{ .SchemaName }} are served through it (#820)")
 	}
 {{- end }}
 {{- if .HasModerationEndpoints }}
@@ -834,7 +848,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 			{{- $first := authSnippet "routeMiddlewaresFirst" .EndpointInfo }}
 			{{- $afterDecrypt := authSnippet "routeMiddlewaresAfterDecrypt" .EndpointInfo }}
 			{{- $tenantDB := and .Output.HasTenancy .Output.IsPublic (not .RequiresAuth) (or (not .PublicRoute) .PublicAllowTenantGlobalDB) }}
-			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
+			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .RouteKeeps .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
 			Middlewares: []runtimerouting.Middleware{
 				{{- if .Output.ConformanceTrace }}
 				conformanceRouteMiddleware({{ printf "%q" (printf "%s /api%s" .Method .RoutePath) }}, {{ printf "%q" .Name }}, {{ .RequiresAuth }}, {{ if .RequiredPerms }}true{{ else }}false{{ end }}),
@@ -880,7 +894,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 				runtimemiddleware.DecryptPayloadMiddleware(cfg.PayloadDecryptor, LoggerFromContext),
 				{{- end }}
 				{{- $afterDecrypt }}
-				{{- if .Idempotent }}
+				{{- if .RouteKeeps }}
 				// After the permission check, so a key is read for a caller it
 				// let in alone, and around the timeout, whose 504 stores
 				// nothing (D140).
@@ -976,6 +990,7 @@ func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Reques
 {{- if .IdentityOperation }}identityHandler(cfg.Identity, {{ printf "%q" .IdentityOperation }})
 {{- else if .BehaviorOperation }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if or .BatchOf .ExportOf }}{{ if .TableRequiresCaller }}requireTableCaller({{ end }}create{{ .HandlerName }}(cfg.DB{{ if .ExportRechecks }}, recheck{{ .HandlerName }}(cfg){{ end }}){{ if .TableRequiresCaller }}){{ end }}
+{{- else if .ImportOperation }}{{ if .TableRequiresCaller }}requireTableCaller({{ end }}create{{ .HandlerName }}(cfg.Imports){{ if .TableRequiresCaller }}){{ end }}
 {{- else if .TableRequiresCaller }}requireTableCaller(create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }}))
 {{- else if .ServedTable }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
@@ -2526,11 +2541,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 }
 {{- end }}
 
-{{- if .HasTableBatches }}
+{{- if or .HasTableBatches .HasImporters }}
 
-// batchRows is a batch's transaction (#819) as the function that serves a
+// batchRows is a batch's transaction (#819){{ if .HasImporters }}, or a line's of an import (#820),{{ end }} as the function that serves a
 // table's operation takes its database: the transaction the function opens
-// is a savepoint of the batch's.
+// is a savepoint of the {{ if .HasImporters }}one held{{ else }}batch's{{ end }}.
 type batchRows struct {
 	orm.DatabaseInterface
 	tx orm.TxInterface

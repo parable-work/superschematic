@@ -692,7 +692,7 @@ func (r *TicketSQLiteRepository) CreateOne(ctx context.Context, input *TicketCre
 		opts := &rules.CreateOptions{ID: pg.createKey(row), ExecuteOptions: rules.ExecuteOptions{OwnColumns: columns}}
 		key, err := rules.RunCreate(ctx, sqliteRulesHost(tx), "Ticket", pg.coreOwn(row), behaviorCaller(ctx), opts)
 		if err != nil {
-			return err
+			return sqliteBehaviorCreateError(err)
 		}
 		id, err := types.ParseIdentityUUID(key)
 		if err != nil {

@@ -832,7 +832,7 @@ func (r *ShipmentSQLiteRepository) CreateOne(ctx context.Context, input *Shipmen
 		opts := &rules.CreateOptions{ID: pg.createKey(row), ExecuteOptions: rules.ExecuteOptions{OwnColumns: columns}}
 		key, err := rules.RunCreate(ctx, sqliteRulesHost(tx), "Shipment", pg.coreOwn(row), behaviorCaller(ctx), opts)
 		if err != nil {
-			return err
+			return sqliteBehaviorCreateError(err)
 		}
 		id, err := types.ParseIdentityUUID(key)
 		if err != nil {

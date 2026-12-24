@@ -342,6 +342,32 @@ mod on_postgres {
             scenario(&roles.opener(dir.join(test)), &binaries);
             check_grants(&roles, &["task", "project"]);
         }
+        // What a declaration keeps beside its rows is the server's to write
+        // too: the search index, the references and the files.
+        for (test, scenario, table) in [
+            (
+                "indexed",
+                common::search::a_publish_indexes_the_rows_there_are
+                    as fn(common::Open<'_>, &Binaries),
+                "search_index",
+            ),
+            (
+                "references",
+                common::rowfeatures::a_delete_clears_references,
+                "topic_references",
+            ),
+            (
+                "files",
+                common::attachments::files_hold_their_row,
+                "page_attachments",
+            ),
+        ] {
+            let Some(roles) = Roles::new(test) else {
+                return;
+            };
+            scenario(&roles.opener(dir.join(test)), &binaries);
+            check_grants(&roles, &[table]);
+        }
         // A table a later publish adds is the server's to write the
         // moment the publish returns: the job gave it in the transaction
         // that finished the plan.

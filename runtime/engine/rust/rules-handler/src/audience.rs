@@ -631,6 +631,22 @@ pub fn hold_sharing(
     ))
 }
 
+/// Holds a reader to a row as a request needs it: the not-found of a row
+/// that is not there for one it may not read, and the level it lacks for
+/// one it may (#1324).
+pub fn hold(
+    model: &Model,
+    row: &StoredRow,
+    reader: Option<&Reader>,
+    need: &Need,
+) -> Result<(), Refusal> {
+    match reach(model, &row.data, reader, need) {
+        Reach::Held => Ok(()),
+        Reach::Lacks(level) => Err(lacks(&model.name, &row.id, &level)),
+        Reach::Hidden => Err(crate::handler::not_found(&model.name, &row.id)),
+    }
+}
+
 /// Who may read a row a signal is about, as the host holds the signal's
 /// streams to it: its resolved list, no value for everyone, and its agent
 /// access.

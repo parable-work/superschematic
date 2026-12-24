@@ -19,6 +19,13 @@ pub(crate) trait Db {
     /// its hex).
     fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>, Refusal>;
 
+    /// Runs a statement of a build's, a query or a write that returns
+    /// rows: each row's values in the statement's column order, each by its
+    /// column's type (a UUID its hyphenated text, a time RFC 3339 in UTC to
+    /// the millisecond, a JSON column its value on Postgres and its text on
+    /// SQLite).
+    fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal>;
+
     /// Runs a write: the rows it changed.
     fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal>;
 

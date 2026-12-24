@@ -137,6 +137,18 @@ export interface TableOperation {
    * kind keeps only the rows of the request's tenant.
    */
   readonly tenant?: string;
+  /**
+   * Members of the row and what each must hold (#820), for a read, an
+   * update and a list of a table several uses share: a row that holds
+   * something else is not there.
+   */
+  readonly fixed?: Readonly<Record<string, unknown>>;
+  /**
+   * The members of the view only the caller by names sees (#820): one whom
+   * overridePermission lets read the row gets null. by then names one
+   * member, which holds text.
+   */
+  readonly own?: readonly string[];
   /** The members of the result's view, each the row's member of the same name. */
   readonly view: readonly string[];
   /** The members of the view marked @decrypted, each the opened value of its Encrypted<T> column. */
@@ -876,6 +888,12 @@ async function computedOf(operation: TableOperation, repository: RepositoryShape
   return out;
 }
 
+/** The members operation keeps to the caller its row rule names, null for any other. */
+function othersOf(operation: TableOperation, row: Row, ctx: RequestContext): Values {
+  if (operation.own === undefined || row[operation.by![0]!] === rowRuleSubject(ctx.principal).subject) return {};
+  return Object.fromEntries(operation.own.map(member => [member, null]));
+}
+
 /**
  * The views of rows, each member opened under a reveal permission recorded
  * in the database's access log (D156), in the operation's transaction, as
@@ -889,7 +907,7 @@ async function viewsOf(operation: TableOperation, repository: RepositoryShape, r
   const records: Values[] = [];
   for (const row of rows) {
     const opened: OpenedReveal[] = [];
-    views.push({ ...projectView(operation, row, ctx, opened), ...(await computedOf(operation, repository, row)) });
+    views.push({ ...projectView(operation, row, ctx, opened), ...(await computedOf(operation, repository, row)), ...othersOf(operation, row, ctx) });
     for (const reveal of opened) {
       const principal = ctx.principal;
       records.push({
@@ -967,9 +985,9 @@ function parentValues(operation: TableOperation, request: TableRequest): [string
   return out;
 }
 
-/** The condition each of the operation's parents is: the row's member holds the path's, or the request's tenant. */
+/** The condition each of the operation's parents is: the row's member holds the path's, or the request's tenant; and each of its fixed members'. */
 function parentsOf(operation: TableOperation, request: TableRequest): Values {
-  return Object.fromEntries(parentValues(operation, request).map(([parent, value]): [string, unknown] => [parent, { eq: value }]));
+  return Object.fromEntries([...parentValues(operation, request), ...Object.entries(operation.fixed ?? {})].map(([member, value]): [string, unknown] => [member, { eq: value }]));
 }
 
 /**

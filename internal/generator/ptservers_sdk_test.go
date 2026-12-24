@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -39,39 +38,27 @@ func TestPtServersSDKsSendNullApartFromAbsent(t *testing.T) {
 	runServed(t, root, db, api, func(db, api *schemaconfig.SchemaConfig) {
 		db.Outputs["types"], api.Outputs["types"], api.Outputs["sdk"] = every, every, every
 	})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var sent map[string]*string
-		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-			t.Error(err)
-		}
-		said := "absent"
-		if parent, ok := sent["parent"]; ok && parent == nil {
-			said = "null"
-		} else if ok {
-			said = *parent
-		}
-		if _, ok := sent["before"]; ok {
-			said += " with a before"
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"data":{"parent":null,"position":%q},"meta":{"requestId":"req-1"}}`, said)
-	}))
-	defer server.Close()
-	for _, language := range []struct {
-		name string
-		run  func(batchOpSDK, *testing.T, string) string
-		main string
-	}{
-		{"typescript", batchOpSDK.typeScript, ptServersSDKTypeScript},
-		{"go", batchOpSDK.golang, ptServersSDKGo},
-		{"python", batchOpSDK.python, ptServersSDKPython},
-		{"rust", batchOpSDK.rust, ptServersSDKRust},
-	} {
-		t.Run(language.name, func(t *testing.T) {
-			const want = "absent\nabsent\nnull\np1\n"
-			if got := language.run(batchOpSDK{root, db, api, language.main}, t, server.URL); got != want {
-				t.Errorf("the SDK sent\n%s\nwant\n%s", got, want)
+	server := func(t *testing.T) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var sent map[string]*string
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Error(err)
 			}
+			said := "absent"
+			if parent, ok := sent["parent"]; ok && parent == nil {
+				said = "null"
+			} else if ok {
+				said = *parent
+			}
+			if _, ok := sent["before"]; ok {
+				said += " with a before"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"data":{"parent":null,"position":%q},"meta":{"requestId":"req-1"}}`, said)
 		})
 	}
+	sdkPrograms{
+		db: db, api: api, env: "BATCH_OP_URL",
+		typescript: ptServersSDKTypeScript, golang: ptServersSDKGo, python: ptServersSDKPython, rust: ptServersSDKRust,
+	}.run(t, root, server, "absent\nabsent\nnull\np1\n")
 }

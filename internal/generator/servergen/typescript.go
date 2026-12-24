@@ -487,6 +487,11 @@ type TypeScriptWorker struct {
 	// through mcpBridge(router) as the task's caller.
 	MCPTasks bool
 
+	// Imports is set for a worker of the @imports("work") queue (#820):
+	// worker.ts builds the API's importers and hands each message to them,
+	// which settles the lines of a part of an import.
+	Imports bool
+
 	// MCPDeliveries is set for a worker of the @mcpEvents("deliveries")
 	// queue (#1106): worker.ts hands each message to the API's
 	// mcpEventDeliverer, which POSTs it, signed, under the webhook target
@@ -756,6 +761,10 @@ type TypeScriptAPI struct {
 	// router as RouterOptions.attachmentsBucket. Empty for an API that
 	// serves none, and for a job's, a worker's and a deriver's.
 	AttachmentsBucket string
+
+	// Imports is true when the API declares an @importer class (#820) and
+	// the entrypoint builds its router, which takes RouterOptions.imports.
+	Imports bool
 
 	// Triage is true when the API serves the inbound path's triage
 	// (#746): main.ts hands Deps.inbound to the router as
@@ -1223,6 +1232,14 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpTasks(\"work\") queue, whose durable MCP tasks a Workers drain does not run yet; run the worker in a container (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue)
 			}
 		}
+		if s.Worker.Imports {
+			if !o.HasImporters() {
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @imports(\"work\") queue of %s, and %s declares no @importer whose lines it would settle; claim it with a worker of the API that declares them (#820)", in.Stack, in.Server, o.SchemaName, w.Queue, o.Deps.Database, o.SchemaName)
+			}
+			if in.Workers {
+				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @imports(\"work\") queue, whose lines each run in an interactive transaction, which a Workers drain does not settle yet; run the worker in a container (#820)", in.Stack, in.Server, o.SchemaName, w.Queue)
+			}
+		}
 		if s.Worker.MCPDeliveries {
 			if !o.WebhookMCPEvents() {
 				return nil, fmt.Errorf("stack %s: worker %s of %s claims %s, the @mcpEvents(\"deliveries\") queue of %s, and %s's MCP endpoint serves no event with webhook delivery over %s's @mcpEvents(\"log\") and @mcpEvents(\"subscriptions\"); give an event modes: [webhook], or drop the worker (#1106)", in.Stack, in.Server, o.SchemaName, w.Queue, o.Deps.Database, o.SchemaName, o.Deps.Database)
@@ -1581,6 +1598,12 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// (#723).
 			api.AttachmentsBucket = o.RowFeatureBucketField()
 		}
+		if o.HasImporters() && needsRouter {
+			if in.Workers {
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose @importer classes (#820) keep a file and its import in one interactive transaction, which a server on Cloudflare Workers does not run yet; run the server in a container", in.Stack, in.Server, o.SchemaName)
+			}
+			api.Imports = true
+		}
 		if o.HasTriage() && needsRouter {
 			// The triage operations run through the inbound path the
 			// runtime builds into Deps (#746, #702).
@@ -1606,7 +1629,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 			s.Deriver.Database = api.Database
 		}
-		if o.Identity != nil && (!background || workerMCP) {
+		// The importers' worker looks up whom an import acts as in the
+		// store, and serves no identity route (#820).
+		if o.Identity != nil && (!background || workerMCP || (s.Worker != nil && s.Worker.Imports)) {
 			d := api.Database
 			if d == nil || d.Service != o.Identity.AuthDB {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime over %s, its authDb, and opens no pool on it to build its identity store over", in.Stack, in.Server, o.SchemaName, o.Identity.AuthDB)

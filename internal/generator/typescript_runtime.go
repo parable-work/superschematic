@@ -193,6 +193,9 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 			deps.Routes.Files = true
 		}
 	}
+	if work := db.ImportsPart(ir.ImportsPartWork); work != nil {
+		deps.Routes.ImportQueue = work.Name
+	}
 	deps.Routes.Grants = db.AccessGrantsTable() != nil
 	deps.Routes.AccessLog = db.AccessLogTable() != nil
 	deps.Routes.Teams = db.TeamMembersTable() != nil

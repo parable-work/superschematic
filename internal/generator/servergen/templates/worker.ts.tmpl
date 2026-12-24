@@ -9,8 +9,8 @@
 // It reads its whole configuration from the environment, as the API's server
 // does: the API's @envVars settings and the fields its edges derive, one
 // variable per member (section 3.4). It builds the API's Deps as the server
-// does, calls the implementation's createWorkers, and claims the messages of
-// the queue {{ .Worker.Queue }} of {{ $db.Service }}{{ if $db.SQLite }}, on the SQLite file its URL names (D53, amended){{ end }}, handling each with the worker's method.
+// does, {{ if .Worker.Imports }}builds its importers (#820){{ else }}calls the implementation's createWorkers{{ end }}, and claims the messages of
+// the queue {{ .Worker.Queue }} of {{ $db.Service }}{{ if $db.SQLite }}, on the SQLite file its URL names (D53, amended){{ end }}, handling each with {{ if .Worker.Imports }}them{{ else }}the worker's method{{ end }}.
 // WORKER_CONCURRENCY, which the platform sets, says how many it handles at a
 // time: {{ .Worker.Concurrency }} unless it says otherwise. It extends each message's claim
 // while the method runs, completes the message when the method resolves,
@@ -46,6 +46,8 @@ import { identityTaskPrincipal } from '{{ .Naming.HTTPRuntimeNpmPackage }}/ident
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .Identity }}
 import { parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
+{{- else if .IdentityStoreImports }}
+import { {{ join .IdentityStoreImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
 {{- end }}
 {{- if .AccessImports }}
 import { {{ join .AccessImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}{{ .AccessEntry }}';
@@ -89,7 +91,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // {{ $api.Service }}: its workers, built from its Deps.
 {{- range .Databases }}
 {{- if .Store }}
-  const {{ .Store }} = {{ if .SQLite }}sqliteIdentityStore{{ else }}postgresIdentityStore{{ end }}({{ .Var }}, {{ .Descriptor }});
+  const {{ .Store }} = {{ if .SQLite }}sqlDatabaseIdentityStore{{ else }}postgresIdentityStore{{ end }}({{ .Var }}, {{ .Descriptor }});
 {{- end }}
 {{- end }}
   {{ template "ts-deps" $api }}
@@ -132,6 +134,11 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // transient failure is retried after the queue's backoff; a permanent
   // one is dead at once (bury).
   const mcpDeliveries = {{ $api.Module }}.mcpEventDeliverer({{ $db.Var }}, { fieldKeys: {{ .Worker.MCPDeliveriesFieldKeys }} });
+{{- else if .Worker.Imports }}
+  // The @imports("work") queue (#820): each message is a part of an import,
+  // whose lines the importers settle in order, as the person who started it.
+  // The import whose message is out of tries fails.
+  const imports = {{ $api.ImportsExpr }};
 {{- else if .Worker.Handler }}
   // A queue of {{ .Worker.HandlerPiece }}: its handler takes each
   // message as it is, and the implementation has no method for it.
@@ -168,10 +175,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
           ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
           handle: (handlerSignal: AbortSignal) => {
             const tenant = restoreWorkerTenantContext(claim.tenantId ?? '');
-            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
+            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Imports }}imports.handle(claim.message, handlerSignal, claim.attempt > {{ .Worker.Definition }}.retries){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
           },
 {{- else }}
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
+          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Imports }}imports.handle(claim.message, handlerSignal, claim.attempt > {{ .Worker.Definition }}.retries){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
 {{- end }}
         })),
       extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
@@ -181,7 +188,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
       bury: (id, token, cause) => queue.bury!(id, token, cause),
 {{- end }}
       release: (id, token) => queue.release(id, token),
-      prune: {{ if .Worker.MCPTasks }}async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)){{ else if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
+      prune: {{ if .Worker.MCPTasks }}async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)){{ else if .Worker.Imports }}async limit => (await queue.prune(limit)) + (await imports.prune(limit)){{ else if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
 {{- if not $db.SQLite }}
       slot: slots => queue.slot(slots),
 {{- end }}

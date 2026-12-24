@@ -56,9 +56,9 @@ pub(crate) const JSON_SAME: &str = "superschematic_json_same";
 pub(crate) const BUCKET: &str = "superschematic_bucket";
 
 /// A statement being written: its text's parameters, in order.
-struct Statement {
+pub(crate) struct Statement {
     dialect: Dialect,
-    params: Vec<Value>,
+    pub(crate) params: Vec<Value>,
     aliases: usize,
 }
 
@@ -75,7 +75,7 @@ struct Operand {
 }
 
 impl Statement {
-    fn new(dialect: Dialect) -> Self {
+    pub(crate) fn new(dialect: Dialect) -> Self {
         Statement {
             dialect,
             params: Vec::new(),
@@ -83,10 +83,25 @@ impl Statement {
         }
     }
 
-    fn alias(&mut self) -> String {
+    pub(crate) fn alias(&mut self) -> String {
         let alias = format!("t{}", self.aliases);
         self.aliases += 1;
         alias
+    }
+
+    /// A text parameter, as it is.
+    pub(crate) fn text(&mut self, value: impl Into<String>) -> String {
+        self.bind(&Kind::Text, Value::String(value.into()))
+    }
+
+    /// A key of a kind in its column form, as the table's index compares
+    /// it.
+    pub(crate) fn key(&mut self, kind: &Kind, value: Value) -> String {
+        if *kind == Kind::Uuid {
+            return self.bind(kind, value);
+        }
+        self.params.push(value);
+        placeholder(self.dialect, self.params.len())
     }
 
     /// A parameter of a value in its column form, cast to its kind's type
@@ -228,7 +243,7 @@ fn operand(served: &Served, alias: &str, place: &Place, kind: &Kind) -> Operand 
 }
 
 /// The condition a soft-deletable table's live rows meet, under an alias.
-fn live(served: &Served, alias: &str) -> Option<String> {
+pub(crate) fn live(served: &Served, alias: &str) -> Option<String> {
     served
         .table
         .live
@@ -251,7 +266,7 @@ fn kept(served: &Served, alias: &str) -> Option<String> {
 /// audience is no value, for everyone, or lists one of the reader's ids,
 /// and an agent run's row lets an agent in. `None` for a read held to no
 /// one and for a table with no audience.
-fn admits(
+pub(crate) fn admits(
     statement: &mut Statement,
     served: &Served,
     alias: &str,
@@ -350,6 +365,16 @@ pub(crate) fn readable(
         ),
         statement.params,
     )))
+}
+
+/// A key a queue's message holds as text, as its table's key column
+/// compares it.
+pub(crate) fn as_key(dialect: Dialect, kind: &Kind, column: &str) -> String {
+    match (dialect, kind) {
+        (Dialect::Postgres, kind) => format!("({column})::{}", pg_type(kind)),
+        (Dialect::Sqlite, Kind::Number | Kind::Integer) => format!("CAST({column} AS NUMERIC)"),
+        (Dialect::Sqlite, _) => column.to_owned(),
+    }
 }
 
 fn all(conditions: Vec<String>) -> String {

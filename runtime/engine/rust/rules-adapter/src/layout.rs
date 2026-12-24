@@ -50,6 +50,11 @@ pub struct Layout {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub tenant_tables: Vec<String>,
+    /// What runtime mode's handler reads of the features of the tables that
+    /// are no behavior's (`rustgen.RuntimeFeatures`, #1325); `None` for a
+    /// build's layout and for a schema with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<serde_json::Value>,
     // Read by the host loop, which a build with no store leaves out.
     #[serde(skip)]
     #[cfg_attr(
@@ -115,6 +120,7 @@ impl Layout {
             declarations: Vec::new(),
             permissions: None,
             tenant_tables: Vec::new(),
+            features: None,
             checked: Checks::default(),
         }
     }

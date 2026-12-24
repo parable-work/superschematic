@@ -163,7 +163,7 @@ fn fields_schema(model: &Model, create: bool) -> Value {
     schema
 }
 
-fn input(properties: Value, required: &[&str]) -> Value {
+pub fn input(properties: Value, required: &[&str]) -> Value {
     let mut schema = json!({
         "$schema": TOOL_SCHEMA,
         "type": "object",
@@ -200,7 +200,7 @@ pub fn invocation_meta(policy: &InvocationPolicy, value: &str) -> Value {
 }
 
 /// A tool whose invocation policy is `policy`'s default.
-fn tool(
+pub fn tool(
     policy: &InvocationPolicy,
     name: String,
     title: String,

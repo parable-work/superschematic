@@ -94,6 +94,14 @@ pub async fn create({{ if not .Namespaces }}_{{ end }}deps: Deps) -> Result<Hand
 {{- if .ChecksEndUsers }}
         authenticator: Arc::new(NoCaller),
 {{- end }}
+{{- if .HasImporters }}
+{{- if .Identity }}
+        // An import acts as a user of the identity store.
+{{- else }}
+        // Whom an import acts as: no import starts until it is given.
+{{- end }}
+        import_person: None,
+{{- end }}
 {{- if .WebhookProviders }}
         // The verifier of each @hmacVerified provider, which checks the
         // signature of its requests: {{ join .WebhookProviders ", " }}.

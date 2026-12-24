@@ -135,6 +135,20 @@ type TableOperation struct {
 	// every other table, whose tenant the repositories hold.
 	Tenant string `json:"tenant,omitempty" yaml:"tenant,omitempty"`
 
+	// Fixed are members of the row and the value each must hold, for an
+	// operation the loader added over a table several uses share (#820): a
+	// read and a list reach only the rows that hold them. Each is a member
+	// of the table itself that holds text. The
+	// loader writes them; empty for every authored operation, and the data
+	// forms have no key for them.
+	Fixed []TableOperationFixed `json:"fixed,omitempty" yaml:"fixed,omitempty" jsonschema:"-"`
+
+	// Own are members of the view only the caller the row rule names sees
+	// (#820): one whom OverridePermission alone lets read the row gets null.
+	// By then names one column of the table that holds text. The loader
+	// writes them, as it writes Fixed.
+	Own []string `json:"own,omitempty" yaml:"own,omitempty" jsonschema:"-"`
+
 	// Input is the body argument of a create, an update, an upsert and a
 	// restore that takes one, by its name; its type is a @source view of
 	// the table.
@@ -298,4 +312,10 @@ func (s *Schema) HasTableOperations() bool {
 		}
 	}
 	return false
+}
+
+// TableOperationFixed is a member of the row and the text it must hold.
+type TableOperationFixed struct {
+	Member string `json:"member" yaml:"member"`
+	Value  string `json:"value" yaml:"value"`
 }

@@ -1458,6 +1458,52 @@ export function app(_options?: AppOptions): ClassDecorator {
   return noopClassDecorator;
 }
 
+/** A column of a table as an importer names it: a field, or a to-one relation's key (`teamId`). */
+export type ImporterField<Table> = (keyof Table & string) | `${keyof Table & string}Id`;
+
+/** Options for `@importer<Table>(options)` (#820). */
+export type ImporterOptions<Table> = {
+  /** What says which row a line is of: a unique field of the table, or the fields of one of its unique sets. */
+  readonly key: ImporterField<Table> | readonly ImporterField<Table>[];
+  /** What a file may set, the key's fields among them. */
+  readonly fields: readonly ImporterField<Table>[];
+  /** Where the routes are, below `/api`. The default is the table's name and `-imports`: `contact-imports`. */
+  readonly path?: string;
+  /** The Bucket service the file is kept in until its lines are settled. The default is the API's one. */
+  readonly bucket?: string;
+  /** The largest file, in bytes. The default is 100 MiB. */
+  readonly maxBytes?: number;
+  /** The most lines a file holds. The default is 100000. */
+  readonly maxLines?: number;
+  /** The longest line, in bytes. The default is 1 MiB, and the most 8 MiB. */
+  readonly maxLineBytes?: number;
+  /** How long an import and its results are kept after it ends, a duration such as `"720h"`, the default. */
+  readonly retention?: string;
+  /** The permission whose holder reads and cancels every import. Without one, only the person who started it does. */
+  readonly readPermission?: string;
+  /** The row rule of a row that exists, as `@tableOperation`'s: a line changes only the rows one of these names the importing person in. */
+  readonly by?: readonly string[];
+  /** The permission whose holder `by` does not hold back. */
+  readonly overridePermission?: string;
+};
+
+/**
+ * Imports rows of a table from a file (#820), on a class with no members. A
+ * person sends CSV or NDJSON to `POST <path>`, and a `@worker` of the
+ * database's `@imports("work")` queue creates or updates a row for each
+ * line, as that person and through the table's own path, and keeps what came
+ * of it.
+ *
+ * ```ts
+ * @importer<Contact>({ key: "handle", fields: ["handle", "name"] })
+ * @requirePermission(["contacts.write"])
+ * export abstract class ContactImports {}
+ * ```
+ */
+export function importer<Table>(_options: ImporterOptions<Table>): ClassDecorator {
+  return noopClassDecorator;
+}
+
 /** Options for `@moderationOperations(Table, options)` (#931). */
 export type ModerationOperationsOptions = {
   /** Additional permission whose holder may restrict peer moderators or owners. Overrides the table's Moderation ownerPermission when set. */

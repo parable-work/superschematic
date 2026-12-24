@@ -84,6 +84,9 @@ package main
 // digests each notice.
 {{- else if eq .Worker.Runtime "agents" }} the
 // agent dispatcher's: Deps.Agents starts, watches and follows up each run.
+{{- else if eq .Worker.Runtime "imports" }} the
+// importers' (#820): each message is a part of an import, whose lines the
+// importers settle in order, as the person who started it.
 {{- else if eq .Worker.Runtime "runRequests" }} the
 // run requests of D157's inbound path, each handed to Deps.Agents as it is.
 {{- else }} a
@@ -219,10 +222,23 @@ func run(logger *zap.Logger) error {
 	return worker.RunAll(ctx, queues, worker.Options{Concurrency: concurrency, Grace: {{ .Worker.GraceSeconds }} * time.Second, Logger: logger, Drain: drain})
 }
 {{- else if .Worker.Runtime }}
+{{- if .ImportWorker }}
+
+	// {{ $api.Service }}: its implementation, built from its Deps, and its importers,
+	// which take each message of {{ .Worker.Queue }} (#820).
+{{- else }}
 
 	// {{ $api.Service }}: its Deps, with the runtime of {{ $db.Service }} wired, whose
 	// handler takes each message of {{ .Worker.Queue }} (D190, D192, D187).
+{{- end }}
 {{- template "deps" $api }}
+{{- if .ImportWorker }}
+	{{ $api.Var }}Implementations, err := {{ $api.Impl }}.New({{ $api.Var }}Deps)
+	if err != nil {
+		return fmt.Errorf("implementation of {{ $api.Service }}: %w", err)
+	}
+{{- template "importers" $api }}
+{{- end }}
 	concurrency, err := worker.Concurrency({{ .Worker.Concurrency }})
 	if err != nil {
 		return err
@@ -233,7 +249,7 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
-	queue, err := {{ $api.Package }}.{{ .Worker.QueueFunc }}({{ $api.Var }}Deps, {{ $db.Var }}, {{ $api.WiringVar }})
+	queue, err := {{ $api.Package }}.{{ .Worker.QueueFunc }}({{ if .ImportWorker }}{{ $db.Var }}, {{ $api.Var }}Imports{{ else }}{{ $api.Var }}Deps, {{ $db.Var }}, {{ $api.WiringVar }}{{ end }})
 	if err != nil {
 		return fmt.Errorf("queue of worker {{ .Worker.Name }}: %w", err)
 	}

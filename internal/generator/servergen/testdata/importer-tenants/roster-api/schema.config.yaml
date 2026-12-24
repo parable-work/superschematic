@@ -1,0 +1,17 @@
+# An API over roster-db's user model whose players a file imports (#820):
+# who starts an import is a session's user, whom the worker looks up in the
+# identity store before each line, and whose club the request's host names.
+name: roster-api
+kind: API
+authDb: roster-db
+dependencies:
+  - { name: roster-db, kind: DB }
+tenancy:
+  resolve: host
+  failClosedOnUnknownHost: true
+buckets:
+  - { name: roster-files, kind: Bucket }
+outputs:
+  types:
+    go: { enabled: true }
+  api: { enabled: true }

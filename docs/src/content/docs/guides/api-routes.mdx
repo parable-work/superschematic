@@ -2538,11 +2538,183 @@ the last line for you, and raise an error unless it is `$end`
 
 ### Import rows from a file
 
-An import has no declaration of its own. It is three things you have: a
-[`FileUpload`](#uploads), a [queue](/superschematic/guides/queues/) and a
-loop of `createOne` in the queue's worker. The upload answers at once, and
-each row is written as any other row is, through the table's behaviors and
-as the person who uploaded the file (#820).
+An `@importer` class makes rows of a table from a file (#820). A person
+uploads the file, the route answers at once, and a worker makes or changes
+a row for each line, as that person and through the table's own create and
+update. What came of each line is kept, for them to read.
+
+The database declares where the imports are kept, once for all its
+importers. The build fills the fields of each class:
+
+```ts
+// The imports, how each of their lines went, and the work of settling them.
+@imports("runs")
+export abstract class ImportRun {}
+
+@imports("lines")
+export abstract class ImportLine {}
+
+@queue({ retries: 5, backoff: "10s", lease: "5m" })
+@imports("work")
+export abstract class ImportWork {}
+```
+
+The API lists a [bucket](/superschematic/guides/buckets/), which holds a
+file until its lines are settled, and declares the importer and the worker
+of the queue. You write neither's code:
+
+```ts
+// Contacts from a file, each found by its handle.
+@importer<Contact>({ key: "handle", fields: ["handle", "name", "note", "teamId"] })
+@requirePermission(["contacts.write"])
+export abstract class ContactImports {}
+
+// Settles the lines of every import.
+@worker({ queue: ImportWork, concurrency: 2 })
+export abstract class RunImports {}
+```
+
+That is these routes, with their OpenAPI and their SDK methods:
+
+| Route | SDK method | What it does |
+| --- | --- | --- |
+| `POST /api/contact-imports` | `contactImports.start` | takes the file and answers the import |
+| `GET /api/contact-imports` | `contactImports.list` | the caller's imports, newest first |
+| `GET /api/contact-imports/{id}` | `contactImports.get` | how far one is: its `state`, its `lineCount`, and how many lines `created`, `updated`, `skipped` or `refused` |
+| `GET /api/contact-imports/{runId}/lines` | `contactImports.listLines` | what came of each line, filtered by `outcome` or `line` |
+| `GET /api/contact-imports/{runId}/lines/export-lines` | `contactImports.exportLines` | the same as NDJSON, every line of them |
+| `POST /api/contact-imports/{id}/cancel` | `contactImports.cancel` | stops one at the line it is at, and keeps the rows it made |
+
+#### The file
+
+The start is a multipart form: the `file`, and in `data` what to do with
+it, each member optional:
+
+```sh
+curl https://api.example.com/api/contact-imports \
+  -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen)" \
+  -F 'data={"columns":{"Email":"handle","Full name":"name"},"existing":"skip","dryRun":true}' \
+  -F file=@contacts.csv
+```
+
+| `data` | What it says |
+| --- | --- |
+| `columns` | the field each column of the file sets. A column it leaves out sets the field of its own name, and one it names as `null` sets none |
+| `existing` | `update`, the default, or `skip`: what a line does whose row exists |
+| `dryRun` | try each line, say what came of it, and keep nothing of it |
+
+- The file's name says its form. `.csv` is CSV as RFC 4180 has it, with a
+  header row. `.ndjson` and `.jsonl` hold a JSON object a line, the form a
+  [list's export](#an-export-of-a-list) has, so an export can be imported.
+  Both are UTF-8, with or without a byte order mark.
+- The import's `ignoredColumns` lists the columns that set no field.
+- In a CSV cell a boolean is `true` or `false`, or `1` or `0`; a time is
+  RFC 3339; and a list, a JSON value or a rich text is its JSON.
+- A CSV cell that is empty, and a JSON `null`, clear a field that may be
+  null. For any other field, text among them, the line is refused with
+  `required`. A new row is the exception: a field that has a default takes
+  it. Only NDJSON can give a text that is empty and not null, as `""`.
+- A column the file does not have leaves its field as it is.
+- `maxBytes` is 100 MiB, `maxLines` 100000 and `maxLineBytes` 1 MiB unless
+  the declaration says otherwise. The server reads the file as it arrives
+  and never holds the whole of it.
+- A file it cannot read, one past a limit, and one without a column for
+  the key are refused before any line is run, and nothing of them is kept.
+
+#### What a line does
+
+`key` names the row a line is of: a `@unique` field, or the fields of a
+unique `@index`. A line whose row exists changes it, and any other line
+makes a row. So running a file twice is safe, and a key that comes twice
+in one file names the row its first line made.
+
+- A line is one transaction, which holds the row and the line's result. A
+  message the queue delivers twice settles no line twice. The lines of a
+  file are settled in its order; `concurrency` is how many files at once.
+- A line is held to what a request would be: the table's validation, its
+  behaviors, its `@audience`, its tenant and the row rule of `by` and
+  `overridePermission`, which mean what they do on a
+  [`@tableOperation`](#row-rules). It leaves the events a request leaves.
+- A line that is refused keeps its `status`, its `code` and the `errors`
+  of its fields, and the lines after it go on. None of them repeats a value
+  of the file, nor do the server's logs.
+- A line that names a row the person may not read is answered as a create
+  under that key is: with the table's conflict, which says no more.
+- A field only a new row takes, such as a Workflow's first state, is left
+  as it is on a row that exists, and the line's `detail` says so.
+- An error that is no line's fault, such as a database that is away, fails
+  the message. The queue tries it again from the first line that is not
+  settled. An import whose message has no tries left is `failed`.
+
+#### Who may import
+
+An import is started by a person, signed in or with an API key of theirs.
+A service, a party's grant, an agent's run and a caller
+[acting for](/superschematic/guides/engine/#callers-and-the-access-policy) another are
+answered 403 `import_caller`, since the worker could not look them up
+again.
+
+Before each line the worker looks the person up. They have the roles and
+teams they have then, and no permission they did not have when they
+started. When they may no longer import, the import is `failed` at that
+line, and `problemCode` says why:
+
+| `problemCode` | The person who started it |
+| --- | --- |
+| `person_gone`, `person_disabled` | is no longer a user, or may no longer sign in |
+| `person_not_member` | is no longer a member of the import's tenant |
+| `person_restricted` | is under a [moderation](/superschematic/guides/moderation/) restriction |
+| `permission_lost` | no longer has a permission the class asks for |
+| `key_revoked` | used an API key that is revoked or has expired |
+| `person_unknown` | cannot be looked up |
+| `failed`, `stalled` | has done nothing wrong: the worker could not go on, or has not moved for a day |
+
+With the [identity runtime](/superschematic/guides/auth-and-permissions/)
+the build looks people up for you. Without it, your implementation does,
+and an API with neither refuses every start:
+
+| Language | What looks a person up |
+| --- | --- |
+| TypeScript | `importPerson(deps)`, exported beside `create`: a function of the caller that returns who they are now |
+| Go | `Implementations.ImportPerson` |
+| Rust | `Implementations.import_person` |
+
+Only the person who started an import reads it, lists its lines and
+cancels it. `readPermission` names a permission whose holder does so for
+every import. They see what came of a line that is not theirs, without its
+`rowId`.
+
+#### Sending a file again
+
+A start takes an [`Idempotency-Key`](#a-call-that-runs-once), and the SDKs send
+one. A client that lost the answer sends the same file with the same key,
+and is answered the import its first request started. The key is kept with
+the import, so the API needs no table of keys for it.
+
+An import and its lines are deleted `retention` after it ends, `"720h"`
+unless the declaration says otherwise. Its file is deleted as soon as the
+import ends.
+
+#### What it does not do
+
+- The build refuses a key the table does not declare unique, and a field a
+  file may not set: one that is secret or encrypted, one the server stamps,
+  a generated key, and a behavior's own. It refuses an importer without
+  one of the classes above, naming the one that is missing.
+- It runs on the Go, TypeScript and Rust servers, over Postgres and SQLite.
+  A line needs a transaction with a savepoint in it, so the build refuses an
+  importer on Cloudflare Workers and D1. The embedded binary takes none
+  either.
+- A row's own `createdAt` and `updatedAt` are stamped, not imported.
+  [Write that import yourself](#an-import-you-write).
+
+### An import you write
+
+Write an import yourself when a line is not one row of one table, when the
+rows keep their own times, or when the file has a form the importer does
+not read. It is a [`FileUpload`](#uploads), a
+[queue](/superschematic/guides/queues/) and a loop of `createOne` in the
+queue's worker.
 
 The database declares the import, what came of each of its lines, and the
 queue that carries the lines to the worker:
@@ -3039,8 +3211,9 @@ The rows that inherit follow their parents'.
 
 [Runtime mode](/superschematic/guides/runtime-mode/#rows-only-some-callers-see)
 holds a type's rows to its audience and levels by the same rule, on
-Postgres and SQLite. Its host passes the caller's teams, and a table whose
-audience names a `queue` is refused there. Development mode takes no type
+Postgres and SQLite. Its host passes the caller's teams, and its
+[background](/superschematic/guides/runtime-mode/#the-background) passes
+an audience down where it names a `queue`. Development mode takes no type
 with an audience.
 
 #### On SQLite and D1

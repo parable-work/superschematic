@@ -47,7 +47,7 @@ func checkIdempotency(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		for _, op := range set.Operations {
-			if op == nil || op.Idempotent == nil {
+			if op == nil || op.Idempotent == nil || op.Idempotent.Own {
 				continue
 			}
 			idempotent = true

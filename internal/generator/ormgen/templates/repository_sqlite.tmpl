@@ -3945,11 +3945,11 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{
 		{{- if or .PrimaryKeyIsUUID .PrimaryKey.IsStringLike }}
 		key, err := rules.RunCreate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, pg.coreOwn(row), behaviorCaller(ctx), opts)
 		if err != nil {
-			return err
+			return sqliteBehaviorCreateError(err)
 		}
 		{{- else }}
 		if _, err := rules.RunCreate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, pg.coreOwn(row), behaviorCaller(ctx), opts); err != nil {
-			return err
+			return sqliteBehaviorCreateError(err)
 		}
 		{{- end }}
 		{{- if .PrimaryKeyIsUUID }}

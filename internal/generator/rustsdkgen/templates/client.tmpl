@@ -808,10 +808,33 @@ impl HttpClient {
         T: DeserializeOwned,
     {
         let response = self
-            .send_multipart_with_refresh(method, path, query, body, request_options)
+            .send_multipart_with_refresh(method, path, query, body, request_options{{if .HasIdempotentUploads}}, None{{end}})
             .await?;
         self.decode_response(response)
     }
+{{- if .HasIdempotentUploads}}
+
+    /// `request_multipart` for a call to an operation that keeps a key
+    /// (D140, #820): every send of the call, a retry after a refreshed
+    /// credential among them, carries `Idempotency-Key: <idempotency_key>`.
+    pub async fn request_multipart_idempotent<T>(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: MultipartBody,
+        request_options: Option<&RequestOptions>,
+        idempotency_key: &str,
+    ) -> Result<T, SDKError>
+    where
+        T: DeserializeOwned,
+    {
+        let response = self
+            .send_multipart_with_refresh(method, path, query, body, request_options, Some(idempotency_key))
+            .await?;
+        self.decode_response(response)
+    }
+{{- end}}
 {{- if .HasFileDownloads}}
 
     /// Sends a request whose success body is a file, a `FileDownload` result
@@ -873,6 +896,9 @@ impl HttpClient {
                     body.clone(),
                     request_options,
                     retries.fresh_service_token,
+{{- if .HasIdempotentUploads}}
+                    None,
+{{- end}}
                 )
                 .await?;
             if response.status().is_success() {
@@ -1021,6 +1047,9 @@ impl HttpClient {
         query: &[(String, String)],
         body: MultipartBody,
         request_options: Option<&RequestOptions>,
+{{- if .HasIdempotentUploads}}
+        idempotency_key: Option<&str>,
+{{- end}}
     ) -> Result<ResponseText, SDKError> {
         let mut retries = Retries::default();
         loop {
@@ -1032,6 +1061,9 @@ impl HttpClient {
                     body.clone(),
                     request_options,
                     retries.fresh_service_token,
+{{- if .HasIdempotentUploads}}
+                    idempotency_key,
+{{- end}}
                 )
                 .await?;
             let response = ResponseText::read(response).await?;
@@ -1041,7 +1073,8 @@ impl HttpClient {
         }
     }
 
-    async fn send_multipart_once(
+{{if .HasIdempotentUploads}}    #[allow(clippy::too_many_arguments)]
+{{end}}    async fn send_multipart_once(
         &self,
         method: &str,
         path: &str,
@@ -1049,10 +1082,21 @@ impl HttpClient {
         body: MultipartBody,
         request_options: Option<&RequestOptions>,
         fresh_service_token: bool,
+{{- if .HasIdempotentUploads}}
+        idempotency_key: Option<&str>,
+{{- end}}
     ) -> Result<reqwest::Response, SDKError> {
         let mut request = self
             .build_request(method, path, query, request_options, fresh_service_token)
             .await?;
+{{- if .HasIdempotentUploads}}
+        if let Some(key) = idempotency_key {
+            let key = HeaderValue::from_str(key).map_err(|_| {
+                SDKError::config("idempotency_key is 1 to 255 printable ASCII characters")
+            })?;
+            request = request.header("idempotency-key", key);
+        }
+{{- end}}
         let mut form = reqwest::multipart::Form::new();
 
         if let Some(json_data) = body.json_data {

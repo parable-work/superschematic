@@ -105,8 +105,12 @@ type tableOperation struct {
 	Parents []string `json:"parents,omitempty"`
 	// Tenant is the row's member that holds a membership's tenant, for an
 	// operation over the @tenantMembers table (#1123).
-	Tenant string   `json:"tenant,omitempty"`
-	View   []string `json:"view"`
+	Tenant string `json:"tenant,omitempty"`
+	// Fixed are members of the row and what each must hold, and Own the
+	// members of the view only the caller By names sees (#820).
+	Fixed map[string]string `json:"fixed,omitempty"`
+	Own   []string          `json:"own,omitempty"`
+	View  []string          `json:"view"`
 	// Include maps relation field names on the result view to nested @source
 	// view metadata (D90, #679).
 	Include map[string]tableInclude `json:"include,omitempty"`
@@ -195,6 +199,13 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		Deleted:            op.Deleted,
 		Member:             op.Member,
 		Of:                 op.Of,
+		Own:                op.Own,
+	}
+	for _, fixed := range op.Fixed {
+		if data.Fixed == nil {
+			data.Fixed = map[string]string{}
+		}
+		data.Fixed[fixed.Member] = fixed.Value
 	}
 	memberOp := op.Kind == ir.TableOperationAdd || op.Kind == ir.TableOperationRemove
 	if memberOp {
@@ -566,8 +577,16 @@ func (o *APIOutput) TableArgs() []string {
 // table operation, which it serves from the table's repository (D106).
 // Its namespace's trait has no method for it.
 func (e EndpointInfo) RouterServed() bool {
-	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.BatchOf != nil || e.ExportOf != nil
+	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.BatchOf != nil || e.ExportOf != nil || e.Import != nil
 }
+
+// HoldsOperation reports whether src/tables.rs holds the operation's
+// definition in a function of its own, which its batch (#819) or its
+// importer (#820) names too.
+func (e EndpointInfo) HoldsOperation() bool { return e.Batched || e.Imported }
+
+// StartsImport reports whether the route is an importer's start (#820).
+func (e EndpointInfo) StartsImport() bool { return e.Import.Starts() }
 
 // checkTableDeps refuses table operations the crate cannot serve: an API
 // with no database of its own in Deps, one whose operations are of another

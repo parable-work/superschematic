@@ -7768,6 +7768,88 @@
       ],
       "type": "object"
     },
+    "ImporterConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "bucket": {
+          "default": "",
+          "type": "string"
+        },
+        "by": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maxBytes": {
+          "default": 0,
+          "type": "integer"
+        },
+        "maxLineBytes": {
+          "default": 0,
+          "type": "integer"
+        },
+        "maxLines": {
+          "default": 0,
+          "type": "integer"
+        },
+        "overridePermission": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "readPermission": {
+          "default": "",
+          "type": "string"
+        },
+        "retentionSeconds": {
+          "default": 0,
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "key",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "ImportsDef": {
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "enum": [
+            "runs",
+            "lines",
+            "work"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "part"
+      ],
+      "type": "object"
+    },
     "IndexDef": {
       "additionalProperties": false,
       "properties": {
@@ -8559,6 +8641,9 @@
         "graphOperations": {
           "$ref": "#/$defs/GraphOperationsConfig"
         },
+        "importer": {
+          "$ref": "#/$defs/ImporterConfig"
+        },
         "mcp": {
           "$ref": "#/$defs/OperationSetMCP"
         },
@@ -8671,6 +8756,9 @@
         },
         "graphOperations": {
           "$ref": "#/$defs/GraphOperationsConfig"
+        },
+        "importer": {
+          "$ref": "#/$defs/ImporterConfig"
         },
         "kind": {
           "const": "OperationSet"
@@ -10938,6 +11026,9 @@
             "$ref": "#/$defs/TraitRef"
           },
           "type": "array"
+        },
+        "imports": {
+          "$ref": "#/$defs/ImportsDef"
         },
         "indexes": {
           "default": [],

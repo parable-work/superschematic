@@ -844,9 +844,16 @@ func tableRevealKey[K interface{ String() string }](key *K) string {
 {{- end }}
 {{- range .Tables.Handlers }}
 
+{{- if .OfLine }}
+// {{ .Func }} is what an importer's worker runs for a line on {{ .Type }} (#820), as
+// the person who started the import; no route serves it:
+{{- else }}
 // {{ .Func }} serves {{ .Endpoint.Method }} {{ commentText .Endpoint.Path }} from {{ .Type }} (D106):
+{{- end }}
 {{- if eq .Kind "read" }}
 // the live row whose key is the path's{{ if .Parents }}, under the path's parents{{ end }}, as its view.
+{{- else if eq .Kind "find" }}
+// the live row the line's key names, by its own key.
 {{- else if eq .Kind "list" }}
 // a page of its {{ if .Endpoint.TableOperation.Deleted }}deleted{{ else }}live{{ end }} rows{{ if .Parents }} under the path's parents{{ end }}, as the request filters,
 // searches and sorts them, each as its view.

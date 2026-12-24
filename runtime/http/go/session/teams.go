@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/singleflight"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
@@ -57,6 +58,10 @@ func TeamAuthenticatorWithCache(
 				sorted := append([]string(nil), subjects...)
 				sort.Strings(sorted)
 				key := strings.Join(sorted, ",")
+				if tenant, ok := tenancy.FromContext(r.Context()); ok {
+					// A caller's teams in one tenant are not another's (#923).
+					key = tenant.TenantID() + " " + key
+				}
 				teams, err = cache.GetOrLoad(r.Context(), key, func(ctx context.Context, loadCtx *singleflight.LoadContext) ([]string, error) {
 					loadCtx.MarkCheckout()
 					return authority.Teams(ctx, subjects)

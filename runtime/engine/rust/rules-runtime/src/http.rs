@@ -9,9 +9,10 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
+use superschematic_http_runtime::orm::rowfeatures::steps::UploadRead;
 use superschematic_rules::{Caller, Refusal};
 use superschematic_rules_handler::access::{
-    is_valid_namespace, Action as AccessAction, ACT_FOR_PERMISSION,
+    is_valid_namespace, Action as AccessAction, Question, ACT_FOR_PERMISSION,
 };
 use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::events::EventsQuery;
@@ -23,7 +24,29 @@ use superschematic_rules_handler::{
     serve_publishing, tools, Context, Handler, MemoryStore, QueuedEvent, Reading, Request,
 };
 
+use crate::attachments::{wait, Asked, BucketCall};
+use crate::orm::Asking;
+use crate::requests::{problem_of, FeatureRequest, Step};
 use crate::{publish_of, record, Publish, Runtime};
+
+/// What an HTTP request comes to, short of what it asks the bucket.
+pub(crate) enum Serving {
+    Done(Box<Served>),
+    Bucket(Box<BucketCall>),
+}
+
+/// What the bucket answered a request: an upload's bytes, with which it is
+/// served again, or its response.
+pub(crate) fn asked(
+    answer: Result<Asked, Refusal>,
+    request_id: &str,
+) -> Result<UploadRead, HttpResponse> {
+    match answer {
+        Ok(Asked::Read(read)) => Ok(read),
+        Ok(Asked::Answer(answer)) => Err(respond(&Answer::Data, Ok(answer), request_id)),
+        Err(refusal) => Err(problem_of(&refusal, request_id)),
+    }
+}
 
 /// What an HTTP request comes to.
 #[derive(Debug)]
@@ -289,7 +312,7 @@ impl Runtime {
         };
         self.committed(published.wrote, &published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
-            self.run_due_in(&ns)?;
+            self.after_request(&ns)?;
         }
         published.response
     }
@@ -298,6 +321,58 @@ impl Runtime {
     /// established (`None` answers 401), and `request_id` the host's id for
     /// the request, which its response carries.
     pub fn http(
+        &mut self,
+        caller: Option<&Caller>,
+        request: &HttpRequest,
+        request_id: &str,
+    ) -> Served {
+        let mut read = None;
+        loop {
+            match self.http_step(caller, request, request_id, read.as_ref()) {
+                Serving::Done(served) => return *served,
+                Serving::Bucket(call) => match asked(wait(call.run()), request_id) {
+                    Ok(bytes) => read = Some(bytes),
+                    Err(response) => return Served::Response(response),
+                },
+            }
+        }
+    }
+
+    /// [`Runtime::http`] up to what it asks the bucket, which the caller of
+    /// this asks: `read` is what the bucket held of the upload the request
+    /// completes, once it was asked.
+    pub(crate) fn http_step(
+        &mut self,
+        caller: Option<&Caller>,
+        request: &HttpRequest,
+        request_id: &str,
+        read: Option<&UploadRead>,
+    ) -> Serving {
+        let done = |response| Serving::Done(Box::new(Served::Response(response)));
+        let (namespace, feature) = match FeatureRequest::route(request, request_id) {
+            Err(response) => return done(response),
+            Ok(Some(routed)) => routed,
+            Ok(None) => return Serving::Done(Box::new(self.handled(caller, request, request_id))),
+        };
+        let Some(given) = caller else {
+            return done(unauthorized(request_id));
+        };
+        let caller = match caller_with_acting_for(given, request, request_id) {
+            Ok(caller) => caller,
+            Err(response) => return done(response),
+        };
+        let step = self
+            .hold_acting(&namespace, given, &caller)
+            .and_then(|()| self.feature_step(&namespace, &caller, &feature, read));
+        match step {
+            Ok(Step::Bucket(call)) => Serving::Bucket(call),
+            Ok(Step::Answer(answer)) => done(respond(&Answer::Data, Ok(answer), request_id)),
+            Err(refusal) => done(problem_of(&refusal, request_id)),
+        }
+    }
+
+    /// Serves a request that is no feature's.
+    fn handled(
         &mut self,
         caller: Option<&Caller>,
         request: &HttpRequest,
@@ -407,43 +482,56 @@ impl Runtime {
 
     /// The last cursor the event queue holds in `namespace`; 0 for none.
     pub fn events_head_in(&mut self, namespace: &str) -> Result<i64, Refusal> {
-        self.head_for(namespace, None)
-    }
-
-    /// The last cursor a caller may read in `namespace` (D156), where its
-    /// stream after `head` starts; 0 for none.
-    pub fn events_head_as(&mut self, namespace: &str, caller: &Caller) -> Result<i64, Refusal> {
-        self.head_for(namespace, Reader::of(caller).as_ref())
-    }
-
-    fn head_for(&mut self, namespace: &str, reader: Option<&Reader>) -> Result<i64, Refusal> {
         let Some(store) = self.store_for_mut(namespace, false)? else {
             return Ok(0);
         };
         store.refresh()?;
         Ok(store
-            .events_for(0, reader)?
+            .events_for(0, None)?
             .last()
             .map_or(0, |event| event.seq))
+    }
+
+    /// The last cursor a caller may read in `namespace` (D156), where its
+    /// stream after `head` starts; 0 for none.
+    pub fn events_head_as(&mut self, namespace: &str, caller: &Caller) -> Result<i64, Refusal> {
+        self.events_after(namespace, caller, 0)
+            .map(|events| events.last().map_or(0, |event| event.seq))
+    }
+
+    // events_after is the events after a cursor a caller may read: about
+    // the rows its audience admits it to, and naming no type the policy
+    // refuses it.
+    fn events_after(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        cursor: i64,
+    ) -> Result<Vec<QueuedEvent>, Refusal> {
+        let ns = self.effective_namespace(namespace).to_owned();
+        let (core, policy) = (self.core.clone(), self.policy.clone());
+        let Some(store) = self.store_for_mut(&ns, false)? else {
+            return Ok(Vec::new());
+        };
+        store.refresh()?;
+        let asking = Asking {
+            caller,
+            reader: Reader::of(caller),
+            may_read: &|name| {
+                policy.allows(
+                    &Question::new(caller, AccessAction::Read, name).in_namespace(ns.clone()),
+                    core.matcher(),
+                )
+            },
+        };
+        store.events_for(cursor, Some(&asking))
     }
 
     /// A page of the event queue as the caller may read it.
     pub fn events_page(&mut self, caller: &Caller, query: &EventsQuery) -> Result<Value, Refusal> {
         let ns = query.namespace().to_owned();
-        let reader = Reader::of(caller);
-        let (events, head) = match self.store_for_mut(&ns, false)? {
-            Some(store) => {
-                store.refresh()?;
-                let head = store
-                    .events_for(0, reader.as_ref())?
-                    .last()
-                    .map_or(0, |event| event.seq);
-                let start = query.start(head);
-                let events = store.events_for(start, reader.as_ref())?;
-                (events, head)
-            }
-            None => (Vec::new(), 0),
-        };
+        let head = self.events_head_as(&ns, caller)?;
+        let events = self.events_after(&ns, caller, query.start(head))?;
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.events_page(caller, query, &events, head)
     }
@@ -457,13 +545,7 @@ impl Runtime {
         cursor: i64,
     ) -> Result<(Vec<QueuedEvent>, i64), Refusal> {
         let ns = query.namespace().to_owned();
-        let events = match self.store_for_mut(&ns, false)? {
-            Some(store) => {
-                store.refresh()?;
-                store.events_for(cursor, Reader::of(caller).as_ref())?
-            }
-            None => Vec::new(),
-        };
+        let events = self.events_after(&ns, caller, cursor)?;
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.admit_events(caller, query)?;
         let (kept, next, _) = handler.events_after(caller, query, &events, usize::MAX);
@@ -492,6 +574,7 @@ impl Runtime {
                     .collect(),
                 _ => Vec::new(),
             };
+        offered.extend(self.feature_tools(namespace, caller)?);
         let can_publish = self.may_publish_any_in(namespace, caller);
         if can_publish {
             // plan and publish run as called: the invocation policy's
@@ -582,6 +665,13 @@ impl Runtime {
                 return Ok(Some(self.publish_as_in(namespace, caller, &publish)));
             }
             _ => {}
+        }
+        match FeatureRequest::called(&call, arguments) {
+            Ok(Some(feature)) => {
+                return Ok(Some(self.feature_in(namespace, caller, &feature)));
+            }
+            Ok(None) => {}
+            Err(refusal) => return Ok(Some(Err(refusal))),
         }
         let request = match tools::request_of(&call, arguments) {
             Ok(request) => request,

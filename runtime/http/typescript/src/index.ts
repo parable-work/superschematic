@@ -430,6 +430,19 @@ export type {
 } from './credentials.js';
 export { batchCheck, batchOperation } from './batch-routes.js';
 export type { BatchOperation, BatchProblem, BatchResult, BatchRow } from './batch-routes.js';
+export { ImportStop, createImports, importPersonOf } from './importer.js';
+export type {
+  ImportCaller,
+  ImportField,
+  ImportParse,
+  ImportPersonOf,
+  ImportPlan,
+  ImportStatements,
+  ImporterOperations,
+  ImporterPlan,
+  Imports,
+  ImportsOptions,
+} from './importer.js';
 export { EXPORT_CONTENT_TYPE, exportStream } from './export-routes.js';
 export { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions, principalCaller } from './behavior-routes.js';
 export type { BehaviorCaller, BehaviorCallerOptions } from './behavior-routes.js';

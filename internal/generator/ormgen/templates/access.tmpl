@@ -10,7 +10,9 @@ import (
 {{- if .Access.Held }}
 	"errors"
 {{- end }}
+{{- if or .Access.Held .Access.Grants .Access.Log }}
 	"fmt"
+{{- end }}
 {{- if .Access.Levels }}
 	"slices"
 {{- end }}

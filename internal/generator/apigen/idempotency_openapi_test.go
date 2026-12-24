@@ -12,7 +12,7 @@ func TestIdempotencyResponsesMarkEverySuccess(t *testing.T) {
 		"204": map[string]interface{}{"description": "No content", "headers": map[string]interface{}{"ETag": map[string]interface{}{}}},
 		"400": problemResponse("The request is not valid."),
 	}
-	addIdempotencyResponses(responses)
+	addIdempotencyResponses(responses, false)
 	for status, want := range map[string]bool{"200": true, "201": true, "204": true, "400": false, "409": false, "422": false} {
 		response, ok := responses[status].(map[string]interface{})
 		if !ok {

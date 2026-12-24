@@ -184,6 +184,8 @@ func applyErasureOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@erasureOperations contradicts @userAdministration on the same class: a class takes one of them")
 	case set.ModerationOperations != nil:
 		return fmt.Errorf("@erasureOperations contradicts @moderationOperations on the same class: a class takes one of them")
+	case set.Importer != nil:
+		return fmt.Errorf("@erasureOperations contradicts @importer on the same class: a class takes one of them")
 	}
 	if len(args) != 1 {
 		return fmt.Errorf("@erasureOperations takes the @erasureRoot table, imported from the API's database: @erasureOperations(Workspace)")

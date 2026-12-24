@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::routes::{TableOperation, TableOutcome, TableRequest};
 use super::rowfeatures::{
     Attachment, AttachmentBucketRef, BeginFile, FileOnto, FileRef, Reference, RowRef, Upload,
 };
@@ -39,6 +40,8 @@ use super::{
     Found, PageOptions, RowPage, Session, Values, WriteOptions,
 };
 use crate::access::{ActiveGrantsFilter, IssueGrant, IssuedGrant};
+use crate::auth::Principal;
+use crate::error::ApiError;
 use crate::queue::{QueueDefinition, QueueError};
 use crate::tenancy::TenantContext;
 
@@ -187,6 +190,22 @@ impl Store {
         let definition = self.definition()?;
         Ok(crate::tenancy::current_tenant()
             .filter(|_| definition.tables.iter().any(|table| table.tenant_scoped)))
+    }
+
+    /// Runs `operation` for `principal` in a transaction of its own
+    /// ([`postgres::Tables::serve`], [`sqlite::Tables::serve`]).
+    pub(crate) async fn serve(
+        &self,
+        operation: &'static TableOperation,
+        principal: Option<Principal>,
+        request: TableRequest,
+    ) -> Result<TableOutcome, ApiError> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Store::Postgres(tables) => tables.serve(operation, principal, request).await,
+            #[cfg(feature = "sqlite")]
+            Store::Sqlite(tables) => tables.serve(operation, principal, request).await,
+        }
     }
 
     /// A connection of the pool, or the file.
@@ -342,6 +361,131 @@ impl<'a> StoreTx<'a> {
                 .map_err(|err| postgres::failure("COMMIT", &err)),
             #[cfg(feature = "sqlite")]
             StoreTx::Sqlite(held, _) => held.commit(),
+        }
+    }
+}
+
+/// A value of a statement a [`StoreTx`] runs: text, or a whole number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SqlValue {
+    Text(Option<String>),
+    Int(Option<i64>),
+}
+
+#[cfg(feature = "postgres")]
+fn postgres_values(values: &[SqlValue]) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
+    values
+        .iter()
+        .map(|value| match value {
+            SqlValue::Text(text) => text as &(dyn tokio_postgres::types::ToSql + Sync),
+            SqlValue::Int(number) => number,
+        })
+        .collect()
+}
+
+#[cfg(feature = "sqlite")]
+fn sqlite_values(values: &[SqlValue]) -> Vec<&dyn rusqlite::ToSql> {
+    values
+        .iter()
+        .map(|value| match value {
+            SqlValue::Text(text) => text as &dyn rusqlite::ToSql,
+            SqlValue::Int(number) => number,
+        })
+        .collect()
+}
+
+impl StoreTx<'_> {
+    /// Runs a statement in the transaction, and answers how many rows it
+    /// changed.
+    pub(crate) async fn execute(&self, sql: &str, values: &[SqlValue]) -> Result<u64, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            StoreTx::Postgres(tx) => {
+                let failed = |err| postgres::failure("run a statement", &err);
+                let statement = tx.prepare_cached(sql).await.map_err(failed)?;
+                tx.execute(&statement, &postgres_values(values))
+                    .await
+                    .map_err(failed)
+            }
+            #[cfg(feature = "sqlite")]
+            StoreTx::Sqlite(held, _) => held.with(|connection| {
+                connection
+                    .prepare_cached(sql)
+                    .and_then(|mut statement| statement.execute(sqlite_values(values).as_slice()))
+                    .map(|changed| changed as u64)
+                    .map_err(|err| sqlite::failure("run a statement", &err))
+            }),
+        }
+    }
+
+    /// The rows of a statement that answers one column of text, run in the
+    /// transaction.
+    pub(crate) async fn texts(&self, sql: &str, values: &[SqlValue]) -> Result<Vec<String>, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            StoreTx::Postgres(tx) => {
+                let failed = |err| postgres::failure("run a query", &err);
+                let statement = tx.prepare_cached(sql).await.map_err(failed)?;
+                let rows = tx
+                    .query(&statement, &postgres_values(values))
+                    .await
+                    .map_err(failed)?;
+                rows.iter()
+                    .map(|row| row.try_get(0).map_err(failed))
+                    .collect()
+            }
+            #[cfg(feature = "sqlite")]
+            StoreTx::Sqlite(held, _) => held.with(|connection| {
+                let failed = |err| sqlite::failure("run a query", &err);
+                let mut statement = connection.prepare_cached(sql).map_err(failed)?;
+                let rows = statement
+                    .query_map(sqlite_values(values).as_slice(), |row| row.get(0))
+                    .map_err(failed)?;
+                rows.collect::<Result<_, _>>().map_err(failed)
+            }),
+        }
+    }
+
+    /// Runs a table operation of `store` for `principal` in a savepoint of
+    /// the transaction, which goes on when the operation refuses.
+    pub(crate) async fn serve(
+        &self,
+        store: &Store,
+        operation: &TableOperation,
+        principal: Option<&Principal>,
+        request: &TableRequest,
+    ) -> Result<TableOutcome, ApiError> {
+        match (self, store) {
+            #[cfg(feature = "postgres")]
+            (StoreTx::Postgres(tx), Store::Postgres(tables)) => {
+                let point = |sql: &'static str| async move {
+                    tx.batch_execute(sql)
+                        .await
+                        .map_err(|err| postgres::failure(sql, &err))
+                };
+                point("SAVEPOINT table_operation").await?;
+                let served = tables.serve_on(tx, operation, principal, request).await;
+                match &served {
+                    Ok(_) => point("RELEASE SAVEPOINT table_operation").await?,
+                    // The transaction is over, and is run again whole.
+                    Err(err) if crate::batch::is_database_busy(err) => {}
+                    Err(_) => {
+                        point("ROLLBACK TO SAVEPOINT table_operation; RELEASE SAVEPOINT table_operation")
+                            .await?;
+                    }
+                }
+                served
+            }
+            #[cfg(feature = "sqlite")]
+            (StoreTx::Sqlite(held, _), Store::Sqlite(tables)) => held.with(|connection| {
+                sqlite::in_savepoint(connection, "table_operation", |inner| {
+                    tables.serve_on(inner, operation, principal, request)
+                })
+            }),
+            #[cfg(all(feature = "postgres", feature = "sqlite"))]
+            _ => Err(ApiError::internal(
+                "the transaction is of another database than the store's",
+            )),
         }
     }
 }
@@ -778,6 +922,38 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
         })
     }
 
+    /// The task's tenant (#923), where the database holds a tenant's tables.
+    fn task_tenant(&self) -> Option<TenantContext> {
+        crate::tenancy::current_tenant().filter(|_| {
+            let tables = &self.definition().tables;
+            tables.iter().any(|table| table.tenant_scoped)
+        })
+    }
+
+    /// The repositories acting as the system actor in the task's tenant
+    /// (#923), as the notifier, the agent dispatcher and the inbound path
+    /// keep their own rows. With no tenant they refuse a tenant's table on
+    /// Postgres ([`Error::NoTenant`]), whose bypass a transaction would
+    /// carry to every statement after; on SQLite, which has no policies,
+    /// they read as [`StoreRepositories::as_system`] does.
+    #[must_use]
+    pub(crate) fn system_of_task(self) -> Self {
+        let tenant = self.task_tenant();
+        if tenant.is_none() && self.db.is_sqlite() {
+            return self.as_system();
+        }
+        self.system_in(tenant.as_ref())
+    }
+
+    /// The repositories in the task's tenant, if any (#923).
+    #[must_use]
+    pub(crate) fn in_tenant_of_task(self) -> Self {
+        match self.task_tenant() {
+            Some(tenant) => self.with_tenant(tenant),
+            None => self,
+        }
+    }
+
     /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
     /// Postgres `SET LOCAL app.tenant_id` (#923).
     #[must_use]
@@ -863,6 +1039,39 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
             Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
                 crate::access::sqlite::active_grants_as(r, filter)
             }),
+        }
+    }
+
+    /// Why `grant` is not active at `now`, or none when it is (D156), its
+    /// target read through the repositories as they are.
+    pub(crate) async fn grant_ended(
+        &self,
+        grant: &Values,
+        now: SystemTime,
+    ) -> Result<Option<&'static str>, Error> {
+        match &self.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(repositories) => {
+                crate::access::grant_ended_as(repositories, grant, now).await
+            }
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
+                crate::access::sqlite::grant_ended_as(r, grant, now)
+            }),
+        }
+    }
+
+    /// Revokes the grant `id` at `at` through the repositories as they are.
+    pub(crate) async fn revoke_grant(&self, id: &str, at: SystemTime) -> Result<(), Error> {
+        match &self.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(repositories) => {
+                crate::access::revoke_grant_as(repositories, id, at).await
+            }
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(repositories, _) => {
+                repositories.run(true, |r| crate::access::sqlite::revoke_grant_as(r, id, at))
+            }
         }
     }
 

@@ -22,7 +22,7 @@ formulas = ["dep:superschematic-formulas"]
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-adapter/postgres"]
 # The routes over HTTP as an axum router (rules_runtime::server), with the
 # event stream and the MCP endpoint (including plan and publish tools).
-server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime", "dep:aws-lc-rs"]
+server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "superschematic-http-runtime/server", "dep:aws-lc-rs"]
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
@@ -42,6 +42,10 @@ superschematic-rules-adapter = { path = "../rules-adapter" }
 # The runner that applies a SQLite plan in the process that serves the file
 # (D116), the one a deploy of an embedded environment uses.
 superschematic-migrate = { path = "../../../migrate/rust" }
+# What a build's Rust ORM ranks a search with, writes an index row with and
+# keeps references and attachments with (#1325), so runtime mode runs the
+# same statements. None of its HTTP server: the server feature adds it.
+superschematic-http-runtime = { path = "../../../http/rust", default-features = false, features = ["sqlite"] }
 # functions: the handler's ilike and JSON equality, which a list's filter
 # calls in SQL on SQLite.
 rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
@@ -59,7 +63,6 @@ futures-util = { version = "0.3.34", default-features = false, optional = true }
 bytes = { version = "1.12.1", optional = true }
 http = { version = "1", optional = true }
 async-trait = { version = "0.1.89", optional = true }
-superschematic-http-runtime = { path = "../../../http/rust", optional = true }
 # The MCP endpoint's confirmation key when the host names none (D93): 32
 # random bytes at start. Already in the HTTP runtime's tree.
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
@@ -75,6 +78,9 @@ superschematic-rules-dev = { path = "../rules-dev", features = ["postgres"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time"] }
 futures-util = { version = "0.3.34", default-features = false }
+# The files' tests: a bucket in memory, and the hash an upload declares.
+async-trait = "0.1.89"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 
 [lints]
 workspace = true

@@ -658,6 +658,25 @@ export interface Import {
   types: string[];
 }
 
+export interface ImporterConfig {
+  bucket?: string;
+  by?: string[];
+  fields: string[];
+  key: string[];
+  maxBytes?: number;
+  maxLineBytes?: number;
+  maxLines?: number;
+  overridePermission?: string;
+  path?: string;
+  readPermission?: string;
+  retentionSeconds?: number;
+  type: string;
+}
+
+export interface ImportsDef {
+  part: 'runs' | 'lines' | 'work';
+}
+
 export interface IndexDef {
   concurrently?: boolean;
   efConstruction?: number;
@@ -867,6 +886,7 @@ export interface OperationSet {
   erasureOperations?: ErasureOperationsConfig;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
+  importer?: ImporterConfig;
   mcp?: OperationSetMCP;
   mcpEvents?: MCPEventsSetConfig;
   middleware?: MiddlewareConfig;
@@ -893,6 +913,7 @@ export interface OperationSetFile {
   erasureOperations?: ErasureOperationsConfig;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
+  importer?: ImporterConfig;
   kind: 'OperationSet';
   mcp?: OperationSetMCP;
   mcpEvents?: MCPEventsSetConfig;
@@ -1462,6 +1483,7 @@ export interface TypeDef {
   graphMember?: GraphMemberConfig;
   idempotencyKeys?: IdempotencyKeysTrait;
   implements?: TraitRef[];
+  imports?: ImportsDef;
   indexes?: IndexDef[];
   isTrait?: boolean;
   jsonField?: boolean;

@@ -87,7 +87,8 @@ func (o *APIOutput) TakesDatabase() bool {
 // upserts, restores, or mutates a list column of a row: tables.go then reads
 // the database's refusal of one.
 func (o *APIOutput) TablesWrite() bool {
-	return slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
+	// What an importer's worker runs for a line (#820) creates a row.
+	return o.HasImporters() || slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
 		kind := ep.TableOperation().Kind
 		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationRestore || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
 	})
@@ -115,7 +116,7 @@ func (o *APIOutput) TablesMerge() bool {
 // A batch (#819) or an export (#820) of one checks as it does.
 func (o *APIOutput) TablesRequireCaller() bool {
 	requires := func(ep EndpointInfo) bool { return newRouteData(o, ep).TableRequiresCaller() }
-	return slices.ContainsFunc(o.TableEndpoints, requires) || slices.ContainsFunc(o.RepeatedEndpoints, requires)
+	return slices.ContainsFunc(o.TableEndpoints, requires) || slices.ContainsFunc(o.RepeatedEndpoints, requires) || slices.ContainsFunc(o.ImporterEndpoints, requires)
 }
 
 // ExportRechecks reports whether the route is an export (#820) that lets
@@ -266,6 +267,9 @@ type TableView struct {
 
 // TableHandler is the function that serves one table operation.
 type TableHandler struct {
+	// OfLine is set for what an importer runs for a line (#820).
+	OfLine bool
+
 	Endpoint EndpointInfo
 	Kind     string
 	Func     string
@@ -494,6 +498,15 @@ func planTables(output *APIOutput, strict bool) (*tablePlan, error) {
 			b.info.Filters = append(b.info.Filters, endpoint)
 		}
 		plan.served = append(plan.served, endpoint)
+	}
+	if strict {
+		// What the worker of each @importer class runs for a line (#820),
+		// which no implementation serves in its place.
+		for i := range output.ImporterRows {
+			if err := b.importerRows(&output.ImporterRows[i]); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if len(plan.served) > 0 {
 		sort.Slice(b.info.Views, func(i, j int) bool { return b.info.Views[i].View < b.info.Views[j].View })
@@ -742,6 +755,13 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			"}",
 		}
 	}
+	// The members the loader fixes, an importer's name on the rows of its
+	// imports (#820), hold beside the path's.
+	fixed, held, err := b.fixed(owner, result, to)
+	if err != nil {
+		return nil, err
+	}
+	conditions = append(conditions, held...)
 	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || to.Kind == ir.TableOperationMerge || to.Kind == ir.TableOperationRestore || isListMutation
 	if needsKey != keyed {
 		return nil, fmt.Errorf("apigen: operation %s: a %s of %s %s; the loader fills a @tableOperation's key (D106)", owner, to.Kind, to.Type, map[bool]string{true: "names its row by the table's key, and its path holds none", false: "takes no key, and its path holds one"}[needsKey])
@@ -797,6 +817,11 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		h.Body = append(h.Body, "repo := "+repo)
 		h.Body = append(h.Body, find...)
 		h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
+		own, err := b.own(owner, result, to, "row", "view")
+		if err != nil {
+			return nil, err
+		}
+		h.Body = append(h.Body, own...)
 		h.Body = append(h.Body, "result = &view", "return nil")
 
 	case ir.TableOperationDelete:
@@ -954,7 +979,7 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if err != nil {
 		return nil, err
 	}
-	h.Body = append(live, h.Body...)
+	h.Body = append(append(live, fixed...), h.Body...)
 	if len(tenantLines) > 0 {
 		tenantLines[2] = "return " + h.Zero + ", err"
 		h.Before = append(tenantLines, h.Before...)
@@ -2297,6 +2322,11 @@ func (b *tableBuilder) list(owner string, endpoint EndpointInfo, h *TableHandler
 		"result.Items = make([]types."+endpoint.OutputType+", len(rows.Rows))",
 		"for i, row := range rows.Rows {")
 	body = append(body, b.viewLines(asView, "row", "result.Items[i]", false)...)
+	own, err := b.own(owner, result, to, "row", "result.Items[i]")
+	if err != nil {
+		return err
+	}
+	body = append(body, own...)
 	body = append(body,
 		"}",
 		"if rows.Next != nil {",
@@ -3628,7 +3658,7 @@ func (b *tableBuilder) upsert(owner string, h *TableHandler, result, body *table
 // run its implementation.
 func (r routeData) TableRequiresCaller() bool {
 	served := r.ServedTable() != nil ||
-		(r.BatchOf != nil && r.BatchOf.ServedTable() != nil) || r.ExportOf != nil
+		(r.BatchOf != nil && r.BatchOf.ServedTable() != nil) || r.ExportOf != nil || r.ImportOperation() != nil
 	return served && r.Output != nil && !r.Output.AuthWired() &&
 		r.RequiresAuth && len(r.RequiredPerms) == 0 && r.ServiceCallers == nil
 }

@@ -348,6 +348,9 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	if err := o.checkAccessGrantsDeps(deps); err != nil {
 		return err
 	}
+	if err := o.checkImporterDeps(deps); err != nil {
+		return err
+	}
 	if err := o.checkRowFeatureDeps(deps); err != nil {
 		return err
 	}
