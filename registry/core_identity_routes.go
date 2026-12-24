@@ -386,6 +386,8 @@ func identityRoutesDeclared(name string, set *ir.OperationSet) error {
 		return fmt.Errorf("@%s contradicts @erasureOperations on the same class: a class takes one of them", name)
 	case set.ModerationOperations != nil:
 		return fmt.Errorf("@%s contradicts @moderationOperations on the same class: a class takes one of them", name)
+	case set.Importer != nil:
+		return fmt.Errorf("@%s contradicts @importer on the same class: a class takes one of them", name)
 	}
 	return nil
 }

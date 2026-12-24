@@ -677,6 +677,66 @@ async fn search_across_tables_on_postgres() {
         assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
     }
 
+    case("a search answers what runtime mode answers for the same rows and callers");
+    {
+        let table: Value = serde_json::from_str(include_str!("../search_access_parity.json")).unwrap();
+        let mut names: std::collections::BTreeMap<String, String> = table["callers"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, n)| (name.clone(), uuid(u128::from(n.as_u64().unwrap()))))
+            .collect();
+        // The longest name first, so none is read inside another.
+        let named = |value: &Value, names: &std::collections::BTreeMap<String, String>| -> Value {
+            let mut names: Vec<_> = names.iter().collect();
+            names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+            let text = names.iter().fold(value.to_string(), |text, (name, id)| text.replace(&format!("${name}"), id));
+            serde_json::from_str(&text).unwrap()
+        };
+        for row in table["rows"].as_array().unwrap() {
+            let who = match row["as"].as_str().unwrap() {
+                "system" => Who::System,
+                name => Who::User(names[name].clone()),
+            };
+            let of = row["table"].as_str().unwrap();
+            let key = db.create(&who, of, named(&row["row"], &names)).await;
+            if row["deleted"] == true {
+                db.delete(of, &key).await;
+            }
+            names.insert(row["name"].as_str().unwrap().to_owned(), key);
+        }
+        db.drain(&none).await;
+        let request = |given: &Value| {
+            let list = |name: &str| given[name].as_array().map(|all| all.iter().map(|one| one.as_str().unwrap().to_owned()).collect());
+            SearchRequest {
+                q: given["q"].as_str().unwrap().to_owned(),
+                tables: list("tables"),
+                scope: list("scope"),
+                limit: given["limit"].as_i64(),
+                offset: given["offset"].as_i64(),
+                vector: None,
+            }
+        };
+        for search in table["searches"].as_array().unwrap() {
+            let caller = user(&names[search["as"].as_str().unwrap()]);
+            let answer = db.search(Some(&caller), request(&search["request"]), &none).await.unwrap();
+            let mut found: Vec<Value> = answer.items.iter().map(|hit| json!([hit.table, hit.key, hit.matched])).collect();
+            let wanted = named(&search["found"], &names);
+            let mut wanted = wanted.as_array().unwrap().clone();
+            if search["anyOrder"] == true {
+                found.sort_by_key(Value::to_string);
+                wanted.sort_by_key(Value::to_string);
+            }
+            assert_eq!(found, wanted, "{search}");
+            assert_eq!(json!([answer.total, answer.more]), json!([search["total"], search["more"] == true]), "{search}");
+        }
+        for refused in table["refused"].as_array().unwrap() {
+            let caller = user(&names[refused["as"].as_str().unwrap()]);
+            let answer = db.search(Some(&caller), request(&refused["request"]), &none).await;
+            assert!(matches!(answer, Err(Error::Invalid(_))), "{refused}: {answer:?}");
+        }
+    }
+
     case("the parity file's searches answer the same titles in every runtime (#740)");
     {
         // The parity file's corpus, written into the index as it stands in

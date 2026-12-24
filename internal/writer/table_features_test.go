@@ -18,8 +18,8 @@ import (
 // calendar and Recurrence (D152), events, the notifier and channel
 // identities (D153), references and attachments (D154), search (D155),
 // per-record access, grants and the access log (D156), parties and
-// conversations (D157), the agent orchestration and autonomy (D158), and
-// provider slots (D159), with the Aliased names a merge keeps (D147),
+// conversations (D157), the agent orchestration and autonomy (D158),
+// importers (#820), and provider slots (D159), with the Aliased names a merge keeps (D147),
 // which the access fixtures use. Each is a directory holding
 // schema.config.ts, beside the services it depends on.
 var featureServices = []string{
@@ -39,6 +39,8 @@ var featureServices = []string{
 	tsFixtures + "/fixture-batch-op-api",
 	tsFixtures + "/fixture-batch-op-db",
 	tsFixtures + "/fixture-calendar-db",
+	tsFixtures + "/fixture-importer-api",
+	tsFixtures + "/fixture-importer-db",
 	tsFixtures + "/fixture-merge-access-db",
 	tsFixtures + "/fixture-notifications-db",
 	tsFixtures + "/fixture-parties-db",

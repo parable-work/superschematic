@@ -641,7 +641,7 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		// and the header that marks a repeat's answer on each success it
 		// declares (D140).
 		if endpoint.Idempotent != nil {
-			addIdempotencyResponses(operation["responses"].(map[string]interface{}))
+			addIdempotencyResponses(operation["responses"].(map[string]interface{}), endpoint.Idempotent.Own)
 		}
 
 		if security := operationSecurity(endpoint); security != nil {

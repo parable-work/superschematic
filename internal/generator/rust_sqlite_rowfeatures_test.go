@@ -50,6 +50,7 @@ var referencesRustSQLiteCases = []string{
 	"a caller who cannot read a referenced row sees neither the reference nor a count, and its owner sees a count",
 	"a target's delete clears the references to it and tells each row that held one",
 	"an upload's bytes are held to what it declared, and an object is deleted once no file names it",
+	rowFeaturesAccessParityCase,
 }
 
 // TestRustAccessOnSQLite builds fixture-access-db's Rust types with their
@@ -131,11 +132,12 @@ func runRustOnSQLite(t *testing.T, db, name, source string, cases []string, conf
 		t.Fatalf("the HTTP runtime's lockfile: %v", err)
 	}
 	for file, content := range map[string]string{
-		"Cargo.toml":            fmt.Sprintf(rustSQLiteManifest, name, naming.Default().RustTypesCrate(db), filepath.ToSlash(typesDir), filepath.ToSlash(paths.HTTPRuntimeRust)),
-		"Cargo.lock":            string(lock),
-		"create.sql":            string(ddl),
-		"src/lib.rs":            "//! " + db + "'s Rust repositories on SQLite: see tests/.\n",
-		"tests/" + name + ".rs": source,
+		"Cargo.toml":                     fmt.Sprintf(rustSQLiteManifest, name, naming.Default().RustTypesCrate(db), filepath.ToSlash(typesDir), filepath.ToSlash(paths.HTTPRuntimeRust)),
+		"Cargo.lock":                     string(lock),
+		"create.sql":                     string(ddl),
+		"src/lib.rs":                     "//! " + db + "'s Rust repositories on SQLite: see tests/.\n",
+		"tests/" + name + ".rs":          source,
+		"rowfeatures_access_parity.json": rowFeaturesAccessParity,
 	} {
 		if err := os.WriteFile(filepath.Join(crateDir, file), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

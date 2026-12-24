@@ -153,6 +153,9 @@ pub struct AttachmentsHolder {
     #[serde(default)]
     pub media_types: Option<Vec<String>>,
     pub released: String,
+    /// The released queue's messages are a tenant's (#923).
+    #[serde(default)]
+    pub released_tenant_scoped: bool,
     #[serde(default)]
     pub tenant_scoped: bool,
     #[serde(default)]
@@ -596,7 +599,9 @@ pub mod routes;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod shared;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub use shared::{BeginFile, FileOnto};
+pub use shared::{AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod steps;
 
 #[cfg(feature = "postgres")]
 mod pg;

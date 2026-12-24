@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -817,4 +819,153 @@ func TestDefaultRowRulePermissionInPlan(t *testing.T) {
 		}
 	}
 	assert.True(t, foundOverride, "expected view/order_row_rule with overridden permission")
+}
+
+// TestAnswerLayoutCarriesAQueuedAudience: the layout of a table whose
+// audience a queue passes down holds the queue's statements and the
+// statement that resolves a batch of its rows, each in the request's
+// dialect alone, as the generated worker runs them (#1325); one of a
+// schema with no such feature holds none.
+func TestAnswerLayoutCarriesAQueuedAudience(t *testing.T) {
+	const folders = `{
+		"name": "shop-db", "kind": "DB",
+		"scalars": {"Identity.UUID": {"name": "Identity.UUID", "languagePrimitive": "string", "typeMappings": {"sql": "UUID"}}},
+		"types": {
+			"Resolving": {"name": "Resolving", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+			"Folder": {"name": "Folder", "role": "DBTable", "audience": {"owner": "owner"}, "fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
+			]},
+			"Page": {"name": "Page", "role": "DBTable", "audience": {"owner": "owner", "inheritFrom": "folder", "queue": "Resolving"}, "fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true},
+				{"name": "folder", "typeRef": {"name": "Folder"}, "relation": {"type": "Folder"}}
+			]}
+		}
+	}`
+	for dialect, want := range map[string]struct{ clock, bound string }{
+		"postgres": {"now()", "$1"},
+		"sqlite":   {"strftime(", "?1"},
+	} {
+		t.Run(dialect, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"version": 1, "dialect": dialect, "from": nil, "layout": true, "documents": []json.RawMessage{json.RawMessage(folders)}})
+			require.NoError(t, err)
+			response, err := answer(t, string(body))
+			require.NoError(t, err)
+			var layout struct {
+				Types    map[string]json.RawMessage `json:"types"`
+				Features struct {
+					Queues map[string]struct {
+						Table            string            `json:"table"`
+						Statements       map[string]string `json:"statements"`
+						SQLiteStatements json.RawMessage   `json:"sqliteStatements"`
+					} `json:"queues"`
+					Audiences map[string]struct{ Queue, Resolve string } `json:"audiences"`
+				} `json:"features"`
+			}
+			require.NoError(t, json.Unmarshal(response.Layout, &layout))
+			assert.ElementsMatch(t, []string{"Folder", "Page"}, slices.Collect(maps.Keys(layout.Types)))
+			queue := layout.Features.Queues["Resolving"]
+			assert.Equal(t, "resolving_queue", queue.Table)
+			assert.Contains(t, queue.Statements["claim"], want.clock)
+			assert.Nil(t, queue.SQLiteStatements)
+			require.Len(t, layout.Features.Audiences, 1)
+			assert.Equal(t, "Resolving", layout.Features.Audiences["Page"].Queue)
+			assert.Contains(t, layout.Features.Audiences["Page"].Resolve, want.bound)
+		})
+	}
+
+	response, err := answer(t, strings.TrimSuffix(request("null", orderDocument), "}")+`, "layout": true}`)
+	require.NoError(t, err)
+	assert.NotContains(t, string(response.Layout), `"features"`)
+}
+
+// ticketsDocument declares every feature of a row runtime mode serves
+// (#1325), with more of Ticket's own members.
+func ticketsDocument(members string) string {
+	return `{
+		"name": "desk-db", "kind": "DB",
+		"scalars": {"Identity.UUID": {"name": "Identity.UUID", "languagePrimitive": "string", "typeMappings": {"sql": "UUID"}}},
+		"types": {
+			"Indexing": {"name": "Indexing", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+			"Cleared": {"name": "Cleared", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+			"Released": {"name": "Released", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+			"Ticket": {"name": "Ticket", "role": "DBTable", ` + members + `, "fields": [
+				{"name": "id", "typeRef": {"name": "Identity.UUID"}, "required": true, "key": true},
+				{"name": "title", "typeRef": {"name": "string"}, "required": true}
+			]}
+		}
+	}`
+}
+
+// TestAnswerLayoutCarriesTheFeaturesOfARow: the layout of a table with a
+// search, references and files holds the definition a build's Rust
+// repositories read of each, with the queues the runtime reads, in the
+// request's dialect.
+func TestAnswerLayoutCarriesTheFeaturesOfARow(t *testing.T) {
+	document := ticketsDocument(`"searchable": {"title": "title", "queue": "Indexing"}, "rowReferences": {"cleared": "Cleared", "maxPerRow": 7}, "attachments": {"released": "Released", "mediaTypes": ["image/*"]}`)
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		t.Run(dialect, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"version": 1, "dialect": dialect, "from": nil, "layout": true, "documents": []json.RawMessage{json.RawMessage(document)}})
+			require.NoError(t, err)
+			response, err := answer(t, string(body))
+			require.NoError(t, err)
+			var layout struct {
+				Types    map[string]json.RawMessage `json:"types"`
+				Features struct {
+					Queues      map[string]json.RawMessage `json:"queues"`
+					Searchables map[string]struct{ Queue, Index string }
+					References  struct {
+						Holders map[string]struct {
+							Table     string `json:"table"`
+							MaxPerRow int    `json:"maxPerRow"`
+						} `json:"holders"`
+						Targets map[string]json.RawMessage `json:"targets"`
+					} `json:"references"`
+					Cleared     map[string]string `json:"cleared"`
+					Attachments struct {
+						Holders map[string]struct {
+							Table            string   `json:"table"`
+							MediaTypes       []string `json:"mediaTypes"`
+							VerifyMagicBytes bool     `json:"verifyMagicBytes"`
+						} `json:"holders"`
+					} `json:"attachments"`
+					Released []string `json:"released"`
+				} `json:"features"`
+			}
+			require.NoError(t, json.Unmarshal(response.Layout, &layout))
+			features := layout.Features
+			assert.Equal(t, []string{"Ticket"}, slices.Collect(maps.Keys(layout.Types)))
+			assert.ElementsMatch(t, []string{"Indexing", "Cleared", "Released"}, slices.Collect(maps.Keys(features.Queues)))
+			assert.Equal(t, "Indexing", features.Searchables["Ticket"].Queue)
+			assert.Contains(t, features.References.Holders["Ticket"].Table, "ticket_references")
+			assert.Equal(t, 7, features.References.Holders["Ticket"].MaxPerRow)
+			assert.Contains(t, features.References.Targets, "Ticket")
+			assert.Len(t, features.References.Targets, 1)
+			assert.Equal(t, map[string]string{"Ticket": "Cleared"}, features.Cleared)
+			assert.Contains(t, features.Attachments.Holders["Ticket"].Table, "ticket_attachments")
+			assert.Equal(t, []string{"image/*"}, features.Attachments.Holders["Ticket"].MediaTypes)
+			assert.True(t, features.Attachments.Holders["Ticket"].VerifyMagicBytes)
+			assert.Equal(t, []string{"Released"}, features.Released)
+		})
+	}
+}
+
+// TestAnswerLayoutRefusesFilesOfAProcessor: runtime mode runs no file
+// processor, so a publish of files one makes something of is refused, by
+// the member that asks for it, and one of none is not.
+func TestAnswerLayoutRefusesFilesOfAProcessor(t *testing.T) {
+	for member, wants := range map[string]bool{
+		`"sanitize": {"stripExif": true}`:      true,
+		`"derivatives": {"blurhash": true}`:    true,
+		`"sanitize": {"maxImagePixels": 1000}`: false,
+	} {
+		document := ticketsDocument(`"searchable": {"title": "title", "queue": "Indexing"}, "rowReferences": {"cleared": "Cleared"}, "attachments": {"released": "Released", ` + member + `}`)
+		_, err := answer(t, strings.TrimSuffix(request("null", document), "}")+`, "layout": true}`)
+		if wants {
+			require.ErrorContains(t, err, "file processor", member)
+		} else {
+			require.NoError(t, err, member)
+		}
+	}
 }

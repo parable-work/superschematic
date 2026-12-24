@@ -177,14 +177,14 @@ pub fn database_busy() -> ApiError {
 const DATABASE_BUSY: &str = "The database is busy; try again";
 
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-fn is_database_busy(err: &ApiError) -> bool {
+pub(crate) fn is_database_busy(err: &ApiError) -> bool {
     err.status == http::StatusCode::SERVICE_UNAVAILABLE && err.message == DATABASE_BUSY
 }
 
 /// How many times a batch runs that Postgres ends to break a deadlock, as
 /// many as the behaviors' core runs a command whose row keeps moving.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-const ATTEMPTS: u32 = 5;
+pub(crate) const ATTEMPTS: u32 = 5;
 
 /// Runs `row` for each id of `batch` in one write of `database`, each in a
 /// savepoint of its own.

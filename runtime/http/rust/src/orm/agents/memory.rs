@@ -688,6 +688,30 @@ impl StoreAgentMemoryStore {
         f
     }
 
+    /// The rows `filter` finds, read as the system in the task's tenant
+    /// (#923).
+    async fn find_in(
+        &self,
+        def: &crate::orm::Definition,
+        filter: &crate::orm::Values,
+        options: &crate::orm::FindOptions,
+    ) -> Result<Vec<crate::orm::Values>, crate::orm::Error> {
+        Ok(crate::orm::store::in_task_tenant!(
+            &self.store,
+            |db, _tenant| {
+                let mut repos = db.repositories(def)?.system_of_task();
+                if let Some(keys) = self.store.keys() {
+                    repos = repos.with_keys(keys.as_ref());
+                }
+                repos
+                    .table(&self.table)?
+                    .find_many(Some(filter), options)
+                    .await?
+                    .rows
+            }
+        ))
+    }
+
     fn row_to_record(row: &crate::orm::Values) -> MemoryEntryRecord {
         let s = |k: &str| {
             row.get(k)
@@ -731,34 +755,18 @@ impl AgentMemoryStore for StoreAgentMemoryStore {
             .store
             .definition()
             .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
-        let client = self
-            .store
-            .client()
-            .await
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
-        let mut repos = client
-            .db()
-            .repositories(def)
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?
-            .as_system();
-        if let Some(keys) = self.store.keys() {
-            repos = repos.with_keys(keys.as_ref());
-        }
-        let table = repos
-            .table(&self.table)
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
         let filter = self.filter_for(scope, None);
         let opts = crate::orm::FindOptions {
             limit: Some(1000),
             skip_count: true,
             ..crate::orm::FindOptions::default()
         };
-        let found = table
-            .find_many(Some(&filter), &opts)
+        let found = self
+            .find_in(def, &filter, &opts)
             .await
             .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
         let mut out = Vec::new();
-        for row in &found.rows {
+        for row in &found {
             let rec = Self::row_to_record(row);
             if rec.deleted_at.as_deref().is_some_and(|d| !d.is_empty()) {
                 continue;
@@ -785,27 +793,17 @@ impl AgentMemoryStore for StoreAgentMemoryStore {
             .store
             .definition()
             .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
-        let client = self
-            .store
-            .client()
-            .await
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
-        let mut repos = client
-            .db()
-            .repositories(def)
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?
-            .as_system();
-        if let Some(keys) = self.store.keys() {
-            repos = repos.with_keys(keys.as_ref());
-        }
-        let table = repos
-            .table(&self.table)
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
         let filter = self.filter_for(scope, Some(slug));
-        let row = table
-            .find_one(Some(&filter), &crate::orm::FindOptions::default())
+        let opts = crate::orm::FindOptions {
+            limit: Some(1),
+            skip_count: true,
+            ..crate::orm::FindOptions::default()
+        };
+        let row = self
+            .find_in(def, &filter, &opts)
             .await
-            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?;
+            .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?
+            .pop();
         Ok(row
             .map(|r| Self::row_to_record(&r))
             .filter(|rec| rec.deleted_at.as_deref().is_none_or(str::is_empty)))
@@ -846,7 +844,7 @@ impl AgentMemoryStore for StoreAgentMemoryStore {
                 .db()
                 .repositories(def)
                 .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?
-                .as_system();
+                .system_of_task();
             if let Some(keys) = self.store.keys() {
                 repos = repos.with_keys(keys.as_ref());
             }
@@ -958,7 +956,7 @@ impl AgentMemoryStore for StoreAgentMemoryStore {
                 .db()
                 .repositories(def)
                 .map_err(|e| MemoryError::new(500, "memory_error", e.to_string()))?
-                .as_system();
+                .system_of_task();
             if let Some(keys) = self.store.keys() {
                 repos = repos.with_keys(keys.as_ref());
             }

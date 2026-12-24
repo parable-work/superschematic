@@ -38,8 +38,8 @@ func (r run) checkGoWiring(stackName string, output *apigen.APIOutput, dir strin
 
 // goRuntimeQueues are the queues of the Go API api's database whose
 // @worker the runtime handles (apigen.DepsWiring.RuntimeOf): the
-// notifier's, the dispatcher's, the run requests' and each @searchable
-// declaration's. Its implementation declares no Workers method for one.
+// notifier's, the dispatcher's, the run requests', each @searchable
+// declaration's and the @imports("work") queue (#820). Its implementation declares no Workers method for one.
 func (r run) goRuntimeQueues(services []stack.Service, api string) map[string]bool {
 	out := map[string]bool{}
 	if r.Options.LoadDependency == nil {
@@ -67,7 +67,11 @@ func (r run) goRuntimeQueues(services []stack.Service, api string) map[string]bo
 		}
 		w := apigen.WiringOf(schema, false)
 		for _, worker := range svc.Workers {
-			if worker.BehaviorWorker == nil && w.RuntimeOf(worker.Queue) != "" {
+			imports := false
+			if td := schema.Types[worker.Queue]; td != nil && td.Imports != nil {
+				imports = td.Imports.Part == ir.ImportsPartWork
+			}
+			if worker.BehaviorWorker == nil && (imports || w.RuntimeOf(worker.Queue) != "") {
 				out[worker.Queue] = true
 			}
 		}

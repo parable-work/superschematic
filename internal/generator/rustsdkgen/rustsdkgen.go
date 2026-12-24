@@ -102,6 +102,9 @@ type SDKOutput struct {
 	// (D140); Cargo.toml then depends on rand and src/runtime.rs carries
 	// idempotency_key.
 	HasIdempotentEndpoints bool
+	// HasIdempotentUploads reports whether one of them takes a multipart
+	// body: an @importer's start (#820).
+	HasIdempotentUploads bool
 }
 
 // NamespaceInfo represents a namespace with its endpoints.
@@ -602,6 +605,7 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		}
 		if converted.Idempotent {
 			output.HasIdempotentEndpoints = true
+			output.HasIdempotentUploads = output.HasIdempotentUploads || len(converted.FileUploadFields) > 0
 		}
 		if marker != nil {
 			behaviorEndpoints[endpoint.HandlerName] = converted

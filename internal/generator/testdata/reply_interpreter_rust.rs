@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use backend::{answer, in_tx, rows_of, Backend};
+use backend::{answer, in_tx, rows_of, scoped, system, Backend};
 use runtime::access::IssueGrant;
 use runtime::orm::agents::{
     AgentTool, AgentToolContext, AgentToolRun, Agents, OperationClass,
@@ -27,6 +27,7 @@ use runtime::providers::{
     SandboxSpec, SandboxState, SandboxStatus, SendResult,
 };
 use runtime::queue::QueueDefinition;
+use runtime::tenancy::{tenant_layer, TenantResolutionConfig};
 use runtime::{BoxError, Principal, PrincipalKind};
 use serde_json::{json, Value};
 
@@ -264,6 +265,16 @@ struct World {
     ids: Ids,
 }
 
+/// The routes, whose calls run in the tenant the cases do, where there is
+/// one, as a server's tenant layer has them.
+fn routed(router: axum::Router) -> axum::Router {
+    let Some(tenant) = backend::tenant() else {
+        return router;
+    };
+    let hosts = std::collections::HashMap::from([("127.0.0.1".to_owned(), tenant.tenant_id().to_owned())]);
+    router.layer(tenant_layer(TenantResolutionConfig::host(Arc::new(hosts))))
+}
+
 async fn world() -> World {
     let backend = Backend::open("reply_interp_rust", include_str!("../create.sqlite.sql"), include_str!("../create.sql")).await;
     let store = backend.store();
@@ -330,13 +341,13 @@ async fn world() -> World {
 
     let router = agents.routes(None);
     let server = tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
+        axum::serve(listener, routed(router)).await.unwrap();
     });
 
     let mut client = store.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
     let (boss, ann, entered, customer, a, b) = {
-        let r = tx.db().repositories(store.definition().unwrap()).unwrap().as_system().with_rules_of(&store);
+        let r = system(tx.db(), &store);
         let create = async |table: &str, row: Value| text(&r.table(table).unwrap().create_one(&values(row)).await.unwrap(), "id");
         let boss = create("Account", json!({ "email": "boss@example.test" })).await;
         let ann = create("Account", json!({ "email": "ann@example.test" })).await;
@@ -745,6 +756,10 @@ async fn permissions_channel_trust_and_unacted_or_refused_runs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reply_interpreter_end_to_end() {
+    scoped(cases()).await;
+}
+
+async fn cases() {
     natural_language_reply_runs_and_echoes_with_undo().await;
     inline_reference_selects_notice_and_ack_works().await;
     keywords_stay_default_and_entered_or_party_not_interpreted().await;

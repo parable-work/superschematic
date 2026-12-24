@@ -360,6 +360,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkAccessGrantsOperations(schema, in, r)
 	checkErasureOperations(schema, in, r)
 	checkModerationOperations(schema, in, r)
+	checkImporters(schema, in, r)
 	checkBatchOperations(schema, in, r)
 	checkWritableBy(schema, in, r)
 	checkProjections(schema, in, r)

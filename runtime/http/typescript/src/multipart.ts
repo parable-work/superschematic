@@ -112,25 +112,142 @@ export function parseMultipart(body: Uint8Array, boundary: string): MultipartPar
       content = headersEnd + 4;
     }
     if (lines.length > headerLinesLeft) throw new MultipartError(`multipart headers of more than ${MAX_MULTIPART_HEADER_LINES} lines`);
-    const headers = new Map<string, string>();
-    for (const line of lines) {
-      const colon = line.indexOf(':');
-      if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
-    }
-    const disposition = headers.get('content-disposition') ?? '';
-    const params = parseParams(disposition.slice(disposition.indexOf(';') + 1));
-    if (disposition.split(';', 1)[0]!.trim().toLowerCase() === 'form-data' && params.has('name')) {
-      const filename = fileName(params.get('filename*') ?? params.get('filename'));
-      if (filename !== undefined) headerLinesLeft -= lines.length;
-      parts.push({
-        name: params.get('name')!,
-        ...(filename !== undefined ? { filename } : {}),
-        contentType: headers.get('content-type') ?? '',
-        body: body.subarray(content, next),
-      });
+    const part = partOf(lines);
+    if (part) {
+      if (part.filename !== undefined) headerLinesLeft -= lines.length;
+      parts.push({ ...part, body: body.subarray(content, next) });
     }
     at = next + 2;
   }
+}
+
+/** One part of a multipart body read as it arrives (streamMultipart). */
+export interface MultipartStreamPart {
+  readonly name: string;
+  readonly filename?: string;
+  readonly contentType: string;
+  /** The part's bytes, which the reader takes in order; what it leaves is passed over when the next part is asked for. */
+  readonly body: AsyncIterable<Uint8Array>;
+}
+
+/**
+ * Reads a multipart body part by part as it arrives, holding none of it
+ * whole: what an import's file, which may be larger than a request is held
+ * in memory for (#820), is read with. It reads what parseMultipart reads,
+ * under the same limits on parts and headers, and throws MultipartError for
+ * the same bodies, once it reaches what is wrong with one.
+ */
+export async function* streamMultipart(body: AsyncIterable<Uint8Array>, boundary: string): AsyncGenerator<MultipartStreamPart> {
+  const source = body[Symbol.asyncIterator]();
+  const delimiter = encoder.encode(`\r\n--${boundary}`);
+  // The first delimiter starts the body or follows the preamble's CRLF, so
+  // a CRLF before the body makes the two one case.
+  let held: Uint8Array = encoder.encode('\r\n');
+  let ended = false;
+  const more = async (): Promise<boolean> => {
+    if (ended) return false;
+    const { done, value } = await source.next();
+    if (done) {
+      ended = true;
+      return false;
+    }
+    const joined = new Uint8Array(held.length + value.length);
+    joined.set(held);
+    joined.set(value, held.length);
+    held = joined;
+    return true;
+  };
+  const need = async (bytes: number, why: string): Promise<void> => {
+    while (held.length < bytes) if (!(await more())) throw new MultipartError(why);
+  };
+  /** The bytes up to the next delimiter, which it passes over. */
+  async function* toDelimiter(why: string): AsyncGenerator<Uint8Array> {
+    for (;;) {
+      const at = indexOf(held, delimiter, 0);
+      if (at >= 0) {
+        const last = held.subarray(0, at);
+        held = held.subarray(at + delimiter.length);
+        if (last.length > 0) yield last;
+        return;
+      }
+      // Any of the last bytes may begin the delimiter.
+      const sure = held.length - (delimiter.length - 1);
+      if (sure > 0) {
+        const chunk = held.subarray(0, sure);
+        held = held.subarray(sure);
+        yield chunk;
+      }
+      if (!(await more())) throw new MultipartError(why);
+    }
+  }
+  let count = 0;
+  let headerLinesLeft = MAX_MULTIPART_HEADER_LINES;
+  let headerBytesLeft = MAX_MULTIPART_HEADER_BYTES;
+  let preamble = 0;
+  for await (const chunk of toDelimiter('multipart body without its boundary')) {
+    preamble += chunk.length;
+    if (preamble > MAX_MULTIPART_HEADER_BYTES) throw new MultipartError('multipart body without its boundary');
+  }
+  for (;;) {
+    await need(2, 'multipart delimiter without its line end');
+    if (held[0] === 45 && held[1] === 45) return; // the closing delimiter, --boundary--
+    let cursor = 0;
+    for (;;) {
+      await need(cursor + 2, 'multipart delimiter without its line end');
+      if (held[cursor] !== 32 && held[cursor] !== 9) break;
+      if (++cursor > MAX_MULTIPART_HEADER_BYTES) throw new MultipartError('multipart delimiter without its line end');
+    }
+    if (held[cursor] !== 13 || held[cursor + 1] !== 10) throw new MultipartError('multipart delimiter without its line end');
+    // The headers end with a blank line, which begins with this CRLF when
+    // there are none.
+    held = held.subarray(cursor);
+    if (++count > MAX_MULTIPART_PARTS) throw new MultipartError(`multipart body of more than ${MAX_MULTIPART_PARTS} parts`);
+    let end: number;
+    while ((end = indexOf(held, BLANK_LINE, 0)) < 0) {
+      if (held.length > headerBytesLeft + 6) throw new MultipartError(`multipart headers of more than ${MAX_MULTIPART_HEADER_BYTES} bytes`);
+      if (!(await more())) throw new MultipartError('multipart part without the end of its headers');
+    }
+    const lines = end === 0 ? [] : decoder.decode(held.subarray(2, end)).split('\r\n');
+    headerBytesLeft -= end;
+    if (headerBytesLeft < 0) throw new MultipartError(`multipart headers of more than ${MAX_MULTIPART_HEADER_BYTES} bytes`);
+    if (lines.length > headerLinesLeft) throw new MultipartError(`multipart headers of more than ${MAX_MULTIPART_HEADER_LINES} lines`);
+    // The CRLF of the blank line may begin the delimiter of an empty part.
+    held = held.subarray(end + 2);
+    const content = toDelimiter('multipart body without its closing boundary');
+    const part = partOf(lines);
+    if (part) {
+      if (part.filename !== undefined) headerLinesLeft -= lines.length;
+      yield { ...part, body: afterLineEnd(content) };
+    }
+    // What the reader left of the part. A generator that ended answers so.
+    for (let step = await content.next(); !step.done; step = await content.next());
+  }
+}
+
+/** A part's bytes after the line end its headers' blank line ends with. */
+async function* afterLineEnd(content: AsyncGenerator<Uint8Array>): AsyncGenerator<Uint8Array> {
+  let skip = 2;
+  // Stepped by hand: a for await that is left early would end content.
+  for (let step = await content.next(); !step.done; step = await content.next()) {
+    const chunk = step.value;
+    const from = Math.min(skip, chunk.length);
+    skip -= from;
+    if (from < chunk.length) yield chunk.subarray(from);
+  }
+}
+
+/** The name, filename and Content-Type a part's header lines give it, or undefined for no form-data part. */
+function partOf(lines: readonly string[]): { name: string; filename?: string; contentType: string } | undefined {
+  const headers = new Map<string, string>();
+  for (const line of lines) {
+    const colon = line.indexOf(':');
+    if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+  }
+  const disposition = headers.get('content-disposition') ?? '';
+  const params = parseParams(disposition.slice(disposition.indexOf(';') + 1));
+  if (disposition.split(';', 1)[0]!.trim().toLowerCase() !== 'form-data' || !params.has('name')) return undefined;
+  const filename = fileName(params.get('filename*') ?? params.get('filename'));
+  return { name: params.get('name')!, ...(filename !== undefined ? { filename } : {}), contentType: headers.get('content-type') ?? '' };
 }
 
 /** A part's filename without its directory, as Go's Part.FileName reads it; undefined for none. */

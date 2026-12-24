@@ -54,6 +54,10 @@ This crate provides:
   has taken the one before, ending with an `$end` or an `$error` line; a
   generated export establishes its caller anew before each page after the
   first (#820). The twins of Go's `batch` and `paging.Export`.
+- `importer`: an API's `@importer` classes (#820), the twin of Go's
+  `importer`: a file kept in a bucket in parts, and a line at a time
+  settled through the table's one-row operations, as the person who started
+  the import and as they are then.
 - `filter`: the filters of a list operation (`FilterBy`, D106), the twin
   of Go's `filterparse` and TypeScript's `filter.ts`. An operation's spec
   is `FilterSpec::new(&[FieldSpec::new("stateId", &[Operator::Eq,

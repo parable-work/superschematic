@@ -321,7 +321,7 @@ export class {{.ClassName}} {
     const result = await this.client.{{multipart_method .Method}}<{{.TSOutputType}}>(
       `{{scoped_path (.TSPath) $.Namespace.IsScopedNS $.Namespace.ScopeParamName}}`,
       formData,
-      { ...toRequestOptions(signal){{if has_query_params .QueryParams}}, params{{end}} }
+      { ...toRequestOptions(signal{{if .Idempotent}}, true{{end}}){{if has_query_params .QueryParams}}, params{{end}} }
     );
 
     {{- if $endpoint.HasOutputParser}}
@@ -392,7 +392,7 @@ export class {{.ClassName}} {
     const result = await this.client.{{multipart_method .Method}}<{{.TSOutputType}}>(
       `{{scoped_path (.TSPath) $.Namespace.IsScopedNS $.Namespace.ScopeParamName}}`,
       formData,
-      { ...toRequestOptions(signal){{if has_query_params .QueryParams}}, params{{end}} }
+      { ...toRequestOptions(signal{{if .Idempotent}}, true{{end}}){{if has_query_params .QueryParams}}, params{{end}} }
     );
 
     {{- if $endpoint.HasOutputParser}}

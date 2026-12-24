@@ -1876,3 +1876,71 @@ async fn mcp_task_permissions_follow_the_users_roles() {
     );
     db.close().await;
 }
+
+/// The person an import acts as (#820): the user as the store holds them
+/// now, or why their import stops.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[tokio::test]
+async fn an_import_acts_as_the_user_the_store_holds_now() {
+    use std::sync::Arc;
+    use superschematic_http_runtime::importer::{Caller, IdentityPerson, Person, PersonOf};
+
+    let db = sqlite();
+    let store = Arc::new(db.store(&descriptor(|_| {})));
+    let user = create_user(&store, "ada@example.com", "Ada").await;
+    let reader = store
+        .create_role("reader", &strings(&["contacts.read", "contacts.write"]))
+        .await
+        .unwrap();
+    store
+        .grant_role(&user.id, &reader.id, at(Duration::ZERO))
+        .await
+        .unwrap();
+    let person = IdentityPerson(Arc::clone(&store) as Arc<dyn Store>);
+    let caller = |subject: &str, key: Option<&str>| Caller {
+        subject: subject.to_owned(),
+        permissions: strings(&["contacts.write"]),
+        api_key_id: key.map(str::to_owned),
+    };
+    let code = |person: Person| match person {
+        Person::Stopped(stop) => stop.code,
+        other => panic!("may act: {other:?}"),
+    };
+
+    let mine = caller(&user.id, None);
+    let held = person.person(&mine).await.unwrap();
+    assert_eq!(
+        held,
+        Person::Holds(strings(&["contacts.read", "contacts.write"]))
+    );
+    let gone = person.person(&caller(MISSING, None)).await.unwrap();
+    assert_eq!(code(gone), "person_gone");
+
+    let now = SystemTime::now();
+    let key = api_key(&store, &user, "sheet", &hash_of(41), None, now).await;
+    let past = api_key(&store, &user, "old", &hash_of(42), None, now - 2 * HOUR).await;
+    let by_key = caller(&user.id, Some(&key.id));
+    assert!(matches!(
+        person.person(&by_key).await.unwrap(),
+        Person::Holds(_)
+    ));
+    let by_past = caller(&user.id, Some(&past.id));
+    assert_eq!(code(person.person(&by_past).await.unwrap()), "key_revoked");
+    store
+        .revoke_api_key(&user.id, &key.id, SystemTime::now())
+        .await
+        .unwrap();
+    assert_eq!(code(person.person(&by_key).await.unwrap()), "key_revoked");
+
+    store.revoke_role(&user.id, &reader.id).await.unwrap();
+    assert_eq!(
+        person.person(&mine).await.unwrap(),
+        Person::Holds(Vec::new())
+    );
+    store
+        .set_disabled(&user.id, true, SystemTime::now())
+        .await
+        .unwrap();
+    assert_eq!(code(person.person(&mine).await.unwrap()), "person_disabled");
+    db.close().await;
+}
