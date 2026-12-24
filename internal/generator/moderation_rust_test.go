@@ -15,40 +15,47 @@ import (
 //go:embed testdata/moderation_rust.rs
 var moderationRustTest string
 
-// TestRustModerationEndToEndOnSQLite is TestGoModerationEndToEndOnSQLite
-// over moderationAPI's generated Rust server. It skips without cargo and in
-// -short mode.
+//go:embed testdata/moderation_rust_postgres.rs
+var moderationRustPostgres string
+
+//go:embed testdata/moderation_rust_sqlite.rs
+var moderationRustSQLite string
+
+// TestRustModerationEndToEnd is TestGoModerationEndToEnd over
+// moderationAPI's generated Rust server, on Postgres. It skips without cargo
+// or the database, and in -short mode.
+func TestRustModerationEndToEnd(t *testing.T) {
+	dsn := os.Getenv(behaviorServerDatabaseEnv)
+	if dsn == "" {
+		t.Skip("set " + behaviorServerDatabaseEnv + " to run the generated Rust server's moderation against Postgres")
+	}
+	runRustModeration(t, "postgres", moderationRustPostgres, "MODERATION_DATABASE_URL="+dsn)
+}
+
+// TestRustModerationEndToEndOnSQLite is TestRustModerationEndToEnd over a
+// SQLite file, which needs no database server.
 func TestRustModerationEndToEndOnSQLite(t *testing.T) {
+	runRustModeration(t, "sqlite", moderationRustSQLite)
+}
+
+// runRustModeration builds moderationAPI as a Rust server on dialect, and
+// runs testdata/moderation_rust.rs with store, the dialect's half of it, in
+// env: each of moderationCases must run.
+func runRustModeration(t *testing.T, dialect, store string, env ...string) {
+	t.Helper()
 	cargo := moderationCargo(t)
 	const crate = "server/moderation"
-	outputRoot := buildServed(t, moderationDB, moderationAPI, "sqlite", APILanguageRust, crate+"/create.sql")
+	outputRoot := buildServed(t, moderationDB, moderationAPI, dialect, APILanguageRust, crate+"/create.sql")
 	manifest := fmt.Sprintf(moderationRustManifest, naming.Default().RustAPICrate(moderationAPI), filepath.ToSlash(APIDir(outputRoot, moderationAPI)))
 	out := runRustServed(t, cargo, outputRoot, moderationAPI, crate, map[string]string{
 		"Cargo.toml":          manifest,
 		"tests/moderation.rs": moderationRustTest,
-	})
+		"tests/store/mod.rs":  store,
+	}, env...)
 	for _, name := range moderationCases {
 		if !strings.Contains(out, "case: "+name+"\n") {
 			t.Errorf("the case %q did not run:\n%s", name, out)
 		}
-	}
-}
-
-// TestRustModerationCompilesOnPostgres lints moderationAPI's generated Rust
-// server over Postgres, whose moderation a host serves itself: the HTTP
-// runtime has a service for SQLite alone.
-func TestRustModerationCompilesOnPostgres(t *testing.T) {
-	cargo := moderationCargo(t)
-	outputRoot := buildServed(t, moderationDB, moderationAPI, "postgres", APILanguageRust, "")
-	target := os.Getenv("CARGO_TARGET_DIR")
-	if target == "" {
-		target = filepath.Join(outputRoot, "target")
-	}
-	cmd := exec.Command(cargo, "clippy", "--quiet", "--", "-D", "warnings")
-	cmd.Dir = APIDir(outputRoot, moderationAPI)
-	cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+target)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("cargo clippy: %v\n%s", err, out)
 	}
 }
 
