@@ -345,9 +345,9 @@ Its entry points:
   D1's interface, which `Deps.db` is for a database whose DB service lists
   `sqlite` first, `ping`, and the behaviors' adapter (D103, `src/rules.ts`)
   with `sqliteRulesStore`, which runs a command of a table that composes
-  behaviors over the layout its generated `orm.ts` embeds. A `subRows`,
-  `linked` or `holding` read made under a lock is refused there as
-  `internal`: a D1 batch has no check of it yet.
+  behaviors over the layout its generated `orm.ts` embeds. Its batch checks
+  again each read made under a lock before it writes, a page of a `subRows`
+  read over the rows of the page alone (#1360).
 - `@superschematic/http-runtime/sqlite`, `openSqlite(path)`, a
   `SqlDatabase` over `bun:sqlite` for `stack dev`, and `sqliteFile(url)`,
   the path a `sqlite:` URL names. It runs under Bun alone.
