@@ -99,8 +99,9 @@ func fitsKind(kind conditionKind, operand json.RawMessage) bool {
 // conditionClauses is the SQL clauses of a condition on a sub-table's
 // rows, ANDed after the row's own, their placeholders numbered from first,
 // and their binds in order. A field the layout's sub-table does not hold
-// is the adapter's own failure.
-func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int) ([]string, []any, error) {
+// is the adapter's own failure. whole says every test of the condition
+// mapped.
+func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int) (clauses []string, binds []any, whole bool, err error) {
 	return clausesOf(dialect, table, sub, condition, first, false)
 }
 
@@ -109,14 +110,16 @@ func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Co
 // adapter cannot map would count more rows than meet it, so it is the
 // adapter's own failure.
 func countClauses(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int) ([]string, []any, error) {
-	return clausesOf(dialect, table, sub, condition, first, true)
+	clauses, binds, _, err := clausesOf(dialect, table, sub, condition, first, true)
+	return clauses, binds, err
 }
 
 // clausesOf maps a condition's tests, leaving out one it cannot map, or,
 // when exact, refusing it.
-func clausesOf(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int, exact bool) ([]string, []any, error) {
+func clausesOf(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int, exact bool) ([]string, []any, bool, error) {
 	var clauses []string
 	var binds []any
+	whole := true
 	fields := slices.Sorted(maps.Keys(condition))
 	for _, field := range fields {
 		var column *Column
@@ -131,7 +134,7 @@ func clausesOf(dialect Dialect, table *Table, sub *SubTable, condition Condition
 			}
 		}
 		if column == nil {
-			return nil, nil, Internal("%s's sub-table %s has no field %s in the behaviors' layout", table.Type, sub.Name, field)
+			return nil, nil, false, Internal("%s's sub-table %s has no field %s in the behaviors' layout", table.Type, sub.Name, field)
 		}
 		kind := conditionKindOf(*column)
 		name := quote(column.Column)
@@ -225,12 +228,16 @@ func clausesOf(dialect Dialect, table *Table, sub *SubTable, condition Condition
 		for _, test := range names {
 			mapped := len(clauses)
 			mapTest(test, tests[test])
-			if exact && len(clauses) == mapped {
-				return nil, nil, Internal("a count of %s's sub-table %s tests %s %s %s, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)", table.Type, sub.Name, field, test, compactText(tests[test]))
+			if len(clauses) > mapped {
+				continue
+			}
+			whole = false
+			if exact {
+				return nil, nil, false, Internal("a count of %s's sub-table %s tests %s %s %s, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)", table.Type, sub.Name, field, test, compactText(tests[test]))
 			}
 		}
 	}
-	return clauses, binds, nil
+	return clauses, binds, whole, nil
 }
 
 // andClauses is the clauses of a condition as an SQL suffix: " AND

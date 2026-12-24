@@ -176,9 +176,22 @@ export type ReadRequest =
   /**
    * The rows of one sub-table of one use on one row (Answer subRows), each by its key, in key order by code point: those
    * that meet where alone when given (#588), by field each test's operand in the ORM's filter grammar (eq, ne, gt, gte,
-   * lt, lte, in, isNull), of which a host may answer more, since the core keeps those that meet it.
+   * lt, lte, in, isNull), of which a host may answer more, since the core keeps those that meet it. One page of them
+   * (#1360) with any of after, the rows past that key in the order asked; descending, the key order turned round; limit,
+   * at most that many rows; and without, the declared fields the host neither reads nor answers.
    */
-  | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
+  | {
+      readonly kind: 'subRows';
+      readonly type: string;
+      readonly key: string;
+      readonly useId: string;
+      readonly table: string;
+      readonly where?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+      readonly after?: string;
+      readonly descending?: boolean;
+      readonly limit?: number;
+      readonly without?: readonly string[];
+    }
   /**
    * How many rows of one sub-table of one use on one row meet where, or how many it holds without one (Answer count,
    * #587): what a rule that needs the number and none of the values reads (Stock's ledger, for its next sequence). The
