@@ -13,8 +13,8 @@ use std::time::Duration;
 use serde_json::json;
 use superschematic_http_runtime::identity::{
     Config, Dialect, FirstUser, NewRoleProposal, NewUser, RegisterInput, Registration, Role,
-    RoleProposal, Service, SqlStore, SqlValue, Store, StoreError, Transport, CODE_FORBIDDEN,
-    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE,
+    RoleProposal, RoleReview, Service, SqlStore, SqlValue, Store, StoreError, Transport,
+    CODE_FORBIDDEN, ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE,
 };
 use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
 use support::{at, databases, TestDb};
@@ -416,6 +416,20 @@ async fn a_callers_roles_are_the_requests_tenants() {
             .await
             .unwrap();
         assert!(revoked.roles.is_empty());
+
+        // Under role review no grant is made directly, in a tenant either.
+        let reviewed = h
+            .service(Registration::default())
+            .with_role_review(RoleReview {
+                permission: "identity.roles.review".to_owned(),
+            })
+            .unwrap();
+        let refused = reviewed
+            .grant_role_in_tenant(&ada, &alpha, &bob, &viewer)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, CODE_FORBIDDEN, "{refused:?}");
+        assert!(h.held(ALPHA, &bob).await.is_empty());
         h.close().await;
     }
 }
