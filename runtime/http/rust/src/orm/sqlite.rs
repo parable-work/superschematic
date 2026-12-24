@@ -494,7 +494,7 @@ impl Tables {
     }
 
     /// Runs `operation` for `principal` on `connection`.
-    fn serve_on(
+    pub(crate) fn serve_on(
         &self,
         connection: &Connection,
         operation: &TableOperation,

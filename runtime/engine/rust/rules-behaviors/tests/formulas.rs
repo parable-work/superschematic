@@ -185,9 +185,25 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
     // gte, lt and lte order it against (#1315).
     let held = json!({"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]});
     let ordered = json!({"oneOf": [{"type": "string"}, {"type": "number"}]});
+    let conditions = json!({"additionalProperties": {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"},
+        {"additionalProperties": false, "minProperties": 1, "properties": {
+            "eq": held, "gt": ordered, "gte": ordered,
+            "in": {"items": held, "maxItems": 64, "type": "array"},
+            "isNull": {"type": "boolean"},
+            "lt": ordered, "lte": ordered, "ne": held},
+            "type": "object"}]},
+        "maxProperties": 8, "minProperties": 1, "type": "object"});
+    let named = json!({"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"});
     assert_eq!(
         undescribed(&file["configSchema"]),
         json!({"additionalProperties": false, "properties": {
+            "before": {"additionalProperties": {"minLength": 1, "type": "string"},
+                "maxProperties": 4, "propertyNames": named, "type": "object"},
+            "lookups": {"additionalProperties": {"additionalProperties": false, "properties": {
+                "key": {"additionalProperties": {"minLength": 1, "type": "string"}, "maxProperties": 8, "minProperties": 1, "type": "object"},
+                "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}},
+                "required": ["schema", "key"], "type": "object"},
+                "maxProperties": 16, "propertyNames": named, "type": "object"},
             "fields": {"additionalProperties": {"additionalProperties": false, "properties": {
                 "from": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
                 "function": {"maxLength": 200, "minLength": 1, "type": "string"},
@@ -203,14 +219,8 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
                 "fold": {"enum": ["count", "sum", "min", "max"]},
                 "link": {"minLength": 1, "type": "string"},
                 "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"},
-                "where": {"additionalProperties": {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"},
-                    {"additionalProperties": false, "minProperties": 1, "properties": {
-                        "eq": held, "gt": ordered, "gte": ordered,
-                        "in": {"items": held, "maxItems": 64, "type": "array"},
-                        "isNull": {"type": "boolean"},
-                        "lt": ordered, "lte": ordered, "ne": held},
-                        "type": "object"}]},
-                    "maxProperties": 8, "minProperties": 1, "type": "object"}},
+                "or": {"items": conditions, "maxItems": 8, "minItems": 1, "type": "array"},
+                "where": conditions},
                 "required": ["schema", "link"], "type": "object"},
                 "maxProperties": 16, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}, "type": "object"}},
             "required": ["fields", "permission"], "type": "object"})

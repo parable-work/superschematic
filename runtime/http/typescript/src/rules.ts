@@ -184,6 +184,8 @@ export interface CoreTypeSpec {
   readonly uses?: readonly CoreUseSpec[];
   readonly fields?: readonly CoreFieldSpec[];
   readonly validatedBy?: readonly string[];
+  /** The types whose behaviors hear a write of this type's rows on the rows of their own it concerns. */
+  readonly heardBy?: readonly string[];
 }
 
 /** Who makes the call: a subject and the permissions it holds. */
@@ -257,6 +259,8 @@ export interface CoreRowChange {
   readonly at: number;
   readonly before?: CoreRowImage;
   readonly after?: CoreRowImage;
+  /** Where a command that ran the write before left off, as its result gave it: a write that concerns more rows than one command judges is run again with it. */
+  readonly resume?: unknown;
 }
 
 /** One command: who calls, when (epoch milliseconds), what, and the host's id for the request. */
@@ -1387,13 +1391,30 @@ export interface ChangeOptions extends ExecuteOptions {
  * that did not apply for a row that moved runs again, up to MAX_ATTEMPTS
  * times. Without one, nothing is spent. A refusal is thrown, nothing of it
  * applied: a worker's message then fails, as D68 retries it.
+ *
+ * A change that concerns more rows than one command judges (a row many
+ * formulas look up, #1315) runs as several, each from where the one before
+ * left off. With a claim, this runs one: its unit puts the message back,
+ * ready and behind the ones that wait, with where it left off, and the
+ * claim that takes it goes on. Without one, this runs them all, and the
+ * result is the last's.
  */
 export async function runChange(host: RulesHost, type: string, change: TableChange, caller: CoreCaller, options: ChangeOptions = {}): Promise<ChangeRun> {
   const table = tableOf(host.layout, type);
   const key = wireKeyOf(table, change.key);
-  const action: CoreAction = { kind: 'change', key, change: rowChangeOf(table, host.store.dialect, key, change) };
-  const command: CoreCommand = { caller, now: (host.now ?? Date.now)(), action, request: (host.request ?? randomRequest)() };
-  return (await perform(host, type, command, options, { claim: options.claim, gone: false })) as ChangeRun;
+  let row = rowChangeOf(table, host.store.dialect, key, change);
+  for (;;) {
+    const command: CoreCommand = { caller, now: (host.now ?? Date.now)(), action: { kind: 'change', key, change: row }, request: (host.request ?? randomRequest)() };
+    const run = (await perform(host, type, command, options, { claim: options.claim, gone: false })) as ChangeRun;
+    const resume = run.ran && options.claim === undefined ? resumeOf(run.result.result) : undefined;
+    if (resume === undefined) return run;
+    row = { ...row, resume };
+  }
+}
+
+/** Where a change command's result says it left off; undefined for one that ran the write whole. */
+function resumeOf(result: unknown): unknown {
+  return typeof result === 'object' && result !== null ? ((result as { resume?: unknown }).resume ?? undefined) : undefined;
 }
 
 /**
@@ -1458,7 +1479,11 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
       continue;
     }
     const { changes, reads, captures } = settled;
-    const statements = [...fencesOf(host, reads, captures), ...(await statementsOf(host, type, run, changes, options, spend))];
+    // A change another command goes on with keeps its message, which goes
+    // back behind the ones that wait (#1315).
+    const resume = run.action.kind === 'change' && spending.claim !== undefined ? resumeOf(changes.result) : undefined;
+    const spent = resume !== undefined && spending.claim !== undefined ? restOf(host, table, spending.claim, resume) : spend;
+    const statements = [...fencesOf(host, reads, captures), ...(await statementsOf(host, type, run, changes, options, spent))];
     let applied: boolean;
     try {
       applied = await host.store.apply(statements);
@@ -1723,6 +1748,26 @@ function releaseOf(host: RulesHost, table: RulesTable, claim: DeadlineClaim): Ru
       ? `UPDATE ${quote(q.table)} SET "state" = 'ready', "attempts" = GREATEST("attempts" - 1, 0), "claim_token" = NULL, "claim_expires_at" = NULL, "due_at" = now() + make_interval(secs => $3), "updated_at" = now() WHERE ${claimed('postgres')}`
       : `UPDATE ${quote(q.table)} SET "state" = 'ready', "attempts" = MAX("attempts" - 1, 0), "claim_token" = NULL, "claim_expires_at" = NULL, "due_at" = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), "updated_at" = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE ${claimed('sqlite')}`;
   return { text, values: [claim.id, claim.token, VETOED_RETRY_SECONDS], expect: 1 };
+}
+
+/** The member of a change message's images that says where the command that ran it before left off: no column has the name. */
+const REST = '$resume';
+
+/**
+ * The statement that puts back a claimed change message whose command left
+ * some of the rows it concerns (#1315): ready again and due now, behind the
+ * messages that wait, its attempts counted anew, its claim gone, and where
+ * the command left off in its images; it must change one message, the
+ * claim's.
+ */
+function restOf(host: RulesHost, table: RulesTable, claim: DeadlineClaim, resume: unknown): RulesStatement {
+  const q = changesOf(table);
+  const [before, after] = [quote(q.before), quote(q.after)];
+  const text =
+    host.store.dialect === 'postgres'
+      ? `UPDATE ${quote(q.table)} SET "state" = 'ready', "attempts" = 0, "claim_token" = NULL, "claim_expires_at" = NULL, "due_at" = now(), "updated_at" = now(), ${before} = jsonb_set(${before}, '{${REST}}', $3::text::jsonb), ${after} = jsonb_set(${after}, '{${REST}}', $3::text::jsonb) WHERE ${claimed('postgres')}`
+      : `UPDATE ${quote(q.table)} SET "state" = 'ready', "attempts" = 0, "claim_token" = NULL, "claim_expires_at" = NULL, "due_at" = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), "updated_at" = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ${before} = json_set(${before}, '$."${REST}"', json(?3)), ${after} = json_set(${after}, '$."${REST}"', json(?3)) WHERE ${claimed('sqlite')}`;
+  return { text, values: [claim.id, claim.token, JSON.stringify(resume)], expect: 1 };
 }
 
 /** Whether the claim still holds its message in the queue table: what a unit that did not apply is read after, to tell a moved row from a lost claim. */
@@ -2434,7 +2479,24 @@ function rowChangeOf(table: RulesTable, dialect: RulesDialect, key: string, chan
   if (!Number.isFinite(at)) throw internal(`${table.type}'s change of ${key} was written at ${JSON.stringify(change.at)}, which is no epoch milliseconds`);
   const before = imageOf(table, dialect, change.before, `${table.type}'s change of ${key}`);
   const after = imageOf(table, dialect, change.after, `${table.type}'s change of ${key}`);
-  return { write, at, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) };
+  const resume = columnsOf(change.after, table.type)?.[REST] ?? columnsOf(change.before, table.type)?.[REST];
+  return { write, at, ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}), ...(resume !== undefined && resume !== null ? { resume } : {}) };
+}
+
+/** The members of a write's image, by column, its text on SQLite parsed first; undefined for none. */
+function columnsOf(image: unknown, what: string): Readonly<Record<string, unknown>> | undefined {
+  if (image === null || image === undefined) return undefined;
+  let members = image;
+  if (typeof members === 'string') {
+    try {
+      members = JSON.parse(members);
+    } catch (error) {
+      throw internal(`${what}: an image that is no JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (members === null) return undefined;
+  if (typeof members !== 'object' || Array.isArray(members)) throw internal(`${what}: an image that is no JSON object by column: ${JSON.stringify(members)}`);
+  return members as Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -2448,18 +2510,8 @@ function rowChangeOf(table: RulesTable, dialect: RulesDialect, key: string, chan
  * a use with no field that has a value absent.
  */
 function imageOf(table: RulesTable, dialect: RulesDialect, image: unknown, what: string): CoreRowImage | undefined {
-  if (image === null || image === undefined) return undefined;
-  let members = image;
-  if (typeof members === 'string') {
-    try {
-      members = JSON.parse(members);
-    } catch (error) {
-      throw internal(`${what}: an image that is no JSON: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  if (members === null) return undefined;
-  if (typeof members !== 'object' || Array.isArray(members)) throw internal(`${what}: an image that is no JSON object by column: ${JSON.stringify(members)}`);
-  const columns = members as Readonly<Record<string, unknown>>;
+  const columns = columnsOf(image, what);
+  if (columns === undefined) return undefined;
   const value = (column: RulesColumn): unknown => {
     const cell = columns[column.column];
     return fromColumn(dialect === 'sqlite' && typeof cell === 'boolean' ? (cell ? 1 : 0) : cell, column, table, dialect);

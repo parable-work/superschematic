@@ -130,12 +130,13 @@ impl ReplyAction for Decide {
             .ok_or("the notice is about no approval")?
             .to_owned();
         // The approval is read and written as the system: the replier's
-        // right to decide it is its permission, not its audience.
+        // right to decide it is its permission, not its audience. A
+        // tenant's is the reply's own tenant's (#923).
         let system = ctx
             .repositories
             .db()
             .repositories(ctx.repositories.definition())?
-            .as_system();
+            .system_of_task();
         let approvals = system.table(&self.table)?;
         let mut by_key = Values::new();
         by_key.insert(approvals_key(&system, &self.table)?, json!({ "eq": key }));

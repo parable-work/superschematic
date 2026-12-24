@@ -340,6 +340,15 @@ exactly as a server does.
 {{- end }}
 {{- end }}
 
+{{- define "importers" }}
+	// Its importers (#820), which look up the person each import acts as
+	// {{ if .ImportsIdentity }}in the identity store, unless the implementation's New sets ImportPerson{{ else }}with the implementation's ImportPerson{{ end }}.
+	{{ .Var }}Imports, err := {{ .Package }}.NewImports({{ .Var }}Deps, {{ .Database.Var }}, {{ .Var }}Implementations{{ if .ImportsIdentity }}, {{ .ConfigDB.Var }}IdentityStore{{ end }})
+	if err != nil {
+		return fmt.Errorf("importers of {{ .Service }}: %w", err)
+	}
+{{- end }}
+
 {{- define "functions" }}
 {{- if anyPostgres .Databases }}
 

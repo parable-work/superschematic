@@ -645,7 +645,7 @@ impl Tables {
     }
 
     /// Runs `operation` for `principal` in `transaction`.
-    async fn serve_on(
+    pub(crate) async fn serve_on(
         &self,
         transaction: &deadpool_postgres::Transaction<'_>,
         operation: &TableOperation,

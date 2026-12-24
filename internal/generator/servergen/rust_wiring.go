@@ -337,10 +337,14 @@ func (a *RustAPI) WiresRouteGate() bool {
 }
 
 // RuntimeRun is a worker's statement that runs a queue a part of the API's
-// database handles through Wired, keeping its outcome in worked when the
+// database handles through Wired, or its importers' through Imports
+// (#820), keeping its outcome in worked when the
 // worker closes anything after.
 func (s *RustServer) RuntimeRun() string {
-	wired, run := s.APIs[0].Wiring.Wired, s.Worker.RunFunc+"(options, shutdown)"
+	wired, run := s.APIs[0].Imports, "run(options, shutdown)"
+	if s.Worker.RunFunc != "" {
+		wired, run = s.APIs[0].Wiring.Wired, s.Worker.RunFunc+"(options, shutdown)"
+	}
 	if s.Closes() {
 		return rustLetChain("worked", wired, run, "await")
 	}

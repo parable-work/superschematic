@@ -61,20 +61,36 @@ func TestBatchOpThroughTheSDKs(t *testing.T) {
 	batchOpRun(t, root, func(db, api *schemaconfig.SchemaConfig) {
 		db.Outputs["types"], api.Outputs["types"], api.Outputs["sdk"] = every, every, every
 	})
+	sdkPrograms{
+		db: batchOpDB, api: batchOpAPI, env: "BATCH_OP_URL",
+		typescript: batchOpSDKTypeScript, golang: batchOpSDKGo, python: batchOpSDKPython, rust: batchOpSDKRust,
+	}.run(t, root, batchOpSDKServer, batchOpSDKCalls)
+}
+
+// sdkPrograms are the programs that call the four SDKs of one API, each of
+// which reads its server's URL from env.
+type sdkPrograms struct {
+	db, api, env                     string
+	typescript, golang, python, rust string
+}
+
+// run runs each program against its own server, and compares what it wrote
+// with want. The SDKs, and the types of db and api, are built in root.
+func (p sdkPrograms) run(t *testing.T, root string, server func(t *testing.T) http.Handler, want string) {
 	for _, language := range []struct {
 		name string
 		run  func(t *testing.T, root, url string) string
 	}{
-		{"typescript", batchOpRunTypeScriptSDK},
-		{"go", batchOpRunGoSDK},
-		{"python", batchOpRunPythonSDK},
-		{"rust", batchOpRunRustSDK},
+		{"typescript", p.runTypeScript},
+		{"go", p.runGo},
+		{"python", p.runPython},
+		{"rust", p.runRust},
 	} {
 		t.Run(language.name, func(t *testing.T) {
-			server := httptest.NewServer(batchOpSDKServer(t))
+			server := httptest.NewServer(server(t))
 			defer server.Close()
-			if got := language.run(t, root, server.URL); got != batchOpSDKCalls {
-				t.Errorf("the SDK's calls went\n%s\nwant\n%s", got, batchOpSDKCalls)
+			if got := language.run(t, root, server.URL); got != want {
+				t.Errorf("the SDK's calls went\n%s\nwant\n%s", got, want)
 			}
 		})
 	}
@@ -196,7 +212,7 @@ func batchOpSDKFile(t *testing.T, path, content string) {
 	}
 }
 
-func batchOpRunTypeScriptSDK(t *testing.T, root, url string) string {
+func (p sdkPrograms) runTypeScript(t *testing.T, root, url string) string {
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
@@ -206,40 +222,40 @@ func batchOpRunTypeScriptSDK(t *testing.T, root, url string) string {
 	if out, err := install.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, out))
 	}
-	for _, service := range []string{batchOpDB, batchOpAPI} {
+	for _, service := range []string{p.db, p.api} {
 		batchOpSDKCommand(t, filepath.Join(root, "types", "typescript", service), nil, bun, "x", "tsc")
 	}
-	sdk := SDKDir(root, "typescript", batchOpAPI)
-	batchOpSDKFile(t, filepath.Join(sdk, "calls.ts"), batchOpSDKTypeScript)
+	sdk := SDKDir(root, "typescript", p.api)
+	batchOpSDKFile(t, filepath.Join(sdk, "calls.ts"), p.typescript)
 	batchOpSDKCommand(t, sdk, nil, bun, "x", "tsc", "--noEmit")
-	return batchOpSDKCommand(t, sdk, []string{"BATCH_OP_URL=" + url}, bun, "run", "calls.ts")
+	return batchOpSDKCommand(t, sdk, []string{p.env + "=" + url}, bun, "run", "calls.ts")
 }
 
-func batchOpRunGoSDK(t *testing.T, root, url string) string {
-	sdk := SDKDir(root, "go", batchOpAPI)
-	batchOpSDKFile(t, filepath.Join(sdk, "calls", "main.go"), batchOpSDKGo)
-	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), "BATCH_OP_URL=" + url}
+func (p sdkPrograms) runGo(t *testing.T, root, url string) string {
+	sdk := SDKDir(root, "go", p.api)
+	batchOpSDKFile(t, filepath.Join(sdk, "calls", "main.go"), p.golang)
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t), p.env + "=" + url}
 	batchOpSDKCommand(t, sdk, env, "go", "mod", "tidy")
 	batchOpSDKCommand(t, sdk, env, "go", "vet", "./...")
 	return batchOpSDKCommand(t, sdk, env, "go", "run", "./calls")
 }
 
-func batchOpRunPythonSDK(t *testing.T, root, url string) string {
+func (p sdkPrograms) runPython(t *testing.T, root, url string) string {
 	python := pythonWithPydantic(t)
 	program := filepath.Join(t.TempDir(), "calls.py")
-	batchOpSDKFile(t, program, batchOpSDKPython)
+	batchOpSDKFile(t, program, p.python)
 	path := strings.Join([]string{
-		SDKDir(root, "python", batchOpAPI), TypesDir(root, "python", batchOpAPI), TypesDir(root, "python", batchOpDB),
+		SDKDir(root, "python", p.api), TypesDir(root, "python", p.api), TypesDir(root, "python", p.db),
 	}, string(os.PathListSeparator))
-	return batchOpSDKCommand(t, root, []string{"BATCH_OP_URL=" + url, "PYTHONPATH=" + path, "PYTHONIOENCODING=utf-8"}, python, program)
+	return batchOpSDKCommand(t, root, []string{p.env + "=" + url, "PYTHONPATH=" + path, "PYTHONIOENCODING=utf-8"}, python, program)
 }
 
-func batchOpRunRustSDK(t *testing.T, root, url string) string {
+func (p sdkPrograms) runRust(t *testing.T, root, url string) string {
 	cargo, err := exec.LookPath("cargo")
 	if err != nil {
 		t.Skip("cargo not available; skipping the Rust SDK's calls")
 	}
-	sdk := SDKDir(root, "rust", batchOpAPI)
+	sdk := SDKDir(root, "rust", p.api)
 	manifest, err := os.ReadFile(filepath.Join(sdk, "Cargo.toml"))
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +265,7 @@ func batchOpRunRustSDK(t *testing.T, root, url string) string {
 tokio = { version = "1", features = ["macros", "rt"] }
 
 `+testpaths.RustPatch(testpaths.Local(t), naming.Default()))
-	batchOpSDKFile(t, filepath.Join(sdk, "examples", "calls.rs"), batchOpSDKRust)
+	batchOpSDKFile(t, filepath.Join(sdk, "examples", "calls.rs"), p.rust)
 	batchOpSDKCommand(t, sdk, nil, cargo, "clippy", "--all-targets", "--", "-D", "warnings")
-	return batchOpSDKCommand(t, sdk, []string{"BATCH_OP_URL=" + url}, cargo, "run", "--quiet", "--example", "calls")
+	return batchOpSDKCommand(t, sdk, []string{p.env + "=" + url}, cargo, "run", "--quiet", "--example", "calls")
 }

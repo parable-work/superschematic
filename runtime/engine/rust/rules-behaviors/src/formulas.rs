@@ -66,11 +66,17 @@
 //! (`customer.tier`) reads a field of the row a chain of to-one relations
 //! reaches. A set, declared under `sets` and read by its name, is the rows
 //! of another table that point at the row through a to-one relation, those
-//! that meet its `where`: folded to one number (`count`, or the `sum`,
-//! `min` or `max` of a field) or handed as the fields it names of each, in
-//! key order. A `where` is a [`Condition`] over the rows' own fields, a
-//! bare value an `eq`, which the core judges on the rows the link read. Each is in the field's hash and the basis by the
-//! name `from` gives it, as an own field is. A set reads at most
+//! that meet its `where` and one of its `or`: folded to one number
+//! (`count`, or the `sum`, `min` or `max` of a field) or handed as the
+//! fields it names of each, in key order. A `where` is a [`Condition`] over
+//! the rows' own fields and the fields of the row one relation of theirs
+//! reaches, a bare value an `eq`, which the core judges on the rows the
+//! link read. A lookup, declared under `lookups`, is the one row of another
+//! table whose unique key holds what fields of this row hold, and `before`
+//! names the row next before this one in an Ordered field's order, within
+//! its group: each is read by a field of it (`price.unit`,
+//! `previous.balance`). Each input is in the field's hash and the basis by
+//! the name `from` gives it, as an own field is. A set reads at most
 //! [`MAX_SET_READ`] rows and hands at most [`MAX_SET_ROWS`]: past that it
 //! holds no value, and a field that reads it settles with an error, as one
 //! that reads a failed field does.
@@ -81,9 +87,22 @@
 //! ([`Behavior::read_view`]). A write of a row of a set is heard
 //! ([`Behavior::listens`], [`Behavior::heard`]) by the row it points at,
 //! and pointed at before, whose `hasStale` is judged again, off the
-//! writer's command. A write of a row a path reaches flags no row, since
-//! the rows that read it are not found from it: `staleFormulas` reads every
-//! row of a table whose config has a path, as Derived's does (#650).
+//! writer's command. So is a write of a row a lookup reads, by the rows
+//! whose fields hold its key now and held it before, and a write of a row
+//! some row comes after, by the rows after the place it left and the place
+//! it took ([`Behavior::concerns`]), a page of them a command. A write of a
+//! row a path reaches flags no row, since the rows that read it are not
+//! found from it: `staleFormulas` reads every row of a table whose config
+//! has a path, in an input or in a `where`, as Derived's does (#650).
+//!
+//! A formula may read a formula of the row before, itself among them (a
+//! running total). It then waits for that row: its `awaits` names the input
+//! while the field there is stale, or was settled by another version of the
+//! config's formula, and `staleFormulas` leaves out a row that only waits.
+//! The settle of a row is a write of it, which the row after hears, so a
+//! running total settles in order, a row at a time along the queue. No
+//! other circle of formulas is taken: one that passes a relation, a set or
+//! a lookup as well has no order.
 //!
 //! A path whose relations stay on the type is held to it at define: its
 //! field is the type's, is not the field that reads it, and joins the
@@ -110,10 +129,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use superschematic_rules::civil;
 use superschematic_rules::{
-    key_of, Behavior, Change, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
-    FieldSpec, GuardRequest, Heard, Hook, Listen, ReadRequest, Refusal, Row, SchemaIssue, SubRow,
-    ValidationIssue, Veto, View,
+    key_of, Answer, Behavior, Change, Concerned, Condition, ConfigCx, ConfigError, ConfigTarget,
+    Cx, Declaration, FieldSpec, GuardRequest, Heard, Hook, KeyedRow, Listen, ReadRequest, Refusal,
+    Row, SchemaIssue, Side, SubRow, TypeSpec, ValidationIssue, Veto, View, Written, CONCERNED_PAGE,
 };
 
 use crate::declared;
@@ -121,6 +141,7 @@ use crate::derived::{
     constants_of, js_keys, list_issues, output_issues, output_of, params_closed, relation_names,
     stringify, strings, unknown_keys, whole,
 };
+use crate::ordered::{OrderedConfig, NAME as ORDERED, POSITION};
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
 use crate::rollups::{number_json, number_of, MAX_ROLLUP_READ};
 use crate::schema::{self, Issues};
@@ -179,6 +200,12 @@ pub const MAX_SET_ROWS: usize = 1000;
 const MAX_SETS: usize = 16;
 const MAX_WHERE: usize = 8;
 const MAX_WHERE_IN: usize = 64;
+/// The most conditions a set's `or` gives.
+const MAX_OR: usize = 8;
+const MAX_LOOKUPS: usize = 16;
+/// The most fields a lookup's key names.
+const MAX_KEY: usize = 8;
+const MAX_BEFORE: usize = 4;
 /// The tests a set's `where` takes of a field, which are a [`Condition`]'s
 /// (`superschematic_rules::CONDITION_TESTS`), in the order the
 /// configSchema's keys sort.
@@ -191,9 +218,10 @@ const SET_NAME_PATTERN: &str = "^[A-Za-z_][A-Za-z0-9_]{0,63}$";
 const SET_SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
 const FOLDS: [&str; 4] = ["count", "sum", "min", "max"];
 
-const CONFIG_KEYS: [&str; 3] = ["fields", "permission", "sets"];
+const CONFIG_KEYS: [&str; 5] = ["before", "fields", "lookups", "permission", "sets"];
 const FIELD_KEYS: [&str; 5] = ["from", "function", "overridable", "revision", "source"];
-const SET_KEYS: [&str; 6] = ["field", "fields", "fold", "link", "schema", "where"];
+const LOOKUP_KEYS: [&str; 2] = ["key", "schema"];
+const SET_KEYS: [&str; 7] = ["field", "fields", "fold", "link", "or", "schema", "where"];
 
 /// One formula field of a Formulas config.
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +238,10 @@ pub struct FormulaField {
     pub linked: Vec<LinkedInput>,
     /// The sets among `from`, in its order.
     pub sets: Vec<String>,
+    /// The fields of a lookup's row among `from`, in its order.
+    pub lookups: Vec<NamedInput>,
+    /// The fields of the row before among `from`, in its order.
+    pub before: Vec<NamedInput>,
     /// The function's name, which the core only compares; `None` for a
     /// field that gives its source.
     pub function: Option<String>,
@@ -244,6 +276,61 @@ pub struct LinkedInput {
     pub field: String,
 }
 
+/// An input read of one row the config names (#1315): `price.unit`, the
+/// unit of the row the lookup `price` finds, or `previous.balance`, the
+/// balance of the row before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedInput {
+    /// The input as `from` gives it, which names it.
+    pub path: String,
+    /// The lookup's name, or the name `before` gives the row before.
+    pub of: String,
+    /// The field read of the row.
+    pub field: String,
+}
+
+/// A lookup (#1315): the one row of another table whose unique key holds
+/// what own fields of this row hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaLookup {
+    /// The lookup's name, which `from` reads its fields by.
+    pub name: String,
+    /// The table the row is of.
+    pub schema: String,
+    /// The fields of the table's unique key, each with the own field that
+    /// holds its value, in the config's order.
+    pub key: Vec<(String, String)>,
+}
+
+/// The row before this one (#1315), in the order of an Ordered field of the
+/// table and within its group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaBefore {
+    /// The row's name, which `from` reads its fields by.
+    pub name: String,
+    /// The Ordered field, which is its use's id.
+    pub field: String,
+    /// The own field the order is within; `None` for one order of the
+    /// whole table.
+    pub within: Option<String>,
+}
+
+impl FormulaBefore {
+    // group is what the rows of a row's group hold, as Ordered asks for
+    // them: a row whose field holds no value is of the group of none.
+    fn group(&self, own: &Map<String, Value>) -> Map<String, Value> {
+        self.within
+            .iter()
+            .map(|field| {
+                (
+                    field.clone(),
+                    own.get(field).cloned().unwrap_or(Value::Null),
+                )
+            })
+            .collect()
+    }
+}
+
 /// What a set's rows are folded to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fold {
@@ -275,8 +362,9 @@ impl Fold {
 }
 
 /// A set (#1315): the rows of another table that point at the row through
-/// a to-one relation, those that meet `where`, folded to one number or
-/// handed as the fields it names of each.
+/// a to-one relation, those that meet `where` and, when it gives `or`, one
+/// of its conditions, folded to one number or handed as the fields it names
+/// of each.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormulaSet {
     /// The set's name, which `from` reads it by.
@@ -285,10 +373,14 @@ pub struct FormulaSet {
     pub schema: String,
     /// That table's to-one relation to this one, by name.
     pub link: String,
-    /// What a row of the set meets, over its own fields: `where`'s tests,
-    /// a bare value the `eq` it stands for. Empty for a set of every row
-    /// that points here.
+    /// What a row of the set meets, over its own fields and the fields of
+    /// the rows its to-one relations reach (`product.category`): `where`'s
+    /// tests, a bare value the `eq` it stands for. Empty for a set of every
+    /// row that points here.
     pub condition: Condition,
+    /// The conditions a row of the set meets one of, each as `where` is;
+    /// empty when it gives none.
+    pub or: Vec<Condition>,
     /// What the rows are folded to; `None` for a set handed as rows.
     pub fold: Option<Fold>,
     /// The field a sum, a min or a max is taken of.
@@ -308,14 +400,58 @@ pub struct FormulasConfig {
     pub given: Vec<String>,
     /// The sets the fields read, in the config's order.
     pub sets: Vec<FormulaSet>,
+    /// The lookups the fields read, in the config's order.
+    pub lookups: Vec<FormulaLookup>,
+    /// The rows before the fields read, in the config's order.
+    pub before: Vec<FormulaBefore>,
     /// The permission a host needs to read what is pending and to settle.
     pub permission: String,
+}
+
+impl FormulaSet {
+    // conditions are the set's where and each of its or.
+    fn conditions(&self) -> impl Iterator<Item = &Condition> {
+        std::iter::once(&self.condition).chain(&self.or)
+    }
+
+    // paths are the members of its conditions that read a row a relation
+    // of the set's row reaches, each once: the relation and the field.
+    fn paths(&self) -> Vec<(&str, &str, &str)> {
+        let mut paths = Vec::new();
+        for member in self.conditions().flat_map(|condition| condition.0.keys()) {
+            if let Some((relation, field)) = member.split_once('.') {
+                if !paths.contains(&(member.as_str(), relation, field)) {
+                    paths.push((member.as_str(), relation, field));
+                }
+            }
+        }
+        paths
+    }
 }
 
 impl FormulaField {
     // Whether the field reads beyond its row.
     fn far(&self) -> bool {
-        !self.linked.is_empty() || !self.sets.is_empty()
+        !self.linked.is_empty()
+            || !self.sets.is_empty()
+            || !self.lookups.is_empty()
+            || !self.before.is_empty()
+    }
+
+    // stamp is the hash of the formula itself, whatever its inputs hold:
+    // what a formula of the row after reads to know that the value was
+    // computed by this config's function.
+    fn stamp(&self) -> String {
+        let mut hashed = vec![
+            json!(self.function),
+            json!(self.revision),
+            self.output.clone(),
+            json!(self.from),
+        ];
+        if let Some(source) = &self.source {
+            hashed.push(Value::from(source.as_str()));
+        }
+        sha256(&stringify(&Value::Array(hashed)))
     }
 
     // computed_by is what a refusal of a caller's write says computes the
@@ -339,12 +475,24 @@ impl FormulasConfig {
         self.sets.iter().find(|set| set.name == name)
     }
 
-    /// Whether any field reads a row a relation reaches.
+    /// Whether any field reads a row a relation reaches, itself or as a
+    /// condition of a set it reads: a write of that row flags no row here.
     pub fn has_linked(&self) -> bool {
         self.fields.iter().any(|field| !field.linked.is_empty())
+            || self.sets.iter().any(|set| !set.paths().is_empty())
     }
 
-    /// Whether any field reads beyond its row: a linked row or a set.
+    /// Whether a field of the config reads the formula field of a name on
+    /// the row before.
+    fn read_after(&self, name: &str) -> bool {
+        self.fields
+            .iter()
+            .flat_map(|field| &field.before)
+            .any(|input| input.field == name)
+    }
+
+    /// Whether any field reads beyond its row: a linked row, a set, a
+    /// lookup or the row before.
     pub fn has_far(&self) -> bool {
         self.fields.iter().any(FormulaField::far)
     }
@@ -373,6 +521,9 @@ impl FormulasConfig {
         let kept = constants_of(target);
         let type_name = target.type_name();
         let sets = sets_of(raw, type_name, own)?;
+        let lookups = lookups_of(raw, type_name, own, given)?;
+        let befores = before_of(raw, type_name, own, target)?;
+        distinct_names(&sets, &lookups, &befores)?;
         let mut fields = Vec::new();
         // The formula fields of the type a path reads on another of its
         // rows, by the field that reads them: an edge of the circle check
@@ -422,7 +573,40 @@ impl FormulasConfig {
             let from = strings(entry.get("from"));
             let mut linked = Vec::new();
             let mut read_sets = Vec::new();
+            let mut read_lookups = Vec::new();
+            let mut read_before = Vec::new();
             for input in &from {
+                let head = input.split('.').next().unwrap_or_default();
+                let lookup = lookups.iter().find(|lookup| lookup.name == head);
+                if lookup.is_some() || befores.iter().any(|before| before.name == head) {
+                    let read = named_input(name, input, head)?;
+                    // The row is of this type for the row before, and for a
+                    // lookup of the table itself.
+                    if lookup.is_none_or(|lookup| lookup.schema == type_name) {
+                        if !own.iter().any(|field| field.name == read.field) {
+                            return Err(format!(
+                                "fields: {name} reads {input}: {type_name} has no field {}",
+                                read.field
+                            )
+                            .into());
+                        }
+                        if lookup.is_some() && read.field == name {
+                            return Err(format!(
+                                "fields: {name} reads {input}, which is the field itself on another {type_name}"
+                            )
+                            .into());
+                        }
+                        if lookup.is_some() && given.contains_key(&read.field) {
+                            across.push((name.to_owned(), read.field.clone()));
+                        }
+                    }
+                    if lookup.is_some() {
+                        read_lookups.push(read);
+                    } else {
+                        read_before.push(read);
+                    }
+                    continue;
+                }
                 if input.contains('.') {
                     let (path, formula) = linked_input(type_name, own, given, name, input)?;
                     if let Some(formula) = formula {
@@ -456,6 +640,8 @@ impl FormulasConfig {
                 reads,
                 linked,
                 sets: read_sets,
+                lookups: read_lookups,
+                before: read_before,
                 function,
                 source,
                 revision: named("revision"),
@@ -470,6 +656,21 @@ impl FormulasConfig {
         {
             return Err(format!("sets: {} is read by no formula", unread.name).into());
         }
+        let read = |of: &str| {
+            fields.iter().any(|field| {
+                field
+                    .lookups
+                    .iter()
+                    .chain(&field.before)
+                    .any(|input| input.of == of)
+            })
+        };
+        if let Some(unread) = lookups.iter().find(|lookup| !read(&lookup.name)) {
+            return Err(format!("lookups: {} is read by no formula", unread.name).into());
+        }
+        if let Some(unread) = befores.iter().find(|before| !read(&before.name)) {
+            return Err(format!("before: {} is read by no formula", unread.name).into());
+        }
         if !across.is_empty() {
             // The circle check alone reads the fields with what they read
             // on other rows of the type.
@@ -481,15 +682,223 @@ impl FormulasConfig {
                     }
                 }
             }
-            ordered(with_across)?;
+            ordered(with_across.clone())?;
+            across_and_before(&with_across, &across)?;
         }
         Ok(FormulasConfig {
             given: fields.iter().map(|field| field.name.clone()).collect(),
             fields: ordered(fields)?,
             sets,
+            lookups,
+            before: befores,
             permission: text(raw, "permission"),
         })
     }
+}
+
+// named_input reads one input of a lookup's row or of the row before: the
+// name the config gives the row, then one of its fields.
+fn named_input(name: &str, input: &str, of: &str) -> Result<NamedInput, ConfigError> {
+    match input.split_once('.') {
+        Some((_, field)) if !field.is_empty() && !field.contains('.') => Ok(NamedInput {
+            path: input.to_owned(),
+            of: of.to_owned(),
+            field: field.to_owned(),
+        }),
+        _ => Err(format!(
+            "fields: {name} reads {input}: {of} is a row, read by one of its fields ({of}.<field>)"
+        )
+        .into()),
+    }
+}
+
+// distinct_names refuses a name that two of sets, lookups and before give.
+fn distinct_names(
+    sets: &[FormulaSet],
+    lookups: &[FormulaLookup],
+    befores: &[FormulaBefore],
+) -> Result<(), ConfigError> {
+    let twice = |member: &str, name: &str, other: &str| -> ConfigError {
+        format!("{member}: {name} is one of {other} too, and an input's name is one or the other")
+            .into()
+    };
+    for lookup in lookups {
+        if sets.iter().any(|set| set.name == lookup.name) {
+            return Err(twice("lookups", &lookup.name, "sets"));
+        }
+    }
+    for before in befores {
+        if sets.iter().any(|set| set.name == before.name) {
+            return Err(twice("before", &before.name, "sets"));
+        }
+        if lookups.iter().any(|lookup| lookup.name == before.name) {
+            return Err(twice("before", &before.name, "lookups"));
+        }
+    }
+    Ok(())
+}
+
+// own_name refuses the name of a lookup or of the row before that a field
+// or a to-one relation of the type has.
+fn own_name(
+    member: &str,
+    name: &str,
+    type_name: &str,
+    own: &[FieldSpec],
+) -> Result<(), ConfigError> {
+    let taken = |what: &str| -> ConfigError {
+        format!(
+            "{member}: {name} is a {what} of {type_name} too, and an input's name is one or the other"
+        )
+        .into()
+    };
+    if own.iter().any(|field| field.name == name) {
+        return Err(taken("field"));
+    }
+    if own.iter().any(|field| {
+        field
+            .relation
+            .as_ref()
+            .is_some_and(|relation| relation.name == name)
+    }) {
+        return Err(taken("relation"));
+    }
+    Ok(())
+}
+
+// lookups_of reads the config's lookups, in its order: each key's own field
+// is the type's and no formula, whose value would have to be settled before
+// the row is found. What the other table holds is the build's to check.
+fn lookups_of(
+    raw: &Value,
+    type_name: &str,
+    own: &[FieldSpec],
+    formulas: &Map<String, Value>,
+) -> Result<Vec<FormulaLookup>, ConfigError> {
+    let empty = Map::new();
+    let given = raw
+        .get("lookups")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let mut lookups = Vec::new();
+    for name in js_keys(given) {
+        own_name("lookups", name, type_name, own)?;
+        let entry = &given[name];
+        let key = entry
+            .get("key")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let mut fields = Vec::new();
+        for theirs in js_keys(key) {
+            let held = key[theirs].as_str().unwrap_or_default();
+            if !own.iter().any(|field| field.name == held) {
+                return Err(format!(
+                    "lookups: {name} takes its key's {theirs} from {held}, which {type_name} does not have"
+                )
+                .into());
+            }
+            if formulas.contains_key(held) {
+                return Err(format!(
+                    "lookups: {name} takes its key's {theirs} from {held}, a formula: a key is what the row holds, and not what a function gives it"
+                )
+                .into());
+            }
+            fields.push((theirs.to_owned(), held.to_owned()));
+        }
+        lookups.push(FormulaLookup {
+            name: name.to_owned(),
+            schema: text(entry, "schema"),
+            key: fields,
+        });
+    }
+    Ok(lookups)
+}
+
+// before_of reads the config's before, in its order: each names an Ordered
+// field of the type, whose within is the group the row before is of.
+fn before_of(
+    raw: &Value,
+    type_name: &str,
+    own: &[FieldSpec],
+    target: &ConfigTarget<'_>,
+) -> Result<Vec<FormulaBefore>, ConfigError> {
+    let empty = Map::new();
+    let given = raw
+        .get("before")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let mut befores = Vec::new();
+    for name in js_keys(given) {
+        own_name("before", name, type_name, own)?;
+        let field = given[name].as_str().unwrap_or_default();
+        let Some(used) = target
+            .uses()
+            .iter()
+            .find(|used| used.behavior == ORDERED && used.field() == Some(field))
+        else {
+            return Err(format!(
+                "before: {name} is the row before in the order of {field}, which is no {ORDERED} field of {type_name}"
+            )
+            .into());
+        };
+        // A config Ordered refuses is that use's own refusal.
+        let within = OrderedConfig::parse(&used.config_or_empty(), target)
+            .ok()
+            .and_then(|config| config.within_field);
+        befores.push(FormulaBefore {
+            name: name.to_owned(),
+            field: field.to_owned(),
+            within,
+        });
+    }
+    Ok(befores)
+}
+
+// across_and_before refuses a circle that passes the row before and a row
+// another way leads to. The row before is always nearer the group's first,
+// so formulas that read one another along it alone end there; a link or a
+// lookup may lead forward again.
+fn across_and_before(
+    fields: &[FormulaField],
+    across: &[(String, String)],
+) -> Result<(), ConfigError> {
+    let reads = |name: &str| -> Vec<&str> {
+        fields
+            .iter()
+            .filter(|field| field.name == name)
+            .flat_map(|field| {
+                field
+                    .reads
+                    .iter()
+                    .map(String::as_str)
+                    .chain(field.before.iter().map(|input| input.field.as_str()))
+            })
+            .collect()
+    };
+    for (name, formula) in across {
+        let mut paths = vec![vec![name.as_str(), formula.as_str()]];
+        let mut met = vec![formula.as_str()];
+        while let Some(path) = paths.pop() {
+            for next in reads(path.last().copied().unwrap_or_default()) {
+                if next == name {
+                    let mut ring = path.clone();
+                    ring.push(next);
+                    return Err(format!(
+                        "fields: {}: formulas that read one another in a circle have no order to compute in, and the row before ends one only when nothing else leads to another row",
+                        ring.join(" reads ")
+                    )
+                    .into());
+                }
+                if !met.contains(&next) {
+                    met.push(next);
+                    let mut longer = path.clone();
+                    longer.push(next);
+                    paths.push(longer);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // linked_input reads one path of a field's from: relations of to-one rows,
@@ -637,6 +1046,13 @@ fn sets_of(
             schema: text(entry, "schema"),
             link: text(entry, "link"),
             condition,
+            or: entry
+                .get("or")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|condition| where_of(Some(condition)))
+                .collect(),
             fold,
             field,
             fields,
@@ -753,7 +1169,8 @@ impl Behavior for Formulas {
     // The fields the new config adds or gives another formula (#1320): one
     // the old config lacks, and one whose entry differs in what it reads,
     // its function, its source, its revision or whether it is overridable,
-    // in the config's order. Each has a new hash on every row, or had none.
+    // or what a set, a lookup or a row before it reads is, in the config's
+    // order. Each has a new hash on every row, or had none.
     // A field that reads one of them awaits it at its row's next read, and
     // is not listed: the list is what the author changed.
     fn config_stale(&self, before: Option<&FormulasConfig>, after: &FormulasConfig) -> Vec<String> {
@@ -764,13 +1181,34 @@ impl Behavior for Formulas {
                 && was.revision == now.revision
                 && was.overridable == now.overridable
         };
+        // The sets, lookups and rows before a field reads are what they were.
+        let reads_same = |was: &FormulasConfig, now: &FormulaField| {
+            let lookup = |config: &FormulasConfig, name: &str| {
+                config.lookups.iter().find(|one| one.name == name).cloned()
+            };
+            let row = |config: &FormulasConfig, name: &str| {
+                config.before.iter().find(|one| one.name == name).cloned()
+            };
+            now.sets.iter().all(|name| was.set(name) == after.set(name))
+                && now
+                    .lookups
+                    .iter()
+                    .all(|input| lookup(was, &input.of) == lookup(after, &input.of))
+                && now
+                    .before
+                    .iter()
+                    .all(|input| row(was, &input.of) == row(after, &input.of))
+        };
         after
             .given
             .iter()
             .filter(|name| {
-                let was = before.and_then(|config| config.field(name));
-                let now = after.field(name);
-                !matches!((was, now), (Some(was), Some(now)) if same(was, now))
+                let (Some(before), Some(now)) = (before, after.field(name)) else {
+                    return true;
+                };
+                !before
+                    .field(name)
+                    .is_some_and(|was| same(was, now) && reads_same(before, now))
             })
             .cloned()
             .collect()
@@ -855,14 +1293,40 @@ impl Behavior for Formulas {
         listens
     }
 
+    // A lookup hears the writes of its table, and the row before those of
+    // the use's own.
+    fn hears(&self, type_name: &str, config: &FormulasConfig) -> Vec<String> {
+        let mut heard: Vec<String> = Vec::new();
+        if !config.before.is_empty() {
+            heard.push(type_name.to_owned());
+        }
+        for lookup in &config.lookups {
+            if !heard.contains(&lookup.schema) {
+                heard.push(lookup.schema.clone());
+            }
+        }
+        heard
+    }
+
+    fn concerns(
+        &self,
+        view: &View<'_, FormulasConfig>,
+        written: &Written<'_>,
+        after: Option<&str>,
+    ) -> Hook<Concerned> {
+        concerns(view, written, after)
+    }
+
     // A write of a row of a set's table that points here, or pointed here,
-    // may have moved what the set holds: hasStale is judged again.
+    // may have moved what the set holds, and one of a lookup's row or of the
+    // row before what the row reads of it: hasStale is judged again.
     fn heard(&self, cx: &Cx<'_, FormulasConfig>, heard: &Heard<'_>) -> Hook<()> {
-        let Heard::Linked {
-            type_name, link, ..
-        } = heard
-        else {
-            return Ok(());
+        let (type_name, link) = match heard {
+            Heard::Linked {
+                type_name, link, ..
+            } => (type_name, link),
+            Heard::Matched { .. } => return awake(cx),
+            _ => return Ok(()),
         };
         let reads = cx
             .config()
@@ -925,7 +1389,7 @@ impl Behavior for Formulas {
         if !config.has_far() {
             return Ok(fields);
         }
-        let seen = seen(view, view.own(), view.key())?;
+        let seen = seen_here(view)?;
         let settled = settled_of(view.get(SETTLED).as_ref());
         fields.insert(STALE.into(), stale_json(&plan(config, &seen, &settled)));
         Ok(fields)
@@ -998,7 +1462,7 @@ fn record_overrides(cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()
 // read now and what they were settled under.
 fn sync(cx: &Cx<'_, FormulasConfig>) -> Hook<()> {
     let config = cx.config();
-    let seen = seen(cx, cx.own(), cx.key())?;
+    let seen = seen_here(cx)?;
     let settled = settled_of(cx.get(SETTLED).as_ref());
     let has_stale = !plan(config, &seen, &settled).is_empty();
     let has_error = config
@@ -1012,6 +1476,164 @@ fn sync(cx: &Cx<'_, FormulasConfig>) -> Hook<()> {
         cx.set(HAS_ERROR, has_error)?;
     }
     Ok(())
+}
+
+// awake judges a row a write concerns, and writes its hasStale when it holds
+// a field that can be settled now, though it held true before: the row may
+// have waited for the row before, and a host settles the rows a change
+// command wrote.
+fn awake(cx: &Cx<'_, FormulasConfig>) -> Hook<()> {
+    sync(cx)?;
+    let seen = seen_here(cx)?;
+    let settled = settled_of(cx.get(SETTLED).as_ref());
+    if ready(&plan(cx.config(), &seen, &settled)) {
+        cx.set(HAS_STALE, true)?;
+    }
+    Ok(())
+}
+
+// ready says whether any stale field can be settled: one that awaits no
+// other.
+fn ready(pending: &[Pending<'_>]) -> bool {
+    pending.iter().any(|one| one.awaits.is_empty())
+}
+
+// concerns are the rows of the table a write of a lookup's row or of a row
+// of the table itself concerns. For the row before: the row written, when
+// it is there, and the row after each place it holds or held. For a
+// lookup: the rows whose fields hold a key the row holds or held, in key
+// order. The first page has the rows of the order and each page after the
+// next of one key's; the cursor names the key, counted, and the last row.
+fn concerns(
+    view: &View<'_, FormulasConfig>,
+    written: &Written<'_>,
+    after: Option<&str>,
+) -> Hook<Concerned> {
+    let config = view.config();
+    let type_name = view.type_name();
+    let mut keys: Vec<String> = Vec::new();
+    if after.is_none() && written.type_name == type_name && !config.before.is_empty() {
+        if written.now.is_some() {
+            keys.push(written.key.to_owned());
+        }
+        let mut places: Vec<ReadRequest> = Vec::new();
+        for before in &config.before {
+            for image in written.images() {
+                let held = image
+                    .owned
+                    .get(&before.field)
+                    .and_then(|owned| owned.get(POSITION))
+                    .filter(|value| !value.is_null());
+                let Some(position) = held else { continue };
+                let place = ReadRequest::neighbor(
+                    type_name,
+                    &before.field,
+                    POSITION,
+                    before.group(&image.own),
+                    position.clone(),
+                    Side::After,
+                    [written.key],
+                );
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+        }
+        for answer in view.read_many(&places)? {
+            if let Answer::Linked(found) = answer {
+                for row in &found.rows {
+                    if !keys.contains(&row.key) {
+                        keys.push(row.key.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut probes: Vec<Map<String, Value>> = Vec::new();
+    for lookup in &config.lookups {
+        if lookup.schema != written.type_name {
+            continue;
+        }
+        for image in written.images() {
+            let equal: Option<Map<String, Value>> = lookup
+                .key
+                .iter()
+                .map(|(theirs, own)| {
+                    let value = if values::held(&image.own, theirs) {
+                        Some(image.own[theirs.as_str()].clone())
+                    } else {
+                        // The key field is no own field: the row is found by
+                        // it, so what holds it is the row's key.
+                        keyed_by(view, lookup, theirs, written.key)?
+                    };
+                    Ok(value.map(|value| (own.clone(), value)))
+                })
+                .collect::<Hook<_>>()?;
+            if let Some(equal) = equal.filter(|equal| !probes.contains(equal)) {
+                probes.push(equal);
+            }
+        }
+    }
+    let (first, mut last) = match after.and_then(cursor_place) {
+        Some((probe, last)) => (probe, last),
+        None => (0, None),
+    };
+    for (at, equal) in probes.iter().enumerate().skip(first) {
+        let room = CONCERNED_PAGE.saturating_sub(keys.len());
+        let next = |last: Option<&str>| Some(json!([at, last]).to_string());
+        if room == 0 {
+            return Ok(Concerned {
+                next: next(last.as_deref()),
+                keys,
+            });
+        }
+        let page = match view.read(&ReadRequest::Rows {
+            type_name: type_name.to_owned(),
+            equal: equal.clone(),
+            tables: Vec::new(),
+            after: last.take(),
+            limit: room,
+        })? {
+            Answer::Linked(page) => page,
+            _ => return Err(view.defect("the host answered a read of rows with another answer")),
+        };
+        for row in &page.rows {
+            if !keys.contains(&row.key) {
+                keys.push(row.key.clone());
+            }
+        }
+        if page.more {
+            return Ok(Concerned {
+                next: next(page.rows.last().map(|row| row.key.as_str())),
+                keys,
+            });
+        }
+    }
+    Ok(Concerned { keys, next: None })
+}
+
+// keyed_by is the key of a row whose type keeps the field of a lookup's key
+// as its key, which is no own field of it; None when the type has the field.
+fn keyed_by(
+    view: &View<'_, FormulasConfig>,
+    lookup: &FormulaLookup,
+    theirs: &str,
+    key: &str,
+) -> Hook<Option<Value>> {
+    let is_key = view
+        .read_spec(&lookup.schema)?
+        .is_some_and(|spec| is_key_of(spec, theirs));
+    Ok(is_key.then(|| Value::from(key)))
+}
+
+// is_key_of says whether a field a lookup names is its type's key: the one
+// field of a type that is no own field.
+fn is_key_of(spec: &TypeSpec, field: &str) -> bool {
+    !spec.fields.iter().any(|own| own.name == field)
+}
+
+fn cursor_place(cursor: &str) -> Option<(usize, Option<String>)> {
+    serde_json::from_str(cursor).ok()
 }
 
 fn stale_json(pending: &[Pending<'_>]) -> Value {
@@ -1029,6 +1651,12 @@ struct Seen {
     values: Map<String, Value>,
     /// The sets past their bound, which hold no value.
     over: Vec<String>,
+    /// The inputs of the row before that are formula fields of it which
+    /// failed there, which hold no value.
+    failed: Vec<String>,
+    /// The inputs of the row before that are formula fields of it which are
+    /// not settled there yet, which hold no value until they are.
+    unsettled: Vec<String>,
     /// Whether what lies beyond the row was read. While it was not, a field
     /// that reads there is not judged.
     far: bool,
@@ -1040,6 +1668,8 @@ impl Seen {
         Seen {
             values: own,
             over: Vec::new(),
+            failed: Vec::new(),
+            unsettled: Vec::new(),
             far: !config.has_far(),
         }
     }
@@ -1059,10 +1689,23 @@ impl std::ops::DerefMut for Seen {
     }
 }
 
+// seen_here reads what the formulas of the view's own row read.
+fn seen_here(view: &View<'_, FormulasConfig>) -> Hook<Seen> {
+    seen(view, view.own(), view.key(), &|use_id| {
+        view.get_of(use_id, POSITION)
+    })
+}
+
 // seen reads what the formulas of a row of the view's type read: its own
 // fields, as given, and for a config that reads beyond the row each path's
-// field and each set's value, by the row's key.
-fn seen(view: &View<'_, FormulasConfig>, own: Map<String, Value>, key: Option<&str>) -> Hook<Seen> {
+// field, each lookup's, each of the row before's and each set's value, by
+// the row's key and the position it holds in an Ordered field.
+fn seen(
+    view: &View<'_, FormulasConfig>,
+    own: Map<String, Value>,
+    key: Option<&str>,
+    position: &dyn Fn(&str) -> Option<Value>,
+) -> Hook<Seen> {
     let config = view.config();
     let mut seen = Seen::near(config, own);
     if seen.far {
@@ -1077,6 +1720,30 @@ fn seen(view: &View<'_, FormulasConfig>, own: Map<String, Value>, key: Option<&s
             seen.values.insert(linked.path.clone(), value);
         }
     }
+    for lookup in &config.lookups {
+        let Some(row) = lookup_row(view, lookup, &seen.values)? else {
+            continue;
+        };
+        for input in inputs_from(config, &lookup.name, |field| &field.lookups) {
+            if values::held(&row, &input.field) {
+                let value = row[input.field.as_str()].clone();
+                seen.values.insert(input.path.clone(), value);
+            }
+        }
+    }
+    for before in &config.before {
+        let Some(request) = before_request(view.type_name(), before, &seen.values, key, position)
+        else {
+            continue;
+        };
+        let Answer::Linked(found) = view.read(&request)? else {
+            return Err(view.defect("the host answered a read of a neighbor with another answer"));
+        };
+        let Some(row) = found.rows.first() else {
+            continue;
+        };
+        see_before(view, &mut seen, before, row);
+    }
     for set in &config.sets {
         match set_value(view, set, key)? {
             None => seen.over.push(set.name.clone()),
@@ -1087,6 +1754,129 @@ fn seen(view: &View<'_, FormulasConfig>, own: Map<String, Value>, key: Option<&s
         }
     }
     Ok(seen)
+}
+
+// inputs_from are the fields the config's formulas read of one named row,
+// a lookup's or the row before.
+fn inputs_from<'c>(
+    config: &'c FormulasConfig,
+    of: &'c str,
+    named: impl Fn(&'c FormulaField) -> &'c Vec<NamedInput> + 'c,
+) -> impl Iterator<Item = &'c NamedInput> + 'c {
+    config
+        .fields
+        .iter()
+        .flat_map(named)
+        .filter(move |input| input.of == of)
+}
+
+// lookup_request is the read of a lookup's row by what a row's own fields
+// hold, None while one of them holds no value: the row by its key when the
+// lookup names the type's key, which is no own field, and else the row
+// whose fields hold the values, of which a unique key has one.
+fn lookup_request(
+    spec: &TypeSpec,
+    lookup: &FormulaLookup,
+    own: &Map<String, Value>,
+) -> Option<ReadRequest> {
+    if let [(theirs, held)] = lookup.key.as_slice() {
+        if is_key_of(spec, theirs) {
+            let key = own.get(held).and_then(key_of)?;
+            return Some(ReadRequest::row(&lookup.schema, &key));
+        }
+    }
+    let equal: Option<Map<String, Value>> = lookup
+        .key
+        .iter()
+        .map(|(theirs, held)| {
+            values::held(own, held).then(|| (theirs.clone(), own[held.as_str()].clone()))
+        })
+        .collect();
+    Some(ReadRequest::Rows {
+        type_name: lookup.schema.clone(),
+        equal: equal?,
+        tables: Vec::new(),
+        after: None,
+        limit: 1,
+    })
+}
+
+// lookup_row is the own fields of the row a lookup finds; None when no row
+// holds the key, a field of the key holds no value here, or the type is not
+// there.
+fn lookup_row(
+    view: &View<'_, FormulasConfig>,
+    lookup: &FormulaLookup,
+    own: &Map<String, Value>,
+) -> Hook<Option<Map<String, Value>>> {
+    let Some(spec) = view.read_spec(&lookup.schema)? else {
+        return Ok(None);
+    };
+    let Some(request) = lookup_request(spec, lookup, own) else {
+        return Ok(None);
+    };
+    match view.read(&request)? {
+        Answer::Row(row) => Ok(row.as_ref().map(|row| row.own.clone())),
+        Answer::Linked(found) => Ok(found.rows.first().map(|keyed| keyed.row.own.clone())),
+        _ => Err(view.defect("the host answered a read of a lookup's row with another answer")),
+    }
+}
+
+// before_request is the read of the row before a row, None for a row that
+// holds no position.
+fn before_request(
+    type_name: &str,
+    before: &FormulaBefore,
+    own: &Map<String, Value>,
+    key: Option<&str>,
+    position: &dyn Fn(&str) -> Option<Value>,
+) -> Option<ReadRequest> {
+    Some(ReadRequest::neighbor(
+        type_name,
+        &before.field,
+        POSITION,
+        before.group(own),
+        position(&before.field)?,
+        Side::Before,
+        key,
+    ))
+}
+
+// see_before adds what the formulas read of the row before. A formula field
+// of it gives its value once that row has settled it under this config's
+// function and holds nothing stale; until then the input is unsettled, and
+// what reads it awaits it. One that failed there gives no value.
+fn see_before(
+    view: &View<'_, FormulasConfig>,
+    seen: &mut Seen,
+    before: &FormulaBefore,
+    row: &KeyedRow,
+) {
+    let config = view.config();
+    let settled = settled_of(row.row.owned(view.use_id(), SETTLED));
+    let fresh = row.row.owned(view.use_id(), HAS_STALE) == Some(&Value::Bool(false));
+    for input in inputs_from(config, &before.name, |field| &field.before) {
+        if let Some(formula) = config.field(&input.field) {
+            if override_in(&settled, &formula.name).is_none() {
+                if !fresh || stamp_in(&settled, &formula.name) != Some(formula.stamp().as_str()) {
+                    if !seen.unsettled.contains(&input.path) {
+                        seen.unsettled.push(input.path.clone());
+                    }
+                    continue;
+                }
+                if error_in(&settled, &formula.name).is_some() {
+                    if !seen.failed.contains(&input.path) {
+                        seen.failed.push(input.path.clone());
+                    }
+                    continue;
+                }
+            }
+        }
+        if values::held(&row.row.own, &input.field) {
+            let value = row.row.own[input.field.as_str()].clone();
+            seen.values.insert(input.path.clone(), value);
+        }
+    }
 }
 
 // linked_value follows a path from a row's own fields to the field of the
@@ -1142,8 +1932,9 @@ fn set_value(
     let mut numbers: Vec<f64> = Vec::new();
     let mut rows: Vec<Value> = Vec::new();
     let mut count = 0_usize;
-    let field = match view.read_spec(&set.schema)? {
-        Some(linking) => linking
+    let linking = view.read_spec(&set.schema)?;
+    let field = linking.and_then(|linking| {
+        linking
             .relation(&set.link)
             .filter(|field| {
                 field
@@ -1151,8 +1942,11 @@ fn set_value(
                     .as_ref()
                     .is_some_and(|relation| relation.type_name == view.type_name())
             })
-            .map(|field| field.name.clone()),
-        None => None,
+            .map(|field| field.name.clone())
+    });
+    let judge = match linking {
+        Some(linking) if field.is_some() => Judge::of(view, set, linking)?,
+        _ => Judge::default(),
     };
     if let (Some(field), Some(key)) = (field, key) {
         let mut read = 0_usize;
@@ -1163,9 +1957,10 @@ fn set_value(
             if read > MAX_SET_READ {
                 return Ok(None);
             }
+            judge.prefetch(view, &page.rows)?;
             for keyed in &page.rows {
                 let own = &keyed.row.own;
-                if !set.condition.holds_own(own) {
+                if !judge.meets(view, own)? {
                     continue;
                 }
                 count += 1;
@@ -1201,11 +1996,206 @@ fn set_value(
     }))
 }
 
+// Judge says which rows of a set's table meet its conditions, as the types
+// of the fields they test have them: a date-time is compared as an instant
+// and a date as a day, whatever text or number a host holds them in, and a
+// path is the field of the row a to-one relation of the row reaches.
+#[derive(Default)]
+struct Judge {
+    condition: Condition,
+    /// The set's or; `None` when it gives none.
+    or: Option<Vec<Condition>>,
+    paths: Vec<JudgedPath>,
+    /// The members among the conditions' that hold an instant or a day.
+    moments: Vec<(String, Moment)>,
+}
+
+/// A member of a set's condition that reads the row a relation reaches.
+struct JudgedPath {
+    member: String,
+    /// The field of the set's row that holds the key.
+    key_field: String,
+    type_name: String,
+    field: String,
+}
+
+/// What a date-time's or a date's value is compared as.
+#[derive(Clone, Copy)]
+enum Moment {
+    /// A date-time: its instant, in epoch milliseconds.
+    Instant,
+    /// A date: its day, counted from 1970-01-01.
+    Day,
+}
+
+impl Moment {
+    fn of(field: &FieldSpec) -> Option<Moment> {
+        match field.type_name.as_str() {
+            "Temporal.Date" => Some(Moment::Day),
+            _ if field.date_time => Some(Moment::Instant),
+            _ => None,
+        }
+    }
+
+    // read is a value or an operand as it is compared; None for one that
+    // is no date-time or no date. A date may be the text of its first
+    // instant in UTC, whose first ten characters are the day.
+    fn read(self, value: &Value) -> Option<i64> {
+        const DAY_MS: i64 = 86_400_000;
+        match (self, value) {
+            (_, Value::Number(number)) => {
+                let ms = number.as_i64()?;
+                Some(match self {
+                    Moment::Instant => ms,
+                    Moment::Day => ms.div_euclid(DAY_MS),
+                })
+            }
+            (Moment::Instant, Value::String(text)) => civil::ms_of(text),
+            (Moment::Day, Value::String(text)) => {
+                civil::ms_of(&format!("{}T00:00", text.get(..10)?)).map(|ms| ms / DAY_MS)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Judge {
+    // of reads a set's conditions against its table's fields. A relation or
+    // a field that is not there leaves its member with no value.
+    fn of(view: &View<'_, FormulasConfig>, set: &FormulaSet, linking: &TypeSpec) -> Hook<Judge> {
+        let field_of = |spec: &TypeSpec, name: &str| {
+            spec.fields
+                .iter()
+                .find(|field| field.name == name)
+                .and_then(Moment::of)
+        };
+        let mut judge = Judge::default();
+        for member in set.conditions().flat_map(|condition| condition.0.keys()) {
+            if member.contains('.') || judge.moments.iter().any(|(held, _)| held == member) {
+                continue;
+            }
+            if let Some(moment) = field_of(linking, member) {
+                judge.moments.push((member.clone(), moment));
+            }
+        }
+        for (member, relation, field) in set.paths() {
+            let Some(held) = linking.relation(relation) else {
+                continue;
+            };
+            let Some(target) = &held.relation else {
+                continue;
+            };
+            if let Some(moment) = view
+                .read_spec(&target.type_name)?
+                .and_then(|spec| field_of(spec, field))
+            {
+                judge.moments.push((member.to_owned(), moment));
+            }
+            judge.paths.push(JudgedPath {
+                member: member.to_owned(),
+                key_field: held.name.clone(),
+                type_name: target.type_name.clone(),
+                field: field.to_owned(),
+            });
+        }
+        judge.condition = judge.typed(&set.condition);
+        judge.or =
+            (!set.or.is_empty()).then(|| set.or.iter().map(|one| judge.typed(one)).collect());
+        Ok(judge)
+    }
+
+    // typed is a condition with the operands of its moments as they are
+    // compared. An operand that is none, which the build refuses, is a test
+    // no row passes.
+    fn typed(&self, given: &Condition) -> Condition {
+        let mut typed = given.clone();
+        for (member, moment) in &self.moments {
+            let Some(tests) = typed.0.get_mut(member) else {
+                continue;
+            };
+            let read = |operand: &Value| moment.read(operand).map(Value::from);
+            let mut unread = false;
+            for (test, operand) in tests.iter_mut() {
+                let compared = match test.as_str() {
+                    "isNull" => continue,
+                    "in" => operand
+                        .as_array()
+                        .and_then(|items| items.iter().map(read).collect::<Option<Vec<_>>>())
+                        .map(Value::Array),
+                    _ => read(operand),
+                };
+                match compared {
+                    Some(compared) => *operand = compared,
+                    None => unread = true,
+                }
+            }
+            if unread {
+                // A field that has no value and has one: no row's does.
+                *tests = [("isNull".to_owned(), Value::Null)].into_iter().collect();
+            }
+        }
+        typed
+    }
+
+    // prefetch asks at once for the rows the paths of a page's rows reach.
+    fn prefetch(&self, view: &View<'_, FormulasConfig>, rows: &[KeyedRow]) -> Hook<()> {
+        let mut reads: Vec<ReadRequest> = Vec::new();
+        for path in &self.paths {
+            for key in rows
+                .iter()
+                .filter_map(|keyed| keyed.row.own.get(&path.key_field).and_then(key_of))
+            {
+                let read = ReadRequest::row(&path.type_name, &key);
+                if !reads.contains(&read) {
+                    reads.push(read);
+                }
+            }
+        }
+        if !reads.is_empty() {
+            view.read_many(&reads)?;
+        }
+        Ok(())
+    }
+
+    // meets says whether a row of the set's table meets the conditions.
+    fn meets(&self, view: &View<'_, FormulasConfig>, own: &Map<String, Value>) -> Hook<bool> {
+        if self.paths.is_empty() && self.moments.is_empty() {
+            return Ok(self.holds(own));
+        }
+        let mut held = own.clone();
+        for path in &self.paths {
+            let Some(key) = own.get(&path.key_field).and_then(key_of) else {
+                continue;
+            };
+            let Some(row) = view.row_of(&path.type_name, &key)? else {
+                continue;
+            };
+            if values::held(&row.own, &path.field) {
+                held.insert(path.member.clone(), row.own[path.field.as_str()].clone());
+            }
+        }
+        for (member, moment) in &self.moments {
+            if let Some(value) = held.get_mut(member) {
+                *value = moment.read(value).map_or(Value::Null, Value::from);
+            }
+        }
+        Ok(self.holds(&held))
+    }
+
+    fn holds(&self, held: &Map<String, Value>) -> bool {
+        self.condition.holds_own(held)
+            && self
+                .or
+                .as_ref()
+                .is_none_or(|or| or.iter().any(|one| one.holds_own(held)))
+    }
+}
+
 // prefetch asks the host at once for what the formulas of several rows of
 // the view's type read first beyond them: each path's first row, the specs
-// its later relations and the sets are read through, then each set's first
-// page. What a later relation reaches is read as it is followed.
-fn prefetch(view: &View<'_, FormulasConfig>, rows: &[(&str, &Map<String, Value>)]) -> Hook<()> {
+// its later relations, the lookups and the sets are read through, then each
+// lookup's row, the row before each and each set's first page. What a later relation reaches is read as it is followed.
+fn prefetch(view: &View<'_, FormulasConfig>, rows: &[KeyedRow]) -> Hook<()> {
     let config = view.config();
     if !config.has_far() || rows.is_empty() {
         return Ok(());
@@ -1221,14 +2211,19 @@ fn prefetch(view: &View<'_, FormulasConfig>, rows: &[(&str, &Map<String, Value>)
         if !linked.hops.is_empty() && linked.target_type != own_type {
             push(ReadRequest::spec(&linked.target_type));
         }
-        for (_, own) in rows {
-            if let Some(key) = own.get(&linked.key_field).and_then(key_of) {
+        for keyed in rows {
+            if let Some(key) = keyed.row.own.get(&linked.key_field).and_then(key_of) {
                 push(ReadRequest::row(&linked.target_type, &key));
             }
         }
     }
     for set in config.sets.iter().filter(|set| set.schema != own_type) {
         push(ReadRequest::spec(&set.schema));
+    }
+    for lookup in &config.lookups {
+        if lookup.schema != own_type {
+            push(ReadRequest::spec(&lookup.schema));
+        }
     }
     if !reads.is_empty() {
         view.read_many(&reads)?;
@@ -1241,14 +2236,51 @@ fn prefetch(view: &View<'_, FormulasConfig>, rows: &[(&str, &Map<String, Value>)
         let Some(field) = linking.relation(&set.link) else {
             continue;
         };
-        for (key, _) in rows {
-            pages.push(ReadRequest::linked(&set.schema, &field.name, *key, None));
+        for keyed in rows {
+            pages.push(ReadRequest::linked(
+                &set.schema,
+                &field.name,
+                &keyed.key,
+                None,
+            ));
+        }
+    }
+    for lookup in &config.lookups {
+        let Some(spec) = view.read_spec(&lookup.schema)? else {
+            continue;
+        };
+        for keyed in rows {
+            if let Some(read) = lookup_request(spec, lookup, &keyed.row.own) {
+                if !pages.contains(&read) {
+                    pages.push(read);
+                }
+            }
+        }
+    }
+    for before in &config.before {
+        for keyed in rows {
+            pages.extend(before_request(
+                own_type,
+                before,
+                &keyed.row.own,
+                Some(&keyed.key),
+                &|use_id| position_in(keyed, use_id),
+            ));
         }
     }
     if !pages.is_empty() {
         view.read_many(&pages)?;
     }
     Ok(())
+}
+
+// position_in is the position a row holds in an Ordered field.
+fn position_in(keyed: &KeyedRow, use_id: &str) -> Option<Value> {
+    keyed
+        .row
+        .owned(use_id, POSITION)
+        .filter(|value| !value.is_null())
+        .cloned()
 }
 
 // settled_of is a row's settled field as an object by formula field; a row
@@ -1266,6 +2298,15 @@ fn hash_in<'s>(settled: &'s Map<String, Value>, name: &str) -> Option<&'s str> {
     settled
         .get(name)
         .and_then(|entry| entry.get("hash"))
+        .and_then(Value::as_str)
+}
+
+// stamp_in is the formula a field was last settled by, which a config that
+// reads it on the row before records.
+fn stamp_in<'s>(settled: &'s Map<String, Value>, name: &str) -> Option<&'s str> {
+    settled
+        .get(name)
+        .and_then(|entry| entry.get("of"))
         .and_then(Value::as_str)
 }
 
@@ -1312,7 +2353,8 @@ fn errors_of(config: &FormulasConfig, settled: &Map<String, Value>) -> Map<Strin
 
 // inputs_of is the inputs of a field that hold a value, in its from's
 // order, and the inputs that gave none: the formula fields among them whose
-// function failed, and the sets past their bound.
+// function failed, on this row or the row before, and the sets past their
+// bound.
 fn inputs_of<'c>(
     field: &'c FormulaField,
     seen: &Seen,
@@ -1331,14 +2373,17 @@ fn inputs_of<'c>(
 }
 
 // gave_none says whether an input of a field gave no value to compute
-// with: a formula field whose function failed, or a set past its bound.
+// with: a formula field whose function failed, on this row or the row
+// before, or a set past its bound.
 fn gave_none(
     field: &FormulaField,
     name: &String,
     seen: &Seen,
     settled: &Map<String, Value>,
 ) -> bool {
-    (field.reads.contains(name) && error_in(settled, name).is_some()) || seen.over.contains(name)
+    (field.reads.contains(name) && error_in(settled, name).is_some())
+        || seen.over.contains(name)
+        || seen.failed.contains(name)
 }
 
 // hash_of is the hash a field is settled under: the SHA-256 of its
@@ -1405,6 +2450,11 @@ fn basis(config: &FormulasConfig, seen: &Seen, settled: &Map<String, Value>) -> 
     if !seen.over.is_empty() {
         hashed.push(json!(seen.over));
     }
+    // One that reads nothing of a row before hashes as it did before a
+    // row before could be read.
+    if !seen.failed.is_empty() || !seen.unsettled.is_empty() {
+        hashed.push(json!({ "failed": seen.failed, "awaits": seen.unsettled }));
+    }
     // A row with no override hashes as it did before a field could be
     // overridden.
     let written: Map<String, Value> = config
@@ -1425,16 +2475,19 @@ fn basis(config: &FormulasConfig, seen: &Seen, settled: &Map<String, Value>) -> 
 /// One stale formula field of a row.
 struct Pending<'c> {
     field: &'c FormulaField,
-    /// The formula fields it reads that are stale too.
+    /// The formula fields it reads that are stale too, and those of the row
+    /// before that are not settled there.
     awaits: Vec<&'c str>,
     /// The inputs that gave it no value: the formula fields it reads that
-    /// are settled with an error, and the sets past their bound.
+    /// are settled with an error, on this row or the row before, and the
+    /// sets past their bound.
     failed: Vec<&'c str>,
 }
 
 // plan is the row's stale formula fields in dependency order: one whose
-// hash differs from the one it was settled under, and one that reads a
-// stale field. While what lies beyond the row was not read, a field that
+// hash differs from the one it was settled under, one that reads a stale
+// field, of this row or the row before, and one the row after reads that
+// records no formula it was settled by. While what lies beyond the row was not read, a field that
 // reads there is stale only by a field it awaits.
 fn plan<'c>(
     config: &'c FormulasConfig,
@@ -1453,10 +2506,12 @@ fn plan<'c>(
             .iter()
             .map(String::as_str)
             .filter(|input| out.iter().any(|pending| pending.field.name == *input))
+            .chain(unsettled_of(field, seen))
             .collect();
         let judged = seen.far || !field.far();
-        let moved =
-            judged && hash_in(settled, &field.name) != Some(hash_of(field, seen, settled).as_str());
+        let moved = judged
+            && (hash_in(settled, &field.name) != Some(hash_of(field, seen, settled).as_str())
+                || !stamped(config, field, settled));
         if !moved && awaits.is_empty() {
             continue;
         }
@@ -1475,6 +2530,25 @@ fn plan<'c>(
         });
     }
     out
+}
+
+// unsettled_of are the inputs of a field that the row before has not
+// settled.
+fn unsettled_of<'c>(field: &'c FormulaField, seen: &Seen) -> impl Iterator<Item = &'c str> {
+    field
+        .before
+        .iter()
+        .map(|input| input.path.as_str())
+        .filter(|path| seen.unsettled.iter().any(|held| held == path))
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+// stamped says whether a field's settled record names the formula it was
+// settled by, when the row after reads the field.
+fn stamped(config: &FormulasConfig, field: &FormulaField, settled: &Map<String, Value>) -> bool {
+    !config.read_after(&field.name)
+        || stamp_in(settled, &field.name) == Some(field.stamp().as_str())
 }
 
 // item_json is one stale field as pending and staleFormulas list it.
@@ -1533,7 +2607,7 @@ fn row_of<C>(view: &View<'_, C>) -> String {
 fn pending(cx: &Cx<'_, FormulasConfig>) -> Hook<Value> {
     require(cx, "read")?;
     let config = cx.config();
-    let seen = seen(cx, cx.own(), cx.key())?;
+    let seen = seen_here(cx)?;
     let settled = settled_of(cx.get(SETTLED).as_ref());
     let stale = plan(config, &seen, &settled);
     Ok(json!({
@@ -1582,7 +2656,7 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         )
         .into());
     }
-    let mut own = seen(cx, cx.own(), cx.key())?;
+    let mut own = seen_here(cx)?;
     let before = settled_of(cx.get(SETTLED).as_ref());
     let presented = params
         .get("basis")
@@ -1619,6 +2693,7 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
             .iter()
             .map(String::as_str)
             .filter(|input| stale.contains(input))
+            .chain(unsettled_of(field, &own))
             .collect();
         if !awaits.is_empty() {
             stale.push(name);
@@ -1628,7 +2703,7 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
             continue;
         }
         let hash = hash_of(field, &own, &settled);
-        if hash_in(&settled, name) == Some(hash.as_str()) {
+        if hash_in(&settled, name) == Some(hash.as_str()) && stamped(config, field, &settled) {
             if offered {
                 skipped.push(json!({"field": name, "reason": "fresh"}));
             }
@@ -1675,6 +2750,9 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         let mut entry = Map::new();
         entry.insert("hash".into(), Value::from(hash));
         entry.insert("at".into(), Value::from(now));
+        if config.read_after(name) {
+            entry.insert("of".into(), Value::from(field.stamp()));
+        }
         match error {
             Some(error) => {
                 entry.insert("error".into(), error);
@@ -1766,8 +2844,8 @@ fn cursor_key(cursor: &str) -> Option<String> {
     }
 }
 
-// staleFormulas lists the rows that hold a stale field, in key order, each
-// as pending answers it: the rows whose hasStale flag holds true, or with
+// staleFormulas lists the rows that hold a stale field a settle can take,
+// in key order, each as pending answers it: the rows whose hasStale flag holds true, or with
 // all every row of the table, a page of the host's at a time. A page lists
 // at most `limit` rows, and its cursor names the last row listed.
 fn stale_formulas(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
@@ -1809,17 +2887,16 @@ fn stale_formulas(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         } else {
             cx.read_holding(type_name, use_id, HAS_STALE, &truth, after.as_deref())?
         };
-        let rows: Vec<(&str, &Map<String, Value>)> = page
-            .rows
-            .iter()
-            .map(|keyed| (keyed.key.as_str(), &keyed.row.own))
-            .collect();
-        prefetch(cx, &rows)?;
+        prefetch(cx, &page.rows)?;
         for keyed in &page.rows {
             let settled = settled_of(keyed.row.owned(use_id, SETTLED));
-            let seen = seen(cx, keyed.row.own.clone(), Some(&keyed.key))?;
+            let seen = seen(cx, keyed.row.own.clone(), Some(&keyed.key), &|use_id| {
+                position_in(keyed, use_id)
+            })?;
             let stale = plan(config, &seen, &settled);
-            if stale.is_empty() {
+            // A row whose every stale field awaits the row before has
+            // nothing to settle yet: that row's settle makes it ready.
+            if !ready(&stale) {
                 continue;
             }
             found.push((
@@ -1878,23 +2955,42 @@ fn config_issues(raw: &Value) -> Issues {
     if let Some(fields) = config.get("fields") {
         fields_issues(fields, &mut issues);
     }
+    if let Some(before) = config.get("before") {
+        named_issues(
+            "/before",
+            before,
+            MAX_BEFORE,
+            &mut issues,
+            schema::text_issues,
+        );
+    }
+    if let Some(lookups) = config.get("lookups") {
+        named_issues("/lookups", lookups, MAX_LOOKUPS, &mut issues, lookup_issues);
+    }
     if let Some(sets) = config.get("sets") {
-        sets_issues(sets, &mut issues);
+        named_issues("/sets", sets, MAX_SETS, &mut issues, set_issues);
     }
     issues
 }
 
-fn sets_issues(sets: &Value, issues: &mut Issues) {
-    let at = "/sets";
-    let Some(named) = sets.as_object() else {
+// named_issues lists what the rows a config names break: an object of at
+// most `max` members, each named as an input can be and held by `entry`.
+fn named_issues(
+    at: &str,
+    given: &Value,
+    max: usize,
+    issues: &mut Issues,
+    entry_issues: fn(&str, &Value, &mut Issues),
+) {
+    let Some(named) = given.as_object() else {
         issues.push(at, "type", "must be object");
         return;
     };
-    if named.len() > MAX_SETS {
+    if named.len() > max {
         issues.push(
             at,
             "maxProperties",
-            format!("must NOT have more than {MAX_SETS} properties"),
+            format!("must NOT have more than {max} properties"),
         );
     }
     for (name, entry) in named {
@@ -1906,7 +3002,65 @@ fn sets_issues(sets: &Value, issues: &mut Issues) {
             );
             issues.push(at, "propertyNames", "property name must be valid");
         }
-        set_issues(&schema::member(at, name), entry, issues);
+        entry_issues(&schema::member(at, name), entry, issues);
+    }
+}
+
+fn lookup_issues(at: &str, entry: &Value, issues: &mut Issues) {
+    let Some(members) = entry.as_object() else {
+        issues.push(at, "type", "must be object");
+        return;
+    };
+    unknown_keys(at, members, &LOOKUP_KEYS, issues);
+    for key in ["schema", "key"] {
+        if !members.contains_key(key) {
+            issues.push(
+                at,
+                "required",
+                format!("must have required property '{key}'"),
+            );
+        }
+    }
+    if let Some(key) = members.get("key") {
+        let at = schema::member(at, "key");
+        match key.as_object() {
+            None => issues.push(at, "type", "must be object"),
+            Some(fields) => {
+                if fields.is_empty() {
+                    issues.push(
+                        at.as_str(),
+                        "minProperties",
+                        "must NOT have fewer than 1 properties",
+                    );
+                }
+                if fields.len() > MAX_KEY {
+                    issues.push(
+                        at.as_str(),
+                        "maxProperties",
+                        format!("must NOT have more than {MAX_KEY} properties"),
+                    );
+                }
+                for (field, own) in fields {
+                    schema::text_issues(&schema::member(&at, field), own, issues);
+                }
+            }
+        }
+    }
+    if let Some(table) = members.get("schema") {
+        table_issues(schema::member(at, "schema"), table, issues);
+    }
+}
+
+// table_issues lists what a table's name breaks of its schema.
+fn table_issues(at: String, table: &Value, issues: &mut Issues) {
+    match table.as_str() {
+        None => issues.push(at, "type", "must be string"),
+        Some(table) if !is_schema_name(table) => issues.push(
+            at,
+            "pattern",
+            format!("must match pattern \"{SET_SCHEMA_PATTERN}\""),
+        ),
+        Some(_) => {}
     }
 }
 
@@ -1969,41 +3123,58 @@ fn set_issues(at: &str, entry: &Value, issues: &mut Issues) {
     if let Some(link) = members.get("link") {
         schema::text_issues(&schema::member(at, "link"), link, issues);
     }
-    if let Some(table) = members.get("schema") {
-        let at = schema::member(at, "schema");
-        match table.as_str() {
-            None => issues.push(at, "type", "must be string"),
-            Some(table) if !is_schema_name(table) => issues.push(
-                at,
-                "pattern",
-                format!("must match pattern \"{SET_SCHEMA_PATTERN}\""),
-            ),
-            Some(_) => {}
+    if let Some(or) = members.get("or") {
+        let at = schema::member(at, "or");
+        match or.as_array() {
+            None => issues.push(at, "type", "must be array"),
+            Some(conditions) => {
+                if conditions.is_empty() {
+                    issues.push(at.as_str(), "minItems", "must NOT have fewer than 1 items");
+                }
+                if conditions.len() > MAX_OR {
+                    issues.push(
+                        at.as_str(),
+                        "maxItems",
+                        format!("must NOT have more than {MAX_OR} items"),
+                    );
+                }
+                for (i, held) in conditions.iter().enumerate() {
+                    condition_issues(format!("{at}/{i}"), held, issues);
+                }
+            }
         }
     }
+    if let Some(table) = members.get("schema") {
+        table_issues(schema::member(at, "schema"), table, issues);
+    }
     if let Some(held) = members.get("where") {
-        let at = schema::member(at, "where");
-        let Some(held) = held.as_object() else {
-            issues.push(at, "type", "must be object");
-            return;
-        };
-        if held.is_empty() {
-            issues.push(
-                at.as_str(),
-                "minProperties",
-                "must NOT have fewer than 1 properties",
-            );
-        }
-        if held.len() > MAX_WHERE {
-            issues.push(
-                at.as_str(),
-                "maxProperties",
-                format!("must NOT have more than {MAX_WHERE} properties"),
-            );
-        }
-        for (field, value) in held {
-            where_issues(&schema::member(&at, field), value, issues);
-        }
+        condition_issues(schema::member(at, "where"), held, issues);
+    }
+}
+
+// condition_issues lists what a set's where, or one of its or, breaks: an
+// object of a field or more, each with its tests.
+fn condition_issues(at: String, held: &Value, issues: &mut Issues) {
+    let Some(held) = held.as_object() else {
+        issues.push(at, "type", "must be object");
+        return;
+    };
+    if held.is_empty() {
+        issues.push(
+            at.as_str(),
+            "minProperties",
+            "must NOT have fewer than 1 properties",
+        );
+    }
+    if held.len() > MAX_WHERE {
+        issues.push(
+            at.as_str(),
+            "maxProperties",
+            format!("must NOT have more than {MAX_WHERE} properties"),
+        );
+    }
+    for (field, value) in held {
+        where_issues(&schema::member(&at, field), value, issues);
     }
 }
 
@@ -2297,6 +3468,8 @@ mod tests {
         Seen {
             values: value.as_object().cloned().unwrap_or_default(),
             over: Vec::new(),
+            failed: Vec::new(),
+            unsettled: Vec::new(),
             far: true,
         }
     }

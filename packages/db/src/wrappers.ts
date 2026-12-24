@@ -1179,9 +1179,9 @@ export interface DerivedOn<T> {
  */
 export type Derived<T, C extends DerivedOn<T>> = NonNullable<unknown>;
 
-/** One formula field of FormulasOn<T> (#1312, #1313, #1314, #1315, #1319): what its function reads, each an own field of the table, other formula fields among them and never itself, a path of to-one relations to a field of the row they reach ("customer.tier"), or a set the config declares; the function's name or its source, one and never both; a text to move when a named function's body changes; and whether a caller may write the field over its function. */
-export type FormulaFieldOn<T, S extends string = never> = {
-  readonly from: readonly (Extract<keyof T, string> | `${Extract<keyof T, string>}.${string}` | S)[];
+/** One formula field of FormulasOn<T> (#1312, #1313, #1314, #1315, #1319): what its function reads, each an own field of the table, other formula fields among them and never itself, a path of to-one relations to a field of the row they reach ("customer.tier"), a set the config declares, or a field of a lookup's row or of the row before ("price.unit"); the function's name or its source, one and never both; a text to move when a named function's body changes; and whether a caller may write the field over its function. */
+export type FormulaFieldOn<T, S extends string = never, R extends string = never> = {
+  readonly from: readonly (Extract<keyof T, string> | `${Extract<keyof T, string> | R}.${string}` | S)[];
   /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
   readonly revision?: string;
   /** Whether a caller may write the field over its function (#1319). The write then holds until formulas.recompute: the field is not stale and no settle writes it, and what reads it reads the value written. */
@@ -1199,7 +1199,7 @@ export type FormulaFieldOn<T, S extends string = never> = {
     }
 );
 
-/** The tests a set's where takes of a field (#1315), which are the ORM's filter's by the same names: one or more, every one of which a row passes. An order (gt, gte, lt, lte) is of a number or a string field, numbers by value and strings by code point. */
+/** The tests a set's where takes of a field (#1315), which are the ORM's filter's by the same names: one or more, every one of which a row passes. An order (gt, gte, lt, lte) is of a number, a string, a date or a date-time field: numbers by value, strings by code point, a date by the day and a date-time by the instant. A date's operand is its text ("2026-01-31"), and a date-time's its text with its zone ("2026-01-31T09:00:00Z"). */
 export type FormulaSetTestsOn =
   | FormulaSetTest<"eq", string | number | boolean>
   | FormulaSetTest<"ne", string | number | boolean>
@@ -1233,14 +1233,19 @@ interface FormulaSetOperands {
 /** A set's tests of a field that hold the test K, so that tests with none are refused. */
 type FormulaSetTest<K extends keyof FormulaSetOperands, V> = FormulaSetOperands & { readonly [P in K]-?: V };
 
+/** What a row of a set holds (#1315), by own field of the set's table or by a field of the row one to-one relation of it reaches ("product.category"): 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which the row passes: `{ kind: "goods"; amount: { gte: 10; lt: 100 } }`. */
+export type FormulaSetConditionOn = Readonly<Record<string, string | number | boolean | FormulaSetTestsOn>>;
+
 /** The rows of a set of FormulasOn<T> (#1315): the table whose rows point at this one, the to-one relation they point through, and what a row holds to be among them. */
 interface FormulaSetSourceOn {
   /** The table whose rows point at this one, which composes a behavior. */
   readonly schema: string;
   /** Its to-one relation to this table. */
   readonly link: string;
-  /** What a row holds to be in the set, by own field of that table: 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which the row passes: `{ kind: "goods"; amount: { gte: 10; lt: 100 } }`. */
-  readonly where?: Readonly<Record<string, string | number | boolean | FormulaSetTestsOn>>;
+  /** What a row holds to be in the set. */
+  readonly where?: FormulaSetConditionOn;
+  /** Conditions of which a row meets one, beside its where when it has one: 1 to 8. */
+  readonly or?: readonly FormulaSetConditionOn[];
 }
 
 /**
@@ -1255,17 +1260,34 @@ export type FormulaSetOn =
   | (FormulaSetSourceOn & { readonly fold: "sum" | "min" | "max"; readonly field: string; readonly fields?: never })
   | (FormulaSetSourceOn & { readonly fields: readonly string[]; readonly fold?: never; readonly field?: never });
 
-/** Formulas' config on a table (#1312, #1315): the formula fields, by the table's own field, the sets they read, by a name no field of the table has, and the permission a host needs to read what is pending and to settle. S is the sets' names, which Formulas<T, C> reads from the config. */
-export interface FormulasOn<T, S extends string = never> {
-  readonly fields: { readonly [F in Extract<keyof T, string>]?: FormulaFieldOn<T, S> };
+/** One lookup of FormulasOn<T> (#1315): the one row of another table whose unique key holds what fields of this row hold. The table composes a behavior and declares no `@audience`. */
+export interface FormulaLookupOn<T> {
+  /** The table the row is of. */
+  readonly schema: string;
+  /** Every field of that table's key, or of one unique index of it, each with the own field of this table that holds its value, which is no formula. */
+  readonly key: Readonly<Record<string, Extract<keyof T, string>>>;
+}
+
+/** Formulas' config on a table (#1312, #1315): the formula fields, by the table's own field, the sets, the lookups and the rows before they read, each by a name no field of the table has, and the permission a host needs to read what is pending and to settle. S is the sets' names and R those of the lookups and of the rows before, which Formulas<T, C> reads from the config. */
+export interface FormulasOn<T, S extends string = never, R extends string = never> {
+  readonly fields: { readonly [F in Extract<keyof T, string>]?: FormulaFieldOn<T, S, R> };
   /** The sets of rows that point at the row, by the name a field's from reads them under: at most 16, each read by a field. */
   readonly sets?: { readonly [N in S]: FormulaSetOn };
+  /** The rows of other tables found by a unique key, by the name a field's from reads their fields under ("price.unit"): at most 16, each read by a field. */
+  readonly lookups?: { readonly [N in R]?: FormulaLookupOn<T> };
+  /** The rows before this one, by the name a field's from reads their fields under ("previous.balance"): each the own field that carries Ordered, in whose order and group the row before is. At most 4, on a table that declares no `@audience`. */
+  readonly before?: { readonly [N in R]?: Extract<keyof T, string> };
   /** The permission a host needs to read what is pending and to settle values. */
   readonly permission: string;
 }
 
 /** The names of the sets a Formulas config declares. */
 export type FormulaSetNames<C> = C extends { readonly sets: infer Sets } ? Extract<keyof Sets, string> : never;
+
+/** The names of the lookups and of the rows before a Formulas config declares. */
+export type FormulaRowNames<C> =
+  | (C extends { readonly lookups: infer Lookups } ? Extract<keyof Lookups, string> : never)
+  | (C extends { readonly before: infer Before } ? Extract<keyof Before, string> : never);
 
 /**
  * Own fields a function computes from other own fields of the row (#1312,
@@ -1290,10 +1312,15 @@ export type FormulaSetNames<C> = C extends { readonly sets: infer Sets } ? Extra
  * A write of a row of a set makes the fields that read it stale on the row
  * it points at; a write of a row a path reaches shows at the next read.
  *
+ * It also reads a row of another table found by a unique key, and the row
+ * before this one in the order and group of an Ordered field:
+ * `Formulas<Entry, { lookups: { rate: { schema: "Rate"; key: { currency: "currency" } } }; before: { previous: "position" }; fields: { balance: { from: ["previous.balance", "amount", "rate.value"]; function: "ledger.balance" } }; permission: "ledger.compute" }>`.
+ * A write of either row makes the fields that read it stale.
+ *
  * Like Timers, it resolves to the empty object type; the first type
  * argument is the table itself.
  */
-export type Formulas<T, C extends FormulasOn<T, FormulaSetNames<C>>> = NonNullable<unknown>;
+export type Formulas<T, C extends FormulasOn<T, FormulaSetNames<C>, FormulaRowNames<C>>> = NonNullable<unknown>;
 
 /** Provenance's config on a table (D73, D103's step 4): the fields it records, which writes enter review, and the states of the table's Workflow a move into which requires fields out of review. */
 export interface ProvenanceOn<T> {

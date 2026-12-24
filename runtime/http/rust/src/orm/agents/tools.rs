@@ -13,6 +13,7 @@ use super::super::inbound::{SendInput, SendOutcome};
 use super::super::parties::{same_uuid, PartyRef};
 use super::super::rowfeatures::RowRef;
 use super::super::search_tables::search_mcp_tool;
+use super::super::store::in_task_tenant;
 use super::super::{AccessCaller, Error, FindOptions, Values, WriteOptions};
 use super::actions::ActionSpec;
 use super::dispatcher::{
@@ -2176,20 +2177,19 @@ impl RunTools {
         let agents = &self.agents;
         let run_id = string(&self.run, "id");
         let options = agents.inner.search.clone().unwrap_or_default();
-        let client = agents.store().client().await?;
-        let mut repositories = client
-            .db()
-            .repositories(agents.definition())?
-            .acting(acting(Some(&self.principal)))
-            .with_access(AccessCaller::of(Some(&self.principal)));
-        if let Some(keys) = agents.tables().keys() {
-            repositories = repositories.with_keys(keys.as_ref());
-        }
-        let answer = repositories
-            .call_search_tool(Some(&self.principal), args, &options)
-            .await;
-        drop(repositories);
-        drop(client);
+        let answer = in_task_tenant!(agents.store(), |db, _tenant| {
+            let mut repositories = db
+                .repositories(agents.definition())?
+                .acting(acting(Some(&self.principal)))
+                .with_access(AccessCaller::of(Some(&self.principal)))
+                .in_tenant_of_task();
+            if let Some(keys) = agents.tables().keys() {
+                repositories = repositories.with_keys(keys.as_ref());
+            }
+            repositories
+                .call_search_tool(Some(&self.principal), args, &options)
+                .await
+        });
         match answer {
             Ok(result) => {
                 agents

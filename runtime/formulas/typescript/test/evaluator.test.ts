@@ -1,6 +1,7 @@
 // The evaluator's cases (#1314): what a source computes, and what stops one.
 import { afterAll, expect, test } from 'bun:test';
-import { openFormulaEvaluator, type FormulaEvaluator, type FormulaResult } from '../dist/node.js';
+import { readFileSync } from 'node:fs';
+import { openFormulaEvaluator, type FormulaEvaluator, type FormulaResult, type Json } from '../dist/node.js';
 // The HTTP runtime's type stripper, which a host gives as stripTypes. It
 // imports nothing, so the test reads it where it is.
 import { stripTypeScriptTypes } from '../../../http/typescript/src/vfs/ts-compiler.ts';
@@ -8,10 +9,34 @@ import { stripTypeScriptTypes } from '../../../http/typescript/src/vfs/ts-compil
 const evaluator: FormulaEvaluator = await openFormulaEvaluator();
 afterAll(() => evaluator.close());
 
+interface Case {
+  readonly name: string;
+  readonly source: string;
+  readonly inputs: Record<string, unknown>;
+  readonly limits?: { readonly steps?: number; readonly memoryLimitBytes?: number; readonly maxResultBytes?: number };
+  readonly value?: unknown;
+  readonly error?: { readonly class: string; readonly message: string };
+}
+
+// The Rust evaluator (runtime/engine/rust/formulas) runs the same file.
+const shared = JSON.parse(readFileSync(new URL('../../../engine/testdata/formulas/sources.json', import.meta.url), 'utf8')) as { readonly cases: readonly Case[] };
+
 const failed = (result: FormulaResult): { class: string; message: string } => {
   if (result.ok) throw new Error(`expected a failure, got ${JSON.stringify(result.value)}`);
   return result.error;
 };
+
+test('the shared sources come to what the Rust evaluator gives', async () => {
+  expect(shared.cases.length).toBeGreaterThan(80);
+  for (const { name, source, inputs, limits, value, error } of shared.cases) {
+    const { steps, ...rest } = limits ?? {};
+    const one = await openFormulaEvaluator({ ...rest, ...(steps === undefined ? {} : { budget: steps }) });
+    const wanted = error === undefined ? { ok: true, value } : { ok: false, error };
+    // Text holds a number to the bit and an object's members to their order.
+    expect([name, JSON.stringify(one.evaluate(source, inputs as Record<string, Json>))]).toEqual([name, JSON.stringify(wanted)]);
+    one.close();
+  }
+}, 60_000);
 
 test('a source is called with an object of its inputs and gives its value', () => {
   expect(evaluator.evaluate('({ quantity, unitPrice }) => quantity * unitPrice', { quantity: 3, unitPrice: 2.5 })).toEqual({ ok: true, value: 7.5 });
@@ -44,17 +69,19 @@ test('a function that throws fails with what it threw', () => {
   expect(failed(evaluator.evaluate('({ a }) => a.b.c', {})).class).toBe('threw');
 });
 
-test('a function that loops forever stops at its budget, and the next call runs', () => {
-  expect(failed(evaluator.evaluate('() => { for (;;) {} }', {}))).toEqual({ class: 'timeout', message: 'the function ran past its budget of 1000 interrupt checks' });
+test('a function that loops forever stops at its budget, and the next call runs', async () => {
+  expect(failed(evaluator.evaluate('() => { for (;;) {} }', {}))).toEqual({ class: 'timeout', message: 'the function ran past its budget of 200000000 steps' });
+  const short = await openFormulaEvaluator({ budget: 2_000_000 });
   // A regular expression that backtracks without end is stopped too.
-  expect(failed(evaluator.evaluate('({ text }) => /(a+)+b/.test(text)', { text: 'a'.repeat(64) })).class).toBe('timeout');
+  expect(failed(short.evaluate('({ text }) => /(a+)+b/.test(text)', { text: 'a'.repeat(64) })).class).toBe('timeout');
   // So is a source whose own evaluation loops, before any row.
-  expect(evaluator.check('(() => { for (;;) {} })()')?.class).toBe('timeout');
-  expect(evaluator.evaluate('({ a }) => a + 1', { a: 1 })).toEqual({ ok: true, value: 2 });
-});
+  expect(short.check('(() => { for (;;) {} })()')?.class).toBe('timeout');
+  expect(short.evaluate('({ a }) => a + 1', { a: 1 })).toEqual({ ok: true, value: 2 });
+  short.close();
+}, 60_000);
 
 test('a function that allocates past the heap limit stops, and the next call runs', async () => {
-  const small = await openFormulaEvaluator({ memoryLimitBytes: 8 * 1024 * 1024, budget: 100_000 });
+  const small = await openFormulaEvaluator({ memoryLimitBytes: 8 * 1024 * 1024 });
   try {
     expect(failed(small.evaluate('() => { const kept = []; for (;;) kept.push(new Array(1000).fill("x".repeat(100))); }', {}))).toEqual({
       class: 'memory',
@@ -150,6 +177,7 @@ test('with stripTypes a source is TypeScript', async () => {
 test('the options are held to whole numbers, and a closed evaluator runs nothing', async () => {
   await expect(openFormulaEvaluator({ budget: 0 })).rejects.toThrow('formulas: budget is a whole number of at least 1, not 0');
   await expect(openFormulaEvaluator({ memoryLimitBytes: 1.5 })).rejects.toThrow('formulas: memoryLimitBytes is a whole number of at least 1, not 1.5');
+  await expect(openFormulaEvaluator({ memoryLimitBytes: 65 * 1024 * 1024 })).rejects.toThrow('formulas: memoryLimitBytes is at most 67108864, not 68157440');
   const closed = await openFormulaEvaluator();
   closed.close();
   closed.close();

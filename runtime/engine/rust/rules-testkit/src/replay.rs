@@ -1897,12 +1897,23 @@ impl<'r> Run<'r> {
             recorded.check(
                 &self.current,
                 &engine.path,
-                spec.clone(),
+                spec,
                 check,
                 published.as_ref().err(),
             );
+            // The host says whose behaviors hear a type (heard_by) as the
+            // types that hear it are published, so a publish may give any
+            // type a version the core runs from here on.
             if let (Ok(Some(_)), Some(fields)) = (&published, engine.drafts.get(type_name)) {
-                recorded.published(spec, fields);
+                let store = engine.host.store();
+                if let Some(live) = store.live(type_name) {
+                    recorded.published(live.clone(), fields);
+                }
+                for other in recorded.type_names() {
+                    if let Some(live) = store.live(&other) {
+                        recorded.published(live.clone(), &[]);
+                    }
+                }
             }
         }
         let outcome = published.map(|published| match published {
@@ -2987,8 +2998,12 @@ impl<'r> Run<'r> {
                 }
             };
             let command = MemoryHost::change_command(&queued, runner, now);
-            if let Err(refusal) = self.execute(cx.at, &queued.type_name, command) {
-                if !failed {
+            match self.execute(cx.at, &queued.type_name, command) {
+                Ok(applied) => {
+                    let store = self.engines[cx.at].host.store_mut();
+                    store.go_on(&queued, &applied.changes.result);
+                }
+                Err(refusal) if !failed => {
                     let live = self.engines[cx.at]
                         .host
                         .store()
@@ -3004,6 +3019,7 @@ impl<'r> Run<'r> {
                         actual: shape::engine_error(&refusal, &queued.type_name, live),
                     });
                 }
+                Err(_) => {}
             }
         }
     }

@@ -92,7 +92,7 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 			sets = append(sets, set)
 			continue
 		}
-		if set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() || set.IsErasureOperations() || set.IsModerationOperations() || set.IsMCPEvents() {
+		if set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() || set.IsErasureOperations() || set.IsModerationOperations() || set.IsImporter() || set.IsMCPEvents() {
 			// A @graphOperations set takes the clause too (D138), and so
 			// does a @rowFeatureOperations set (#723): their own checks
 			// hold it (checkGraphOperations, checkRowFeatureOperations),

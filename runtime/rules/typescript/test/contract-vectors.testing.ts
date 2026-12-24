@@ -91,7 +91,7 @@ const owned = { status: { status: 'draft' } } as const;
 const useSpec = { behavior: 'Workflow', config: { states: ['draft', 'paid'] }, anchor: { field: 'status' } } as const satisfies Full<UseSpec>;
 const relationSpec = { name: 'project', type: 'Project' } as const satisfies Full<RelationSpec>;
 const fieldSpec = { name: 'projectId', type: 'uuid', dateTime: true, relation: relationSpec, schema: { type: 'string' } } as const satisfies Full<FieldSpec>;
-const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec], validatedBy: ['Change'] } as const satisfies Full<TypeSpec>;
+const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec], validatedBy: ['Change'], heardBy: ['Order'] } as const satisfies Full<TypeSpec>;
 const caller = {
   subject: 'alice',
   permissions: ['orders.ship'],
@@ -106,7 +106,7 @@ const caller = {
   exactPermissions: true,
 } as const satisfies Full<Caller>;
 const rowImage = { own: { title: 'Desk' }, owned } as const satisfies Full<RowImage>;
-const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage } as const satisfies Full<RowChange>;
+const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage, resume: { type: 0, use: 1, after: '[0,"k"]' } } as const satisfies Full<RowChange>;
 const tableRef = { useId: 'Approvals', table: 'signOffs' } as const satisfies Full<TableRef>;
 const rowRequest = { kind: 'row', type: 'Order', key: 'o1', asCaller: true } as const satisfies Full<ReadRequest>;
 const row = { own: { title: 'Desk' }, owned, version: 1 } as const satisfies Full<Row>;

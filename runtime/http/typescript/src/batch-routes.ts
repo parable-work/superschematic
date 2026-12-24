@@ -74,7 +74,7 @@ interface Transactional {
 const MAX_ATTEMPTS = 5;
 
 /** The SQLSTATEs of a transaction the database ended that may be run again: serialization_failure and deadlock_detected. */
-const RETRIED: ReadonlySet<string> = new Set(['40001', '40P01']);
+export const DATABASE_ENDED: ReadonlySet<string> = new Set(['40001', '40P01']);
 
 /** Why the ORM's database runs no transaction, which orm.ts's repositories on D1 carry (D182). */
 const NO_TRANSACTIONS = Symbol.for('superschematic.orm.noTransactions');
@@ -141,7 +141,7 @@ function rowRequest(batch: BatchOperation, request: TableRequest, id: unknown, i
 
 /** Whether the database ended the transaction error is of so another could go on. */
 function ended(error: unknown): boolean {
-  return RETRIED.has(databaseError(error)?.code ?? '');
+  return DATABASE_ENDED.has(databaseError(error)?.code ?? '');
 }
 
 /** The members of a problem's body that a problem made of it holds by name. */

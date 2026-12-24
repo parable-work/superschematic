@@ -732,6 +732,20 @@ crate runs its behavior operations on, beside `rules_adapter_rust`, and
 whose core a database's Rust types crate binds to its repositories (D116).
 Unpublished too: the build refuses such an API while this key is unset.
 
+### `paths.formulas_rust`
+
+Default: unset. This repository's own file sets
+`runtime/engine/rust/formulas`.
+
+Directory of the formula evaluator for a Rust server,
+`superschematic-formulas` (#1314). A generated Rust server, job or worker
+whose database has a formula that
+[gives its source](/superschematic/guides/formulas/#give-a-formula-its-source)
+depends on it by path, beside `rules_adapter_rust`, which settles the
+formula with it, and the server's image holds its Cargo workspace. No
+other generated crate depends on it. Unpublished too: the build refuses
+such an API while either key is unset.
+
 ### `paths.migrate_rust`
 
 Default: unset. This repository's own file sets `runtime/migrate/rust`.

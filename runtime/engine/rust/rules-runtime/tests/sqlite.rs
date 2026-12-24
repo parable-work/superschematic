@@ -142,11 +142,279 @@ fn a_publish_resolves_the_audience_of_every_row() {
 }
 
 #[test]
-fn an_audience_a_queue_resolves_is_refused() {
+fn an_audience_a_queue_passes_down_is_resolved_in_the_background() {
     let Some(binaries) = binaries() else {
         return skipped();
     };
-    common::audience::a_queued_audience_is_refused(&opener(file("audience-queue")), &binaries);
+    common::audience::a_queue_passes_an_audience_down(&opener(file("audience-queue")), &binaries);
+}
+
+#[test]
+fn a_search_answers_as_a_compiled_server_does() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::answers_as_a_compiled_server(&opener(file("search-parity")), &binaries);
+}
+
+#[test]
+fn a_search_holds_every_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::a_search_holds_every_row(&opener(file("search-access")), &binaries);
+}
+
+#[test]
+fn a_search_follows_the_row_and_not_the_index() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::a_search_follows_the_row_and_not_the_index(
+        &opener(file("search-follows")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_publish_indexes_the_rows_there_are() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::a_publish_indexes_the_rows_there_are(
+        &opener(file("search-publish")),
+        &binaries,
+    );
+}
+
+#[test]
+fn references_and_files_answer_as_a_compiled_server_does() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::answers_as_a_compiled_server(
+        &opener(file("rowfeatures-parity")),
+        &binaries,
+    );
+}
+
+#[test]
+fn references_hold_both_rows() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::references_hold_both_rows(&opener(file("references-rows")), &binaries);
+}
+
+#[test]
+fn references_over_http_and_tools() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::references_over_http_and_tools(
+        &opener(file("references-paths")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_policy_answers_for_both_rows_types() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_policy_answers_for_both_rows_types(
+        &opener(file("references-policy")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_marked_row_is_not_there() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_marked_row_is_not_there(&opener(file("rowfeatures-marked")), &binaries);
+}
+
+#[test]
+fn a_conversations_ref_blocks_are_backlinks() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_conversations_ref_blocks_are_backlinks(
+        &opener(file("references-blocks")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_delete_clears_references() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_delete_clears_references(&opener(file("references-cleared")), &binaries);
+}
+
+#[test]
+fn a_publish_adds_and_drops_references() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_publish_adds_and_drops_references(
+        &opener(file("references-publish")),
+        &binaries,
+    );
+}
+
+#[test]
+fn files_hold_their_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::files_hold_their_row(&opener(file("files-rows")), &binaries);
+}
+
+#[test]
+fn files_over_http_and_tools() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::files_over_http_and_tools(&opener(file("files-paths")), &binaries);
+}
+
+#[test]
+fn a_policy_answers_for_a_files_types() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::a_policy_answers_for_a_files_types(
+        &opener(file("files-policy")),
+        &binaries,
+    );
+}
+
+#[test]
+fn an_upload_is_held_to_what_the_bucket_holds() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::an_upload_is_held_to_what_the_bucket_holds(
+        &opener(file("files-uploads")),
+        &binaries,
+    );
+}
+
+#[test]
+fn an_object_goes_with_its_last_file() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::an_object_goes_with_its_last_file(
+        &opener(file("files-released")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_publish_adds_and_drops_files() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::a_publish_adds_and_drops_files(&opener(file("files-publish")), &binaries);
+}
+
+/// An upload never completed goes once its URL has expired, its row's file
+/// and the bytes the bucket was given, and an object whose delete failed is
+/// deleted once its message is due again.
+#[test]
+fn an_upload_never_completed_is_released() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let path = file("files-expired");
+    common::attachments::an_upload_never_completed_is_released(
+        &opener(path.clone()),
+        &binaries,
+        &mut |statements| {
+            Connection::open(&path)
+                .expect("the file")
+                .execute_batch(statements)
+                .expect("the statements");
+        },
+    );
+}
+
+/// A message whose work fails is tried again as a build's worker tries it:
+/// it waits the queue's backoff with its cause recorded, the request that
+/// ran it is answered, and it runs once it is due.
+#[test]
+fn a_message_that_fails_is_tried_again() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let path = file("audience-queue-fails");
+    let types = json!({
+        "Passing": {"name": "Passing", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+        "Shelf": {"name": "Shelf", "role": "DBTable", "audience": {"owner": "owner"}, "fields": [
+            {"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+            {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}]},
+        "Book": {"name": "Book", "role": "DBTable",
+            "audience": {"owner": "owner", "inheritFrom": "shelf", "queue": "Passing"}, "fields": [
+            {"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+            {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true},
+            {"name": "shelf", "typeRef": {"name": "Shelf"}, "relation": {"type": "Shelf"}}]}
+    });
+    let mut runtime = Runtime::open(&path)
+        .expect("the file opens")
+        .with_binaries(binaries);
+    runtime
+        .publish(&Publish::of(vec![common::document(types)]))
+        .expect("a publish");
+    let owner = "11111111-1111-4111-8111-111111111111";
+    let me = superschematic_rules::Caller::new(owner, Vec::<String>::new());
+    let other = superschematic_rules::Caller::new("someone", Vec::<String>::new());
+    let mut does = |by: &superschematic_rules::Caller, request: serde_json::Value| {
+        runtime.answer(by, &request)
+    };
+    for (type_name, data) in [
+        (
+            "Shelf",
+            json!({"id": "s", "owner": owner, "audience": "private"}),
+        ),
+        ("Book", json!({"id": "b", "owner": owner, "shelfId": "s"})),
+    ] {
+        does(
+            &me,
+            json!({"kind": "create", "type": type_name, "data": data}),
+        )
+        .expect("a row");
+    }
+    let conn = Connection::open(&path).expect("the file");
+    conn.execute_batch(
+        "DELETE FROM passing_queue; CREATE TRIGGER held BEFORE UPDATE ON book BEGIN SELECT RAISE(ABORT, 'held for the test'); END",
+    )
+    .expect("a trigger that fails the work");
+    let share =
+        json!({"kind": "update", "type": "Shelf", "id": "s", "patch": {"audience": "everyone"}});
+    does(&me, share).expect("the write is answered");
+    let message = || {
+        conn.query_row(
+            "SELECT state, attempts, last_error LIKE '%held for the test%', due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM passing_queue",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<bool>>(2)?, row.get::<_, bool>(3)?)),
+        )
+        .expect("the message")
+    };
+    assert_eq!(message(), ("ready".to_owned(), 1, Some(true), true));
+    let book = json!({"kind": "get", "type": "Book", "id": "b"});
+    assert_eq!(does(&other, book.clone()).expect_err("not yet").status, 404);
+    conn.execute_batch(
+        "DROP TRIGGER held; UPDATE passing_queue SET due_at = '2020-01-01T00:00:00.000Z'",
+    )
+    .expect("the message due");
+    does(&me, book.clone()).expect("a request, whose background runs it");
+    does(&other, book).expect("the book");
+    assert_eq!(message().0, "done");
 }
 
 #[test]
@@ -606,6 +874,52 @@ fn an_audience_holds_an_operation_of_the_namespace() {
     };
     common::audience::namespace_operations_hold_every_row(
         &opener(file("audience-namespace")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_formulas_source_is_checked_and_settled() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::sources(&opener(file("formulas-sources")), &binaries);
+}
+
+#[test]
+fn a_publish_that_moves_a_source_computes_the_rows_again() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_moved_source(&opener(file("formulas-moved")), &binaries);
+}
+
+#[test]
+fn a_running_total_settles_two_messages_a_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_running_total(&opener(file("formulas-running")), &binaries, 1000);
+}
+
+#[test]
+fn a_lookup_keeps_to_tables_without_an_audience() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_lookup_keeps_to_tables_without_an_audience(
+        &opener(file("formulas-audience")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_sets_path_reads_what_the_set_reads() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_sets_path_reads_what_the_set_reads(
+        &opener(file("formulas-paths")),
         &binaries,
     );
 }

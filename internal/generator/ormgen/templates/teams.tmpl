@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 {{- end }}
 	"fmt"
-
+{{ if .HasTenancy }}
+	"github.com/jackc/pgx/v5"
+{{ end }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/access"
 	types "{{ .TypesModule }}"
 )
@@ -40,12 +42,32 @@ func (db *Database) Teams(ctx context.Context, ids []string) ([]string, error) {
 	for i, id := range starts {
 		uuids[i] = [16]byte(id.ToUUID())
 	}
+{{- if .HasTenancy }}
+	// A transaction holds the tenant of ctx, whose teams they are (#923).
+	var teams []string
+	err := db.Transaction(ctx, func(tx TxInterface) error {
+		rows, err := tx.Query(ctx, teamsStatement, uuids)
+		if err != nil {
+			return fmt.Errorf("orm: read the caller's teams: %w", err)
+		}
+		teams, err = scanTeams(rows)
+		return err
+	})
+	return teams, err
+}
+
+// scanTeams reads the teams of rows, and closes them.
+func scanTeams(rows pgx.Rows) ([]string, error) {
+	defer rows.Close()
+	var teams []string
+{{- else }}
 	rows, err := db.Query(ctx, teamsStatement, uuids)
 	if err != nil {
 		return nil, fmt.Errorf("orm: read the caller's teams: %w", err)
 	}
 	defer rows.Close()
 	var teams []string
+{{- end }}
 	for rows.Next() {
 		var text string
 		if err := rows.Scan(&text); err != nil {

@@ -132,6 +132,7 @@ async fn main() -> ExitCode {
 /// SIGINT.
 async fn run() -> Result<(), Failure> {
     let port = listen_port()?;
+{{- template "rs-formulas" . }}
 {{- range .APIs }}
 {{- if .Config }}
 {{ rustLetCall .Config "configure" "?" (rustString .Service) (printf "%s::config::%s()" .Alias .ConfigLoader) }}
@@ -290,7 +291,7 @@ async fn run() -> Result<(), Failure> {
 {{- if .CallerProviders }}
 {{ .CallerProvidersLet }}
 {{- end }}
-{{ rustLet .Handlers (printf "%s::create(%s)" .ImplAlias .Deps) ".await" (printf "map_err(|err| format!(\"implementation of %s: {err}\"))?" .Service) }}
+{{ .CreateLet }}
 {{- if and .Wiring .Wiring.Handlers (not .Identity) }}
     // Its routes establish their callers in the grants' authenticator
     // around its own, and its access log records each call (#610).
@@ -333,6 +334,11 @@ async fn run() -> Result<(), Failure> {
     // Resolve the active tenant before authentication, routing, rate limiting,
     // and MCP dispatch (#923).
 {{ .TenancyLet }}
+{{- end }}
+{{- if .Imports }}
+    // Its importers serve their start and cancel routes (#820); a worker
+    // of their queue settles the lines.
+{{ .ImportsLet }}
 {{- end }}
 {{ .ImplementationsLet }}
 {{- if and .Wiring .Wiring.Routes }}

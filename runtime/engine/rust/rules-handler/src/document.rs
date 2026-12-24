@@ -183,6 +183,9 @@ impl Use {
 pub struct Unique {
     pub fields: Vec<String>,
     pub predicate: Option<String>,
+    /// Whether the index is over an SQL expression of the fields
+    /// (`lower(email)`), which two rows of different values may share.
+    pub expression: bool,
 }
 
 /// A type as development mode runs it: its name, the document it was read
@@ -204,6 +207,9 @@ pub struct Model {
     /// The type's `@audience` (D156): who reads, comments on and changes a
     /// row. Its columns are among `fields`.
     pub audience: Option<Audience>,
+    /// The members of the document that ask for tables beside the type's
+    /// own ([`TABLE_FEATURES`]), which only a store of tables keeps.
+    pub table_features: Vec<&'static str>,
 }
 
 impl Model {
@@ -477,6 +483,8 @@ fn read_field(
         .unwrap_or(false);
     let relation = entry.get("relation").and_then(Value::as_object);
     let flag = |name: &str| entry.get(name).and_then(Value::as_bool).unwrap_or(false);
+    // A field encrypted at rest is a secret one, as the compiler writes it.
+    let secret = flag("secret") || flag("encryptedAtRest");
     if let Some(relation) = relation {
         let target = relation
             .get("type")
@@ -528,7 +536,7 @@ fn read_field(
             list: false,
             required: flag("required"),
             unique: flag("unique"),
-            secret: flag("secret"),
+            secret,
             relation: Some(Relation {
                 name: field_name.to_owned(),
                 target,
@@ -627,7 +635,7 @@ fn read_field(
         list,
         required: flag("required"),
         unique: flag("unique"),
-        secret: flag("secret"),
+        secret,
         relation: None,
         min_length: count(entry.get("validateMinLength")),
         max_length: count(entry.get("validateMaxLength")),
@@ -647,6 +655,15 @@ fn read_field(
         kept: false,
     })))
 }
+
+/// The members of a document that ask for tables beside the type's own,
+/// each with its decorator: the search index, the references and the files
+/// of a row.
+pub(crate) const TABLE_FEATURES: [(&str, &str); 3] = [
+    ("searchable", "@searchable"),
+    ("rowReferences", "@references"),
+    ("attachments", "@attachments"),
+];
 
 /// A document whose types declare no audience, for a store that holds no
 /// row to one ([`crate::Reading::Rows`]); `None` for one that declares none.
@@ -789,6 +806,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             uniques.push(Unique {
                 fields: vec![field.name.clone()],
                 predicate: None,
+                expression: false,
             });
         }
     }
@@ -911,6 +929,10 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             let unique = Unique {
                 fields: keys,
                 predicate,
+                expression: entry
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sql| !sql.trim().is_empty()),
             };
             if !uniques.contains(&unique) {
                 uniques.push(unique);
@@ -931,6 +953,11 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
         owned,
         uniques,
         audience,
+        table_features: TABLE_FEATURES
+            .iter()
+            .map(|(member, _)| *member)
+            .filter(|member| type_def.get(*member).is_some_and(|value| !value.is_null()))
+            .collect(),
     })
 }
 
@@ -983,6 +1010,7 @@ mod tests {
             [Unique {
                 fields: vec!["reference".to_owned()],
                 predicate: None,
+                expression: false,
             }]
         );
         let spec = model.spec();

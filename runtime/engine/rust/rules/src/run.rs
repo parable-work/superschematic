@@ -71,11 +71,12 @@ use serde_json::{Map, Value};
 
 use crate::behavior::{
     Change, ConfigError, ConfigTarget, ContractQuery, Declaration, GuardRequest, Heard, Hook,
-    Listen, OperationDecl, Stop, TableDecl, ValidationRequest,
+    Listen, OperationDecl, Stop, TableDecl, ValidationRequest, Written, CONCERNED_PAGE,
 };
 use crate::changes::{
-    ChangeSet, DeadlineChange, DecisionReceiptRecord, OutboxEvent, RowChange, RowRef, RowWrite,
-    SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite, MAX_SIGNAL_DATA_BYTES,
+    ChangeSet, DeadlineChange, DecisionReceiptRecord, OutboxEvent, RowChange, RowImage, RowRef,
+    RowWrite, SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite,
+    MAX_SIGNAL_DATA_BYTES,
 };
 use crate::command::{Action, Command, ListOp};
 use crate::context::{listed, ConfigCx};
@@ -2438,8 +2439,10 @@ impl<'a> Run<'a> {
 
     // change runs a write of a row the outbox handed the core: the uses of
     // the row's type that hear its writes, on the row as it is now, then the
-    // listeners its relations reach. A row the host does not have runs no
-    // hook of its own type, and its write is Gone.
+    // listeners its relations reach, then the rows of the types that hear it
+    // which it concerns, a page a command (concerned). A row the host does
+    // not have runs no hook of its own type, and its write is Gone. A
+    // command that resumes has the rest of those rows alone.
     fn change(&self, key: &str, change: &RowChange) -> Hook<ChangeSet> {
         let type_name = self.top.spec.name.as_str();
         let present = match self.read_row(&ReadRequest::row(type_name, key))? {
@@ -2452,6 +2455,9 @@ impl<'a> Run<'a> {
                 false
             }
         };
+        if change.resume.is_some() {
+            return self.concerned(key, change, present);
+        }
         if present {
             let heard = Heard::Own { change };
             let before = self.writes_of(self.top.row);
@@ -2520,7 +2526,156 @@ impl<'a> Run<'a> {
                 Ok(())
             })?;
         }
+        self.concerned(key, change, present)
+    }
+
+    // concerned runs a write on the rows it concerns (Behavior::concerns) of
+    // each type that hears it, the spec's heard_by, from where the write's
+    // resume says: a page of one use's rows at a time, until the command has
+    // judged CONCERNED_PAGE rows or none are left. Its result says where a
+    // next command goes on, and is null when none does.
+    fn concerned(&self, key: &str, change: &RowChange, there: bool) -> Hook<ChangeSet> {
+        let type_name = self.top.spec.name.as_str();
+        let now = there.then(|| {
+            let rows = self.rows.borrow();
+            let row = &rows[self.top.row];
+            RowImage {
+                own: present(&row.own),
+                owned: row
+                    .owned
+                    .iter()
+                    .map(|(use_id, fields)| (use_id.clone(), present(fields)))
+                    .collect(),
+            }
+        });
+        let written = Written {
+            type_name,
+            key,
+            change,
+            now: now.as_ref(),
+        };
+        let from = change.resume.as_ref();
+        let place = |member: &str| {
+            from.and_then(|from| from.get(member))
+                .and_then(Value::as_u64)
+                .and_then(|at| usize::try_from(at).ok())
+                .unwrap_or(0)
+        };
+        let (first_type, first_use) = (place("type"), place("use"));
+        let mut after = from
+            .and_then(|from| from.get("after"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut judged = 0;
+        for (at, hearing) in self.top.spec.heard_by.iter().enumerate().skip(first_type) {
+            if hearing != type_name && self.read_spec(hearing)?.is_none() {
+                continue;
+            }
+            let skipped = if at == first_type { first_use } else { 0 };
+            let left = self.on_type(hearing, |spec, uses| {
+                for (index, bound) in uses.iter().enumerate().skip(skipped) {
+                    let hears = bound
+                        .registered
+                        .behavior
+                        .hears(hearing, &*bound.config)
+                        .ok_or_else(|| {
+                            Stop::from(Refusal::defect(
+                                &bound.spec.behavior,
+                                CONFIG_OF_ANOTHER_TYPE,
+                            ))
+                        })?;
+                    if !hears.iter().any(|name| name == type_name) {
+                        continue;
+                    }
+                    let table = Frame {
+                        spec,
+                        uses,
+                        row: self.touch(Touched::table(hearing)),
+                        key: None,
+                    };
+                    let resume = |after: Option<&str>| {
+                        let mut from = Map::new();
+                        from.insert("type".into(), Value::from(at));
+                        from.insert("use".into(), Value::from(index));
+                        if let Some(after) = after {
+                            from.insert("after".into(), Value::from(after));
+                        }
+                        Some(Value::Object(from))
+                    };
+                    loop {
+                        if judged >= CONCERNED_PAGE {
+                            return Ok(resume(after.as_deref()));
+                        }
+                        let page = bound.registered.behavior.concerns(
+                            self.scope(table, index, CHANGE, false),
+                            &written,
+                            after.as_deref(),
+                        )?;
+                        // A row that lacks a read does not keep the next
+                        // from asking for its own: the page is asked for in
+                        // as many rounds as its longest row.
+                        let mut stopped = Ok(());
+                        for concerned in &page.keys {
+                            match self.hear_on(hearing, concerned, spec, uses, index, &written) {
+                                Err(stop @ Stop::Read(_)) => {
+                                    if stopped.is_ok() {
+                                        stopped = Err(stop);
+                                    }
+                                }
+                                heard => heard?,
+                            }
+                        }
+                        stopped?;
+                        judged += page.keys.len();
+                        after = page.next;
+                        if after.is_none() {
+                            break;
+                        }
+                    }
+                }
+                Ok(None)
+            })?;
+            if let Some(resume) = left {
+                let mut result = Map::new();
+                result.insert("resume".into(), resume);
+                return Ok(self.changes(Value::Object(result)));
+            }
+        }
         Ok(self.changes(Value::Null))
+    }
+
+    // hear_on runs one use's heard hook on a row a write concerns; a row
+    // that is gone hears nothing.
+    fn hear_on(
+        &self,
+        type_name: &str,
+        key: &str,
+        spec: &TypeSpec,
+        uses: &[Bound<'_>],
+        index: usize,
+        written: &Written<'_>,
+    ) -> Hook<()> {
+        let row = match self.reach(type_name, key) {
+            Ok(row) => row,
+            Err(Stop::Refuse(refusal)) if refusal.code == Code::NotFound => return Ok(()),
+            Err(stop) => return Err(stop),
+        };
+        let frame = Frame {
+            spec,
+            uses,
+            row,
+            key: Some(key),
+        };
+        let before = self.writes_of(row);
+        uses[index].registered.behavior.heard(
+            self.scope(frame, index, CHANGE, true),
+            &Heard::Matched {
+                type_name: written.type_name,
+                key: written.key,
+                change: written.change,
+            },
+        )?;
+        self.settle_heard(frame, &before)
     }
 
     // linked_keys is the keys an own field of the command's row holds, each

@@ -911,6 +911,11 @@ type PathsConfig struct {
 	// superschematic-rules-behaviors (D103), whose core() the same API
 	// crate builds its core with, beside RulesAdapterRust. Unpublished too.
 	RulesBehaviorsRust string `toml:"rules_behaviors_rust"`
+	// FormulasRust holds the formula evaluator for a Rust host,
+	// superschematic-formulas (#1314), which a generated Rust server, job
+	// or worker whose database has a formula that gives its source depends
+	// on, beside RulesAdapterRust. Unpublished too.
+	FormulasRust string `toml:"formulas_rust"`
 	// MigrateRust holds the migration runner a binary links,
 	// superschematic-migrate (D116), which the crate of an environment on
 	// the embedded target depends on to migrate each database's file as it
@@ -962,6 +967,7 @@ type LocalPaths struct {
 	VersionGraphRust       string
 	RulesAdapterRust       string
 	RulesBehaviorsRust     string
+	FormulasRust           string
 	MigrateRust            string
 	VersionGraphPython     string
 	HTTPRuntimeGo          string
@@ -994,6 +1000,7 @@ func (n Naming) LocalPaths(repoRoot string) LocalPaths {
 		VersionGraphRust:       resolve(n.Paths.VersionGraphRust),
 		RulesAdapterRust:       resolve(n.Paths.RulesAdapterRust),
 		RulesBehaviorsRust:     resolve(n.Paths.RulesBehaviorsRust),
+		FormulasRust:           resolve(n.Paths.FormulasRust),
 		MigrateRust:            resolve(n.Paths.MigrateRust),
 		VersionGraphPython:     resolve(n.Paths.VersionGraphPython),
 		HTTPRuntimeGo:          resolve(n.Paths.HTTPRuntimeGo),
@@ -1032,6 +1039,7 @@ func (p PathsConfig) checkRelative() error {
 		{"versiongraph_rust", p.VersionGraphRust},
 		{"rules_adapter_rust", p.RulesAdapterRust},
 		{"rules_behaviors_rust", p.RulesBehaviorsRust},
+		{"formulas_rust", p.FormulasRust},
 		{"migrate_rust", p.MigrateRust},
 		{"versiongraph_python", p.VersionGraphPython},
 		{"http_runtime_go", p.HTTPRuntimeGo},

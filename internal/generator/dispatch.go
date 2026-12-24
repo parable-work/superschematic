@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/gosdkgen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
+	"github.com/parable-work/superschematic/internal/generator/importplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/ormgen"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
@@ -703,7 +704,8 @@ func (r run) generateAPI() error {
 			return err
 		}
 	}
-	// A Go or a Rust server runs no formula's source (#1314).
+	// A Go server runs no formula's source, and a Rust one only from a
+	// checkout (#1314).
 	if err := r.checkFormulaSources(); err != nil {
 		return fmt.Errorf("generator: %w", err)
 	}
@@ -855,6 +857,10 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 	if err != nil {
 		return nil, nil, err
 	}
+	importers, err := r.importPlan()
+	if err != nil {
+		return nil, nil, err
+	}
 	output, err := tsrestgen.Generate(r.Schema, apiOutput, tsrestgen.Options{
 		SchemaName:   r.Config.Name,
 		Dependencies: deps,
@@ -866,6 +872,7 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 		Subscriptions:    r.apiSubscriptionsConfig(),
+		Importers:        importers,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
@@ -973,9 +980,19 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 // an API with no database, and postgres when the build has no config for
 // the database, as for a build of IR alone.
 func (r run) databaseDialect() (string, error) {
+	dialects, err := r.databaseDialects()
+	if err != nil || len(dialects) == 0 {
+		return "", err
+	}
+	return dialects[0], nil
+}
+
+// databaseDialects are the dialects the database of the run's API lists, in
+// its config's order; none for an API that connects to no database.
+func (r run) databaseDialects() ([]string, error) {
 	db, _, ok := r.Schema.Database()
 	if !ok {
-		return "", nil
+		return nil, nil
 	}
 	var cfg *schemaconfig.SchemaConfig
 	if r.Options.DependencyConfig != nil {
@@ -984,18 +1001,40 @@ func (r run) databaseDialect() (string, error) {
 	if cfg == nil && r.Options.LoadDependencyConfig != nil {
 		loaded, err := r.Options.LoadDependencyConfig(db)
 		if err != nil {
-			return "", fmt.Errorf("generator: read the config of %s, the database of %s, whose first dialect types its Deps.db: %w", db, r.Config.Name, err)
+			return nil, fmt.Errorf("generator: read the config of %s, the database of %s, whose first dialect types its Deps.db: %w", db, r.Config.Name, err)
 		}
 		cfg = loaded
 	}
 	if cfg == nil {
-		return registry.SQLDialectPostgres, nil
+		return []string{registry.SQLDialectPostgres}, nil
 	}
 	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
 	if err != nil {
-		return "", fmt.Errorf("generator: schema config for %s: %w", db, err)
+		return nil, fmt.Errorf("generator: schema config for %s: %w", db, err)
 	}
-	return outputs.SQLDialects()[0], nil
+	return outputs.SQLDialects(), nil
+}
+
+// importPlan is the plan of the API's @importer classes (#820), nil for an
+// API with none.
+func (r run) importPlan() (*importplan.Plan, error) {
+	if len(r.Schema.Importers()) == 0 {
+		return nil, nil
+	}
+	dialects, err := r.databaseDialects()
+	if err != nil {
+		return nil, err
+	}
+	name, _, _ := r.Schema.Database()
+	db, err := r.LoadDependency(name)
+	if err != nil {
+		return nil, fmt.Errorf("generator: load %s, the database of %s, which keeps its imports (#820): %w", name, r.Config.Name, err)
+	}
+	plan, err := importplan.Of(r.Schema, db, dialects)
+	if err != nil {
+		return nil, fmt.Errorf("generator: %w", err)
+	}
+	return plan, nil
 }
 
 // typeScriptDeps returns what the TypeScript API's Deps holds beside its
@@ -1614,8 +1653,32 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		}
 	}
 	deps.Providers = providers
+	if deps.Importers, err = r.goImporters(deps, database); err != nil {
+		return deps, nil, err
+	}
 	deps.Wiring = apigen.WithFiles(deps.Wiring, database, providers, deps.SQLite)
 	return deps, roots, nil
+}
+
+// goImporters is what the Go server's importers.go holds of the API's
+// @importer classes (#820); nil for an API with none.
+func (r run) goImporters(deps apigen.DepsInfo, database *ir.Schema) (*apigen.DepsImporters, error) {
+	plan, err := r.importPlan()
+	if err != nil || plan == nil {
+		return nil, err
+	}
+	document, err := plan.JSON()
+	if err != nil {
+		return nil, fmt.Errorf("generator: %w", err)
+	}
+	out := &apigen.DepsImporters{Plan: document, Queue: plan.Queue, Retries: ir.DefaultQueueRetries}
+	if queue := database.Types[plan.Queue].Queue; queue.Retries != nil {
+		out.Retries = *queue.Retries
+	}
+	if out.Buckets, err = apigen.ImporterBuckets(r.Config.Name, deps, plan.Buckets()); err != nil {
+		return nil, fmt.Errorf("generator: %w", err)
+	}
+	return out, nil
 }
 
 // goMemoryStores are the memory stores the API lists, its rateLimitStore
@@ -1859,6 +1922,10 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	importers, err := r.importPlan()
+	if err != nil {
+		return nil, nil, err
+	}
 	output, err := rustrestgen.Generate(r.Schema, apiOutput, rustrestgen.Options{
 		SchemaName:   r.Config.Name,
 		Dependencies: deps,
@@ -1874,6 +1941,7 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 		Subscriptions:    r.apiSubscriptionsConfig(),
+		Importers:        importers,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
@@ -1990,6 +2058,13 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		deps.FileProcessing = r.rustFiles(db)
 		if err := r.rustFieldKeys(db, &deps); err != nil {
 			return deps, err
+		}
+		if schema, err := r.LoadDependency(db); err == nil && schema != nil {
+			// A table whose Formulas field gives its source (#1314): the
+			// entrypoints start the evaluator.
+			if table, field, ok := firstFormulaSource(schema); ok {
+				deps.FormulaSource = table + "." + field
+			}
 		}
 		if deps.DatabaseTypesCrate == "" && dbRustTypes && r.schemaHasSourceFilter(db) {
 			path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, db))

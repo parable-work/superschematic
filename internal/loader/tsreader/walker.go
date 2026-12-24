@@ -419,6 +419,11 @@ func (w *walker) classTypeArg(d decoratorRef, typeArg *astNode, aliases bool) (s
 	if !ok || id.decl == nil || id.decl.Kind != kindClassDeclaration {
 		return "", errorAtNode(typeArg, "cannot resolve the @%s type argument %q to a schema class", d.id.name, w.nodeText(typeArg))
 	}
+	if file := getSourceFileOfNode(id.decl); w.kindSpec().AllowsOperationSets && id.pkg != "" && file != nil && !strings.HasPrefix(file.FileName(), w.servicePath+"/") {
+		// A table of the API's database (@importer<Contact>), as the class
+		// argument of @behaviorOperations is recorded.
+		w.recordImportSymbol(id.pkg, id.name)
+	}
 	return id.name, nil
 }
 
@@ -931,6 +936,9 @@ func (w *walker) walkClass(node *astNode) {
 	}
 	if routes == nil {
 		routes = moderationOperationsDecorator(decorators)
+	}
+	if routes == nil {
+		routes = importerDecorator(decorators)
 	}
 	if classHasMethods(node) || routes != nil {
 		if !w.kindSpec().AllowsOperationSets {
@@ -2064,6 +2072,13 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	}
 	if set.IsModerationOperations() {
 		w.checkModerationOperationsClass(node, set, bases)
+		// No operations, as the data forms write it; the loader adds them.
+		set.Operations = []*ir.FieldDef{}
+		w.schema.OperationSets = append(w.schema.OperationSets, set)
+		return
+	}
+	if set.IsImporter() {
+		w.checkImporterClass(node, set, bases)
 		// No operations, as the data forms write it; the loader adds them.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)

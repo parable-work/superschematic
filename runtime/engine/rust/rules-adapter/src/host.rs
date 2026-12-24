@@ -2,10 +2,12 @@
 //! wrappers read a command's time from, the request ids they give it, and
 //! the wake of a behavior worker's queues (D145, D151).
 
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use superschematic_rules::{Core, Signal};
+use superschematic_rules::formulas::FormulaRunner;
+use superschematic_rules::{Caller, Core, Signal};
 
 use crate::layout::Layout;
 
@@ -42,11 +44,14 @@ pub struct Host<'a> {
     signals: Option<Signals<'a>>,
     tenant: Option<TenantScope>,
     read_filter: Option<ReadFilter<'a>>,
+    formulas: Option<(&'a dyn FormulaRunner, Caller)>,
 }
 
 impl<'a> Host<'a> {
     /// A host on a core and a layout, its clock the system's in epoch
-    /// milliseconds and its request ids random version 4 UUIDs' text.
+    /// milliseconds and its request ids random version 4 UUIDs' text. It
+    /// settles formulas with the process's evaluator, when it has one
+    /// ([`settle_formulas_with`]).
     pub fn new(core: &'a Core, layout: &'a Layout) -> Self {
         Host {
             core,
@@ -57,6 +62,9 @@ impl<'a> Host<'a> {
             signals: None,
             tenant: None,
             read_filter: None,
+            formulas: SETTLING
+                .get()
+                .map(|(runner, caller)| (&**runner, caller.clone())),
         }
     }
 
@@ -100,6 +108,27 @@ impl<'a> Host<'a> {
     pub fn with_signals(mut self, signals: impl Fn(&[Signal]) + Send + Sync + 'a) -> Self {
         self.signals = Some(Box::new(signals));
         self
+    }
+
+    /// The host with an evaluator that runs a Formulas field's source
+    /// (#1314), `superschematic-formulas`' Evaluator say: a command that
+    /// leaves a row with a stale formula of a type that gives one settles
+    /// it in the command's own transaction, as `caller`, which a settle
+    /// gives the permission the type's config names. Without one the row
+    /// stays stale until a host with one, or its own code, settles it.
+    pub fn with_formulas(mut self, runner: &'a dyn FormulaRunner, caller: Caller) -> Self {
+        self.formulas = Some((runner, caller));
+        self
+    }
+
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "sqlite", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn formulas(&self) -> Option<(&'a dyn FormulaRunner, &Caller)> {
+        self.formulas
+            .as_ref()
+            .map(|(runner, caller)| (*runner, caller))
     }
 
     /// Scopes every statement touching a table in `layout.tenant_tables` to
@@ -202,6 +231,20 @@ impl<'a> Host<'a> {
     pub fn request(&self) -> String {
         (self.requests)()
     }
+}
+
+/// The process's evaluator and who it settles as.
+static SETTLING: OnceLock<(Arc<dyn FormulaRunner>, Caller)> = OnceLock::new();
+
+/// Gives every host this process makes from now on an evaluator that runs
+/// the source of a Formulas field (#1314), as [`Host::with_formulas`] gives
+/// one: a generated server, job or worker calls it once, before it serves,
+/// when a table of its database has such a field, so its repositories, its
+/// behavior operations and its behavior workers all settle with it. The
+/// first call holds: false for a later one, which changes nothing.
+pub fn settle_formulas_with(runner: Arc<dyn FormulaRunner>, subject: &str) -> bool {
+    let caller = Caller::new(subject, Vec::<String>::new());
+    SETTLING.set((runner, caller)).is_ok()
 }
 
 impl std::fmt::Debug for Host<'_> {

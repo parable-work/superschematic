@@ -443,6 +443,14 @@ async fn its_api_serves_no_route_that_takes_a_password() {
     }
 }
 
+/// Whether a page still holds a `__PLACEHOLDER__` of its template, beside
+/// its nonce, whose random text may hold `__` itself.
+fn holds_a_placeholder(page: &str) -> bool {
+    let (_, rest) = page.split_once("nonce=\"").unwrap();
+    let (nonce, _) = rest.split_once('"').unwrap();
+    nonce.starts_with("__NONCE") || page.replace(nonce, "").contains("__")
+}
+
 #[tokio::test]
 async fn the_consent_page_has_no_form_and_goes_to_the_sign_in_path() {
     let h = harness(sqlite()).await;
@@ -467,7 +475,7 @@ async fn the_consent_page_has_no_form_and_goes_to_the_sign_in_path() {
     assert!(named.contains(r#"<a id="sign-in">Sign in</a>"#));
 
     let unnamed = page(oauth()).await;
-    assert!(!unnamed.contains("login-password") && !unnamed.contains("__"));
+    assert!(!unnamed.contains("login-password") && !holds_a_placeholder(&unnamed));
     assert!(unnamed.contains("Sign in to this site, then open this page again."));
     assert!(unnamed.contains(r#""signIn":{"path":null,"returnTo":"/oauth/consent?request="}"#));
 
@@ -477,7 +485,7 @@ async fn the_consent_page_has_no_form_and_goes_to_the_sign_in_path() {
             .unwrap(),
     )
     .await;
-    assert!(with.contains("login-password") && !with.contains("__"));
+    assert!(with.contains("login-password") && !holds_a_placeholder(&with));
 
     let page_of = |base: &str| {
         let service = oauth();

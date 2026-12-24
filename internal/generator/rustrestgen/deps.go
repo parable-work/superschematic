@@ -55,6 +55,13 @@ type DepsInfo struct {
 	// without such a field.
 	FieldKeys string
 
+	// FormulaSource is the first field of Database's tables whose Formulas
+	// config gives its source (#1314), as Table.field, tables and fields
+	// in name order: the entrypoints start the formula evaluator, which
+	// settles such a field in the write's transaction. Empty for a database
+	// with none.
+	FormulaSource string
+
 	// Calls are the API's calls entries, in order.
 	Calls []DepsCall
 
@@ -541,6 +548,10 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 		o.Deps = nil
 		return err
 	}
+	if err := o.checkImporterDeps(); err != nil {
+		o.Deps = nil
+		return err
+	}
 	if err := o.checkGraphDeps(); err != nil {
 		o.Deps = nil
 		return err
@@ -602,6 +613,9 @@ func (o *APIOutput) NonWebhookHandlersFields() []string {
 // webhook verifiers.
 func (o *APIOutput) HandlersFields() []string {
 	fields := o.NonWebhookHandlersFields()
+	if o.HasImporters() {
+		fields = append(fields, "import_person")
+	}
 	if len(o.WebhookProviders) > 0 {
 		fields = append(fields, "webhook_verifiers")
 	}
@@ -743,6 +757,9 @@ func (o *APIOutput) NewSignature() string {
 	}
 	if o.HasTriageOperations() {
 		params = append(params, "inbound: Inbound")
+	}
+	if o.HasImporters() {
+		params = append(params, "imports: crate::runtime::importer::Imports")
 	}
 	if o.HasTenancy {
 		params = append(params, "tenancy: TenantResolutionConfig")

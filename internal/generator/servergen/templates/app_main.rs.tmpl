@@ -81,6 +81,7 @@ async fn main() -> ExitCode {
 /// its `serve` returns.
 async fn run() -> Result<(), Failure> {
     let port = listen_port()?;
+{{- template "rs-formulas" . }}
 {{- if $api.Config }}
 {{ rustLetCall $api.Config "configure" "?" (rustString $api.Service) (printf "%s::config::%s()" $api.Alias $api.ConfigLoader) }}
 {{- end }}
@@ -214,6 +215,11 @@ async fn run() -> Result<(), Failure> {
     // It verifies a calling service's credential against its callers field
     // (section 9.2).
 {{ $api.ServiceAuthenticatorLet $.Loopback }}
+{{- end }}
+{{- if $api.Imports }}
+    // Its importers serve their start and cancel routes (#820); a worker
+    // of their queue settles the lines.
+{{ $api.ImportsLet }}
 {{- end }}
 {{ $api.ImplementationsLet }}
 {{- if $api.Webhooks }}

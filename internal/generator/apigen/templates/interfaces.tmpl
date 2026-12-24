@@ -16,6 +16,9 @@ import (
 	gohttp "net/http"
 {{- end }}
 
+{{- if .HasImporters }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/importer"
+{{- end }}
 {{- if .HasFilteredEndpoints }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/filterparse"
 {{- end }}
@@ -132,6 +135,14 @@ type Implementations struct {
 {{- if .HasWebhookHMACEndpoints }}
 	// WebhookVerifiers supplies verification middleware per @hmacVerified provider (wired in route-impl).
 	WebhookVerifiers map[string]WebhookVerifier
+{{- end }}
+{{- if .HasImporters }}
+	// ImportPerson looks up the person an import acts as (#820), as they
+	// are when a line runs: what they hold now, nil for one it cannot look
+	// up, and an *importer.Stop for one who may no longer act. Optional:
+	// nil looks them up in the identity store{{ if not .Auth.Identity }}, and this API has none,
+	// so without it no import starts{{ end }}.
+	ImportPerson importer.PersonOf
 {{- end }}
 {{- if or .HasBehaviorPermissions .HasWiredAgents }}
 	// PermissionMatcher is the project's own permission matcher, when it

@@ -14,6 +14,7 @@
 //! the connection, and the bucket's call is awaited after them. On a
 //! blocking thread of tokio, block on one with its runtime's handle.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -21,19 +22,21 @@ use std::time::Duration;
 
 use rusqlite::params_from_iter;
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::shared::{
     capture_limit_for, check_uploaded_bytes, content_held, delete_object_keys, holder_needs_media,
-    read_upload, resolve_variant_key, run_media_completion, sign_download_key, sign_upload, upload,
-    AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
+    key_batches, key_field, keys_of, read_upload, resolve_variant_key, run_media_completion,
+    scoped_by_tenant, sign_download_key, sign_upload, upload, wake_files_search, AttachmentsIn,
+    BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
 };
 use super::{
     Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
-    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
+    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef,
+    RowReferencesDefinition, Upload,
 };
 use crate::orm::sqlite::{failure, Repositories};
-use crate::orm::{Definition, Error, FindOptions, Values};
+use crate::orm::{Error, FindOptions, Values};
 use crate::providers::FileProcessor;
 
 /// The SQLite repositories as the members' host.
@@ -79,8 +82,12 @@ impl RowHost for SqliteHost<'_, '_> {
         Sql::SQLITE
     }
 
-    fn definition(&self) -> &Definition {
-        self.repositories.definition()
+    fn tenant_scoped(&self, table: &str) -> bool {
+        scoped_by_tenant(self.repositories.definition(), table)
+    }
+
+    fn references(&self) -> Option<&RowReferencesDefinition> {
+        self.repositories.definition().references.as_ref()
     }
 
     async fn query(&self, sql: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
@@ -124,21 +131,32 @@ impl RowHost for SqliteHost<'_, '_> {
         !self.repositories.connection().is_autocommit()
     }
 
-    async fn find(&self, table: &str, filter: &Values, limit: u32) -> Result<Vec<Values>, Error> {
-        let options = FindOptions {
-            limit: Some(limit),
-            skip_count: true,
-            ..FindOptions::default()
-        };
-        Ok(self
-            .repositories
-            .table(table)?
-            .find_many(Some(filter), &options)?
-            .rows)
+    async fn visible_keys(&self, table: &str, keys: &[String]) -> Result<HashSet<String>, Error> {
+        let key = key_field(self.repositories.definition(), table)?;
+        let mut seen = HashSet::new();
+        for (filter, limit) in key_batches(key, keys) {
+            let options = FindOptions {
+                limit: Some(limit),
+                skip_count: true,
+                ..FindOptions::default()
+            };
+            let found = self
+                .repositories
+                .table(table)?
+                .find_many(Some(&filter), &options)?;
+            seen.extend(keys_of(key, &found.rows));
+        }
+        Ok(seen)
     }
 
-    async fn count(&self, table: &str, filter: &Values) -> Result<u64, Error> {
-        self.repositories.table(table)?.count(Some(filter))
+    async fn sees(&self, table: &str, key: &str) -> Result<bool, Error> {
+        let column = key_field(self.repositories.definition(), table)?;
+        let filter = Values::from_iter([(column.to_owned(), json!({ "eq": key }))]);
+        Ok(self.repositories.table(table)?.count(Some(&filter))? > 0)
+    }
+
+    fn files_changed(&self, table: &str) {
+        wake_files_search(self.repositories.definition(), table);
     }
 
     fn user(&self) -> Option<&str> {
@@ -168,7 +186,7 @@ impl RowHost for SqliteHost<'_, '_> {
 
 /// Runs work whose statements run on a SQLite connection, which never
 /// waits.
-fn now<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+pub(in crate::orm) fn now<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
     let mut work = pin!(work);
     match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(out) => out,
@@ -396,7 +414,7 @@ impl<'r, 'a> Attachments<'r, 'a> {
         if !now(self.0.release_rows(object_key))? {
             return Ok(false);
         }
-        let keys = self.0.all_derivative_keys(object_key);
+        let keys = self.0.objects_of(object_key);
         delete_object_keys(bucket.into().raw(), &keys).await?;
         Ok(true)
     }

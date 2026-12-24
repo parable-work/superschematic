@@ -108,9 +108,22 @@ func batchOpRun(t *testing.T, outputRoot string, configure func(db, api *schemac
 // runServed is batchOpRun of the fixtures database and api.
 func runServed(t *testing.T, outputRoot, database, api string, configure func(db, api *schemaconfig.SchemaConfig), change ...func(api *ir.Schema)) {
 	t.Helper()
+	buildFixtures(t, outputRoot, []string{database, api}, func(schemas map[string]*ir.Schema, configs map[string]*schemaconfig.SchemaConfig) {
+		configure(configs[database], configs[api])
+		for _, change := range change {
+			change(schemas[api])
+		}
+	})
+}
+
+// buildFixtures builds services, fixtures of the TypeScript reader each
+// after those it reads, into outputRoot as build-all does, once configure
+// has changed what was loaded of them.
+func buildFixtures(t *testing.T, outputRoot string, services []string, configure func(schemas map[string]*ir.Schema, configs map[string]*schemaconfig.SchemaConfig)) {
+	t.Helper()
 	schemas := map[string]*ir.Schema{}
 	configs := map[string]*schemaconfig.SchemaConfig{}
-	for _, service := range []string{database, api} {
+	for _, service := range services {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 		if err != nil {
 			t.Fatalf("load %s: %v", service, err)
@@ -119,11 +132,8 @@ func runServed(t *testing.T, outputRoot, database, api string, configure func(db
 		held.Outputs = maps.Clone(cfg.Outputs)
 		schemas[service], configs[service] = schema, &held
 	}
-	configure(configs[database], configs[api])
-	for _, change := range change {
-		change(schemas[api])
-	}
-	for _, service := range []string{database, api} {
+	configure(schemas, configs)
+	for _, service := range services {
 		result, err := Run(schemas[service], configs[service], Options{
 			OutputRoot: outputRoot,
 			Paths:      testpaths.Local(t),

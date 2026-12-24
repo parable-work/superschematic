@@ -97,6 +97,7 @@ async fn main() -> ExitCode {
 /// ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
+{{- template "rs-formulas" . }}
 {{- template "rs-background-deps" . }}
 {{ rustLetChain "workers" (printf "%s::create_workers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" $api.Service) }}
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;

@@ -478,6 +478,7 @@ pub fn body_limit(method: &Method, path: &str) -> usize {
 /// Opens the binary, as [`Embedded::open`] says.
 async fn open(options: Options) -> Result<Embedded, Failure> {
     let data = options.data_dir;
+{{- template "rs-formulas" . }}
     std::fs::create_dir_all(data.join(DATABASES_DIR))
         .map_err(|err| format!("the data directory {}: {err}", data.display()))?;
 

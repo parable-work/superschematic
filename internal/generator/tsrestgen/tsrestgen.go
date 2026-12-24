@@ -33,6 +33,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/importplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -242,6 +243,10 @@ type EndpointInfo struct {
 	// for every other: the router mounts it with moderationOperation over
 	// RouterOptions.moderation, and the implementation has no method for it.
 	Moderation *ModerationRoute
+
+	// Import is the importer's start or cancel the endpoint runs (#820), nil
+	// for every other operation.
+	Import *ImportRoute
 	// Batch is the operation the endpoint runs for each id of its request
 	// (#819), and Export the list it streams (#820), nil for every other:
 	// the router mounts each over the handler of that operation, and the
@@ -326,6 +331,10 @@ type TableRoute struct {
 	// Include are the nested views loaded through to-one and one-to-many
 	// relations via ORM include (D90, #679), in the result view's field order.
 	Include []TableInclude
+	// Fixed are members of the row and the text each must hold, and Own the
+	// members of the view only the caller By names sees (#820).
+	Fixed [][2]string
+	Own   []string
 	// Tombstone masks the configured content field for non-moderators when
 	// reading a @source table that implements Moderation (#931).
 	Tombstone *ir.ModerationTombstone
@@ -397,6 +406,16 @@ func (r *TableRoute) Literal() string {
 	}
 	if r.Tenant != "" {
 		fields = append(fields, "tenant: "+tsString(r.Tenant))
+	}
+	if len(r.Fixed) > 0 {
+		entries := make([]string, len(r.Fixed))
+		for i, fixed := range r.Fixed {
+			entries[i] = fixed[0] + ": " + tsString(fixed[1])
+		}
+		fields = append(fields, "fixed: { "+strings.Join(entries, ", ")+" }")
+	}
+	if len(r.Own) > 0 {
+		fields = append(fields, "own: "+tsStringList(r.Own))
 	}
 	fields = append(fields, "view: "+tsStringList(r.View))
 	if len(r.Decrypted) > 0 {
@@ -972,6 +991,9 @@ type APIOutput struct {
 	// HasServiceCallers reports whether any endpoint has a service clause;
 	// the docs then name RouterOptions.authenticateService.
 	HasServiceCallers bool
+	// Importers are the API's @importer classes (#820), nil for none.
+	Importers *ImportersInfo
+
 	// HasPages reports whether any endpoint is @paginated (D60): the
 	// interfaces import the runtime's Page and PageRequest, and the router
 	// its readPage and PageSpec.
@@ -1507,6 +1529,9 @@ func (o *APIOutput) RuntimeImport() string {
 	if o.HasTriage() {
 		types = append(types, "TriageInbound", "TriageOperation")
 	}
+	if o.HasImporters() {
+		types = append(types, "Imports")
+	}
 	if o.HasModeration() {
 		types = append(types, "ModerationRouteOp", "ModerationService")
 	}
@@ -1551,6 +1576,9 @@ type Options struct {
 	ConformanceTrace bool
 	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
 	Subscriptions *apigen.SubscriptionsConfig
+	// Importers is the plan of the API's @importer classes (#820), nil for
+	// an API with none.
+	Importers *importplan.Plan
 }
 
 // Generate produces the TypeScript API package metadata from the endpoints
@@ -1765,6 +1793,15 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			output.HasPages = output.HasPages || endpoint.Page != nil
 			continue
 		}
+		if ep.ImportOperation() != nil {
+			endpoint, err := b.importEndpoint(ep)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			output.Endpoints = append(output.Endpoints, endpoint)
+			continue
+		}
 		if ep.Operation != nil && ep.Operation.TableOperation != nil {
 			endpoint, err := b.tableEndpoint(ep, ep.Operation.TableOperation)
 			if err != nil {
@@ -1813,6 +1850,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		return nil, err
 	}
 	if err := b.setModeration(output, moderationOperations); err != nil {
+		return nil, err
+	}
+	if err := output.importersOf(b, apiOutput, opts.Importers); err != nil {
 		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(byNamespace)) {
@@ -2423,6 +2463,10 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		return refuse("whose %s takes a page, a filter or a query parameter", op.Kind)
 	}
 	route.Tombstone = op.Tombstone
+	for _, fixed := range op.Fixed {
+		route.Fixed = append(route.Fixed, [2]string{fixed.Member, fixed.Value})
+	}
+	route.Own = slices.Clone(op.Own)
 	endpoint.Table = route
 
 	// The handler reads the request the route decoded, with no cast: the
@@ -2567,7 +2611,9 @@ func (b *builder) identityEndpoint(ep apigen.EndpointInfo) EndpointInfo {
 		endpoint.RateLimitPerMinute = &rateLimit
 		endpoint.RateLimitPrincipal = ep.PrincipalRateLimited()
 	}
-	endpoint.Idempotent = ep.Idempotent
+	if ep.RouteKeeps() {
+		endpoint.Idempotent = ep.Idempotent
+	}
 	endpoint.Subscribable = ep.Subscribable
 	if ep.Timeout != nil {
 		timeout := *ep.Timeout
@@ -2638,7 +2684,9 @@ func (b *builder) endpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 		endpoint.RateLimitPerMinute = &rateLimit
 		endpoint.RateLimitPrincipal = ep.PrincipalRateLimited()
 	}
-	endpoint.Idempotent = ep.Idempotent
+	if ep.RouteKeeps() {
+		endpoint.Idempotent = ep.Idempotent
+	}
 	endpoint.Subscribable = ep.Subscribable
 	if ep.Timeout != nil {
 		timeout := *ep.Timeout
@@ -3302,6 +3350,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 	}{
 		{output.HasProviders(), "providers.tmpl", ProvidersFile},
 		{output.HasRuntime(), "runtime.tmpl", RuntimeFile},
+		{output.HasImporters(), "importers.tmpl", ImportersFile},
 		{output.HasDirectorySync(), "directory.tmpl", DirectoryFile},
 		{output.HasAudienceQueues(), "audience.tmpl", AudienceFile},
 		{output.HasFilterCopies(), "filters.tmpl", FiltersFile},

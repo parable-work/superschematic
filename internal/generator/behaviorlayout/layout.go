@@ -191,6 +191,11 @@ type Layout struct {
 	// in sorted order so every language's behaviors store enforces tenant
 	// isolation even under Postgres superusers or SQLite (#923).
 	TenantTables []string `json:"tenantTables,omitempty"`
+	// Features is what runtime mode's handler reads of a table's features
+	// that are no behavior's (rustgen.RuntimeFeatures, #1325). Only a
+	// publish's layout has it (`migrate plan --request` with layout), and
+	// only for a schema that declares one.
+	Features json.RawMessage `json:"features,omitempty"`
 }
 
 // Table is the layout of one table that composes behaviors: where the core's
@@ -563,6 +568,10 @@ type TypeSpec struct {
 	Uses        []UseSpec   `json:"uses"`
 	Fields      []FieldSpec `json:"fields,omitempty"`
 	ValidatedBy []string    `json:"validatedBy,omitempty"`
+	// HeardBy are the types whose behaviors hear a write of this type's rows
+	// on the rows of their own it concerns (a Formulas' lookups and its
+	// before, #1315).
+	HeardBy []string `json:"heardBy,omitempty"`
 }
 
 // FieldSpec is one own field as the core takes it,
@@ -810,6 +819,7 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	// Mark tables targeted by an Approvals gate's requirementsFrom so the core
 	// validates requirement rows at write time (#625).
 	attachRequirementValidators(schema, layout)
+	attachHeardBy(schema, layout, reg)
 	attachUpdatedAt(schema, layout, tables, reg)
 	layout.TenantTables = tenantTablesOf(schema)
 	return layout, nil
@@ -844,7 +854,8 @@ func tenantTablesOf(schema *ir.Schema) []string {
 
 // derivedReadTables returns every target table reached by dotted to-one
 // relation paths in the `from` inputs of a Derived use, or of a Formulas
-// use (#1315), single-hop and multi-hop, in deterministic order, so BehaviorReads exposes them as
+// use (#1315), single-hop and multi-hop, and in the conditions of a
+// Formulas' sets, in deterministic order, so BehaviorReads exposes them as
 // read-only tables in the layout when they compose no behaviors of their
 // own (D73, #650).
 func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) []string {
@@ -855,37 +866,52 @@ func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) [
 		Fields map[string]struct {
 			From []string `json:"from"`
 		} `json:"fields"`
+		Sets map[string]struct {
+			Schema string                       `json:"schema"`
+			Where  map[string]json.RawMessage   `json:"where"`
+			Or     []map[string]json.RawMessage `json:"or"`
+		} `json:"sets"`
 	}
 	if json.Unmarshal(raw, &config) != nil || len(config.Fields) == 0 {
 		return nil
 	}
-	fieldNames := slices.Sorted(maps.Keys(config.Fields))
 	var out []string
-	for _, name := range fieldNames {
-		for _, input := range config.Fields[name].From {
-			if !strings.Contains(input, ".") {
-				continue
+	follow := func(from *ir.TypeDef, input string) {
+		if !strings.Contains(input, ".") {
+			return
+		}
+		segments := strings.Split(input, ".")
+		cur := from
+		for _, seg := range segments[:len(segments)-1] {
+			if seg == "" || cur == nil {
+				break
 			}
-			segments := strings.Split(input, ".")
-			cur := td
-			for _, seg := range segments[:len(segments)-1] {
-				if seg == "" || cur == nil {
+			var target string
+			for _, fd := range cur.Fields {
+				if fd != nil && !fd.Owned() && !fd.TypeRef.IsArray && sqlutil.IsTableRelation(schema, fd) && fd.Name == seg {
+					target = fd.TypeRef.Name
 					break
 				}
-				var target string
-				for _, fd := range cur.Fields {
-					if fd != nil && !fd.Owned() && !fd.TypeRef.IsArray && sqlutil.IsTableRelation(schema, fd) && fd.Name == seg {
-						target = fd.TypeRef.Name
-						break
-					}
-				}
-				if target == "" {
-					break
-				}
-				if !slices.Contains(out, target) {
-					out = append(out, target)
-				}
-				cur = schema.Types[target]
+			}
+			if target == "" {
+				break
+			}
+			if !slices.Contains(out, target) {
+				out = append(out, target)
+			}
+			cur = schema.Types[target]
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(config.Fields)) {
+		for _, input := range config.Fields[name].From {
+			follow(td, input)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(config.Sets)) {
+		set := config.Sets[name]
+		for _, condition := range append([]map[string]json.RawMessage{set.Where}, set.Or...) {
+			for _, member := range slices.Sorted(maps.Keys(condition)) {
+				follow(schema.Types[set.Schema], member)
 			}
 		}
 	}
@@ -922,6 +948,24 @@ func attachRequirementValidators(schema *ir.Schema, layout *Layout) {
 					reqTable.Spec.ValidatedBy = append(reqTable.Spec.ValidatedBy, td.Name)
 					slices.Sort(reqTable.Spec.ValidatedBy)
 				}
+			}
+		}
+	}
+}
+
+// attachHeardBy records on each table of layout whose writes a behavior
+// hears on the rows they concern (registry.BehaviorHears) the tables that
+// compose it, by name (#1315).
+func attachHeardBy(schema *ir.Schema, layout *Layout, reg *registry.Registry) {
+	for _, td := range sqlutil.TableTypes(schema) {
+		for _, ref := range td.TableBehaviors() {
+			for _, name := range reg.BehaviorHears(td.Name, ref.Name, ref.Config) {
+				heard := layout.Types[name]
+				if heard == nil || layout.Types[td.Name] == nil || slices.Contains(heard.Spec.HeardBy, td.Name) {
+					continue
+				}
+				heard.Spec.HeardBy = append(heard.Spec.HeardBy, td.Name)
+				slices.Sort(heard.Spec.HeardBy)
 			}
 		}
 	}

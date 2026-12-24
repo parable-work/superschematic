@@ -1,0 +1,14 @@
+# The database of the importer fixture whose tables are a club's (#820,
+# #923): the user model's Account and Role, the players a file imports, and
+# the tables of the imports, which tenancy scopes as it does any other.
+name: roster-db
+kind: DB
+tenancy:
+  table: Club
+  defaultScoped: true
+outputs:
+  types:
+    go: { enabled: true }
+    typescript: { enabled: true }
+    rust: { enabled: true }
+  sql: { dialects: [sqlite, postgres] }

@@ -48,7 +48,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
 
 .PHONY: all setup build cli simulator test lint fmt vet go-build go-test go-vet go-fmt-check go-lint map-walk-check \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
-        behaviors behaviors-check \
+        behaviors behaviors-check formulas-engine formulas-engine-check \
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive rules-handler-archive dataplane-archive \
         versiongraph versiongraph-wasm versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
@@ -238,6 +238,20 @@ behaviors-check:
 	go run ./internal/tools/behaviorclasses -check
 	go run ./internal/tools/behaviorclasses -check examples/acme-schematic/ext
 	go run ./internal/cmd/superschematic-core behaviors --out $(RULES_RUST_DECLARATIONS) --check
+
+# The engine both evaluators of a formula's source run (#1314), which a tool
+# of runtime/engine/rust/formulas makes from the module quickjs-wasi ships
+# at the version runtime/formulas/typescript pins. CI fails when the
+# committed file is not what the tool makes.
+FORMULAS_ENGINE := cd runtime/formulas/typescript && bun install --frozen-lockfile \
+	&& cd ../../engine/rust && cargo run --locked -p superschematic-formulas --features engine-tool \
+	--bin superschematic-formulas-engine -- ../../formulas/typescript/node_modules/quickjs-wasi/quickjs.wasm
+
+formulas-engine:
+	$(FORMULAS_ENGINE)
+
+formulas-engine-check:
+	$(FORMULAS_ENGINE) --check
 
 ts:
 	cd packages && bun install --frozen-lockfile && bun run typecheck && bun test
@@ -615,7 +629,7 @@ versions:
 	python3 scripts/bump_version.py check
 	python3 -m unittest discover -s scripts -p 'test_*.py'
 
-test: go-test catalog-check schema-file-types-check behavior-config-types-check behaviors-check ts python rust rules-rust link-check cli-smoke example-migrations versions
+test: go-test catalog-check schema-file-types-check behavior-config-types-check behaviors-check formulas-engine-check ts python rust rules-rust link-check cli-smoke example-migrations versions
 
 lint: go-vet go-fmt-check go-lint map-walk-check scrub
 

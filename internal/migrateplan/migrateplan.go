@@ -24,6 +24,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
@@ -395,14 +396,24 @@ func planDocuments(sources []Source, from *sqlmigrate.Model, dialect sqlmigrate.
 }
 
 // Layout is the layout document of the tables of a schema Load read, as a
-// runtime handler serves them (behaviorlayout.RuntimeOf, D117), in
-// canonical JSON: what a runtime environment records next to the model a
-// publish takes its database to, so that no part of it derives the layout
-// again.
-func Layout(schema *ir.Schema, env Env) (json.RawMessage, error) {
+// runtime handler serves them in a database of dialect
+// (behaviorlayout.RuntimeOf, D117), with their features
+// (rustgen.RuntimeFeaturesOf, #1325), in canonical JSON: what a runtime
+// environment records next to the model a publish takes its database to,
+// so that no part of it derives the layout again.
+func Layout(schema *ir.Schema, dialect sqlmigrate.Dialect, env Env) (json.RawMessage, error) {
 	layout, err := behaviorlayout.RuntimeOf(schema, env.registry())
 	if err != nil {
 		return nil, err
+	}
+	features, err := rustgen.RuntimeFeaturesOf(schema, dialect == sqlmigrate.SQLite)
+	if err != nil {
+		return nil, err
+	}
+	if features != nil {
+		if layout.Features, err = json.Marshal(features); err != nil {
+			return nil, err
+		}
 	}
 	data, err := json.Marshal(layout)
 	if err != nil {

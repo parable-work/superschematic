@@ -10,7 +10,11 @@
 //! It reads its whole configuration from the environment, as the API's
 //! server does: the API's @envVars settings and the fields its edges derive,
 //! one variable per member (section 3.4).
-{{- if .Worker.Runtime }} It builds the API's Deps and the
+{{- if $api.Imports }} It builds the API's Deps and
+//! Handlers and the importers over them, and claims the messages of the
+//! queue {{ .Worker.Queue }} of {{ $db.Service }}, each a part of an import (#820),
+//! whose lines it settles as the person who started it (`Imports::run`).
+{{- else if .Worker.Runtime }} It builds the API's Deps and the
 //! runtime parts of {{ $db.Service }} as the server does (#620, #622, #617), and
 //! claims the messages of the queue {{ .Worker.Queue }}, a part's, handling each with
 //! the part in the HTTP runtime's claim loop (`worker::run_worker`), as the
@@ -110,8 +114,14 @@ async fn main() -> ExitCode {
 /// ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
+{{- template "rs-formulas" . }}
 {{- template "rs-background-deps" . }}
-{{- if .Worker.Runtime }}
+{{- if $api.Imports }}
+{{ $api.CreateLet }}
+    // Its importers settle the lines of each part of an import (#820).
+{{ $api.ImportsLet }}
+    let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
+{{- else if .Worker.Runtime }}
     // A runtime part of {{ $db.Service }} handles each message of its queue
     // (#620, #622, #617), with no method of the implementation's: the Deps
     // the parts were built beside goes unused.

@@ -381,7 +381,11 @@ func (o *APIOutput) setWiring(deps *DepsInfo) error {
 		deps.Moderation = moderation
 	}
 	for _, w := range workers {
-		if runtime := deps.Wiring.RuntimeOf(w.Queue); runtime != "" {
+		runtime := deps.Wiring.RuntimeOf(w.Queue)
+		if o.ImportsWork(w.Queue) {
+			runtime = RuntimeImports
+		}
+		if runtime != "" {
 			w.Runtime = runtime
 			o.RuntimeWorkers = append(o.RuntimeWorkers, w)
 			continue
@@ -393,6 +397,12 @@ func (o *APIOutput) setWiring(deps *DepsInfo) error {
 		return fmt.Errorf("rustrestgen: %s's server builds the runtime parts of %s (#620, #622), over its Rust types' repositories and queues, and its Deps names none of them", o.SchemaName, deps.Database)
 	}
 	return nil
+}
+
+// WiredWorkers are the RuntimeWorkers whose queue src/wiring.rs runs: all
+// but the imports', which the runtime's Imports runs (#820).
+func (o *APIOutput) WiredWorkers() []WorkerInfo {
+	return slices.DeleteFunc(slices.Clone(o.RuntimeWorkers), func(w WorkerInfo) bool { return w.Runtime == RuntimeImports })
 }
 
 // RunFunc is the method of Wired that runs a RuntimeWorker's queue:
@@ -430,7 +440,7 @@ func (o *APIOutput) WiringQueueUse() string {
 	if w.Agents() || w.Notifier() || claims || w.McpWork != "" {
 		names = append(names, "QueueDefinition")
 	}
-	if len(o.RuntimeWorkers) > 0 || o.ServerRunsMcpTasks() || o.ServerRunsMcpWebhooks() {
+	if len(o.WiredWorkers()) > 0 || o.ServerRunsMcpTasks() || o.ServerRunsMcpWebhooks() {
 		names = append(names, "QueueError")
 	}
 	if len(names) == 0 {

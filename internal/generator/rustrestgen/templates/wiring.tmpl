@@ -52,11 +52,11 @@
 //! ```
 //!
 //! which the entrypoint calls before it builds Deps, which holds the parts.
-{{- if .RuntimeWorkers }}
+{{- if .WiredWorkers }}
 //!
 //! A @worker of a queue a part handles runs through it, with no method of
 //! the Workers trait:
-{{- range .RuntimeWorkers }}
+{{- range .WiredWorkers }}
 //! - {{ .Name }}, `Wired::{{ .RunFunc }}`;
 {{- end }}
 {{- end }}
@@ -245,7 +245,7 @@ use crate::runtime::providers::Providers;
 #[cfg(feature = "server")]
 use crate::runtime::subscribe::SubscriptionHub;
 {{ end -}}
-{{ if or .RuntimeWorkers .ServerRunsMcpTasks .ServerRunsMcpWebhooks -}}
+{{ if or .WiredWorkers .ServerRunsMcpTasks .ServerRunsMcpWebhooks -}}
 use crate::runtime::worker::{run_worker, Options};
 use crate::runtime::{Authenticator, BoxError, Shutdown};
 {{ else -}}
@@ -926,7 +926,7 @@ impl Wired {
 {{- template "mcp-webhook-worker" $w }}
     }
 {{- end }}
-{{- range .RuntimeWorkers }}
+{{- range .WiredWorkers }}
 {{- if eq .Runtime "notifier" }}
 
     /// Runs the worker {{ .Name }} of the queue {{ .Queue }}: the notifier routes,

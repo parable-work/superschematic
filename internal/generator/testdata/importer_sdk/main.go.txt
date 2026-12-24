@@ -1,0 +1,70 @@
+// Command calls calls the SDK of fixture-importer-api (#820).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/parable-work/superschematic/runtime/http/go/filterparse"
+
+	sdk "example.com/schemas/sdk/go/fixture-importer-api"
+	"example.com/schemas/sdk/go/fixture-importer-api/namespaces"
+	"example.com/schemas/sdk/go/fixture-importer-api/runtime"
+	types "example.com/schemas/types/go/fixture-importer-api"
+)
+
+func people(name string) namespaces.ContactImportsStartFiles {
+	return namespaces.ContactImportsStartFiles{File: runtime.UploadFile{Filename: name, Reader: []byte("Email,name\nann@example.com,Aé\n"), ContentType: "text/csv"}}
+}
+
+func said(run types.ImportView) string {
+	return fmt.Sprintf("%s %s, %v lines: %v %v %v %v", run.State, run.FileName, run.LineCount, run.Created, run.Updated, run.Skipped, run.Refused)
+}
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func main() {
+	ctx := context.Background()
+	client := must(sdk.New(sdk.SDKConfig{BaseURL: os.Getenv("IMPORTER_URL"), Auth: &sdk.AuthConfig{Token: "a-token"}}))
+	imports := client.ContactImportsNamespace
+
+	handle, skip := "handle", types.ImportExisting_Skip
+	run := must(imports.Start(runtime.WithIdempotencyKey(ctx, "file-7"), types.ContactImportsInput{
+		Columns:  types.InputField[map[string]*string]{Set: true, Value: map[string]*string{"Email": &handle, "Notes": nil}},
+		Existing: types.InputField[*types.ImportExisting]{Set: true, Value: &skip},
+		DryRun:   types.InputField[bool]{Set: true, Value: true},
+	}, people("people.csv")))
+	fmt.Printf("started: %s, ignores %s\n", said(run), must(json.Marshal(run.IgnoredColumns)))
+	fmt.Printf("again: %s\n", said(must(imports.Start(ctx, types.ContactImportsInput{}, people("people.csv")))))
+	_, err := imports.Start(ctx, types.ContactImportsInput{}, people("service.csv"))
+	var refused *sdk.APIError
+	if !errors.As(err, &refused) {
+		panic(err)
+	}
+	fmt.Printf("refused: %d %s\n", refused.StatusCode, refused.Code)
+
+	id := fmt.Sprint(run.Id)
+	fmt.Printf("read: %s\n", said(must(imports.Get(ctx, id))))
+	outcome := "refused"
+	page := must(imports.ListLines(ctx, id, &namespaces.ContactImportsListLinesQueryParams{
+		Filter: &namespaces.ContactImportsListLinesFilter{Outcome: &filterparse.Text[string]{Eq: &outcome}},
+	}, runtime.PageRequest{}))
+	line := page.Items[0]
+	fmt.Printf("line: %v %s %v %s %s\n", line.Line, line.Outcome, line.Status, line.Code, must(json.Marshal(line.Errors)))
+	var outcomes []string
+	for line, err := range imports.ExportLines(ctx, id, nil) {
+		outcomes = append(outcomes, fmt.Sprintf("%v %s", must(line, err).Line, line.Outcome))
+	}
+	fmt.Printf("lines: %s\n", strings.Join(outcomes, ", "))
+	cancelled := must(imports.Cancel(ctx, id))
+	fmt.Printf("cancelled: %s\n", cancelled.State)
+}

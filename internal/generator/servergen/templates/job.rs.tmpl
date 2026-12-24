@@ -77,6 +77,7 @@ async fn main() -> ExitCode {
 /// second signal ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
+{{- template "rs-formulas" . }}
 {{- template "rs-background-deps" . }}
 {{ rustLetChain "jobs" (printf "%s::create_jobs(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"jobs of %s: {err}\"))?" $api.Service) }}
 {{ rustMacro "tracing::info" (printf "api = %s" (rustString $api.Service)) (printf "class = %s" (rustString .Job.Name)) (rustString "job started") }}

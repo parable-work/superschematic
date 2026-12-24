@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/identitydesc"
+	"github.com/parable-work/superschematic/internal/generator/importplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
 	"github.com/parable-work/superschematic/internal/generator/rustapigen"
@@ -171,6 +172,12 @@ type EndpointInfo struct {
 	ExportOf *EndpointInfo
 	Batched  bool
 
+	// Import is the operation's import route when it is an @importer's
+	// start or cancel (#820), which the runtime's importer serves; nil for
+	// every other operation. Imported marks a table's read those routes
+	// answer with.
+	Import   *ImportRoute
+	Imported bool
 	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
 	// when an agent run calls the route directly.
@@ -738,6 +745,10 @@ type APIOutput struct {
 	// AuthProvider implements apigen.RustAuthProvider.
 	AuthProviderFiles []apigen.RenderedFile
 	AuthProviderMods  []string
+	// Importers are the API's @importer classes (#820): src/importers.rs
+	// builds the runtime's Imports of them, which Implementations.imports
+	// holds. Nil for an API with none.
+	Importers *ImportersInfo
 	// Deps is what src/deps.rs's Deps holds beside the config and the span
 	// (D57), which the dispatch layer sets (SetDeps). Nil writes no
 	// src/deps.rs, and the crate is the one it was before.
@@ -1133,6 +1144,9 @@ type Options struct {
 	ConformanceTrace bool
 	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
 	Subscriptions *apigen.SubscriptionsConfig
+	// Importers is the plan of the API's @importer classes (#820), nil for
+	// an API with none.
+	Importers *importplan.Plan
 }
 
 // Generate produces Rust REST API metadata for a schema. Each mounted
@@ -1364,13 +1378,21 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 		// A manual operation's route is the service's, which decodes its
 		// own arguments.
-		if err := b.params(endpoint, &info); err != nil {
+		read := b.params
+		if endpoint.ImportOperation() != nil {
+			read = b.importRoute
+		}
+		if err := read(endpoint, &info); err != nil {
 			return nil, err
 		}
 		output.HasControls = output.HasControls || info.HasControls()
 		// A behavior operation's handler runs it through the behaviors'
 		// core (D103): its namespace has no method for it, and a namespace
 		// of behavior operations alone no trait.
+		if info.Import != nil {
+			output.Endpoints = append(output.Endpoints, info)
+			continue
+		}
 		if info.Behavior, err = behaviorInfo(endpoint, info); err != nil {
 			return nil, err
 		}
@@ -1455,6 +1477,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			namespaceSet[info.Namespace] = struct{}{}
 		}
 		output.Endpoints = append(output.Endpoints, info)
+	}
+	if err := output.importersOf(b, api, opts); err != nil {
+		return nil, err
 	}
 	// The runtime's handlers decode their own arguments, so a user model's
 	// operation has no Args struct.
@@ -1545,6 +1570,11 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 	}
 
 	var autonomy *ir.OperationAutonomy
+	// An importer's start keeps its keys itself.
+	idempotent := endpoint.Idempotent
+	if !endpoint.RouteKeeps() {
+		idempotent = nil
+	}
 	if endpoint.Operation != nil {
 		autonomy = endpoint.Operation.Autonomy
 	}
@@ -1569,7 +1599,7 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 		RateLimit:          positive(endpoint.RateLimit),
 		PrincipalRateLimit: endpoint.PrincipalRateLimited(),
 		RateLimitBucket:    endpoint.RateLimitBucket(),
-		Idempotent:         endpoint.Idempotent,
+		Idempotent:         idempotent,
 		BodyLimit:          positive(endpoint.BodyLimit),
 		Timeout:            positive(endpoint.Timeout),
 		ServiceCallers:     endpoint.ServiceCallers,
@@ -1705,6 +1735,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"apps.tmpl", "apps.rs", output.HasApps()},
 		{output.BehaviorsTemplate(), "behaviors.rs", output.HasBehaviors()},
 		{"tables.tmpl", TablesFile, output.HasTableOperations()},
+		{"importers.tmpl", ImportersFile, output.HasImporters() && output.Deps != nil},
 		{"filters.tmpl", FiltersFile, output.HasFilterCopies()},
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
