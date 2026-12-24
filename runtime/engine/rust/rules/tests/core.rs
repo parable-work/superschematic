@@ -1789,6 +1789,7 @@ impl Source for Memory {
                 use_id,
                 table,
                 condition,
+                ..
             } => {
                 // The memory answers every row whatever the condition, as a
                 // host may, so the core's own filter is what a test sees.

@@ -43,7 +43,7 @@ use crate::changes::{DeadlineChange, OutboxEvent, SharedRowChange, SubRowChange,
 use crate::command::Caller;
 use crate::reads::{
     Answer, Condition, Cursor, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, Side,
-    SubRow, TableRef, Walk,
+    SubRow, SubRowsPage, TableRef, Walk,
 };
 use crate::refusal::{Refusal, Veto};
 use crate::run::{Frame, Run};
@@ -511,6 +511,18 @@ impl<'r, C> View<'r, C> {
     pub fn sub_rows_where(&self, table: &str, condition: &Condition) -> Hook<Vec<SubRow>> {
         self.run
             .sub_rows_where(self.frame, self.index, table, Some(condition))
+    }
+
+    /// A page of the rows of one of the use's own sub-tables on its row
+    /// (#1360): in key order or against it, past a key, at most so many, and
+    /// without the values of the fields it leaves out, with the run's own
+    /// writes applied as over the whole table. The host is asked for the
+    /// page alone, so the last row of a long history, or a page of it, reads
+    /// no more. A row the page leaves values out of answers `None` for them.
+    /// A condition the table's fields do not fit, and a field to leave out
+    /// that the table does not declare (its key among them), is a defect.
+    pub fn sub_rows_page(&self, table: &str, page: &SubRowsPage) -> Hook<Vec<SubRow>> {
+        self.run.sub_rows_page(self.frame, self.index, table, page)
     }
 
     /// How many rows one of the use's own sub-tables holds on its row, with

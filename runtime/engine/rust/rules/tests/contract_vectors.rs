@@ -236,6 +236,10 @@ fn read_requests() -> Vec<ReadRequest> {
                 "signedAt".to_owned(),
                 object(json!({"gt": 1000})),
             )]))),
+            after: Some("s1".to_owned()),
+            descending: true,
+            limit: Some(50),
+            without: vec!["note".to_owned()],
         },
         ReadRequest::Count {
             type_name: "Order".to_owned(),

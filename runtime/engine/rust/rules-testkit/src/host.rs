@@ -2224,6 +2224,30 @@ impl MemoryHost {
                             answers.answer(request, Answer::Count(count));
                             continue;
                         }
+                        // A page of them (#1360) is what a SQL host's
+                        // statement selects, so a core that asked for too
+                        // little fails here as it would there.
+                        if let (
+                            ReadRequest::SubRows {
+                                type_name,
+                                key,
+                                use_id,
+                                table,
+                                ..
+                            },
+                            Some(page),
+                        ) = (&request, request.page())
+                        {
+                            let rows = self.core.page_sub_rows(
+                                self.store.live(type_name),
+                                use_id,
+                                table,
+                                &page,
+                                self.store.sub_table(type_name, key, use_id, table),
+                            );
+                            answers.answer(request, Answer::SubRows(rows));
+                            continue;
+                        }
                         // A kind of read this host does not take is its
                         // own failure, not the caller's or a behavior's.
                         let keeps = |whose, name: &str, key: &str, row: &StoredRow| {

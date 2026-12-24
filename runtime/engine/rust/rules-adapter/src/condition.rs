@@ -77,6 +77,7 @@ fn fits(kind: Kind, operand: &Value) -> bool {
 /// row's own, their placeholders numbered from `first`, and their binds in
 /// order. A field the layout's sub-table does not hold is the adapter's
 /// own failure.
+#[cfg(test)]
 pub(crate) fn condition_clauses(
     dialect: Dialect,
     table: &Table,
@@ -84,6 +85,20 @@ pub(crate) fn condition_clauses(
     condition: &Condition,
     first: usize,
 ) -> Result<(Vec<String>, Vec<Bind>), Error> {
+    let (clauses, binds, _) = clauses_of(dialect, table, sub, condition, first, false)?;
+    Ok((clauses, binds))
+}
+
+/// [`condition_clauses`], and whether every test of the condition is among
+/// them (#1360): a page that leaves one out is cut at no limit, or rows that
+/// do not meet the test would take the places of rows that do.
+pub(crate) fn page_clauses(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    condition: &Condition,
+    first: usize,
+) -> Result<(Vec<String>, Vec<Bind>, bool), Error> {
     clauses_of(dialect, table, sub, condition, first, false)
 }
 
@@ -98,11 +113,14 @@ pub(crate) fn count_clauses(
     condition: &Condition,
     first: usize,
 ) -> Result<(Vec<String>, Vec<Bind>), Error> {
-    clauses_of(dialect, table, sub, condition, first, true)
+    let (clauses, binds, _) = clauses_of(dialect, table, sub, condition, first, true)?;
+    Ok((clauses, binds))
 }
 
 // clauses_of maps a condition's tests, leaving out one it cannot map, or,
-// when exact, refusing it.
+// when exact, refusing it, and says whether it left none out. An `in` of an
+// empty list, which filters nothing, maps to no clause and counts as left
+// out.
 fn clauses_of(
     dialect: Dialect,
     table: &Table,
@@ -110,7 +128,8 @@ fn clauses_of(
     condition: &Condition,
     first: usize,
     exact: bool,
-) -> Result<(Vec<String>, Vec<Bind>), Error> {
+) -> Result<(Vec<String>, Vec<Bind>, bool), Error> {
+    let mut whole = true;
     let mut clauses = Vec::new();
     let mut binds = Vec::new();
     for (field, tests) in &condition.0 {
@@ -153,7 +172,8 @@ fn clauses_of(
                 &bind,
                 &name,
             );
-            if exact && clauses.len() == mapped {
+            whole &= clauses.len() > mapped;
+            if exact && !whole {
                 return Err(internal(format!(
                     "a count of {}'s sub-table {} tests {field} {test} {operand}, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)",
                     table.type_name, sub.name
@@ -162,7 +182,7 @@ fn clauses_of(
             }
         }
     }
-    Ok((clauses, binds))
+    Ok((clauses, binds, whole))
 }
 
 // map_test adds the clause of one test to clauses, binding its operand,

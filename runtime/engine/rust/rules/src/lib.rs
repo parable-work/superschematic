@@ -122,7 +122,7 @@ pub use patch::merge_patch;
 pub use permissions::{covers, has_any_permission, DottedPermissions, PermissionMatcher};
 pub use reads::{
     key_of, nearest, Answer, Answered, Answers, Condition, Cursor, KeyedRow, LinkedRows, LockKey,
-    ReadRequest, Row, SharedRow, Side, SubRow, TableRef, Walk, LINKED_PAGE,
+    ReadRequest, Row, SharedRow, Side, SubRow, SubRowsPage, TableRef, Walk, LINKED_PAGE,
 };
 pub use refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,

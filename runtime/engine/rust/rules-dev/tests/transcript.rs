@@ -591,12 +591,12 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             for table in declared.tables.iter().filter(|table| !table.shared) {
                 let rows = match self
                     .store(database)
-                    .read(&StoreRead::SubRows {
-                        type_name: type_name.to_owned(),
-                        id: row_key.to_owned(),
-                        use_id: use_id.clone(),
-                        table: table.name.clone(),
-                    })
+                    .read(&StoreRead::sub_rows(
+                        type_name,
+                        row_key,
+                        use_id.as_str(),
+                        table.name.as_str(),
+                    ))
                     .expect("the sub-table rows read")
                 {
                     StoreAnswer::SubRows(rows) => rows,

@@ -83,6 +83,16 @@ pub enum ReadRequest {
     /// (Retries' attempts in its window, [`crate::View::sub_rows_where`]).
     /// The core applies the condition to the rows it is answered too, so a
     /// host may answer more rows than meet it, never fewer.
+    ///
+    /// A page of them (#1360, [`crate::View::sub_rows_page`]) is the rows
+    /// past the key `after` when given, in key order, or against it with
+    /// `descending`, at most `limit`; `without` names declared fields whose
+    /// values the host neither reads nor sends. The core orders, cuts and
+    /// strips what it is answered too, so a host that knows none of the four
+    /// answers every row, which is slow and not wrong. A host that leaves a
+    /// test of `where` out leaves `limit` out with it: cut at `limit`, rows
+    /// that do not meet the test would stand in for rows that do. `where`
+    /// never tests a field `without` names, and `limit` is at least 1.
     SubRows {
         #[serde(rename = "type")]
         type_name: String,
@@ -91,6 +101,14 @@ pub enum ReadRequest {
         table: String,
         #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
         condition: Option<Condition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        descending: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        without: Vec<String>,
     },
     /// How many rows of one sub-table of one use on one row meet a
     /// condition, or how many it holds without one ([`Answer::Count`],
@@ -344,6 +362,96 @@ impl Walk {
     }
 }
 
+/// The rows of a sub-table a [`ReadRequest::SubRows`] asks for (#1360):
+/// every row, in key order, unless a member says otherwise.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SubRowsPage {
+    /// Only the rows that meet it.
+    pub condition: Option<Condition>,
+    /// Only the rows past this key, in the order asked.
+    pub after: Option<String>,
+    /// From the last key to the first, in place of the first to the last.
+    pub descending: bool,
+    /// At most this many rows.
+    pub limit: Option<usize>,
+    /// Declared fields whose values the rows leave out: a page of a
+    /// history that needs no row's content reads none.
+    pub without: Vec<String>,
+}
+
+impl SubRowsPage {
+    /// Every row, in key order.
+    pub fn new() -> Self {
+        SubRowsPage::default()
+    }
+
+    /// The last `limit` rows by key, the last first.
+    pub fn last(limit: usize) -> Self {
+        SubRowsPage {
+            descending: true,
+            limit: Some(limit),
+            ..SubRowsPage::default()
+        }
+    }
+
+    /// The rows that meet a condition alone.
+    pub fn meeting(mut self, condition: Condition) -> Self {
+        self.condition = Some(condition);
+        self
+    }
+
+    /// The rows past a key alone, in the order asked.
+    pub fn after(mut self, key: impl Into<String>) -> Self {
+        self.after = Some(key.into());
+        self
+    }
+
+    /// The rows without the values of these fields.
+    pub fn without(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.without = fields.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The page of a table's rows, whose key field is `key`: what the core
+    /// makes of every answer, and what a host that holds the rows in memory
+    /// answers with. A read in SQL selects, orders and cuts the same way.
+    pub fn of(&self, key: Option<&str>, mut rows: Vec<SubRow>) -> Vec<SubRow> {
+        rows.retain(|row| {
+            self.reaches(&row.key)
+                && self
+                    .condition
+                    .as_ref()
+                    .is_none_or(|condition| condition.holds(key, row))
+        });
+        rows.sort_by(|a, b| {
+            if self.descending {
+                b.key.cmp(&a.key)
+            } else {
+                a.key.cmp(&b.key)
+            }
+        });
+        rows.truncate(self.limit.unwrap_or(usize::MAX));
+        for field in &self.without {
+            for row in &mut rows {
+                row.values.shift_remove(field);
+            }
+        }
+        rows
+    }
+
+    // reaches is whether a key is past the one the page starts after, in
+    // the page's order.
+    fn reaches(&self, key: &str) -> bool {
+        self.after.as_deref().is_none_or(|after| {
+            if self.descending {
+                key < after
+            } else {
+                key > after
+            }
+        })
+    }
+}
+
 /// The side of a value a [`ReadRequest::Neighbor`] reads on, in a field's
 /// order (#1316).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -582,13 +690,7 @@ impl ReadRequest {
         use_id: impl Into<String>,
         table: impl Into<String>,
     ) -> Self {
-        ReadRequest::SubRows {
-            type_name: type_name.into(),
-            key: key.into(),
-            use_id: use_id.into(),
-            table: table.into(),
-            condition: None,
-        }
+        Self::sub_rows_page(type_name, key, use_id, table, SubRowsPage::default())
     }
 
     /// The rows of one sub-table of one use on a row of a type that meet a
@@ -600,12 +702,56 @@ impl ReadRequest {
         table: impl Into<String>,
         condition: Condition,
     ) -> Self {
+        Self::sub_rows_page(
+            type_name,
+            key,
+            use_id,
+            table,
+            SubRowsPage::new().meeting(condition),
+        )
+    }
+
+    /// A page of the rows of one sub-table of one use on a row of a type
+    /// (#1360).
+    pub fn sub_rows_page(
+        type_name: impl Into<String>,
+        key: impl Into<String>,
+        use_id: impl Into<String>,
+        table: impl Into<String>,
+        page: SubRowsPage,
+    ) -> Self {
         ReadRequest::SubRows {
             type_name: type_name.into(),
             key: key.into(),
             use_id: use_id.into(),
             table: table.into(),
-            condition: Some(condition),
+            condition: page.condition,
+            after: page.after,
+            descending: page.descending,
+            limit: page.limit,
+            without: page.without,
+        }
+    }
+
+    /// The page a sub-table read asks for (#1360), every row's when it sets
+    /// no member of one; `None` for a read of another kind.
+    pub fn page(&self) -> Option<SubRowsPage> {
+        match self {
+            ReadRequest::SubRows {
+                condition,
+                after,
+                descending,
+                limit,
+                without,
+                ..
+            } => Some(SubRowsPage {
+                condition: condition.clone(),
+                after: after.clone(),
+                descending: *descending,
+                limit: *limit,
+                without: without.clone(),
+            }),
+            _ => None,
         }
     }
 
@@ -1415,6 +1561,42 @@ mod tests {
             serde_json::to_value(KeyedRow::new("t1", Row::default())).unwrap(),
             json!({"key": "t1", "row": {"own": {}, "owned": {}, "version": 0}})
         );
+    }
+
+    /// A page of a sub-table writes only the members it sets, and one that
+    /// sets none is the read of every row (#1360).
+    #[test]
+    fn a_page_of_a_sub_table_reads_as_json() {
+        for (page, members) in [
+            (SubRowsPage::new(), json!({})),
+            (
+                SubRowsPage::last(1),
+                json!({"descending": true, "limit": 1}),
+            ),
+            (
+                SubRowsPage {
+                    limit: Some(51),
+                    ..SubRowsPage::new()
+                        .meeting(Condition::new().test("name", "isNull", json!(false)))
+                        .after("0000000050")
+                        .without(["data"])
+                },
+                json!({"where": {"name": {"isNull": false}}, "after": "0000000050", "limit": 51,
+                    "without": ["data"]}),
+            ),
+        ] {
+            let read = ReadRequest::sub_rows_page("Page", "p1", "Revisions", "revisions", page);
+            let mut written = json!({"kind": "subRows", "type": "Page", "key": "p1",
+                "useId": "Revisions", "table": "revisions"});
+            for (member, value) in members.as_object().unwrap() {
+                written[member] = value.clone();
+            }
+            assert_eq!(serde_json::to_value(&read).unwrap(), written);
+            assert_eq!(
+                serde_json::from_value::<ReadRequest>(written).unwrap(),
+                read
+            );
+        }
     }
 
     /// A walk and a row read for a write or from the deleted rows write
