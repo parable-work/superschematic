@@ -41,6 +41,7 @@ type ResolveOptions struct {
 	SchemasRoot      string
 	Naming           naming.Naming
 	CacheRoot        string
+	OnlyAliases      []string
 	Sync             bool
 	Check            bool
 	Materialize      bool
@@ -94,7 +95,22 @@ func ResolveAll(ctx context.Context, opts ResolveOptions) (map[string]*ResolvedI
 	nextLock := NewLockFile()
 	resolved := make(map[string]*ResolvedImport, len(opts.Naming.Imports))
 
-	for _, alias := range sortedKeys(opts.Naming.Imports) {
+	aliases := sortedKeys(opts.Naming.Imports)
+	if len(opts.OnlyAliases) > 0 {
+		allow := make(map[string]bool, len(opts.OnlyAliases))
+		for _, a := range opts.OnlyAliases {
+			allow[a] = true
+		}
+		var filtered []string
+		for _, a := range aliases {
+			if allow[a] {
+				filtered = append(filtered, a)
+			}
+		}
+		aliases = filtered
+	}
+
+	for _, alias := range aliases {
 		cfg := opts.Naming.Imports[alias]
 		isOverridden := overridden[alias]
 
@@ -194,7 +210,12 @@ func ApplyTaskSections(names *naming.Naming, resolved map[string]*ResolvedImport
 			continue
 		}
 		imp, ok := resolved[sec.From]
-		if !ok || imp == nil || imp.Bundle == nil {
+		if !ok {
+			// When ResolveAll ran with OnlyAliases for a non-Tasks build,
+			// unrequested aliases are omitted from resolved.
+			continue
+		}
+		if imp == nil || imp.Bundle == nil {
 			return fmt.Errorf("[tasks.sections.%s]: import %q is not resolved", secName, sec.From)
 		}
 		bts, ok := imp.Bundle.TaskSections[secName]
@@ -219,7 +240,7 @@ func resolveOne(
 	case "path":
 		return resolvePathImport(cfg, opts.SchemasRoot)
 	case "git":
-		return resolveGitImport(ctx, cfg, cacheRoot, opts.Log)
+		return resolveGitImport(ctx, cfg, opts, cacheRoot)
 	case "oci":
 		return resolveOCIImport(ctx, cfg, opts, cacheRoot, locked)
 	default:
@@ -267,14 +288,31 @@ func resolvePathImport(cfg naming.ImportConfig, schemasRoot string) (*Bundle, Lo
 	}, nil
 }
 
-func resolveGitImport(ctx context.Context, cfg naming.ImportConfig, cacheRoot string, log io.Writer) (*Bundle, LockEntry, error) {
-	key := sha256Digest([]byte(cfg.Git + "\n" + cfg.Rev))
+func resolveGitImport(ctx context.Context, cfg naming.ImportConfig, opts ResolveOptions, cacheRoot string) (*Bundle, LockEntry, error) {
+	key := sha256Digest([]byte(cfg.Git + "\n" + cfg.Rev + "\n" + cfg.SchemasSubdir()))
 	shortKey := strings.TrimPrefix(key, "sha256:")[:16]
 	checkoutDir := filepath.Join(cacheRoot, "git", shortKey)
 	stampFile := filepath.Join(checkoutDir, ".superschematic-git-rev")
+	cachedBundle := filepath.Join(checkoutDir, BundleFileName)
+
+	if data, err := os.ReadFile(stampFile); err == nil && strings.TrimSpace(string(data)) == cfg.Rev {
+		if b, readErr := ReadBundle(cachedBundle); readErr == nil {
+			digest, err := ContentDigest(b)
+			if err != nil {
+				return nil, LockEntry{}, err
+			}
+			return b, LockEntry{
+				Kind:          "git",
+				Source:        cfg.Git,
+				Rev:           cfg.Rev,
+				Schemas:       cfg.SchemasSubdir(),
+				ContentSHA256: digest,
+			}, nil
+		}
+	}
 
 	if data, err := os.ReadFile(stampFile); err != nil || strings.TrimSpace(string(data)) != cfg.Rev {
-		if err := fetchGitCheckout(ctx, cfg.Git, cfg.Rev, checkoutDir, log); err != nil {
+		if err := fetchGitCheckout(ctx, cfg.Git, cfg.Rev, checkoutDir, opts.Log); err != nil {
 			return nil, LockEntry{}, err
 		}
 		if err := fsutil.WriteFileAtomic(stampFile, []byte(cfg.Rev+"\n"), 0o644); err != nil {
@@ -288,6 +326,11 @@ func resolveGitImport(ctx context.Context, cfg naming.ImportConfig, cacheRoot st
 		return nil, LockEntry{}, fmt.Errorf("git %s@%s: %w", cfg.Git, cfg.Rev, err)
 	}
 
+	// Patch missing authoring package paths (@superschematic/*, superscalar) in
+	// the cached git checkout using the consumer's resolved tsconfig paths so
+	// fresh clones without a local vendor checkout still typecheck cleanly.
+	_ = patchCheckoutTSConfig(filepath.Dir(servicesRoot), opts.SchemasRoot, opts.Naming)
+
 	b, err := Export(ExportOptions{
 		ServicesRoot: servicesRoot,
 		Repo:         cfg.Git,
@@ -296,6 +339,7 @@ func resolveGitImport(ctx context.Context, cfg naming.ImportConfig, cacheRoot st
 	if err != nil {
 		return nil, LockEntry{}, err
 	}
+	_ = WriteBundleDir(checkoutDir, b)
 	digest, err := ContentDigest(b)
 	if err != nil {
 		return nil, LockEntry{}, err
@@ -307,6 +351,157 @@ func resolveGitImport(ctx context.Context, cfg naming.ImportConfig, cacheRoot st
 		Schemas:       cfg.SchemasSubdir(),
 		ContentSHA256: digest,
 	}, nil
+}
+
+// patchCheckoutTSConfig fills missing @superschematic/* and superscalar path
+// mappings in a cached git checkout's tsconfig.base.json from the consumer's
+// tsconfig.base.json.
+func patchCheckoutTSConfig(checkoutSchemasDir, consumerSchemasRoot string, consumerNaming naming.Naming) error {
+	if checkoutSchemasDir == "" || consumerSchemasRoot == "" {
+		return nil
+	}
+	consumerPaths := readTSConfigPaths(filepath.Join(consumerSchemasRoot, "tsconfig.base.json"), consumerSchemasRoot)
+	if len(consumerPaths) == 0 {
+		return nil
+	}
+
+	// Derive fallback mappings for @superschematic/* and superscalar.
+	fallbacks := map[string][]string{}
+	var packagesRoot string
+	for k, targets := range consumerPaths {
+		if k == "@superschematic/*" || strings.HasPrefix(k, "@superschematic/") {
+			fallbacks[k] = targets
+			if packagesRoot == "" {
+				for _, t := range targets {
+					if idx := strings.Index(t, string(filepath.Separator)+"packages"+string(filepath.Separator)); idx >= 0 {
+						packagesRoot = t[:idx]
+					}
+				}
+			}
+		}
+		if k == "superscalar" {
+			fallbacks["superscalar"] = targets
+		}
+	}
+	if _, ok := fallbacks["@superschematic/*"]; !ok && packagesRoot != "" {
+		fallbacks["@superschematic/*"] = []string{filepath.Join(packagesRoot, "packages", "*", "src", "index.ts")}
+	}
+	if _, ok := fallbacks["superscalar"]; !ok {
+		if packagesRoot != "" {
+			cand := filepath.Join(packagesRoot, "third_party", "superscalar", "bindings", "typescript", "src", "index.ts")
+			if fileExists(cand) {
+				fallbacks["superscalar"] = []string{cand}
+			}
+		}
+	}
+	if _, ok := fallbacks["superscalar"]; !ok {
+		for alias, target := range consumerNaming.PackageAliases {
+			if target == "superscalar" {
+				if t, found := consumerPaths[alias]; found {
+					fallbacks["superscalar"] = t
+					break
+				}
+			}
+		}
+	}
+	if len(fallbacks) == 0 {
+		return nil
+	}
+
+	tsPath := filepath.Join(checkoutSchemasDir, "tsconfig.base.json")
+	raw, err := os.ReadFile(tsPath)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	co, _ := doc["compilerOptions"].(map[string]any)
+	if co == nil {
+		co = map[string]any{}
+		doc["compilerOptions"] = co
+	}
+	pathsMap, _ := co["paths"].(map[string]any)
+	if pathsMap == nil {
+		pathsMap = map[string]any{}
+		co["paths"] = pathsMap
+	}
+
+	targetExists := func(entry any) bool {
+		arr, ok := entry.([]any)
+		if !ok || len(arr) == 0 {
+			return false
+		}
+		for _, item := range arr {
+			s, _ := item.(string)
+			if s == "" {
+				continue
+			}
+			check := s
+			if !filepath.IsAbs(check) {
+				check = filepath.Join(checkoutSchemasDir, check)
+			}
+			if strings.Contains(check, "*") {
+				// Replace wildcard with "schema" to test whether the packages dir exists.
+				check = strings.ReplaceAll(check, "*", "schema")
+			}
+			if fileExists(check) {
+				return true
+			}
+		}
+		return false
+	}
+
+	changed := false
+	for k, targets := range fallbacks {
+		existing, has := pathsMap[k]
+		if !has || !targetExists(existing) {
+			anyArr := make([]any, len(targets))
+			for i, t := range targets {
+				anyArr[i] = t
+			}
+			pathsMap[k] = anyArr
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	return fsutil.WriteFileAtomic(tsPath, out, 0o644)
+}
+
+func readTSConfigPaths(tsPath, baseDir string) map[string][]string {
+	raw, err := os.ReadFile(tsPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		CompilerOptions struct {
+			Paths map[string][]string `json:"paths"`
+		} `json:"compilerOptions"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	out := make(map[string][]string, len(doc.CompilerOptions.Paths))
+	for k, vals := range doc.CompilerOptions.Paths {
+		resolved := make([]string, 0, len(vals))
+		for _, v := range vals {
+			p := v
+			if !filepath.IsAbs(p) {
+				p = filepath.Clean(filepath.Join(baseDir, p))
+			}
+			resolved = append(resolved, p)
+		}
+		out[k] = resolved
+	}
+	return out
 }
 
 func fetchGitCheckout(ctx context.Context, repoURL, rev, destDir string, log io.Writer) error {

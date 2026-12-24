@@ -211,7 +211,19 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 	}
 	repoRoot := filepath.Dir(schemasRoot)
 	buildcache.SetSchemasRoot(schemasRoot)
-	names, reg, resolvedImports, err := a.openNamingWithImports(cmd.Context(), flags.namingPath, schemasRoot)
+	var scanDirs []string
+	if flags.withDeps {
+		if entries, readErr := os.ReadDir(filepath.Dir(servicePath)); readErr == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					scanDirs = append(scanDirs, filepath.Join(filepath.Dir(servicePath), e.Name()))
+				}
+			}
+		}
+	} else {
+		scanDirs = []string{servicePath}
+	}
+	names, reg, resolvedImports, err := a.openNamingForServices(cmd.Context(), flags.namingPath, schemasRoot, scanDirs)
 	if err != nil {
 		return err
 	}

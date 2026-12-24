@@ -126,7 +126,15 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 
 	// Resolved before any schema loads: the loader and generators take it as
 	// an option; schemadeps (EmitFromDist, below) reads the active value.
-	activeNaming, reg, resolvedImports, err := a.openNamingWithImports(cmd.Context(), flags.namingPath, filepath.Join(servicesRoot, ".."))
+	var discoveredDirs []string
+	if entries, readErr := os.ReadDir(servicesRoot); readErr == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				discoveredDirs = append(discoveredDirs, filepath.Join(servicesRoot, e.Name()))
+			}
+		}
+	}
+	activeNaming, reg, resolvedImports, err := a.openNamingForServices(cmd.Context(), flags.namingPath, filepath.Join(servicesRoot, ".."), discoveredDirs)
 	if err != nil {
 		return err
 	}

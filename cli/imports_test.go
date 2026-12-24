@@ -563,3 +563,64 @@ export abstract class Dev {}
 		t.Fatalf("expected UP_ENV=staging in resolved environment.json, got:\n%s", string(envData))
 	}
 }
+
+func TestBuildSkipsUnreferencedImports(t *testing.T) {
+	root := t.TempDir()
+	mustWrite := func(rel, content string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(strings.TrimLeft(content, "\n")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Declare an unreachable OCI import and an import-backed task section,
+	// while the only service in the build is a plain General schema that
+	// references neither.
+	mustWrite("schemas/superschematic.toml", `
+go_module_root = "example.com/local/schemas"
+npm_scope = "@local"
+
+[imports.unreachable]
+oci = "oci://127.0.0.1:1/does/not/exist"
+tag = "latest"
+
+[tasks.sections.forge]
+from = "unreachable"
+`)
+	mustWrite("schemas/services/plain-types/schema.config.yaml", `
+name: plain-types
+kind: General
+outputs:
+  types:
+    go: { enabled: true }
+`)
+	mustWrite("schemas/services/plain-types/src/types.schema.yaml", `
+name: plain-types
+kind: General
+types:
+  Item:
+    name: Item
+    role: EmbeddedStruct
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+`)
+
+	for _, args := range [][]string{
+		{"build", filepath.Join(root, "schemas", "services", "plain-types")},
+		{"build-all", filepath.Join(root, "schemas", "services")},
+	} {
+		cmd := New(Config{Name: "superschematic"})
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("superschematic %v failed unexpectedly (should not resolve unreferenced import): %v\noutput:\n%s", args, err, buf.String())
+		}
+	}
+}
