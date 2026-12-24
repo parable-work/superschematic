@@ -161,6 +161,9 @@ func checkMentions(schema *ir.Schema, in Input, r *Result) {
 			fail("people names %s, whose key is not one Identity.UUID, and a notification names its recipient by one", people.Name)
 		}
 		checkFilledQueue(schema, td, "@mentions", "queue", td.Mentions.Queue, ir.OriginMentions, ir.MentionQueueFields, r)
+		if q := schema.Types[td.Mentions.Queue]; q != nil && q.Queue != nil && (q.Queue.Key != "" || len(q.Queue.Keys) > 0 || q.Queue.OnDuplicate != "") {
+			fail("queue names %s, which keeps one waiting message for a key, and a second write's people would take the first's place; declare it with no key", td.Mentions.Queue)
+		}
 		if other := filled[td.Mentions.Queue]; other != "" {
 			fail("queue names %s, which @mentions on %s names too; declare a queue for each, so one table's backlog holds back no other's", td.Mentions.Queue, other)
 		}

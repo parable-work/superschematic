@@ -433,6 +433,9 @@ type DDLOutput struct {
 	// ReferencesDocuments keep the references a table's documents hold, by
 	// table (rowrefs_document.go, #1348).
 	ReferencesDocuments []ReferencesDocument
+	// MentionsTriggers keep whom a table's documents mention and enqueue
+	// those a write adds, by table (mentions.go, #1348).
+	MentionsTriggers []MentionsTrigger
 	// SearchTriggers keep the search index rows of each @searchable
 	// table, and SearchChildTriggers enqueue a row whose conversation or
 	// files changed (searchable.go, D155).
@@ -843,6 +846,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	mentionsTriggers, err := buildMentions(schema, tableTypes, tables)
+	if err != nil {
+		return nil, err
+	}
 	searchTriggers, searchChildTriggers, err := buildSearchables(schema, tableTypes, tables)
 	if err != nil {
 		return nil, err
@@ -952,6 +959,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		ReferencesClears:    referencesClears,
 		AttachmentsReleases: attachmentsReleases,
 		ReferencesDocuments: referencesDocuments,
+		MentionsTriggers:    mentionsTriggers,
 		SearchTriggers:      searchTriggers,
 		SearchChildTriggers: searchChildTriggers,
 		RoleSeeds:           roleSeeds,

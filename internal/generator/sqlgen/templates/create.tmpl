@@ -353,6 +353,17 @@ CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
 {{ $document.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .MentionsTriggers }}
+
+-- Create the functions and triggers that keep whom a table's documents
+-- mention, and enqueue those a write adds
+{{- range $mentions := .MentionsTriggers }}
+
+{{ $mentions.FunctionSQL }};
+
+{{ $mentions.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if or .SearchTriggers .SearchChildTriggers }}
 
 -- Create the functions and triggers of the search index: a row's delete
