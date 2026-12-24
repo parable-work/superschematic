@@ -740,6 +740,7 @@ impl ScimServer {
                 "a row of the application holds the group, which cannot be deleted",
                 None,
             )),
+            StoreError::NoTenant => Ok(scim_error(403, "Tenant context required", None)),
             StoreError::InvalidLogin { .. }
             | StoreError::InvalidName { .. }
             | StoreError::InvalidMember(_) => {

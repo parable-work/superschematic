@@ -645,7 +645,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (IssuedSession, erro
 	}
 	// A user created before the channel identity table was, or whose login
 	// changed, has their login's email identity written now (#815).
-	if _, err := s.loginIdentity(ctx, rec.User.ID); err != nil {
+	if err := s.keepLoginIdentity(ctx, rec.User.ID); err != nil {
 		return IssuedSession{}, err
 	}
 	return s.issue(ctx, rec.User, transport)
@@ -679,10 +679,20 @@ func (s *Service) IssueSession(ctx context.Context, userID string, transport Tra
 	case user.Pending:
 		return IssuedSession{}, pendingApproval()
 	}
-	if _, err := s.loginIdentity(ctx, user.ID); err != nil {
+	if err := s.keepLoginIdentity(ctx, user.ID); err != nil {
 		return IssuedSession{}, err
 	}
 	return s.issue(ctx, user, transport)
+}
+
+// keepLoginIdentity writes the login's email identity of a user who signs in
+// and has none (#815). A sign-in in no tenant keeps none when the table is a
+// tenant's (#923): the user's next one in a tenant writes it there.
+func (s *Service) keepLoginIdentity(ctx context.Context, userID string) error {
+	if _, err := s.loginIdentity(ctx, userID); err != nil && !errors.Is(err, ErrMissingTenant) {
+		return err
+	}
+	return nil
 }
 
 // loginIdentity is the user's live email identity for their login, written
@@ -786,7 +796,7 @@ func (s *Service) createUser(ctx context.Context, nu NewUser, password string) (
 		return User{}, f.err()
 	case errors.Is(err, ErrLoginTaken):
 		return User{}, conflict("The login is taken")
-	case errors.Is(err, ErrNoRoles):
+	case errors.Is(err, ErrNoRoles), errors.Is(err, ErrMissingTenant):
 		return User{}, storeError(err, "Role")
 	case err != nil:
 		return User{}, err
@@ -1330,7 +1340,7 @@ func (s *Service) ownLoginIdentity(ctx context.Context, p Principal) (*LoginIden
 		return nil, unauthenticated(err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, storeError(err, "User")
 	}
 	if identity == nil {
 		return nil, problem(apperror.ErrCodeNotFound, CodeNotFound, noLoginIdentityMessage, nil)

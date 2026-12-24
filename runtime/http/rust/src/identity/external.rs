@@ -349,7 +349,7 @@ impl ExternalUsers {
                 return Ok(held);
             }
         }
-        let mut refused = false;
+        let (mut refused, mut waits) = (false, false);
         if let Some(login) = login {
             match self
                 .store
@@ -358,6 +358,9 @@ impl ExternalUsers {
             {
                 Ok(changed) => held.login = changed.login,
                 Err(StoreError::LoginTaken | StoreError::InvalidLogin { .. }) => refused = true,
+                // The address is a row of a tenant's table (#923): the
+                // person's next request in a tenant changes it.
+                Err(StoreError::NoTenant) => waits = true,
                 Err(err) => return Err(store_failure(err)),
             }
         }
@@ -369,6 +372,9 @@ impl ExternalUsers {
                 Err(StoreError::InvalidName { .. }) => refused = true,
                 Err(err) => return Err(store_failure(err)),
             }
+        }
+        if waits {
+            return Ok(held);
         }
         self.seen
             .lock()

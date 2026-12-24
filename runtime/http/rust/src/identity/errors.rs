@@ -191,17 +191,25 @@ pub(crate) fn busy() -> ApiError {
     ApiError::service_unavailable("The database is busy; try again")
 }
 
-/// An unexpected store error: 503 when the database is busy, 500 otherwise.
+/// An unexpected store error: 503 when the database is busy, 403 when a
+/// tenant's row is written in no tenant, 500 otherwise.
 pub(crate) fn store_failure(err: StoreError) -> ApiError {
     match err {
         StoreError::Busy(_) => busy(),
+        StoreError::NoTenant => no_tenant(),
         other => internal(&other),
     }
 }
 
+/// The 403 of a write to a tenant's table by a request in no tenant (#923).
+fn no_tenant() -> ApiError {
+    ApiError::forbidden("Tenant context required")
+}
+
 /// A store's error as the problem the routes answer: a missing row is 404
 /// naming `what`, a schema without roles or without API keys 404, a taken
-/// role name 409, a busy database 503, and anything else a 500.
+/// role name 409, a request in no tenant that writes a tenant's row 403, a
+/// busy database 503, and anything else a 500.
 pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
     match err {
         StoreError::NotFound => not_found(what),
@@ -220,6 +228,7 @@ pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
         StoreError::LoginTaken => ApiError::conflict("The login is taken"),
         StoreError::NotPending => not_pending(),
         StoreError::SelfApproval => ApiError::forbidden(SELF_APPROVAL_MESSAGE),
+        StoreError::NoTenant => no_tenant(),
         StoreError::Busy(_) => busy(),
         other => internal(&other),
     }

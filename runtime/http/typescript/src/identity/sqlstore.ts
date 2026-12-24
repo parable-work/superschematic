@@ -274,6 +274,7 @@ interface Names {
   identityCreatedAt: string;
   identityRevokedAt: string;
   identityLoginOwned: string;
+  identityTenant: string;
   tenantTable: string;
   tenantKey: string;
   tenantHost: string;
@@ -399,6 +400,7 @@ export class SqlIdentityStore implements IdentityStore {
       identityCreatedAt: ci ? quote(ci.columns.createdAt) : '',
       identityRevokedAt: ci ? quote(ci.columns.revokedAt) : '',
       identityLoginOwned: ci?.columns.loginOwned ? quote(ci.columns.loginOwned) : '',
+      identityTenant: ci?.columns.tenant ? quote(ci.columns.tenant) : '',
       tenantTable: tn ? quote(tn.tenantTable) : '',
       tenantKey: tn ? quote(tn.tenantKey) : '',
       tenantHost: tn?.hostColumn ? quote(tn.hostColumn) : '',
@@ -456,6 +458,19 @@ export class SqlIdentityStore implements IdentityStore {
     if (tenant !== undefined) return tenant.tenantId;
     if (!forWrite && isSystemBypass()) return undefined;
     throw new NoTenantError('identity: tenant-scoped role grant requires an active TenantContext');
+  }
+
+  /**
+   * The end of a WHERE that keeps a statement over the channel identity
+   * table to the active tenant (#923), and its parameter: empty when the
+   * table is no tenant's. A system bypass names no tenant to write a login's
+   * row in, so it is refused as no tenant is.
+   */
+  private inIdentityTenant(): { sql: string; params: SqlParam[] } {
+    if (this.t.identityTenant === '') return { sql: '', params: [] };
+    const tenant = currentTenant();
+    if (tenant === undefined) throw new NoTenantError("identity: a login's tenant-scoped channel identity requires an active TenantContext");
+    return { sql: ` AND ${this.t.identityTenant} = ?`, params: [tenant.tenantId] };
   }
 
   /** Resolves the active tenant id for tenant-scoped role proposals, failing closed when missing (#923). */
@@ -1405,6 +1420,7 @@ export class SqlIdentityStore implements IdentityStore {
    * key key (#815), or undefined when the descriptor names no channel
    * identity table or the login is not an email address. An entered row is
    * verified as it is written, as the notifier's addIdentity writes one.
+   * A tenant's table takes the row in the active tenant (#923).
    * With guard, the row is written only when a user row has that key, as
    * a D1 batch's statements after the user's insert are.
    */
@@ -1412,12 +1428,7 @@ export class SqlIdentityStore implements IdentityStore {
     const t = this.t;
     const address = loginAddress(login);
     if (t.identity === '' || address === undefined) return undefined;
-    const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
-    const vals = ['?', '?', '?', '?', '?', '?', '?'];
-    if (t.identityLoginOwned !== '') {
-      cols.push(t.identityLoginOwned);
-      vals.push(this.boolTrue());
-    }
+    const { cols, vals, params } = this.loginIdentityRow(key, address, trust, at);
     return {
       kind: 'exec',
       sql:
@@ -1425,8 +1436,25 @@ export class SqlIdentityStore implements IdentityStore {
         // Postgres types a VALUES list's parameters by the columns; a D1
         // batch, SQLite alone, guards the row with a SELECT.
         (guard === undefined ? `VALUES (${vals.join(', ')})` : `SELECT ${vals.join(', ')} WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`),
-      params: ['email', address, 'user', key, trust, trust === 'entered' ? timeParam(at) : null, timeParam(at), ...(guard === undefined ? [] : [guard])],
+      params: [...params, ...(guard === undefined ? [] : [guard])],
     };
+  }
+
+  /** The columns of a login's email identity, and what an insert gives each. */
+  private loginIdentityRow(key: string, address: string, trust: LoginIdentityTrust, at: Date): { cols: string[]; vals: string[]; params: SqlParam[] } {
+    const t = this.t;
+    const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
+    const params: SqlParam[] = ['email', address, 'user', key, trust, trust === 'entered' ? timeParam(at) : null, timeParam(at)];
+    if (t.identityTenant !== '') {
+      cols.push(t.identityTenant);
+      params.push(...this.inIdentityTenant().params);
+    }
+    const vals = cols.map(() => '?');
+    if (t.identityLoginOwned !== '') {
+      cols.push(t.identityLoginOwned);
+      vals.push(this.boolTrue());
+    }
+    return { cols, vals, params };
   }
 
   loginIdentity(userId: string, trust: LoginIdentityTrust, at: Date): Promise<StoredLoginIdentity | null> {
@@ -1442,22 +1470,23 @@ export class SqlIdentityStore implements IdentityStore {
       const rec = yield* store.findUser(t.userKey, key);
       const address = loginAddress(rec.user.login);
       if (address === undefined) return null;
+      const inTenant = store.inIdentityTenant();
       if (t.identityLoginOwned !== '') {
         yield* exec(
           `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
-            `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityLoginOwned} = ${store.boolTrue()} AND ${t.identityAddress} <> ? AND ${t.identityRevokedAt} IS NULL`,
-          [timeParam(at), key, 'email', address]
+            `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityLoginOwned} = ${store.boolTrue()} AND ${t.identityAddress} <> ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql}`,
+          [timeParam(at), key, 'email', address, ...inTenant.params]
         );
       }
       const select =
         `SELECT ${t.identityId} AS "identity_id", ${t.identityTrust} AS "identity_trust" FROM ${t.identity} ` +
-        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL ` +
+        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql} ` +
         `ORDER BY ${t.identityCreatedAt}, ${t.identityId} LIMIT 1`;
-      let found = yield* rows(select, ['email', address, key]);
+      let found = yield* rows(select, ['email', address, key, ...inTenant.params]);
       if (found.length === 0) {
         const insert = store.loginIdentityStatement(key, rec.user.login, trust, at)!;
         yield* exec(insert.sql, insert.params);
-        found = yield* rows(select, ['email', address, key]);
+        found = yield* rows(select, ['email', address, key, ...inTenant.params]);
       }
       const row = found[0]!;
       return { id: store.identityKey.toWire(row.identity_id), address, trust: textOf(row.identity_trust) };
@@ -1475,38 +1504,34 @@ export class SqlIdentityStore implements IdentityStore {
     const address = loginAddress(rec.user.login);
     if (address === undefined) return null;
     const atParam = timeParam(at);
+    const inTenant = this.inIdentityTenant();
     const stmts: SqlStatement[] = [];
     if (t.identityLoginOwned !== '') {
       stmts.push({
         kind: 'exec',
         sql:
           `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
-          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityLoginOwned} = ${this.boolTrue()} AND ${t.identityAddress} <> ? AND ${t.identityRevokedAt} IS NULL`,
-        params: [atParam, key, 'email', address],
+          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityLoginOwned} = ${this.boolTrue()} AND ${t.identityAddress} <> ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql}`,
+        params: [atParam, key, 'email', address, ...inTenant.params],
       });
     }
-    const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
-    const vals = ['?', '?', '?', '?', '?', '?', '?'];
-    if (t.identityLoginOwned !== '') {
-      cols.push(t.identityLoginOwned);
-      vals.push(this.boolTrue());
-    }
+    const { cols, vals, params } = this.loginIdentityRow(key, address, trust, at);
     stmts.push({
       kind: 'exec',
       sql:
         `INSERT INTO ${t.identity} (${cols.join(', ')}) ` +
         `SELECT ${vals.join(', ')} ` +
-        `WHERE NOT EXISTS (SELECT 1 FROM ${t.identity} WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL)`,
-      params: ['email', address, 'user', key, trust, trust === 'entered' ? atParam : null, atParam, 'email', address, key],
+        `WHERE NOT EXISTS (SELECT 1 FROM ${t.identity} WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql})`,
+      params: [...params, 'email', address, key, ...inTenant.params],
     });
     const selectIdx = stmts.length;
     stmts.push({
       kind: 'rows',
       sql:
         `SELECT ${t.identityId} AS "identity_id", ${t.identityTrust} AS "identity_trust" FROM ${t.identity} ` +
-        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL ` +
+        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql} ` +
         `ORDER BY ${t.identityCreatedAt}, ${t.identityId} LIMIT 1`,
-      params: ['email', address, key],
+      params: ['email', address, key, ...inTenant.params],
     });
     const results = await batch(stmts);
     const row = results[selectIdx]!.rows[0]!;
@@ -1563,6 +1588,7 @@ export class SqlIdentityStore implements IdentityStore {
     const t = this.t;
     const newAddress = loginAddress(login);
     if (!this.hasLoginIdentities() || newAddress === undefined) return [];
+    const inTenant = this.inIdentityTenant();
     const stmts: SqlStatement[] = [];
     const oldAddress = loginAddress(oldLogin);
     const owned = t.identityLoginOwned === '' ? undefined : `${t.identityLoginOwned} = ${this.boolTrue()}`;
@@ -1573,14 +1599,14 @@ export class SqlIdentityStore implements IdentityStore {
         sql:
           `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
           `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
-          `AND ${t.identityAddress} <> ? AND ${owned !== undefined && old !== undefined ? `(${owned} OR ${old})` : (owned ?? old)}`,
-        params: [timeParam(at), key, 'email', newAddress, ...(oldAddress === undefined ? [] : [oldAddress])],
+          `AND ${t.identityAddress} <> ? AND ${owned !== undefined && old !== undefined ? `(${owned} OR ${old})` : (owned ?? old)}${inTenant.sql}`,
+        params: [timeParam(at), key, 'email', newAddress, ...(oldAddress === undefined ? [] : [oldAddress]), ...inTenant.params],
       });
     }
     const existing = yield* rows(
       `SELECT ${t.identityId} AS "identity_id" FROM ${t.identity} ` +
-        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL LIMIT 1`,
-      ['email', newAddress, key]
+        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql} LIMIT 1`,
+      ['email', newAddress, key, ...inTenant.params]
     );
     if (existing.length === 0) stmts.push(this.loginIdentityStatement(key, login, trust, at)!);
     return stmts;
@@ -1610,6 +1636,7 @@ export class SqlIdentityStore implements IdentityStore {
       },
     ];
     if (this.hasLoginIdentities() && newAddress !== undefined) {
+      const inTenant = this.inIdentityTenant();
       const matchOld =
         t.identityLoginOwned !== ''
           ? `(${t.identityLoginOwned} = ${this.boolTrue()} OR ${t.identityAddress} = lower(trim((SELECT ${t.userLogin} FROM ${t.user} WHERE ${t.userKey} = ?))))`
@@ -1618,18 +1645,13 @@ export class SqlIdentityStore implements IdentityStore {
         kind: 'exec',
         sql:
           `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
-          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
+          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql} ` +
           `AND ${t.identityAddress} <> ? AND ${matchOld} ` +
           `AND EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ? AND lower(trim(${t.userLogin})) <> ?) ` +
           `AND NOT EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?)`,
-        params: [atParam, key, 'email', newAddress, key, key, normalizedNew, parsed, key],
+        params: [atParam, key, 'email', ...inTenant.params, newAddress, key, key, normalizedNew, parsed, key],
       });
-      const cols = [t.identityKind, t.identityAddress, t.identityPrincipalKind, t.identityPrincipal, t.identityTrust, t.identityVerifiedAt, t.identityCreatedAt];
-      const vals = ['?', '?', '?', '?', '?', '?', '?'];
-      if (t.identityLoginOwned !== '') {
-        cols.push(t.identityLoginOwned);
-        vals.push(this.boolTrue());
-      }
+      const { cols, vals, params } = this.loginIdentityRow(key, newAddress, trust, at);
       stmts.push({
         kind: 'exec',
         sql:
@@ -1637,8 +1659,8 @@ export class SqlIdentityStore implements IdentityStore {
           `SELECT ${vals.join(', ')} ` +
           `WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ? AND lower(trim(${t.userLogin})) <> ?) ` +
           `AND NOT EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userLogin} = ? AND ${t.userKey} <> ?) ` +
-          `AND NOT EXISTS (SELECT 1 FROM ${t.identity} WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL)`,
-        params: ['email', newAddress, 'user', key, trust, trust === 'entered' ? atParam : null, atParam, key, normalizedNew, parsed, key, 'email', newAddress, key],
+          `AND NOT EXISTS (SELECT 1 FROM ${t.identity} WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL${inTenant.sql})`,
+        params: [...params, key, normalizedNew, parsed, key, 'email', newAddress, key, ...inTenant.params],
       });
     }
     stmts.push({

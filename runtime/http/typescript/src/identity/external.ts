@@ -1,4 +1,4 @@
-import { currentTenant, withSystemBypass } from '../tenancy.js';
+import { NoTenantError, currentTenant, withSystemBypass } from '../tenancy.js';
 import type { DirectorySettings } from './directory.js';
 import { DISABLED_MESSAGE, identityForbidden, pendingApproval } from './errors.js';
 import { isStoreError, type ExternalSubject, type ExternalUserRecord, type IdentityStore, type LoginIdentityTrust, type StoredUser } from './store.js';
@@ -215,16 +215,21 @@ export class ExternalUsers {
       return held;
     }
     if (seen?.refused === claims && now.getTime() - seen.at < EXTERNAL_TOUCH_INTERVAL_SECONDS * 1000) return held;
-    const updated = {
-      login: login === undefined ? held.login : await this.changeLogin(user, login, now),
-      name: name === undefined ? held.name : await this.rename(user, name),
-    };
+    const changed = login === undefined ? held.login : await this.changeLogin(user, login, now);
+    const updated = { login: changed ?? held.login, name: name === undefined ? held.name : await this.rename(user, name) };
+    // The address waits for the person's next request in a tenant.
+    if (changed === undefined) return updated;
     const refused = (login !== undefined && updated.login === held.login) || (name !== undefined && updated.name === held.name);
     this.remember(key, { issuedAt, at: now.getTime(), ...(refused ? { refused: claims } : {}) });
     return updated;
   }
 
-  private async changeLogin(user: StoredUser, login: string, now: Date): Promise<string> {
+  /**
+   * The user's login once it changes, the one they have when the store
+   * refuses it, or undefined when it is a row of a tenant's table (#923) and
+   * the request is in no tenant.
+   */
+  private async changeLogin(user: StoredUser, login: string, now: Date): Promise<string | undefined> {
     const change = () => this.store.changeLogin!(user.id, login, this.identityTrust, now);
     try {
       // The store reads the user's roles with the change. A request of no
@@ -233,6 +238,7 @@ export class ExternalUsers {
       return changed.login;
     } catch (error) {
       if (isStoreError(error, 'login_taken') || isStoreError(error, 'invalid_login')) return user.login;
+      if (error instanceof NoTenantError) return undefined;
       throw error;
     }
   }

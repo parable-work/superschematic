@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hasAnyPermission, type PermissionMatcher } from '../auth.js';
 import { HttpProblem } from '../problem.js';
-import { currentTenant } from '../tenancy.js';
+import { NoTenantError, currentTenant } from '../tenancy.js';
 import { parseIdentityConfig, type Argon2Params, type IdentityConfig } from './config.js';
 import {
   API_KEY_MAX_ALLOWED_ADDRESSES,
@@ -784,7 +784,7 @@ export class IdentityService {
     }
     // A user created before the channel identity table was, or whose login
     // changed, has their login's email identity written now (#815).
-    await this.loginIdentity(rec.user.id);
+    await this.keepLoginIdentity(rec.user.id);
     return this.issue(rec.user, transport);
   }
 
@@ -817,7 +817,7 @@ export class IdentityService {
     }
     if (user.disabled) throw identityForbidden(DISABLED_MESSAGE);
     if (user.pending) throw pendingApproval();
-    await this.loginIdentity(user.id);
+    await this.keepLoginIdentity(user.id);
     return this.issue(user, travels);
   }
 
@@ -833,6 +833,19 @@ export class IdentityService {
     } catch (error) {
       if (isStoreError(error, 'not_found') || isStoreError(error, 'invalid_login')) return undefined;
       throw error;
+    }
+  }
+
+  /**
+   * Writes the login's email identity of a user who signs in and has none
+   * (#815). A sign-in in no tenant keeps none when the table is a tenant's
+   * (#923): the user's next one in a tenant writes it there.
+   */
+  private async keepLoginIdentity(userId: string): Promise<void> {
+    try {
+      await this.loginIdentity(userId);
+    } catch (error) {
+      if (!(error instanceof NoTenantError)) throw error;
     }
   }
 

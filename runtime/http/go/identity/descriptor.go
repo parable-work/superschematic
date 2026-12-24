@@ -333,6 +333,9 @@ type DescriptorChannelIdentity struct {
 		CreatedAt     string `json:"createdAt"`
 		RevokedAt     string `json:"revokedAt"`
 		LoginOwned    string `json:"loginOwned,omitempty"`
+		// Tenant is the column of the row's tenant, when the table is
+		// @tenantScoped (#923).
+		Tenant string `json:"tenant,omitempty"`
 	} `json:"columns"`
 }
 
@@ -426,6 +429,9 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		present := rawChannelIdentityColumnKeys(data)
 		if present["loginOwned"] || c.Columns.LoginOwned != "" {
 			names["channelIdentity.columns.loginOwned"] = c.Columns.LoginOwned
+		}
+		if present["tenant"] || c.Columns.Tenant != "" {
+			names["channelIdentity.columns.tenant"] = c.Columns.Tenant
 		}
 	}
 	if x := d.ExternalIdentity; x != nil {

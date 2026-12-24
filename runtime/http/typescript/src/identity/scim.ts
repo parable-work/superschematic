@@ -1,5 +1,6 @@
 import type { UserDirectory } from './directory.js';
 import type { DirectoryMembersChange, DirectoryTeam, DirectoryTeamFilter, DirectoryUser, DirectoryUserFilter } from './directorystore.js';
+import { NoTenantError } from '../tenancy.js';
 import { IdentityStoreError } from './store.js';
 
 /*
@@ -375,6 +376,8 @@ export class ScimServer {
             return scimError(400, detail, 'invalidValue');
         }
       }
+      // The user's channel identity is a row of a tenant's table (#923).
+      if (error instanceof NoTenantError) return scimError(403, 'Tenant context required');
       throw error;
     }
   }

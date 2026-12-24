@@ -181,6 +181,8 @@ export interface IdentityDescriptor {
       readonly createdAt: string;
       readonly revokedAt: string;
       readonly loginOwned?: string;
+      /** The column of the row's tenant, when the table is @tenantScoped (#923). */
+      readonly tenant?: string;
     };
   };
   /**
@@ -304,6 +306,7 @@ const SHAPE: Record<string, Shape> = {
     columns: {
       ...columns('id', 'kind', 'address', 'principalKind', 'principal', 'trust', 'verifiedAt', 'createdAt', 'revokedAt'),
       loginOwned: 'optionalName',
+      tenant: 'optionalName',
     },
   },
   tenancy: {

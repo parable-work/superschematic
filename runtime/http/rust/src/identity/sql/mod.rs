@@ -137,6 +137,7 @@ struct Names {
     identity_created_at: String,
     identity_revoked_at: String,
     identity_login_owned: Option<String>,
+    identity_tenant: Option<String>,
     external: String,
     external_user: String,
     external_issuer: String,
@@ -387,6 +388,7 @@ impl SqlStore {
             t.identity_created_at = quote(&ci.columns.created_at);
             t.identity_revoked_at = quote(&ci.columns.revoked_at);
             t.identity_login_owned = ci.columns.login_owned.as_deref().map(quote);
+            t.identity_tenant = ci.columns.tenant.as_deref().map(quote);
         }
         if let Some(x) = &descriptor.external_identity {
             t.external = quote(&x.table);
@@ -1023,10 +1025,43 @@ impl SqlStore {
         Ok(key)
     }
 
+    /// The tenant a login's email identity is written and read in (#923), in
+    /// `q`, a transaction: the task's, which `TenantLayer` sets for a
+    /// request, and `None` when the table is no tenant's. A tenant's table
+    /// in a task with none is [`StoreError::NoTenant`]; nothing sets the
+    /// bypass. On Postgres row-level security reads the tenant from here to
+    /// the transaction's end, and the statements name it on both databases.
+    async fn login_identity_tenant_in(
+        &self,
+        q: &mut dyn Run,
+    ) -> Result<Option<String>, StoreError> {
+        if self.t.identity_tenant.is_none() {
+            return Ok(None);
+        }
+        let tenant = crate::tenancy::current_tenant().ok_or(StoreError::NoTenant)?;
+        if self.dialect == Dialect::Postgres {
+            q.rows(
+                "SELECT set_config('app.tenant_id', $1, true)",
+                &[tenant.tenant_id().into()],
+            )
+            .await?;
+        }
+        Ok(Some(tenant.tenant_id().to_owned()))
+    }
+
+    /// The end of a `WHERE` that keeps a statement over the channel identity
+    /// table to the tenant, whose argument comes last.
+    fn in_identity_tenant(&self) -> String {
+        match &self.t.identity_tenant {
+            Some(tenant) => format!(" AND {tenant} = ?"),
+            None => String::new(),
+        }
+    }
+
     /// Writes the login's email identity for the user with the database key
     /// `key` (#815), when the descriptor names a channel identity table and
-    /// the login is an email address. An entered row is verified as it is
-    /// written, as the notifier's `add_identity` writes one.
+    /// the login is an email address, in the task's tenant when the table is
+    /// a tenant's.
     async fn write_login_identity_in(
         &self,
         q: &mut dyn Run,
@@ -1038,68 +1073,80 @@ impl SqlStore {
         let Some(address) = login_address(login).filter(|_| self.has_login_identities()) else {
             return Ok(());
         };
+        let tenant = self.login_identity_tenant_in(q).await?;
+        self.insert_login_identity_in(q, tenant.as_deref(), key, &address, trust, at)
+            .await
+    }
+
+    /// Inserts the email identity of `address`. An entered row is verified
+    /// as it is written, as the notifier's `add_identity` writes one.
+    async fn insert_login_identity_in(
+        &self,
+        q: &mut dyn Run,
+        tenant: Option<&str>,
+        key: &str,
+        address: &str,
+        trust: LoginIdentityTrust,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
         let t = &self.t;
-        let (cols, vals) = match &t.identity_login_owned {
-            Some(login_owned) => (
-                format!(
-                    "{}, {}, {}, {}, {}, {}, {}, {login_owned}",
-                    t.identity_kind,
-                    t.identity_address,
-                    t.identity_principal_kind,
-                    t.identity_principal,
-                    t.identity_trust,
-                    t.identity_verified_at,
-                    t.identity_created_at
-                ),
-                format!("?, ?, ?, ?, ?, ?, ?, {}", self.bool_true()),
-            ),
-            None => (
-                format!(
-                    "{}, {}, {}, {}, {}, {}, {}",
-                    t.identity_kind,
-                    t.identity_address,
-                    t.identity_principal_kind,
-                    t.identity_principal,
-                    t.identity_trust,
-                    t.identity_verified_at,
-                    t.identity_created_at
-                ),
-                "?, ?, ?, ?, ?, ?, ?".to_owned(),
-            ),
-        };
-        let query = format!("INSERT INTO {} ({cols}) VALUES ({vals})", t.identity);
+        let mut cols = vec![
+            &t.identity_kind,
+            &t.identity_address,
+            &t.identity_principal_kind,
+            &t.identity_principal,
+            &t.identity_trust,
+            &t.identity_verified_at,
+            &t.identity_created_at,
+        ];
         let verified_at = if trust == LoginIdentityTrust::Entered {
             self.time_arg(at)
         } else {
             SqlValue::Null
         };
-        q.run(
-            &self.sql(&query),
-            &[
-                "email".into(),
-                address.into(),
-                "user".into(),
-                key.into(),
-                trust.as_str().into(),
-                verified_at,
-                self.time_arg(at),
-            ],
-        )
-        .await
-        .map(drop)
+        let mut args = vec![
+            "email".into(),
+            address.into(),
+            "user".into(),
+            key.into(),
+            trust.as_str().into(),
+            verified_at,
+            self.time_arg(at),
+        ];
+        if let (Some(column), Some(tenant)) = (&t.identity_tenant, tenant) {
+            cols.push(column);
+            args.push(tenant.into());
+        }
+        let mut vals = vec!["?"; cols.len()];
+        if let Some(login_owned) = &t.identity_login_owned {
+            cols.push(login_owned);
+            vals.push(self.bool_true());
+        }
+        let query = format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            t.identity,
+            cols.iter()
+                .map(|col| col.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            vals.join(", ")
+        );
+        q.run(&self.sql(&query), &args).await.map(drop)
     }
 
     /// The live email identity of the user with the database key `key` at
-    /// `address`: its id in wire form and its trust.
+    /// `address`, in `tenant` when the table is a tenant's: its id in wire
+    /// form and its trust.
     async fn find_login_identity_in(
         &self,
         q: &mut dyn Run,
+        tenant: Option<&str>,
         key: &str,
         address: &str,
     ) -> Result<Option<(String, String)>, StoreError> {
         let t = &self.t;
         let query = format!(
-            "SELECT {}, {} FROM {} WHERE {} = ? AND {} = ? AND {} = ? AND {} IS NULL ORDER BY {}, {} LIMIT 1",
+            "SELECT {}, {} FROM {} WHERE {} = ? AND {} = ? AND {} = ? AND {} IS NULL{} ORDER BY {}, {} LIMIT 1",
             t.identity_id,
             t.identity_trust,
             t.identity,
@@ -1107,15 +1154,13 @@ impl SqlStore {
             t.identity_address,
             t.identity_principal,
             t.identity_revoked_at,
+            self.in_identity_tenant(),
             t.identity_created_at,
             t.identity_id
         );
-        let rows = q
-            .rows(
-                &self.sql(&query),
-                &["email".into(), address.into(), key.into()],
-            )
-            .await?;
+        let mut args: Vec<SqlValue> = vec!["email".into(), address.into(), key.into()];
+        args.extend(tenant.map(SqlValue::from));
+        let rows = q.rows(&self.sql(&query), &args).await?;
         match rows.first() {
             Some(row) => Ok(Some((
                 self.identity_key.to_wire(&text(row, 0)?),
@@ -1140,35 +1185,40 @@ impl SqlStore {
         let Some(address) = login_address(&login) else {
             return Ok(None);
         };
+        let tenant = self.login_identity_tenant_in(q).await?;
+        let tenant = tenant.as_deref();
         let t = &self.t;
         if let Some(login_owned) = &t.identity_login_owned {
             let revoke = format!(
-                "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {login_owned} = {} AND {} <> ? AND {} IS NULL",
+                "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {login_owned} = {} AND {} <> ? AND {} IS NULL{}",
                 t.identity,
                 t.identity_revoked_at,
                 t.identity_principal,
                 t.identity_kind,
                 self.bool_true(),
                 t.identity_address,
-                t.identity_revoked_at
+                t.identity_revoked_at,
+                self.in_identity_tenant()
             );
-            q.run(
-                &self.sql(&revoke),
-                &[
-                    self.time_arg(at),
-                    key.into(),
-                    "email".into(),
-                    address.as_str().into(),
-                ],
-            )
-            .await?;
+            let mut args = vec![
+                self.time_arg(at),
+                key.into(),
+                "email".into(),
+                address.as_str().into(),
+            ];
+            args.extend(tenant.map(SqlValue::from));
+            q.run(&self.sql(&revoke), &args).await?;
         }
-        let found = match self.find_login_identity_in(q, key, &address).await? {
+        let found = match self
+            .find_login_identity_in(q, tenant, key, &address)
+            .await?
+        {
             Some(found) => Some(found),
             None => {
-                self.write_login_identity_in(q, key, &login, trust, at)
+                self.insert_login_identity_in(q, tenant, key, &address, trust, at)
                     .await?;
-                self.find_login_identity_in(q, key, &address).await?
+                self.find_login_identity_in(q, tenant, key, &address)
+                    .await?
             }
         };
         let (id, trust) = found.ok_or_else(|| {
@@ -1216,85 +1266,47 @@ impl SqlStore {
             other => other?,
         };
         if let Some(new_address) = login_address(parsed).filter(|_| self.has_login_identities()) {
+            let tenant = self.login_identity_tenant_in(q).await?;
+            let tenant = tenant.as_deref();
             let old_address = login_address(&rec.user.login);
-            match (&t.identity_login_owned, old_address) {
-                (Some(login_owned), Some(old_addr)) => {
-                    let revoke = format!(
-                        "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND ({login_owned} = {} OR {} = ?)",
-                        t.identity,
-                        t.identity_revoked_at,
-                        t.identity_principal,
-                        t.identity_kind,
-                        t.identity_revoked_at,
-                        t.identity_address,
-                        self.bool_true(),
-                        t.identity_address
-                    );
-                    q.run(
-                        &self.sql(&revoke),
-                        &[
-                            self.time_arg(at),
-                            key.into(),
-                            "email".into(),
-                            new_address.as_str().into(),
-                            old_addr.into(),
-                        ],
-                    )
-                    .await?;
-                }
-                (Some(login_owned), None) => {
-                    let revoke = format!(
-                        "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND {login_owned} = {}",
-                        t.identity,
-                        t.identity_revoked_at,
-                        t.identity_principal,
-                        t.identity_kind,
-                        t.identity_revoked_at,
-                        t.identity_address,
-                        self.bool_true()
-                    );
-                    q.run(
-                        &self.sql(&revoke),
-                        &[
-                            self.time_arg(at),
-                            key.into(),
-                            "email".into(),
-                            new_address.as_str().into(),
-                        ],
-                    )
-                    .await?;
-                }
-                (None, Some(old_addr)) => {
-                    let revoke = format!(
-                        "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND {} = ?",
-                        t.identity,
-                        t.identity_revoked_at,
-                        t.identity_principal,
-                        t.identity_kind,
-                        t.identity_revoked_at,
-                        t.identity_address,
-                        t.identity_address
-                    );
-                    q.run(
-                        &self.sql(&revoke),
-                        &[
-                            self.time_arg(at),
-                            key.into(),
-                            "email".into(),
-                            new_address.as_str().into(),
-                            old_addr.into(),
-                        ],
-                    )
-                    .await?;
-                }
-                (None, None) => {}
+            let owned = t
+                .identity_login_owned
+                .as_ref()
+                .map(|column| format!("{column} = {}", self.bool_true()));
+            let old = old_address
+                .as_ref()
+                .map(|_| format!("{} = ?", t.identity_address));
+            let replaced = match (owned, old) {
+                (Some(owned), Some(old)) => Some(format!("({owned} OR {old})")),
+                (owned, old) => owned.or(old),
+            };
+            if let Some(replaced) = replaced {
+                let revoke = format!(
+                    "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND {} IS NULL AND {} <> ? AND {replaced}{}",
+                    t.identity,
+                    t.identity_revoked_at,
+                    t.identity_principal,
+                    t.identity_kind,
+                    t.identity_revoked_at,
+                    t.identity_address,
+                    self.in_identity_tenant()
+                );
+                let mut args = vec![
+                    self.time_arg(at),
+                    key.into(),
+                    "email".into(),
+                    new_address.as_str().into(),
+                ];
+                args.extend(old_address.map(SqlValue::from));
+                args.extend(tenant.map(SqlValue::from));
+                q.run(&self.sql(&revoke), &args).await?;
             }
             if self
-                .find_login_identity_in(q, key, &new_address)
+                .find_login_identity_in(q, tenant, key, &new_address)
                 .await?
                 .is_none()
             {
-                self.write_login_identity_in(q, key, parsed, trust, at)
+                self.insert_login_identity_in(q, tenant, key, &new_address, trust, at)
                     .await?;
             }
         }

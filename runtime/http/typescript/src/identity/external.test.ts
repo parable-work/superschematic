@@ -218,8 +218,8 @@ const ORDERS: OperationSpec = {
   manual: false,
 };
 
-async function harness(kind: DatabaseKind, options: Partial<OidcSignInOptions> = {}) {
-  const { db, store } = await openStore(kind);
+async function harness(kind: DatabaseKind, options: Partial<OidcSignInOptions> = {}, opened = openStore(kind)) {
+  const { db, store } = await opened;
   const clock = { now: at() };
   const reads: string[] = [];
   const counted = new Proxy(store, {
@@ -361,6 +361,35 @@ for (const kind of serviceKinds) {
       h.clock.now = at(6 * MINUTE);
       await h.bearer({ email: 'bob@example.com' });
       expect(h.reads).toContain('changeLogin');
+    });
+
+    test("a login's channel identity that is a tenant's row waits for a request in a tenant", async () => {
+      const [time, id] = kind.name === 'postgres' ? ['TIMESTAMPTZ', 'UUID DEFAULT gen_random_uuid()'] : ['TEXT', 'TEXT DEFAULT (lower(hex(randomblob(16))))'];
+      const db = await kind.open(`${kind.name === 'postgres' ? externalPostgresDDL : externalSqliteDDL}
+        CREATE TABLE channel_identity (id ${id} NOT NULL PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, address TEXT NOT NULL, principal_kind TEXT NOT NULL,
+          principal ${kind.name === 'postgres' ? 'UUID' : 'TEXT'} NOT NULL, trust TEXT NOT NULL, verified_at ${time}, created_at ${time} NOT NULL, revoked_at ${time});`);
+      open.push(db);
+      const store = db.store(
+        descriptorWith(d => {
+          d.externalIdentity = externalSection;
+          d.channelIdentity = {
+            table: 'channel_identity',
+            columns: { id: 'id', kind: 'kind', address: 'address', principalKind: 'principal_kind', principal: 'principal', trust: 'trust', verifiedAt: 'verified_at', createdAt: 'created_at', revokedAt: 'revoked_at', tenant: 'tenant_id' },
+          };
+        })
+      );
+      const h = await harness(kind, {}, Promise.resolve({ db, store }));
+      const tenant = createTestTenantContext('tenant-1');
+
+      // A first sign-in in no tenant is refused and creates no one.
+      expect((await h.bearer()).status).toBe(403);
+      expect(await h.users()).toEqual([]);
+      expect((await withTenant(tenant, () => h.bearer())).body.data.login).toBe('ada@example.com');
+
+      h.clock.now = at(MINUTE);
+      const kept = await h.bearer({ email: 'ada.king@example.com' });
+      expect({ status: kept.status, login: kept.body.data.login }).toEqual({ status: 200, login: 'ada@example.com' });
+      expect((await withTenant(tenant, () => h.bearer({ email: 'ada.king@example.com' }))).body.data.login).toBe('ada.king@example.com');
     });
 
     test('lastSeenAt is written every few minutes, not on every request', async () => {

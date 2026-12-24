@@ -345,6 +345,13 @@ func TestDescribeChannelIdentity(t *testing.T) {
 	if text := encode(t, d); !strings.HasSuffix(text, last) {
 		t.Fatalf("channelIdentity is not the descriptor's last member:\n%s", text)
 	}
+	// A tenant's table names its tenant column (#923).
+	scoped := identitytest.Schema(t, identitytest.Options{ChannelIdentities: true})
+	scoped.ChannelIdentitiesTable().TenantScoped = true
+	want.Columns.Tenant = "tenant_id"
+	if d := describe(t, scoped); d.ChannelIdentity == nil || *d.ChannelIdentity != want {
+		t.Fatalf("a tenant's channelIdentity = %+v, want %+v", d.ChannelIdentity, want)
+	}
 	if d := describe(t, identitytest.Schema(t, identitytest.Options{ChannelIdentities: true, Key: identitytest.Int64})); d.ChannelIdentity != nil {
 		t.Fatalf("an integer key: channelIdentity = %+v, want none", d.ChannelIdentity)
 	}

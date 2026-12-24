@@ -183,6 +183,9 @@ type ChannelIdentityColumns struct {
 	CreatedAt     string `json:"createdAt"`
 	RevokedAt     string `json:"revokedAt"`
 	LoginOwned    string `json:"loginOwned,omitempty"`
+	// Tenant is the column of the row's tenant, when the table is
+	// @tenantScoped (#923).
+	Tenant string `json:"tenant,omitempty"`
 }
 
 // User is the table with the User trait.
@@ -867,6 +870,9 @@ func describeChannelIdentity(schema *ir.Schema, key, login *ir.FieldDef) (*Chann
 			RevokedAt:     c.column(c.field(ir.ChannelIdentityRevokedAtField)),
 			LoginOwned:    c.column(c.optionalField(ir.ChannelIdentityLoginOwnedField)),
 		},
+	}
+	if table.TenantScoped {
+		d.Columns.Tenant = ir.TenantIDColumn
 	}
 	if c.err != nil {
 		return nil, c.err

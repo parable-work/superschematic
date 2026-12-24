@@ -18,10 +18,11 @@ use http::{Method, Request, StatusCode};
 use serde_json::{json, Value};
 use superschematic_http_runtime::identity::{
     api_key_hint, hash_token, login_address, new_api_key, parse_uuid, Client, Config, Dialect,
-    EmailConfirmation, EmailVerifier, LoginIdentityTrust, NewApiKey, NewUser, NewUserGrants,
-    Service, SqlStore, SqlValue, Store, UserSessions, CODE_CONFLICT, CODE_FORBIDDEN,
-    CODE_NOT_FOUND,
+    EmailConfirmation, EmailVerifier, LoginIdentityTrust, LoginInput, NewApiKey, NewUser,
+    NewUserGrants, RegisterInput, Service, SqlStore, SqlValue, Store, StoreError, UserSessions,
+    CODE_CONFLICT, CODE_FORBIDDEN, CODE_NOT_FOUND,
 };
+use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
 use support::{at, databases, TestDb};
 use tower::ServiceExt;
 
@@ -211,7 +212,11 @@ struct Harness {
 
 async fn harness(db: TestDb, mode: Option<EmailConfirmation>) -> Harness {
     add_identity_table(&db).await;
-    let store = Arc::new(db.store(&descriptor()));
+    harness_over(db, &descriptor(), mode)
+}
+
+fn harness_over(db: TestDb, descriptor: &str, mode: Option<EmailConfirmation>) -> Harness {
+    let store = Arc::new(db.store(descriptor));
     let config = Config::parse(TEST_CONFIG.as_bytes()).unwrap();
     let verifier = Arc::new(FakeVerifier {
         client: Arc::clone(&db.client),
@@ -899,6 +904,159 @@ async fn change_login_noop_conflict_not_found_and_legacy_descriptor() {
             ],
             "{}",
             h.db.name
+        );
+        h.db.close().await;
+    }
+}
+
+const ALPHA: &str = "11111111-1111-4111-8111-111111111111";
+const BETA: &str = "22222222-2222-4222-8222-222222222222";
+
+async fn in_tenant<F: std::future::Future>(tenant: &str, fut: F) -> F::Output {
+    scope_tenant(TenantContext::for_test(tenant, None), fut).await
+}
+
+/// [`harness`] over a channel identity table that is a tenant's (#923), whose
+/// descriptor names the tenant's column.
+async fn tenant_harness(db: TestDb) -> Harness {
+    add_identity_table(&db).await;
+    let column = match db.client.dialect() {
+        Dialect::Sqlite => "TEXT NOT NULL DEFAULT ''",
+        Dialect::Postgres => "UUID NOT NULL",
+    };
+    let ddl = format!("ALTER TABLE channel_identity ADD COLUMN tenant_id {column}");
+    db.client.execute(&ddl, &[]).await.unwrap();
+    let mut d: Value = serde_json::from_str(&descriptor()).unwrap();
+    d["channelIdentity"]["columns"]["tenant"] = json!("tenant_id");
+    harness_over(db, &d.to_string(), Some(EmailConfirmation::Code))
+}
+
+/// The channel identity rows as "tenant address", with " revoked" after a
+/// revoked one, sorted.
+async fn tenant_identities(db: &TestDb) -> Vec<String> {
+    let rows = db
+        .client
+        .query(
+            "SELECT CAST(tenant_id AS TEXT), address, CASE WHEN revoked_at IS NULL THEN '' ELSE ' revoked' END FROM channel_identity",
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut out: Vec<String> = rows
+        .iter()
+        .map(|row| match (&row[0], &row[1], &row[2]) {
+            (SqlValue::Text(tenant), SqlValue::Text(address), SqlValue::Text(revoked)) => {
+                let tenant = match tenant.as_str() {
+                    ALPHA => "alpha",
+                    BETA => "beta",
+                    other => other,
+                };
+                format!("{tenant} {address}{revoked}")
+            }
+            other => panic!("a row is {other:?}"),
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Over a tenant's channel identity table (#923) a registration, a sign-in
+/// and a changed login write and read the login's identity in the request's
+/// tenant alone; a registration and a changed login in no tenant are 403 and
+/// change nothing; and a sign-in in no tenant passes and writes none.
+#[tokio::test]
+async fn a_tenants_login_identity_is_the_requests_tenants() {
+    for db in databases().await {
+        let h = tenant_harness(db).await;
+        let name = h.db.name;
+        let register = RegisterInput {
+            login: "ada@example.com".to_owned(),
+            password: PASSWORD.to_owned(),
+            ..RegisterInput::default()
+        };
+        let login = |address: &str| {
+            let input = LoginInput {
+                login: address.to_owned(),
+                password: PASSWORD.to_owned(),
+                ..LoginInput::default()
+            };
+            let service = Arc::clone(&h.service);
+            async move { service.login(&input).await.unwrap() }
+        };
+
+        let body = json!({"login": "ada@example.com", "password": PASSWORD});
+        let (status, body) = h.send("/auth/register", Some(body), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
+        assert_eq!(body["code"], CODE_FORBIDDEN, "{name}: {body}");
+        assert!(h.store.list_users().await.unwrap().is_empty(), "{name}");
+
+        let ada = in_tenant(ALPHA, h.service.register(&register))
+            .await
+            .unwrap()
+            .register_result()
+            .user
+            .id;
+        assert_eq!(
+            tenant_identities(&h.db).await,
+            ["alpha ada@example.com"],
+            "{name}"
+        );
+        in_tenant(ALPHA, login("ada@example.com")).await;
+        login("ada@example.com").await;
+        assert_eq!(
+            tenant_identities(&h.db).await,
+            ["alpha ada@example.com"],
+            "{name}"
+        );
+        in_tenant(BETA, login("ada@example.com")).await;
+        assert_eq!(
+            tenant_identities(&h.db).await,
+            ["alpha ada@example.com", "beta ada@example.com"],
+            "{name}"
+        );
+        let find = || {
+            h.store
+                .login_identity(&ada, LoginIdentityTrust::Unverified, at(Duration::ZERO))
+        };
+        let in_alpha = in_tenant(ALPHA, find()).await.unwrap().unwrap();
+        let in_beta = in_tenant(BETA, find()).await.unwrap().unwrap();
+        assert_ne!(in_alpha.id, in_beta.id, "{name}");
+        assert!(matches!(find().await, Err(StoreError::NoTenant)), "{name}");
+
+        let refused = h
+            .service
+            .change_login(&ada, "ada2@example.com")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, CODE_FORBIDDEN, "{name}: {refused:?}");
+        assert_eq!(
+            h.store.get_user(&ada).await.unwrap().login,
+            "ada@example.com",
+            "{name}"
+        );
+        in_tenant(BETA, h.service.change_login(&ada, "ada2@example.com"))
+            .await
+            .unwrap();
+        assert_eq!(
+            tenant_identities(&h.db).await,
+            [
+                "alpha ada@example.com",
+                "beta ada2@example.com",
+                "beta ada@example.com revoked"
+            ],
+            "{name}"
+        );
+        // The other tenant's row follows at the user's next sign-in there.
+        in_tenant(ALPHA, login("ada2@example.com")).await;
+        assert_eq!(
+            tenant_identities(&h.db).await,
+            [
+                "alpha ada2@example.com",
+                "alpha ada@example.com revoked",
+                "beta ada2@example.com",
+                "beta ada@example.com revoked"
+            ],
+            "{name}"
         );
         h.db.close().await;
     }

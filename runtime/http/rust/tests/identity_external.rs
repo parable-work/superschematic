@@ -26,6 +26,7 @@ use superschematic_http_runtime::oidc::{
     oidc_router, IdentitySessions, OidcBff, OidcConfig, OidcSession, OidcSessionCipher,
     OidcSessions, OidcSignIn, OidcTokenClient, OidcVerifier, TokenResponse,
 };
+use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
 use superschematic_http_runtime::KeyFetcher;
 use superschematic_http_runtime::{request_ids, Authenticator, CredentialKind, PrincipalKind};
 use support::{at, databases, fixture, sqlite_with, TestDb};
@@ -345,7 +346,11 @@ async fn send(router: &Router, method: &str, path: &str, headers: &[(&str, &str)
 }
 
 fn harness(db: TestDb, link_by_email: bool) -> Harness {
-    let store = Arc::new(db.store(&support::descriptor(with_external)));
+    harness_over(db, &support::descriptor(with_external), link_by_email)
+}
+
+fn harness_over(db: TestDb, descriptor: &str, link_by_email: bool) -> Harness {
+    let store = Arc::new(db.store(descriptor));
     let clock: TestClock = Arc::new(Mutex::new(at(Duration::ZERO)));
     let verifier = verifier(Some(Arc::clone(&clock)));
     let ticks = Arc::clone(&clock);
@@ -909,6 +914,47 @@ async fn a_tenants_requests_need_a_membership() {
 
 /// `IdentitySessions`, over which the sign-in routes of a project that keeps
 /// the built-in sessions find a user by their address and start a session.
+/// A login's channel identity that is a tenant's row (#923): a first sign-in
+/// in no tenant is refused and creates no one, and a changed address waits
+/// for the person's next request in a tenant.
+#[tokio::test]
+async fn a_tenants_login_identity_waits_for_a_tenant() {
+    let ddl = format!(
+        r#"{}
+{SQLITE_TABLE}
+CREATE TABLE "channel_identity" ("id" TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, "tenant_id" TEXT NOT NULL, "kind" TEXT NOT NULL, "address" TEXT NOT NULL, "principal_kind" TEXT NOT NULL, "principal" TEXT NOT NULL, "trust" TEXT NOT NULL, "verified_at" TEXT, "created_at" TEXT NOT NULL, "revoked_at" TEXT);"#,
+        fixture("sqlite/create.sql")
+    );
+    let descriptor = support::descriptor(|d| {
+        with_external(d);
+        d["channelIdentity"] = json!({
+            "table": "channel_identity",
+            "columns": {
+                "id": "id", "kind": "kind", "address": "address",
+                "principalKind": "principal_kind", "principal": "principal",
+                "trust": "trust", "verifiedAt": "verified_at",
+                "createdAt": "created_at", "revokedAt": "revoked_at",
+                "tenant": "tenant_id"
+            }
+        });
+    });
+    let h = harness_over(sqlite_with(&ddl), &descriptor, false);
+    let tenant = || TenantContext::for_test("tenant-1", None);
+
+    refused(&h.bearer(json!({})).await, "Tenant context required");
+    assert_eq!(count(&h.db, "user").await, 0);
+    let me = scope_tenant(tenant(), h.bearer(json!({}))).await;
+    assert_eq!(user(&me)["login"], "ada@example.com");
+
+    h.go(MINUTE);
+    let changed = json!({"email": "ada.king@example.com"});
+    let kept = h.bearer(changed.clone()).await;
+    assert_eq!(user(&kept)["login"], "ada@example.com");
+    let me = scope_tenant(tenant(), h.bearer(changed)).await;
+    assert_eq!(user(&me)["login"], "ada.king@example.com");
+    h.db.close().await;
+}
+
 #[tokio::test]
 async fn sign_in_routes_start_a_session_of_the_service() {
     for db in databases().await {

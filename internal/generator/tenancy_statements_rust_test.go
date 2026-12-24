@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -413,14 +412,11 @@ func TestRustTenantScopedRuntimeEndToEnd(t *testing.T) {
 		cases                      []string
 		// The tables that stay the deployment's: a seeded one is no tenant's.
 		global []string
-		// The cases, by how they begin, that do not run: the identity store
-		// writes a login's channel identity in no tenant.
-		without []string
 	}{
-		{"notifications", "fixture-notifications-db", notificationsRustManifest, notificationsRustTest, notificationsRustCases, []string{"NoticeRoute", "NoticePreference", "ChannelTrust"}, []string{"password reset ", "a person who registers "}},
-		{"parties", "fixture-parties-db", partiesRustManifest, partiesRustTest, partiesRustCases, nil, nil},
-		{"agents", "fixture-agent-runs-db", agentsRustManifestOf(t), agentsRustTest, agentsRustCases, nil, nil},
-		{"reply_interpreter", "fixture-agent-runs-db", agentsRustManifestOf(t), replyInterpreterRustTest, replyInterpreterRustCases, nil, nil},
+		{"notifications", "fixture-notifications-db", notificationsRustManifest, notificationsRustTest, notificationsRustCases, []string{"NoticeRoute", "NoticePreference", "ChannelTrust"}},
+		{"parties", "fixture-parties-db", partiesRustManifest, partiesRustTest, partiesRustCases, nil},
+		{"agents", "fixture-agent-runs-db", agentsRustManifestOf(t), agentsRustTest, agentsRustCases, nil},
+		{"reply_interpreter", "fixture-agent-runs-db", agentsRustManifestOf(t), replyInterpreterRustTest, replyInterpreterRustCases, nil},
 	} {
 		t.Run(suite.name, func(t *testing.T) {
 			run := writeRustRuntimeCrate(t, cargo, suite.db, suite.name, suite.manifest, suite.source, func(schema *ir.Schema) {
@@ -428,13 +424,7 @@ func TestRustTenantScopedRuntimeEndToEnd(t *testing.T) {
 			}, target)
 			onSQLite := run([]string{"RUST_E2E_STORE=tenant-sqlite"}, "test", "--quiet", "--", "--nocapture")
 			onPostgres := run([]string{"RUST_E2E_STORE=tenant", "RUST_E2E_DATABASE_URL=" + dsn}, "test", "--quiet", "--", "--nocapture")
-			cases := slices.DeleteFunc(slices.Clone(suite.cases), func(name string) bool {
-				return slices.ContainsFunc(suite.without, func(start string) bool { return strings.HasPrefix(name, start) })
-			})
-			if len(cases) != len(suite.cases)-len(suite.without) {
-				t.Fatalf("%q name not one case each", suite.without)
-			}
-			checkRustRuns(t, suite.name, cases, onSQLite, onPostgres)
+			checkRustRuns(t, suite.name, suite.cases, onSQLite, onPostgres)
 		})
 	}
 }
