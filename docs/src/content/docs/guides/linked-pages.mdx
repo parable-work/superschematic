@@ -1,6 +1,6 @@
 ---
 title: Build linked, collaborative pages
-description: A small wiki from schema to editor. Pages people write together, a tree of them with a trash, links that become backlinks, comments on words, a block of your own, and search.
+description: A small wiki from schema to editor. Pages people write together, a tree of them with a trash, versions to go back to, links that become backlinks, comments on words, a block of your own, and search.
 sidebar:
   order: 5.76
 ---
@@ -10,7 +10,8 @@ import Snippet from '../../../components/Snippet.astro';
 This guide builds a small wiki. Two people write one page at once. A page
 links to other pages, and lists the pages that link to it. People comment on
 the words of a page, and a search finds pages by their text. A sidebar shows
-the pages as a tree, and a deleted page waits in a trash.
+the pages as a tree, and a deleted page waits in a trash. Each page keeps its
+earlier versions.
 
 The code is [`examples/linked-pages`](https://github.com/parable-work/superschematic/tree/main/examples/linked-pages).
 Every snippet here is read from it. From a checkout that `make setup` has
@@ -43,6 +44,10 @@ One class says what a page is and what people do with it:
   keeps the pages that a page points at. The build reads them out of the
   body: words linked to a page, mentions of one and cards of one.
 - `Comments` gives each page a conversation.
+- [`Revisions`](/superschematic/guides/database-tables/#a-rows-number-and-its-history) keeps
+  the page's versions. With `fold`, what people write with no pause of 10
+  minutes is one version, not one for each edit. With `keep`, a version that
+  nobody named is deleted after 90 days.
 - [`Tree`](/superschematic/guides/tree/) puts pages inside pages. `parent`
   is the page one is in, and none at the top. `rank` is the page's place
   among those beside it, which people set
@@ -60,9 +65,10 @@ The API has no code of its own. The build serves every operation:
 
 `Pages` lists, reads, makes and renames pages, deletes them, lists the
 deleted ones and restores them. `PageActions` serves what the page's
-behaviors do: the draft, its stream, the comments, and the moves and copies
-of the tree. `PageLinks` serves the pages that a page links to and those
-that link to it. `PageTimers` is the worker that empties the trash.
+behaviors do: the draft, its stream, the comments, the versions, and the
+moves and copies of the tree. `PageLinks` serves the pages that a page links to and those
+that link to it. `PageTimers` is the worker that empties the trash and
+deletes old versions.
 
 `superschematic build-all schemas/services` writes the tables, the
 repositories, the router and a TypeScript SDK.
@@ -78,7 +84,7 @@ Three things run beside the router:
 - The hub tells the open streams of a page's draft that someone wrote in it.
 - The worker takes the pages whose text changed and indexes them. It also
   runs `pageTimersQueues`, which deletes a page for good when its time in
-  the trash is over.
+  the trash is over, and a version when its 90 days are.
 - The search route answers `GET /api/search`.
 
 This server is short so that you can read it.
@@ -152,6 +158,28 @@ restored page goes to the top.
 
 The search and the backlinks leave out a deleted page, and have it again
 after a restore. The web page does nothing for that.
+
+## Go back to a version
+
+The web page lists a page's versions beside it, the last first. It asks for
+them without their text, which would be the whole page 30 times:
+
+<Snippet example="linked-pages" file="web/src/wiki.ts" from="/** A page's versions without their text" to="next," />
+
+A version is still open while people go on writing, for an hour at most. It
+closes when someone names it, so its name keeps to the text they saw.
+
+`getRevision` gives one with its text. Nobody writes in it, so
+`renderRichText` draws it with no editor. It holds the ids of the pages it
+links to, and shows the titles they have today:
+
+<Snippet example="linked-pages" file="web/src/versions.ts" symbol="renderVersion" />
+
+`restoreRevision` puts the text back as an edit of the draft. Whoever has the
+page open sees the words change, and undo and comments go on working. It
+makes a version of its own, so the text it replaced is still in the list. It
+restores what people edit together, the body, and leaves the title and the
+page's place in the tree. Name `fields` to restore others.
 
 ## Link to a page
 
