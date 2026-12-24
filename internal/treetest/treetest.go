@@ -78,6 +78,15 @@ func Versioned() API {
 	}
 }
 
+// Revisions is the API of the table whose history a person can use, which
+// RunRevisions runs its scenario over.
+func Revisions(sqlite bool) API {
+	return API{
+		API: "fixture-pv-core-api", DB: "fixture-pv-core-db", SQLite: sqlite,
+		Workers: []string{"MemoTimers"},
+	}
+}
+
 // Tenants reports whether a request to the API names its tenant.
 func (a API) Tenants() bool {
 	for _, table := range a.Tables {
