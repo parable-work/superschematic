@@ -69,8 +69,11 @@ type AccessModel struct {
 	// Teams and SQLiteTeams are the statement that reads the teams ids are
 	// members of, through every nesting, over the @teamMembers table (#735,
 	// sqlutil.TeamsSQL), on Postgres and on SQLite; empty for a database
-	// with no teams. teams.go runs them.
+	// with no teams. teams.go runs them. TeamsTenantScoped is whether the
+	// table is a tenant's (#923), whose statements take the tenant as their
+	// second parameter (sqlutil.TenantTeamsSQL).
 	Teams, SQLiteTeams string
+	TeamsTenantScoped  bool
 }
 
 // AudienceResolve is a table whose @audience names a queue, by its type,
@@ -148,11 +151,15 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 			if tables[i].Type != members.Name {
 				continue
 			}
+			postgres, sqlite := sqlutil.TeamsSQL, sqlutil.SQLiteTeamsSQL
+			if model.TeamsTenantScoped = tables[i].TenantScoped && schema.HasTenancy(); model.TeamsTenantScoped {
+				postgres, sqlite = sqlutil.TenantTeamsSQL, sqlutil.TenantSQLiteTeamsSQL
+			}
 			var err error
-			if model.Teams, err = sqlutil.TeamsSQL(tables[i]); err != nil {
+			if model.Teams, err = postgres(tables[i]); err != nil {
 				return nil, err
 			}
-			if model.SQLiteTeams, err = sqlutil.SQLiteTeamsSQL(tables[i]); err != nil {
+			if model.SQLiteTeams, err = sqlite(tables[i]); err != nil {
 				return nil, err
 			}
 		}

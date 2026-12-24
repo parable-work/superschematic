@@ -22,6 +22,10 @@ import (
 // team gets none. A read that fails answers 500, since a caller is never
 // held to fewer ids than it has without saying so. A nil auth is the step
 // that establishes no caller.
+//
+// Where authority's teams are a tenant's (#923), a caller's are those of the
+// tenant the request resolved, or of the one the database is bound to, and
+// none with no tenant.
 func TeamAuthenticator(authority access.TeamAuthority, auth func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return TeamAuthenticatorWithCache(authority, auth, nil)
 }
@@ -37,6 +41,8 @@ func TeamAuthenticatorWithTTL(authority access.TeamAuthority, auth func(http.Han
 
 // TeamAuthenticatorWithCache is TeamAuthenticator with an optional
 // singleflight.Cache for coalescing hot team lookups during reconnect storms (#927).
+// The cache keeps each tenant's teams apart, over databases bound to
+// different tenants too.
 func TeamAuthenticatorWithCache(
 	authority access.TeamAuthority,
 	auth func(http.Handler) http.Handler,
@@ -55,14 +61,7 @@ func TeamAuthenticatorWithCache(
 				err   error
 			)
 			if cache != nil {
-				sorted := append([]string(nil), subjects...)
-				sort.Strings(sorted)
-				key := strings.Join(sorted, ",")
-				if tenant, ok := tenancy.FromContext(r.Context()); ok {
-					// A caller's teams in one tenant are not another's (#923).
-					key = tenant.TenantID() + " " + key
-				}
-				teams, err = cache.GetOrLoad(r.Context(), key, func(ctx context.Context, loadCtx *singleflight.LoadContext) ([]string, error) {
+				teams, err = cache.GetOrLoad(r.Context(), teamsKey(r.Context(), authority, subjects), func(ctx context.Context, loadCtx *singleflight.LoadContext) ([]string, error) {
 					loadCtx.MarkCheckout()
 					return authority.Teams(ctx, subjects)
 				})
@@ -85,4 +84,23 @@ func TeamAuthenticatorWithCache(
 		}
 		return auth(withTeams)
 	}
+}
+
+// teamsKey is the key a cache holds the teams of subjects under: the
+// subjects, in order, after the tenant whose teams they are, if there is
+// one. A tenant's id holds no NUL (tenancy.CheckTenantID), so no tenant's
+// key is another's.
+func teamsKey(ctx context.Context, authority access.TeamAuthority, subjects []string) string {
+	sorted := append([]string(nil), subjects...)
+	sort.Strings(sorted)
+	key := strings.Join(sorted, ",")
+	tc, _ := tenancy.FromContext(ctx)
+	tenant := tc.TenantID()
+	if scoped, ok := authority.(access.TenantTeamAuthority); ok {
+		tenant = scoped.TeamsTenant(ctx)
+	}
+	if tenant == "" {
+		return key
+	}
+	return tenant + "\x00" + key
 }

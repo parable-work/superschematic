@@ -623,12 +623,30 @@ func (h notifierHost) Seated(ctx context.Context, typeName, key, seat string) ([
 // (#1167): what the MCP event bridge reads a webhook subscriber's teams
 // through at each fan-out, as the team authenticator reads a caller's
 // (Database.Teams), so a member removed from a team is refused its rows
-// from the next event on.
+// from the next event on.{{ if .Access.TeamsTenantScoped }} They are those of the tenant Database.Teams
+// reads, in a transaction begun under a system bypass too.{{ end }}
 func (h notifierHost) Teams(ctx context.Context, ids []string) ([]string, error) {
 	starts := teamStarts(ids)
 	if len(starts) == 0 {
 		return nil, nil
 	}
+{{- if .Access.TeamsTenantScoped }}
+{{- if .SQLite }}
+	database := access.TenantTeamAuthority(h.db)
+	if h.lite != nil {
+		database = h.lite
+	}
+{{- else }}
+	database := h.db
+{{- end }}
+	if h.tx == nil {
+		return database.Teams(ctx, ids)
+	}
+	tenant := database.TeamsTenant(ctx)
+	if tenant == "" {
+		return nil, nil
+	}
+{{- end }}
 	statement, param := "SELECT CAST(id AS TEXT) AS id FROM ("+teamsStatement+") AS t", any(nil)
 {{- if .SQLite }}
 	if h.lite != nil {
@@ -650,7 +668,7 @@ func (h notifierHost) Teams(ctx context.Context, ids []string) ([]string, error)
 		}
 		param = uuids
 	}
-	rows, err := h.Query(ctx, statement, param)
+	rows, err := h.Query(ctx, statement, param{{ if .Access.TeamsTenantScoped }}, tenant{{ end }})
 	if err != nil {
 		return nil, fmt.Errorf("orm: read a subscriber's teams: %w", err)
 	}

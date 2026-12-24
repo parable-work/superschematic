@@ -28,15 +28,30 @@ const AccessTeamMembers = "teamMembers"
 // are members of, through every nesting, over table, the @teamMembers
 // table, on Postgres; SQLiteTeamsSQL is the same on SQLite.
 func TeamsSQL(table TableModel) (string, error) {
-	return teamsSQL(table, "= ANY($1::uuid[])")
+	return teamsSQL(table, "= ANY($1::uuid[])", "")
 }
 
 // SQLiteTeamsSQL is TeamsSQL on SQLite.
 func SQLiteTeamsSQL(table TableModel) (string, error) {
-	return teamsSQL(table, "IN (SELECT value FROM json_each(?1))")
+	return teamsSQL(table, "IN (SELECT value FROM json_each(?1))", "")
 }
 
-func teamsSQL(table TableModel, starts string) (string, error) {
+// TenantTeamsSQL is TeamsSQL over a table that is a tenant's (#923), each
+// step of the read kept to the tenant that is its second parameter: beside
+// row-level security, which a role may bypass. TenantSQLiteTeamsSQL is the
+// same on SQLite, which has none.
+func TenantTeamsSQL(table TableModel) (string, error) {
+	return teamsSQL(table, "= ANY($1::uuid[])", "$2")
+}
+
+// TenantSQLiteTeamsSQL is TenantTeamsSQL on SQLite.
+func TenantSQLiteTeamsSQL(table TableModel) (string, error) {
+	return teamsSQL(table, "IN (SELECT value FROM json_each(?1))", "?2")
+}
+
+// teamsSQL writes the statement; tenant is the parameter that holds the
+// tenant it is kept to, "" for none.
+func teamsSQL(table TableModel, starts, tenant string) (string, error) {
 	var team, member string
 	for _, c := range table.Columns {
 		switch c.Field {
@@ -49,6 +64,14 @@ func teamsSQL(table TableModel, starts string) (string, error) {
 	if team == "" || member == "" {
 		return "", fmt.Errorf("@teamMembers on %s: table %s has no %s or no %s column", table.Type, table.Name, ir.TeamMemberTeamField, ir.TeamMemberMemberField)
 	}
-	return fmt.Sprintf("WITH RECURSIVE teams(id) AS (SELECT m.%s FROM %s AS m WHERE m.%s %s UNION SELECT m.%s FROM %s AS m JOIN teams ON m.%s = teams.id) SELECT id FROM teams",
-		team, table.Quoted, member, starts, team, table.Quoted, member), nil
+	first, next := "", ""
+	if tenant != "" {
+		if !table.TenantScoped {
+			return "", fmt.Errorf("@teamMembers on %s: table %s is no tenant's", table.Type, table.Name)
+		}
+		held := "m." + quotedIdentifier(table.TenantColumn) + " = " + tenant
+		first, next = " AND "+held, " WHERE "+held
+	}
+	return fmt.Sprintf("WITH RECURSIVE teams(id) AS (SELECT m.%s FROM %s AS m WHERE m.%s %s%s UNION SELECT m.%s FROM %s AS m JOIN teams ON m.%s = teams.id%s) SELECT id FROM teams",
+		team, table.Quoted, member, starts, first, team, table.Quoted, member, next), nil
 }
