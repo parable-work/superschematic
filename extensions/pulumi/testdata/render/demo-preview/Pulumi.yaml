@@ -59,3 +59,4 @@ outputs:
   api.suffix.id: ${api-suffix.id}
   api.suffix.result: ${api-suffix.result}
   shared.pet.id: ${parent-stack.outputs["shared.pet.id"]}
+  exports.service.api.address: https://${api-id.hex}.example.test

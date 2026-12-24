@@ -126,7 +126,8 @@ func PinImages(env *ir.ResolvedEnvironment, images map[string]string) (*ir.Resol
 		return nil, err
 	}
 	for _, server := range slices.Sorted(maps.Keys(images)) {
-		if d := env.Deployable(server); d != nil && appOff(d) {
+		d := env.Deployable(server)
+		if d != nil && appOff(d) {
 			continue
 		}
 		image := images[server]
@@ -135,12 +136,19 @@ func PinImages(env *ir.ResolvedEnvironment, images map[string]string) (*ir.Resol
 			return nil, fmt.Errorf("%s: %w", kindOf(env, server), err)
 		}
 		ref := repo + "@" + digest
+		matchOld := repo
+		if d != nil && d.Prebuilt != nil && d.Prebuilt.Image != "" {
+			matchOld = d.Prebuilt.Image
+		}
 		count := 0
 		for _, res := range pinned.Resources.Resources {
-			if res.Inherited || !slices.Contains(res.Owners, server) {
+			if res.Inherited || res.ExternalStack != "" || !slices.Contains(res.Owners, server) {
 				continue
 			}
-			props, n := replaceString(map[string]any(res.Properties), repo, ref)
+			props, n := replaceString(map[string]any(res.Properties), matchOld, ref)
+			if n == 0 && matchOld != repo {
+				props, n = replaceString(props.(map[string]any), repo, ref)
+			}
 			res.Properties = props.(map[string]any)
 			count += n
 		}

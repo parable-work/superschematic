@@ -116,6 +116,47 @@ func (r run) generateServers() error {
 		}
 	}
 
+	importedService := map[string]bool{}
+	for _, svc := range services {
+		if svc.Import != "" {
+			importedService[svc.Name] = true
+		}
+	}
+	isImportedDeployable := func(d *ir.ResolvedDeployable) bool {
+		if d == nil {
+			return false
+		}
+		for _, ref := range d.Services {
+			if ref.Import != "" || importedService[ref.Name] {
+				return true
+			}
+		}
+		if d.Job != nil && importedService[d.Job.API] {
+			return true
+		}
+		if d.Worker != nil && importedService[d.Worker.API] {
+			return true
+		}
+		if d.Deriver != nil && importedService[d.Deriver.API] {
+			return true
+		}
+		if d.App != nil && importedService[d.App.API] {
+			return true
+		}
+		return false
+	}
+	filterLocalDeployables := func(list []*ir.ResolvedDeployable) []*ir.ResolvedDeployable {
+		out := make([]*ir.ResolvedDeployable, 0, len(list))
+		for _, d := range list {
+			if isImportedDeployable(d) {
+				r.Logf("  - %s %s: imported service (prebuilt image; skipping local entrypoint and scaffold)\n", d.Kind, d.Name)
+				continue
+			}
+			out = append(out, d)
+		}
+		return out
+	}
+
 	type planned struct {
 		server   *servergen.Server
 		scaffold []scaffold
@@ -129,7 +170,7 @@ func (r run) generateServers() error {
 	rustScaffolding := map[string]bool{}
 	var tsScaffolds []*tsrestgen.APIOutput
 	var rustScaffolds []*rustrestgen.APIOutput
-	for _, s := range servers {
+	for _, s := range filterLocalDeployables(servers) {
 		switch s.Language {
 		case APILanguageGo:
 			server, scaffolds, err := r.planEntrypoint(st.Name, s, cloudSQL[s.Name], cors, envSearch)
@@ -170,6 +211,7 @@ func (r run) generateServers() error {
 		return err
 	}
 	withImages(jobs)
+	jobs = filterLocalDeployables(jobs)
 	if err := r.checkJobs(st.Name, jobs, services, scaffolding, tsScaffolding, rustScaffolding); err != nil {
 		return err
 	}
@@ -206,6 +248,7 @@ func (r run) generateServers() error {
 		return err
 	}
 	withImages(workers)
+	workers = filterLocalDeployables(workers)
 	if err := r.checkWorkers(st.Name, workers, services, scaffolding, tsScaffolding, rustScaffolding); err != nil {
 		return err
 	}
@@ -246,6 +289,7 @@ func (r run) generateServers() error {
 		return err
 	}
 	withImages(derivers)
+	derivers = filterLocalDeployables(derivers)
 	if err := r.checkDerivers(st.Name, derivers, services, scaffolding, tsScaffolding, rustScaffolding); err != nil {
 		return err
 	}
@@ -278,7 +322,7 @@ func (r run) generateServers() error {
 
 	var appScaffolds []appScaffold
 	appDirs := map[string]string{}
-	for _, a := range apps {
+	for _, a := range filterLocalDeployables(apps) {
 		var dir, template, kind string
 		switch a.Language {
 		case APILanguageGo:

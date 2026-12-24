@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/imports"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -41,19 +43,46 @@ func resolveNaming(explicitPath, schemasRoot string) (naming.Naming, error) {
 	return names, nil
 }
 
-// openNaming resolves the naming of the schemas root (resolveNaming) and
-// the registry the app assembles with it, the start of every command that
-// reads a project.
+// openNaming resolves the naming of the schemas root (resolveNaming), any
+// declared [imports] (injecting import-backed [tasks.sections.*] and
+// materializing TypeScript sentinels), and the registry the app assembles with
+// it, the start of every command that reads a project.
 func (a *app) openNaming(explicitPath, schemasRoot string) (naming.Naming, *registry.Registry, error) {
+	names, reg, _, err := a.openNamingWithImports(context.Background(), explicitPath, schemasRoot)
+	return names, reg, err
+}
+
+// openNamingWithImports is openNaming, also returning the resolved imports map
+// for commands that consume imported services (build, build-all, stack).
+func (a *app) openNamingWithImports(ctx context.Context, explicitPath, schemasRoot string) (naming.Naming, *registry.Registry, map[string]*imports.ResolvedImport, error) {
 	names, err := resolveNaming(explicitPath, schemasRoot)
 	if err != nil {
-		return naming.Naming{}, nil, err
+		return naming.Naming{}, nil, nil, err
+	}
+	var resolved map[string]*imports.ResolvedImport
+	if len(names.Imports) > 0 {
+		root := schemasRoot
+		if root == "" {
+			root = names.Dir()
+		}
+		resolved, _, err = imports.ResolveAll(ctx, imports.ResolveOptions{
+			SchemasRoot: root,
+			Naming:      names,
+			Materialize: root != "",
+		})
+		if err != nil {
+			return naming.Naming{}, nil, nil, err
+		}
+		if err := imports.ApplyTaskSections(&names, resolved); err != nil {
+			return naming.Naming{}, nil, nil, err
+		}
+		naming.SetActive(names)
 	}
 	reg, err := a.resolveRegistry(names)
 	if err != nil {
-		return naming.Naming{}, nil, err
+		return naming.Naming{}, nil, nil, err
 	}
-	return names, reg, nil
+	return names, reg, resolved, nil
 }
 
 // flagRegistry is the registry of a command that reads no project: it

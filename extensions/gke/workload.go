@@ -1,0 +1,829 @@
+package gke
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/parable-work/superschematic/extensions/gcp"
+	"github.com/parable-work/superschematic/extensions/kubernetes"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
+)
+
+const (
+	defaultContainerPort = 8080
+	servicePort          = 80
+	defaultReplicas      = 1
+	defaultCPU           = "250m"
+	defaultMemory        = "256Mi"
+	readinessPath        = "/readyz"
+	livenessPath         = "/healthz"
+	secretKey            = "value"
+	tokenLifetime        = 600
+	callsTokenDir        = "/var/run/secrets/superschematic.dev/calls"
+
+	nameLabel      = "app.kubernetes.io/name"
+	partOfLabel    = "app.kubernetes.io/part-of"
+	managedByLabel = "app.kubernetes.io/managed-by"
+	managedBy      = "superschematic"
+)
+
+func kebab(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + ('a' - 'A'))
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func workloadResourceName(ctx registry.PlatformContext) any {
+	return resname.Suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
+}
+
+func containerPortOf(d ir.ResolvedDeployable) int {
+	if f, ok := d.Settings["port"].(float64); ok && f >= 1 {
+		return int(f)
+	}
+	if i, ok := d.Settings["port"].(int); ok && i >= 1 {
+		return i
+	}
+	return defaultContainerPort
+}
+
+func serviceAddress(ctx registry.PlatformContext) any {
+	v := valuesOf(ctx.Environment)
+	return resname.Join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain)
+}
+
+func publicAddress(ctx registry.PlatformContext) any {
+	d := ctx.Deployable
+	if !d.Exposed {
+		return nil
+	}
+	if host := hostnameOf(ctx.Environment, d); host != nil {
+		return resname.Join("https://", host)
+	}
+	return nil
+}
+
+func appAddress(ctx registry.PlatformContext) any {
+	if app := ctx.Deployable.App; app == nil || !app.Enabled || !app.IsHTTP() {
+		return nil
+	}
+	return serviceAddress(ctx)
+}
+
+func appPublicAddress(ctx registry.PlatformContext) any {
+	if app := ctx.Deployable.App; app == nil || !app.Enabled || !app.IsHTTP() {
+		return nil
+	}
+	return publicAddress(ctx)
+}
+
+func hostnameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	if h, ok := d.Settings["hostname"].(string); ok && h != "" {
+		return h
+	}
+	if env.Domain != "" {
+		return resname.Join(d.ResourceName, ".", env.Domain)
+	}
+	return nil
+}
+
+// gsaID computes a stable, <=30-char GCP ServiceAccount accountId for Workload Identity.
+func gsaID(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	base := kebab(env.Stack) + "-" + kebab(d.Name)
+	if len(base) > 24 {
+		base = base[:24]
+		base = strings.TrimRight(base, "-")
+	}
+	return resname.Suffixed(env, base, "-")
+}
+
+func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
+	out := map[string]any{
+		nameLabel:      d.ResourceName,
+		partOfLabel:    kebab(env.Stack),
+		managedByLabel: managedBy,
+	}
+	if extra, ok := d.Settings["podLabels"].(map[string]any); ok {
+		for _, k := range slices.Sorted(maps.Keys(extra)) {
+			out[k] = extra[k]
+		}
+	}
+	return out
+}
+
+func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, name any) map[string]any {
+	return map[string]any{
+		"name":      name,
+		"namespace": v.namespace,
+		"labels": map[string]any{
+			nameLabel:      d.ResourceName,
+			partOfLabel:    kebab(env.Stack),
+			managedByLabel: managedBy,
+		},
+	}
+}
+
+func selectorOf(d ir.ResolvedDeployable) map[string]any {
+	return map[string]any{nameLabel: d.ResourceName}
+}
+
+func settingString(m map[string]any, key, def string) string {
+	if s, ok := m[key].(string); ok && s != "" {
+		return s
+	}
+	return def
+}
+
+func secretName(stack, secret string) string {
+	return kebab(stack) + "-" + kebab(secret)
+}
+
+type gkePod struct {
+	metadata  map[string]any
+	spec      map[string]any
+	container map[string]any
+}
+
+func (p gkePod) template() map[string]any {
+	return map[string]any{"metadata": p.metadata, "spec": p.spec}
+}
+
+func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gkePod, error) {
+	d := ctx.Deployable
+	env := ctx.Environment
+	v := valuesOf(env)
+
+	var out registry.Lowered
+	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
+
+	// 1. GCP Service Account + Workload Identity binding + annotated KSA.
+	gsaNodeID := d.Name + ".gsa"
+	gsaAccountID := gsaID(env, d)
+	add(&ir.Resource{
+		ID:    gsaNodeID,
+		Type:  "gcp:serviceaccount/account:Account",
+		Phase: ir.PhaseInfrastructure,
+		Properties: map[string]any{
+			"project":     v.project,
+			"accountId":   gsaAccountID,
+			"displayName": fmt.Sprintf("%s %s (%s)", env.Stack, d.Name, env.Name),
+		},
+	})
+	add(&ir.Resource{
+		ID:    d.Name + ".workload-identity",
+		Type:  gcp.TypeServiceAccountIAMMember,
+		Phase: ir.PhaseInfrastructure,
+		Properties: map[string]any{
+			"serviceAccountId": ir.Output{Resource: gsaNodeID, Name: "name"},
+			"role":             "roles/iam.workloadIdentityUser",
+			"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", d.ResourceName, "]"),
+		},
+	})
+
+	ksaNodeID := d.Name + ".account"
+	ksaMeta := metadataOf(env, v, d, d.ResourceName)
+	ksaAnn := map[string]any{
+		"iam.gke.io/gcp-service-account": ir.Output{Resource: gsaNodeID, Name: "email"},
+	}
+	if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
+		for _, k := range slices.Sorted(maps.Keys(extra)) {
+			ksaAnn[k] = extra[k]
+		}
+	}
+	ksaMeta["annotations"] = ksaAnn
+	add(&ir.Resource{
+		ID:         ksaNodeID,
+		Type:       kubernetes.TypeServiceAccount,
+		Phase:      ir.PhaseInfrastructure,
+		Properties: map[string]any{"metadata": ksaMeta},
+	})
+
+	// 2. Scoped K8s RBAC (Role + RoleBinding, optional ClusterRole + ClusterRoleBinding).
+	if rawRules, ok := d.Settings["rbac"].([]any); ok && len(rawRules) > 0 {
+		roleName := resname.Join(d.ResourceName, "-role")
+		add(
+			&ir.Resource{
+				ID:    d.Name + ".role",
+				Type:  TypeRole,
+				Phase: ir.PhaseInfrastructure,
+				Properties: map[string]any{
+					"metadata": metadataOf(env, v, d, roleName),
+					"rules":    rawRules,
+				},
+			},
+			&ir.Resource{
+				ID:        d.Name + ".rolebinding",
+				Type:      TypeRoleBinding,
+				Phase:     ir.PhaseInfrastructure,
+				DependsOn: []string{ksaNodeID, d.Name + ".role"},
+				Properties: map[string]any{
+					"metadata": metadataOf(env, v, d, roleName),
+					"subjects": []any{map[string]any{
+						"kind":      "ServiceAccount",
+						"name":      ir.Output{Resource: ksaNodeID, Name: "metadata.name"},
+						"namespace": v.namespace,
+					}},
+					"roleRef": map[string]any{
+						"apiGroup": "rbac.authorization.k8s.io",
+						"kind":     "Role",
+						"name":     roleName,
+					},
+				},
+			},
+		)
+	}
+	if rawClusterRules, ok := d.Settings["clusterRbac"].([]any); ok && len(rawClusterRules) > 0 {
+		crName := resname.Join(v.namespace, "-", d.ResourceName, "-cluster-role")
+		add(
+			&ir.Resource{
+				ID:    d.Name + ".clusterrole",
+				Type:  TypeClusterRole,
+				Phase: ir.PhaseInfrastructure,
+				Properties: map[string]any{
+					"metadata": map[string]any{
+						"name": crName,
+						"labels": map[string]any{
+							nameLabel:      d.ResourceName,
+							partOfLabel:    kebab(env.Stack),
+							managedByLabel: managedBy,
+						},
+					},
+					"rules": rawClusterRules,
+				},
+			},
+			&ir.Resource{
+				ID:        d.Name + ".clusterrolebinding",
+				Type:      TypeClusterRoleBinding,
+				Phase:     ir.PhaseInfrastructure,
+				DependsOn: []string{ksaNodeID, d.Name + ".clusterrole"},
+				Properties: map[string]any{
+					"metadata": map[string]any{
+						"name": crName,
+						"labels": map[string]any{
+							nameLabel:      d.ResourceName,
+							partOfLabel:    kebab(env.Stack),
+							managedByLabel: managedBy,
+						},
+					},
+					"subjects": []any{map[string]any{
+						"kind":      "ServiceAccount",
+						"name":      ir.Output{Resource: ksaNodeID, Name: "metadata.name"},
+						"namespace": v.namespace,
+					}},
+					"roleRef": map[string]any{
+						"apiGroup": "rbac.authorization.k8s.io",
+						"kind":     "ClusterRole",
+						"name":     crName,
+					},
+				},
+			},
+		)
+	}
+
+	// 3. Env bindings + Cloud SQL Auth Proxy instance detection.
+	envs := slices.Clone(baseEnv)
+	var cloudSQLInstances []any
+	verifiesCallers := false
+	for _, b := range d.Bindings {
+		switch b.Source {
+		case ir.BindingLiteral, ir.BindingPeer:
+			envs = append(envs, map[string]any{"name": b.Field, "value": fmt.Sprint(b.Value)})
+		case ir.BindingParameter:
+			envs = append(envs, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
+		case ir.BindingSecret:
+			envs = append(envs, map[string]any{"name": b.Field, "valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": secretName(env.Stack, b.Secret), "key": secretKey},
+			}})
+		case ir.BindingDerived:
+			verifiesCallers = verifiesCallers || b.CallersOf != ""
+			vars, err := ir.DerivedVariables(b.Field, b.Value)
+			if err != nil {
+				return registry.Lowered{}, gkePod{}, fmt.Errorf("binding %s: %w", b.Field, err)
+			}
+			for _, variable := range vars {
+				if variable.Secret {
+					secNodeID := d.Name + ".secret." + strings.ToLower(variable.Name)
+					secName := resname.Join(d.ResourceName, "-", kebab(variable.Name))
+					add(&ir.Resource{
+						ID:    secNodeID,
+						Type:  kubernetes.TypeSecret,
+						Phase: ir.PhaseInfrastructure,
+						Properties: map[string]any{
+							"metadata":   metadataOf(env, v, d, secName),
+							"stringData": map[string]any{secretKey: variable.Value},
+						},
+					})
+					envs = append(envs, map[string]any{"name": variable.Name, "valueFrom": map[string]any{
+						"secretKeyRef": map[string]any{"name": ir.Output{Resource: secNodeID, Name: "metadata.name"}, "key": secretKey},
+					}})
+					continue
+				}
+				envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
+			}
+			if inst := extractCloudSQLInstance(b.Value); inst != nil {
+				cloudSQLInstances = append(cloudSQLInstances, inst)
+			}
+		}
+	}
+
+	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
+	img := v.imageRepository + "/" + kebab(d.Name)
+	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
+		img = d.Prebuilt.Image
+	}
+	readOnlyRootFS := true
+	if ro, ok := d.Settings["readOnlyRootFilesystem"].(bool); ok {
+		readOnlyRootFS = ro
+	}
+	cpuReq := settingString(d.Settings, "cpu", defaultCPU)
+	memReq := settingString(d.Settings, "memory", defaultMemory)
+	limits := map[string]any{"memory": settingString(d.Settings, "memoryLimit", memReq)}
+	if cpuLim, ok := d.Settings["cpuLimit"].(string); ok && cpuLim != "" {
+		limits["cpu"] = cpuLim
+	}
+	container := map[string]any{
+		"name":  kebab(d.Name),
+		"image": img,
+		"resources": map[string]any{
+			"requests": map[string]any{"cpu": cpuReq, "memory": memReq},
+			"limits":   limits,
+		},
+		"securityContext": map[string]any{
+			"allowPrivilegeEscalation": false,
+			"readOnlyRootFilesystem":   readOnlyRootFS,
+			"capabilities":             map[string]any{"drop": []any{"ALL"}},
+		},
+	}
+	if d.Prebuilt != nil && len(d.Prebuilt.Command) > 0 {
+		cmds := make([]any, len(d.Prebuilt.Command))
+		for i, c := range d.Prebuilt.Command {
+			cmds[i] = c
+		}
+		container["command"] = cmds
+	}
+	if d.Prebuilt != nil && len(d.Prebuilt.Args) > 0 {
+		args := make([]any, len(d.Prebuilt.Args))
+		for i, a := range d.Prebuilt.Args {
+			args[i] = a
+		}
+		container["args"] = args
+	}
+	if len(envs) > 0 {
+		container["env"] = envs
+	}
+
+	containers := []any{container}
+	var volumes []any
+	var mounts []any
+
+	// Projected tokens for in-cluster service-to-service calls.
+	for _, b := range d.Bindings {
+		if b.Source != ir.BindingDerived || b.Edge == "" {
+			continue
+		}
+		m, ok := b.Value.(map[string]any)
+		if !ok {
+			continue
+		}
+		cred, ok := m["credential"].(map[string]any)
+		if !ok {
+			continue
+		}
+		tokFile, _ := cred["tokenFile"].(string)
+		urlVal := m["url"]
+		if tokFile == "" || urlVal == nil {
+			continue
+		}
+		dir := strings.TrimSuffix(tokFile, "/token")
+		slug := kebab(strings.TrimPrefix(dir, callsTokenDir+"/"))
+		volName := "call-token-" + slug
+		volumes = append(volumes, map[string]any{
+			"name": volName,
+			"projected": map[string]any{
+				"sources": []any{map[string]any{
+					"serviceAccountToken": map[string]any{
+						"audience":          urlVal,
+						"expirationSeconds": tokenLifetime,
+						"path":              "token",
+					},
+				}},
+			},
+		})
+		mounts = append(mounts, map[string]any{
+			"name":      volName,
+			"mountPath": dir,
+			"readOnly":  true,
+		})
+	}
+
+	// Cloud SQL Auth Proxy sidecar when cloudSqlMode == "proxy".
+	if len(cloudSQLInstances) > 0 && v.cloudSqlMode == "proxy" {
+		volumes = append(volumes, map[string]any{
+			"name":     "cloudsql",
+			"emptyDir": map[string]any{},
+		})
+		mounts = append(mounts, map[string]any{
+			"name":      "cloudsql",
+			"mountPath": "/cloudsql",
+		})
+		proxyArgs := []any{"--auto-iam-authn", "--structured-logs", "--unix-socket=/cloudsql"}
+		proxyArgs = append(proxyArgs, cloudSQLInstances...)
+		containers = append(containers, map[string]any{
+			"name":  "cloud-sql-proxy",
+			"image": v.cloudSqlProxyImage,
+			"args":  proxyArgs,
+			"securityContext": map[string]any{
+				"allowPrivilegeEscalation": false,
+				"readOnlyRootFilesystem":   true,
+				"runAsNonRoot":             true,
+				"capabilities":             map[string]any{"drop": []any{"ALL"}},
+			},
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": "50m", "memory": "64Mi"},
+				"limits":   map[string]any{"memory": "128Mi"},
+			},
+			"volumeMounts": []any{map[string]any{"name": "cloudsql", "mountPath": "/cloudsql"}},
+		})
+	}
+	if len(mounts) > 0 {
+		container["volumeMounts"] = mounts
+	}
+
+	spec := map[string]any{
+		"serviceAccountName": ir.Output{Resource: ksaNodeID, Name: "metadata.name"},
+		"securityContext": map[string]any{
+			"runAsNonRoot":   true,
+			"runAsUser":      65532,
+			"runAsGroup":     65532,
+			"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+		},
+		"containers": containers,
+	}
+	if len(volumes) > 0 {
+		spec["volumes"] = volumes
+	}
+	rbacList, _ := d.Settings["rbac"].([]any)
+	clusterRbacList, _ := d.Settings["clusterRbac"].([]any)
+	if verifiesCallers || len(rbacList) > 0 || len(clusterRbacList) > 0 {
+		spec["automountServiceAccountToken"] = true
+	}
+	if rc, ok := d.Settings["runtimeClassName"].(string); ok && rc != "" {
+		spec["runtimeClassName"] = rc
+	}
+	if ns, ok := d.Settings["nodeSelector"].(map[string]any); ok && len(ns) > 0 {
+		spec["nodeSelector"] = ns
+	}
+	if tol, ok := d.Settings["tolerations"].([]any); ok && len(tol) > 0 {
+		spec["tolerations"] = tol
+	}
+
+	meta := map[string]any{"labels": labelsOf(env, d)}
+	return out, gkePod{metadata: meta, spec: spec, container: container}, nil
+}
+
+func extractCloudSQLInstance(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	cs, ok := m["cloudSql"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	return cs["instance"]
+}
+
+func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowered, error) {
+	d := ctx.Deployable
+	env := ctx.Environment
+	v := valuesOf(env)
+	port := containerPortOf(d)
+
+	out, p, err := lowerPod(ctx, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(port)}})
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
+
+	p.container["ports"] = []any{map[string]any{"name": "http", "containerPort": port, "protocol": "TCP"}}
+	if probePath != "" {
+		p.container["readinessProbe"] = map[string]any{
+			"httpGet":          map[string]any{"path": probePath, "port": "http"},
+			"periodSeconds":    5,
+			"timeoutSeconds":   4,
+			"failureThreshold": 2,
+		}
+		p.container["livenessProbe"] = map[string]any{
+			"httpGet":          map[string]any{"path": livenessPath, "port": "http"},
+			"periodSeconds":    15,
+			"timeoutSeconds":   4,
+			"failureThreshold": 3,
+		}
+	}
+
+	replicas := any(defaultReplicas)
+	if n, ok := d.Settings["replicas"]; ok {
+		replicas = n
+	} else if n, ok := d.Settings["minReplicas"]; ok {
+		replicas = n
+	}
+	add(&ir.Resource{
+		ID:   d.Name + ".deployment",
+		Type: kubernetes.TypeDeployment,
+		Properties: map[string]any{
+			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"spec": map[string]any{
+				"replicas": replicas,
+				"selector": map[string]any{"matchLabels": selectorOf(d)},
+				"template": p.template(),
+			},
+		},
+	})
+
+	// Optional HPA when minReplicas or maxReplicas is configured.
+	if maxR, hasMax := d.Settings["maxReplicas"]; hasMax {
+		minR := any(1)
+		if m, ok := d.Settings["minReplicas"]; ok {
+			minR = m
+		}
+		cpuTarget := any(70)
+		if c, ok := d.Settings["targetCPUUtilizationPercentage"]; ok {
+			cpuTarget = c
+		}
+		add(&ir.Resource{
+			ID:        d.Name + ".hpa",
+			Type:      TypeHPA,
+			DependsOn: []string{d.Name + ".deployment"},
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"spec": map[string]any{
+					"scaleTargetRef": map[string]any{
+						"apiVersion": "apps/v1",
+						"kind":       "Deployment",
+						"name":       d.ResourceName,
+					},
+					"minReplicas": minR,
+					"maxReplicas": maxR,
+					"metrics": []any{map[string]any{
+						"type": "Resource",
+						"resource": map[string]any{
+							"name": "cpu",
+							"target": map[string]any{
+								"type":               "Utilization",
+								"averageUtilization": cpuTarget,
+							},
+						},
+					}},
+				},
+			},
+		})
+	}
+
+	// Optional PDB when minAvailable is configured.
+	if minAvail, ok := d.Settings["minAvailable"]; ok {
+		add(&ir.Resource{
+			ID:   d.Name + ".pdb",
+			Type: TypePDB,
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"spec": map[string]any{
+					"minAvailable": minAvail,
+					"selector":     map[string]any{"matchLabels": selectorOf(d)},
+				},
+			},
+		})
+	}
+
+	// Service: ClusterIP when internal or behind GKE Gateway API; LoadBalancer only if exposed without Gateway.
+	svcType := "ClusterIP"
+	if d.Exposed && v.gateway == nil {
+		svcType = "LoadBalancer"
+	}
+	svcPorts := []any{map[string]any{"name": "http", "port": servicePort, "targetPort": "http", "protocol": "TCP"}}
+	if port != servicePort && port != defaultContainerPort {
+		svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("http-%d", port), "port": port, "targetPort": "http", "protocol": "TCP"})
+	}
+	add(&ir.Resource{
+		ID:   d.Name + ".service",
+		Type: kubernetes.TypeService,
+		Properties: map[string]any{
+			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"spec": map[string]any{
+				"type":     svcType,
+				"selector": selectorOf(d),
+				"ports":    svcPorts,
+			},
+		},
+	})
+
+	// NetworkPolicy: deny-by-default unless exposed (in-cluster callers add explicit rules).
+	ingress := []any{}
+	if d.Exposed {
+		ingress = []any{map[string]any{}}
+	}
+	add(&ir.Resource{
+		ID:    d.Name + ".ingress",
+		Type:  kubernetes.TypeNetworkPolicy,
+		Phase: ir.PhaseInfrastructure,
+		Properties: map[string]any{
+			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"spec": map[string]any{
+				"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+				"policyTypes": []any{"Ingress"},
+				"ingress":     ingress,
+			},
+		},
+	})
+
+	// GKE Gateway API HTTPRoute + HealthCheckPolicy when exposed with gateway configured.
+	if d.Exposed && v.gateway != nil {
+		parentRef := map[string]any{"name": v.gateway.name}
+		if v.gateway.namespace != "" {
+			parentRef["namespace"] = v.gateway.namespace
+		}
+		routeSpec := map[string]any{
+			"parentRefs": []any{parentRef},
+			"rules": []any{map[string]any{
+				"matches": []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/"}}},
+				"backendRefs": []any{map[string]any{
+					"name": d.ResourceName,
+					"port": servicePort,
+				}},
+			}},
+		}
+		if host := hostnameOf(env, d); host != nil {
+			routeSpec["hostnames"] = []any{host}
+		}
+		add(&ir.Resource{
+			ID:        d.Name + ".httproute",
+			Type:      TypeHTTPRoute,
+			Phase:     ir.PhaseExposure,
+			DependsOn: []string{d.Name + ".service"},
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, resname.Join(d.ResourceName, "-route")),
+				"spec":     routeSpec,
+			},
+		})
+		hcPath := livenessPath
+		if probePath != "" {
+			hcPath = probePath
+		}
+		add(&ir.Resource{
+			ID:        d.Name + ".healthcheck",
+			Type:      TypeHealthCheckPolicy,
+			Phase:     ir.PhaseExposure,
+			DependsOn: []string{d.Name + ".service"},
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, resname.Join(d.ResourceName, "-hc")),
+				"spec": map[string]any{
+					"default": map[string]any{
+						"checkIntervalSec":   10,
+						"timeoutSec":         5,
+						"healthyThreshold":   1,
+						"unhealthyThreshold": 3,
+						"config": map[string]any{
+							"type": "HTTP",
+							"httpHealthCheck": map[string]any{
+								"port":        port,
+								"requestPath": hcPath,
+							},
+						},
+					},
+					"targetRef": map[string]any{
+						"group": "",
+						"kind":  "Service",
+						"name":  d.ResourceName,
+					},
+				},
+			},
+		})
+	}
+
+	return out, nil
+}
+
+func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
+	return lowerServing(ctx, readinessPath)
+}
+
+func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
+	d := ctx.Deployable
+	if d.App == nil || !d.App.Enabled {
+		return registry.Lowered{}, nil
+	}
+	if !d.App.IsHTTP() {
+		return lowerBackgroundDeployment(ctx, any(defaultReplicas))
+	}
+	path := d.App.Readiness
+	if path == "" {
+		path = readinessPath
+	}
+	return lowerServing(ctx, path)
+}
+
+func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (registry.Lowered, error) {
+	d := ctx.Deployable
+	env := ctx.Environment
+	v := valuesOf(env)
+	out, p, err := lowerPod(ctx, nil)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	if n, ok := d.Settings["replicas"]; ok {
+		replicas = n
+	}
+	out.Resources = append(out.Resources,
+		&ir.Resource{
+			ID:   d.Name + ".deployment",
+			Type: kubernetes.TypeDeployment,
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"spec": map[string]any{
+					"replicas": replicas,
+					"selector": map[string]any{"matchLabels": selectorOf(d)},
+					"template": p.template(),
+				},
+			},
+		},
+		&ir.Resource{
+			ID:    d.Name + ".ingress",
+			Type:  kubernetes.TypeNetworkPolicy,
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"spec": map[string]any{
+					"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+					"policyTypes": []any{"Ingress"},
+					"ingress":     []any{},
+				},
+			},
+		},
+	)
+	return out, nil
+}
+
+func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
+	w := ctx.Deployable.Worker
+	if w == nil || w.Instances == 0 {
+		return registry.Lowered{}, nil
+	}
+	return lowerBackgroundDeployment(ctx, w.Instances)
+}
+
+func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
+	dr := ctx.Deployable.Deriver
+	if dr == nil || dr.Instances == 0 {
+		return registry.Lowered{}, nil
+	}
+	return lowerBackgroundDeployment(ctx, dr.Instances)
+}
+
+func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
+	d := ctx.Deployable
+	env := ctx.Environment
+	v := valuesOf(env)
+	if d.Job == nil {
+		return registry.Lowered{}, nil
+	}
+	out, p, err := lowerPod(ctx, nil)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	p.spec["restartPolicy"] = "OnFailure"
+	schedule := d.Job.Schedule
+	suspend := false
+	if schedule == "" {
+		schedule = "0 0 1 1 *"
+		suspend = true
+	}
+	out.Resources = append(out.Resources, &ir.Resource{
+		ID:   d.Name + ".cronjob",
+		Type: kubernetes.TypeCronJob,
+		Properties: map[string]any{
+			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"spec": map[string]any{
+				"schedule": schedule,
+				"suspend":  suspend,
+				"jobTemplate": map[string]any{
+					"spec": map[string]any{
+						"template": p.template(),
+					},
+				},
+			},
+		},
+	})
+	return out, nil
+}

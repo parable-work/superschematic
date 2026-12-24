@@ -143,6 +143,19 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 		p.images[server] = image
 		delete(p.contexts, server)
 	}
+	// Prebuilt images exported by an imported schema bundle satisfy their
+	// deployable directly without a local Dockerfile build unless --image
+	// overrides them.
+	for _, d := range s.env.Deployables {
+		if !runsImage(d) || d.Prebuilt == nil || d.Prebuilt.Image == "" {
+			continue
+		}
+		if _, ok := given[d.Name]; ok {
+			continue
+		}
+		p.images[d.Name] = d.Prebuilt.Image
+		delete(p.contexts, d.Name)
+	}
 	if src == nil {
 		return p, nil
 	}
@@ -150,6 +163,9 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 		// The deployable's target builds its image: a guest provider's
 		// for a deployable of a guest's (D63, issue #643).
 		if !runsImage(d) || s.targetOf(d.Name).Builder == nil {
+			continue
+		}
+		if d.Prebuilt != nil && d.Prebuilt.Image != "" {
 			continue
 		}
 		if _, ok := given[d.Name]; ok {

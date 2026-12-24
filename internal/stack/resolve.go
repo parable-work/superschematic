@@ -179,6 +179,17 @@ type resolver struct {
 	networks         map[string]*resolvedNetwork
 	disabledNetworks map[string]bool
 	nextForwardPort  map[string]int
+
+	// externalServices maps an API service name provided by `@environment({ uses })`
+	// to its external stack binding so collectMembers and deriveEdges treat it
+	// as an external target rather than deploying a second copy locally.
+	externalServices map[string]externalServiceRef
+}
+
+type externalServiceRef struct {
+	alias string
+	use   *ir.StackUse
+	ref   ir.ServiceRef
 }
 
 // deployable is one deployable while it is resolved.
@@ -202,6 +213,7 @@ type deployable struct {
 // settings are a deployable's settings merged over the environment chain.
 type settings struct {
 	platform string
+	dialect  string
 	values   map[string]any
 	env      map[string]ir.EnvValue
 	// envFrom names the environment that set each env key.
@@ -248,6 +260,7 @@ type effectiveEnv struct {
 	domain     string
 	dns        *ir.DNSPlacement
 	networks   map[string]*effectiveNetwork
+	uses       map[string]*ir.StackUse
 	parameters []string
 }
 
@@ -272,6 +285,7 @@ func (r *resolver) resolve() *ir.ResolvedEnvironment {
 	r.defaultWorkers()
 	r.defaultDerivers()
 	r.defaultApps()
+	r.resolvePrebuiltImages()
 	r.resolveImages()
 	r.applySettings()
 	r.disableDeployables()
@@ -382,7 +396,12 @@ func (r *resolver) resolveEnvironment() bool {
 		}
 		cur = parent
 	}
-	eff := effectiveEnv{chain: chain, values: map[string]any{}, networks: map[string]*effectiveNetwork{}}
+	eff := effectiveEnv{
+		chain:    chain,
+		values:   map[string]any{},
+		networks: map[string]*effectiveNetwork{},
+		uses:     map[string]*ir.StackUse{},
+	}
 	seenParams := map[string]bool{}
 	for _, e := range chain {
 		if e.Target != "" {
@@ -441,6 +460,37 @@ func (r *resolver) resolveEnvironment() bool {
 			}
 			seenParams[param] = true
 			eff.parameters = append(eff.parameters, param)
+		}
+		for _, alias := range slices.Sorted(maps.Keys(e.Uses)) {
+			u := e.Uses[alias]
+			if u == nil {
+				continue
+			}
+			copied := *u
+			copied.Services = slices.Clone(u.Services)
+			eff.uses[alias] = &copied
+		}
+	}
+	r.externalServices = map[string]externalServiceRef{}
+	for _, alias := range slices.Sorted(maps.Keys(eff.uses)) {
+		u := eff.uses[alias]
+		if !namePattern.MatchString(alias) {
+			r.fail(CodeInvalidStack, "environment %s uses alias %q must be letters, digits, hyphens and underscores", env.Name, alias)
+			continue
+		}
+		if u.URL == "" && (u.Stack == "" || u.Environment == "") {
+			r.fail(CodeInvalidStack, "environment %s uses.%s must set either url or both stack and environment", env.Name, alias)
+			continue
+		}
+		for _, svcRef := range u.Services {
+			if svcRef.Name == "" {
+				continue
+			}
+			if prev, dup := r.externalServices[svcRef.Name]; dup {
+				r.fail(CodeInvalidStack, "environment %s provides service %s in both uses.%s and uses.%s", env.Name, svcRef.Name, prev.alias, alias)
+				continue
+			}
+			r.externalServices[svcRef.Name] = externalServiceRef{alias: alias, use: u, ref: svcRef}
 		}
 	}
 	if eff.dns != nil && eff.domain == "" {
@@ -558,8 +608,11 @@ func (r *resolver) collectMembers() {
 		svc := r.services[queue[0]]
 		queue = queue[1:]
 		if svc.Kind == ir.SchemaKindSite {
-			// A site reaches the APIs it calls (D55).
+			// A site reaches the APIs it calls (D55), unless provided externally by `uses`.
 			for _, ref := range svc.Calls {
+				if _, ext := r.externalServices[ref.Name]; ext {
+					continue
+				}
 				if r.checkRef(fmt.Sprintf("site %s calls", svc.Name), ref, ir.SchemaKindAPI) {
 					add(ref.Name)
 				}
@@ -586,6 +639,9 @@ func (r *resolver) collectMembers() {
 			}
 		}
 		for _, ref := range svc.Calls {
+			if _, ext := r.externalServices[ref.Name]; ext {
+				continue
+			}
 			if r.checkRef(fmt.Sprintf("service %s calls", svc.Name), ref, ir.SchemaKindAPI) {
 				add(ref.Name)
 			}
@@ -829,6 +885,13 @@ func (r *resolver) applySettings() {
 			if entry.Platform != "" {
 				s.platform = entry.Platform
 			}
+			if entry.Dialect != "" {
+				if d.res.Kind != ir.DeployableDatabase {
+					r.fail(CodeInvalidSettings, "%s sets dialect on %s %s; only a database takes dialect", where, d.res.Kind, d.res.Name)
+					continue
+				}
+				s.dialect = entry.Dialect
+			}
 			for key, value := range entry.Values {
 				if s.values == nil {
 					s.values = map[string]any{}
@@ -993,7 +1056,11 @@ func (r *resolver) place() {
 			}
 			platformName = r.target.Platforms[res.Kind]
 			if res.Kind == ir.DeployableDatabase {
-				if p := r.target.DatabasePlatforms[r.firstDialectOf(res)]; p != "" {
+				prefDialect := d.settings.dialect
+				if prefDialect == "" {
+					prefDialect = r.firstDialectOf(res)
+				}
+				if p := r.target.DatabasePlatforms[prefDialect]; p != "" {
 					platformName = p
 				}
 			}
@@ -1150,6 +1217,24 @@ func (r *resolver) firstDialectOf(res *ir.ResolvedDeployable) string {
 }
 
 func (r *resolver) placeDatabase(d *deployable) {
+	if want := d.settings.dialect; want != "" {
+		if !slices.Contains(d.platform.Dialects, want) {
+			r.fail(CodeUnrealizable, "database %s requests dialect %s, and platform %s runs only %s", d.res.Name, want, d.platform.Name, strings.Join(d.platform.Dialects, ", "))
+			return
+		}
+		for _, ref := range d.res.Services {
+			dialects := r.services[ref.Name].Dialects
+			if len(dialects) == 0 {
+				dialects = []string{registry.SQLDialectPostgres}
+			}
+			if !slices.Contains(dialects, want) {
+				r.fail(CodeUnrealizable, "database %s requests dialect %s, but DB service %s declares only %s", d.res.Name, want, ref.Name, strings.Join(dialects, ", "))
+				return
+			}
+		}
+		d.res.Dialect = want
+		return
+	}
 	for _, dialect := range d.platform.Dialects {
 		supported := true
 		for _, ref := range d.res.Services {
@@ -1402,8 +1487,77 @@ func (r *resolver) output() *ir.ResolvedEnvironment {
 	for _, name := range slices.Sorted(maps.Keys(r.disabled)) {
 		out.Disabled = append(out.Disabled, r.disabled[name])
 	}
+	for _, alias := range slices.Sorted(maps.Keys(r.env.uses)) {
+		u := r.env.uses[alias]
+		out.ExternalStacks = append(out.ExternalStacks, &ir.ResolvedExternalStack{
+			Alias:       alias,
+			Stack:       u.Stack,
+			Environment: u.Environment,
+			Services:    slices.Clone(u.Services),
+			URL:         u.URL,
+			Audience:    u.Audience,
+		})
+	}
 	out.Secrets = r.secrets()
 	return out
+}
+
+// resolvePrebuiltImages attaches any digest-pinned prebuilt image artifact
+// exported by an imported service's bundle to each deployable that runs code.
+func (r *resolver) resolvePrebuiltImages() {
+	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
+		d := r.deployables[name]
+		if !d.res.Kind.RunsCode() {
+			continue
+		}
+		var (
+			apiName string
+			key     string
+		)
+		switch d.res.Kind {
+		case ir.DeployableServer:
+			if len(d.res.Services) == 1 {
+				apiName = d.res.Services[0].Name
+				key = "server"
+			}
+		case ir.DeployableJob:
+			if d.res.Job != nil {
+				apiName = d.res.Job.API
+				key = "job:" + d.res.Job.Name
+			}
+		case ir.DeployableWorker:
+			if d.res.Worker != nil {
+				apiName = d.res.Worker.API
+				key = "worker:" + d.res.Worker.Name
+			}
+		case ir.DeployableDeriver:
+			if d.res.Deriver != nil {
+				apiName = d.res.Deriver.API
+				key = "deriver:" + d.res.Deriver.Name
+			}
+		case ir.DeployableApp:
+			if d.res.App != nil {
+				apiName = d.res.App.API
+				key = "app:" + d.res.App.Name
+			}
+		}
+		if apiName == "" || key == "" {
+			continue
+		}
+		svc := r.services[apiName]
+		if svc == nil || len(svc.Artifacts) == 0 {
+			continue
+		}
+		art, ok := svc.Artifacts[key]
+		if !ok || art.Image == "" {
+			continue
+		}
+		d.res.Prebuilt = &ir.PrebuiltImage{
+			Image:   art.Image,
+			Command: slices.Clone(art.Command),
+			Args:    slices.Clone(art.Args),
+		}
+	}
 }
 
 // article is the indefinite article of a deployable kind's name: an app,
@@ -1434,6 +1588,12 @@ func cloneDeployable(d *ir.ResolvedDeployable) ir.ResolvedDeployable {
 		image := *d.Image
 		image.Packages = slices.Clone(d.Image.Packages)
 		c.Image = &image
+	}
+	if d.Prebuilt != nil {
+		pb := *d.Prebuilt
+		pb.Command = slices.Clone(d.Prebuilt.Command)
+		pb.Args = slices.Clone(d.Prebuilt.Args)
+		c.Prebuilt = &pb
 	}
 	if d.Job != nil {
 		job := *d.Job

@@ -1580,3 +1580,10 @@ outputs:
   shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
   shop-storefront.service.id: ${shop-storefront-service.id}
   shop-storefront.service.url: ${shop-storefront-service.url}
+  exports.service.shop-orders.address: ${Orders-service.uri}
+  exports.service.shop-api.address: ${shop-api-service.uri}
+  exports.service.shop-api.publicAddress: https://shop-api.staging.acme.dev
+  exports.service.shop-pricing.address: ${shop-pricing-service.url}
+  exports.service.shop-pricing.publicAddress: https://shop-pricing.staging.acme.dev
+  exports.service.shop-storefront.address: ${shop-storefront-service.url}
+  exports.service.shop-storefront.publicAddress: https://shop-storefront.staging.acme.dev

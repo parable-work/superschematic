@@ -922,3 +922,5 @@ outputs:
   orders-api.deployment.id: ${orders-api-deployment.id}
   orders-api.ingress.id: ${orders-api-ingress.id}
   orders-api.service.id: ${orders-api-service.id}
+  exports.service.catalog-api.address: http://catalog-api-pr${pr}.background-staging.svc.cluster.local
+  exports.service.orders-api.address: http://orders-api-pr${pr}.background-staging.svc.cluster.local

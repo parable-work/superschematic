@@ -96,6 +96,8 @@ kinds, decorators, documents, generators, auth providers and subcommands.`, name
 	root.AddCommand(newCheckCmd(a))
 	root.AddCommand(newBuildCmd(a))
 	root.AddCommand(newBuildAllCmd(a))
+	root.AddCommand(newExportCmd(a))
+	root.AddCommand(newImportCmd(a))
 	root.AddCommand(newMigrateCmd(a))
 	root.AddCommand(newQueriesCmd(a))
 	root.AddCommand(newJSONSchemaCmd(a))

@@ -189,11 +189,13 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 			continue
 		}
 		res := &ir.Resource{
-			ID:            src.ID,
-			Type:          src.Type,
-			Phase:         src.Phase,
-			Inherited:     src.Inherited,
-			Provider:      src.Provider,
+			ID:             src.ID,
+			Type:           src.Type,
+			Phase:          src.Phase,
+			Inherited:      src.Inherited,
+			ExternalStack:  src.ExternalStack,
+			ExternalOutput: src.ExternalOutput,
+			Provider:       src.Provider,
 			SecretOutputs: slices.Clone(src.SecretOutputs),
 			IgnoreChanges: slices.Clone(src.IgnoreChanges),
 			Expires:       src.Expires,
@@ -252,7 +254,7 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 }
 
 func sameResource(a, b *ir.Resource) bool {
-	if a.Type != b.Type || a.Phase != b.Phase || a.Inherited != b.Inherited || a.Provider != b.Provider || !slices.Equal(a.SecretOutputs, b.SecretOutputs) || !slices.Equal(a.DependsOn, b.DependsOn) {
+	if a.Type != b.Type || a.Phase != b.Phase || a.Inherited != b.Inherited || a.ExternalStack != b.ExternalStack || a.ExternalOutput != b.ExternalOutput || a.Provider != b.Provider || !slices.Equal(a.SecretOutputs, b.SecretOutputs) || !slices.Equal(a.DependsOn, b.DependsOn) {
 		return false
 	}
 	if a.Expires != b.Expires || !slices.Equal(a.IgnoreChanges, b.IgnoreChanges) || (a.ReplacedBy == nil) != (b.ReplacedBy == nil) || (a.ReplacedBy != nil && *a.ReplacedBy != *b.ReplacedBy) {
@@ -330,6 +332,12 @@ func (r *resolver) checkGraph(out *ir.ResolvedEnvironment) {
 			if !declaredConfigs[cfg] {
 				r.fail(CodeGraph, "resource %s references secret config key %s, which no platform credential declares", res.ID, cfg)
 			}
+		}
+		if res.ExternalStack != "" {
+			if _, ok := r.env.uses[res.ExternalStack]; !ok {
+				r.fail(CodeGraph, "resource %s references external stack %q, which environment %s does not declare in uses", res.ID, res.ExternalStack, r.envName())
+			}
+			continue
 		}
 		ok, err := r.reg.ValidateResource(res)
 		switch {

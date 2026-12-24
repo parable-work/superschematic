@@ -75,6 +75,8 @@ export type ServiceHandle<
   readonly __brand: "ServiceHandle";
   readonly name: string;
   readonly kind: K;
+  /** Optional import alias from [imports.<alias>] for a service owned by another repository. */
+  readonly import?: string;
   /** Phantom: carries C for the type checker and is never set. */
   readonly __config?: C;
   /** Phantom: carries J for the type checker and is never set. */
@@ -534,6 +536,8 @@ export type SchemaConfig = {
 export type ServiceDependencyRef = {
   readonly name: string;
   readonly kind: SchemaKindName;
+  /** Optional import alias from [imports.<alias>] for a service owned by another repository. */
+  readonly import?: string;
 };
 
 /**
@@ -614,11 +618,12 @@ export function service<
   W extends string = string,
   D extends string = string,
   A extends string = string
->(cfg: { readonly name: string; readonly kind: K }): ServiceHandle<`${K}`, C, J, W, D, A> {
+>(cfg: { readonly name: string; readonly kind: K; readonly import?: string }): ServiceHandle<`${K}`, C, J, W, D, A> {
   return {
     __brand: "ServiceHandle",
     name: cfg.name,
-    kind: cfg.kind as `${K}`
+    kind: cfg.kind as `${K}`,
+    ...(cfg.import !== undefined ? { import: cfg.import } : {})
   };
 }
 

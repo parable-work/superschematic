@@ -1,0 +1,92 @@
+// TypeScript target types for the GKE target (`extensions/gke`).
+// Importing "@superschematic/gke" augments `@superschematic/stack`'s Targets
+// interface with `gke` values and per-deployable settings.
+import "@superschematic/stack";
+
+export interface GkeRbacRule {
+  readonly apiGroups: readonly string[];
+  readonly resources: readonly string[];
+  readonly verbs: readonly string[];
+}
+
+export interface GkeToleration {
+  readonly key?: string;
+  readonly operator?: "Exists" | "Equal";
+  readonly value?: string;
+  readonly effect?: "NoSchedule" | "PreferNoSchedule" | "NoExecute";
+}
+
+export interface GkeGatewayConfig {
+  readonly name: string;
+  readonly namespace?: string;
+  readonly gatewayClassName?: string;
+}
+
+export interface GkeValues {
+  readonly project: string;
+  readonly region: string;
+  readonly cluster: string;
+  readonly namespace: string;
+  readonly imageRepository?: string;
+  readonly serviceAccountIssuer?: string;
+  readonly jwksUrl?: string;
+  readonly clusterDomain?: string;
+  readonly production?: boolean;
+  readonly mirrorImages?: boolean;
+  readonly cloudSqlMode?: "proxy" | "private-ip";
+  readonly cloudSqlProxyImage?: string;
+  readonly gateway?: GkeGatewayConfig;
+}
+
+export interface GkeBackgroundSettings {
+  readonly cpu?: string;
+  readonly cpuLimit?: string;
+  readonly memory?: string;
+  readonly memoryLimit?: string;
+  readonly runtimeClassName?: string;
+  readonly nodeSelector?: Readonly<Record<string, string>>;
+  readonly tolerations?: readonly GkeToleration[];
+  readonly readOnlyRootFilesystem?: boolean;
+  readonly serviceAccountAnnotations?: Readonly<Record<string, string>>;
+  readonly podLabels?: Readonly<Record<string, string>>;
+  readonly rbac?: readonly GkeRbacRule[];
+  readonly clusterRbac?: readonly GkeRbacRule[];
+}
+
+export interface GkeDeploymentSettings extends GkeBackgroundSettings {
+  readonly replicas?: number;
+  readonly minReplicas?: number;
+  readonly maxReplicas?: number;
+  readonly targetCPUUtilizationPercentage?: number;
+  readonly minAvailable?: number | string;
+  readonly port?: number;
+  readonly hostname?: string;
+}
+
+export interface GkeCloudSqlSettings {
+  readonly tier?: string;
+  readonly version?: string;
+  readonly diskSize?: number;
+  readonly highAvailability?: boolean;
+  readonly deletionProtection?: boolean;
+  readonly edition?: string;
+}
+
+export interface GkeTarget {
+  values: GkeValues;
+  server: GkeDeploymentSettings;
+  app: GkeDeploymentSettings;
+  worker: GkeBackgroundSettings;
+  job: GkeBackgroundSettings;
+  deriver: GkeBackgroundSettings;
+  database: GkeCloudSqlSettings;
+  bucket: { readonly location?: string; readonly retentionDays?: number };
+  memoryStore: { readonly nodeType?: string; readonly shardCount?: number; readonly replicaCount?: number };
+  site: Record<string, unknown>;
+}
+
+declare module "@superschematic/stack" {
+  interface Targets {
+    gke: GkeTarget;
+  }
+}

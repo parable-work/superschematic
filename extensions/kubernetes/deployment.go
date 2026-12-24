@@ -274,9 +274,13 @@ func lowerPod(ctx registry.PlatformContext, env []any) (registry.Lowered, pod, e
 		}
 	}
 
+	img := imageRepository(v, stackEnv.Stack, d.Name)
+	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
+		img = d.Prebuilt.Image
+	}
 	container := map[string]any{
 		"name":  string(d.Kind),
-		"image": imageRepository(v, stackEnv.Stack, d.Name),
+		"image": img,
 		"resources": map[string]any{
 			"requests": map[string]any{
 				"cpu":    settingString(d.Settings, "cpu", defaultCPU),
@@ -284,6 +288,20 @@ func lowerPod(ctx registry.PlatformContext, env []any) (registry.Lowered, pod, e
 			},
 			"limits": map[string]any{"memory": settingString(d.Settings, "memory", defaultMemory)},
 		},
+	}
+	if d.Prebuilt != nil && len(d.Prebuilt.Command) > 0 {
+		cmds := make([]any, len(d.Prebuilt.Command))
+		for i, c := range d.Prebuilt.Command {
+			cmds[i] = c
+		}
+		container["command"] = cmds
+	}
+	if d.Prebuilt != nil && len(d.Prebuilt.Args) > 0 {
+		args := make([]any, len(d.Prebuilt.Args))
+		for i, a := range d.Prebuilt.Args {
+			args[i] = a
+		}
+		container["args"] = args
 	}
 	if len(envs) > 0 {
 		container["env"] = envs

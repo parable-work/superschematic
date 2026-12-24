@@ -366,3 +366,6 @@ outputs:
   shop-storefront.version.id: ${shop-storefront-version.id}
   shop-storefront.worker.id: ${shop-storefront-worker.id}
   shop-storefront.worker.name: ${shop-storefront-worker.name}
+  exports.service.shop-pricing.address: https://calls-stack-preview-shop-pricing-pr${pr}
+  exports.service.shop-storefront.address: https://calls-stack-preview-shop-storefront-pr${pr}
+  exports.service.shop-storefront.publicAddress: https://calls-stack-preview-shop-storefront-pr${pr}.acme.workers.dev

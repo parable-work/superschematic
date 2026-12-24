@@ -44,6 +44,11 @@ type buildServiceOptions struct {
 	// build sets it.
 	LoadDependencyConfig func(name string) (*schemaconfig.SchemaConfig, error)
 
+	// DependencyFieldNames is generator.Options.DependencyFieldNames: returns
+	// per-service [derived_fields] for imported prebuilt binaries.
+	DependencyFieldNames func(name string) *ir.DerivedFieldNames
+	DependencyArtifacts  func(name string) map[string]ir.PrebuiltImage
+
 	// APILanguage, when set, replaces the loaded config's
 	// outputs.api.language (build --api-language).
 	APILanguage string
@@ -238,6 +243,8 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 
 			DependencyConfig:     opts.DependencyConfig,
 			LoadDependencyConfig: opts.LoadDependencyConfig,
+			DependencyFieldNames: opts.DependencyFieldNames,
+			DependencyArtifacts:  opts.DependencyArtifacts,
 			Stage:                opts.Stage,
 			ImplementationRoot:   opts.ImplementationRoot,
 			ForceWorkersBundles:  opts.ForceWorkersBundles,

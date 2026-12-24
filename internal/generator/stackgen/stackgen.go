@@ -107,62 +107,74 @@ func Services(c registry.GenerateContext, st *ir.Stack) ([]stack.Service, error)
 		return nil, fmt.Errorf("stack %s: the build reads no service configs (Options.LoadDependencyConfig)", st.Name)
 	}
 	seen := map[string]bool{}
-	var queue []string
-	reach := func(refs ...ir.ServiceRef) {
+	type queueItem struct {
+		name        string
+		importAlias string
+	}
+	var queue []queueItem
+	reach := func(defaultImport string, refs ...ir.ServiceRef) {
 		for _, ref := range refs {
 			if ref.Name != "" && !seen[ref.Name] {
 				seen[ref.Name] = true
-				queue = append(queue, ref.Name)
+				alias := ref.Import
+				if alias == "" {
+					alias = defaultImport
+				}
+				queue = append(queue, queueItem{name: ref.Name, importAlias: alias})
 			}
 		}
 	}
-	reach(st.Deploy...)
+	reach("", st.Deploy...)
 	for _, decl := range st.Deployables {
 		if decl != nil {
-			reach(decl.Serves...)
-			reach(decl.Hosts...)
+			reach("", decl.Serves...)
+			reach("", decl.Hosts...)
 		}
 	}
 	var services []stack.Service
 	for len(queue) > 0 {
-		name := queue[0]
+		item := queue[0]
 		queue = queue[1:]
-		svc, err := loadService(c, name)
+		svc, err := loadService(c, item.name, item.importAlias)
 		if err != nil {
-			return nil, fmt.Errorf("stack %s: service %s: %w", st.Name, name, err)
+			return nil, fmt.Errorf("stack %s: service %s: %w", st.Name, item.name, err)
 		}
 		services = append(services, svc)
 		if svc.Kind == ir.SchemaKindSite {
 			// A site reaches the APIs it calls (D55).
-			reach(svc.Calls...)
+			reach(item.importAlias, svc.Calls...)
 			continue
 		}
 		if svc.Kind != ir.SchemaKindAPI {
 			continue
 		}
 		if svc.AuthDB != nil {
-			reach(*svc.AuthDB)
+			reach(item.importAlias, *svc.AuthDB)
 		}
 		for _, dep := range svc.Dependencies {
 			if dep.Kind == ir.SchemaKindDB {
-				reach(dep)
+				reach(item.importAlias, dep)
 			}
 		}
-		reach(svc.Calls...)
-		reach(svc.Buckets...)
-		reach(svc.MemoryStores...)
+		reach(item.importAlias, svc.Calls...)
+		reach(item.importAlias, svc.Buckets...)
+		reach(item.importAlias, svc.MemoryStores...)
 	}
 	return services, nil
 }
 
 // loadService loads one service's IR, config and imported schemas and reads
 // its facts.
-func loadService(c registry.GenerateContext, name string) (stack.Service, error) {
-	schema, err := c.LoadDependency(name)
+func loadService(c registry.GenerateContext, name, importAlias string) (stack.Service, error) {
+	lookupKey := name
+	if importAlias != "" {
+		lookupKey = importAlias + ":" + name
+	}
+	schema, err := c.LoadDependency(lookupKey)
 	if err != nil {
 		return stack.Service{}, err
 	}
-	cfg, err := c.Options.LoadDependencyConfig(name)
+	cfg, err := c.Options.LoadDependencyConfig(lookupKey)
 	if err != nil {
 		return stack.Service{}, err
 	}
@@ -177,7 +189,11 @@ func loadService(c registry.GenerateContext, name string) (stack.Service, error)
 			if imported[dep] != nil {
 				continue
 			}
-			depSchema, err := c.LoadDependency(dep)
+			depKey := dep
+			if importAlias != "" {
+				depKey = importAlias + ":" + dep
+			}
+			depSchema, err := c.LoadDependency(depKey)
 			if err != nil {
 				return stack.Service{}, fmt.Errorf("load %s, whose types it imports: %w", dep, err)
 			}
@@ -190,6 +206,13 @@ func loadService(c registry.GenerateContext, name string) (stack.Service, error)
 	svc, err := Service(schema, outputs, imported)
 	if err != nil {
 		return stack.Service{}, err
+	}
+	svc.Import = importAlias
+	if c.Options.DependencyFieldNames != nil {
+		svc.FieldNames = c.Options.DependencyFieldNames(lookupKey)
+	}
+	if c.Options.DependencyArtifacts != nil {
+		svc.Artifacts = c.Options.DependencyArtifacts(lookupKey)
 	}
 	if schema.Kind == ir.SchemaKindAPI {
 		if svc.Identity, err = declaresUserModel(c, schema, cfg.Public); err != nil {
