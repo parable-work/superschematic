@@ -335,6 +335,10 @@ name = "identity_role_review"
 required-features = ["server", "identity-sqlite"]
 
 [[test]]
+name = "identity_tenancy"
+required-features = ["server", "identity-sqlite"]
+
+[[test]]
 name = "oauth_parity"
 required-features = ["identity"]
 
