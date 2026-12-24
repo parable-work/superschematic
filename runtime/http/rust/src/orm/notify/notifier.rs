@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::super::parties::identity_lapsed;
+use super::super::parties::identity_lapsed_as;
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::store::{
@@ -799,13 +799,13 @@ impl Notifier {
         &self.inner.dispatch
     }
 
-    /// The repositories over `client` as the system, which reads every
-    /// row, with the keys of the encrypted fields.
+    /// The repositories over `client` as the system in the task's tenant
+    /// (#923), with the keys of the encrypted fields.
     pub(super) fn sys<'c, C: PgClient>(
         &'c self,
         client: Db<'c, C>,
     ) -> Result<StoreRepositories<'c, C>> {
-        let mut repositories = client.repositories(self.inner.definition)?.as_system();
+        let mut repositories = client.repositories(self.inner.definition)?.system_of_task();
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
         }
@@ -813,7 +813,7 @@ impl Notifier {
     }
 
     /// The repositories over `client` as `reader`, keeping to what it
-    /// reads (D156).
+    /// reads (D156), in the task's tenant (#923).
     pub(super) fn as_reader<'c, C: PgClient>(
         &'c self,
         client: Db<'c, C>,
@@ -822,7 +822,8 @@ impl Notifier {
         let mut repositories = client
             .repositories(self.inner.definition)?
             .acting(Some(reader.subject.clone()))
-            .with_access(AccessCaller::of(Some(reader)));
+            .with_access(AccessCaller::of(Some(reader)))
+            .in_tenant_of_task();
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
         }
@@ -867,7 +868,8 @@ impl Notifier {
         }
     }
 
-    /// The row `key` of `table`, read as the system.
+    /// The row `key` of `table`, read as the system in the task's tenant
+    /// (#923): a tenant's row is gone to a task in no tenant.
     async fn row_of<C: PgClient>(
         &self,
         client: Db<'_, C>,
@@ -877,11 +879,15 @@ impl Notifier {
         let def = self.inner.definition.table(table)?;
         let mut filter = Values::new();
         filter.insert(def.key.clone(), eq(key));
-        Ok(self
+        match self
             .sys(client)?
             .table(table)?
             .find_one(Some(&filter), &FindOptions::default())
-            .await?)
+            .await
+        {
+            Err(Error::NoTenant(_)) => Ok(None),
+            found => Ok(found?),
+        }
     }
 
     // ---- channels ----
@@ -974,21 +980,19 @@ impl Notifier {
         tracing::warn!(slot = %channel.slot, kind = %channel.kind, detail = detail.unwrap_or_default(), "channel down");
         // One alert while it is down: an alert of the slot not within the
         // hour stands.
-        let client = self.store().client().await?;
         let hour_ago = self.now() - Duration::from_secs(3600);
         let mut filter = Values::new();
         filter.insert("eventKind".to_owned(), eq("channel.down"));
         filter.insert("subjectKey".to_owned(), eq(channel.slot.as_str()));
         filter.insert("createdAt".to_owned(), json!({ "gt": at_text(hour_ago) }));
-        let recent = self
-            .sys(client.db())?
+        let recent = in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.parts.inbox)?
             .find_one(Some(&filter), &FindOptions::default())
-            .await?;
+            .await?);
         if recent.is_some() {
             return Ok(());
         }
-        drop(client);
         let mut payload = Values::new();
         payload.insert("slot".to_owned(), json!(channel.slot));
         payload.insert("channel".to_owned(), json!(channel.kind));
@@ -1118,6 +1122,9 @@ impl Notifier {
                 let mut repositories =
                     super::super::sqlite::Repositories::new(connection, self.inner.definition)?
                         .as_system();
+                if let Some(tenant) = self.store().task_tenant()? {
+                    repositories = repositories.with_tenant(tenant);
+                }
                 if let Some(keys) = self.inner.tables.keys() {
                     repositories = repositories.with_keys(keys.as_ref());
                 }
@@ -1219,8 +1226,9 @@ impl Notifier {
         };
         let row = match self.raise_row(&input, false)? {
             Some((table, key)) => {
-                let client = self.store().client().await?;
-                self.row_of(client.db(), &table, &key).await?
+                in_task_tenant!(self.store(), |db, _tenant| self
+                    .row_of(db, &table, &key)
+                    .await?)
             }
             None => None,
         };
@@ -1488,7 +1496,7 @@ impl Notifier {
         let Some(def) = self.definition_of(Some(table)) else {
             return Ok(false);
         };
-        let mut repositories = match reader {
+        let repositories = match reader {
             Some(reader) => {
                 let principal = self.reader_in(client, reader).await?;
                 self.as_reader(client, &principal)?
@@ -1496,16 +1504,14 @@ impl Notifier {
             None => {
                 let mut repositories = client
                     .repositories(self.inner.definition)?
-                    .with_access(AccessCaller::anonymous());
+                    .with_access(AccessCaller::anonymous())
+                    .in_tenant_of_task();
                 if let Some(keys) = self.inner.tables.keys() {
                     repositories = repositories.with_keys(keys.as_ref());
                 }
                 repositories
             }
         };
-        if let Some(tenant) = self.store().task_tenant()? {
-            repositories = repositories.with_tenant(tenant);
-        }
         let mut filter = Values::new();
         filter.insert(def.key.clone(), eq(key));
         let found = match repositories.table(&def.name) {
@@ -2213,12 +2219,16 @@ impl Notifier {
         let def = self.inner.definition.table(table)?;
         let mut matching = route_filter.clone();
         matching.insert(def.key.clone(), eq(key.as_str()));
-        Ok(self
+        match self
             .sys(client)?
             .table(table)?
             .find_one(Some(&matching), &FindOptions::default())
-            .await?
-            .is_some())
+            .await
+        {
+            // A tenant's record is gone to a task in no tenant.
+            Err(Error::NoTenant(_)) => Ok(false),
+            found => Ok(found?.is_some()),
+        }
     }
 
     /// Routes the event by one route: a notice for each recipient who reads
@@ -2365,14 +2375,14 @@ impl Notifier {
             "revokedAt": { "isNull": true },
             "optedOutAt": { "isNull": true },
         }));
-        let rows = self
-            .sys(client)?
+        let sys = self.sys(client)?;
+        let rows = sys
             .table(identities)?
             .find_many(Some(&filter), &many(10))
             .await?
             .rows;
         for row in rows {
-            if !identity_lapsed(client, self.inner.definition, &row, self.now()).await? {
+            if !identity_lapsed_as(&sys, &row, self.now()).await? {
                 return Ok(Some(string(&row, "address")));
             }
         }
@@ -2465,12 +2475,34 @@ impl Notifier {
             .await?)
     }
 
+    async fn notice_in_tenant(&self, id: &str) -> Result<Option<Values>> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .notice_by_id(db, id)
+            .await?))
+    }
+
+    async fn delivery_in_tenant(&self, id: &str) -> Result<Option<Values>> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .delivery_by_id(db, id)
+            .await?))
+    }
+
+    async fn address_in_tenant(
+        &self,
+        recipient: &RecipientRef,
+        channel: &str,
+    ) -> Result<Option<String>> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .address_of(db, recipient, channel)
+            .await?))
+    }
+
     pub(super) async fn update_delivery(&self, id: &str, update: Values) -> Result<()> {
-        let client = self.store().client().await?;
-        self.sys(client.db())?
+        in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.parts.deliveries)?
             .update_one(&key(id), &update, &none())
-            .await?;
+            .await?);
         Ok(())
     }
 
@@ -2483,18 +2515,16 @@ impl Notifier {
     }
 
     async fn deliver(&self, id: &str) -> Result<()> {
-        let client = self.store().client().await?;
-        let Some(delivery) = self.delivery_by_id(client.db(), id).await? else {
+        let Some(delivery) = self.delivery_in_tenant(id).await? else {
             return Ok(());
         };
         if text(&delivery, "state") != Some("queued") {
             return Ok(());
         }
         let notice = match text(&delivery, "notice") {
-            Some(notice) => self.notice_by_id(client.db(), notice).await?,
+            Some(notice) => self.notice_in_tenant(notice).await?,
             None => None,
         };
-        drop(client);
         let now = at_text(self.now());
         if let Some(notice) = &notice {
             if matches!(text(notice, "state"), Some("acknowledged" | "done")) {
@@ -2516,12 +2546,10 @@ impl Notifier {
             if let (Some(table), Some(subject)) =
                 (text(notice, "subjectTable"), text(notice, "subjectKey"))
             {
-                let client = self.store().client().await?;
-                if !self
-                    .reads(client.db(), recipient, Some(table), Some(subject))
-                    .await?
+                if !in_task_tenant!(self.store(), |db, _tenant| self
+                    .reads(db, recipient, Some(table), Some(subject))
+                    .await?)
                 {
-                    drop(client);
                     return self
                         .update_delivery(id, obj(json!({ "state": "failed", "detail": "withheld", "failedAt": now, "endedAt": now })))
                         .await;
@@ -2535,10 +2563,7 @@ impl Notifier {
         }
         let address = match (text(&delivery, "address"), &recipient) {
             (Some(address), _) => Some(address.to_owned()),
-            (None, Some(recipient)) => {
-                let client = self.store().client().await?;
-                self.address_of(client.db(), recipient, &kind).await?
-            }
+            (None, Some(recipient)) => self.address_in_tenant(recipient, &kind).await?,
             (None, None) => None,
         };
         let Some(address) = address else {
@@ -2626,11 +2651,9 @@ impl Notifier {
     /// Delivers a notice's delivery, or one of no notice (a digest, an
     /// echo, a code) to the address it holds or its recipient's.
     async fn deliver_any(&self, id: &str) -> Result<()> {
-        let client = self.store().client().await?;
-        let Some(delivery) = self.delivery_by_id(client.db(), id).await? else {
+        let Some(delivery) = self.delivery_in_tenant(id).await? else {
             return Ok(());
         };
-        drop(client);
         if text(&delivery, "notice").is_some() {
             return self.deliver(id).await;
         }
@@ -2642,8 +2665,7 @@ impl Notifier {
         let address = match (text(&delivery, "address"), text(&delivery, "recipient")) {
             (Some(address), _) => Some(address.to_owned()),
             (None, Some(recipient)) => {
-                let client = self.store().client().await?;
-                self.address_of(client.db(), &RecipientRef::user(recipient), &kind)
+                self.address_in_tenant(&RecipientRef::user(recipient), &kind)
                     .await?
             }
             (None, None) => None,
@@ -2702,11 +2724,9 @@ impl Notifier {
     }
 
     async fn timeout(&self, id: &str) -> Result<()> {
-        let client = self.store().client().await?;
-        let Some(delivery) = self.delivery_by_id(client.db(), id).await? else {
+        let Some(delivery) = self.delivery_in_tenant(id).await? else {
             return Ok(());
         };
-        drop(client);
         if text(&delivery, "state") != Some("sent") {
             return Ok(());
         }
@@ -2816,27 +2836,28 @@ impl Notifier {
     }
 
     async fn digest(&self, recipient_id: &str) -> Result<()> {
-        let mut client = self.store().client().await?;
         let waiting = {
             let filter = obj(json!({
                 "recipient": { "eq": recipient_id },
                 "urgency": { "eq": DIGEST },
                 "digestedAt": { "isNull": true },
             }));
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(&self.inner.parts.inbox)?
                 .find_many(Some(&filter), &ordered(200, OrderBy::asc("reference")))
                 .await?
-                .rows
+                .rows)
         };
         let Some(first) = waiting.first() else {
             return Ok(());
         };
         let recipient = Self::recipient_of_notice(first);
-        let preference = self
-            .preference_of(client.db(), &recipient, "*", DIGEST)
-            .await?;
+        let preference = in_task_tenant!(self.store(), |db, _tenant| self
+            .preference_of(db, &recipient, "*", DIGEST)
+            .await?);
         let channel = Self::outward(&preference.channels).into_iter().next();
+        let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         let now = at_text(self.now());
         for notice in &waiting {
@@ -2936,14 +2957,13 @@ impl Notifier {
         let Some(subscriptions) = self.inner.parts.subscriptions.clone() else {
             return Ok(());
         };
-        let mut client = self.store().client().await?;
         let mut by_id = Values::new();
         by_id.insert("id".to_owned(), eq(id));
-        let Some(row) = self
-            .sys(client.db())?
+        let Some(row) = in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&subscriptions)?
             .find_one(Some(&by_id), &FindOptions::default())
-            .await?
+            .await?)
         else {
             return Ok(());
         };
@@ -2957,12 +2977,12 @@ impl Notifier {
             // is not in their brief.
             let reader = self.reader_of(&recipient).await?;
             let filter = row.get("filter").cloned().map(obj).unwrap_or_default();
-            let rows = self
-                .as_reader(client.db(), &reader)?
+            let rows = in_task_tenant!(self.store(), |db, _tenant| self
+                .as_reader(db, &reader)?
                 .table(&def.name)?
                 .find_many(Some(&filter), &many(50))
                 .await?
-                .rows;
+                .rows);
             let field = text(&row, "titleField").unwrap_or(&def.key).to_owned();
             lines = rows
                 .iter()
@@ -2973,6 +2993,7 @@ impl Notifier {
                 })
                 .collect();
         }
+        let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         for channel in Self::outward(&strings(row.get("channels")).unwrap_or_default()) {
             let address = self.address_of(tx.db(), &recipient, &channel).await?;
@@ -3048,23 +3069,29 @@ impl Notifier {
     }
 
     /// Deletes up to `limit` deliveries that ended past their retention,
-    /// and answers how many.
+    /// and answers how many: the task's tenant's, where they are a
+    /// tenant's (#923). With no tenant, row-level security shows a
+    /// Postgres client none of them.
     pub async fn prune(&self, limit: u32) -> Result<u64> {
-        let client = self.store().client().await?;
         let before = self.now() - Duration::from_secs(self.inner.retention_days * 86_400);
         let filter = obj(json!({ "endedAt": { "lt": at_text(before) } }));
-        let sys = self.sys(client.db())?;
-        let deliveries = sys.table(&self.inner.parts.deliveries)?;
-        let old = deliveries
-            .find_many(Some(&filter), &many(limit))
-            .await?
-            .rows;
-        for row in &old {
-            deliveries
-                .delete_one(&key(&string(row, "id")), &none())
-                .await?;
-        }
-        Ok(old.len() as u64)
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            let sys = match tenant {
+                Some(_) => self.sys(db)?,
+                None => self.sys(db)?.as_system(),
+            };
+            let deliveries = sys.table(&self.inner.parts.deliveries)?;
+            let old = deliveries
+                .find_many(Some(&filter), &many(limit))
+                .await?
+                .rows;
+            for row in &old {
+                deliveries
+                    .delete_one(&key(&string(row, "id")), &none())
+                    .await?;
+            }
+            old.len() as u64
+        }))
     }
 
     // ---- the inbox ----
@@ -3077,26 +3104,24 @@ impl Notifier {
         states: &[&str],
         limit: Option<u32>,
     ) -> Result<Vec<Values>> {
-        let client = self.store().client().await?;
         let mut filter = Values::new();
         filter.insert("recipient".to_owned(), eq(recipient.id.as_str()));
         if !states.is_empty() {
             filter.insert("state".to_owned(), json!({ "in": states }));
         }
-        Ok(self
-            .sys(client.db())?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.parts.inbox)?
             .find_many(
                 Some(&filter),
                 &ordered(limit.unwrap_or(50), OrderBy::desc("reference")),
             )
-            .await?
-            .rows)
+            .await?)
+        .rows)
     }
 
     async fn own_notice(&self, recipient: &RecipientRef, id: &str) -> Result<Values> {
-        let client = self.store().client().await?;
-        match self.notice_by_id(client.db(), id).await? {
+        match self.notice_in_tenant(id).await? {
             Some(notice) if same_id(&string(&notice, "recipient")) == same_id(&recipient.id) => {
                 Ok(notice)
             }
@@ -3108,15 +3133,15 @@ impl Notifier {
     pub async fn mark_read(&self, recipient: &RecipientRef, id: &str) -> Result<()> {
         let notice = self.own_notice(recipient, id).await?;
         if text(&notice, "state") == Some("unread") {
-            let client = self.store().client().await?;
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(&self.inner.parts.inbox)?
                 .update_one(
                     &key(&string(&notice, "id")),
                     &obj(json!({ "state": "read", "readAt": at_text(self.now()) })),
                     &none(),
                 )
-                .await?;
+                .await?);
         }
         Ok(())
     }
@@ -3198,7 +3223,6 @@ impl Notifier {
     /// code [`Notifier::start_verification`] sends, or entered by hand.
     pub async fn add_identity(&self, input: AddIdentity) -> Result<Values> {
         let identities = self.identities()?;
-        let client = self.store().client().await?;
         let trust = input.trust.unwrap_or_else(|| "unverified".to_owned());
         let mut row = obj(json!({
             "kind": input.kind,
@@ -3211,30 +3235,29 @@ impl Notifier {
         if trust == "entered" {
             row.insert("verifiedAt".to_owned(), at_text(self.now()));
         }
-        Ok(self
-            .sys(client.db())?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(identities)?
             .create_one(&row)
-            .await?)
+            .await?))
     }
 
     /// The identities a sender's address resolves through: verified or
     /// entered, not revoked.
     pub async fn resolve_sender(&self, kind: &str, address: &str) -> Result<Vec<Values>> {
         let identities = self.identities()?;
-        let client = self.store().client().await?;
         let filter = obj(json!({
             "kind": { "eq": kind },
             "address": { "eq": normalise_address(kind, address) },
             "trust": { "in": ["verified", "entered"] },
             "revokedAt": { "isNull": true },
         }));
-        Ok(self
-            .sys(client.db())?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(identities)?
             .find_many(Some(&filter), &many(10))
-            .await?
-            .rows)
+            .await?)
+        .rows)
     }
 
     /// Sends a message to an address on a channel kind with no notice: a
@@ -3242,9 +3265,8 @@ impl Notifier {
     /// channel of the kind is up, or the send fails.
     pub async fn send_direct(&self, input: SendDirect) -> Result<String> {
         let channel = self.channel_of_kind(&input.channel, None).await?;
-        let client = self.store().client().await?;
-        let row = self
-            .sys(client.db())?
+        let row = in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.parts.deliveries)?
             .create_one(&obj(json!({
                 "purpose": input.purpose.as_deref().unwrap_or("code"),
@@ -3254,8 +3276,7 @@ impl Notifier {
                 "attempt": 1,
                 "state": "queued",
             })))
-            .await?;
-        drop(client);
+            .await?);
         let id = string(&row, "id");
         let now = at_text(self.now());
         let Some(channel) = channel else {
@@ -3319,30 +3340,28 @@ impl Notifier {
     /// `reset` for a password reset (D81).
     pub async fn start_verification(&self, id: &str, purpose: &str) -> Result<()> {
         let identities = self.identities()?;
-        let client = self.store().client().await?;
         let mut by_id = Values::new();
         by_id.insert("id".to_owned(), eq(id));
-        let sys = self.sys(client.db())?;
-        let identity = sys
-            .table(identities)?
-            .find_one(Some(&by_id), &FindOptions::default())
-            .await?
-            .ok_or_else(|| refused("no such channel identity"))?;
         let code = random_code();
         let expires = self.now() + Duration::from_secs(CODE_TTL_SECONDS);
-        sys.table(identities)?
-            .update_one(
-                &key(id),
-                &obj(json!({
-                    "codeHash": code_hash(&code),
-                    "codePurpose": purpose,
-                    "codeExpiresAt": at_text(expires),
-                    "codeAttempts": 0,
-                })),
-                &none(),
-            )
-            .await?;
-        drop(client);
+        let pending = obj(json!({
+            "codeHash": code_hash(&code),
+            "codePurpose": purpose,
+            "codeExpiresAt": at_text(expires),
+            "codeAttempts": 0,
+        }));
+        let identity = in_task_tenant!(self.store(), |db, _tenant| {
+            let sys = self.sys(db)?;
+            let identity = sys
+                .table(identities)?
+                .find_one(Some(&by_id), &FindOptions::default())
+                .await?
+                .ok_or_else(|| refused("no such channel identity"))?;
+            sys.table(identities)?
+                .update_one(&key(id), &pending, &none())
+                .await?;
+            identity
+        });
         let reset = purpose == "reset";
         self.send_direct(SendDirect {
             channel: self.channel_kind_of_address(&string(&identity, "kind")),
@@ -3386,48 +3405,37 @@ impl Notifier {
         if wire_time::parse(expires).is_none_or(|at| at < self.now()) {
             return Ok(false);
         }
-        let client = self.store().client().await?;
-        let sys = self.sys(client.db())?;
         let id = key(&string(identity, "id"));
-        if hash != code_hash(code) {
-            let attempts = number(identity, "codeAttempts") + 1;
-            let update = if attempts >= CODE_ATTEMPTS {
-                obj(
-                    json!({ "codeHash": null, "codePurpose": null, "codeExpiresAt": null, "codeAttempts": attempts }),
-                )
-            } else {
-                obj(json!({ "codeAttempts": attempts }))
-            };
-            sys.table(identities)?
-                .update_one(&id, &update, &none())
-                .await?;
-            return Ok(false);
-        }
-        sys.table(identities)?
-            .update_one(
-                &id,
-                &obj(json!({
-                    "codeHash": null, "codePurpose": null, "codeExpiresAt": null, "codeAttempts": 0,
-                    "trust": "verified", "verifiedAt": at_text(self.now()),
-                })),
-                &none(),
-            )
-            .await?;
-        Ok(true)
+        let right = hash == code_hash(code);
+        let attempts = number(identity, "codeAttempts") + 1;
+        let update = obj(if right {
+            json!({
+                "codeHash": null, "codePurpose": null, "codeExpiresAt": null, "codeAttempts": 0,
+                "trust": "verified", "verifiedAt": at_text(self.now()),
+            })
+        } else if attempts >= CODE_ATTEMPTS {
+            json!({ "codeHash": null, "codePurpose": null, "codeExpiresAt": null, "codeAttempts": attempts })
+        } else {
+            json!({ "codeAttempts": attempts })
+        });
+        in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .table(identities)?
+            .update_one(&id, &update, &none())
+            .await?);
+        Ok(right)
     }
 
     /// Checks a code given in the app; answers whether it verified.
     pub async fn confirm_identity(&self, id: &str, code: &str) -> Result<bool> {
         let identities = self.identities()?;
-        let client = self.store().client().await?;
         let mut by_id = Values::new();
         by_id.insert("id".to_owned(), eq(id));
-        let identity = self
-            .sys(client.db())?
+        let identity = in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(identities)?
             .find_one(Some(&by_id), &FindOptions::default())
-            .await?;
-        drop(client);
+            .await?);
         match identity {
             Some(identity) => self.check_code(&identity, code, "verify").await,
             None => Ok(false),
@@ -3437,8 +3445,9 @@ impl Notifier {
     // ---- replies ----
 
     async fn trust_of(&self, channel: &str) -> Result<(String, Option<Vec<String>>)> {
-        let client = self.store().client().await?;
-        self.trust_of_on(client.db(), channel).await
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .trust_of_on(db, channel)
+            .await?))
     }
 
     pub(super) async fn trust_of_on<C: PgClient>(
@@ -3467,22 +3476,19 @@ impl Notifier {
     pub(super) async fn record<C: PgClient>(
         &self,
         client: Db<'_, C>,
-        values: Values,
+        values: &Values,
     ) -> Result<Option<String>> {
         let Some(replies) = &self.inner.parts.replies else {
             return Ok(None);
         };
-        let row = self
-            .sys(client)?
-            .table(replies)?
-            .create_one(&values)
-            .await?;
+        let row = self.sys(client)?.table(replies)?.create_one(values).await?;
         Ok(Some(string(&row, "id")))
     }
 
     async fn record_alone(&self, values: Values) -> Result<Option<String>> {
-        let client = self.store().client().await?;
-        self.record(client.db(), values).await
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .record(db, &values)
+            .await?))
     }
 
     pub(super) async fn echo(
@@ -3503,8 +3509,8 @@ impl Notifier {
                 return Ok::<_, NotifierError>(());
             }
             let row = {
-                let client = self.store().client().await?;
-                self.sys(client.db())?
+                in_task_tenant!(self.store(), |db, _tenant| self
+                    .sys(db)?
                     .table(&self.inner.parts.deliveries)?
                     .create_one(&obj(json!({
                         "purpose": "echo",
@@ -3515,7 +3521,7 @@ impl Notifier {
                         "attempt": 1,
                         "state": "queued",
                     })))
-                    .await?
+                    .await?)
             };
             let id = string(&row, "id");
             let message = OutboundMessage {
@@ -3640,6 +3646,7 @@ impl Notifier {
             .repositories(self.inner.definition)?
             .acting(super::super::routes::acting(Some(principal)))
             .with_access(AccessCaller::of(Some(principal)))
+            .in_tenant_of_task()
             .with_caller(Caller {
                 channel: (!channel.is_empty()).then(|| channel.to_owned()),
                 ..Caller::of(Some(principal))
@@ -3839,7 +3846,7 @@ impl Notifier {
                     "outcome": "done",
                     "undo": if action.undoable() { json!({ "data": data, "previous": notice.get("state") }) } else { Value::Null },
                 })));
-                self.record(tx.db(), values).await?
+                self.record(tx.db(), &values).await?
             };
             tx.commit().await?;
             Ok(reply)
@@ -3893,18 +3900,18 @@ impl Notifier {
         // An address with a code pending verifies by replying with it.
         if let (Some(table), true) = (&self.inner.parts.identities, looks_like_code(body)) {
             let pending = {
-                let client = self.store().client().await?;
                 let filter = obj(json!({
                     "kind": { "eq": address_kind },
                     "address": { "eq": address },
                     "codePurpose": { "eq": "verify" },
                     "revokedAt": { "isNull": true },
                 }));
-                self.sys(client.db())?
+                in_task_tenant!(self.store(), |db, _tenant| self
+                    .sys(db)?
                     .table(table)?
                     .find_many(Some(&filter), &many(10))
-                    .await?
-                    .rows
+                    .await?)
+                .rows
             };
             for identity in pending {
                 if !self.check_code(&identity, body, "verify").await? {
@@ -3974,20 +3981,20 @@ impl Notifier {
         };
         let notice_key = string(&notice, "id");
         let done = {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "notice": { "eq": notice_key },
                 "principal": { "eq": ctx.recipient.id },
                 "outcome": { "eq": "done" },
                 "undoneAt": { "isNull": true },
             }));
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(&replies)?
                 .find_many(Some(&filter), &ordered(1, OrderBy::desc("receivedAt")))
-                .await?
-                .rows
-                .into_iter()
-                .next()
+                .await?)
+            .rows
+            .into_iter()
+            .next()
         };
         let Some(done) = done else {
             return ctx
@@ -4018,31 +4025,32 @@ impl Notifier {
         }
         let mut waiting = Vec::new();
         {
-            let client = self.store().client().await?;
-            let sys = self.sys(client.db())?;
             let filter = obj(
                 json!({ "recipient": { "eq": ctx.recipient.id }, "state": { "in": ["unread", "read"] } }),
             );
-            let open = sys
-                .table(&self.inner.parts.inbox)?
-                .find_many(Some(&filter), &ordered(50, OrderBy::desc("reference")))
-                .await?
-                .rows;
-            for candidate in open {
-                let sent = obj(json!({
-                    "notice": { "eq": candidate.get("id") },
-                    "channelKind": { "eq": ctx.input.channel },
-                    "address": { "eq": ctx.address },
-                }));
-                if sys
-                    .table(&self.inner.parts.deliveries)?
-                    .find_one(Some(&sent), &FindOptions::default())
+            in_task_tenant!(self.store(), |db, _tenant| {
+                let sys = self.sys(db)?;
+                let open = sys
+                    .table(&self.inner.parts.inbox)?
+                    .find_many(Some(&filter), &ordered(50, OrderBy::desc("reference")))
                     .await?
-                    .is_some()
-                {
-                    waiting.push(candidate);
+                    .rows;
+                for candidate in open {
+                    let sent = obj(json!({
+                        "notice": { "eq": candidate.get("id") },
+                        "channelKind": { "eq": ctx.input.channel },
+                        "address": { "eq": ctx.address },
+                    }));
+                    if sys
+                        .table(&self.inner.parts.deliveries)?
+                        .find_one(Some(&sent), &FindOptions::default())
+                        .await?
+                        .is_some()
+                    {
+                        waiting.push(candidate);
+                    }
                 }
-            }
+            });
         }
         if waiting.len() == 1 {
             return Ok(Ok(waiting.remove(0)));
@@ -4084,7 +4092,7 @@ impl Notifier {
             "outcome": "done",
             "undo": { "previous": notice.get("state") },
         })));
-        let reply = self.record(tx.db(), values).await?;
+        let reply = self.record(tx.db(), &values).await?;
         tx.commit().await?;
         drop(client);
         let title = string(notice, "title");
@@ -4103,14 +4111,13 @@ impl Notifier {
     }
 
     async fn notice_of(&self, recipient: &RecipientRef, reference: i64) -> Result<Option<Values>> {
-        let client = self.store().client().await?;
         let filter =
             obj(json!({ "recipient": { "eq": recipient.id }, "reference": { "eq": reference } }));
-        Ok(self
-            .sys(client.db())?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.parts.inbox)?
             .find_one(Some(&filter), &FindOptions::default())
-            .await?)
+            .await?))
     }
 
     async fn run_undo(
@@ -4198,7 +4205,7 @@ impl Notifier {
         }
         let mut values = ctx.base.clone();
         values.extend(obj(json!({ "verb": UNDO_VERB, "notice": notice_key, "reference": notice_ref, "outcome": "done" })));
-        let reply = self.record(tx.db(), values).await?;
+        let reply = self.record(tx.db(), &values).await?;
         tx.commit().await?;
         drop(client);
         let said = format!("Undone: {verb} {notice_ref}.");
@@ -4264,16 +4271,16 @@ impl Notifier {
         let mut moved = 0;
         for status in channel.adapter.status(request).await.map_err(failed)? {
             let delivery = {
-                let client = self.store().client().await?;
                 let mut filter = Values::new();
                 filter.insert(
                     "providerMessageId".to_owned(),
                     eq(status.provider_message_id.as_str()),
                 );
-                self.sys(client.db())?
+                in_task_tenant!(self.store(), |db, _tenant| self
+                    .sys(db)?
                     .table(&self.inner.parts.deliveries)?
                     .find_one(Some(&filter), &FindOptions::default())
-                    .await?
+                    .await?)
             };
             let Some(delivery) = delivery else { continue };
             let current = string(&delivery, "state");
@@ -4505,35 +4512,34 @@ impl PasswordReset {
         };
         let identities = self.notifier.identities()?.to_owned();
         let address = normalise_address("email", login);
-        let client = self.notifier.store().client().await?;
-        let sys = self.notifier.sys(client.db())?;
         let filter = obj(json!({
             "kind": { "eq": "email" },
             "address": { "eq": address },
             "principal": { "eq": user },
             "revokedAt": { "isNull": true },
         }));
-        if let Some(existing) = sys
-            .table(&identities)?
-            .find_one(Some(&filter), &FindOptions::default())
-            .await?
-        {
-            return Ok(Some(existing));
-        }
-        if !address.contains('@') {
-            return Ok(None);
-        }
-        Ok(Some(
-            sys.table(&identities)?
-                .create_one(&obj(json!({
-                    "kind": "email",
-                    "address": address,
-                    "principalKind": "user",
-                    "principal": user,
-                    "trust": "unverified",
-                })))
-                .await?,
-        ))
+        Ok(in_task_tenant!(self.notifier.store(), |db, _tenant| {
+            let sys = self.notifier.sys(db)?;
+            let existing = sys
+                .table(&identities)?
+                .find_one(Some(&filter), &FindOptions::default())
+                .await?;
+            if existing.is_none() && address.contains('@') {
+                Some(
+                    sys.table(&identities)?
+                        .create_one(&obj(json!({
+                            "kind": "email",
+                            "address": address,
+                            "principalKind": "user",
+                            "principal": user,
+                            "trust": "unverified",
+                        })))
+                        .await?,
+                )
+            } else {
+                existing
+            }
+        }))
     }
 
     /// Sends a reset code to the login's address; nothing for a login that
@@ -4577,21 +4583,21 @@ impl PasswordReset {
             } else {
                 obj(json!({ "codeAttempts": attempts }))
             };
-            let client = self.notifier.store().client().await?;
-            self.notifier
-                .sys(client.db())?
+            in_task_tenant!(self.notifier.store(), |db, _tenant| self
+                .notifier
+                .sys(db)?
                 .table(&identities)?
                 .update_one(&id, &update, &none())
-                .await?;
+                .await?);
             return Ok(false);
         }
         self.identity
             .reset_password(&string(&identity, "principal"), password)
             .await
             .map_err(failed)?;
-        let client = self.notifier.store().client().await?;
-        self.notifier
-            .sys(client.db())?
+        in_task_tenant!(self.notifier.store(), |db, _tenant| self
+            .notifier
+            .sys(db)?
             .table(&identities)?
             .update_one(
                 &id,
@@ -4601,7 +4607,7 @@ impl PasswordReset {
                 })),
                 &none(),
             )
-            .await?;
+            .await?);
         Ok(true)
     }
 }

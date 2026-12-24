@@ -422,18 +422,99 @@ mod pg {
         Ok(out)
     }
 
-    /// Every live grant, read as the system in a transaction of its own,
-    /// which row-level security needs to show a tenant's.
+    /// The repositories of `tx` as the system: in `tenant`'s rows alone
+    /// where the index is a tenant's (#923), else in every tenant's.
+    fn system_of<'c, C: GenericClient + Sync>(
+        tx: &'c C,
+        definition: &'c Definition,
+        tenant: Option<&TenantContext>,
+    ) -> Result<Repositories<'c, C>, Error> {
+        let repositories = Repositories::new(tx, definition)?;
+        Ok(match tenant {
+            Some(_) => repositories.system_in(tenant),
+            None => repositories.as_system(),
+        })
+    }
+
+    /// The tenant of the environment's index row a copy writes, where the
+    /// index is a tenant's (#923): the task's, which a queue's worker sets,
+    /// else that of the source's row `sql` reads by `args`, its first
+    /// column, as the system. A row that is gone names none
+    /// ([`Error::NoTenant`]).
+    async fn copied_tenant<S: GenericClient + Sync>(
+        client: &mut S,
+        source: Option<(String, Vec<Bound>)>,
+    ) -> Result<TenantContext, Error> {
+        if let Some(tenant) = current_tenant() {
+            return Ok(tenant);
+        }
+        let mut found = None;
+        if let Some((sql, args)) = source {
+            found = tenants_by(client, &sql, &args).await?.into_iter().next();
+        }
+        found.ok_or_else(|| {
+            Error::NoTenant(
+                "tenant context is required for the environment's search index".to_owned(),
+            )
+        })
+    }
+
+    /// The tenants `sql` reads in its first column, as the system in a
+    /// transaction of its own.
+    async fn tenants_by<S: GenericClient + Sync>(
+        client: &mut S,
+        sql: &str,
+        args: &[Bound],
+    ) -> Result<Vec<TenantContext>, Error> {
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| failure(sql, &err))?;
+        index_as_system(&tx, true).await?;
+        let rows = query_rows(&tx, sql, args).await?;
+        tx.commit().await.map_err(|err| failure(sql, &err))?;
+        rows.iter()
+            .filter_map(|row| row.first().and_then(Value::as_str))
+            .map(|id| {
+                TenantContext::restore_for_worker(id)
+                    .map_err(|err| Error::Database(format!("{sql}: {err}")))
+            })
+            .collect()
+    }
+
+    fn tenant_bound(tenant: &TenantContext) -> Bound {
+        bound(Value::String(tenant.tenant_id().to_owned()))
+    }
+
+    /// The condition that names `tenant` in an update or a delete of the
+    /// environment's index, its id bound after `args`; nothing where the
+    /// index is no tenant's. Row-level security reads the setting it makes
+    /// for the statement's transaction, on a client that may hold none: a
+    /// condition of no column, it is evaluated before the first row is read.
+    fn in_index_tenant(tenant: Option<&TenantContext>, args: &mut Vec<Bound>) -> String {
+        let Some(tenant) = tenant else {
+            return String::new();
+        };
+        let id = param(args, Value::String(tenant.tenant_id().to_owned()));
+        format!(
+            " AND (SELECT set_config('app.tenant_id', {id}::text, true)) = {id}::text AND \"tenant_id\" = {id}::text::uuid"
+        )
+    }
+
+    /// Every live grant, `tenant`'s where the index is a tenant's, read as
+    /// the system in a transaction of its own, which row-level security
+    /// needs to show a tenant's.
     async fn live_grants<S: GenericClient + Sync>(
         client: &mut S,
         definition: &Definition,
+        tenant: Option<&TenantContext>,
         context: &str,
     ) -> Result<Vec<CopiedGrant>, Error> {
         let tx = client
             .transaction()
             .await
             .map_err(|err| failure(context, &err))?;
-        let grants = grants_of(&Repositories::new(&tx, definition)?.as_system(), None).await?;
+        let grants = grants_of(&system_of(&tx, definition, tenant)?, None).await?;
         tx.commit().await.map_err(|err| failure(context, &err))?;
         Ok(grants)
     }
@@ -501,11 +582,14 @@ mod pg {
         Ok(out.into_iter().collect())
     }
 
+    /// Copies the index rows of `keys` into the environment's index: those
+    /// of `tenant`, and into its rows, where the index is a tenant's (#923).
     #[allow(clippy::too_many_arguments)]
     async fn copy_rows<S, I>(
         client: &mut S,
         definition: &Definition,
         copy: &EnvironmentCopy<'_, I>,
+        tenant: Option<&TenantContext>,
         target: &str,
         table: &str,
         d: &SearchableDefinition,
@@ -522,26 +606,39 @@ mod pg {
         }
         let owned_grants = match grants {
             Some(live) => live.to_vec(),
-            None => live_grants(client, definition, "index_environment_search").await?,
+            None => live_grants(client, definition, tenant, "index_environment_search").await?,
         };
         let failed = |err: &tokio_postgres::Error| failure("index_environment_search", err);
+        let tenant_scoped = source_is_tenant_scoped(definition, table, d);
+        let source_tenant = tenant.filter(|_| tenant_scoped);
+        let of_tenant = source_tenant.map_or("", |_| " AND si.\"tenant_id\" = $3::text::uuid");
         let read_sql = format!(
             "SELECT v.version, si.title, si.body, si.comments, si.files, si.scope, si.audience::text[] AS audience, si.agents, si.text_hash, si.embedding, si.embedding_model, si.source_key IS NOT NULL AS present
              FROM (SELECT nextval('{SEARCH_ENVIRONMENT_SEQUENCE}') AS version) AS v
-             LEFT JOIN {} AS si ON si.source_table = $1 AND si.source_key = $2",
+             LEFT JOIN {} AS si ON si.source_table = $1 AND si.source_key = $2{of_tenant}",
             d.index
         );
+        // The index's client may hold no transaction, so the insert names the
+        // tenant row-level security reads itself, as a queue's does.
+        let (scope, column, value, conflict) = match tenant {
+            Some(_) => (
+                "WITH _tenant_scope AS MATERIALIZED (SELECT set_config('app.tenant_id', $17::text, true) AS _tid) ",
+                "\"tenant_id\", ",
+                "(SELECT _tid::uuid FROM _tenant_scope), ",
+                "\"tenant_id\", ",
+            ),
+            None => ("", "", "", ""),
+        };
         let upsert_sql = format!(
-            "INSERT INTO {target} AS e (database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text[]::uuid[], $11, $12::text[], $13, $14::float8[], $15, $16, now())
-             ON CONFLICT (database, source_table, source_key, object) DO UPDATE SET
+            "{scope}INSERT INTO {target} AS e ({column}database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
+             VALUES ({value}$1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text[]::uuid[], $11, $12::text[], $13, $14::float8[], $15, $16, now())
+             ON CONFLICT ({conflict}database, source_table, source_key, object) DO UPDATE SET
                title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
                audience = EXCLUDED.audience, agents = EXCLUDED.agents, reach = EXCLUDED.reach, text_hash = EXCLUDED.text_hash,
                embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model, version = EXCLUDED.version, indexed_at = EXCLUDED.indexed_at
              WHERE e.version < EXCLUDED.version"
         );
         let unique: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-        let tenant_scoped = source_is_tenant_scoped(definition, table, d);
         for key in unique {
             let tx = client.transaction().await.map_err(|err| failed(&err))?;
             index_as_system(&tx, tenant_scoped).await?;
@@ -557,15 +654,12 @@ mod pg {
             )
             .await
             .map_err(|err| failed(&err))?;
-            let read = query_rows(
-                &tx,
-                &read_sql,
-                &[
-                    bound(Value::String(table.to_owned())),
-                    bound(Value::String(key.to_owned())),
-                ],
-            )
-            .await?;
+            let mut read_args = vec![
+                bound(Value::String(table.to_owned())),
+                bound(Value::String(key.to_owned())),
+            ];
+            read_args.extend(source_tenant.map(tenant_bound));
+            let read = query_rows(&tx, &read_sql, &read_args).await?;
             let Some(row) = read.into_iter().next() else {
                 return Err(Error::Database(format!(
                     "index_environment_search: sequence read returned no row for {table}:{key}"
@@ -573,8 +667,8 @@ mod pg {
             };
             let present = row.get(11) == Some(&Value::Bool(true));
             let version = row.first().cloned().unwrap_or(Value::Null);
-            let args = if present {
-                let tx_system = Repositories::new(&tx, definition)?.as_system();
+            let mut args = if present {
+                let tx_system = system_of(&tx, definition, tenant)?;
                 let reach = reach_of_row(&tx_system, &owned_grants, table, d, key).await?;
                 copied_keys.insert(key.to_owned());
                 vec![
@@ -618,6 +712,7 @@ mod pg {
                     bound(version),
                 ]
             };
+            args.extend(tenant.map(tenant_bound));
             query_rows(copy.index.client, &upsert_sql, &args).await?;
             tx.commit().await.map_err(|err| failed(&err))?;
         }
@@ -628,6 +723,7 @@ mod pg {
         client: &mut S,
         definition: &Definition,
         copy: &EnvironmentCopy<'_, I>,
+        tenant: Option<&TenantContext>,
         target: &str,
         key: &str,
     ) -> Result<(), Error>
@@ -644,32 +740,40 @@ mod pg {
         )
         .await
         .map_err(|err| failed(&err))?;
+        let mut remove_args = vec![
+            bound(Value::String(copy.database.to_owned())),
+            bound(Value::String(id)),
+        ];
+        let of_tenant = in_index_tenant(tenant, &mut remove_args);
         let remove_sql = format!(
             "UPDATE {target} SET reach = ARRAY(SELECT e FROM unnest(reach) AS e WHERE e <> $2 AND left(e, length($2) + 1) <> $2 || ':' ORDER BY e)
-             WHERE database = $1 AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':')"
+             WHERE database = $1 AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':'){of_tenant}"
         );
-        query_rows(
-            copy.index.client,
-            &remove_sql,
-            &[
-                bound(Value::String(copy.database.to_owned())),
-                bound(Value::String(id)),
-            ],
-        )
-        .await?;
-        let tx_system = Repositories::new(&tx, definition)?.as_system();
+        query_rows(copy.index.client, &remove_sql, &remove_args).await?;
+        let tx_system = system_of(&tx, definition, tenant)?;
         let grants = grants_of(&tx_system, Some(key)).await?;
         if let Some(grant) = grants.into_iter().next() {
             let sources: BTreeMap<&str, &SearchableDefinition> =
                 search_sources_of(definition).into_iter().collect();
-            let add_all_sql = format!(
-                "UPDATE {target} SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{{}}'), $3)) AS e ORDER BY e)
-                 WHERE database = $1 AND source_table = $2 AND object = '{ENVIRONMENT_OBJECT_ROW}' AND text_hash IS NOT NULL"
-            );
-            let add_keys_sql = format!(
-                "UPDATE {target} SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{{}}'), $3)) AS e ORDER BY e)
-                 WHERE database = $1 AND source_table = $2 AND object = '{ENVIRONMENT_OBJECT_ROW}' AND text_hash IS NOT NULL AND source_key = ANY($4::text[])"
-            );
+            // Adds the entry to the reach of the table's rows, of `keys` alone
+            // when there are some.
+            let add = async |table: &str, entry: &str, keys: Option<Vec<Value>>| {
+                let mut args = vec![
+                    bound(Value::String(copy.database.to_owned())),
+                    bound(Value::String(table.to_owned())),
+                    bound(Value::String(entry.to_owned())),
+                ];
+                let of_keys = keys.map_or_else(String::new, |keys| {
+                    let keys = param(&mut args, Value::Array(keys));
+                    format!(" AND source_key = ANY({keys}::text[])")
+                });
+                let of_tenant = in_index_tenant(tenant, &mut args);
+                let sql = format!(
+                    "UPDATE {target} SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{{}}'), $3)) AS e ORDER BY e)
+                     WHERE database = $1 AND source_table = $2 AND object = '{ENVIRONMENT_OBJECT_ROW}' AND text_hash IS NOT NULL{of_keys}{of_tenant}"
+                );
+                query_rows(copy.index.client, &sql, &args).await
+            };
             let held = |d: &SearchableDefinition, value: &str| -> String {
                 if d.uuid {
                     parse_uuid(value)
@@ -681,15 +785,10 @@ mod pg {
             let gid = id_key(&grant.id);
             if let Some(own) = sources.get(grant.target_type.as_str()) {
                 let target_key = held(own, &grant.target_id);
-                query_rows(
-                    copy.index.client,
-                    &add_keys_sql,
-                    &[
-                        bound(Value::String(copy.database.to_owned())),
-                        bound(Value::String(grant.target_type.clone())),
-                        bound(Value::String(gid.clone())),
-                        bound(Value::Array(vec![Value::String(target_key)])),
-                    ],
+                add(
+                    &grant.target_type,
+                    &gid,
+                    Some(vec![Value::String(target_key)]),
                 )
                 .await?;
             }
@@ -705,16 +804,7 @@ mod pg {
                 for path in paths {
                     let entry = format!("{gid}:{table}:{path}");
                     if path == "*" {
-                        query_rows(
-                            copy.index.client,
-                            &add_all_sql,
-                            &[
-                                bound(Value::String(copy.database.to_owned())),
-                                bound(Value::String(table.clone())),
-                                bound(Value::String(entry)),
-                            ],
-                        )
-                        .await?;
+                        add(table, &entry, None).await?;
                         continue;
                     }
                     let Some(filter) =
@@ -744,17 +834,7 @@ mod pg {
                                 .filter_map(|row| row.get(&table_def.key))
                                 .map(|val| Value::String(held(d, &text_of(val))))
                                 .collect();
-                            query_rows(
-                                copy.index.client,
-                                &add_keys_sql,
-                                &[
-                                    bound(Value::String(copy.database.to_owned())),
-                                    bound(Value::String(table.clone())),
-                                    bound(Value::String(entry.clone())),
-                                    bound(Value::Array(keys)),
-                                ],
-                            )
-                            .await?;
+                            add(table, &entry, Some(keys)).await?;
                         }
                         if count < PAGE as usize {
                             break;
@@ -772,6 +852,10 @@ mod pg {
     /// message when the database's index rows are copied into the environment's
     /// (#740): [`index_search`], then the copy of that row, or of the grant a
     /// grants table's message names.
+    ///
+    /// Where the environment's index is a tenant's (#923) the copy is written
+    /// in the task's tenant, which the queue's worker sets, else in the
+    /// tenant of the source's own row.
     pub async fn index_environment_search<S, I>(
         client: &mut S,
         definition: &Definition,
@@ -791,10 +875,25 @@ mod pg {
         let env_def = resolve_index_definition(copy.index.definition, "index_environment_search")?;
         if let Some(grants_table) = definition.access_table(ACCESS_GRANTS) {
             if message.source_table == grants_table.name {
+                let tenant = if env_def.tenant_scoped {
+                    let source = grants_table.tenant_scoped.then(|| {
+                        let sql = format!(
+                            "SELECT \"{}\"::text FROM {} WHERE {}::text = $1",
+                            grants_table.tenant_column_name(),
+                            grants_table.table,
+                            grants_table.key_column().column,
+                        );
+                        (sql, vec![bound(Value::String(message.source_key.clone()))])
+                    });
+                    Some(copied_tenant(client, source).await?)
+                } else {
+                    None
+                };
                 copy_grant(
                     client,
                     definition,
                     copy,
+                    tenant.as_ref(),
                     &env_def.index,
                     &message.source_key,
                 )
@@ -812,10 +911,24 @@ mod pg {
         else {
             return Ok(Indexed::Unknown);
         };
+        let tenant = if env_def.tenant_scoped {
+            let source = source_is_tenant_scoped(definition, &message.source_table, d).then(|| {
+                let sql = format!(
+                    "SELECT \"tenant_id\"::text FROM {} WHERE source_table = $1 AND source_key = $2",
+                    d.index
+                );
+                let key = [&message.source_table, &message.source_key];
+                (sql, key.map(|text| bound(Value::String(text.clone()))).to_vec())
+            });
+            Some(copied_tenant(client, source).await?)
+        } else {
+            None
+        };
         copy_rows(
             client,
             definition,
             copy,
+            tenant.as_ref(),
             &env_def.index,
             &message.source_table,
             d,
@@ -830,6 +943,12 @@ mod pg {
     /// environment's index again (#740), `batch` rows at a time (500 unless
     /// set), with the reach of its grants as they stand; then deletes stale
     /// rows and tombstones. Answers how many rows it copied.
+    ///
+    /// Where the environment's index is a tenant's (#923) it reindexes the
+    /// task's tenant, and with none each tenant the source's index holds a
+    /// row of, one at a time. It never bypasses the index's policies, so a
+    /// tenant with no row left in the source keeps its stale rows until a
+    /// reindex runs in it.
     pub async fn reindex_environment_search<S, I>(
         client: &mut S,
         definition: &Definition,
@@ -848,14 +967,72 @@ mod pg {
         }
         let env_def =
             resolve_index_definition(copy.index.definition, "reindex_environment_search")?;
+        if !env_def.tenant_scoped {
+            return reindex_in(client, definition, copy, env_def, None, tables, batch).await;
+        }
+        let tenants = match current_tenant() {
+            Some(tenant) => vec![tenant],
+            None => tenants_of_source(client, definition).await?,
+        };
+        let mut count = 0;
+        for tenant in &tenants {
+            count += reindex_in(
+                client,
+                definition,
+                copy,
+                env_def,
+                Some(tenant),
+                tables,
+                batch,
+            )
+            .await?;
+        }
+        Ok(count)
+    }
+
+    /// The tenants whose rows the source's search indexes hold.
+    async fn tenants_of_source<S: GenericClient + Sync>(
+        client: &mut S,
+        definition: &Definition,
+    ) -> Result<Vec<TenantContext>, Error> {
+        let mut indexes: BTreeSet<&str> = BTreeSet::new();
+        for (table, d) in search_sources_of(definition) {
+            if !source_is_tenant_scoped(definition, table, d) {
+                return Err(Error::NoTenant(format!(
+                    "tenant context is required to copy {table}, whose rows name none"
+                )));
+            }
+            indexes.insert(&d.index);
+        }
+        if indexes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let selects: Vec<String> = indexes
+            .iter()
+            .map(|index| format!("SELECT DISTINCT \"tenant_id\"::text FROM {index}"))
+            .collect();
+        let sql = format!("{} ORDER BY 1", selects.join(" UNION "));
+        tenants_by(client, &sql, &[]).await
+    }
+
+    /// Reindexes the rows of `tenant`, or of an index that is no tenant's.
+    async fn reindex_in<S, I>(
+        client: &mut S,
+        definition: &Definition,
+        copy: &EnvironmentCopy<'_, I>,
+        env_def: &EnvironmentSearchDefinition,
+        tenant: Option<&TenantContext>,
+        tables: Option<&[String]>,
+        batch: Option<u32>,
+    ) -> Result<u64, Error>
+    where
+        S: GenericClient + Sync,
+        I: GenericClient + Sync,
+    {
         let batch = batch.unwrap_or(500).max(1);
         let failed = |err: &tokio_postgres::Error| failure("reindex_environment_search", err);
-        let grants = live_grants(client, definition, "reindex_environment_search").await?;
+        let grants = live_grants(client, definition, tenant, "reindex_environment_search").await?;
         let mut count: u64 = 0;
-        let delete_sql = format!(
-            "DELETE FROM {} WHERE database = $1 AND source_table = $2 AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))",
-            env_def.index
-        );
         for (table, d) in search_sources_of(definition) {
             if tables.is_some_and(|wanted| !wanted.iter().any(|t| t == table)) {
                 continue;
@@ -864,25 +1041,20 @@ mod pg {
             let mut kept: Vec<Value> = Vec::new();
             let mut after: Option<String> = None;
             loop {
-                let (sql, args) = match &after {
-                    None => (
-                        format!(
-                            "SELECT source_key FROM {} WHERE source_table = $1 ORDER BY source_key LIMIT {batch}",
-                            d.index
-                        ),
-                        vec![bound(Value::String(table.to_owned()))],
-                    ),
-                    Some(after) => (
-                        format!(
-                            "SELECT source_key FROM {} WHERE source_table = $1 AND source_key > $2 ORDER BY source_key LIMIT {batch}",
-                            d.index
-                        ),
-                        vec![
-                            bound(Value::String(table.to_owned())),
-                            bound(Value::String(after.clone())),
-                        ],
-                    ),
-                };
+                let mut args = vec![bound(Value::String(table.to_owned()))];
+                let mut of_rows = String::new();
+                if let Some(after) = &after {
+                    let after = param(&mut args, Value::String(after.clone()));
+                    of_rows += &format!(" AND source_key > {after}");
+                }
+                if let Some(tenant) = tenant.filter(|_| tenant_scoped) {
+                    let id = param(&mut args, Value::String(tenant.tenant_id().to_owned()));
+                    of_rows += &format!(" AND \"tenant_id\" = {id}::text::uuid");
+                }
+                let sql = format!(
+                    "SELECT source_key FROM {} WHERE source_table = $1{of_rows} ORDER BY source_key LIMIT {batch}",
+                    d.index
+                );
                 let tx = client.transaction().await.map_err(|err| failed(&err))?;
                 index_as_system(&tx, tenant_scoped).await?;
                 let rows = query_rows(&tx, &sql, &args).await?;
@@ -892,6 +1064,7 @@ mod pg {
                     client,
                     definition,
                     copy,
+                    tenant,
                     &env_def.index,
                     table,
                     d,
@@ -908,16 +1081,17 @@ mod pg {
                 }
                 after = keys.last().cloned();
             }
-            query_rows(
-                copy.index.client,
-                &delete_sql,
-                &[
-                    bound(Value::String(copy.database.to_owned())),
-                    bound(Value::String(table.to_owned())),
-                    bound(Value::Array(kept)),
-                ],
-            )
-            .await?;
+            let mut args = vec![
+                bound(Value::String(copy.database.to_owned())),
+                bound(Value::String(table.to_owned())),
+                bound(Value::Array(kept)),
+            ];
+            let of_tenant = in_index_tenant(tenant, &mut args);
+            let delete_sql = format!(
+                "DELETE FROM {} WHERE database = $1 AND source_table = $2 AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[]))){of_tenant}",
+                env_def.index
+            );
+            query_rows(copy.index.client, &delete_sql, &args).await?;
         }
         Ok(count)
     }

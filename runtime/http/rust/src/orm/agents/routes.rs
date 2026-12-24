@@ -38,6 +38,7 @@ use crate::providers::{
     apply_injection, default_internet_for_profile, profile_allows_bash, InjectionRunner,
     InjectionTarget,
 };
+use crate::tenancy::{current_tenant, scope_tenant};
 use crate::BoxError;
 
 /// What [`Agents::routes`] serves from: the orchestration, and the
@@ -214,7 +215,13 @@ async fn detached<F>(work: F) -> Response
 where
     F: std::future::Future<Output = Response> + Send + 'static,
 {
-    match tokio::spawn(work).await {
+    // The task's tenant (#923) is the request's, which a new task starts
+    // without.
+    let task = match current_tenant() {
+        Some(tenant) => tokio::spawn(scope_tenant(tenant, work)),
+        None => tokio::spawn(work),
+    };
+    match task.await {
         Ok(response) => response,
         Err(err) => refusal(500, "failed", &format!("the agent route failed: {err}")),
     }

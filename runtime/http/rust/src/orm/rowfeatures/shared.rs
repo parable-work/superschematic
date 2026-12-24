@@ -1467,20 +1467,32 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                 .await?
         }
         .ok_or_else(|| Error::Database("the file's insert returned no row".into()))?;
-        // An upload never completed is released once its URL has expired.
+        // An upload never completed is released once its URL has expired, in
+        // the tenant of its file where the queue's messages are a tenant's.
+        let mut args = vec![
+            Value::from(prepared.object_key.clone()),
+            Value::from(input.sha256.clone()),
+            Value::from(rfc3339_millis(
+                prepared.expires_at + Duration::from_secs(RELEASE_GRACE_SECONDS),
+            )),
+        ];
+        let (column, value) = if holder.released_tenant_scoped {
+            args.extend(
+                self.host
+                    .require_tenant(&input.to.table, true, true)?
+                    .map(Value::from),
+            );
+            (r#", "tenant_id""#, ", $4")
+        } else {
+            ("", "")
+        };
         self.host
             .execute(
                 &format!(
-                    r#"INSERT INTO {} ("object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, 'expired', $3)"#,
+                    r#"INSERT INTO {} ("object_key", "content_hash", "reason", "due_at"{column}) VALUES ($1, $2, 'expired', $3{value})"#,
                     holder.released
                 ),
-                &[
-                    Value::from(prepared.object_key.clone()),
-                    Value::from(input.sha256.clone()),
-                    Value::from(rfc3339_millis(
-                        prepared.expires_at + Duration::from_secs(RELEASE_GRACE_SECONDS),
-                    )),
-                ],
+                &args,
             )
             .await?;
         Ok(Self::attachment(&input.to.table, holder, &row))
