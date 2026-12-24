@@ -419,5 +419,5 @@ func TestTasksInputsHoldsTheNamingKeysToTheKindTheConfigLoads(t *testing.T) {
 	require.Contains(t, namingKeysOutside(narrowed, "Other", reg.NamingKeys), "the config loads kind Other, whose build may read any key of the naming file, and its text names Tasks")
 	require.Contains(t, namingKeysOutside(narrowed, "API", reg.NamingKeys), "a build of kind API reads derived_fields, formulas_npm_package, go, go_api, go_module_root,")
 	fewer := inttasks.SchemaSet{NamingKeys: []string{"extension"}, Kinds: []string{"Other"}}
-	require.Contains(t, namingKeysOutside(fewer, "Tasks", reg.NamingKeys), "a build of kind Tasks reads auth_provider, authoring_packages, behaviors, package_aliases, tasks, which the input leaves out")
+	require.Contains(t, namingKeysOutside(fewer, "Tasks", reg.NamingKeys), "a build of kind Tasks reads auth_provider, authoring_packages, behaviors, imports, package_aliases, tasks, which the input leaves out")
 }

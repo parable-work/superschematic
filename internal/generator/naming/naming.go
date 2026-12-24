@@ -346,7 +346,7 @@ const LocalOverridesFileName = "superschematic.local.toml"
 //   - Local path: path (relative to schemas root or absolute when overridden)
 type ImportConfig struct {
 	// OCI is an OCI registry artifact reference (for example
-	// "oci://us-east1-docker.pkg.dev/parable-work/schemas/parable-pods").
+	// "oci://us-east1-docker.pkg.dev/acme-org/schemas/pods").
 	OCI string `toml:"oci"`
 	// Tag is the OCI tag to resolve when Digest is unset or as a label beside Digest.
 	Tag string `toml:"tag"`

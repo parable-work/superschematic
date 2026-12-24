@@ -168,13 +168,13 @@ func (c *importedCatalog) artifactsFunc() func(name string) map[string]ir.Prebui
 }
 
 type importedClientRequest struct {
-	alias      string
-	name       string
-	needSDK    bool
-	langs      map[string]bool
-	sdkLangs   map[string]bool
-	bundle     *imports.Bundle
-	bundleSvc  *imports.BundleService
+	alias     string
+	name      string
+	needSDK   bool
+	langs     map[string]bool
+	sdkLangs  map[string]bool
+	bundle    *imports.Bundle
+	bundleSvc *imports.BundleService
 }
 
 // buildReferencedClients generates consumer-side client types and SDKs for
@@ -415,11 +415,11 @@ func (c *importedCatalog) buildReferencedClients(
 		schemaCopy := *req.bundleSvc.Schema
 		schemaCopy.Kind = clientCfg.Kind
 		if _, err := generator.Run(&schemaCopy, clientCfg, generator.Options{
-			OutputRoot:     outputRoot,
-			Paths:          consumerNaming.LocalPaths(repoRoot),
-			Naming:         consumerNaming,
-			Registry:       reg,
-			LoadDependency: loadDep,
+			OutputRoot:       outputRoot,
+			Paths:            consumerNaming.LocalPaths(repoRoot),
+			Naming:           consumerNaming,
+			Registry:         reg,
+			LoadDependency:   loadDep,
 			DependencyConfig: depCfg,
 			LoadDependencyConfig: func(name string) (*schemaconfig.SchemaConfig, error) {
 				if cfg, ok := clientCfgs[name]; ok {

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/fsutil"
@@ -368,7 +370,8 @@ func patchCheckoutTSConfig(checkoutSchemasDir, consumerSchemasRoot string, consu
 	// Derive fallback mappings for @superschematic/* and superscalar.
 	fallbacks := map[string][]string{}
 	var packagesRoot string
-	for k, targets := range consumerPaths {
+	for _, k := range slices.Sorted(maps.Keys(consumerPaths)) {
+		targets := consumerPaths[k]
 		if k == "@superschematic/*" || strings.HasPrefix(k, "@superschematic/") {
 			fallbacks[k] = targets
 			if packagesRoot == "" {
@@ -395,8 +398,8 @@ func patchCheckoutTSConfig(checkoutSchemasDir, consumerSchemasRoot string, consu
 		}
 	}
 	if _, ok := fallbacks["superscalar"]; !ok {
-		for alias, target := range consumerNaming.PackageAliases {
-			if target == "superscalar" {
+		for _, alias := range slices.Sorted(maps.Keys(consumerNaming.PackageAliases)) {
+			if consumerNaming.PackageAliases[alias] == "superscalar" {
 				if t, found := consumerPaths[alias]; found {
 					fallbacks["superscalar"] = t
 					break

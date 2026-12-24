@@ -47,7 +47,7 @@ func TestDialectSettingOverridesFirstDialect(t *testing.T) {
 func TestPrebuiltImagePropagatesToResolvedDeployable(t *testing.T) {
 	reg := assemble(t)
 	api := ir.ServiceRef{Name: "pods-api", Kind: ir.SchemaKindAPI, Import: "pods"}
-	digest := "us-east1-docker.pkg.dev/parable-work/pods/pods-api@sha256:" + strings.Repeat("a", 64)
+	digest := "us-east1-docker.pkg.dev/acme-org/pods/pods-api@sha256:" + strings.Repeat("a", 64)
 	s := &ir.Stack{
 		Name:   "pods-stack",
 		Deploy: []ir.ServiceRef{api},

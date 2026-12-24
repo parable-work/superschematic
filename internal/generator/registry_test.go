@@ -132,13 +132,13 @@ func TestRunRejectsUnknownKindAndUnknownOutputWithTodaysText(t *testing.T) {
 	reg := extensionRegistry(t, widgetExtension{generate: writeWidget})
 	schema, cfg = catalogService(map[string]any{"graphql": map[string]any{"enabled": true}})
 	_, err = Run(schema, cfg, Options{OutputRoot: t.TempDir(), Registry: reg})
-	want := `schema config for shop: outputs block has unknown key "graphql" (expected types, sql, api, sdk, ci, tasks, widget)`
+	want := `schema config for shop: outputs block has unknown key "graphql" (expected types, sql, api, sdk, server, ci, tasks, widget)`
 	if err == nil || err.Error() != want {
 		t.Fatalf("unknown output error = %v, want %q", err, want)
 	}
 
 	_, err = Run(schema, cfg, Options{OutputRoot: t.TempDir(), Naming: naming.Default()})
-	want = `schema config for shop: outputs block has unknown key "graphql" (expected types, sql, api, sdk, ci, tasks)`
+	want = `schema config for shop: outputs block has unknown key "graphql" (expected types, sql, api, sdk, server, ci, tasks)`
 	if err == nil || err.Error() != want {
 		t.Fatalf("core-only unknown output error = %v, want %q", err, want)
 	}

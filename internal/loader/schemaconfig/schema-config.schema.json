@@ -274,6 +274,9 @@
         "sdk": {
           "$ref": "#/definitions/SdkOutputConfig"
         },
+        "server": {
+          "$ref": "#/definitions/TargetOutputConfig"
+        },
         "sql": {
           "$ref": "#/definitions/SqlOutputConfig"
         },

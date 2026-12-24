@@ -35,7 +35,7 @@ func assembleGKE(t *testing.T) *registry.Registry {
 	return reg
 }
 
-func TestGKEParablePodsTopology(t *testing.T) {
+func TestGKEPodsTopology(t *testing.T) {
 	reg := assembleGKE(t)
 
 	podsDB := ir.ServiceRef{Name: "pods-db", Kind: ir.SchemaKindDB, Import: "pods"}
@@ -43,8 +43,8 @@ func TestGKEParablePodsTopology(t *testing.T) {
 	podsAPI := ir.ServiceRef{Name: "pods-api", Kind: ir.SchemaKindAPI, Import: "pods"}
 	nonHTTP := false
 
-	apiImage := "us-east1-docker.pkg.dev/parable-work/pods/pods-api@sha256:" + strings.Repeat("a", 64)
-	gwImage := "us-east1-docker.pkg.dev/parable-work/pods/pods-gateway@sha256:" + strings.Repeat("b", 64)
+	apiImage := "us-east1-docker.pkg.dev/acme-org/pods/pods-api@sha256:" + strings.Repeat("a", 64)
+	gwImage := "us-east1-docker.pkg.dev/acme-org/pods/pods-gateway@sha256:" + strings.Repeat("b", 64)
 
 	s := &ir.Stack{
 		Name:   "pods-stack",
@@ -56,12 +56,12 @@ func TestGKEParablePodsTopology(t *testing.T) {
 		Environments: []*ir.Environment{{
 			Name:   "Production",
 			Target: gke.Target,
-			Domain: "parable.work",
+			Domain: "acme.example",
 			Values: map[string]any{
-				"project":    "parable-prod",
+				"project":    "acme-prod",
 				"region":     "us-east1",
-				"cluster":    "parable-prod-gke",
-				"namespace":  "parable-pods",
+				"cluster":    "acme-prod-gke",
+				"namespace":  "acme-pods",
 				"production": true,
 				"gateway": map[string]any{
 					"name":             "pods-internal-gateway",
@@ -84,7 +84,7 @@ func TestGKEParablePodsTopology(t *testing.T) {
 						"minAvailable":     1,
 						"cpu":              "500m",
 						"memory":           "512Mi",
-						"hostname":         "pods.parable.work",
+						"hostname":         "pods.acme.example",
 						"runtimeClassName": "gvisor",
 						"rbac": []any{
 							map[string]any{
@@ -106,7 +106,7 @@ func TestGKEParablePodsTopology(t *testing.T) {
 					Of: ir.DeployableRef{Service: &podsAPI, App: "PodsGateway"},
 					Values: map[string]any{
 						"port":     8081,
-						"hostname": "pods-gw.parable.work",
+						"hostname": "pods-gw.acme.example",
 					},
 				},
 				{
@@ -226,7 +226,7 @@ func TestGKEPolicyRefusesWildcardRBAC(t *testing.T) {
 			Name:   "Dev",
 			Target: gke.Target,
 			Values: map[string]any{
-				"project":   "parable-dev",
+				"project":   "acme-dev",
 				"region":    "us-east1",
 				"cluster":   "dev-gke",
 				"namespace": "pods",
@@ -265,13 +265,13 @@ func TestGKEAdoptedPlatformWorkload(t *testing.T) {
 			Name:   "Staging",
 			Target: gke.Target,
 			Values: map[string]any{
-				"project":   "parable-staging",
+				"project":   "acme-staging",
 				"region":    "us-east1",
-				"cluster":   "parable-staging-platform-cluster-1",
-				"namespace": "parable-apps",
+				"cluster":   "acme-staging-platform-cluster-1",
+				"namespace": "acme-apps",
 				"gateway": map[string]any{
-					"name":      "parable-apps-gateway",
-					"namespace": "parable-apps",
+					"name":      "acme-apps-gateway",
+					"namespace": "acme-apps",
 				},
 			},
 			Settings: []*ir.DeployableSettings{{
@@ -280,24 +280,24 @@ func TestGKEAdoptedPlatformWorkload(t *testing.T) {
 					"replicas":                      2,
 					"maxUnavailable":                1,
 					"port":                          8099,
-					"hostname":                      "slack.staging.parable.work",
+					"hostname":                      "slack.staging.acme.example",
 					"pathPrefixes":                  []any{"/api/slack"},
-					"securityPolicy":                "parable-staging-slack-security-policy",
-					"existingGsaEmail":              "sa-parable-apps@parable-staging.iam.gserviceaccount.com",
+					"securityPolicy":                "acme-staging-slack-security-policy",
+					"existingGsaEmail":              "sa-acme-apps@acme-staging.iam.gserviceaccount.com",
 					"existingWorkloadIdentity":      true,
 					"terminationGracePeriodSeconds": 120,
 					"podAnnotations":                map[string]any{"ad.datadoghq.com/slack-gateway.logs": "[]"},
 					"extraPorts":                    []any{map[string]any{"name": "staff", "containerPort": 8100}},
 					"existingSecrets": []any{
 						map[string]any{"env": "MEMORY_STORE_URL", "name": "web-memory-store", "key": "url", "optional": true},
-						map[string]any{"env": "SLACK_SIGNING_SECRET", "name": "parable-apps-config-secrets", "key": "slack-signing-secret", "optional": true},
+						map[string]any{"env": "SLACK_SIGNING_SECRET", "name": "acme-apps-config-secrets", "key": "slack-signing-secret", "optional": true},
 					},
 					"existingConfigMaps": []any{
 						map[string]any{"env": "SERVICE_JWT_PUBLIC_KEY", "name": "service-jwt-public", "key": "public-key"},
 					},
 					"cloudSqlConnections": []any{
-						map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db", "port": 5432},
-						map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db-reader-1", "port": 5433},
+						map[string]any{"instance": "acme-staging:us-east1:acme-staging-web-db", "port": 5432},
+						map[string]any{"instance": "acme-staging:us-east1:acme-staging-web-db-reader-1", "port": 5433},
 					},
 				},
 			}},
@@ -323,7 +323,7 @@ func TestGKEAdoptedPlatformWorkload(t *testing.T) {
 		t.Fatal("missing slack-gateway.account KSA")
 	}
 	ksaAnn := ksa.Properties["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if ksaAnn["iam.gke.io/gcp-service-account"] != "sa-parable-apps@parable-staging.iam.gserviceaccount.com" {
+	if ksaAnn["iam.gke.io/gcp-service-account"] != "sa-acme-apps@acme-staging.iam.gserviceaccount.com" {
 		t.Fatalf("KSA annotation = %v", ksaAnn["iam.gke.io/gcp-service-account"])
 	}
 	// Cloud Armor GCPBackendPolicy + pathPrefix /api/slack on HTTPRoute.
@@ -361,7 +361,7 @@ func TestGKEAdoptedPlatformWorkload(t *testing.T) {
 	}
 	proxyArgs := containers[1].(map[string]any)["args"].([]any)
 	joinedArgs := fmt.Sprint(proxyArgs)
-	if !strings.Contains(joinedArgs, "parable-staging-web-db?port=5432") || !strings.Contains(joinedArgs, "parable-staging-web-db-reader-1?port=5433") {
+	if !strings.Contains(joinedArgs, "acme-staging-web-db?port=5432") || !strings.Contains(joinedArgs, "acme-staging-web-db-reader-1?port=5433") {
 		t.Fatalf("cloud-sql-proxy args = %v, want both TCP port instances", proxyArgs)
 	}
 }
@@ -378,20 +378,20 @@ func TestGKEAdoptedDatabaseAndWorkloadExtras(t *testing.T) {
 			Name:   "Staging",
 			Target: gke.Target,
 			Values: map[string]any{
-				"project":   "parable-staging",
+				"project":   "acme-staging",
 				"region":    "us-east1",
-				"cluster":   "parable-staging-platform-cluster-1",
-				"namespace": "parable-apps",
+				"cluster":   "acme-staging-platform-cluster-1",
+				"namespace": "acme-apps",
 				"gateway": map[string]any{
-					"name":      "parable-apps-gateway",
-					"namespace": "parable-apps",
+					"name":      "acme-apps-gateway",
+					"namespace": "acme-apps",
 				},
 			},
 			Settings: []*ir.DeployableSettings{
 				{
 					Of: ir.DeployableRef{Service: &webDB},
 					Values: map[string]any{
-						"existingInstance": "parable-staging:us-east1:parable-staging-web-db",
+						"existingInstance": "acme-staging:us-east1:acme-staging-web-db",
 						"existingDatabase": "web_db",
 					},
 				},
@@ -403,16 +403,16 @@ func TestGKEAdoptedDatabaseAndWorkloadExtras(t *testing.T) {
 						"memory":                   "1Gi",
 						"ephemeralStorage":         "1Gi",
 						"ephemeralStorageLimit":    "2Gi",
-						"hostname":                 "staging.parable.work",
-						"existingGsaEmail":         "sa-web-api@parable-staging.iam.gserviceaccount.com",
+						"hostname":                 "staging.acme.example",
+						"existingGsaEmail":         "sa-web-api@acme-staging.iam.gserviceaccount.com",
 						"existingWorkloadIdentity": true,
 						"podNameEnv":               "POD_NAME",
 						"emptyDirVolumes": []any{
 							map[string]any{"name": "tmp", "mountPath": "/tmp", "sizeLimit": "512Mi"},
 						},
 						"cloudSqlConnections": []any{
-							map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db", "port": 5432},
-							map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db-reader-1", "port": 5433},
+							map[string]any{"instance": "acme-staging:us-east1:acme-staging-web-db", "port": 5432},
+							map[string]any{"instance": "acme-staging:us-east1:acme-staging-web-db-reader-1", "port": 5433},
 						},
 					},
 				},
@@ -491,10 +491,10 @@ func TestGKEAdoptedDatabaseAndWorkloadExtras(t *testing.T) {
 	if !foundPodName {
 		t.Fatalf("expected POD_NAME downward API fieldRef env var")
 	}
-	// Verify cloud-sql-proxy deduplicated parable-staging-web-db (appears once with ?port=5432, no duplicate unix socket).
+	// Verify cloud-sql-proxy deduplicated acme-staging-web-db (appears once with ?port=5432, no duplicate unix socket).
 	proxyArgs := containers[1].(map[string]any)["args"].([]any)
 	joined := fmt.Sprint(proxyArgs)
-	if strings.Count(joined, "parable-staging-web-db?") != 1 || strings.Contains(joined, "--unix-socket") {
+	if strings.Count(joined, "acme-staging-web-db?") != 1 || strings.Contains(joined, "--unix-socket") {
 		t.Fatalf("cloud-sql-proxy args should deduplicate TCP-bound adopted DB without unix socket, got: %v", proxyArgs)
 	}
 }

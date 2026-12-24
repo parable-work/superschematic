@@ -327,7 +327,7 @@ func TestOCIPushPullAndLockfileResolve(t *testing.T) {
 
 	reg, srv := newMockOCIRegistry(t)
 	host := strings.TrimPrefix(srv.URL, "http://")
-	ociRef := "oci://" + host + "/parable-work/schemas/upstream"
+	ociRef := "oci://" + host + "/acme-org/schemas/upstream"
 
 	manifestDigest, err := PushOCI(context.Background(), ociRef, "v0.1.0", bundle, OCIOptions{
 		HTTPClient:    srv.Client(),

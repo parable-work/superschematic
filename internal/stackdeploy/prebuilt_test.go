@@ -11,7 +11,7 @@ func TestPinImagesSupportsPrebuiltAndMirrorOverride(t *testing.T) {
 	prebuiltDigest := "sha256:" + strings.Repeat("a", 64)
 	prebuiltRef := "us-east1-docker.pkg.dev/upstream/pods/pods-api@" + prebuiltDigest
 	mirroredDigest := "sha256:" + strings.Repeat("b", 64)
-	mirroredRef := "us-east1-docker.pkg.dev/parable-prod/mirror/pods-api@" + mirroredDigest
+	mirroredRef := "us-east1-docker.pkg.dev/acme-prod/mirror/pods-api@" + mirroredDigest
 
 	env := &ir.ResolvedEnvironment{
 		Version:     ir.ResolvedEnvironmentVersion,

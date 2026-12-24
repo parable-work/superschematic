@@ -14,8 +14,8 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// strictConsumerExt simulates a consumer extension (like parable-schematic's
-// ext) whose CheckSpec refuses any local schema that lacks a marker, proving
+// strictConsumerExt simulates a consumer extension (such as a downstream
+// distribution's ext) whose CheckSpec refuses any local schema that lacks a marker, proving
 // that imported bundles bypass consumer extension checks cleanly.
 type strictConsumerExt struct{}
 

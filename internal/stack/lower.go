@@ -196,10 +196,10 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 			ExternalStack:  src.ExternalStack,
 			ExternalOutput: src.ExternalOutput,
 			Provider:       src.Provider,
-			SecretOutputs: slices.Clone(src.SecretOutputs),
-			IgnoreChanges: slices.Clone(src.IgnoreChanges),
-			Expires:       src.Expires,
-			Owners:        []string{p.owner},
+			SecretOutputs:  slices.Clone(src.SecretOutputs),
+			IgnoreChanges:  slices.Clone(src.IgnoreChanges),
+			Expires:        src.Expires,
+			Owners:         []string{p.owner},
 		}
 		slices.Sort(res.SecretOutputs)
 		res.SecretOutputs = slices.Compact(res.SecretOutputs)

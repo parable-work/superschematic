@@ -22,7 +22,7 @@ func TestRenderExternalStackReferenceAndServiceExports(t *testing.T) {
 				Kind:          ir.DeployableServer,
 				Services:      []ir.ServiceRef{{Name: "pods-api", Kind: ir.SchemaKindAPI}},
 				Address:       ir.Output{Resource: "pods-api.service", Name: "uri"},
-				PublicAddress: "https://pods.parable.example",
+				PublicAddress: "https://pods.acme.example",
 			},
 		},
 		Resources: &ir.ResourceGraph{
@@ -48,7 +48,7 @@ func TestRenderExternalStackReferenceAndServiceExports(t *testing.T) {
 	if !strings.Contains(string(expYAML), "exports.service.pods-api.address: ${pods-api-service.uri}") {
 		t.Fatalf("missing service address export in Pulumi.yaml:\n%s", string(expYAML))
 	}
-	if !strings.Contains(string(expYAML), "exports.service.pods-api.publicAddress: https://pods.parable.example") {
+	if !strings.Contains(string(expYAML), "exports.service.pods-api.publicAddress: https://pods.acme.example") {
 		t.Fatalf("missing service publicAddress export in Pulumi.yaml:\n%s", string(expYAML))
 	}
 

@@ -2,9 +2,9 @@ package cli
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
-	"maps"
 
 	"github.com/spf13/cobra"
 
