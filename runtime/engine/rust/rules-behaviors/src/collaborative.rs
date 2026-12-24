@@ -644,6 +644,8 @@ fn clear_container(doc: &LoroDoc, name: &str, kind: ContainerKind) {
     }
 }
 
+// write_value_to_container leaves a field that says the value already as it
+// is: to write a list again would replace the one somebody is editing.
 fn write_value_to_container(doc: &LoroDoc, name: &str, kind: ContainerKind, val: &Value) {
     match kind {
         ContainerKind::Text => {
@@ -662,6 +664,9 @@ fn write_value_to_container(doc: &LoroDoc, name: &str, kind: ContainerKind, val:
         }
         ContainerKind::Map => {
             let map: LoroMap = doc.get_map(name);
+            if loro_to_json(&map.get_deep_value()) == *val {
+                return;
+            }
             let _ = map.clear();
             if let Value::Object(obj) = val {
                 populate_map(&map, obj);
@@ -669,6 +674,9 @@ fn write_value_to_container(doc: &LoroDoc, name: &str, kind: ContainerKind, val:
         }
         ContainerKind::List => {
             let list: LoroMovableList = doc.get_movable_list(name);
+            if loro_to_json(&list.get_deep_value()) == *val {
+                return;
+            }
             let _ = list.clear();
             if let Value::Array(items) = val {
                 populate_list(&list, items);
@@ -1084,9 +1092,11 @@ fn load_doc(
 
 // row_changed brings the draft in step with a write of the row's own fields
 // that did not come through it. A document field says the new value by the
-// smallest edit, which open editors get as the draft's next update; one the
-// write left alone keeps its uncommitted edits. Every other field is written
-// again, as the row holds it.
+// smallest edit; one the write left alone keeps its uncommitted edits. Every
+// other field is written again where the draft says something else than the
+// row. Open editors get all of it as the draft's next update, whichever
+// field it is of: an edit made on a draft they never saw the change to would
+// wait for it for ever (#1360).
 fn row_changed(cx: &Cx<'_, CollaborativeConfig>, before: &Map<String, Value>) -> Hook<()> {
     let own = cx.own();
     let config = cx.config();
@@ -1175,21 +1185,18 @@ fn row_changed(cx: &Cx<'_, CollaborativeConfig>, before: &Map<String, Value>) ->
     if !next_editor.is_empty() {
         cx.set(LAST_EDITOR, Value::String(next_editor.clone()))?;
     }
-    if config.documents.keys().any(differs) {
-        let bytes = updates_since(&doc, &base).map_err(|e| cx.defect(e))?;
-        signal_update(
-            cx,
-            &UpdateSignal {
-                seq: next_seq,
-                author: &next_editor,
-                client_id: None,
-                update: &bytes,
-                committed: !pending,
-                reasons: &reasons,
-            },
-        )?;
-    }
-    Ok(())
+    let bytes = updates_since(&doc, &base).map_err(|e| cx.defect(e))?;
+    signal_update(
+        cx,
+        &UpdateSignal {
+            seq: next_seq,
+            author: &next_editor,
+            client_id: None,
+            update: &bytes,
+            committed: !pending,
+            reasons: &reasons,
+        },
+    )
 }
 
 fn updates_since(doc: &LoroDoc, base: &VersionVector) -> Result<Vec<u8>, String> {

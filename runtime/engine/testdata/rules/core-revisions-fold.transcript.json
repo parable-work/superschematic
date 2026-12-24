@@ -4609,7 +4609,7 @@
       ]
     },
     {
-      "name": "Revisions > with keep, a revision without a name goes when its days are over, and the latest, a named one and one a proposal of the row was made against or cites stay",
+      "name": "Revisions > with keep, a revision without a name goes when its days since the next one replaced it are over, and the latest, a named one and one a proposal of the row was made against or cites stay",
       "clock": {
         "fixed": 1772323200000
       },
@@ -4881,7 +4881,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -4961,7 +4961,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5051,7 +5051,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5151,7 +5151,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5261,7 +5261,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5386,7 +5386,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5549,7 +5549,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5694,7 +5694,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772409600000,
+                "at": 1772413200000,
                 "payload": null
               }
             ],
@@ -5703,7 +5703,197 @@
         },
         {
           "kind": "command",
-          "step": 13,
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Page",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772409600001,
+            "action": {
+              "kind": "operation",
+              "key": "p1",
+              "useId": "Revisions",
+              "operation": "listRevisions",
+              "params": {
+                "data": false
+              }
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "revision": 1,
+                  "createdBy": "alice",
+                  "createdAt": 1772323200000
+                },
+                {
+                  "revision": 2,
+                  "createdBy": "alice",
+                  "createdAt": 1772326800000,
+                  "name": "Kept",
+                  "namedBy": "alice",
+                  "namedAt": 1772344800000
+                },
+                {
+                  "revision": 3,
+                  "createdBy": "alice",
+                  "createdAt": 1772330400000
+                },
+                {
+                  "revision": 4,
+                  "createdBy": "alice",
+                  "createdAt": 1772334000000
+                },
+                {
+                  "revision": 5,
+                  "createdBy": "alice",
+                  "createdAt": 1772337600000
+                },
+                {
+                  "revision": 6,
+                  "createdBy": "alice",
+                  "createdAt": 1772341200000
+                },
+                {
+                  "revision": 7,
+                  "createdBy": "alice",
+                  "createdAt": 1772348400000
+                }
+              ],
+              "next": null
+            },
+            "row": {
+              "own": {
+                "title": "8"
+              },
+              "owned": {
+                "Revisions": {
+                  "revision": 7
+                }
+              }
+            },
+            "subRows": {
+              "Revisions": {
+                "proposals": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "patch": {
+                        "title": "7"
+                      },
+                      "evidence": [
+                        {
+                          "schema": "Page",
+                          "id": "p1",
+                          "revision": 4
+                        }
+                      ],
+                      "base": 6,
+                      "state": "pending",
+                      "createdBy": "alice",
+                      "createdAt": 1772344800001
+                    }
+                  }
+                ],
+                "revisions": [
+                  {
+                    "key": "0000000001",
+                    "values": {
+                      "data": {
+                        "title": "1"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772323200000
+                    }
+                  },
+                  {
+                    "key": "0000000002",
+                    "values": {
+                      "data": {
+                        "title": "2"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772326800000,
+                      "name": "Kept",
+                      "namedBy": "alice",
+                      "namedAt": 1772344800000,
+                      "closed": true
+                    }
+                  },
+                  {
+                    "key": "0000000003",
+                    "values": {
+                      "data": {
+                        "title": "3"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772330400000
+                    }
+                  },
+                  {
+                    "key": "0000000004",
+                    "values": {
+                      "data": {
+                        "title": "4"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772334000000
+                    }
+                  },
+                  {
+                    "key": "0000000005",
+                    "values": {
+                      "data": {
+                        "title": "5"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772337600000
+                    }
+                  },
+                  {
+                    "key": "0000000006",
+                    "values": {
+                      "data": {
+                        "title": "6"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772341200000
+                    }
+                  },
+                  {
+                    "key": "0000000007",
+                    "values": {
+                      "data": {
+                        "title": "8"
+                      },
+                      "createdBy": "alice",
+                      "createdAt": 1772348400000
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Revisions",
+                "name": "expire",
+                "at": 1772413200000,
+                "payload": null
+              }
+            ],
+            "version": 9
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
           "call": "runner.runDue",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -5713,16 +5903,16 @@
               "subject": "runner",
               "permissions": []
             },
-            "now": 1772409600000,
+            "now": 1772413200000,
             "action": {
               "kind": "deadline",
               "key": "p1",
               "useId": "Revisions",
               "name": "expire",
-              "at": 1772409600000,
+              "at": 1772413200000,
               "payload": null
             },
-            "request": "request-10"
+            "request": "request-11"
           },
           "expect": {
             "row": {
@@ -5830,7 +6020,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772416800000,
+                "at": 1772420400000,
                 "payload": null
               }
             ],
@@ -5839,7 +6029,7 @@
         },
         {
           "kind": "command",
-          "step": 14,
+          "step": 16,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -5849,7 +6039,7 @@
               "subject": "alice",
               "permissions": []
             },
-            "now": 1772409600001,
+            "now": 1772413200001,
             "action": {
               "kind": "operation",
               "key": "p1",
@@ -5859,7 +6049,7 @@
                 "data": false
               }
             },
-            "request": "request-11"
+            "request": "request-12"
           },
           "expect": {
             "result": {
@@ -6005,7 +6195,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772416800000,
+                "at": 1772420400000,
                 "payload": null
               }
             ],
@@ -6014,7 +6204,7 @@
         },
         {
           "kind": "command",
-          "step": 15,
+          "step": 17,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6024,7 +6214,7 @@
               "subject": "alice",
               "permissions": []
             },
-            "now": 1772409600002,
+            "now": 1772413200002,
             "action": {
               "kind": "operation",
               "key": "p1",
@@ -6034,7 +6224,7 @@
                 "revision": 1
               }
             },
-            "request": "request-12"
+            "request": "request-13"
           },
           "expect": {
             "refused": {
@@ -6148,7 +6338,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772416800000,
+                "at": 1772420400000,
                 "payload": null
               }
             ],
@@ -6157,7 +6347,7 @@
         },
         {
           "kind": "command",
-          "step": 16,
+          "step": 18,
           "call": "runner.runDue",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6167,16 +6357,16 @@
               "subject": "runner",
               "permissions": []
             },
-            "now": 1772416800000,
+            "now": 1772420400000,
             "action": {
               "kind": "deadline",
               "key": "p1",
               "useId": "Revisions",
               "name": "expire",
-              "at": 1772416800000,
+              "at": 1772420400000,
               "payload": null
             },
-            "request": "request-13"
+            "request": "request-14"
           },
           "expect": {
             "row": {
@@ -6274,7 +6464,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772424000000,
+                "at": 1772427600000,
                 "payload": null
               }
             ],
@@ -6283,7 +6473,7 @@
         },
         {
           "kind": "command",
-          "step": 17,
+          "step": 19,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6293,7 +6483,7 @@
               "subject": "alice",
               "permissions": []
             },
-            "now": 1772416800001,
+            "now": 1772420400001,
             "action": {
               "kind": "operation",
               "key": "p1",
@@ -6303,7 +6493,7 @@
                 "data": false
               }
             },
-            "request": "request-14"
+            "request": "request-15"
           },
           "expect": {
             "result": {
@@ -6434,7 +6624,7 @@
               {
                 "useId": "Revisions",
                 "name": "expire",
-                "at": 1772424000000,
+                "at": 1772427600000,
                 "payload": null
               }
             ],
@@ -6443,7 +6633,7 @@
         },
         {
           "kind": "command",
-          "step": 18,
+          "step": 20,
           "call": "runner.runDue",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6459,10 +6649,10 @@
               "key": "p1",
               "useId": "Revisions",
               "name": "expire",
-              "at": 1772424000000,
+              "at": 1772427600000,
               "payload": null
             },
-            "request": "request-15"
+            "request": "request-16"
           },
           "expect": {
             "row": {
@@ -6551,7 +6741,7 @@
         },
         {
           "kind": "command",
-          "step": 19,
+          "step": 21,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6571,7 +6761,7 @@
                 "data": false
               }
             },
-            "request": "request-16"
+            "request": "request-17"
           },
           "expect": {
             "result": {
@@ -6688,7 +6878,7 @@
         },
         {
           "kind": "command",
-          "step": 20,
+          "step": 22,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6717,7 +6907,7 @@
                 ]
               }
             },
-            "request": "request-17"
+            "request": "request-18"
           },
           "expect": {
             "refused": {
@@ -6820,7 +7010,7 @@
         },
         {
           "kind": "command",
-          "step": 21,
+          "step": 23,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6841,7 +7031,7 @@
                 "name": null
               }
             },
-            "request": "request-18"
+            "request": "request-19"
           },
           "expect": {
             "result": {
@@ -6940,7 +7130,7 @@
         },
         {
           "kind": "command",
-          "step": 22,
+          "step": 24,
           "call": "runner.runDue",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -6959,7 +7149,7 @@
               "at": 1772413200000,
               "payload": null
             },
-            "request": "request-19"
+            "request": "request-20"
           },
           "expect": {
             "row": {
@@ -7034,7 +7224,7 @@
         },
         {
           "kind": "command",
-          "step": 23,
+          "step": 25,
           "call": "instances.invoke",
           "database": "{{dir:1}}/engine.db",
           "type": "Page",
@@ -7054,7 +7244,7 @@
                 "data": false
               }
             },
-            "request": "request-20"
+            "request": "request-21"
           },
           "expect": {
             "result": {
@@ -7153,6 +7343,11 @@
           "step": 1,
           "call": "open",
           "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 13,
+          "call": "runner.runDue",
+          "reason": "no change waited and no deadline was armed and due, so the runner ran no command"
         }
       ]
     }

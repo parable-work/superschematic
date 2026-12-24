@@ -47,7 +47,7 @@ One class says what a page is and what people do with it:
 - [`Revisions`](/superschematic/guides/database-tables/#a-rows-number-and-its-history) keeps
   the page's versions. With `fold`, what people write with no pause of 10
   minutes is one version, not one for each edit. With `keep`, a version that
-  nobody named is deleted after 90 days.
+  nobody named is deleted 90 days after the next one replaced it.
 - [`Tree`](/superschematic/guides/tree/) puts pages inside pages. `parent`
   is the page one is in, and none at the top. `rank` is the page's place
   among those beside it, which people set

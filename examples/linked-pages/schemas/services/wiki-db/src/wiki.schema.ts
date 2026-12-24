@@ -19,7 +19,8 @@ export abstract class PageCard {
 // references, so each page lists the pages that link to it. A page may have
 // pages under it, in an order people set. A delete takes them along to the
 // trash, where they stay for 30 days. What people write in one sitting is one
-// version of the page, and one that nobody named is kept for 90 days.
+// version of the page, and one that nobody named is kept for 90 days after
+// the next one replaced it.
 @references<Page>({ tables: [Page] })
 @searchable<Page>({ title: "title", body: "body", queue: SearchIndexing })
 export abstract class Page

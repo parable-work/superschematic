@@ -5696,9 +5696,11 @@ operations need the `edit` level.
 
 #### Deleting old revisions
 
-`keep` deletes a revision without a name `days` (1 to 3650) after its last
-change. The latest revision stays. So does one that a proposal of the row
-was made against, made or cites. A proposal of another row does not hold
+`keep` deletes a revision without a name `days` (1 to 3650) after the next
+revision replaced it. How old the revision is does not count. With
+`days: 90`, a page nobody changed for a year and then edits keeps what it
+said that year for 90 more days. The latest revision stays. So does one
+that a proposal of the row was made against, made or cites. A proposal of another row does not hold
 one: name a revision that has to stay.
 
 `keep` arms a deadline, so the table needs a

@@ -742,7 +742,7 @@ fn a_revision_with_no_name_goes_when_its_days_are_over_and_no_other_does() {
         wiki.write("ann", n * DAY, json!({"title": format!("t{n}")}));
         assert_eq!(
             expire(&wiki),
-            Some(10 * DAY),
+            Some(12 * DAY),
             "one deadline, the oldest's end"
         );
     }
@@ -761,14 +761,14 @@ fn a_revision_with_no_name_goes_when_its_days_are_over_and_no_other_does() {
     wiki.done(9 * DAY, "approve", json!({"proposal": 1}));
     wiki.write("ann", 9 * DAY, json!({"title": "t10"}));
 
-    assert_eq!(wiki.0.fall_due(10 * DAY), ["expire"]);
+    assert_eq!(wiki.0.fall_due(12 * DAY), ["expire"]);
     assert_eq!(wiki.numbers(), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    // Revision 3 was made on day 3: a run deletes it and passes the ones
+    // Revision 4 replaced 3 on day 4: a run deletes 3 and passes the ones
     // that stay.
-    assert_eq!(expire(&wiki), Some(13 * DAY));
-    assert_eq!(wiki.0.fall_due(13 * DAY), ["expire"]);
+    assert_eq!(expire(&wiki), Some(14 * DAY));
+    assert_eq!(wiki.0.fall_due(14 * DAY), ["expire"]);
     assert_eq!(wiki.numbers(), [2, 4, 5, 6, 7, 8, 9, 10]);
-    assert_eq!(expire(&wiki), Some(15 * DAY));
+    assert_eq!(expire(&wiki), Some(16 * DAY));
     // Late, one run takes every one due, and none is left to wait for.
     assert_eq!(wiki.0.fall_due(90 * DAY), ["expire"]);
     assert_eq!(wiki.numbers(), [2, 4, 8, 9, 10]);
@@ -779,7 +779,8 @@ fn a_revision_with_no_name_goes_when_its_days_are_over_and_no_other_does() {
         .call(0, "getRevision", json!({"revision": 5}))
         .expect_err("gone");
     assert_eq!(gone.message, "Page p1 no longer keeps revision 5");
-    // A name taken away gives the revision its days again.
+    // A name taken away gives the revision its days again. The one that
+    // replaced it is gone, so they are over with that one's.
     wiki.done(
         90 * DAY,
         "nameRevision",
@@ -788,6 +789,89 @@ fn a_revision_with_no_name_goes_when_its_days_are_over_and_no_other_does() {
     assert_eq!(expire(&wiki), Some(12 * DAY));
     assert_eq!(wiki.0.fall_due(90 * DAY), ["expire"]);
     assert_eq!(wiki.numbers(), [4, 8, 9, 10]);
+}
+
+/// What a page said for a hundred days is there for the full days after the
+/// edit that replaced it (#1360): its own age counts for nothing.
+#[test]
+fn a_revision_keeps_its_days_from_when_it_was_replaced() {
+    let mut wiki = Wiki::new(json!({"keep": {"days": 90}, "fold": {"quietMinutes": 5}}));
+    let expire = |wiki: &Wiki| wiki.0.armed_at("Page", "p1", USE, "expire");
+    wiki.write("ann", 100 * DAY, json!({"title": "edited"}));
+    assert_eq!(expire(&wiki), Some(190 * DAY));
+    // What folds into the new one does not move the end of the old.
+    wiki.write("ann", 100 * DAY + MINUTE, json!({"title": "again"}));
+    assert_eq!(wiki.latest(), 2);
+    assert_eq!(expire(&wiki), Some(190 * DAY));
+    assert!(wiki.0.fall_due(190 * DAY - 1).is_empty());
+    assert_eq!(wiki.numbers(), [1, 2]);
+    assert_eq!(wiki.0.fall_due(190 * DAY), ["expire"]);
+    assert_eq!(wiki.numbers(), [2]);
+}
+
+/// A name between two revisions does not hide when the first was replaced.
+#[test]
+fn a_named_revision_still_says_when_it_replaced_the_one_before() {
+    let mut wiki = Wiki::new(json!({"keep": {"days": 10}}));
+    let expire = |wiki: &Wiki| wiki.0.armed_at("Page", "p1", USE, "expire");
+    wiki.write("ann", 20 * DAY, json!({"title": "two"}));
+    wiki.done(
+        20 * DAY,
+        "nameRevision",
+        json!({"revision": 2, "name": "Kept"}),
+    );
+    wiki.write("ann", 25 * DAY, json!({"title": "three"}));
+    wiki.write("ann", 26 * DAY, json!({"title": "four"}));
+    assert_eq!(expire(&wiki), Some(30 * DAY));
+    assert_eq!(wiki.0.fall_due(30 * DAY), ["expire"]);
+    assert_eq!(wiki.numbers(), [2, 3, 4]);
+    assert_eq!(expire(&wiki), Some(36 * DAY));
+    // Its name taken away, 2 has its days from when 3 replaced it.
+    wiki.done(
+        30 * DAY,
+        "nameRevision",
+        json!({"revision": 2, "name": null}),
+    );
+    assert_eq!(expire(&wiki), Some(35 * DAY));
+}
+
+/// A revision a proposal holds never goes, so once its days are over the
+/// deadline is for the first that does, and not in the past at each change.
+#[test]
+fn a_change_arms_no_run_for_a_revision_a_proposal_holds() {
+    let mut wiki = Wiki::new(json!({"keep": {"days": 10}, "review": {"permission": "review"}}));
+    let expire = |wiki: &Wiki| wiki.0.armed_at("Page", "p1", USE, "expire");
+    let propose = |wiki: &mut Wiki, day: i64| {
+        wiki.done(
+            day * DAY,
+            "propose",
+            json!({"patch": {"title": "proposed"}}),
+        );
+    };
+    propose(&mut wiki, 0);
+    wiki.write("ann", DAY, json!({"title": "two"}));
+    propose(&mut wiki, 1);
+    assert_eq!(wiki.0.fall_due(11 * DAY), ["expire"]);
+    assert_eq!(wiki.numbers(), [1, 2]);
+    // Both that were replaced are held: there is nothing to wait for.
+    wiki.write("ann", 20 * DAY, json!({"title": "three"}));
+    assert_eq!(expire(&wiki), None);
+    // Now 3 was replaced, and goes on day 31.
+    wiki.write("ann", 21 * DAY, json!({"title": "four"}));
+    assert_eq!(expire(&wiki), Some(31 * DAY));
+    wiki.write("ann", 22 * DAY, json!({"title": "five"}));
+    assert_eq!(expire(&wiki), Some(31 * DAY));
+    // Of a row with very many proposals a change reads no more than so many,
+    // and leaves the rest to the run.
+    for _ in 0..199 {
+        propose(&mut wiki, 22);
+    }
+    wiki.write("ann", 23 * DAY, json!({"title": "six"}));
+    assert_eq!(expire(&wiki), Some(11 * DAY));
+    assert_eq!(wiki.0.fall_due(23 * DAY), ["expire"]);
+    assert_eq!(expire(&wiki), Some(31 * DAY));
+    assert_eq!(wiki.0.fall_due(31 * DAY), ["expire"]);
+    assert_eq!(wiki.numbers(), [1, 2, 4, 5, 6]);
 }
 
 #[test]
@@ -800,8 +884,8 @@ fn a_restored_row_deletes_its_old_revisions_again() {
     wiki.0
         .restore("Page", &ann, 2 * DAY, "p1", json!({}))
         .unwrap();
-    assert_eq!(wiki.0.armed_at("Page", "p1", USE, "expire"), Some(10 * DAY));
-    wiki.0.fall_due(10 * DAY);
+    assert_eq!(wiki.0.armed_at("Page", "p1", USE, "expire"), Some(11 * DAY));
+    wiki.0.fall_due(11 * DAY);
     assert_eq!(wiki.numbers(), [2]);
 }
 
@@ -836,7 +920,7 @@ impl Source for Counting<'_> {
 }
 
 /// On a row with 5,000 revisions, whatever is done reads what it answers and
-/// a row or two beside, and writes one (#1360).
+/// two or three rows beside, and writes one (#1360).
 #[test]
 fn a_long_history_costs_a_change_nothing() {
     let mut host = Host::new(
@@ -880,7 +964,7 @@ fn a_long_history_costs_a_change_nothing() {
     // with what they hold, and the rows of the sub-tables it writes.
     for (action, at, rows, with_data, written) in [
         (update("folded"), now + 1, 1, 0, 1),
-        (update("a new one"), now + 60 * MINUTE, 2, 0, 1),
+        (update("a new one"), now + 60 * MINUTE, 3, 0, 1),
         (
             operation("nameRevision", json!({"revision": 9, "name": "Nine"})),
             now,
@@ -891,7 +975,7 @@ fn a_long_history_costs_a_change_nothing() {
         (
             operation("nameRevision", json!({"revision": 9, "name": null})),
             now,
-            2,
+            3,
             0,
             1,
         ),
@@ -915,7 +999,7 @@ fn a_long_history_costs_a_change_nothing() {
         (
             operation("restoreRevision", json!({"revision": 2_500})),
             now,
-            2,
+            3,
             1,
             1,
         ),
@@ -929,7 +1013,7 @@ fn a_long_history_costs_a_change_nothing() {
         (
             operation("approve", json!({"proposal": 1})),
             now + 1,
-            2,
+            3,
             0,
             2,
         ),

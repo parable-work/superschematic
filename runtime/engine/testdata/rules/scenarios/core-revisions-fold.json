@@ -1,6 +1,6 @@
 {
  "name": "core-revisions-fold",
- "description": "Revisions a person can use, #1360: changes that follow each other folded into one revision, with who made them, until a pause of quietMinutes, a name, a proposal made against it, an approval or a restore; a revision named, named the same again, which writes nothing, and its name taken away; a list from either end, whose cursors do not serve the other, of the named ones alone and without data; a restore of all a revision holds, of one field, of what the row holds already, which writes nothing, and of a field the type does not have; evidence refused while another row's next change may write over it; and keep, whose deadline deletes the revisions without a name whose days are over, never the latest, a named one, or one a proposal of the row was made against or cites. Cases written by hand in the recorded format, since no engine implements them. The fields a restore leaves as they are, which this format has no word for, are in rules-behaviors/tests/revisions.rs. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "description": "Revisions a person can use, #1360: changes that follow each other folded into one revision, with who made them, until a pause of quietMinutes, a name, a proposal made against it, an approval or a restore; a revision named, named the same again, which writes nothing, and its name taken away; a list from either end, whose cursors do not serve the other, of the named ones alone and without data; a restore of all a revision holds, of one field, of what the row holds already, which writes nothing, and of a field the type does not have; evidence refused while another row's next change may write over it; and keep, whose deadline deletes the revisions without a name whose days since the next one replaced them are over, never the latest, a named one, or one a proposal of the row was made against or cites. Cases written by hand in the recorded format, since no engine implements them. The fields a restore leaves as they are, which this format has no word for, are in rules-behaviors/tests/revisions.rs. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
  "source": "written by hand (#1360): runtime/engine/testdata/rules/scenarios/core-revisions-fold.json",
  "shared": {},
  "scenarios": [
@@ -1022,7 +1022,7 @@
    ]
   },
   {
-   "name": "Revisions > with keep, a revision without a name goes when its days are over, and the latest, a named one and one a proposal of the row was made against or cites stay",
+   "name": "Revisions > with keep, a revision without a name goes when its days since the next one replaced it are over, and the latest, a named one and one a proposal of the row was made against or cites stay",
    "behaviors": [
     "Revisions"
    ],
@@ -1408,6 +1408,11 @@
      "expect": {
       "items": [
        {
+        "revision": 1,
+        "createdBy": "alice",
+        "createdAt": 1772323200000
+       },
+       {
         "revision": 2,
         "createdBy": "alice",
         "createdAt": 1772326800000,
@@ -1447,6 +1452,66 @@
     },
     {
      "engine": "e1",
+     "call": "runner.runDue",
+     "expect": {
+      "failed": 0
+     },
+     "now": 1772413200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772326800000,
+        "name": "Kept",
+        "namedBy": "alice",
+        "namedAt": 1772344800000
+       },
+       {
+        "revision": 3,
+        "createdBy": "alice",
+        "createdAt": 1772330400000
+       },
+       {
+        "revision": 4,
+        "createdBy": "alice",
+        "createdAt": 1772334000000
+       },
+       {
+        "revision": 5,
+        "createdBy": "alice",
+        "createdAt": 1772337600000
+       },
+       {
+        "revision": 6,
+        "createdBy": "alice",
+        "createdAt": 1772341200000
+       },
+       {
+        "revision": 7,
+        "createdBy": "alice",
+        "createdAt": 1772348400000
+       }
+      ],
+      "next": null
+     },
+     "now": 1772413200001
+    },
+    {
+     "engine": "e1",
      "call": "instances.invoke",
      "principal": "alice",
      "args": [
@@ -1462,7 +1527,7 @@
       "code": "not_found",
       "message": "Page p1 no longer keeps revision 1"
      },
-     "now": 1772409600002
+     "now": 1772413200002
     },
     {
      "engine": "e1",
@@ -1470,7 +1535,7 @@
      "expect": {
       "failed": 0
      },
-     "now": 1772416800000
+     "now": 1772420400000
     },
     {
      "engine": "e1",
@@ -1517,7 +1582,7 @@
       ],
       "next": null
      },
-     "now": 1772416800001
+     "now": 1772420400001
     },
     {
      "engine": "e1",

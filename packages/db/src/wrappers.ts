@@ -814,7 +814,7 @@ export type Aliased<T extends string, C extends AliasedConfig = {}> = T;
 export interface RevisionsOn {
   /** Folds a change into the latest revision while less than quietMinutes, 1 to 60, went by since its last change and less than an hour since its first; each change makes a revision of its own when absent. A revision that is named, the base of a proposal, or made by an approval or a restore takes no more changes. */
   readonly fold?: { readonly quietMinutes: number };
-  /** Deletes a revision without a name this many days, 1 to 3650, after its last change; the latest one stays, and one a proposal of the row names. Every revision stays when absent. */
+  /** Deletes a revision without a name this many days, 1 to 3650, after the next one replaced it; the latest one stays, and one a proposal of the row names. Every revision stays when absent. */
   readonly keep?: { readonly days: number };
   /** Turns on the review step: propose, approve, reject and listProposals. */
   readonly review?: { readonly permission: string };

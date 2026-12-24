@@ -364,10 +364,17 @@ fn an_edit_reaches_the_row_and_a_block_keeps_its_id_through_every_write() {
     assert_eq!(id_of(&doc, "two?"), two);
     assert_eq!(page.id("two?"), two);
 
-    // A write of another field says nothing of the document.
+    // A write of another field reaches them as well (#1360), and leaves the
+    // document as it is.
     let before = page.signals.len();
     page.update(json!({ "title": "Renamed" }));
-    assert_eq!(page.signals.len(), before);
+    assert_eq!(page.signals.len(), before + 1);
+    editors[0].hear(&mut page);
+    assert_eq!(editors[0].doc.get_text("title").to_string(), "Renamed");
+    assert_eq!(editors[0].read(), doc);
+    editors[0].type_after("two?", " Yes");
+    sync(&mut page, &mut editors);
+    settled(&mut page, &editors, "after the title's change");
 
     // Discarding goes back to the row's document, its blocks' ids with it.
     let bob = Editor::open(&mut page, "bob", 2);
@@ -1411,4 +1418,34 @@ fn a_restored_version_keeps_block_ids_and_what_others_are_typing() {
         .map(|item| json!([item["createdBy"], item["restoredFrom"]]))
         .collect();
     assert_eq!(made, [json!(["bob", null]), json!(["ann", 1])]);
+}
+
+/// A restore that changes the title beside the body reaches an open editor
+/// whole, and what they type next commits (#1360).
+#[test]
+fn a_restore_of_a_plain_field_and_the_body_leaves_no_editor_behind() {
+    let mut page = page_with_history(doc_of(&[para("The plan")]));
+    let mut editors = [
+        Editor::open(&mut page, "ann", 11),
+        Editor::open(&mut page, "bob", 12),
+    ];
+    page.revise(
+        "ann",
+        "nameRevision",
+        json!({ "revision": 1, "name": "Agreed" }),
+    );
+    page.update(json!({ "title": "Renamed", "body": doc_of(&[para("Another plan")]) }));
+    sync(&mut page, &mut editors);
+    let done = page.revise("ann", "restoreRevision", json!({ "revision": 1 }));
+    assert_eq!(done["fields"], json!(["title", "body"]));
+    sync(&mut page, &mut editors);
+    for editor in &editors {
+        assert_eq!(editor.doc.get_text("title").to_string(), "Page");
+    }
+    editors[1].type_after("The plan", ", again");
+    let sent = editors[1].send(&mut page).expect("an edit");
+    assert_eq!(sent["committed"], json!(true), "{sent}");
+    sync(&mut page, &mut editors);
+    settled(&mut page, &editors, "after the restore");
+    assert_eq!(page.markdown().trim(), "The plan, again");
 }
