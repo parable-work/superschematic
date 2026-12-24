@@ -89,10 +89,10 @@
 //!
 //! configChange: review, fold and keep may be added, removed or changed. A
 //! row of a table that gains keep deletes its first revisions after the next
-//! one it records, which arms the deadline. Revisions can be added to a table that has rows: each one's
-//! history starts at its next change. It cannot be removed from one: the
-//! revisions and proposals its rows have would stay behind with nothing to
-//! delete them.
+//! one it records, which arms the deadline. Revisions can be added to a table
+//! that has rows: each one's history starts at its next change. It cannot be
+//! removed from one: the revisions and proposals its rows have would stay
+//! behind with nothing to delete them.
 
 use std::collections::{BTreeMap, BTreeSet};
 

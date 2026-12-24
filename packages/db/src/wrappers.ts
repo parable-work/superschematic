@@ -829,14 +829,14 @@ export interface RevisionsOn {
  * (policy_revisions_revisions), and the owned column revisions_revision
  * holds the latest number. nameRevision gives a revision a name, and
  * restoreRevision puts back the fields one holds, but who may read the row
- * and where it sits, as a revision of its own (#1360). With review, propose keeps a merge patch of the
- * own fields as a pending proposal (policy_revisions_proposals), and
- * approve applies it through every rule an update meets and records the
- * revision it makes; reject settles it. Its operations (revisions.
- * listRevisions, getRevision, nameRevision, restoreRevision, propose,
- * approve, reject, listProposals) read and change them. A delete of the row deletes both. Like Timers, it
- * resolves to the empty object type; the first type argument is the table
- * itself.
+ * and where it sits, as a revision of its own (#1360). With review, propose
+ * keeps a merge patch of the own fields as a pending proposal
+ * (policy_revisions_proposals), and approve applies it through every rule an
+ * update meets and records the revision it makes; reject settles it. Its
+ * operations (revisions.listRevisions, getRevision, nameRevision,
+ * restoreRevision, propose, approve, reject, listProposals) read and change
+ * them. A delete of the row deletes both. Like Timers, it resolves to the
+ * empty object type; the first type argument is the table itself.
  */
 export type Revisions<T, C extends RevisionsOn> = NonNullable<unknown>;
 

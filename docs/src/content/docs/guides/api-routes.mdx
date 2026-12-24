@@ -3141,7 +3141,7 @@ Each level includes the ones before it.
 | --- | --- | --- | --- |
 | `read` | see the row, and run the operations that write nothing | `audienceNamed` | `effectiveAudience` |
 | `comment` | run the operations that add beside the row: Comments' `post`, `edit`, `react`, `pin`, `resolve` and the rest, and Revisions' `propose` | `audienceComment` | `effectiveComment` |
-| `edit` | update and delete the row, and run every other operation that writes | `audienceEdit` | `effectiveEdit` |
+| `edit` | update and delete the row, and run every other operation that writes, Revisions' `nameRevision` and `restoreRevision` among them | `audienceEdit` | `effectiveEdit` |
 
 The build adds the columns of the levels the table lists, a GIN index over
 each resolved list on Postgres, and `audienceEveryone`. What each

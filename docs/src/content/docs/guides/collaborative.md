@@ -209,6 +209,7 @@ When the merged draft is valid and `autoCommit` is `true` (the default), the mer
 
 - **`updatedBy` and `lastEditor`**: `lastEditor` records the subject of the last editor in the batch; `contributors` tracks all editors who contributed to the commit; `updatedBy` is stamped on commit.
 - **`@versioned` and optional `history`**: Uncommitted draft updates never modify the collaborative columns on the row. For a lightweight bounded log of collaborative commits (including `contributors` and `lastEditor`), enable `history: { enabled: true, maxEntries: 100 }`.
+- **A history people use**: To let people name and restore versions, compose [`Revisions`](/superschematic/guides/database-tables/#naming-and-restoring-a-revision) on the same table with `fold`, and leave `history` off. Each commit then goes into the current revision until `quietMinutes` pass without one, and `editors` names who committed. `restoreRevision` edits the draft by the difference, so blocks keep their ids and open editors stay open.
 
 ## TypeScript SDK client (`loro-crdt`)
 
