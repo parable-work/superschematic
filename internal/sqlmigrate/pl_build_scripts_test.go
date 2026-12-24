@@ -25,7 +25,9 @@ func plBuildScripts(t *testing.T, dialect Dialect, create string, scripts []stri
 		}
 		run := func(sql string) (string, error) {
 			cmd := exec.Command(bin, "-bail", filepath.Join(dir, "test.db"))
-			cmd.Stdin = strings.NewReader("PRAGMA foreign_keys = ON;\n" + sql + "\n")
+			// The CLI macOS ships trusts no schema, and the search
+			// triggers' MATCH needs one that is, as every host's is.
+			cmd.Stdin = strings.NewReader("PRAGMA foreign_keys = ON;\nPRAGMA trusted_schema = ON;\n" + sql + "\n")
 			out, err := cmd.CombinedOutput()
 			return string(out), err
 		}

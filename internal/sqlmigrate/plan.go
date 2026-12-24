@@ -39,7 +39,7 @@ const (
 	// version, which may still be running.
 	HazardCompat HazardClass = "compat"
 	// HazardDataDependent: the step fails at apply when existing rows
-	// violate it.
+	// violate it, or changes who may read those there are (#1360).
 	HazardDataDependent HazardClass = "data-dependent"
 	// HazardCopyTable: the step rebuilds the table by copying it (SQLite).
 	HazardCopyTable HazardClass = "copy-table"

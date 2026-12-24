@@ -277,6 +277,7 @@ func (d *differ) diffTriggers() {
 						fc.backfill = true
 						fc.whenBackfill = true
 						fc.trigger = tt
+						d.audienceHazards(fc, ft, tt)
 					}
 				}
 			}
@@ -300,6 +301,7 @@ func (d *differ) diffTriggers() {
 		if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && d.existing(c) {
 			c.backfill = true
 			c.whenBackfill = true
+			d.audienceHazards(c, ft, tt)
 		}
 	}
 	for _, ft := range d.from.Triggers {
@@ -340,6 +342,10 @@ func (d *differ) diffTriggers() {
 // that no longer refuses is created in expand. A trigger the new model
 // does not have is dropped in contract, as every trigger is.
 func (d *differ) placeRefusing(ft, tt *Trigger) {
+	if tt.Audience != nil || ft != nil && ft.Audience != nil {
+		d.placeAudience(ft, tt)
+		return
+	}
 	create := &change{
 		op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
 		table: tt.Table, trigger: tt,
@@ -374,6 +380,105 @@ func (d *differ) placeRefusing(ft, tt *Trigger) {
 		table: tt.Table, oldTrigger: ft,
 	})
 	d.add(create)
+}
+
+// placeAudience places a trigger of SQLite's that keeps the audience of a
+// table whose rows may be public or add to what they inherit (#1360), or
+// did. It is created, or replaced in one step, in expand: with no trigger
+// between the phases a row written then would have no resolved audience,
+// which on such a table is a public row's. It refuses no write of a server
+// of the previous version, which knows neither the value public nor the
+// principal no list may name, but the public rows that server writes once
+// the option goes, which audienceHazards says.
+func (d *differ) placeAudience(ft, tt *Trigger) {
+	if ft == nil {
+		create := &change{
+			op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+			table: tt.Table, trigger: tt,
+		}
+		create.backfill = tt.Backfill != "" && d.existing(create)
+		d.add(create)
+		return
+	}
+	if ft.Name == tt.Name && d.sameTrigger(ft, tt) {
+		return
+	}
+	if ft.Name != tt.Name {
+		// SQLite renames no trigger: the one of the table's old name goes,
+		// in the step before the new one's.
+		d.add(&change{
+			op: opRenameTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+			table: tt.Table, name: tt.Name, oldName: ft.Name,
+		})
+	}
+	c := d.add(&change{
+		op: opReplaceTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+		table: tt.Table, trigger: tt, oldTrigger: ft,
+	})
+	c.backfill = tt.Backfill != "" && d.existing(c)
+	if c.backfill {
+		d.audienceHazards(c, ft, tt)
+	}
+}
+
+// audienceHazards says whose access c changes when it turns on public or
+// links of a table that had an @audience, or takes public off (#1360): the
+// step resolves every row again, and what a row's own columns say then
+// means more or less than it did. ft and tt are the trigger's two versions.
+func (d *differ) audienceHazards(c *change, ft, tt *Trigger) {
+	var was, is AudienceOpening
+	if ft.Audience != nil {
+		was = *ft.Audience
+	}
+	if tt.Audience != nil {
+		is = *tt.Audience
+	}
+	key := is.Key
+	if key == "" {
+		key = was.Key
+	}
+	if key != "" {
+		key = sqlutil.QuoteIdentifier(key)
+	} else {
+		key = "*"
+	}
+	rows := func(where string) string {
+		return fmt.Sprintf("SELECT %s FROM %s WHERE %s", key, sqlutil.QuoteIdentifier(tt.Table), where)
+	}
+	if is.Public && !was.Public {
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Turning on public hides the rows of %s that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: %s.",
+			tt.Origin, rows("effective_audience IS NULL")))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Servers built from the previous version show the rows of %s that are for everyone to nobody but their owners and whom they name, until the rollout replaces them.", tt.Origin))
+	}
+	if was.Public && !is.Public {
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Taking public off %s opens its rows that are for everyone to requests with no caller, and fails while a row is public. The rows: %s; the public ones: %s.",
+			tt.Origin, rows("audience = 'everyone'"), rows("audience = 'public'")))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Servers built from the previous version cannot make a row of %s public once the step is done.", tt.Origin))
+	}
+	if is.Links && !was.Links && is.Inherits {
+		had := d.fromTables[d.renames.prevTable(tt.Table)]
+		var named []string
+		for _, list := range is.Lists {
+			// A list the plan adds with links names nobody yet.
+			if had == nil || columnNamed(had, list) == nil {
+				continue
+			}
+			if d.to.Dialect == SQLite {
+				named = append(named, fmt.Sprintf("json_array_length(COALESCE(%s, '[]')) > 0", list))
+			} else {
+				named = append(named, fmt.Sprintf("cardinality(%s) > 0", list))
+			}
+		}
+		if len(named) > 0 {
+			c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+				"Turning on links opens the rows of %s that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: %s.",
+				tt.Origin, rows("audience = 'inherit' AND ("+strings.Join(named, " OR ")+")")))
+		}
+	}
 }
 
 // placeStateGuard places an existing @stateMachine guard whose structured rule

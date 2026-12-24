@@ -105,6 +105,8 @@ var sqliteOnlyCases = []planCase{
 		rows: resolvedLines("each line is edited by whom its product is", "effective_edit")},
 	{name: "change-audience-levels-sqlite", before: audienceLines([]string{ir.LevelRead, ir.LevelEdit}), after: audienceLines(ir.AudienceLevels),
 		rows: resolvedLines("each line is commented on by whom its product is", "effective_comment")},
+	{name: "open-audience-sqlite", before: audienceLines(ir.AudienceLevels), after: plBuildOpenLines,
+		rows: resolvedLines("each line is edited by whom its product is", "effective_edit")},
 	// A table that other tables reference, renamed and rebuilt: order
 	// references it with ON DELETE RESTRICT, which dropping the old table
 	// would refuse with foreign keys on.

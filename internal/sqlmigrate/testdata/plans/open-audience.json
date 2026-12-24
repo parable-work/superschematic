@@ -1,0 +1,75 @@
+{
+  "dialect": "postgres",
+  "from": "5999cde7ce0bf80a3a37c96a21820589f195467a3ab7898f24dabec0b8a46325",
+  "hash": "59365acb86fd871f098c41f9a2cd7b48524fa0684ad10853f8f39e36742ef5f9",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/order_line_audience",
+          "reason": "Backfilling trg_order_line_audience resolves the audience of every row of order_line while the new trigger's lock blocks writes to order_line.",
+          "subject": "function/order_line_audience"
+        },
+        {
+          "class": "compat",
+          "id": "compat:function/order_line_audience",
+          "reason": "Servers built from the previous version show the rows of OrderLine that are for everyone to nobody but their owners and whom they name, until the rollout replaces them.",
+          "subject": "function/order_line_audience"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:function/order_line_audience",
+          "reason": "Turning on public hides the rows of OrderLine that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: SELECT id FROM order_line WHERE effective_audience IS NULL. Turning on links opens the rows of OrderLine that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: SELECT id FROM order_line WHERE audience = 'inherit' AND (cardinality(audience_named) \u003e 0 OR cardinality(audience_comment) \u003e 0 OR cardinality(audience_edit) \u003e 0).",
+          "subject": "function/order_line_audience"
+        }
+      ],
+      "index": 1,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE order_line IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION order_line_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_comment UUID[];\n  parent_edit UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of OrderLine (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named', 'inherit', 'public') THEN\n    RAISE EXCEPTION 'order_line.audience is none of everyone, private, named, inherit, public: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'order_line.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.audience_everyone IS NULL OR NEW.audience_everyone NOT IN ('read', 'comment', 'edit') THEN\n    RAISE EXCEPTION 'order_line.audience_everyone is none of read, comment, edit: %', NEW.audience_everyone\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  -- The principal that stands for every signed-in caller is in no list (#1360).\n  IF '00000000-0000-8000-8000-000000000e01'::UUID = ANY (own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) THEN\n    RAISE EXCEPTION 'order_line names 00000000-0000-8000-8000-000000000e01 in a list or as its owner, which stands for every signed-in caller; set audience to everyone'\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.audience = 'inherit' AND NEW.product_id IS NOT NULL THEN\n    SELECT p.effective_audience, p.effective_comment, p.effective_edit, p.effective_agents INTO parent_audience, parent_comment, parent_edit, parent_agents\n      FROM product p WHERE p.id = NEW.product_id;\n    has_parent := FOUND;\n  END IF;\n  NEW.effective_audience := CASE NEW.audience\n    -- Null is anyone, signed in or not (#1360).\n    WHEN 'public' THEN NULL\n    WHEN 'everyone' THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's with no parent, and the row's\n    -- own lists beside them (#1360).\n    ELSE CASE WHEN has_parent THEN CASE WHEN parent_audience IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_audience || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END ELSE own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL) END\n  END;\n  -- comment: whoever holds it, or a later level.\n  NEW.effective_comment := CASE\n    WHEN NEW.audience IN ('everyone', 'public') AND NEW.audience_everyone IN ('comment', 'edit') THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience IN ('everyone', 'public', 'named') THEN own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN CASE WHEN parent_comment IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_comment || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END\n    WHEN NEW.audience = 'inherit' THEN own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    ELSE own\n  END;\n  -- edit: whoever holds it, or a later level.\n  NEW.effective_edit := CASE\n    WHEN NEW.audience IN ('everyone', 'public') AND NEW.audience_everyone IN ('edit') THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience IN ('everyone', 'public', 'named') THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN CASE WHEN parent_edit IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_edit || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END\n    WHEN NEW.audience = 'inherit' THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    ELSE own\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE order_line SET audience = audience"
+      ],
+      "subject": "function/order_line_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/product_audience",
+          "reason": "Backfilling trg_product_audience resolves the audience of every row of product while the new trigger's lock blocks writes to product.",
+          "subject": "function/product_audience"
+        },
+        {
+          "class": "compat",
+          "id": "compat:function/product_audience",
+          "reason": "Servers built from the previous version show the rows of Product that are for everyone to nobody but their owners and whom they name, until the rollout replaces them.",
+          "subject": "function/product_audience"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:function/product_audience",
+          "reason": "Turning on public hides the rows of Product that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: SELECT id FROM product WHERE effective_audience IS NULL.",
+          "subject": "function/product_audience"
+        }
+      ],
+      "index": 2,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE product IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION product_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_comment UUID[];\n  parent_edit UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of Product (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named', 'public') THEN\n    RAISE EXCEPTION 'product.audience is none of everyone, private, named, public: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'product.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.audience_everyone IS NULL OR NEW.audience_everyone NOT IN ('read', 'comment', 'edit') THEN\n    RAISE EXCEPTION 'product.audience_everyone is none of read, comment, edit: %', NEW.audience_everyone\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  -- The principal that stands for every signed-in caller is in no list (#1360).\n  IF '00000000-0000-8000-8000-000000000e01'::UUID = ANY (own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) THEN\n    RAISE EXCEPTION 'product names 00000000-0000-8000-8000-000000000e01 in a list or as its owner, which stands for every signed-in caller; set audience to everyone'\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  NEW.effective_audience := CASE NEW.audience\n    -- Null is anyone, signed in or not (#1360).\n    WHEN 'public' THEN NULL\n    WHEN 'everyone' THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's with no parent, and the row's\n    -- own lists beside them (#1360).\n    ELSE CASE WHEN has_parent THEN CASE WHEN parent_audience IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_audience || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END ELSE own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL) END\n  END;\n  -- comment: whoever holds it, or a later level.\n  NEW.effective_comment := CASE\n    WHEN NEW.audience IN ('everyone', 'public') AND NEW.audience_everyone IN ('comment', 'edit') THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience IN ('everyone', 'public', 'named') THEN own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN CASE WHEN parent_comment IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_comment || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END\n    WHEN NEW.audience = 'inherit' THEN own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    ELSE own\n  END;\n  -- edit: whoever holds it, or a later level.\n  NEW.effective_edit := CASE\n    WHEN NEW.audience IN ('everyone', 'public') AND NEW.audience_everyone IN ('edit') THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience IN ('everyone', 'public', 'named') THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN CASE WHEN parent_edit IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_edit || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END\n    WHEN NEW.audience = 'inherit' THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    ELSE own\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE product SET audience = audience"
+      ],
+      "subject": "function/product_audience",
+      "transactional": true
+    }
+  ],
+  "to": "993d84506ef5ab8ccf60f6e793e1a9ec9475deb74e44fd95b754d65d35e05154",
+  "toModel": null,
+  "version": 1
+}

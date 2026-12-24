@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The facts of a SQLite object that only its statement in sqlite_schema
@@ -552,4 +555,26 @@ func sqliteTriggerRefuses(sql string) bool {
 		}
 	}
 	return false
+}
+
+// sqliteAudienceOpening is what an audience's trigger, as the file holds
+// it, makes of its table's rows (#1360), so a plan of the file tells whose
+// access it changes: told by the value public and by the lists a row adds
+// to its parent's, which the trigger writes in no other case. written is
+// the new model's, whose columns it takes. Another trigger has neither.
+func sqliteAudienceOpening(written *AudienceOpening, definition string) *AudienceOpening {
+	if !strings.Contains(definition, sqlutil.QuoteLiteral(ir.AudienceNamed)) || !strings.Contains(definition, "audience_member") {
+		return nil
+	}
+	held := AudienceOpening{
+		Public: strings.Contains(definition, sqlutil.QuoteLiteral(ir.AudiencePublic)),
+		Links:  strings.Contains(definition, " UNION SELECT value FROM json_each("),
+	}
+	if !held.Public && !held.Links {
+		return nil
+	}
+	if written != nil {
+		held.Inherits, held.Key, held.Lists = written.Inherits, written.Key, written.Lists
+	}
+	return &held
 }
