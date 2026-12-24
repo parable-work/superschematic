@@ -283,8 +283,9 @@ func (e *ProblemError) Error() string {
 }
 
 // CheckRestrictionHierarchy enforces moderation hierarchy guardrails (#931):
-// a moderator cannot restrict themselves, an owner, or a peer moderator unless
-// the actor holds explicit ownerPermission (and target is not an owner).
+// a moderator cannot restrict themselves, nor an owner or a peer moderator
+// unless the actor holds explicit ownerPermission. An owner holds
+// ownerPermission or the bare permission "owner".
 func CheckRestrictionHierarchy(actorID string, actorPerms []string, targetID string, targetPerms []string, moderatorPerm, ownerPerm string) error {
 	if slices.Contains(storedForms(actorID), targetID) {
 		return &ProblemError{
@@ -293,24 +294,24 @@ func CheckRestrictionHierarchy(actorID string, actorPerms []string, targetID str
 			Message: "A moderator cannot restrict themselves",
 		}
 	}
+	if ownerPerm != "" && session.HasAnyPermission(actorPerms, []string{ownerPerm}) {
+		return nil
+	}
 	targetIsOwner := (ownerPerm != "" && session.HasAnyPermission(targetPerms, []string{ownerPerm})) ||
 		session.HasAnyPermission(targetPerms, []string{"owner"})
 	if targetIsOwner {
 		return &ProblemError{
 			Status:  http.StatusForbidden,
 			Code:    CodeCannotRestrictPeerOrOwner,
-			Message: "Cannot restrict an owner",
+			Message: "Cannot restrict an owner without owner permission",
 		}
 	}
 	targetIsMod := moderatorPerm != "" && session.HasAnyPermission(targetPerms, []string{moderatorPerm})
 	if targetIsMod {
-		actorIsOwner := ownerPerm != "" && session.HasAnyPermission(actorPerms, []string{ownerPerm})
-		if !actorIsOwner {
-			return &ProblemError{
-				Status:  http.StatusForbidden,
-				Code:    CodeCannotRestrictPeerOrOwner,
-				Message: "Cannot restrict a peer moderator without owner permission",
-			}
+		return &ProblemError{
+			Status:  http.StatusForbidden,
+			Code:    CodeCannotRestrictPeerOrOwner,
+			Message: "Cannot restrict a peer moderator without owner permission",
 		}
 	}
 	return nil

@@ -63,6 +63,12 @@ impl Store {
         rows.unwrap().collect::<Result<_, _>>().unwrap()
     }
 
+    /// As `rows`: the service's own connection, whose lock the service must
+    /// not hold while it calls its host.
+    pub async fn served_rows(&self, sql: &str) -> Vec<Vec<Option<String>>> {
+        self.rows(sql).await
+    }
+
     /// The service `options` asks for, and each reader of its restrictions:
     /// its own, and the generated servers'.
     pub fn service(
@@ -137,6 +143,33 @@ async fn a_timeout_past_the_last_date_is_refused() {
     on(
         SCHEMA,
         moderation_cases::a_timeout_past_the_last_date_is_refused,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_decision_reads_the_row_or_else_its_reports() {
+    on(
+        SCHEMA,
+        moderation_cases::a_decision_reads_the_row_or_else_its_reports,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_escalation_takes_both_permissions_and_a_queue() {
+    on(
+        SCHEMA,
+        moderation_cases::an_escalation_takes_both_permissions_and_a_queue,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_owner_is_restricted_by_the_owner_permission() {
+    on(
+        SCHEMA,
+        moderation_cases::an_owner_is_restricted_by_the_owner_permission,
     )
     .await;
 }

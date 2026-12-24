@@ -462,28 +462,25 @@ export interface HierarchyCheckInput {
  * Enforces moderation hierarchy guardrails (#931):
  * - A moderator cannot restrict themselves.
  * - A moderator cannot restrict a peer moderator (holding `moderatorPermission`)
- *   or an owner (holding `ownerPermission` or `"owner"` / `"*"` authority)
- *   unless the actor holds `ownerPermission` and the target is not an owner.
+ *   or an owner (holding `ownerPermission` or the bare permission `owner`)
+ *   unless the actor holds `ownerPermission`.
  */
 export function checkRestrictionHierarchy(input: HierarchyCheckInput): void {
   const { actor, targetPrincipalId, targetPermissions, moderatorPermission, ownerPermission } = input;
   if (storedForms(actor.subject).includes(targetPrincipalId)) {
     throw cannotRestrictPeerOrOwnerProblem('A moderator cannot restrict themselves');
   }
+  if (ownerPermission !== undefined && actor.permissions.some(p => covers(p, ownerPermission))) return;
   const targetIsOwner =
     (ownerPermission !== undefined && targetPermissions.some(p => covers(p, ownerPermission))) ||
     targetPermissions.includes('owner');
   const targetIsModerator = targetPermissions.some(p => covers(p, moderatorPermission));
 
   if (targetIsOwner) {
-    throw cannotRestrictPeerOrOwnerProblem('Cannot restrict an owner');
+    throw cannotRestrictPeerOrOwnerProblem('Cannot restrict an owner without owner permission');
   }
   if (targetIsModerator) {
-    const actorIsOwner =
-      ownerPermission !== undefined && actor.permissions.some(p => covers(p, ownerPermission));
-    if (!actorIsOwner) {
-      throw cannotRestrictPeerOrOwnerProblem('Cannot restrict a peer moderator without owner permission');
-    }
+    throw cannotRestrictPeerOrOwnerProblem('Cannot restrict a peer moderator without owner permission');
   }
 }
 
