@@ -385,6 +385,10 @@ pub struct ChannelIdentityColumns {
     /// Optional login-owned marker column (absent in older v1 descriptors).
     #[serde(default)]
     pub login_owned: Option<String>,
+    /// The column of the row's tenant, when the table is `@tenantScoped`
+    /// (#923); absent when it is not, and in older v1 descriptors.
+    #[serde(default)]
+    pub tenant: Option<String>,
 }
 
 /// The `UserExternalIdentity` table (#1323): the subjects of external
@@ -692,6 +696,9 @@ impl Descriptor {
             ]);
             if let Some(col) = &ci.columns.login_owned {
                 names.push(("channelIdentity.columns.loginOwned", col));
+            }
+            if let Some(col) = &ci.columns.tenant {
+                names.push(("channelIdentity.columns.tenant", col));
             }
         }
         if let Some(x) = &self.external_identity {

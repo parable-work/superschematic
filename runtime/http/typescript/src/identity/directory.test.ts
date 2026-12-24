@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { readFileSync } from 'node:fs';
 import { mountOperation } from '../hono.js';
 import type { OperationSpec } from '../operation.js';
+import { createTestTenantContext, withTenant } from '../tenancy.js';
 import {
   IdentityService,
   hashToken,
@@ -335,6 +336,25 @@ describe('the SCIM routes', () => {
     expect(refused.status).toBe(413);
     expect(await refused.json()).toMatchObject({ schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'], status: '413' });
     expect((await get('/scim/v2/Groups', 'ada', { method: 'POST', body })).status).toBe(401);
+  });
+
+  test("a user whose login's channel identity is a tenant's row is refused in no tenant, and created in one", async () => {
+    const d = JSON.parse(descriptor) as Record<string, any>;
+    d.channelIdentity = {
+      table: 'channel_identity',
+      columns: { id: 'id', kind: 'kind', address: 'address', principalKind: 'principal_kind', principal: 'principal', trust: 'trust', verifiedAt: 'verified_at', createdAt: 'created_at', revokedAt: 'revoked_at', tenant: 'tenant_id' },
+    };
+    const h = await harness(sqlite, { descriptor: JSON.stringify(d) });
+    await h.db.query(`CREATE TABLE channel_identity (id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, address TEXT NOT NULL,
+      principal_kind TEXT NOT NULL, principal TEXT NOT NULL, trust TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT)`);
+    const get = appOf(h.service);
+    const create = () => get('/scim/v2/Users', SECRET, { method: 'POST', body: JSON.stringify({ userName: ada.login, externalId: 'ada' }) });
+    const refused = await create();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ detail: 'Tenant context required', status: '403' });
+    expect(await h.users()).toEqual([]);
+    expect((await withTenant(createTestTenantContext('tenant-1'), create)).status).toBe(201);
+    expect(await h.db.query('SELECT tenant_id, address FROM channel_identity')).toEqual([{ tenant_id: 'tenant-1', address: ada.login }]);
   });
 
   test('a schema without teams has no Groups', async () => {

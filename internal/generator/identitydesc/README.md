@@ -92,9 +92,12 @@ The descriptor is version 1.
 | `roleGrant.columns` | `id`, the row's key. `user`, the user. `role`, the role's key. `grantedAt`. The pair (`user`, `role`) is unique. |
 | `roleProposal` | Absent unless the `UserRole` table declares `review` (#625). When present, names the `UserRoleProposal` table the loader adds beside `UserRoleGrant`. |
 | `roleProposal.columns` | `id`, the row's key. `kind` (`updateRole` or `grantRole`). `status` (`pending`, `approved` or `denied`). `role`, the role. `user`, nullable (set for `grantRole`). `roleName` and `permissions`, nullable (set for `updateRole`). `proposedBy` and `proposedAt`. `decidedBy` and `decidedAt`, nullable. |
+| `channelIdentity` | The schema's `@channelIdentities` table, where a login that is an email address is written as its user's email identity (#815). Absent unless the schema has the table, the login is a `Contact.Email` and the user table's key a UUID. `table` names it. |
+| `channelIdentity.columns` | `id`, the row's key. `kind`, `email`. `address`, the login as `Contact.Email` normalizes it. `principalKind`, `user`, and `principal`, the user's key. `trust`. `verifiedAt`, nullable. `createdAt`. `revokedAt`, nullable. `loginOwned`, optional: whether the row is the login's own, which a changed login revokes. `tenant`, optional: the tenant's column when the table is `@tenantScoped` (#923). A store then writes and reads the login's row in the request's tenant alone, and refuses to write one in no tenant or under a system bypass. |
 
 The members are always in this order, and every member but
-`user.loginRules`, `role`, `roleGrant` and `roleProposal` is present; a
+`user.loginRules`, `role`, `roleGrant`, `roleProposal` and
+`channelIdentity` is present; a
 backtick in a pattern is written as its JSON escape, so the document sits
 in the Go types' raw string. A store also reads a descriptor
 without `apiKey`, which a build before D114 wrote, and one without `oauth`,

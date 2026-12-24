@@ -2,7 +2,9 @@ package identity_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 )
 
 // A login that is an email address is its user's email channel identity
@@ -369,6 +372,7 @@ func TestDescriptorChannelIdentity(t *testing.T) {
 		"an empty table":      {func(ci map[string]any) { ci["table"] = "" }, "channelIdentity.table is empty"},
 		"a column left out":   {func(ci map[string]any) { delete(ci["columns"].(map[string]any), "trust") }, "channelIdentity.columns.trust is empty"},
 		"an empty loginOwned": {func(ci map[string]any) { ci["columns"].(map[string]any)["loginOwned"] = "" }, "channelIdentity.columns.loginOwned is empty"},
+		"an empty tenant":     {func(ci map[string]any) { ci["columns"].(map[string]any)["tenant"] = "" }, "channelIdentity.columns.tenant is empty"},
 		"an unknown member":   {func(ci map[string]any) { ci["type"] = "ChannelIdentity" }, "unknown field"},
 	} {
 		if _, err := identity.ParseDescriptor(descriptorJSON(t, member(c.edit))); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -511,6 +515,140 @@ func TestChangeLoginAndLoginOwned(t *testing.T) {
 			if rows := identityRows(t, db, "leg-alt@example.com"); len(rows) != 1 || rows[0].revoked || rows[0].trust != "verified" {
 				t.Fatalf("legacy app-added identity = %+v, want untouched", rows)
 			}
+		})
+	}
+}
+
+// withTenantChannelIdentities is withChannelIdentities over a table that is
+// a tenant's (#923), whose descriptor names the tenant's column.
+func withTenantChannelIdentities(t *testing.T, db testDB) []byte {
+	t.Helper()
+	var d map[string]any
+	if err := json.Unmarshal(withChannelIdentities(t, db), &d); err != nil {
+		t.Fatal(err)
+	}
+	d["channelIdentity"].(map[string]any)["columns"].(map[string]any)["tenant"] = "tenant_id"
+	kind := map[identity.Dialect]string{identity.Postgres: "UUID", identity.SQLite: "TEXT"}[db.dialect]
+	for _, ddl := range []string{"DROP TABLE channel_identity", strings.Replace(channelIdentityDDL[db.dialect], "\n)", ",\n  tenant_id "+kind+" NOT NULL\n)", 1)} {
+		if _, err := db.db.Exec(ddl); err != nil {
+			t.Fatalf("%s: %v", ddl, err)
+		}
+	}
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// tenantIdentities are the channel identity rows as "tenant address", with
+// " revoked" after a revoked one, sorted.
+func tenantIdentities(t *testing.T, db testDB) []string {
+	t.Helper()
+	rows, err := db.db.Query(`SELECT CAST(tenant_id AS TEXT), address, revoked_at IS NOT NULL FROM channel_identity`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []string{}
+	for rows.Next() {
+		var tenant, address string
+		var revoked bool
+		if err := rows.Scan(&tenant, &address, &revoked); err != nil {
+			t.Fatal(err)
+		}
+		row := map[string]string{tenantAlpha: "alpha ", tenantBeta: "beta "}[tenant] + address
+		if revoked {
+			row += " revoked"
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(out)
+	return out
+}
+
+const (
+	tenantAlpha = "11111111-1111-4111-8111-111111111111"
+	tenantBeta  = "22222222-2222-4222-8222-222222222222"
+)
+
+// TestLoginIdentityInTenant (#923): over a tenant's channel identity table a
+// registration, a sign-in and a changed login write and read the login's
+// identity in the request's tenant alone; a registration and a changed
+// login in no tenant, or under a system bypass, are 403 and change nothing;
+// and a sign-in in no tenant passes and writes none.
+func TestLoginIdentityInTenant(t *testing.T) {
+	none := context.Background()
+	alpha := tenancy.WithContext(none, tenancy.NewForTest(tenantAlpha, ""))
+	beta := tenancy.WithContext(none, tenancy.NewForTest(tenantBeta, ""))
+	for _, db := range databases(t) {
+		t.Run(string(db.dialect), func(t *testing.T) {
+			verifier := &fakeVerifier{db: db, t: t, address: "ada@example.com"}
+			h := newHarnessOver(t, db, withTenantChannelIdentities(t, db), testConfig, false, identity.WithEmailConfirmation(identity.EmailConfirmationCode, verifier))
+			refused := func(what string, err error) {
+				t.Helper()
+				var appErr *apperror.AppError
+				if !errors.As(err, &appErr) || appErr.ErrorCode != identity.CodeForbidden {
+					t.Fatalf("%s = %v, want AppError %q", what, err, identity.CodeForbidden)
+				}
+			}
+			expect := func(what string, want ...string) {
+				t.Helper()
+				if got := tenantIdentities(t, db); !slices.Equal(got, want) {
+					t.Fatalf("%s left %q, want %q", what, got, want)
+				}
+			}
+			register := identity.RegisterInput{Login: "ada@example.com", Name: "Ada", Password: userPassword}
+			login := func(ctx context.Context, address string) {
+				t.Helper()
+				if _, err := h.svc.Login(ctx, identity.LoginInput{Login: address, Password: userPassword}); err != nil {
+					t.Fatalf("Login(%s) = %v", address, err)
+				}
+			}
+
+			for what, ctx := range map[string]context.Context{"no tenant": none, "a system bypass": tenancy.WithSystemBypass(none)} {
+				_, err := h.svc.Register(ctx, register)
+				refused("Register in "+what, err)
+			}
+			if users, err := h.store.ListUsers(none); err != nil || len(users) != 0 {
+				t.Fatalf("a refused registration left %+v, %v", users, err)
+			}
+
+			registered, err := h.svc.Register(alpha, register)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ada := registered.User.ID
+			expect("Register", "alpha ada@example.com")
+			login(alpha, "ada@example.com")
+			expect("a sign-in in the same tenant", "alpha ada@example.com")
+			login(none, "ada@example.com")
+			expect("a sign-in in no tenant", "alpha ada@example.com")
+			login(beta, "ada@example.com")
+			expect("a sign-in in another tenant", "alpha ada@example.com", "beta ada@example.com")
+			in, err := h.store.LoginIdentity(alpha, ada, identity.TrustUnverified, at(0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other, err := h.store.LoginIdentity(beta, ada, identity.TrustUnverified, at(0)); err != nil || other.ID == in.ID {
+				t.Fatalf("LoginIdentity in another tenant = %+v, %v; want a row beside %+v", other, err, in)
+			}
+
+			_, err = h.svc.ChangeLogin(none, ada, "ada2@example.com")
+			refused("ChangeLogin in no tenant", err)
+			if user, err := h.store.GetUser(none, ada); err != nil || user.Login != "ada@example.com" {
+				t.Fatalf("a refused ChangeLogin left %+v, %v", user, err)
+			}
+			if _, err := h.svc.ChangeLogin(beta, ada, "ada2@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			expect("ChangeLogin", "alpha ada@example.com", "beta ada2@example.com", "beta ada@example.com revoked")
+			// The other tenant's row follows at the user's next sign-in there.
+			login(alpha, "ada2@example.com")
+			expect("a sign-in after ChangeLogin", "alpha ada2@example.com", "alpha ada@example.com revoked", "beta ada2@example.com", "beta ada@example.com revoked")
 		})
 	}
 }

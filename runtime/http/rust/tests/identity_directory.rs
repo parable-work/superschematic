@@ -23,6 +23,7 @@ use superschematic_http_runtime::identity::{
     ExternalSubject, IdentityAuthenticator, NewDirectoryTeam, NewSession, NewUser,
     PushDeviceRevoker, Service, SqlStore, SqlValue, Store, StoreError, Transport, UserDirectory,
 };
+use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
 use superschematic_http_runtime::{ApiError, Authenticator, RouterOptions};
 use support::{at, databases_of, fixture, sqlite, sqlite_with, TestDb};
 use tower::ServiceExt;
@@ -113,6 +114,15 @@ struct Harness {
 fn harness_with(db: TestDb, link_by_email: bool, secret: Option<&str>, edit: &str) -> Harness {
     let mut descriptor: Value = serde_json::from_str(&fixture("directory/people-db.json")).unwrap();
     descriptor.as_object_mut().unwrap().remove(edit);
+    harness_over(db, link_by_email, secret, &descriptor)
+}
+
+fn harness_over(
+    db: TestDb,
+    link_by_email: bool,
+    secret: Option<&str>,
+    descriptor: &Value,
+) -> Harness {
     let store = Arc::new(db.store(&descriptor.to_string()));
     let now = Arc::new(Mutex::new(at(Duration::ZERO)));
     let clock = Arc::clone(&now);
@@ -914,6 +924,51 @@ async fn a_body_over_the_cap_is_a_scim_error_and_is_not_read_without_the_secret(
     assert_eq!(
         send(&h, "POST", "/scim/v2/Groups", "ada", body).await.0,
         401
+    );
+}
+
+/// A user whose login's channel identity is a tenant's row (#923) is refused
+/// in no tenant, and created in one.
+#[tokio::test]
+async fn a_tenants_login_identity_needs_a_tenant() {
+    let mut descriptor: Value = serde_json::from_str(&fixture("directory/people-db.json")).unwrap();
+    descriptor["channelIdentity"] = json!({
+        "table": "channel_identity",
+        "columns": {
+            "id": "id", "kind": "kind", "address": "address",
+            "principalKind": "principal_kind", "principal": "principal",
+            "trust": "trust", "verifiedAt": "verified_at",
+            "createdAt": "created_at", "revokedAt": "revoked_at",
+            "tenant": "tenant_id"
+        }
+    });
+    let h = harness_over(sqlite_directory(), false, Some(SECRET), &descriptor);
+    h.db.client
+        .execute(
+            "CREATE TABLE channel_identity (id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, address TEXT NOT NULL, principal_kind TEXT NOT NULL, principal TEXT NOT NULL, trust TEXT NOT NULL, verified_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let new = json!({ "userName": "ada@example.com", "externalId": "ada" })
+        .to_string()
+        .into_bytes();
+    let (status, refused) = send(&h, "POST", "/scim/v2/Users", SECRET, new.clone()).await;
+    assert_eq!(
+        (status, refused["detail"].as_str()),
+        (403, Some("Tenant context required"))
+    );
+    assert!(h.users().await.is_empty());
+    let tenant = TenantContext::for_test("tenant-1", None);
+    let created = scope_tenant(tenant, send(&h, "POST", "/scim/v2/Users", SECRET, new)).await;
+    assert_eq!(created.0, 201, "{}", created.1);
+    let rows = h.query("SELECT tenant_id, address FROM channel_identity");
+    assert_eq!(
+        rows.await.unwrap(),
+        [[
+            SqlValue::Text("tenant-1".to_owned()),
+            SqlValue::Text("ada@example.com".to_owned())
+        ]]
     );
 }
 

@@ -970,152 +970,148 @@ async fn cases() {
     })
     .await;
 
-    // The identity store writes a login's channel identity in no tenant,
-    // which a tenant's table refuses.
-    if backend::tenant().is_none() {
-        Box::pin(async {
-            case("password reset sends a code through the email adapter and the code sets the password");
-            let w = world(Options::default()).await;
-            let params = Argon2Params { memory_kib: 64, iterations: 1, parallelism: 1 };
-            let store: Arc<dyn Store> = match &w.backend {
-                Backend::Postgres { pool, .. } => Arc::new(
-                    SqlStore::new(PostgresPool::new(pool.clone()), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog)).unwrap(),
-                ),
-                Backend::Sqlite { dir, .. } => Arc::new(
-                    SqlStore::new(Rusqlite::open(dir.join("database.db")).unwrap(), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog))
-                        .unwrap(),
-                ),
-            };
-            let config = Config::parse(br#"{"password":{"argon2":{"memoryKiB":64,"iterations":1,"parallelism":1}}}"#).unwrap();
-            let service = Service::new(store.clone(), config).unwrap();
-            store
-                .create_user(NewUser {
-                    login: "dana@example.test".to_owned(),
-                    name: String::new(),
-                    password_hash: hash_password("first-password-1", params).unwrap(),
-                    at: SystemTime::now(),
-                })
-                .await
-                .unwrap();
-            let reset = PasswordReset::new(w.notifier.clone(), Arc::new(service));
-            reset.request("nobody@example.test").await.unwrap();
-            assert!(w.relays.mail().is_empty());
-            reset.request("Dana@example.test").await.unwrap();
-            let sent = w.relays.mail().last().unwrap().clone();
-            assert_eq!(sent.to, "dana@example.test");
-            assert!(sent.subject.contains("password reset"), "{sent:?}");
-            let code: String = sent.text.chars().filter(char::is_ascii_digit).take(6).collect();
-            assert!(!reset.complete("dana@example.test", "999999", "second-password-2").await.unwrap());
-            assert!(reset.complete("dana@example.test", &code, "second-password-2").await.unwrap());
-            let login = store.find_login("dana@example.test").await.unwrap();
-            assert!(verify_password(&login.password_hash, "second-password-2", params).unwrap().ok);
-            // The code is spent, and the address it reached is verified.
-            assert!(!reset.complete("dana@example.test", &code, "third-password-3").await.unwrap());
-            assert_eq!(w.notifier.resolve_sender("email", "dana@example.test").await.unwrap().len(), 1);
-            assert!(!format!("{:?}", w.relays.mail()).contains(RELAY_TOKEN));
-            w.drop_schema().await;
-        })
-        .await;
-
-        Box::pin(async {
-            case("a person who registers is mailed nothing until they confirm their address, and then receives email with no handler of the app's");
-            let w = world(Options::default()).await;
-            let store: Arc<dyn Store> = match &w.backend {
-                Backend::Postgres { pool, .. } => Arc::new(
-                    SqlStore::new(PostgresPool::new(pool.clone()), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog)).unwrap(),
-                ),
-                Backend::Sqlite { dir, .. } => Arc::new(
-                    SqlStore::new(Rusqlite::open(dir.join("database.db")).unwrap(), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog))
-                        .unwrap(),
-                ),
-            };
-            let config = Config::parse(br#"{"password":{"argon2":{"memoryKiB":64,"iterations":1,"parallelism":1}}}"#).unwrap();
-            // The identity service over the notifier's own database (#815):
-            // register writes the login's email identity, unverified, and the
-            // confirmation routes send and check their code through the notifier.
-            let service = Service::new(store.clone(), config)
-                .unwrap()
-                .with_email_confirmation(EmailConfirmation::Code)
-                .with_verifier(Arc::new(w.notifier.clone()));
-            let registered = service
-                .register(&RegisterInput {
-                    login: "Erin@Example.test".to_owned(),
-                    password: "erin-password-1".to_owned(),
-                    ..RegisterInput::default()
-                })
-                .await
-                .unwrap();
-            let Registered::Signed(session) = registered else { panic!("register left Erin pending") };
-            let erin = service.authenticate_token(&session.token, Transport::Bearer).await.unwrap();
-            let identity = w.rows("ChannelIdentity", json!({ "principal": { "eq": erin.id } }), None).await;
-            assert_eq!(identity.len(), 1, "{identity:?}");
-            assert_eq!((text(&identity[0], "address"), text(&identity[0], "trust")), ("erin@example.test".to_owned(), "unverified".to_owned()));
-
-            // Erin may approve, and an approval is raised to approvers.
-            let erin_id = erin.id.clone();
-            w.tx(async |r| {
-                let approver = r
-                    .table("Role")?
-                    .create_one(&values(json!({ "name": "approver", "permissions": ["agents.approve"] })))
-                    .await?;
-                r.table("UserRoleGrant")?
-                    .create_one(&values(json!({ "userId": erin_id, "roleId": approver["id"], "grantedAt": "2026-01-01T00:00:00Z" })))
-                    .await?;
-                r.table("NoticeRoute")?
-                    .create_one(&values(json!({ "name": "Approvals go to approvers", "eventKind": "approval.requested", "recipients": [{ "role": "approver" }] })))
-                    .await?;
-                Ok::<_, BoxError>(())
+    Box::pin(async {
+        case("password reset sends a code through the email adapter and the code sets the password");
+        let w = world(Options::default()).await;
+        let params = Argon2Params { memory_kib: 64, iterations: 1, parallelism: 1 };
+        let store: Arc<dyn Store> = match &w.backend {
+            Backend::Postgres { pool, .. } => Arc::new(
+                SqlStore::new(PostgresPool::new(pool.clone()), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog)).unwrap(),
+            ),
+            Backend::Sqlite { dir, .. } => Arc::new(
+                SqlStore::new(Rusqlite::open(dir.join("database.db")).unwrap(), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog))
+                    .unwrap(),
+            ),
+        };
+        let config = Config::parse(br#"{"password":{"argon2":{"memoryKiB":64,"iterations":1,"parallelism":1}}}"#).unwrap();
+        let service = Service::new(store.clone(), config).unwrap();
+        store
+            .create_user(NewUser {
+                login: "dana@example.test".to_owned(),
+                name: String::new(),
+                password_hash: hash_password("first-password-1", params).unwrap(),
+                at: SystemTime::now(),
             })
             .await
             .unwrap();
-            let raise = async |summary: &str| {
-                let approval = w
-                    .tx(async |r| {
-                        let row = r
-                            .table("Approval")?
-                            .create_one(&values(json!({ "operation": "pay_invoice", "summary": summary, "permission": "agents.approve", "state": "pending" })))
-                            .await?;
-                        Ok::<_, BoxError>(text(&row, "id"))
-                    })
-                    .await
-                    .unwrap();
-                let mut client = w.store.client().await.unwrap();
-                let tx = client.transaction().await.unwrap();
-                w.notifier.raise(tx.db(), RaiseInput::of("Approval", approval, "approval.requested")).await.unwrap();
-                tx.commit().await.unwrap();
-                w.drain().await;
-            };
+        let reset = PasswordReset::new(w.notifier.clone(), Arc::new(service));
+        reset.request("nobody@example.test").await.unwrap();
+        assert!(w.relays.mail().is_empty());
+        reset.request("Dana@example.test").await.unwrap();
+        let sent = w.relays.mail().last().unwrap().clone();
+        assert_eq!(sent.to, "dana@example.test");
+        assert!(sent.subject.contains("password reset"), "{sent:?}");
+        let code: String = sent.text.chars().filter(char::is_ascii_digit).take(6).collect();
+        assert!(!reset.complete("dana@example.test", "999999", "second-password-2").await.unwrap());
+        assert!(reset.complete("dana@example.test", &code, "second-password-2").await.unwrap());
+        let login = store.find_login("dana@example.test").await.unwrap();
+        assert!(verify_password(&login.password_hash, "second-password-2", params).unwrap().ok);
+        // The code is spent, and the address it reached is verified.
+        assert!(!reset.complete("dana@example.test", &code, "third-password-3").await.unwrap());
+        assert_eq!(w.notifier.resolve_sender("email", "dana@example.test").await.unwrap().len(), 1);
+        assert!(!format!("{:?}", w.relays.mail()).contains(RELAY_TOKEN));
+        w.drop_schema().await;
+    })
+    .await;
 
-            // Unconfirmed, the address is mailed nothing: the notice reaches
-            // Erin's inbox alone.
-            raise("Pay invoice 9 for 40").await;
-            assert_eq!(w.notices_of(&erin.id).await.len(), 1);
-            assert!(!Relays::to(&w.relays.mail()).contains(&"erin@example.test".to_owned()), "{:?}", w.relays.mail());
+    Box::pin(async {
+        case("a person who registers is mailed nothing until they confirm their address, and then receives email with no handler of the app's");
+        let w = world(Options::default()).await;
+        let store: Arc<dyn Store> = match &w.backend {
+            Backend::Postgres { pool, .. } => Arc::new(
+                SqlStore::new(PostgresPool::new(pool.clone()), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog)).unwrap(),
+            ),
+            Backend::Sqlite { dir, .. } => Arc::new(
+                SqlStore::new(Rusqlite::open(dir.join("database.db")).unwrap(), types::identity::IDENTITY_DESCRIPTOR, Arc::new(Catalog))
+                    .unwrap(),
+            ),
+        };
+        let config = Config::parse(br#"{"password":{"argon2":{"memoryKiB":64,"iterations":1,"parallelism":1}}}"#).unwrap();
+        // The identity service over the notifier's own database (#815):
+        // register writes the login's email identity, unverified, and the
+        // confirmation routes send and check their code through the notifier.
+        let service = Service::new(store.clone(), config)
+            .unwrap()
+            .with_email_confirmation(EmailConfirmation::Code)
+            .with_verifier(Arc::new(w.notifier.clone()));
+        let registered = service
+            .register(&RegisterInput {
+                login: "Erin@Example.test".to_owned(),
+                password: "erin-password-1".to_owned(),
+                ..RegisterInput::default()
+            })
+            .await
+            .unwrap();
+        let Registered::Signed(session) = registered else { panic!("register left Erin pending") };
+        let erin = service.authenticate_token(&session.token, Transport::Bearer).await.unwrap();
+        let identity = w.rows("ChannelIdentity", json!({ "principal": { "eq": erin.id } }), None).await;
+        assert_eq!(identity.len(), 1, "{identity:?}");
+        assert_eq!((text(&identity[0], "address"), text(&identity[0], "trust")), ("erin@example.test".to_owned(), "unverified".to_owned()));
 
-            // Erin asks for a code, which the mail relay carries, and a wrong one
-            // does not confirm the address.
-            service.send_email_confirmation(&erin).await.unwrap();
-            let sent = w.relays.mail().last().unwrap().clone();
-            assert_eq!(sent.to, "erin@example.test");
-            let code: String = sent.text.chars().filter(char::is_ascii_digit).take(6).collect();
-            assert_eq!(code.len(), 6, "{sent:?}");
-            let wrong = service.confirm_email(&erin, &ConfirmEmailInput { code: "000000".to_owned() }).await.unwrap_err();
-            assert_eq!(wrong.status.as_u16(), 400);
-            service.confirm_email(&erin, &ConfirmEmailInput { code }).await.unwrap();
-            let identity = w.rows("ChannelIdentity", json!({ "principal": { "eq": erin.id } }), None).await;
-            assert_eq!(text(&identity[0], "trust"), "verified");
-
-            // Confirmed, the next event reaches the address through the mail
-            // relay, with no handler of the app's.
-            let before = w.relays.mail().len();
-            raise("Pay invoice 10 for 75").await;
-            let mailed: Vec<_> = w.relays.mail()[before..].iter().filter(|m| m.to == "erin@example.test").cloned().collect();
-            assert!(mailed.iter().any(|m| m.text.contains("Pay invoice 10 for 75")), "{:?}", w.relays.mail());
-            answer("confirmed email", json!({ "unconfirmedMail": 0, "confirmedMail": mailed.len() }));
-            w.drop_schema().await;
+        // Erin may approve, and an approval is raised to approvers.
+        let erin_id = erin.id.clone();
+        w.tx(async |r| {
+            let approver = r
+                .table("Role")?
+                .create_one(&values(json!({ "name": "approver", "permissions": ["agents.approve"] })))
+                .await?;
+            r.table("UserRoleGrant")?
+                .create_one(&values(json!({ "userId": erin_id, "roleId": approver["id"], "grantedAt": "2026-01-01T00:00:00Z" })))
+                .await?;
+            r.table("NoticeRoute")?
+                .create_one(&values(json!({ "name": "Approvals go to approvers", "eventKind": "approval.requested", "recipients": [{ "role": "approver" }] })))
+                .await?;
+            Ok::<_, BoxError>(())
         })
-        .await;
-    }
+        .await
+        .unwrap();
+        let raise = async |summary: &str| {
+            let approval = w
+                .tx(async |r| {
+                    let row = r
+                        .table("Approval")?
+                        .create_one(&values(json!({ "operation": "pay_invoice", "summary": summary, "permission": "agents.approve", "state": "pending" })))
+                        .await?;
+                    Ok::<_, BoxError>(text(&row, "id"))
+                })
+                .await
+                .unwrap();
+            let mut client = w.store.client().await.unwrap();
+            let tx = client.transaction().await.unwrap();
+            w.notifier.raise(tx.db(), RaiseInput::of("Approval", approval, "approval.requested")).await.unwrap();
+            tx.commit().await.unwrap();
+            w.drain().await;
+        };
+
+        // Unconfirmed, the address is mailed nothing: the notice reaches
+        // Erin's inbox alone.
+        raise("Pay invoice 9 for 40").await;
+        assert_eq!(w.notices_of(&erin.id).await.len(), 1);
+        assert!(!Relays::to(&w.relays.mail()).contains(&"erin@example.test".to_owned()), "{:?}", w.relays.mail());
+
+        // Erin asks for a code, which the mail relay carries, and a wrong one
+        // does not confirm the address.
+        service.send_email_confirmation(&erin).await.unwrap();
+        let sent = w.relays.mail().last().unwrap().clone();
+        assert_eq!(sent.to, "erin@example.test");
+        let code: String = sent.text.chars().filter(char::is_ascii_digit).take(6).collect();
+        assert_eq!(code.len(), 6, "{sent:?}");
+        let wrong = service.confirm_email(&erin, &ConfirmEmailInput { code: "000000".to_owned() }).await.unwrap_err();
+        assert_eq!(wrong.status.as_u16(), 400);
+        service.confirm_email(&erin, &ConfirmEmailInput { code }).await.unwrap();
+        let identity = w.rows("ChannelIdentity", json!({ "principal": { "eq": erin.id } }), None).await;
+        assert_eq!(text(&identity[0], "trust"), "verified");
+
+        // Confirmed, the next event reaches the address through the mail
+        // relay, with no handler of the app's.
+        let before = w.relays.mail().len();
+        raise("Pay invoice 10 for 75").await;
+        let mailed: Vec<_> = w.relays.mail()[before..].iter().filter(|m| m.to == "erin@example.test").cloned().collect();
+        assert!(mailed.iter().any(|m| m.text.contains("Pay invoice 10 for 75")), "{:?}", w.relays.mail());
+        answer("confirmed email", json!({ "unconfirmedMail": 0, "confirmedMail": mailed.len() }));
+        w.drop_schema().await;
+    })
+    .await;
 
     Box::pin(async {
         case("an approval is asked of the principals who hold its permission, and approve and deny by reply decide it within the channel's trust");

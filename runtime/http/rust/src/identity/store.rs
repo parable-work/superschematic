@@ -53,6 +53,9 @@ pub enum StoreError {
     NotPending,
     /// A proposer tried to approve their own role proposal (#625).
     SelfApproval,
+    /// The login's channel identity is a row of a tenant's table, and the
+    /// task is in no tenant (#923). Nothing was written.
+    NoTenant,
     /// A login the login scalar does not parse, with the scalar's reason,
     /// or one the login field's `Validate` rules refuse (#1035): `scalar`
     /// is then empty and `reason` says which rule.
@@ -81,6 +84,7 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::NotFound => f.write_str("identity: not found"),
             StoreError::LoginTaken => f.write_str("identity: the login is taken"),
+            StoreError::NoTenant => f.write_str("identity: tenant context required"),
             StoreError::RoleNameTaken => f.write_str("identity: the role name is taken"),
             StoreError::NoRoles => f.write_str("identity: the schema has no roles"),
             StoreError::NoApiKeys => f.write_str("identity: the schema has no API keys"),
@@ -287,7 +291,9 @@ pub struct NewUserGrants {
     pub first: Option<FirstUser>,
     /// The trust the login's email identity is written with (#815), in the
     /// same transaction, when the descriptor names a channel identity table
-    /// and the login is an email address.
+    /// and the login is an email address. When that table is a tenant's the
+    /// row is written in the task's tenant (#923), and with none no user is
+    /// created: [`StoreError::NoTenant`].
     pub identity_trust: LoginIdentityTrust,
     /// The issuer's subject the user signs in as (#1323), written in the
     /// same transaction. A subject that has a user is
@@ -433,7 +439,10 @@ pub trait Store: Send + Sync + 'static {
     /// before the table was, or whose login changed: a new row, which takes
     /// no trust from the old address's. `None` when the store has no such
     /// table or the login is not an email address; a user that does not
-    /// exist is [`StoreError::NotFound`].
+    /// exist is [`StoreError::NotFound`]. A tenant's table holds a row of the
+    /// user in each tenant they sign in at (#923): this one reads and writes
+    /// the task's tenant's alone, and in no tenant is
+    /// [`StoreError::NoTenant`].
     async fn login_identity(
         &self,
         _user_id: &str,
@@ -449,7 +458,10 @@ pub trait Store: Send + Sync + 'static {
     /// to the same normalised login is an idempotent no-op. A taken login is
     /// [`StoreError::LoginTaken`], an unparseable login is
     /// [`StoreError::InvalidLogin`], and a missing user is
-    /// [`StoreError::NotFound`].
+    /// [`StoreError::NotFound`]. When the channel identity table is a
+    /// tenant's, only the task's tenant's rows change (#923), and another
+    /// tenant's follow at the user's next sign-in there; in no tenant a
+    /// change is [`StoreError::NoTenant`].
     async fn change_login(
         &self,
         _user_id: &str,

@@ -99,7 +99,7 @@ type names struct {
 	identity, identityID, identityKind, identityAddress                   string
 	identityPrincipalKind, identityPrincipal, identityTrust               string
 	identityVerifiedAt, identityCreatedAt, identityRevokedAt              string
-	identityLoginOwned                                                    string
+	identityLoginOwned, identityTenant                                    string
 	tenantTable, tenantKey, tenantHost                                    string
 	memberTable, memberID, memberTenant, memberUser                       string
 	memberCreatedAt, memberRevokedAt                                      string
@@ -194,6 +194,9 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.identityCreatedAt, s.t.identityRevokedAt = quote(ci.Columns.CreatedAt), quote(ci.Columns.RevokedAt)
 		if ci.Columns.LoginOwned != "" {
 			s.t.identityLoginOwned = quote(ci.Columns.LoginOwned)
+		}
+		if ci.Columns.Tenant != "" {
+			s.t.identityTenant = quote(ci.Columns.Tenant)
 		}
 	}
 	if o := d.OAuth; o != nil {
@@ -434,10 +437,11 @@ type querier interface {
 
 // applyTenantLocal sets the Postgres transaction-local tenant GUC so
 // FORCE ROW LEVEL SECURITY policies on tenant-scoped identity tables
-// (UserRoleGrant, UserRoleProposal) match the caller's TenantContext or
-// explicit system bypass without leaking across pooled connections.
+// (UserRoleGrant, UserRoleProposal, the channel identities) match the
+// caller's TenantContext or explicit system bypass without leaking across
+// pooled connections.
 func (s *SQLStore) applyTenantLocal(ctx context.Context, tx *sql.Tx) error {
-	if s.dialect != Postgres || (s.t.grantTenant == "" && s.t.proposalTenant == "") {
+	if s.dialect != Postgres || (s.t.grantTenant == "" && s.t.proposalTenant == "" && s.t.identityTenant == "") {
 		return nil
 	}
 	if tc, ok := tenancy.FromContext(ctx); ok && !tc.IsZero() {
@@ -846,11 +850,16 @@ func (s *SQLStore) HasLoginIdentities() bool { return s.desc.ChannelIdentity != 
 // insertLoginIdentity writes the login's email identity for the user with
 // the database key key (#815), when the descriptor names a channel
 // identity table and the login is an email address. An entered row is
-// verified as it is written, as the notifier's AddIdentity writes one.
+// verified as it is written, as the notifier's AddIdentity writes one. A
+// tenant's table takes the row in ctx's tenant (#923).
 func (s *SQLStore) insertLoginIdentity(ctx context.Context, q querier, key, login, trust string, at time.Time) error {
 	address, ok := LoginAddress(login)
 	if !s.HasLoginIdentities() || !ok {
 		return nil
+	}
+	tenantID, err := s.tenantForIdentity(ctx)
+	if err != nil {
+		return err
 	}
 	if trust == "" {
 		trust = TrustUnverified
@@ -863,15 +872,44 @@ func (s *SQLStore) insertLoginIdentity(ctx context.Context, q querier, key, logi
 	cols := t.identityKind + ", " + t.identityAddress + ", " + t.identityPrincipalKind + ", " + t.identityPrincipal + ", " +
 		t.identityTrust + ", " + t.identityVerifiedAt + ", " + t.identityCreatedAt
 	vals := "?, ?, ?, ?, ?, ?, ?"
+	args := []any{"email", address, "user", key, trust, verifiedAt, s.timeArg(at)}
+	if t.identityTenant != "" {
+		cols += ", " + t.identityTenant
+		vals += ", ?"
+		args = append(args, tenantID)
+	}
 	if t.identityLoginOwned != "" {
 		cols += ", " + t.identityLoginOwned
 		vals += ", " + s.boolTrue()
 	}
 	if _, err := q.ExecContext(ctx, s.bind("INSERT INTO "+t.identity+" ("+cols+") VALUES ("+vals+")"),
-		"email", address, "user", key, trust, verifiedAt, s.timeArg(at)); err != nil {
+		args...); err != nil {
 		return fmt.Errorf("identity: write the login's email identity: %w", err)
 	}
 	return nil
+}
+
+// tenantForIdentity is the tenant a login's email identity is written and
+// read in (#923): ctx's, and "" when the table is no tenant's. A system
+// bypass names no tenant to write the row in, so it is refused as no tenant
+// is.
+func (s *SQLStore) tenantForIdentity(ctx context.Context) (string, error) {
+	if s.t.identityTenant == "" {
+		return "", nil
+	}
+	if tc, ok := tenancy.FromContext(ctx); ok && !tc.IsZero() {
+		return tc.TenantID(), nil
+	}
+	return "", ErrMissingTenant
+}
+
+// inIdentityTenant is the end of a WHERE that keeps a statement over the
+// channel identity table to tenantID, and args with its argument.
+func (s *SQLStore) inIdentityTenant(tenantID string, args ...any) (string, []any) {
+	if s.t.identityTenant == "" {
+		return "", args
+	}
+	return " AND " + s.t.identityTenant + " = ?", append(args, tenantID)
 }
 
 // LoginIdentity implements LoginIdentityStore (#815).
@@ -894,20 +932,26 @@ func (s *SQLStore) LoginIdentity(ctx context.Context, userID, trust string, at t
 		if !ok {
 			return nil
 		}
+		tenantID, err := s.tenantForIdentity(ctx)
+		if err != nil {
+			return err
+		}
 		if t.identityLoginOwned != "" {
+			inTenant, args := s.inIdentityTenant(tenantID, s.timeArg(at), key, "email", address)
 			if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
 				t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityLoginOwned+" = "+s.boolTrue()+
-				" AND "+t.identityAddress+" <> ? AND "+t.identityRevokedAt+" IS NULL"),
-				s.timeArg(at), key, "email", address); err != nil {
+				" AND "+t.identityAddress+" <> ? AND "+t.identityRevokedAt+" IS NULL"+inTenant),
+				args...); err != nil {
 				return fmt.Errorf("identity: revoke stale login email identities: %w", err)
 			}
 		}
+		inTenant, args := s.inIdentityTenant(tenantID, "email", address, key)
 		query := s.bind("SELECT " + t.identityID + ", " + t.identityTrust + " FROM " + t.identity +
-			" WHERE " + t.identityKind + " = ? AND " + t.identityAddress + " = ? AND " + t.identityPrincipal + " = ? AND " + t.identityRevokedAt + " IS NULL" +
+			" WHERE " + t.identityKind + " = ? AND " + t.identityAddress + " = ? AND " + t.identityPrincipal + " = ? AND " + t.identityRevokedAt + " IS NULL" + inTenant +
 			" ORDER BY " + t.identityCreatedAt + ", " + t.identityID + " LIMIT 1")
 		find := func() (*LoginIdentity, error) {
 			var id, held string
-			switch err := tx.QueryRowContext(ctx, query, "email", address, key).Scan(&id, &held); {
+			switch err := tx.QueryRowContext(ctx, query, args...).Scan(&id, &held); {
 			case errors.Is(err, sql.ErrNoRows):
 				return nil, nil
 			case err != nil:
@@ -979,34 +1023,32 @@ func (s *SQLStore) ChangeLogin(ctx context.Context, userID, newLogin, trust stri
 			return fmt.Errorf("identity: update a login: %w", err)
 		}
 		if s.HasLoginIdentities() && hasNewAddr {
-			oldAddress, hasOldAddr := LoginAddress(rec.User.Login)
-			switch {
-			case t.identityLoginOwned != "" && hasOldAddr:
+			tenantID, err := s.tenantForIdentity(ctx)
+			if err != nil {
+				return err
+			}
+			var replaced []string
+			args := []any{s.timeArg(at), key, "email", newAddress}
+			if t.identityLoginOwned != "" {
+				replaced = append(replaced, t.identityLoginOwned+" = "+s.boolTrue())
+			}
+			if oldAddress, ok := LoginAddress(rec.User.Login); ok {
+				replaced = append(replaced, t.identityAddress+" = ?")
+				args = append(args, oldAddress)
+			}
+			if len(replaced) > 0 {
+				inTenant, args := s.inIdentityTenant(tenantID, args...)
 				if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
 					t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityRevokedAt+" IS NULL AND "+
-					t.identityAddress+" <> ? AND ("+t.identityLoginOwned+" = "+s.boolTrue()+" OR "+t.identityAddress+" = ?)"),
-					s.timeArg(at), key, "email", newAddress, oldAddress); err != nil {
-					return fmt.Errorf("identity: revoke old login email identity: %w", err)
-				}
-			case t.identityLoginOwned != "":
-				if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
-					t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityRevokedAt+" IS NULL AND "+
-					t.identityAddress+" <> ? AND "+t.identityLoginOwned+" = "+s.boolTrue()),
-					s.timeArg(at), key, "email", newAddress); err != nil {
-					return fmt.Errorf("identity: revoke old login email identity: %w", err)
-				}
-			case hasOldAddr:
-				if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.identity+" SET "+t.identityRevokedAt+" = ? WHERE "+
-					t.identityPrincipal+" = ? AND "+t.identityKind+" = ? AND "+t.identityRevokedAt+" IS NULL AND "+
-					t.identityAddress+" <> ? AND "+t.identityAddress+" = ?"),
-					s.timeArg(at), key, "email", newAddress, oldAddress); err != nil {
+					t.identityAddress+" <> ? AND ("+strings.Join(replaced, " OR ")+")"+inTenant), args...); err != nil {
 					return fmt.Errorf("identity: revoke old login email identity: %w", err)
 				}
 			}
 			var existingID string
+			inTenant, args := s.inIdentityTenant(tenantID, "email", newAddress, key)
 			switch err := tx.QueryRowContext(ctx, s.bind("SELECT "+t.identityID+" FROM "+t.identity+
-				" WHERE "+t.identityKind+" = ? AND "+t.identityAddress+" = ? AND "+t.identityPrincipal+" = ? AND "+t.identityRevokedAt+" IS NULL LIMIT 1"),
-				"email", newAddress, key).Scan(&existingID); {
+				" WHERE "+t.identityKind+" = ? AND "+t.identityAddress+" = ? AND "+t.identityPrincipal+" = ? AND "+t.identityRevokedAt+" IS NULL"+inTenant+" LIMIT 1"),
+				args...).Scan(&existingID); {
 			case errors.Is(err, sql.ErrNoRows):
 				if err := s.insertLoginIdentity(ctx, tx, key, parsed, trust, at); err != nil {
 					return err

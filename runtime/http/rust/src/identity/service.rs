@@ -1459,9 +1459,7 @@ impl Service {
         }
         // A user created before the channel identity table was, or whose
         // login changed, has their login's email identity written now (#815).
-        self.login_identity(&record.user.id)
-            .await
-            .map_err(store_failure)?;
+        self.keep_login_identity(&record.user.id).await?;
         self.issue(&record.user, transport).await
     }
 
@@ -1501,7 +1499,7 @@ impl Service {
         if user.pending {
             return Err(pending_approval());
         }
-        self.login_identity(&user.id).await.map_err(store_failure)?;
+        self.keep_login_identity(&user.id).await?;
         self.issue(&user, transport).await
     }
 
@@ -1529,10 +1527,21 @@ impl Service {
             .await
     }
 
+    /// Writes the login's email identity of a user who signs in and has none
+    /// (#815). A sign-in in no tenant keeps none when the table is a
+    /// tenant's (#923): the user's next one in a tenant writes it there.
+    async fn keep_login_identity(&self, user_id: &str) -> Result<(), ApiError> {
+        match self.login_identity(user_id).await {
+            Ok(_) | Err(StoreError::NoTenant) => Ok(()),
+            Err(err) => Err(store_failure(err)),
+        }
+    }
+
     /// Updates a user's login atomically and syncs their login-owned email
     /// channel identity (#815). Changing to the same normalised login is a
     /// no-op; a taken login is 409 `conflict`; an invalid login is 400
-    /// `bad_request`; an unknown user is 404 `not_found`.
+    /// `bad_request`; an unknown user is 404 `not_found`. Outside a tenant, a
+    /// change whose channel identity is a tenant's row is 403 `forbidden`.
     pub async fn change_login(&self, user_id: &str, new_login: &str) -> Result<User, ApiError> {
         let mut errors = FieldErrors::default();
         check_login_field(&mut errors, new_login);
@@ -1637,7 +1646,10 @@ impl Service {
     /// Creates a user with a password, with the registration's default
     /// roles, and signs them in, as `login` does. Under approval the user
     /// waits for an administrator and no session starts, unless they are
-    /// the first administrator (D81). A taken login is 409 `conflict`.
+    /// the first administrator (D81). A taken login is 409 `conflict`. When
+    /// the login's channel identity is a tenant's row (#923), it is written
+    /// in the request's tenant, and a registration in no tenant is 403
+    /// `forbidden` and creates no user.
     pub async fn register(&self, input: &RegisterInput) -> Result<Registered, ApiError> {
         self.require_passwords()?;
         let mut errors = FieldErrors::default();

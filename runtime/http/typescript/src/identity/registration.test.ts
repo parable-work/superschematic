@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { HttpProblem } from '../problem';
+import { createTestTenantContext, NoTenantError, withSystemBypass, withTenant } from '../tenancy';
 import {
   IdentityService,
   hashPassword,
@@ -615,6 +616,77 @@ for (const kind of databaseKinds) {
         ['leg2@example.com', 'unverified', false],
         ['leg@example.com', 'unverified', true],
       ]);
+    });
+  });
+}
+
+/*
+A tenant's channel identity table (#923): the descriptor names its tenant
+column, and the login's row is written and read in the request's tenant.
+*/
+
+const TENANTS = { alpha: '11111111-1111-4111-8111-111111111111', beta: '22222222-2222-4222-8222-222222222222' };
+type TenantName = keyof typeof TENANTS;
+
+const withTenantChannelIdentity = descriptorWith(d => {
+  d.channelIdentity = JSON.parse(withChannelIdentity).channelIdentity;
+  d.channelIdentity.columns.tenant = 'tenant_id';
+});
+
+const inTenant = <T>(name: TenantName, fn: () => T): T => withTenant(createTestTenantContext(TENANTS[name]), fn);
+
+/** The channel identity rows as "tenant address", with " revoked" after a revoked one, sorted. */
+async function tenantIdentities(db: TestDatabase): Promise<string[]> {
+  const rows = await db.query('SELECT CAST(tenant_id AS TEXT) AS tenant, address, revoked_at FROM channel_identity');
+  const name = (id: unknown) => Object.entries(TENANTS).find(([, tenant]) => tenant === id)?.[0];
+  return rows.map(row => `${name(row.tenant)} ${row.address}${row.revoked_at === null ? '' : ' revoked'}`).sort();
+}
+
+for (const kind of databaseKinds) {
+  describe(`a tenant's login identity on ${kind.name}`, () => {
+    const openTenanted = async () => {
+      const ddl = kind.name === 'postgres' ? postgresDDL + CHANNEL_IDENTITY_DDL.postgres : sqliteDDL + CHANNEL_IDENTITY_DDL.sqlite;
+      const db = await kind.open(ddl.replace(/\n\);$/u, `,\n  tenant_id ${kind.name === 'postgres' ? 'UUID' : 'TEXT'} NOT NULL\n);`));
+      open.push(db);
+      const store = db.store(withTenantChannelIdentity);
+      return { db, store, service: new IdentityService({ store, config: TEST_CONFIG, now: () => at() }) };
+    };
+    const ADA = { login: 'ada@example.com', name: 'Ada', password: NEW_PASSWORD };
+
+    test("register, a sign-in and changeLogin write and read the row in the request's tenant alone", async () => {
+      const { db, store, service } = await openTenanted();
+      const ada = (await inTenant('alpha', () => service.register(ADA))).user.id;
+      expect(await tenantIdentities(db)).toEqual(['alpha ada@example.com']);
+      await inTenant('alpha', () => service.login(ADA));
+      expect(await tenantIdentities(db)).toEqual(['alpha ada@example.com']);
+      await inTenant('beta', () => service.login(ADA));
+      expect(await tenantIdentities(db)).toEqual(['alpha ada@example.com', 'beta ada@example.com']);
+      const found = await Promise.all((['alpha', 'beta'] as const).map(name => inTenant(name, () => store.loginIdentity(ada, 'unverified', at()))));
+      expect(found[0]!.id).not.toBe(found[1]!.id);
+
+      await inTenant('beta', () => service.changeLogin(ada, 'ada2@example.com'));
+      expect(await tenantIdentities(db)).toEqual(['alpha ada@example.com', 'beta ada2@example.com', 'beta ada@example.com revoked']);
+      // The other tenant's row follows at the user's next sign-in there.
+      await inTenant('alpha', () => service.login({ ...ADA, login: 'ada2@example.com' }));
+      expect(await tenantIdentities(db)).toEqual(['alpha ada2@example.com', 'alpha ada@example.com revoked', 'beta ada2@example.com', 'beta ada@example.com revoked']);
+    });
+
+    test('in no tenant register and changeLogin are refused and change nothing, and a sign-in passes and writes no row', async () => {
+      const { db, store, service } = await openTenanted();
+      await expect(service.register(ADA)).rejects.toThrow(NoTenantError);
+      await expect(withSystemBypass(() => service.register(ADA))).rejects.toThrow(NoTenantError);
+      expect(await store.listUsers()).toEqual([]);
+      const app = new Hono();
+      mountIdentityRoutes(app, service, { sessions: { register: true } });
+      const refused = await app.request('http://api.example.com/auth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ADA) });
+      expect(refused.status).toBe(403);
+
+      const ada = (await inTenant('alpha', () => service.register(ADA))).user.id;
+      await db.query('DELETE FROM channel_identity');
+      await service.login(ADA);
+      expect(await tenantIdentities(db)).toEqual([]);
+      await expect(service.changeLogin(ada, 'ada2@example.com')).rejects.toThrow(NoTenantError);
+      expect((await store.getUser(ada)).login).toBe('ada@example.com');
     });
   });
 }

@@ -395,6 +395,14 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   task of your own, use `scope_tenant`. With no tenant a read finds nothing or
   is refused and a write is refused, so run a periodic job such as
   `Notifier::prune` once in each tenant.
+- A login that is an email address is its user's email channel identity. When
+  the `@channelIdentities` table is `@tenantScoped`, the identity store writes
+  and reads that row in the request's tenant, in Go, TypeScript and Rust. A
+  registration, a user the directory creates or `changeLogin` in no tenant, or
+  under a system bypass, answers 403 and changes nothing, so resolve the tenant
+  before the identity routes and the SCIM routes. A sign-in in no tenant passes
+  and writes no row; the user's next sign-in in a tenant writes theirs there,
+  and after a changed login replaces the old address in that tenant.
 - In Rust, the copy into an environment's search index that is a tenant's
   writes each row's `tenant_id`. `index_environment_search` takes the task's
   tenant, else the tenant of the source's row. `reindex_environment_search`
