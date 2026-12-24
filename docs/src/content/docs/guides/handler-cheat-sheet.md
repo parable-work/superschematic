@@ -54,7 +54,7 @@ authenticated the caller and checked the operation's permissions.
 
 | To | Call | Not |
 | --- | --- | --- |
-| Read one, or answer 404 | `await deps.orm.ticket.findOne({ id: { eq: id } })`, then `throw notFound()` for null | `getOne` alone: its `NotFoundError` is a 500 in a handler of yours |
+| Read one, or answer 404 | `behaviorOperation(() => deps.orm.ticket.getOne(id))`, or `findOne` and `throw notFound()` for null | `getOne` outside `behaviorOperation`: its `NotFoundError` is then a 500 |
 | Read many | `deps.orm.ticket.findMany(filter, { limit, count: false })` | `SELECT` |
 | Write several, or none | `deps.orm.transaction(async tx => { ... })` | Writes one after another |
 | Fence a write on the version read | `deps.orm.ticket.updateOneIfVersion(...)` | Read, compare, write |
@@ -120,17 +120,17 @@ finds a raw query on a modeled table, and a caller written by hand.
 | Another status, or a header | `return new OperationResult(ticket, 201, { Location: url })` |
 | 400, 401, 403, 404, 409, 422 | `throw badRequest("...")`, `unauthorized()`, `forbidden()`, `notFound()`, `conflict("...")`, `unprocessableEntity("...")` |
 | 429 | `throw tooManyRequests(30)`, or `@rateLimit` on the operation |
-| A behavior's refusal, as its own route does | `behaviorOperation(() => ...)` around the work |
+| A behavior's refusal, a missing row or a stale version, as a generated route does | `behaviorOperation(() => ...)` around the work |
 
 Each comes from `@superschematic/http-runtime`, and is sent as
 `application/problem+json`. Any other error answers 500, with its text
 kept in the log.
 
-That holds for a repository's errors too. A generated table operation
-answers a missing row 404 and a taken key or a stale version 409; in a
-handler of yours, catch the ones a caller can cause (`NotFoundError` and
-`VersionConflictError`, from `@superschematic/http-runtime/postgres`) and
-throw the problem you mean.
+A repository's errors are answered inside `behaviorOperation(() => ...)`:
+`NotFoundError` and `ParentNotFoundError` are 404, and
+`VersionConflictError` is 409. Outside it each is a 500. A taken unique key
+is a 500 in either place, though a generated table operation answers it
+409: catch it and `throw conflict("...")`.
 
 A shape, a length or a range belongs in the schema
 ([`Validate`](/superschematic/guides/modeling-types/)), which the route,

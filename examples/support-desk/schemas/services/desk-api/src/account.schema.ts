@@ -15,20 +15,8 @@ import { userAdministration, userSessions } from "@superschematic/api";
   defaultRoles: ["agent"],
   firstUser: {
     role: "admin",
-    permissions: [
-      "customers.read",
-      "customers.write",
-      "tickets.read",
-      "tickets.write",
-      "tickets.close",
-      "tickets.reopen",
-      "tickets.delete",
-      "reports.read",
-      "identity.users.read",
-      "identity.users.write",
-      "identity.roles.read",
-      "identity.roles.write"
-    ]
+    // Each covers the permissions nested under it: tickets is every tickets.*.
+    permissions: ["customers", "tickets", "reports", "identity"]
   },
   apiKeys: true,
   oauth: true

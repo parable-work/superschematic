@@ -209,7 +209,7 @@ var runtimeCatalogs = map[string]runtimePage{
 					need:      "Say a row does not exist",
 					signature: "export function notFound(detail = 'Not Found', extra: Extra = {}): HttpProblem {",
 					from:      tsRuntime,
-					use:       "A repository's own `NotFoundError`, from `getOne` or a write by id, answers 500 in a handler of yours: catch it, or read with `findOne` and throw this for null.",
+					use:       "For a null from `findOne`. A repository's own `NotFoundError`, from `getOne` or a write by id, answers 404 inside `behaviorOperation(() => ...)`, and 500 outside it.",
 					source:    "runtime/http/typescript/src/problem.ts",
 				},
 				{
@@ -223,7 +223,7 @@ var runtimeCatalogs = map[string]runtimePage{
 					need:      "Say the row's state does not allow it",
 					signature: "export function conflict(detail = 'Conflict', extra: Extra = {}): HttpProblem {",
 					from:      tsRuntime,
-					use:       "A generated table operation answers a stale version and a taken key 409 by itself, and `behaviorOperation` a refused move. In a handler of yours, catch the repository's error and throw this.",
+					use:       "`behaviorOperation(() => ...)` answers a refused move and a stale version 409 by itself. A taken key it does not: in a handler of yours, catch that error and throw this.",
 					source:    "runtime/http/typescript/src/problem.ts",
 				},
 				{

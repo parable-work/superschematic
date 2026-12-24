@@ -19,24 +19,11 @@ export abstract class User implements UserTrait<{ login: "email"; name: "name" }
 // What a person may do. The first migration inserts these roles, so an
 // approved registrant works at once; an administrator edits them later in
 // the Roles page. The permissions are the ones desk-api's operations name:
-// `check` warns when a seeded one matches none. Name each in full: "tickets"
-// would pass every tickets.* route on the server, but the generated pages
-// compare whole names, and would hide what its holder may do.
+// `check` warns when a seeded one matches none. One covers those nested under
+// it: a lead's "tickets" is every tickets.*, on the server and in the site.
 @seedRoles([
   { name: "agent", permissions: ["customers.read", "customers.write", "tickets.read", "tickets.write", "tickets.close"] },
-  {
-    name: "lead",
-    permissions: [
-      "customers.read",
-      "customers.write",
-      "tickets.read",
-      "tickets.write",
-      "tickets.close",
-      "tickets.reopen",
-      "tickets.delete",
-      "reports.read"
-    ]
-  },
+  { name: "lead", permissions: ["customers", "tickets", "reports"] },
   { name: "viewer", permissions: ["customers.read", "tickets.read"] }
 ])
 export abstract class Role implements UserRole {
