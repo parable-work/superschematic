@@ -193,6 +193,12 @@ func ends(t *testing.T, m *memos) {
 	}
 	m.update(t, m.ann, id, body{"title": "Ends 3"})
 	m.holds(t, id, 1, 2, 3)
+	// A name of null takes it away.
+	want(t, m.op(t, m.ann, id, "name-revision", body{"revision": 1, "name": "First"}), "200")
+	if bare := data[revision](t, m.op(t, m.ann, id, "name-revision", body{"revision": 1, "name": nil})); bare.Name != "" || bare.NamedBy != "" {
+		t.Errorf("the revision whose name was taken away is %+v", bare)
+	}
+	want(t, m.op(t, m.ann, id, "name-revision", body{"revision": 1}), "400 invalid_argument")
 
 	if got := data[restored](t, m.op(t, m.ann, id, "restore-revision", body{"revision": 2})); !got.Restored || got.Revision != 4 {
 		t.Errorf("the restore answered %+v", got)
