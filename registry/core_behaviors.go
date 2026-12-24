@@ -332,20 +332,25 @@ func TableArmsDeadlines(name string, armsDeadlines bool, config json.RawMessage)
 // tableArmsByConfig are the behaviors whose use arms a deadline only when
 // its config says what it is for, each with the check of a config:
 // Reactions arms one to go on with the rows of a rule's then.each (#818),
-// so a table whose rules have none keeps no deadline queue, and Tree arms
-// its purge when it has a trash (#1360).
+// so a table whose rules have none keeps no deadline queue, Tree arms its
+// purge when it has a trash, whose purgeAfterDays a delete arms it with, and
+// Revisions its expire when it keeps a revision for some days (#1360).
 var tableArmsByConfig = map[string]func(json.RawMessage) bool{
 	"Reactions": reactionsArmsDeadlines,
-	"Tree":      treeArmsDeadlines,
+	"Revisions": armsWithMember("keep"),
+	"Tree":      armsWithMember("trash"),
 }
 
-// treeArmsDeadlines reports whether a Tree config has a trash, whose
-// purgeAfterDays a delete arms the purge with (#1360).
-func treeArmsDeadlines(config json.RawMessage) bool {
-	var parsed struct {
-		Trash *struct{} `json:"trash"`
+// armsWithMember reports whether a config holds a member.
+func armsWithMember(member string) func(json.RawMessage) bool {
+	return func(config json.RawMessage) bool {
+		var parsed map[string]json.RawMessage
+		if json.Unmarshal(config, &parsed) != nil {
+			return false
+		}
+		value, set := parsed[member]
+		return set && string(value) != "null"
 	}
-	return json.Unmarshal(config, &parsed) == nil && parsed.Trash != nil
 }
 
 // reactionsArmsDeadlines reports whether a Reactions config has a rule

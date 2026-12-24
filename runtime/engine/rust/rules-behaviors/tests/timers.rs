@@ -88,13 +88,12 @@ impl Memory {
                 }
                 RowWrite::Update {
                     expected_version,
-                    own,
                     owned,
                     ..
                 } => {
                     let row = self.rows.get_mut(&key).expect("the row");
                     assert_eq!(row.version, *expected_version);
-                    row.own = merge_patch(&row.own, own);
+                    row.own = merge_patch(&row.own, &write.patch_over(&row.own));
                     for (use_id, fields) in owned {
                         let held = row.owned.entry(use_id.clone()).or_default();
                         for (field, value) in fields {

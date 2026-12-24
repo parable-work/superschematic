@@ -24,6 +24,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::patch::diff_patch;
+
 /// Everything one command changes, and what it returns.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,12 +152,20 @@ pub enum RowWrite {
     /// An update of a row the host read at `expected_version`: the merge
     /// patch of its own fields (empty when the command patched none) and
     /// the owned fields set, by use id. The host moves the version on.
+    /// `whole` names the fields of the patch whose value is the field's own
+    /// after the write and no patch of it (#1360): an operation's write
+    /// ([`crate::Cx::update`]) that took a member of an object away, which a
+    /// host that merges would keep. A host that merges writes
+    /// [`RowWrite::patch_over`]; one that sets each field as a column's
+    /// value needs nothing of it. Absent in JSON when none.
     Update {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
         expected_version: i64,
         own: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        whole: Vec<String>,
         owned: BTreeMap<String, Map<String, Value>>,
     },
     /// The row's delete, held to the version the host read. Its sub-table
@@ -180,13 +190,15 @@ pub enum RowWrite {
     /// stamp (the time and the actor of its delete), writes the merge patch
     /// of its own fields and the owned fields set, by use id, and moves the
     /// version on, held to the version it read and to the row being
-    /// soft-deleted.
+    /// soft-deleted. `whole` is an update's.
     Restore {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
         expected_version: i64,
         own: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        whole: Vec<String>,
         owned: BTreeMap<String, Map<String, Value>>,
     },
     /// The delete for good of a soft-deleted row (#1360), with its
@@ -279,6 +291,26 @@ impl RowWrite {
                 expected_version, ..
             } => Some(*expected_version),
         }
+    }
+
+    /// The merge patch an update or a restore makes of a row's own fields,
+    /// for a host that keeps them as one object and merges (#1360): the
+    /// write's, with each field it gives whole as the patch from what the
+    /// row holds. Empty for any other write.
+    pub fn patch_over(&self, before: &Map<String, Value>) -> Map<String, Value> {
+        let (RowWrite::Update { own, whole, .. } | RowWrite::Restore { own, whole, .. }) = self
+        else {
+            return Map::new();
+        };
+        let mut patch = own.clone();
+        for field in whole {
+            if let (Some(Value::Object(held)), Some(Value::Object(value))) =
+                (before.get(field), own.get(field))
+            {
+                patch.insert(field.clone(), Value::Object(diff_patch(held, value)));
+            }
+        }
+        patch
     }
 
     /// An owned field the write sets.
@@ -596,6 +628,7 @@ mod tests {
                     key: "o1".into(),
                     expected_version: 1,
                     own: Map::new(),
+                    whole: Vec::new(),
                     owned,
                 },
                 RowWrite::Update {
@@ -603,6 +636,7 @@ mod tests {
                     key: "s1".into(),
                     expected_version: 4,
                     own: Map::new(),
+                    whole: Vec::new(),
                     owned: BTreeMap::new(),
                 },
             ],

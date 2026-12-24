@@ -11,10 +11,13 @@ import (
 const treeBehavior = "Tree"
 
 // treeUse is td's use of Tree, or nil.
-func treeUse(td *ir.TypeDef) *ir.BehaviorRef {
+func treeUse(td *ir.TypeDef) *ir.BehaviorRef { return useOf(td, treeBehavior) }
+
+// useOf is td's first use of the behavior name, or nil.
+func useOf(td *ir.TypeDef, name string) *ir.BehaviorRef {
 	uses := td.TableBehaviors()
 	for i := range uses {
-		if uses[i].Name == treeBehavior {
+		if uses[i].Name == name {
 			return &uses[i]
 		}
 	}
@@ -114,6 +117,16 @@ func uncopiedFields(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool {
 			out[name] = true
 		}
 	}
+	for _, name := range formulaFields(td) {
+		out[name] = true
+	}
+	return out
+}
+
+// formulaFields are the fields of td a Formulas use computes and no caller
+// may write: every one its config names but the overridable.
+func formulaFields(td *ir.TypeDef) []string {
+	var out []string
 	for _, ref := range td.TableBehaviors() {
 		if ref.Name != "Formulas" {
 			continue
@@ -128,7 +141,7 @@ func uncopiedFields(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool {
 		}
 		for name, field := range config.Fields {
 			if !field.Overridable {
-				out[name] = true
+				out = append(out, name)
 			}
 		}
 	}

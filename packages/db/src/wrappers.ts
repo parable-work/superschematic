@@ -810,8 +810,12 @@ export interface AliasedConfig {
  */
 export type Aliased<T extends string, C extends AliasedConfig = {}> = T;
 
-/** Revisions' config on a table (D16, D103's step 4): with review, a caller proposes a change of the own fields and a caller who holds the permission approves or rejects it. */
+/** Revisions' config on a table (D16, D103's step 4): with review, a caller proposes a change of the own fields and a caller who holds the permission approves or rejects it; with fold, changes that follow each other make one revision, and with keep the ones without a name are deleted after some days (#1360). */
 export interface RevisionsOn {
+  /** Folds a change into the latest revision while less than quietMinutes, 1 to 60, went by since its last change and less than an hour since its first; each change makes a revision of its own when absent. A revision that is named, the base of a proposal, or made by an approval or a restore takes no more changes. */
+  readonly fold?: { readonly quietMinutes: number };
+  /** Deletes a revision without a name this many days, 1 to 3650, after its last change; the latest one stays, and one a proposal of the row names. Every revision stays when absent. */
+  readonly keep?: { readonly days: number };
   /** Turns on the review step: propose, approve, reject and listProposals. */
   readonly review?: { readonly permission: string };
 }
@@ -823,12 +827,14 @@ export interface RevisionsOn {
  * The type stays a table. A create keeps revision 1 of the row's own
  * fields, and every change of them the next, in a sub-table of the use
  * (policy_revisions_revisions), and the owned column revisions_revision
- * holds the latest number. With review, propose keeps a merge patch of the
+ * holds the latest number. nameRevision gives a revision a name, and
+ * restoreRevision puts back the fields one holds, but who may read the row
+ * and where it sits, as a revision of its own (#1360). With review, propose keeps a merge patch of the
  * own fields as a pending proposal (policy_revisions_proposals), and
  * approve applies it through every rule an update meets and records the
  * revision it makes; reject settles it. Its operations (revisions.
- * listRevisions, getRevision, propose, approve, reject, listProposals)
- * read and change them. A delete of the row deletes both. Like Timers, it
+ * listRevisions, getRevision, nameRevision, restoreRevision, propose,
+ * approve, reject, listProposals) read and change them. A delete of the row deletes both. Like Timers, it
  * resolves to the empty object type; the first type argument is the table
  * itself.
  */

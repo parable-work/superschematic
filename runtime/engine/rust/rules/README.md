@@ -98,7 +98,12 @@ out says so (`uncopied`, `FieldSpec::uncopied`, #1360), which the layout
 sets on a table that composes Tree: a field a write stamps, one of the
 audience's, a unique one, one a Formulas use computes, one encrypted at
 rest. An own field that names the row's owner says so too (`owner`,
-`FieldSpec::owner`), so that a copy belongs to who makes it.
+`FieldSpec::owner`), so that a copy belongs to who makes it. On a type that
+composes Revisions a host marks the fields a restore of an earlier version
+leaves as they are (`unrestored`, `FieldSpec::unrestored`, #1360: the key, a
+field a write stamps or the database computes, the audience's, its owner,
+the relation it comes from and a tree's parent) and the ones that take no
+null (`required`).
 
 An operation's handler writes its row's own fields with `Cx::update`, a
 merge patch held to an update's validation and to every use's guard, or
@@ -560,14 +565,18 @@ host keys and gives to every entry that names it so):
   it, and none is written after a row above it, whose audience's trigger may
   write it too and move the version it is held to.
   `RowWrite::Create { type, key, own, owned }`, `RowWrite::Update { type,
-  key, expected_version, own, owned }` (`own` the command's patch, or the
-  fields an operation's `update` or a hook's `update_on` wrote, empty for
-  an operation, a deadline and a row reached by a call that wrote none; the
-  host moves the version on) or `RowWrite::Delete { type, key, expected_version, owned }` (the
+  key, expected_version, own, whole, owned }` (`own` the command's patch, or
+  the fields an operation's `update` or a hook's `update_on` wrote, empty for
+  an operation, a deadline and a row reached by a call that wrote none;
+  `whole`, #1360, the fields of `own` whose value is the field's own after
+  the write and no patch of it, absent when none: a write that took a member
+  of an object away. A host that merges `own` over what the row holds writes
+  `RowWrite::patch_over`, and one that sets a column's value needs nothing
+  of it; the host moves the version on) or `RowWrite::Delete { type, key, expected_version, owned }` (the
   row's sub-table rows and deadlines go with it; a soft delete keeps the
   sub-table rows, writes `owned`, absent when empty, with its stamp, and
   then writes the deadlines the change set arms on the row, the ones that
-  purge it), `RowWrite::Restore { type, key, expected_version, own, owned }`
+  purge it), `RowWrite::Restore { type, key, expected_version, own, whole, owned }`
   (a soft-deleted row live again, its version moved on as an update's),
   `RowWrite::Purge { type, key, expected_version }` (a soft-deleted row
   deleted for good, its sub-table rows and deadlines with it), or

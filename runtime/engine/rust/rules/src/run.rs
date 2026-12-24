@@ -97,7 +97,7 @@ use crate::command::{Action, Command, ListOp};
 use crate::context::{listed, ConfigCx};
 use crate::core::{Core, Outcome, Registered, Step};
 use crate::erased::{AnyConfig, Scope};
-use crate::patch::merge_patch;
+use crate::patch::{merge_patch, takes_away};
 use crate::reads::{
     key_of, Answer, Answers, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow,
     SubRow, SubRowsPage, TableRef,
@@ -196,9 +196,42 @@ pub(crate) struct Touched {
     /// ([`crate::Cx::update_attributed`], D73): what its after-change hooks
     /// hear as the operation's attribution.
     pub attribution: Map<String, Value>,
+    /// The own fields the write gives whole ([`RowWrite::Update`]'s
+    /// `whole`, #1360).
+    pub whole: BTreeSet<String>,
 }
 
 impl Touched {
+    // write_after makes the row's own fields those a patch left, and its
+    // write each field the patch names at its value after it. One that lost
+    // a member, or that the command's own patch wrote already, is given
+    // whole: a host that merges it would keep what is gone.
+    fn write_after(&mut self, patch: &Map<String, Value>, after: Map<String, Value>) {
+        let written: Map<String, Value> = patch
+            .keys()
+            .map(|field| {
+                let value = after.get(field).cloned().unwrap_or(Value::Null);
+                (field.clone(), value)
+            })
+            .collect();
+        if matches!(self.write, Write::Read) {
+            self.write = Write::Update(Map::new());
+        }
+        if let Write::Update(own) | Write::Restore(own) = &mut self.write {
+            for (field, value) in &written {
+                let held = self.own.get(field);
+                let patched = own
+                    .get(field)
+                    .is_some_and(|own| value.is_object() && Some(own) != held);
+                if patched || takes_away(held, value) {
+                    self.whole.insert(field.clone());
+                }
+            }
+            own.extend(written);
+        }
+        self.own = after;
+    }
+
     fn read(type_name: &str, key: &str, row: &Row) -> Self {
         Touched {
             type_name: type_name.to_owned(),
@@ -211,6 +244,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -226,6 +260,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -241,6 +276,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -258,6 +294,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -283,6 +320,7 @@ impl Touched {
                 key: self.key.unwrap_or_default(),
                 expected_version,
                 own: patch,
+                whole: self.whole.into_iter().collect(),
                 owned: self.set,
             }),
             Write::Delete => Some(RowWrite::Delete {
@@ -296,6 +334,7 @@ impl Touched {
                 key: self.key.unwrap_or_default(),
                 expected_version,
                 own: patch,
+                whole: self.whole.into_iter().collect(),
                 owned: self.set,
             }),
             Write::Purge => Some(RowWrite::Purge {
@@ -1477,13 +1516,6 @@ impl<'a> Run<'a> {
             false,
             None,
         )?;
-        let written: Map<String, Value> = patch
-            .keys()
-            .map(|field| {
-                let value = after.get(field).cloned().unwrap_or(Value::Null);
-                (field.clone(), value)
-            })
-            .collect();
         let behavior = frame.uses[index].spec.behavior.as_str();
         let mut rows = self.rows.borrow_mut();
         let touched = Rc::make_mut(&mut rows[frame.row]);
@@ -1498,12 +1530,7 @@ impl<'a> Run<'a> {
                 .attribution
                 .insert(field.clone(), Value::Object(entry));
         }
-        match &mut touched.write {
-            Write::Read => touched.write = Write::Update(written),
-            Write::Update(own) | Write::Restore(own) => own.extend(written),
-            _ => {}
-        }
-        touched.own = after;
+        touched.write_after(patch, after);
         Ok(true)
     }
 
@@ -2024,22 +2051,10 @@ impl<'a> Run<'a> {
                 false,
                 None,
             )?;
-            let written: Map<String, Value> = patch
-                .keys()
-                .map(|field| {
-                    let value = after.get(field).cloned().unwrap_or(Value::Null);
-                    (field.clone(), value)
-                })
-                .collect();
             {
                 let mut rows = self.rows.borrow_mut();
                 let touched = Rc::make_mut(&mut rows[frame.row]);
-                match &mut touched.write {
-                    Write::Read => touched.write = Write::Update(written),
-                    Write::Update(own) | Write::Restore(own) => own.extend(written),
-                    _ => {}
-                }
-                touched.own = after;
+                touched.write_after(patch, after);
             }
             self.after_change(
                 frame,
@@ -2824,15 +2839,7 @@ impl<'a> Run<'a> {
         )?;
         let mut rows = self.rows.borrow_mut();
         let touched = Rc::make_mut(&mut rows[self.top.row]);
-        if let Write::Restore(own) = &mut touched.write {
-            for field in patch.keys() {
-                own.insert(
-                    field.clone(),
-                    after.get(field).cloned().unwrap_or(Value::Null),
-                );
-            }
-        }
-        touched.own = after;
+        touched.write_after(patch, after);
         Ok(())
     }
 

@@ -63,6 +63,8 @@ fn field_spec() -> FieldSpec {
         schema: Some(json!({"type": "string"})),
         uncopied: true,
         owner: true,
+        unrestored: true,
+        required: true,
     }
 }
 
@@ -444,6 +446,7 @@ fn row_writes() -> Vec<RowWrite> {
             key: "o1".to_owned(),
             expected_version: 1,
             own: object(json!({"title": "Chair"})),
+            whole: vec!["title".to_owned()],
             owned: owned(),
         },
         RowWrite::Delete {
@@ -457,6 +460,7 @@ fn row_writes() -> Vec<RowWrite> {
             key: "o1".to_owned(),
             expected_version: 3,
             own: object(json!({"title": "Chair"})),
+            whole: vec!["title".to_owned()],
             owned: owned(),
         },
         RowWrite::Purge {

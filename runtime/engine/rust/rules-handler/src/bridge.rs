@@ -1363,12 +1363,13 @@ impl Bridge<'_> {
                         });
                         continue;
                     };
+                    let patch = write.patch_over(&before.data);
                     let data = match self.own.filter(|_| !own.is_empty()) {
-                        Some(hold) => match hold(&type_name, Some(&before.data), own) {
+                        Some(hold) => match hold(&type_name, Some(&before.data), &patch) {
                             Ok(data) => data,
                             Err(refusal) => return Ran::Refused(refusal),
                         },
-                        None => merge_patch(&before.data, own),
+                        None => merge_patch(&before.data, &patch),
                     };
                     let owned = set_owned(&before.owned, owned);
                     let after = StoredRow {
@@ -1430,12 +1431,13 @@ impl Bridge<'_> {
                     // A row the store keeps no more moves the command, by
                     // the fence.
                     let before = found.map(unstamped).unwrap_or_default();
+                    let patch = write.patch_over(&before.data);
                     let data = match self.own.filter(|_| !own.is_empty()) {
-                        Some(hold) => match hold(&type_name, Some(&before.data), own) {
+                        Some(hold) => match hold(&type_name, Some(&before.data), &patch) {
                             Ok(data) => data,
                             Err(refusal) => return Ran::Refused(refusal),
                         },
-                        None => merge_patch(&before.data, own),
+                        None => merge_patch(&before.data, &patch),
                     };
                     let after = StoredRow {
                         id: id.clone(),

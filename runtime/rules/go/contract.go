@@ -102,6 +102,12 @@ type FieldSpec struct {
 	// not a stamp (@audience's owner): in a copy of a row it holds the
 	// command's caller (#1360).
 	Owner bool `json:"owner,omitempty"`
+	// Unrestored is true for a field a restore of an earlier version of the
+	// row leaves as it is (Revisions' restoreRevision, #1360).
+	Unrestored bool `json:"unrestored,omitempty"`
+	// Required is true for a field that takes no null, given where
+	// Unrestored is, for a type that composes Revisions (#1360).
+	Required bool `json:"required,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1220,6 +1226,10 @@ type RowWrite struct {
 	Key             *string                    `json:"key"`
 	ExpectedVersion int64                      `json:"expectedVersion,omitempty"`
 	Own             map[string]json.RawMessage `json:"own,omitempty"`
+	// Whole names the fields of an update's or a restore's Own whose value
+	// is the field's own after the write and no patch of it (#1360); nil for
+	// none. A store that sets a column's value needs nothing of it.
+	Whole []string `json:"whole,omitempty"`
 	// Owned are a delete's too: the owned fields a soft delete writes with
 	// its stamp (#1360), which a hard delete ignores.
 	Owned map[string]map[string]json.RawMessage `json:"owned,omitempty"`

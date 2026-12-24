@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use superschematic_rules::{
-    Action, Answer, Behavior, Caller, Change, ChangeSet, Code, Command, ConfigError, ConfigTarget,
-    Core, Cx, Declaration, GuardRequest, Hook, Outcome, ReadRequest, Refusal, Row, RowRef,
-    RowWrite, Source, TypeSpec, UseSpec, ValidationIssue, ValidationRequest, Veto, View,
+    merge_patch, Action, Answer, Behavior, Caller, Change, ChangeSet, Code, Command, ConfigError,
+    ConfigTarget, Core, Cx, Declaration, GuardRequest, Hook, Outcome, ReadRequest, Refusal, Row,
+    RowRef, RowWrite, Source, TypeSpec, UseSpec, ValidationIssue, ValidationRequest, Veto, View,
 };
 
 const NOW: i64 = 1_000_000;
@@ -262,6 +262,7 @@ fn an_update_on_another_types_row_runs_its_rules_and_writes_the_row() {
     assert_eq!(
         changes.rows[1],
         RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Note".into(),
             key: "n1".into(),
             expected_version: 5,
@@ -273,6 +274,33 @@ fn an_update_on_another_types_row_runs_its_rules_and_writes_the_row() {
             .into_iter()
             .collect(),
         }
+    );
+}
+
+/// A patch that takes a member of an object away writes the object whole and
+/// says so, since a host that merges what a write gives over what the row
+/// holds would keep the member (#1360); [`RowWrite::patch_over`] is the
+/// patch such a host writes.
+#[test]
+fn a_write_that_takes_a_member_away_gives_the_field_whole() {
+    let mut memory = fresh(false);
+    let size = json!({"w": 1, "of": {"a": 1, "b": 2}});
+    let note = memory.rows.get_mut(&("Note".to_owned(), "n1".to_owned()));
+    let note = note.expect("the note");
+    note.own.insert("size".into(), size);
+    let before = note.own.clone();
+    let patch = json!({"title": "Final", "size": {"w": 2, "of": {"b": null}}});
+    let changes = changed(core().drive(&order(), &call("move", on_note(patch)), &mut memory));
+    let RowWrite::Update { own, whole, .. } = &changes.rows[1] else {
+        panic!("{:?}", changes.rows)
+    };
+    let after = json!({"title": "Final", "size": {"w": 2, "of": {"a": 1}}});
+    assert_eq!(own, &object(after.clone()));
+    assert_eq!(whole, &["size"]);
+    let merged = merge_patch(&before, &changes.rows[1].patch_over(&before));
+    assert_eq!(
+        [&merged["size"], &merged["title"]],
+        [&after["size"], &after["title"]]
     );
 }
 
@@ -290,6 +318,7 @@ fn an_update_on_the_hooks_own_row_is_an_update_of_it() {
     assert_eq!(
         changes.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 3,

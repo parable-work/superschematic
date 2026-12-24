@@ -2064,6 +2064,7 @@ fn a_run_that_needs_a_read_completes_once_answered() {
     assert_eq!(
         changes.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 7,
@@ -2565,6 +2566,7 @@ fn a_call_on_another_types_row_runs_its_rules_and_writes_both_rows() {
         changes.rows,
         [
             RowWrite::Update {
+                whole: Vec::new(),
                 type_name: "Order".into(),
                 key: "o1".into(),
                 expected_version: 3,
@@ -2574,6 +2576,7 @@ fn a_call_on_another_types_row_runs_its_rules_and_writes_both_rows() {
                     .collect(),
             },
             RowWrite::Update {
+                whole: Vec::new(),
                 type_name: "Item".into(),
                 key: "i1".into(),
                 expected_version: 5,
@@ -2695,6 +2698,7 @@ fn a_create_of_another_types_row_runs_its_rules_and_joins_the_change_set() {
         changes.rows,
         [
             RowWrite::Update {
+                whole: Vec::new(),
                 type_name: "Order".into(),
                 key: "o1".into(),
                 expected_version: 3,
@@ -3248,6 +3252,7 @@ fn an_update_merges_its_patch_and_a_delete_is_held_to_the_version() {
     assert_eq!(
         changes.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 4,
@@ -3615,6 +3620,7 @@ fn a_settled_call_on_another_row_writes_nothing() {
     assert_eq!(
         changes.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 2,
@@ -4035,6 +4041,7 @@ fn a_change_runs_the_hearing_uses_on_the_row_as_it_is() {
     assert_eq!(
         changes.rows,
         vec![RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Child".into(),
             key: "c1".into(),
             expected_version: 7,

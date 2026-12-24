@@ -33,6 +33,46 @@ fn merge_value(target: &Value, patch: &Value) -> Value {
     Value::Object(merge_patch(target, members))
 }
 
+/// The merge patch that turns one object into another: each member that is
+/// new or changed, a nested object changed member by member, and null for a
+/// member the second does not have. A member that is null in the second is
+/// one it does not have, since a merge patch cannot say otherwise.
+pub fn diff_patch(before: &Map<String, Value>, after: &Map<String, Value>) -> Map<String, Value> {
+    let mut patch = Map::new();
+    for (key, value) in after {
+        let previous = before.get(key);
+        if previous == Some(value) {
+            continue;
+        }
+        let changed = match (previous, value) {
+            (Some(Value::Object(previous)), Value::Object(value)) => {
+                Value::Object(diff_patch(previous, value))
+            }
+            _ => value.clone(),
+        };
+        patch.insert(key.clone(), changed);
+    }
+    for key in before.keys() {
+        if !after.contains_key(key) {
+            patch.insert(key.clone(), Value::Null);
+        }
+    }
+    patch
+}
+
+/// Whether one value lacks a member the other has, at any depth of the
+/// objects both hold: whether a merge of the second over the first would
+/// leave something the second does not have.
+pub(crate) fn takes_away(before: Option<&Value>, after: &Value) -> bool {
+    let (Some(Value::Object(before)), Value::Object(after)) = (before, after) else {
+        return false;
+    };
+    before.iter().any(|(name, held)| match after.get(name) {
+        None => true,
+        Some(value) => takes_away(Some(held), value),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
