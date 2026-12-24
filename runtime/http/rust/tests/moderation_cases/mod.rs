@@ -1005,3 +1005,127 @@ pub async fn a_timeout_past_the_last_date_is_refused(database: Store) {
         assert_eq!(err.status, StatusCode::BAD_REQUEST, "{seconds}");
     }
 }
+
+/// A decision reads the target from its table, whatever its moderator sees
+/// through `read_target`, and takes the author of a row that is gone from
+/// its reports. The host's callbacks read through what the service reads
+/// through, which the service must not hold.
+pub async fn a_decision_reads_the_row_or_else_its_reports(database: Store) {
+    let store = database.clone();
+    let read_target: ReadTargetFn = Arc::new(move |actor, _, id| {
+        let store = store.clone();
+        let hidden = actor.subject == "mod-1";
+        let sql = format!("SELECT created_by FROM post WHERE id = '{id}'");
+        Box::pin(async move {
+            let found = store.served_rows(&sql).await.into_iter().next();
+            Ok(found
+                .filter(|_| !hidden)
+                .map(|row| Map::from_iter([("createdBy".to_owned(), json!(row[0]))])))
+        })
+    });
+    let store = database.clone();
+    let permissions_of: PermissionsOfFn = Arc::new(move |_, _| {
+        let store = store.clone();
+        Box::pin(async move {
+            store.served_rows("SELECT 1").await;
+            Ok(Vec::new())
+        })
+    });
+    let (svc, _) = database.service(Options {
+        targets: BTreeMap::from([("Post".to_owned(), target("post", "id"))]),
+        escalations_table: Some("platform_escalation_queue".to_owned()),
+        read_target: Some(read_target),
+        permissions_of: Some(permissions_of),
+        ..Options::default()
+    });
+    let reporter = Principal::new("ben", ["posts.read"]);
+    let moderator = Principal::new("mod-1", ["moderation.act"]);
+
+    let input = report_input("Post", "post-1");
+    let report = svc.report(&reporter, input).await.unwrap().report_id;
+    let input = act_input("Post", "post-1", "escalate");
+    let done = svc.act(&moderator, input).await.unwrap();
+    assert_eq!(done.resolved_report_ids, [report]);
+    let snapshots = database
+        .rows("SELECT target_snapshot FROM platform_escalation_queue")
+        .await;
+    let snapshot: Value = serde_json::from_str(snapshots[0][0].as_deref().unwrap()).unwrap();
+    assert_eq!(snapshot["body"], json!("bad text"));
+
+    let input = report_input("Post", "post-1");
+    let report = svc.report(&reporter, input).await.unwrap().report_id;
+    database
+        .execute("DELETE FROM post WHERE id = 'post-1'")
+        .await;
+    // No report it names has an author.
+    let mut input = act_input("Post", "post-1", "ban");
+    input.report_ids = vec![uuid::Uuid::new_v4().to_string()];
+    let err = svc.act(&moderator, input).await.unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    let input = act_input("Post", "post-1", "ban");
+    let done = svc.act(&moderator, input).await.unwrap();
+    assert_eq!(done.resolved_report_ids, [report]);
+    let banned = "SELECT principal_id FROM moderation_restriction";
+    assert_eq!(database.rows(banned).await, [[Some("user-bad".to_owned())]]);
+}
+
+/// As the Go and TypeScript services: an escalation takes the moderator's
+/// permission beside its own, and a queue.
+pub async fn an_escalation_takes_both_permissions_and_a_queue(database: Store) {
+    let mut post = target("post", "id");
+    post.escalate_permission = Some("moderation.escalate".to_owned());
+    let (svc, _) = database.service(Options {
+        targets: BTreeMap::from([("Post".to_owned(), post)]),
+        ..Options::default()
+    });
+    let input = || act_input("Post", "post-1", "escalate");
+    for permission in ["moderation.act", "moderation.escalate"] {
+        let one = Principal::new("mod-1", [permission]);
+        let err = svc.act(&one, input()).await.unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN, "{permission}");
+    }
+    let both = Principal::new("mod-1", ["moderation.act", "moderation.escalate"]);
+    let err = svc.act(&both, input()).await.unwrap_err();
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let decisions = "SELECT id FROM moderation_decision";
+    assert!(database.rows(decisions).await.is_empty());
+}
+
+/// An owner holds the target's `owner_permission` or the bare `owner`, and
+/// only a holder of `owner_permission` restricts one. Go and TypeScript run
+/// the same table over their own check.
+pub async fn an_owner_is_restricted_by_the_owner_permission(database: Store) {
+    const OWNER: Option<&str> = Some("moderation.owner");
+    for (owner_permission, actor, author, allowed) in [
+        (OWNER, "moderation.owner", "moderation.owner", true),
+        (OWNER, "moderation.owner", "owner", true),
+        (OWNER, "moderation.owner", "moderation.act", true),
+        (OWNER, "posts.read", "moderation.owner", false),
+        (OWNER, "posts.read", "owner", false),
+        (OWNER, "posts.read", "moderation.act", false),
+        (OWNER, "posts.read", "posts.read", true),
+        // The bare permission makes an owner, and gives no right over one.
+        (OWNER, "owner", "owner", false),
+        (None, "moderation.owner", "owner", false),
+        (None, "moderation.owner", "moderation.act", false),
+    ] {
+        let mut post = target("post", "id");
+        post.owner_permission = owner_permission.map(ToOwned::to_owned);
+        let (svc, _) = database.service(Options {
+            targets: BTreeMap::from([("Post".to_owned(), post)]),
+            permissions_of: Some(Arc::new(move |_, _| {
+                Box::pin(async move { Ok(vec![author.to_owned()]) })
+            })),
+            ..Options::default()
+        });
+        let actor = Principal::new("mod-1", ["moderation.act", actor]);
+        let done = svc.act(&actor, act_input("Post", "post-1", "ban")).await;
+        let refused = done.err().map(|err| err.code);
+        let expected = (!allowed).then(|| CODE_CANNOT_RESTRICT_PEER_OR_OWNER.to_owned());
+        let held = &actor.permissions[1];
+        assert_eq!(
+            refused, expected,
+            "{owner_permission:?}: {held} over {author}"
+        );
+    }
+}

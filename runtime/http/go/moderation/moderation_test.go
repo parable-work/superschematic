@@ -426,3 +426,39 @@ func TestModerationAuthSeamAndGuardrailsGo(t *testing.T) {
 		t.Fatal("moderationRemovedBy leaked to non-moderator")
 	}
 }
+
+// TestOwnerIsRestrictedByTheOwnerPermission runs the table the TypeScript and
+// Rust runtimes run: an owner holds the target's ownerPermission or the bare
+// owner, and only a holder of ownerPermission restricts one.
+func TestOwnerIsRestrictedByTheOwnerPermission(t *testing.T) {
+	const owner = "moderation.owner"
+	for _, c := range []struct {
+		ownerPermission, actor, author string
+		allowed                        bool
+	}{
+		{owner, "moderation.owner", "moderation.owner", true},
+		{owner, "moderation.owner", "owner", true},
+		{owner, "moderation.owner", "moderation.act", true},
+		{owner, "posts.read", "moderation.owner", false},
+		{owner, "posts.read", "owner", false},
+		{owner, "posts.read", "moderation.act", false},
+		{owner, "posts.read", "posts.read", true},
+		// The bare permission makes an owner, and gives no right over one.
+		{owner, "owner", "owner", false},
+		{"", "moderation.owner", "owner", false},
+		{"", "moderation.owner", "moderation.act", false},
+	} {
+		actor := []string{"moderation.act", c.actor}
+		err := moderation.CheckRestrictionHierarchy("mod-1", actor, "user-bad", []string{c.author}, "moderation.act", c.ownerPermission)
+		if c.allowed {
+			if err != nil {
+				t.Errorf("%q: %s over %s: %v", c.ownerPermission, c.actor, c.author, err)
+			}
+			continue
+		}
+		var refused *moderation.ProblemError
+		if !errors.As(err, &refused) || refused.Code != moderation.CodeCannotRestrictPeerOrOwner {
+			t.Errorf("%q: %s over %s: got %v, want %s", c.ownerPermission, c.actor, c.author, err, moderation.CodeCannotRestrictPeerOrOwner)
+		}
+	}
+}
