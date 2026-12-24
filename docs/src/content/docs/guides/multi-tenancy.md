@@ -544,6 +544,16 @@ model (`implements User`, `implements UserRole`):
   clear the global session cookie, and requests from the same session to other
   workspaces where membership is still active continue to succeed.
 
+### The first administrator of a tenant
+
+`superschematic identity bootstrap --tenant <key>` creates a tenant's first
+administrator: it grants the role in the tenant with that key, whose row must
+exist, and refuses once the tenant has a role grant. It adds no membership, and
+neither does a registration under `firstUser`. When the database declares
+`@tenantMembers`, your own code adds the administrator's row, or every request
+they make in the tenant answers 403. See
+[the command](/superschematic/reference/cli/#identity-bootstrap-db-service-dir).
+
 ### Managing memberships from an API
 
 An API's `@source` views of the `@tenantMembers` class see the fields the

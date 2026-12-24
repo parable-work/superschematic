@@ -570,6 +570,10 @@ database driver is in the compiler. A deploy job runs the runner itself,
 with the descriptor the build wrote and the password from a secret on
 standard input. See [CLI](/superschematic/reference/cli/).
 
+In a [database with tenants](/superschematic/guides/multi-tenancy/) each
+tenant has its own first administrator: `--tenant` names the tenant's key,
+and the command refuses once that tenant has a role grant.
+
 `--no-password` creates the administrator with no password and reads
 nothing from standard input. They sign in through the project's own
 sign-in, which finds them by `--login`

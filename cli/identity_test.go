@@ -131,18 +131,18 @@ func TestIdentityBootstrapHandsOffToTheRunner(t *testing.T) {
 	require.NoError(t, os.WriteFile(namingFile, nil, 0o644))
 	run := runBootstrap(t, adminPassword+"\n", filepath.Join(tsreaderTestdata, userModelDB),
 		"--database-url", "sqlite:users.sqlite", "--dialect", "sqlite", "--config", "identity.json",
-		"--login", "alice@example.com", "--name", "Alice Admin", "--permission", "identity", "--permission", "orders.read",
+		"--login", "alice@example.com", "--name", "Alice Admin", "--tenant", "acme", "--permission", "identity", "--permission", "orders.read",
 		"--naming", namingFile)
 	require.NoError(t, run.err, run.stderr)
 	assert.Equal(t, "runner out\n", run.stdout)
 	assert.Equal(t, "runner err\n", run.stderr)
 
 	args := stub.args(t)
-	require.Len(t, args, 17)
+	require.Len(t, args, 19)
 	descriptor := args[2]
 	assert.Equal(t, []string{
 		"bootstrap", "--descriptor", descriptor, "--database-url", "sqlite:users.sqlite", "--dialect", "sqlite",
-		"--login", "alice@example.com", "--name", "Alice Admin", "--config", "identity.json",
+		"--login", "alice@example.com", "--name", "Alice Admin", "--tenant", "acme", "--config", "identity.json",
 		"--permission", "identity", "--permission", "orders.read",
 	}, args, "the runner takes the flags given but --naming, and the role's default is its own")
 	want, err := os.ReadFile(filepath.Join(identityFixtureDir, userModelDB+".json"))
