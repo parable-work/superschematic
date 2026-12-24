@@ -5,6 +5,7 @@ package orm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -26,7 +27,9 @@ across every table, through a reference or a ref block of a message of a
 table's Comments. Every read keeps to the caller of its context: a
 reference to a row the caller cannot read is left out, a target it cannot
 read is not there, and only the owner of a row whose audience is not
-everyone is told how many rows it cannot see point at it.
+everyone is told how many rows it cannot see point at it. Add and Remove
+write the row that holds the reference, so a caller needs what an update
+of that row needs.
 
 Each runs its statements through the database, or the transaction it is
 a member of, whose savepoint a write of several statements takes, and
@@ -172,6 +175,202 @@ func (h rowFeaturesHost) Visible(ctx context.Context, typeName string, keys []st
 		return visibleRows(ctx, h.tx, typeName, keys)
 	}
 	return visibleRows(ctx, h.db, typeName, keys)
+}
+
+func (h rowFeaturesHost) RequireWrite(ctx context.Context, typeName, key string) error {
+	switch typeName {
+	case "Board":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Board
+		if h.tx != nil {
+			repository = h.tx.Board
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Delivery":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Delivery
+		if h.tx != nil {
+			repository = h.tx.Delivery
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Invitation":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Invitation
+		if h.tx != nil {
+			repository = h.tx.Invitation
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Member":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Member
+		if h.tx != nil {
+			repository = h.tx.Member
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Note":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Note
+		if h.tx != nil {
+			repository = h.tx.Note
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Notice":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Notice
+		if h.tx != nil {
+			repository = h.tx.Notice
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "NoticeRoute":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.NoticeRoute
+		if h.tx != nil {
+			repository = h.tx.NoticeRoute
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "OAuthClient":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.OAuthClient
+		if h.tx != nil {
+			repository = h.tx.OAuthClient
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "OAuthCode":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.OAuthCode
+		if h.tx != nil {
+			repository = h.tx.OAuthCode
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "OAuthGrant":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.OAuthGrant
+		if h.tx != nil {
+			repository = h.tx.OAuthGrant
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "OAuthToken":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.OAuthToken
+		if h.tx != nil {
+			repository = h.tx.OAuthToken
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Page":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Page
+		if h.tx != nil {
+			repository = h.tx.Page
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Person":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Person
+		if h.tx != nil {
+			repository = h.tx.Person
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Session":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Session
+		if h.tx != nil {
+			repository = h.tx.Session
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "ShareLink":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.ShareLink
+		if h.tx != nil {
+			repository = h.tx.ShareLink
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "UserApiKey":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.UserApiKey
+		if h.tx != nil {
+			repository = h.tx.UserApiKey
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "UserCredential":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.UserCredential
+		if h.tx != nil {
+			repository = h.tx.UserCredential
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Workspace":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Workspace
+		if h.tx != nil {
+			repository = h.tx.Workspace
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	}
+	return fmt.Errorf("orm: no repository of %s", typeName)
+}
+
+// unwritableRow is err, a repository's refusal of a write of the row of
+// typeName that key names, saying which row where it is not there for the
+// caller.
+func unwritableRow(err error, typeName, key string) error {
+	if errors.Is(err, ErrNotFound) {
+		return rowFeaturesHost{}.NotFound(fmt.Sprintf("%s %s is not there", typeName, key))
+	}
+	return err
 }
 
 // rowFeatureReaders are the repositories the references and attachments
@@ -574,6 +773,264 @@ func (h sqliteRowFeaturesHost) Visible(ctx context.Context, typeName string, key
 		return visibleRows(ctx, h.tx, typeName, keys)
 	}
 	return visibleRows(ctx, h.db, typeName, keys)
+}
+
+func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key string) error {
+	switch typeName {
+	case "Board":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := boardSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Board
+		if h.tx != nil {
+			repository = h.tx.Board
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Delivery":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := deliverySQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Delivery
+		if h.tx != nil {
+			repository = h.tx.Delivery
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Invitation":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := invitationSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Invitation
+		if h.tx != nil {
+			repository = h.tx.Invitation
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Member":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := memberSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Member
+		if h.tx != nil {
+			repository = h.tx.Member
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Note":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := noteSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Note
+		if h.tx != nil {
+			repository = h.tx.Note
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Notice":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := noticeSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Notice
+		if h.tx != nil {
+			repository = h.tx.Notice
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "NoticeRoute":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := noticeRouteSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.NoticeRoute
+		if h.tx != nil {
+			repository = h.tx.NoticeRoute
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "OAuthClient":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := oAuthClientSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.OAuthClient
+		if h.tx != nil {
+			repository = h.tx.OAuthClient
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "OAuthCode":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := oAuthCodeSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.OAuthCode
+		if h.tx != nil {
+			repository = h.tx.OAuthCode
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "OAuthGrant":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := oAuthGrantSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.OAuthGrant
+		if h.tx != nil {
+			repository = h.tx.OAuthGrant
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "OAuthToken":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := oAuthTokenSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.OAuthToken
+		if h.tx != nil {
+			repository = h.tx.OAuthToken
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Page":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := pageSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Page
+		if h.tx != nil {
+			repository = h.tx.Page
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Person":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := personSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Person
+		if h.tx != nil {
+			repository = h.tx.Person
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Session":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := sessionSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Session
+		if h.tx != nil {
+			repository = h.tx.Session
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "ShareLink":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := shareLinkSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.ShareLink
+		if h.tx != nil {
+			repository = h.tx.ShareLink
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "UserApiKey":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := userApiKeySQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.UserApiKey
+		if h.tx != nil {
+			repository = h.tx.UserApiKey
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "UserCredential":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := userCredentialSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.UserCredential
+		if h.tx != nil {
+			repository = h.tx.UserCredential
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Workspace":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := workspaceSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Workspace
+		if h.tx != nil {
+			repository = h.tx.Workspace
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	}
+	return fmt.Errorf("orm: no repository of %s", typeName)
 }
 
 func (sqliteRowFeaturesHost) ActingUser(ctx context.Context) (string, bool) {

@@ -5568,9 +5568,14 @@ and runs as its caller, so every read keeps to what the caller may read
 the 404 of one that is not there, a reference to one is left out, and only
 the owner of a row whose audience is not everyone gets `hidden`. A route
 that names a file holds it to the row its path names: another row's file is
-a 404 too. A refusal of the declaration's rules is a 422 whose `code` is
-the rule's (`table_not_allowed`, `too_many`, `media_type`, `too_large`,
-`row_full`, `mismatch`, `expired` and the rest), with its `details`.
+a 404 too. A route that changes a row's references or files needs what an
+update of the row needs, and `fileAttachment` on the row it files onto
+too: on a table whose `@audience` lists `levels`, a caller who reads the
+row and lacks the last of them gets the 403 `forbidden` whose
+`details.needs` names it. A refusal of the declaration's rules is a 422
+whose `code` is the rule's (`table_not_allowed`, `too_many`, `media_type`,
+`too_large`, `row_full`, `mismatch`, `expired` and the rest), with its
+`details`.
 
 The TypeScript router runs each through `RouterOptions.orm`, the database's
 repositories, and signs the files' URLs of `RouterOptions.attachmentsBucket`;

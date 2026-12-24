@@ -155,6 +155,12 @@ impl RowHost for SqliteHost<'_, '_> {
         Ok(self.repositories.table(table)?.count(Some(&filter))? > 0)
     }
 
+    async fn require_write(&self, table: &str, key: &str) -> Result<(), Error> {
+        self.repositories
+            .table(table)?
+            .reach(&Value::from(key), true)
+    }
+
     fn files_changed(&self, table: &str) {
         wake_files_search(self.repositories.definition(), table);
     }

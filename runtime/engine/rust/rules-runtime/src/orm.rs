@@ -247,6 +247,12 @@ impl RowHost for RowsFor<'_, '_> {
         Ok(!self.visible_keys(table, &keys).await?.is_empty())
     }
 
+    /// Nothing here: the store holds the row of each change to the caller's
+    /// write (`hold_row`) before the change runs through this host.
+    async fn require_write(&self, _table: &str, _key: &str) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn user(&self) -> Option<&str> {
         let subject = self.asking.caller.subject.as_str();
         uuid_of(subject).map(|_| subject)

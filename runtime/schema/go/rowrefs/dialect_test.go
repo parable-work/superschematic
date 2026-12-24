@@ -32,6 +32,8 @@ func (h *recordingHost) Exec(_ context.Context, sql string, args ...any) (int64,
 	return 1, nil
 }
 
+func (h *recordingHost) RequireWrite(context.Context, string, string) error { return nil }
+
 func (h *recordingHost) Visible(_ context.Context, _ string, keys []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, k := range keys {

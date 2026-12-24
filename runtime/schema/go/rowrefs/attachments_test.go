@@ -159,6 +159,8 @@ func tableInSQL(sql, prefix string) string {
 	return fields[0]
 }
 
+func (h *fakeAttachHost) RequireWrite(context.Context, string, string) error { return nil }
+
 func (h *fakeAttachHost) Visible(_ context.Context, typeName string, keys []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, k := range keys {

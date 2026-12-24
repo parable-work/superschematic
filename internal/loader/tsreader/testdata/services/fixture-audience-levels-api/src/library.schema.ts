@@ -1,6 +1,6 @@
 import { Identity } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { Authenticated, HttpMethod, behaviorOperations, paginated, rest, source, tableOperation, auth } from "@superschematic/api";
+import { Authenticated, HttpMethod, behaviorOperations, paginated, rest, source, rowFeatureOperations, tableOperation, auth } from "@superschematic/api";
 import { Document, Folder } from "@schemas/fixture-audience-levels-db";
 
 // A folder, with whom it is shared with.
@@ -147,3 +147,9 @@ export class Library extends Authenticated {
 @behaviorOperations(Document)
 @auth
 export abstract class DocumentActions {}
+
+// A document's references and its files, in the API's one bucket: a read of
+// them needs read on the document, and a change edit.
+@rowFeatureOperations(Document)
+@auth
+export abstract class DocumentFeatures {}

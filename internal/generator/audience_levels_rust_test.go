@@ -49,6 +49,7 @@ var audienceLevelsRustCases = []string{
 	"a create under a row, and a move there, needs its caller to be able to write that row",
 	"a proposal asks for what its fields would ask of an update",
 	"an agent run holds the level of whom it acts for, and reads alone where the row says so",
+	"a reader reads the row's references and files, and an editor changes them",
 	"a table with read and edit alone asks edit for a comment, and keeps its owner to its owner",
 	"a proposal under a row that is not there for its caller is answered alike whether one holds the key",
 	"repositories opened for no caller, and the system's, are held to no level",

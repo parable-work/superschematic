@@ -2828,6 +2828,8 @@ interface Selection {
  * operation being run, for an ORM opened with no user of its own (D87).
  */
 const CALLER = Symbol('caller');
+/** A repository's check of a write of one of its rows, which its reads alone carry too (readsOf): no name of an ORM's API. */
+const REQUIRE_WRITE = Symbol('requireWrite');
 type Acting = string | undefined | typeof CALLER;
 
 /**
@@ -3181,6 +3183,11 @@ class TableRepository implements PlainRepository<Values> {
   private async requireReach(id: unknown, write: AudienceNeed, includeDeleted = false): Promise<void> {
     if (!this.held) return;
     if (!(await this.reachesRow(id, write, includeDeleted))) throw await this.unreached(id, write, includeDeleted);
+  }
+
+  /** requireReach for a write, which the references and the files of a row ask of the row (rowFeatureHost). */
+  async [REQUIRE_WRITE](id: unknown): Promise<void> {
+    await this.requireReach(id, true);
   }
 
   /** The error of a row the caller does not reach as write asks: the level it lacks when it sees the row, else not found. */
@@ -8149,9 +8156,15 @@ export const READ_METHODS = ['getOne', 'getManyByIds', 'findOne', 'findMany', 'f
 
 /** The repository of a readOnly table (D139): the reads of repository alone, each bound to it. */
 function readsOf(repository: TableRepository): Readonly<Record<(typeof READ_METHODS)[number], unknown>> {
-  const reads: Partial<Record<(typeof READ_METHODS)[number], unknown>> = {};
+  const reads: Partial<Record<(typeof READ_METHODS)[number] | typeof REQUIRE_WRITE, unknown>> = {};
   for (const method of READ_METHODS) reads[method] = repository[method].bind(repository);
+  holdsWrites(reads, repository);
   return Object.freeze(reads as Record<(typeof READ_METHODS)[number], unknown>);
+}
+
+/** Gives a repository's reads its check of a write, which is no method of theirs to list or to call by name. */
+function holdsWrites(reads: object, repository: TableRepository): void {
+  Object.defineProperty(reads, REQUIRE_WRITE, { value: repository[REQUIRE_WRITE].bind(repository), enumerable: false });
 }
 
 /** The repository of an @auditChain table (#925): reads plus append, verifyChain, and exportChain. */
@@ -8161,6 +8174,7 @@ function auditChainOf(repository: TableRepository): Readonly<Record<string, unkn
   methods.append = repository.append.bind(repository);
   methods.verifyChain = repository.verifyChain.bind(repository);
   methods.exportChain = repository.exportChain.bind(repository);
+  holdsWrites(methods, repository);
   return Object.freeze(methods);
 }
 
@@ -8398,6 +8412,11 @@ function rowFeatureHost(orm: OrmDefinition, viewer: Viewer, boundTenant: TenantC
       return { rows: result.rows, rowCount: result.rowCount ?? 0 };
     },
     repository: member => self[member] as ReturnType<RowFeatureHost['repository']>,
+    async requireWrite(member, key) {
+      const repository = self[member] as { [REQUIRE_WRITE](id: unknown): Promise<void> } | undefined;
+      if (!repository) throw new Error(`orm: no repository ${member}`);
+      await repository[REQUIRE_WRITE](key);
+    },
     transaction: fn => self.transaction(tx => fn(rowFeatureHost(orm, viewer, boundTenant, systemBypass, tx))),
     actingUser: () => self.actingUser,
     sees: () => (viewer === CALLER ? currentAccess() ?? ALL : viewer),

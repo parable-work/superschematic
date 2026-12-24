@@ -28,8 +28,10 @@ caller may read, through the target's and the holder's own repositories,
 which apply the caller's audience and grants as any read of theirs does
 (D156): a reference to a row the caller cannot read is left out entirely,
 and referencedBy answers only the owner of a private row how many rows it
-cannot see point at it. A target's delete clears the references to it, a
-trigger's work, whatever deletes it. The references of a row's documents
+cannot see point at it. add and remove write the row that holds the
+reference, so their caller needs what an update of that row needs. A
+target's delete clears the references to it, a trigger's work, whatever
+deletes it. The references of a row's documents
 (#1348) are a trigger's too, under DOCUMENT_ROLE, which add, file and remove
 leave to it.
 
@@ -39,8 +41,10 @@ the object that holds its bytes. A browser uploads it straight to the bucket
 through a URL begin signs, so its bytes never pass through the API; complete
 reads the object back, hashing it as it streams, and holds it to the size
 and hash begin declared before the file joins the row. file copies or moves
-a file onto another row, the same object, with no second upload. A file's
-delete enqueues its object's release, and release, which the released
+a file onto another row, the same object, with no second upload. A change
+of a file writes its row, so begin, complete, caption, detach and file need
+what an update of that row needs, and file of the row it files onto too. A
+file's delete enqueues its object's release, and release, which the released
 queue's worker calls, deletes the object once no file of any table names
 it. Extraction and previews are a file processor's (D159): complete asks
 extraction, a file's first view asks its preview, and processed records
@@ -459,6 +463,12 @@ export interface RowFeatureHost {
   query(text: string, values: readonly unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
   /** The repository of a table, by its member, which reads as the ORM's reader. */
   repository(member: string): KeyReader | undefined;
+  /**
+   * Throws the repository's refusal of a write of the row of member whose
+   * key, in its wire form, is key, a row the ORM's reader sees, when it may
+   * not write it: the refusal of an update of the row.
+   */
+  requireWrite(member: string, key: string): Promise<void>;
   /** Runs fn in a transaction, the host's own, or a savepoint of it. */
   transaction<T>(fn: (host: RowFeatureHost) => Promise<T>): Promise<T>;
   /** The user the writes record. */
@@ -586,6 +596,21 @@ async function visibleKeys(host: RowFeatureHost, member: string, keys: readonly 
   return seen;
 }
 
+/** Throws not found unless the reader sees the row of member. */
+async function mustSee(host: RowFeatureHost, row: RowRef, member: string): Promise<void> {
+  if (!(await visibleKeys(host, member, [row.key])).has(row.key)) throw host.notFound(`${row.table} ${row.key} is not there`);
+}
+
+/**
+ * Throws not found unless the reader sees the row of member, and the
+ * refusal of an update of it unless it may write it: a row's references and
+ * its files are the row's own, so a change of them is a write of the row.
+ */
+async function mustWrite(host: RowFeatureHost, row: RowRef, member: string): Promise<void> {
+  await mustSee(host, row, member);
+  await host.requireWrite(member, row.key);
+}
+
 /**
  * Holds name's advisory lock to the end of the transaction on Postgres. On
  * SQLite the transaction holds the database's write lock, and D1 runs each
@@ -661,10 +686,6 @@ function referencesOf(host: RowFeatureHost): References {
     };
   };
   const columns = (_holder: ReferencesHolderDefinition) => `${sql.text('id')} AS id, "target_table", "target_key", "role", ${sql.text('added_by')} AS added_by, "added_at"`;
-  /** Throws not found unless the reader sees the row. */
-  const mustSee = async (h: RowFeatureHost, row: RowRef, member: string): Promise<void> => {
-    if (!(await visibleKeys(h, member, [row.key])).has(row.key)) throw h.notFound(`${row.table} ${row.key} is not there`);
-  };
 
   return {
     async add({ from, to, role = '' }) {
@@ -682,7 +703,7 @@ function referencesOf(host: RowFeatureHost): References {
       return host.transaction(async h => {
         // A reader who sees neither row is told the same of each: it is not
         // there, so a reference never shows whether a hidden row exists.
-        await mustSee(h, from, holder.member);
+        await mustWrite(h, from, holder.member);
         await mustSee(h, to, target.member);
         await lock(h, `references:${holder.table}:${fromKey}`);
         const targetArgs: unknown[] = [toKey];
@@ -735,7 +756,7 @@ function referencesOf(host: RowFeatureHost): References {
       const toKey = dbKey(target.uuid, to.key);
       const holderTenant = tenantForRead(host, holder);
       return host.transaction(async h => {
-        await mustSee(h, from, holder.member);
+        await mustWrite(h, from, holder.member);
         const values: unknown[] = [fromKey, to.table, toKey];
         let extraWhere = '';
         if (role !== undefined) {
@@ -1022,9 +1043,6 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       ...(derivatives ? { derivatives } : {}),
     };
   };
-  const mustSee = async (h: RowFeatureHost, holder: AttachmentsHolderDefinition, row: RowRef): Promise<void> => {
-    if (!(await visibleKeys(h, holder.member, [row.key])).has(row.key)) throw h.notFound(`${row.table} ${row.key} is not there`);
-  };
   /** The file, read as the system, once the reader sees its row; not found for either. */
   const read = async (h: RowFeatureHost, file: FileRef, lockRow = ''): Promise<{ holder: AttachmentsHolderDefinition; file: Attachment }> => {
     const holder = holderOf(file.table);
@@ -1044,6 +1062,12 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     const found = attachment(file.table, holder, row);
     if (!(await visibleKeys(h, holder.member, [found.key])).has(found.key)) throw h.notFound(`${file.table} holds no file ${file.id}`);
     return { holder, file: found };
+  };
+  /** read for a change of the file, which needs its reader to be able to write its row. */
+  const readToWrite = async (h: RowFeatureHost, ref: FileRef, lockRow = ''): Promise<{ holder: AttachmentsHolderDefinition; file: Attachment }> => {
+    const found = await read(h, ref, lockRow);
+    await h.requireWrite(found.holder.member, found.file.key);
+    return found;
   };
   /** Holds one more file of size to the row's bounds, under the row's lock: the declaration's media types and bounds. */
   const admit = async (h: RowFeatureHost, holder: AttachmentsHolderDefinition, row: RowRef, mediaType: string, size: number): Promise<void> => {
@@ -1103,7 +1127,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     const expiresAt = new Date(Date.now() + seconds * 1000);
     const holderTenant = tenantForWrite(host, holder);
     const { created, ready } = await host.transaction(async h => {
-      await mustSee(h, holder, input.to);
+      await mustWrite(h, input.to, holder.member);
       await admit(h, holder, input.to, input.mediaType, input.size);
       const needsMediaPipeline = Boolean(holder.sanitize?.stripExif || holder.derivatives?.blurhash || (holder.derivatives?.thumbnails?.length ?? 0) > 0);
       if (content && !needsMediaPipeline) {
@@ -1189,7 +1213,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     begin,
 
     async complete(ref, options) {
-      const { holder, file } = await read(host, ref);
+      const { holder, file } = await readToWrite(host, ref);
       const holderTenant = tenantForRead(host, holder);
       if (file.state !== 'pending') throw new RowFeatureError('not_pending', `file ${ref.id} is ${file.state}, not an upload under way`, { state: file.state });
       if (!file.expiresAt || file.expiresAt.getTime() <= Date.now()) throw new RowFeatureError('expired', `the upload of file ${ref.id} expired at ${file.expiresAt?.toISOString()}`);
@@ -1471,7 +1495,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     async list(row) {
       const holder = holderOf(row.table);
       const holderTenant = tenantForRead(host, holder);
-      await mustSee(host, holder, row);
+      await mustSee(host, row, holder.member);
       const args: unknown[] = [dbKey(holder.uuid, row.key)];
       let where = `${holder.row} = $1 AND "state" = 'ready'`;
       if (holderTenant) {
@@ -1533,7 +1557,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       if (ref.caption !== null && (typeof ref.caption !== 'string' || ref.caption.length > 2000)) {
         throw new RowFeatureError('invalid', 'a caption is a string of at most 2000 characters, or null');
       }
-      const { holder, file } = await read(host, ref);
+      const { holder, file } = await readToWrite(host, ref);
       const holderTenant = tenantForRead(host, holder);
       const args: unknown[] = [uuidToDb(file.id), ref.caption];
       let where = 'id = $1';
@@ -1546,7 +1570,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     },
 
     async detach(ref) {
-      const { holder, file } = await read(host, ref);
+      const { holder, file } = await readToWrite(host, ref);
       const holderTenant = tenantForRead(host, holder);
       const args: unknown[] = [uuidToDb(file.id)];
       let where = 'id = $1';
@@ -1564,12 +1588,12 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       const toTenant = tenantForWrite(host, to);
       let fromQueue: string | undefined;
       const filed = await host.transaction(async h => {
-        const { holder: from, file } = await read(h, input, sql.forShare);
+        const { holder: from, file } = await readToWrite(h, input, sql.forShare);
         const fromTenant = tenantForRead(h, from);
         fromQueue = from.searchQueue;
         if (file.state === 'processing') throw new RowFeatureError('attachment_processing', `file ${input.id} is still being processed`, { state: file.state });
         if (file.state !== 'ready') throw new RowFeatureError('not_ready', `file ${input.id} is still being uploaded`);
-        await mustSee(h, to, input.to);
+        await mustWrite(h, input.to, to.member);
         await admit(h, to, input.to, file.mediaType, file.size);
         await lock(h, `attachment-object:${file.objectKey}`);
         const filedFrom = `${input.table}:${file.key}:${file.id}`;

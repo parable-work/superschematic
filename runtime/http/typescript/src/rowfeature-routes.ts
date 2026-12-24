@@ -18,7 +18,10 @@ and records who called, whichever copy of the runtime the repositories
 were opened with: a reference to a row the caller cannot read is left out entirely,
 a row the caller cannot read is the 404 of one that is not there, and only
 the owner of a row whose audience is not everyone hears how many rows it
-cannot see point at it.
+cannot see point at it. A change of a row's references or files needs what
+an update of the row needs, and fileAttachment of the row it files onto
+too: a caller who reads the row and lacks that level is refused with 403
+forbidden, whose details.needs names the level (#1324).
 
 A route that names one of the row's files reads it first: a file of
 another row, or one that is not there, is the 404 of one that is not
@@ -220,7 +223,11 @@ function problemOf(operation: RowFeatureOperation, error: unknown): unknown {
   if (error === null || typeof error !== 'object') return error;
   const { name, code, message, details } = error as { name?: unknown; code?: unknown; message?: unknown; details?: unknown };
   if (name === 'NotFoundError') return notFound(typeof message === 'string' && message !== '' ? message : `${operation.type} not found`, { cause: error });
-  if (name === 'AccessRefusedError') return forbidden(typeof message === 'string' ? message : undefined, { cause: error });
+  // A row its caller reads and may not change so, with the level it lacks (#1324).
+  if (name === 'AccessRefusedError') {
+    const { needs } = error as { needs?: unknown };
+    return forbidden(typeof message === 'string' ? message : undefined, { cause: error, ...(typeof needs === 'string' ? { details: { needs } } : {}) });
+  }
   if (name === 'RowFeatureError' && typeof code === 'string') {
     const status = code === 'attachment_processing' ? 409 : 422;
     return new HttpProblem(status, typeof message === 'string' ? message : code, {

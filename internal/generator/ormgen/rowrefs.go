@@ -41,11 +41,13 @@ type RowFeaturesModel struct {
 
 // RowFeatureTable is one table rowrefs.go reads rows of: its type, whose
 // repository Visible reads, and its key's Go type and kind, json (a UUID
-// or a text key, read from its quoted wire form) or number.
+// or a text key, read from its quoted wire form) or number. UUID is
+// whether a statement binds the key through its ToUUID.
 type RowFeatureTable struct {
 	Type    string
 	KeyType string
 	Number  bool
+	UUID    bool
 }
 
 type rowTableDef struct {
@@ -317,7 +319,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 	for _, name := range names {
 		repo := repos[name]
 		number := strings.HasPrefix(repo.LookupKeyType, "int") || strings.HasPrefix(repo.LookupKeyType, "uint") || strings.HasPrefix(repo.LookupKeyType, "float")
-		model.Tables = append(model.Tables, RowFeatureTable{Type: name, KeyType: repo.LookupKeyType, Number: number})
+		model.Tables = append(model.Tables, RowFeatureTable{Type: name, KeyType: repo.LookupKeyType, Number: number, UUID: repo.PrimaryKeyIsUUID})
 		model.UsesTypes = model.UsesTypes || strings.HasPrefix(repo.LookupKeyType, "types.")
 	}
 	return model, nil

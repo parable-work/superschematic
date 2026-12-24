@@ -25,7 +25,9 @@ across every table, through a reference or a ref block of a message of a
 table's Comments. Every read keeps to the caller of its context: a
 reference to a row the caller cannot read is left out, a target it cannot
 read is not there, and only the owner of a row whose audience is not
-everyone is told how many rows it cannot see point at it.
+everyone is told how many rows it cannot see point at it. Add and Remove
+write the row that holds the reference, so a caller needs what an update
+of that row needs.
 
 Each runs its statements through the database, or the transaction it is
 a member of, whose savepoint a write of several statements takes, and
@@ -146,6 +148,10 @@ func (h rowFeaturesHost) Visible(ctx context.Context, typeName string, keys []st
 		return visibleRows(ctx, h.tx, typeName, keys)
 	}
 	return visibleRows(ctx, h.db, typeName, keys)
+}
+
+func (h rowFeaturesHost) RequireWrite(ctx context.Context, typeName, key string) error {
+	return nil
 }
 
 // rowFeatureReaders are the repositories the references and attachments

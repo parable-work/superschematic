@@ -1,6 +1,14 @@
 import { Identity, Temporal } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { AutoGenerate, Comments, Relation, Revisions, audience, key } from "@superschematic/db";
+import { AutoGenerate, Comments, Relation, Revisions, attachments, audience, key, queue, references } from "@superschematic/db";
+
+// The references a deleted row's cleared, which the build fills.
+@queue()
+export abstract class ReferenceCleared {}
+
+// The files a row released, which the build fills.
+@queue()
+export abstract class AttachmentReleased {}
 
 // A folder, in another or in none. A folder in another holds what its
 // parent holds, level for level, unless it says otherwise.
@@ -22,13 +30,16 @@ export abstract class Folder {
 // history of its changes. A reader reads all three; a commenter also
 // comments and proposes a change; an editor also changes the document. A
 // message is pinned by an editor, which its declaration leaves to a
-// commenter.
+// commenter. Its references and its files are the document's own: a reader
+// reads them, and an editor changes them.
 @audience<Document>({
   inheritFrom: "folder",
   levels: ["read", "comment", "edit"],
   sharePermission: "library.share",
   operationLevels: { "Comments.pin": "edit" }
 })
+@references<Document>({ cleared: ReferenceCleared })
+@attachments<Document>({ released: AttachmentReleased })
 export abstract class Document
   implements Comments<Document, { resolvePermission: "library.resolve" }>, Revisions<Document, { review: { permission: "library.review" } }>
 {

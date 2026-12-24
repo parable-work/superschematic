@@ -209,6 +209,7 @@ async function createMediaHost(holders: Record<string, AttachmentHolderDefinitio
         },
       };
     },
+    requireWrite: async () => {},
     async transaction(fn) {
       return fn(host);
     },

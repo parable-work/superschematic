@@ -11,21 +11,24 @@
 // repositories (Host.Visible), which apply the caller's audience and
 // grants as any read of theirs does (D156, D180): a reference to a row the
 // caller cannot read is left out entirely, and ReferencedBy answers only
-// the owner of a private row how many rows it cannot see point at it. A
-// target's delete clears the references to it, a trigger's work, whatever
-// deletes it.
+// the owner of a private row how many rows it cannot see point at it. Add
+// and Remove write the row that holds the reference, so their caller needs
+// what an update of that row needs (Host.RequireWrite). A target's delete
+// clears the references to it, a trigger's work, whatever deletes it.
 //
 // An attachment is a row of an @attachments table's sub-table: a file in
 // a bucket. A browser uploads it straight to the bucket through a URL
 // Begin signs, so its bytes never pass through the API; Complete reads the
 // object back, hashing it as it streams, and holds it to the size and
 // SHA-256 Begin declared. File copies or moves a file onto another row,
-// the same object, with no second upload. A file's delete enqueues its
-// object's release, and Release, which the released queue's worker calls,
-// deletes the object once no file of any table names it. Extraction and
-// previews are a file processor's (D159): Complete asks extraction, a
-// file's first view (Download) asks its preview, and Processed records
-// what the processor made.
+// the same object, with no second upload. A change of a file writes its
+// row, so Begin, Complete, Caption, Detach and File need what an update of
+// that row needs, and File of the row it files onto too. A file's delete
+// enqueues its object's release, and Release, which the released queue's
+// worker calls, deletes the object once no file of any table names it.
+// Extraction and previews are a file processor's (D159): Complete asks
+// extraction, a file's first view (Download) asks its preview, and
+// Processed records what the processor made.
 //
 // Nothing here opens a connection: the generated ORM implements Host over
 // its pool or its transaction and its repositories, and the definitions
@@ -267,7 +270,8 @@ type Row map[string]any
 
 // Host is what References and Attachments run through: the generated
 // ORM's database or transaction. Its statements run as written, reading
-// every row; what the caller of ctx sees is Visible's.
+// every row; what the caller of ctx sees is Visible's, and what it may
+// write RequireWrite's.
 type Host interface {
 	// Query runs a statement and returns its rows.
 	Query(ctx context.Context, sql string, args ...any) ([]Row, error)
@@ -276,6 +280,11 @@ type Host interface {
 	// Visible is which of keys, of a row of the table typeName, in their
 	// wire form, the caller of ctx reads through the table's repository.
 	Visible(ctx context.Context, typeName string, keys []string) (map[string]bool, error)
+	// RequireWrite returns the ORM's refusal of a write of the row of
+	// typeName that key names, in its wire form, which Visible answered
+	// the caller of ctx reads, and nil when the caller may write it: the
+	// refusal the table's repository gives an update of the row.
+	RequireWrite(ctx context.Context, typeName, key string) error
 	// Transaction runs fn in a transaction, the host's own, or a
 	// savepoint of it, through a host over it.
 	Transaction(ctx context.Context, fn func(Host) error) error
@@ -410,6 +419,16 @@ func mustSee(ctx context.Context, h Host, row RowRef) error {
 		return h.NotFound(fmt.Sprintf("%s %s is not there", row.Table, row.Key))
 	}
 	return nil
+}
+
+// mustWrite fails with not found unless the reader sees row, and with the
+// ORM's refusal unless it may write it: a row's references and its files
+// are the row's own, so a change of them is a write of the row.
+func mustWrite(ctx context.Context, h Host, row RowRef) error {
+	if err := mustSee(ctx, h, row); err != nil {
+		return err
+	}
+	return h.RequireWrite(ctx, row.Table, row.Key)
 }
 
 // ---- keys ----

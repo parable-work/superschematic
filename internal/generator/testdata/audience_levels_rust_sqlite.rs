@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use api::database_types::orm::sqlite::Repositories;
 use api::runtime::orm::sqlite::{rusqlite, Database};
 use api::runtime::orm::{AccessCaller, Caller, Error, FindOptions, WriteOptions};
+use api::runtime::bucket::InMemoryBucket;
 use api::runtime::Principal;
 use api::{Handlers, Implementations};
 use serde_json::{json, Value};
@@ -42,8 +43,8 @@ impl Store {
     /// Removes the test's file, as a drop does.
     pub async fn close(self) {}
 
-    pub fn implementations(&self, handlers: Handlers) -> Implementations {
-        Implementations::new(handlers, Arc::clone(&self.database))
+    pub fn implementations(&self, handlers: Handlers, bucket: Arc<InMemoryBucket>) -> Implementations {
+        Implementations::new(handlers, Arc::clone(&self.database), bucket)
     }
 
     /// Runs `act` in a transaction as `who`, which commits when it answers
