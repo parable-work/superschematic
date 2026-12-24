@@ -420,10 +420,17 @@ pub fn pkce_challenge_s256(verifier: &str) -> String {
     jws::encode(hash.as_ref())
 }
 
-/// Ensures a post-login redirect stays on this origin.
+/// A post-login redirect path on this origin: one leading slash, and no
+/// backslash or control character.
 pub fn sanitize_return_to(raw: Option<&str>, fallback: &str) -> String {
     match raw {
-        Some(v) if v.starts_with('/') && !v.starts_with("//") && !v.contains('\\') => v.to_string(),
+        Some(v)
+            if v.starts_with('/')
+                && !v.starts_with("//")
+                && !v.contains(|c: char| c == '\\' || c.is_ascii_control()) =>
+        {
+            v.to_string()
+        }
         _ => fallback.to_string(),
     }
 }

@@ -855,10 +855,10 @@ function isLocalhostHttp(uri: string | undefined): boolean {
   return uri.startsWith('http://localhost') || uri.startsWith('http://127.0.0.1');
 }
 
-/** Validates that a post-login redirect path stays on this origin. */
+/** A post-login redirect path on this origin: one leading slash, and no backslash or control character. */
 export function sanitizeReturnTo(raw: string | undefined, fallback = '/'): string {
   if (!raw) return fallback;
-  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return fallback;
+  if (!raw.startsWith('/') || raw.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(raw)) return fallback;
   return raw;
 }
 
@@ -1288,11 +1288,6 @@ function checkDomains(domains: readonly string[] | undefined): ReadonlySet<strin
   );
 }
 
-/** The path on this origin a sign-in ends at: sanitizeReturnTo's, of one with no control character. */
-function signInPath(raw: string | undefined, fallback: string): string {
-  return raw !== undefined && /[\u0000-\u001f\u007f]/u.test(raw) ? fallback : sanitizeReturnTo(raw, fallback);
-}
-
 /**
  * Mounts the Hono routes that sign a person in at an issuer and start a
  * session of the project's own identity service, for a project that keeps
@@ -1357,7 +1352,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
       state: randomBase64Url(24),
       verifier: randomBase64Url(32),
       nonce: randomBase64Url(24),
-      returnTo: signInPath(c.req.query('return_to') ?? c.req.query('returnTo'), defaultReturnTo),
+      returnTo: sanitizeReturnTo(c.req.query('return_to') ?? c.req.query('returnTo'), defaultReturnTo),
       expiresAt: Math.floor(now() / 1000) + TX_COOKIE_TTL_SECONDS,
       issuer: verifier.issuerUrl,
     };
@@ -1422,7 +1417,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
       throw error;
     }
     c.header('set-cookie', identity.sessionCookie(session.token), { append: true });
-    return c.redirect(signInPath(tx.returnTo, defaultReturnTo), 302);
+    return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);
   });
 
   return app;

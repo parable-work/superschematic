@@ -135,13 +135,6 @@ fn address_domain(email: &str) -> Option<&str> {
     (!local.is_empty() && !domain.is_empty() && !domain.contains('@') && !spaced).then_some(domain)
 }
 
-/// The path on this origin a sign-in ends at: [`sanitize_return_to`]'s, of
-/// one with no control character.
-fn sign_in_path(return_to: &str, fallback: &str) -> String {
-    let path = Some(return_to).filter(|path| !path.contains(|c: char| c.is_ascii_control()));
-    sanitize_return_to(path, fallback)
-}
-
 /// The query of the callback.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct OidcCallback {
@@ -319,7 +312,7 @@ impl OidcSignInFlow {
                 }
                 _ => err,
             })?;
-        let return_to = sign_in_path(&tx.return_to, &self.config.default_return_to);
+        let return_to = sanitize_return_to(Some(&tx.return_to), &self.config.default_return_to);
         Ok((return_to, cookie))
     }
 
