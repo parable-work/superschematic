@@ -405,6 +405,15 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 		}
 	}
 
+	if podNameEnv, ok := d.Settings["podNameEnv"].(string); ok && podNameEnv != "" {
+		envs = append(envs, map[string]any{
+			"name": podNameEnv,
+			"valueFrom": map[string]any{
+				"fieldRef": map[string]any{"fieldPath": "metadata.name"},
+			},
+		})
+	}
+
 	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
 	img := v.imageRepository + "/" + kebab(d.Name)
 	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
@@ -416,15 +425,22 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 	}
 	cpuReq := settingString(d.Settings, "cpu", defaultCPU)
 	memReq := settingString(d.Settings, "memory", defaultMemory)
+	requests := map[string]any{"cpu": cpuReq, "memory": memReq}
 	limits := map[string]any{"memory": settingString(d.Settings, "memoryLimit", memReq)}
 	if cpuLim, ok := d.Settings["cpuLimit"].(string); ok && cpuLim != "" {
 		limits["cpu"] = cpuLim
+	}
+	if ephReq, ok := d.Settings["ephemeralStorage"].(string); ok && ephReq != "" {
+		requests["ephemeral-storage"] = ephReq
+	}
+	if ephLim, ok := d.Settings["ephemeralStorageLimit"].(string); ok && ephLim != "" {
+		limits["ephemeral-storage"] = ephLim
 	}
 	container := map[string]any{
 		"name":  kebab(d.Name),
 		"image": img,
 		"resources": map[string]any{
-			"requests": map[string]any{"cpu": cpuReq, "memory": memReq},
+			"requests": requests,
 			"limits":   limits,
 		},
 		"securityContext": map[string]any{
@@ -495,9 +511,37 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 		})
 	}
 
+	// EmptyDir scratch/spill volumes (e.g. /tmp, /tmp/datafusion-spill, /spill).
+	if rawVols, ok := d.Settings["emptyDirVolumes"].([]any); ok {
+		for _, item := range rawVols {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			vName, _ := m["name"].(string)
+			mPath, _ := m["mountPath"].(string)
+			if vName == "" || mPath == "" {
+				continue
+			}
+			emptyDir := map[string]any{}
+			if sz, ok := m["sizeLimit"].(string); ok && sz != "" {
+				emptyDir["sizeLimit"] = sz
+			}
+			volumes = append(volumes, map[string]any{
+				"name":     vName,
+				"emptyDir": emptyDir,
+			})
+			mounts = append(mounts, map[string]any{
+				"name":      vName,
+				"mountPath": mPath,
+			})
+		}
+	}
+
 	// Cloud SQL Auth Proxy sidecar for stack-managed Cloud SQL databases (unix socket)
 	// and/or adopted shared Cloud SQL instances (TCP or unix socket via cloudSqlConnections).
 	var existingCloudSQLArgs []any
+	existingCloudSQLSet := map[string]bool{}
 	existingNeedsUnixSocket := false
 	if rawConns, ok := d.Settings["cloudSqlConnections"].([]any); ok {
 		for _, item := range rawConns {
@@ -509,6 +553,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 			if inst == "" {
 				continue
 			}
+			existingCloudSQLSet[inst] = true
 			var p int
 			switch pv := m["port"].(type) {
 			case float64:
@@ -524,9 +569,16 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 			}
 		}
 	}
-	if (len(cloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || len(existingCloudSQLArgs) > 0 {
+	var managedCloudSQLInstances []any
+	for _, inst := range cloudSQLInstances {
+		if s, ok := inst.(string); ok && existingCloudSQLSet[s] {
+			continue
+		}
+		managedCloudSQLInstances = append(managedCloudSQLInstances, inst)
+	}
+	if (len(managedCloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || len(existingCloudSQLArgs) > 0 {
 		proxyArgs := []any{"--auto-iam-authn", "--structured-logs"}
-		needsSocket := (len(cloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || existingNeedsUnixSocket
+		needsSocket := (len(managedCloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || existingNeedsUnixSocket
 		var proxyMounts []any
 		if needsSocket {
 			volumes = append(volumes, map[string]any{
@@ -541,7 +593,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 			proxyMounts = []any{map[string]any{"name": "cloudsql", "mountPath": "/cloudsql"}}
 		}
 		if v.cloudSqlMode == "proxy" {
-			proxyArgs = append(proxyArgs, cloudSQLInstances...)
+			proxyArgs = append(proxyArgs, managedCloudSQLInstances...)
 		}
 		proxyArgs = append(proxyArgs, existingCloudSQLArgs...)
 		proxyContainer := map[string]any{

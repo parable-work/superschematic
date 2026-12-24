@@ -1,6 +1,8 @@
 package gke
 
 import (
+	"strings"
+
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/kubernetes"
 	ir "github.com/parable-work/superschematic/ir"
@@ -8,13 +10,51 @@ import (
 	"github.com/parable-work/superschematic/stack/resname"
 )
 
+// workloadIdentityOf returns the IAM member expression, Cloud SQL IAM username,
+// and optional stack-managed GSA node ID for a GKE workload.
+func workloadIdentityOf(env registry.StackEnvironment, from ir.ResolvedDeployable) (member any, iamUser any, gsaNode string) {
+	v := valuesOf(env)
+	if email, ok := from.Settings["existingGsaEmail"].(string); ok && email != "" {
+		return "serviceAccount:" + email, strings.TrimSuffix(email, ".gserviceaccount.com"), ""
+	}
+	gsaNode = from.Name + ".gsa"
+	return ir.Output{Resource: gsaNode, Name: "member"}, resname.Join(gsaID(env, from), "@", v.project, ".iam"), gsaNode
+}
+
 // connectSQL binds a GKE workload's GSA (Workload Identity) to a Cloud SQL
-// instance with IAM database authentication.
+// instance with IAM database authentication. When both the database instance
+// (existingInstance) and workload identity (existingWorkloadIdentity) are
+// adopted from base platform infrastructure, it returns the connection binding
+// without emitting duplicate IAM or SQL user resources.
 func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
-	gsaNode := from.Name + ".gsa"
-	member := ir.Output{Resource: gsaNode, Name: "member"}
+	member, user, gsaNode := workloadIdentityOf(ctx.Environment, from)
+
+	existingInstance, _ := to.Settings["existingInstance"].(string)
+	existingDatabase, _ := to.Settings["existingDatabase"].(string)
+	existingWI, _ := from.Settings["existingWorkloadIdentity"].(bool)
+
+	var dbName any
+	if existingInstance != "" {
+		if existingDatabase != "" {
+			dbName = existingDatabase
+		} else {
+			dbName = strings.ReplaceAll(kebab(ctx.Edge.Service.Name), "-", "_")
+		}
+	} else {
+		dbName = ir.Output{Resource: to.Name + ".database." + ctx.Edge.Service.Name, Name: "name"}
+	}
+
+	connVal := ir.DatabaseConnection{CloudSQL: &ir.CloudSQLConnection{
+		Instance: to.Address,
+		Database: dbName,
+		User:     user,
+	}}
+	if existingInstance != "" && existingWI {
+		return registry.Connected{Value: connVal}, nil
+	}
+
 	condition := map[string]any{
 		"title": resname.Join("Cloud SQL instance ", to.ResourceName),
 		"expression": resname.Join(
@@ -34,36 +74,38 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 			},
 		}
 	}
-	user := resname.Join(gsaID(ctx.Environment, from), "@", v.project, ".iam")
+	var instanceRef any = ir.Output{Resource: to.Name + ".instance", Name: "name"}
+	if existingInstance != "" {
+		instanceRef = to.ResourceName
+	}
+	dbUser := &ir.Resource{
+		ID:   from.Name + ".database-user." + to.Name,
+		Type: gcp.TypeUser,
+		Properties: map[string]any{
+			"project":        v.project,
+			"instance":       instanceRef,
+			"name":           user,
+			"type":           "CLOUD_IAM_SERVICE_ACCOUNT",
+			"deletionPolicy": "ABANDON",
+		},
+	}
+	if gsaNode != "" {
+		dbUser.DependsOn = []string{gsaNode}
+	}
 	return registry.Connected{
 		Resources: []*ir.Resource{
 			grant("cloudsql-client", "roles/cloudsql.client"),
 			grant("cloudsql-login", "roles/cloudsql.instanceUser"),
-			{
-				ID:        from.Name + ".database-user." + to.Name,
-				Type:      gcp.TypeUser,
-				DependsOn: []string{gsaNode},
-				Properties: map[string]any{
-					"project":        v.project,
-					"instance":       ir.Output{Resource: to.Name + ".instance", Name: "name"},
-					"name":           user,
-					"type":           "CLOUD_IAM_SERVICE_ACCOUNT",
-					"deletionPolicy": "ABANDON",
-				},
-			},
+			dbUser,
 		},
-		Value: ir.DatabaseConnection{CloudSQL: &ir.CloudSQLConnection{
-			Instance: to.Address,
-			Database: ir.Output{Resource: to.Name + ".database." + ctx.Edge.Service.Name, Name: "name"},
-			User:     user,
-		}},
+		Value: connVal,
 	}, nil
 }
 
 // connectStorage grants objectUser on the GCS bucket to the workload's GSA.
 func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
-	gsaNode := from.Name + ".gsa"
+	member, _, _ := workloadIdentityOf(ctx.Environment, from)
 	return registry.Connected{
 		Resources: []*ir.Resource{{
 			ID:   from.Name + ".storage." + to.Name,
@@ -71,7 +113,7 @@ func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 			Properties: map[string]any{
 				"bucket": ir.Output{Resource: to.Name + ".bucket", Name: "name"},
 				"role":   "roles/storage.objectUser",
-				"member": ir.Output{Resource: gsaNode, Name: "member"},
+				"member": member,
 			},
 		}},
 		Value: ir.BucketConnection{
@@ -84,7 +126,7 @@ func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
-	gsaNode := from.Name + ".gsa"
+	member, _, _ := workloadIdentityOf(ctx.Environment, from)
 	return registry.Connected{
 		Resources: []*ir.Resource{{
 			ID:   from.Name + ".memorystore." + to.Name,
@@ -92,7 +134,7 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 			Properties: map[string]any{
 				"project": v.project,
 				"role":    "roles/memorystore.dbConnectionUser",
-				"member":  ir.Output{Resource: gsaNode, Name: "member"},
+				"member":  member,
 				"condition": map[string]any{
 					"title": resname.Join("Memorystore instance ", to.ResourceName),
 					"expression": resname.Join(

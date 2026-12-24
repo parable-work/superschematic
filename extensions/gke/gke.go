@@ -27,13 +27,15 @@ const (
 	Provider    = gcp.Provider
 	Provisioner = "pulumi"
 
-	// Platforms registered by gke. Stateful platforms (CloudSQL, Storage,
-	// Memorystore, Site) are reused directly from extensions/gcp.
+	// Platforms registered by gke. CloudSQL supports adopting existing shared
+	// instances or delegating to extensions/gcp. Other stateful platforms
+	// (Storage, Memorystore, Site) are reused directly from extensions/gcp.
 	Deployment = "gke.deployment"
 	App        = "gke.app"
 	Worker     = "gke.worker"
 	CronJob    = "gke.cronjob"
 	Deriver    = "gke.deriver"
+	CloudSQL   = "gke.cloudsql"
 
 	// Policy rule names.
 	PolicyPublicOnlyIfExposed = "gke-public-only-if-exposed"
@@ -139,6 +141,17 @@ const extraPortSchema = `{
   "additionalProperties": false
 }`
 
+const emptyDirVolumeSchema = `{
+  "type": "object",
+  "required": ["name", "mountPath"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "mountPath": {"type": "string", "minLength": 1},
+    "sizeLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"}
+  },
+  "additionalProperties": false
+}`
+
 const deploymentSettings = `{
   "type": "object",
   "properties": {
@@ -152,6 +165,8 @@ const deploymentSettings = `{
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
     "hostname": {"type": "string", "minLength": 1},
@@ -167,6 +182,8 @@ const deploymentSettings = `{
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNameEnv": {"type": "string", "minLength": 1},
+    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
@@ -183,6 +200,8 @@ const backgroundSettings = `{
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
@@ -193,6 +212,8 @@ const backgroundSettings = `{
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNameEnv": {"type": "string", "minLength": 1},
+    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
@@ -272,6 +293,17 @@ func (e Extension) Register(r *registry.Registry) error {
 			AddressOf: func(registry.PlatformContext) any { return nil },
 			Lower:     lowerDeriver,
 		},
+		{
+			Name:      CloudSQL,
+			Extension: Name,
+			Provider:  Provider,
+			Kind:      ir.DeployableDatabase,
+			Dialects:  []string{registry.SQLDialectPostgres},
+			Settings:  json.RawMessage(cloudSQLSettings),
+			NameOf:    cloudSQLName,
+			AddressOf: cloudSQLAddress,
+			Lower:     lowerCloudSQL,
+		},
 	}
 	for _, spec := range platforms {
 		if err := r.RegisterPlatform(spec); err != nil {
@@ -284,7 +316,7 @@ func (e Extension) Register(r *registry.Registry) error {
 		short := strings.TrimPrefix(from, "gke.")
 		for _, conn := range []registry.ConnectorSpec{
 			{Name: fmt.Sprintf("gke.%s-deployment", short), Extension: Name, Edge: ir.EdgeHTTP, From: from, To: Deployment, Connect: connectHTTP},
-			{Name: fmt.Sprintf("gke.%s-cloudsql", short), Extension: Name, Edge: ir.EdgeSQL, From: from, To: gcp.CloudSQL, Connect: connectSQL},
+			{Name: fmt.Sprintf("gke.%s-cloudsql", short), Extension: Name, Edge: ir.EdgeSQL, From: from, To: CloudSQL, Connect: connectSQL},
 			{Name: fmt.Sprintf("gke.%s-storage", short), Extension: Name, Edge: ir.EdgeBucket, From: from, To: gcp.Storage, Connect: connectStorage},
 			{Name: fmt.Sprintf("gke.%s-memorystore", short), Extension: Name, Edge: ir.EdgeMemoryStore, From: from, To: gcp.Memorystore, Connect: connectMemoryStore},
 		} {
@@ -318,7 +350,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			ir.DeployableWorker:      Worker,
 			ir.DeployableJob:         CronJob,
 			ir.DeployableDeriver:     Deriver,
-			ir.DeployableDatabase:    gcp.CloudSQL,
+			ir.DeployableDatabase:    CloudSQL,
 			ir.DeployableBucket:      gcp.Storage,
 			ir.DeployableMemoryStore: gcp.Memorystore,
 			ir.DeployableSite:        gcp.Site,

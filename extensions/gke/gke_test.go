@@ -365,3 +365,136 @@ func TestGKEAdoptedPlatformWorkload(t *testing.T) {
 		t.Fatalf("cloud-sql-proxy args = %v, want both TCP port instances", proxyArgs)
 	}
 }
+
+func TestGKEAdoptedDatabaseAndWorkloadExtras(t *testing.T) {
+	reg := assembleGKE(t)
+	webDB := ir.ServiceRef{Name: "web-db", Kind: ir.SchemaKindDB}
+	webAPI := ir.ServiceRef{Name: "web-api", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "web-platform-stack",
+		Deploy: []ir.ServiceRef{webAPI},
+		Expose: []ir.DeployableRef{{Service: &webAPI}},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "parable-staging",
+				"region":    "us-east1",
+				"cluster":   "parable-staging-platform-cluster-1",
+				"namespace": "parable-apps",
+				"gateway": map[string]any{
+					"name":      "parable-apps-gateway",
+					"namespace": "parable-apps",
+				},
+			},
+			Settings: []*ir.DeployableSettings{
+				{
+					Of: ir.DeployableRef{Service: &webDB},
+					Values: map[string]any{
+						"existingInstance": "parable-staging:us-east1:parable-staging-web-db",
+						"existingDatabase": "web_db",
+					},
+				},
+				{
+					Of: ir.DeployableRef{Service: &webAPI},
+					Values: map[string]any{
+						"replicas":                 2,
+						"cpu":                      "1000m",
+						"memory":                   "1Gi",
+						"ephemeralStorage":         "1Gi",
+						"ephemeralStorageLimit":    "2Gi",
+						"hostname":                 "staging.parable.work",
+						"existingGsaEmail":         "sa-web-api@parable-staging.iam.gserviceaccount.com",
+						"existingWorkloadIdentity": true,
+						"podNameEnv":               "POD_NAME",
+						"emptyDirVolumes": []any{
+							map[string]any{"name": "tmp", "mountPath": "/tmp", "sizeLimit": "512Mi"},
+						},
+						"cloudSqlConnections": []any{
+							map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db", "port": 5432},
+							map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db-reader-1", "port": 5433},
+						},
+					},
+				},
+			},
+		}},
+	}
+	services := []stack.Service{
+		{Name: "web-db", Kind: ir.SchemaKindDB, Dialects: []string{registry.SQLDialectPostgres}},
+		{
+			Name:       "web-api",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			AuthDB:     &webDB,
+			Operations: []stack.Operation{{Name: "Health.check"}},
+		},
+	}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(Staging): %v", err)
+	}
+	// Adopted Cloud SQL + adopted WI must emit zero Cloud SQL / GSA / IAM resources.
+	for _, forbidden := range []string{
+		"web-db.instance",
+		"web-db.migrator",
+		"web-db.database.web-db",
+		"web-api.gsa",
+		"web-api.workload-identity",
+		"web-api.cloudsql-client.web-db",
+		"web-api.database-user.web-db",
+	} {
+		if env.Resources.Resource(forbidden) != nil {
+			t.Errorf("adopted DB+WI must not emit resource %s", forbidden)
+		}
+	}
+	dep := env.Resources.Resource("web-api.deployment")
+	if dep == nil {
+		t.Fatal("missing web-api.deployment")
+	}
+	podSpec := dep.Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	containers := podSpec["containers"].([]any)
+	if len(containers) != 2 {
+		t.Fatalf("expected 2 containers (web-api + cloud-sql-proxy), got %d", len(containers))
+	}
+	app := containers[0].(map[string]any)
+	res := app["resources"].(map[string]any)
+	if res["requests"].(map[string]any)["ephemeral-storage"] != "1Gi" {
+		t.Fatalf("ephemeral-storage request = %v, want 1Gi", res["requests"].(map[string]any)["ephemeral-storage"])
+	}
+	if res["limits"].(map[string]any)["ephemeral-storage"] != "2Gi" {
+		t.Fatalf("ephemeral-storage limit = %v, want 2Gi", res["limits"].(map[string]any)["ephemeral-storage"])
+	}
+	// Verify emptyDir volume + mount.
+	vols := podSpec["volumes"].([]any)
+	foundVol := false
+	for _, raw := range vols {
+		v := raw.(map[string]any)
+		if v["name"] == "tmp" && v["emptyDir"].(map[string]any)["sizeLimit"] == "512Mi" {
+			foundVol = true
+		}
+	}
+	if !foundVol {
+		t.Fatalf("expected emptyDir volume tmp (512Mi), got %v", vols)
+	}
+	// Verify podNameEnv downward API env var.
+	foundPodName := false
+	for _, raw := range app["env"].([]any) {
+		e := raw.(map[string]any)
+		if e["name"] == "POD_NAME" {
+			if vf, ok := e["valueFrom"].(map[string]any); ok {
+				if fr, ok := vf["fieldRef"].(map[string]any); ok && fr["fieldPath"] == "metadata.name" {
+					foundPodName = true
+				}
+			}
+		}
+	}
+	if !foundPodName {
+		t.Fatalf("expected POD_NAME downward API fieldRef env var")
+	}
+	// Verify cloud-sql-proxy deduplicated parable-staging-web-db (appears once with ?port=5432, no duplicate unix socket).
+	proxyArgs := containers[1].(map[string]any)["args"].([]any)
+	joined := fmt.Sprint(proxyArgs)
+	if strings.Count(joined, "parable-staging-web-db?") != 1 || strings.Contains(joined, "--unix-socket") {
+		t.Fatalf("cloud-sql-proxy args should deduplicate TCP-bound adopted DB without unix socket, got: %v", proxyArgs)
+	}
+}

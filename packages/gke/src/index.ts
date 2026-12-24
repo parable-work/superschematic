@@ -56,11 +56,19 @@ export interface GkeExtraPort {
   readonly servicePort?: number;
 }
 
+export interface GkeEmptyDirVolume {
+  readonly name: string;
+  readonly mountPath: string;
+  readonly sizeLimit?: string;
+}
+
 export interface GkeBackgroundSettings {
   readonly cpu?: string;
   readonly cpuLimit?: string;
   readonly memory?: string;
   readonly memoryLimit?: string;
+  readonly ephemeralStorage?: string;
+  readonly ephemeralStorageLimit?: string;
   readonly runtimeClassName?: string;
   readonly nodeSelector?: Readonly<Record<string, string>>;
   readonly tolerations?: readonly GkeToleration[];
@@ -71,6 +79,8 @@ export interface GkeBackgroundSettings {
   readonly serviceAccountAnnotations?: Readonly<Record<string, string>>;
   readonly podLabels?: Readonly<Record<string, string>>;
   readonly podAnnotations?: Readonly<Record<string, string>>;
+  readonly podNameEnv?: string;
+  readonly emptyDirVolumes?: readonly GkeEmptyDirVolume[];
   readonly existingSecrets?: readonly GkeExistingEnvRef[];
   readonly existingConfigMaps?: readonly GkeExistingEnvRef[];
   readonly cloudSqlConnections?: readonly GkeCloudSqlConnection[];
@@ -98,7 +108,8 @@ export interface GkeCloudSqlSettings {
   readonly diskSize?: number;
   readonly highAvailability?: boolean;
   readonly deletionProtection?: boolean;
-  readonly edition?: string;
+  readonly existingInstance?: string;
+  readonly existingDatabase?: string;
 }
 
 export interface GkeTarget {
