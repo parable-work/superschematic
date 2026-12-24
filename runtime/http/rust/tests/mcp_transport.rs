@@ -15,6 +15,10 @@ use superschematic_http_runtime::mcp::{
     MCP_MAX_BODY_BYTES,
 };
 
+#[cfg(feature = "logging")]
+#[path = "../src/test_log.rs"]
+mod test_log;
+
 /// Polls a future to its end on this thread: `serve` waits on nothing but
 /// its tools, which here are ready.
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -755,6 +759,7 @@ fn serve_is_a_future_a_server_of_many_threads_may_await() {
 /// 500 is, and nothing of it reaches the client (#1170).
 #[cfg(feature = "logging")]
 mod internal_errors {
+    use super::test_log::with_default;
     use super::*;
     use std::sync::{Arc, Mutex};
     use superschematic_http_runtime::mcp::{
@@ -832,8 +837,7 @@ mod internal_errors {
         let sink = Arc::clone(&lines);
         let layer = superschematic_http_runtime::logging::json_lines("shop-stack", "shop-api")
             .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
-        let replies =
-            tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), exchange);
+        let replies = with_default(tracing_subscriber::registry().with(layer), exchange);
         let lines = lines
             .lock()
             .unwrap()
@@ -977,7 +981,7 @@ mod internal_errors {
         let sink = Arc::clone(&lines);
         let layer = superschematic_http_runtime::logging::json_lines("shop-stack", "shop-api")
             .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), exchange);
+        with_default(tracing_subscriber::registry().with(layer), exchange);
         let lines = lines.lock().unwrap();
         lines
             .iter()
