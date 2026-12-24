@@ -192,14 +192,18 @@ func (v *schemaVersion) stack(p *stackProject) (*ir.Schema, *schemaconfig.Schema
 		Schema:   schema,
 		Config:   cfg,
 		Registry: p.reg,
-		LoadDependency: func(name string) (*ir.Schema, error) {
+		LoadDependency: p.imports.wrapLoadDependency(func(name string) (*ir.Schema, error) {
 			s, _, err := v.load(name)
 			return s, err
+		}),
+		Options: registry.Options{
+			LoadDependencyConfig: p.imports.wrapLoadDependencyConfig(func(name string) (*schemaconfig.SchemaConfig, error) {
+				_, c, err := v.load(name)
+				return c, err
+			}),
+			DependencyFieldNames: p.imports.fieldNamesFunc(),
+			DependencyArtifacts:  p.imports.artifactsFunc(),
 		},
-		Options: registry.Options{LoadDependencyConfig: func(name string) (*schemaconfig.SchemaConfig, error) {
-			_, c, err := v.load(name)
-			return c, err
-		}},
 	}
 	services, err := stackgen.Services(gen, st)
 	if err != nil {

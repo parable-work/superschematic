@@ -592,6 +592,11 @@ impl Implementations {
     ///
     /// `moderation` serves the moderation operations (#931).
 {{- end }}
+{{- if .HasErasureOperations }}
+    ///
+    /// `erasure` serves the erasure operations (#926){{ if .HasErasureService }}: what
+    /// `Wired::erasure` builds{{ end }}.
+{{- end }}
 {{- if .HasImporters }}
     ///
     /// `imports` are the API's importers (#820), which
@@ -650,6 +655,9 @@ impl Implementations {
 {{- end }}
 {{- if .HasModerationOperations }}
             moderation,
+{{- end }}
+{{- if .HasErasureOperations }}
+            erasure,
 {{- end }}
         }
     }

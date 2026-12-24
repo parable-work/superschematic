@@ -709,6 +709,10 @@ type TypeScriptAPI struct {
 	// service, which its @moderationOperations routes run through (#931).
 	ModerationService bool
 
+	// ErasureService gives the router the API package's erasure service,
+	// which its @erasureOperations routes run through (#926).
+	ErasureService bool
+
 	// CallerKeys is true when a provider the API's config lists calls the
 	// app with its key (#744): the router's authenticator is the API
 	// package's callerAuthenticator, outermost, around the grants' or the
@@ -1605,6 +1609,8 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		// The moderation operations run through the API package's
 		// moderation service, over the repositories (#931).
 		api.ModerationService = o.HasModerationService() && needsRouter
+		// So do the erasure operations through its erasure service (#926).
+		api.ErasureService = o.HasErasureService() && needsRouter
 		if o.HasImporters() && needsRouter {
 			if in.Workers {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose @importer classes (#820) keep a file and its import in one interactive transaction, which a server on Cloudflare Workers does not run yet; run the server in a container", in.Stack, in.Server, o.SchemaName)
@@ -1938,6 +1944,11 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 			arg = ", { store: " + a.Database.Store + " }"
 		}
 		out = append(out, "moderation: "+a.Module+".moderationService("+a.Impl+", "+a.Deps+arg+")")
+	}
+	if a.ErasureService {
+		// Its @erasureOperations routes run through the API package's
+		// service, with what the implementation's erasureOptions sets (#926).
+		out = append(out, "erasure: "+a.Module+".erasureService("+a.Impl+", "+a.Deps+")")
 	}
 	if a.RateLimitStore != nil {
 		// Its @rateLimit routes count in the store, and in process while

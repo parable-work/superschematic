@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde_json::{json, Value};
 use superschematic_http_runtime::erasure::{
     acquire_serving_write, chunk_digest, inventory_digest, now_ms, DbChunkPayload, DeletionStore,
     ErasureApproval, ErasureError, ErasureExecutor, ErasureRequest, ErasureStage, ErasureStoreKind,
-    GuardOptions, LeaseStore, ManifestChunk, ObjectPurger, RootConfig, RootRef, ServingWriteLease,
-    TablePlan, WorkLease,
+    GuardOptions, LeaseStore, ManifestChunk, ObjectPurger, Operations, RootConfig, RootRef,
+    ServingWriteLease, TablePlan, WorkLease,
 };
-use superschematic_http_runtime::ApiError;
+use superschematic_http_runtime::{ApiError, Principal};
 
 #[derive(Default)]
 struct State {
@@ -569,6 +570,7 @@ async fn staged_executor_lifecycle_drain_crash_resume_and_abort() {
                 type_name: "Project".into(),
                 table_name: "project".into(),
                 pk_column: "id".into(),
+                path: Vec::new(),
                 retain: false,
                 clear_column: None,
                 anonymize_cols: Vec::new(),
@@ -581,6 +583,7 @@ async fn staged_executor_lifecycle_drain_crash_resume_and_abort() {
                 type_name: "AccessEntry".into(),
                 table_name: "access_entry".into(),
                 pk_column: "id".into(),
+                path: Vec::new(),
                 retain: true,
                 clear_column: Some("tenant_id".into()),
                 anonymize_cols: vec!["actor_note".into()],
@@ -720,4 +723,71 @@ fn erasure_errors_answer_the_shared_status_and_code() {
         assert_eq!(api.status.as_u16(), status, "{what}");
         assert_eq!(api.code, code, "{what}");
     }
+}
+
+// Operations takes a UUID in either form and answers base62, keeps an
+// actor whose id is one, and knows no request of another root.
+#[tokio::test]
+async fn operations_convert_ids_and_keep_to_their_root() {
+    const REQUEST: &str = "123e4567-e89b-12d3-a456-426614174000";
+    const REQUEST_BASE62: &str = "YQJpYwUwvbaLOwTUr4thA";
+    let root = |name: &str| RootConfig {
+        root_type: name.to_owned(),
+        approval: ErasureApproval::Required,
+        settle_delay_seconds: 0,
+        tenant: false,
+        tables: Vec::new(),
+        reference_tables: Vec::new(),
+        max_chunk_size: 0,
+    };
+    let store = Arc::new(MemStore::default());
+    let executor = ErasureExecutor::new(store, vec![root("Workspace"), root("Person")]);
+    let (workspaces, people) = (
+        Operations::new(&executor, "Workspace"),
+        Operations::new(&executor, "Person"),
+    );
+
+    let none: [String; 0] = [];
+    let actor = Principal::new(REQUEST_BASE62, none.clone());
+    let input = json!({"requestId": REQUEST, "rootId": REQUEST_BASE62});
+    let submitted: Value = workspaces.submit(Some(&actor), &input).await.unwrap();
+    for field in ["id", "rootId", "requestedBy"] {
+        assert_eq!(submitted[field], REQUEST_BASE62, "{submitted}");
+    }
+    assert!(submitted["createdAt"].as_str().unwrap().ends_with('Z'));
+    assert!(submitted.get("leaseHolder").is_none());
+    for id in [REQUEST, REQUEST_BASE62] {
+        let status: Value = workspaces.status(&id).await.unwrap();
+        assert_eq!(status["stage"], "submitted");
+    }
+    let service = Principal::new("a-service", none);
+    let other = json!({"requestId": uuid::Uuid::new_v4(), "rootId": REQUEST});
+    let other: Value = people.submit(Some(&service), &other).await.unwrap();
+    assert_eq!(other["requestedBy"], Value::Null);
+
+    let digest = json!({"inventoryDigest": "digest"});
+    let answers: [Result<Value, ApiError>; 6] = [
+        people.status(&REQUEST).await,
+        people.inventory(&REQUEST).await,
+        people.approve(Some(&actor), &REQUEST, &digest).await,
+        people.abort(&REQUEST).await,
+        people.drain(&REQUEST).await,
+        workspaces.status(&"no uuid").await,
+    ];
+    for answer in answers {
+        assert_eq!(answer.unwrap_err().code, "not_found");
+    }
+    for input in [
+        json!({"requestId": "", "rootId": REQUEST}),
+        json!({"requestId": REQUEST, "rootId": "no uuid"}),
+        json!({"requestId": REQUEST, "rootId": REQUEST, "mediatingActor": "no uuid"}),
+    ] {
+        let refused: Result<Value, ApiError> = workspaces.submit(None, &input).await;
+        assert_eq!(refused.unwrap_err().code, "bad_request", "{input}");
+    }
+    let drained: Value = workspaces.drain(&REQUEST).await.unwrap();
+    assert_eq!(drained["stage"], "inventoried");
+    let inventory: Value = workspaces.inventory(&REQUEST).await.unwrap();
+    assert_eq!(inventory["requestId"], REQUEST_BASE62);
+    assert_eq!(inventory["inventoryDigest"], drained["inventoryDigest"]);
 }

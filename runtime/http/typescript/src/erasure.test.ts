@@ -6,6 +6,7 @@ import {
   acquireServingWrite,
   computeChunkDigest,
   computeInventoryDigest,
+  dispatchErasureOperation,
   isRootFencedError,
   rootFencedError,
   erasureConflictError,
@@ -16,6 +17,7 @@ import {
   wrapBucketWithServingWriteGuard,
   type DBChunkPayload,
   type DeletionStore,
+  type ErasureOperationDescriptor,
   type ErasureManifestChunk,
   type ErasureRequest,
   type ErasureRootRef,
@@ -24,6 +26,7 @@ import {
   type ServingWriteLease,
   type WorkLease,
 } from './erasure.js';
+import { uuidFromDb } from './uuid.js';
 import type { Bucket, BucketObject, BucketRead, ListPage, PutResult } from './bucket.js';
 
 class InMemoryDeletionStore implements DeletionStore {
@@ -402,5 +405,42 @@ describe('ErasureExecutor', () => {
     expect(store.rows.get('project')!.has('pB')).toBe(true);
     expect(store.rows.get('access_entry')!.get('a1')!.note).toBeNull();
     expect(store.rows.get('access_entry')!.get('aB')!.note).toBe('keep');
+  });
+});
+
+describe('dispatchErasureOperation', () => {
+  const hyphenated = '123e4567-e89b-12d3-a456-426614174000';
+  const base62 = uuidFromDb(hyphenated);
+  const root = (rootType: string) => ({ rootType, approval: 'required' as const, settleDelaySeconds: 0, tables: [] });
+
+  test('takes a UUID in either form, answers base62, and keeps to its root', async () => {
+    const executor = new ErasureExecutor(new InMemoryDeletionStore(), [root('Workspace'), root('Person')]);
+    const call = (op: ErasureOperationDescriptor['op'], name: string, request?: string, body?: Record<string, unknown>, actor?: string) =>
+      dispatchErasureOperation(executor, { op, root: name }, { request }, body, actor) as Promise<{ status: number; data: Record<string, unknown> }>;
+
+    const { data: submitted } = await call('submitErasure', 'Workspace', undefined, { requestId: hyphenated, rootId: base62 }, base62);
+    expect(submitted).toMatchObject({ id: base62, rootId: base62, requestedBy: base62, stage: 'submitted' });
+    expect(submitted).not.toHaveProperty('leaseGeneration');
+    expect((await executor.status(hyphenated))?.requestedBy).toBe(hyphenated);
+    for (const id of [hyphenated, base62]) expect((await call('erasureStatus', 'Workspace', id)).data.id).toBe(base62);
+    const { data: other } = await call('submitErasure', 'Person', undefined, { requestId: crypto.randomUUID(), rootId: base62 }, 'a-service');
+    expect(other.requestedBy).toBeUndefined();
+
+    for (const op of ['erasureStatus', 'erasureInventory', 'approveErasure', 'abortErasure', 'drainErasure'] as const) {
+      for (const id of [base62, 'no uuid']) {
+        await expect(call(op, 'Person', id, { inventoryDigest: 'digest' })).rejects.toMatchObject({ status: 404, code: 'not_found' });
+      }
+    }
+    for (const body of [
+      { requestId: '', rootId: base62 },
+      { requestId: base62, rootId: 'no uuid' },
+      { requestId: base62, rootId: base62, mediatingActor: 'no uuid' },
+    ]) {
+      await expect(call('submitErasure', 'Workspace', undefined, body)).rejects.toMatchObject({ status: 400, code: 'bad_request' });
+    }
+    const { data: drained } = await call('drainErasure', 'Workspace', base62);
+    expect(drained.stage).toBe('inventoried');
+    const { data: inventory } = await call('erasureInventory', 'Workspace', base62);
+    expect(inventory).toMatchObject({ requestId: base62, inventoryDigest: drained.inventoryDigest, chunks: [] });
   });
 });

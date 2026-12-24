@@ -37,10 +37,11 @@ type NamingReader interface {
 // package_aliases decide which imports a schema and a sentinel may make,
 // behaviors names the project's behaviors the registry assembles with,
 // every [extension.<name>] table is its extension's to read when it
-// registers, and [tasks] names the section schemas the load reads. A
+// registers, [imports.<alias>] declares external schema sources any build
+// may resolve, and [tasks] names the section schemas the load reads. A
 // value the naming file refuses fails every build, which a reader of the
 // file covers by holding the whole file when the file does not parse.
-var EveryBuildNamingKeys = []string{"auth_provider", "authoring_packages", "behaviors", "extension", "package_aliases", "tasks"}
+var EveryBuildNamingKeys = []string{"auth_provider", "authoring_packages", "behaviors", "extension", "imports", "package_aliases", "tasks"}
 
 // buildAllNamingKeys are the keys of the naming file build-all reads
 // around the builds and no build of a service reads: [cache], where its

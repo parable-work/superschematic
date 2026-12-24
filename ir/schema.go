@@ -254,10 +254,10 @@ func NewSchema(name string, kind SchemaKind) *Schema {
 }
 
 // AddReference records a service the schema's body references (see
-// References), keeping the list sorted and free of repeats. A reference to
-// the schema itself is dropped: a service is no edge of its own.
+// References), keeping the list sorted and free of repeats. A local reference
+// to the schema itself is dropped: a service is no edge of its own.
 func (s *Schema) AddReference(ref ServiceRef) {
-	if ref.Name == s.Name {
+	if ref.Import == "" && ref.Name == s.Name {
 		return
 	}
 	i, found := slices.BinarySearchFunc(s.References, ref, compareServiceRefs)
@@ -266,8 +266,11 @@ func (s *Schema) AddReference(ref ServiceRef) {
 	}
 }
 
-// compareServiceRefs orders references by name, then kind.
+// compareServiceRefs orders references by import alias, then name, then kind.
 func compareServiceRefs(a, b ServiceRef) int {
+	if c := strings.Compare(a.Import, b.Import); c != 0 {
+		return c
+	}
 	if c := strings.Compare(a.Name, b.Name); c != 0 {
 		return c
 	}
@@ -299,12 +302,42 @@ type Import struct {
 	Types []string `json:"types" yaml:"types"`
 }
 
-// ServiceRef names another service by name and kind: a service handle of
-// the config, as service({ name, kind }) or an imported sentinel writes it.
+// ServiceRef names another service by name, kind, and optional import alias:
+// a service handle of the config, as service({ name, kind, import? }) or an
+// imported sentinel writes it. Empty Import names a service in the same
+// repository; a non-empty Import names an alias declared under [imports] in
+// superschematic.toml.
 type ServiceRef struct {
 	// Name is the service name.
 	Name string `json:"name" yaml:"name"`
 
 	// Kind is the kind the reference gives the service.
 	Kind SchemaKind `json:"kind" yaml:"kind"`
+
+	// Import is the optional import alias from [imports.<alias>] in
+	// superschematic.toml for a service owned by another repository.
+	Import string `json:"import,omitempty" yaml:"import,omitempty"`
+}
+
+// IsImported reports whether the service lives in an imported repository.
+func (r ServiceRef) IsImported() bool {
+	return r.Import != ""
+}
+
+// QualifiedName returns "<import>:<name>" for an imported service and "<name>"
+// for a local service.
+func (r ServiceRef) QualifiedName() string {
+	if r.Import == "" {
+		return r.Name
+	}
+	return r.Import + ":" + r.Name
+}
+
+// ParseQualifiedServiceName splits a qualified service name ("<import>:<name>")
+// into its import alias and bare service name. A bare name returns ("", name).
+func ParseQualifiedServiceName(key string) (importAlias, name string) {
+	if alias, bare, ok := strings.Cut(key, ":"); ok {
+		return alias, bare
+	}
+	return "", key
 }

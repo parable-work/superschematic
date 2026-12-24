@@ -2016,6 +2016,14 @@ administration routes' own among them: `identity` covers
 `identity.users.read` and the other three, under the default
 [`identity_permission_prefix`](/superschematic/reference/naming/#identity_permission_prefix).
 
+In a schema with a [`@tenant` table](/superschematic/guides/multi-tenancy/)
+a role grant is a tenant's row, so `--tenant` is required. It is the key of
+the tenant's row as the database holds it, and the row must exist. The
+command then runs once per tenant. Users and roles are every tenant's, so
+each run takes a `--login` and a `--role` no earlier one made. It adds no
+`@tenantMembers` row: in a schema with that table, add the administrator's,
+or every request they make in the tenant is 403.
+
 The tables are those of the DB service at `<db-service-dir>`, which loads
 as `build` loads it; its identity descriptor is built in process, and a
 schema without a `UserRole` table is refused. `--descriptor` names the
@@ -2043,6 +2051,7 @@ the schemas it publishes at run time.
 superschematic identity bootstrap ./schemas/services/shop-db --login admin@example.com --permission identity --permission orders
 printf '%s\n' "$ADMIN_PASSWORD" | superschematic identity bootstrap ./schemas/services/shop-db --database-url "$SHOP_DB_URL" --login admin@example.com --name "Shop Admin" --role owner --permission identity
 superschematic identity bootstrap --descriptor ./schemas/dist/types/go/shop-db/identity/shop-db.json --database-url sqlite:./shop.db --login admin@example.com --permission identity
+superschematic identity bootstrap ./schemas/services/saas-db --tenant 7f9c24e8-3b12-4c1a-9d57-0a6e5b8f2d31 --login admin@example.com --permission identity
 ```
 
 | Flag | Default | Meaning |
@@ -2050,6 +2059,7 @@ superschematic identity bootstrap --descriptor ./schemas/dist/types/go/shop-db/i
 | `--login` | (required) | the administrator's login |
 | `--permission` | (required) | a permission the role carries; repeatable |
 | `--role` | `admin` | the role's name |
+| `--tenant` | none | the key of the tenant the role is granted in; required for a schema with a `@tenant` table, and refused for one without |
 | `--name` | the login | the administrator's display name |
 | `--database-url` | `$DATABASE_URL` | the database URL |
 | `--dialect` | the URL's | `postgres` or `sqlite` |
@@ -2100,6 +2110,7 @@ superschematic-identity version
 | `--login` | (required) | the administrator's login, a value of the `User` table's login scalar, which normalizes it; a user with that login refuses the run |
 | `--permission` | (required) | a permission the role carries, dotted segments of letters, digits, `_` and `-`; repeatable, and a repeat is dropped |
 | `--role` | `admin` | the role's name; a role of that name that exists refuses the run |
+| `--tenant` | none | the key of the tenant the role is granted in, whose row must exist; required for a schema with a `@tenant` table, and refused for one without |
 | `--name` | the login | the administrator's display name, for a `User` trait that names a `name` field |
 | `--database-url` | `$DATABASE_URL` | the database URL |
 | `--dialect` | the URL's | `postgres` or `sqlite` |

@@ -350,6 +350,11 @@ func (o *APIOutput) WiringAuthenticates() bool {
 	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.AccessLog || w.ModerationRestrictionsTable != "")
 }
 
+// KeepsWire reports whether Wired keeps the implementation's Wire, which it
+// asks for more after it is built: the authenticator, or the options of the
+// moderation or erasure service.
+func (o *APIOutput) KeepsWire() bool { return o.WiringAuthenticates() || o.HasErasureService() }
+
 // RoutesAuthenticator is the expression of Implementations' authenticator
 // the wiring's routes establish their callers with (Wired::routes): the
 // implementation's, wrapped, or the identity runtime's; None for an API no
@@ -368,7 +373,7 @@ func (o *APIOutput) RoutesAuthenticator() string {
 // SQLite file (#725), into deps, and moves the @worker classes of the
 // queues the runtime handles out of Workers into RuntimeWorkers.
 func (o *APIOutput) setWiring(deps *DepsInfo) error {
-	deps.Wiring, deps.Moderation = nil, nil
+	deps.Wiring, deps.Moderation, deps.Erasure = nil, nil, nil
 	workers := append(slices.Clone(o.Workers), o.RuntimeWorkers...)
 	slices.SortFunc(workers, func(a, b WorkerInfo) int { return strings.Compare(a.Name, b.Name) })
 	o.Workers, o.RuntimeWorkers = nil, nil
@@ -379,6 +384,16 @@ func (o *APIOutput) setWiring(deps *DepsInfo) error {
 			return fmt.Errorf("rustrestgen: %s: %w", o.SchemaName, err)
 		}
 		deps.Moderation = moderation
+		erasure, err := sqlutil.ErasureOf(o.databases[deps.Database], o.erasureOperations)
+		if err != nil {
+			return fmt.Errorf("rustrestgen: %s: %w", o.SchemaName, err)
+		}
+		deps.Erasure = erasure
+		if deps.Wiring == nil && erasure != nil && !deps.SQLite {
+			// The erasure service is a part of its own: Wire::erasure sets
+			// its options.
+			deps.Wiring = &DepsWiring{SQLite: deps.SQLite}
+		}
 	}
 	for _, w := range workers {
 		runtime := deps.Wiring.RuntimeOf(w.Queue)

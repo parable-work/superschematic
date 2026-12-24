@@ -192,7 +192,8 @@ pub(crate) fn busy() -> ApiError {
 }
 
 /// An unexpected store error: 503 when the database is busy, 403 when a
-/// tenant's row is written in no tenant, 500 otherwise.
+/// tenant's row is written, or its roles are read, in no tenant, 500
+/// otherwise.
 pub(crate) fn store_failure(err: StoreError) -> ApiError {
     match err {
         StoreError::Busy(_) => busy(),
@@ -201,15 +202,16 @@ pub(crate) fn store_failure(err: StoreError) -> ApiError {
     }
 }
 
-/// The 403 of a write to a tenant's table by a request in no tenant (#923).
+/// The 403 of a request in no tenant that writes a tenant's row, or reads the
+/// roles a tenant grants (#923).
 fn no_tenant() -> ApiError {
     ApiError::forbidden("Tenant context required")
 }
 
 /// A store's error as the problem the routes answer: a missing row is 404
 /// naming `what`, a schema without roles or without API keys 404, a taken
-/// role name 409, a request in no tenant that writes a tenant's row 403, a
-/// busy database 503, and anything else a 500.
+/// role name 409, a request in no tenant that needs one 403, a busy database
+/// 503, and anything else a 500.
 pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
     match err {
         StoreError::NotFound => not_found(what),

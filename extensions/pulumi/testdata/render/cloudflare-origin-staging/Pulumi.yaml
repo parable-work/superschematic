@@ -258,3 +258,4 @@ outputs:
   storefront-web.version.id: ${storefront-web-version.id}
   storefront-web.worker.id: ${storefront-web-worker.id}
   storefront-web.worker.name: ${storefront-web-worker.name}
+  exports.service.shop-storefront.address: https://origin-web-stack-staging-shop-storefront

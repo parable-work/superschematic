@@ -95,12 +95,12 @@ func TestErasureOperationsGoGeneration(t *testing.T) {
 	}
 	for _, want := range []string{
 		"type erasureRoutes struct",
-		"r.exec.Submit",
-		"r.exec.Status",
-		"r.exec.Inventory",
-		"r.exec.Approve",
-		"r.exec.Abort",
-		"r.exec.AdvanceAll",
+		".Submit(",
+		".Status(",
+		".Inventory(",
+		".Approve(",
+		".Abort(",
+		".Drain(",
 	} {
 		if !strings.Contains(string(erasureGo), want) {
 			t.Errorf("erasure.go missing %q", want)

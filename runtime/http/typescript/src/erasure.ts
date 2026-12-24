@@ -9,6 +9,7 @@ Cloudflare Workers.
 import { ObjectNotFoundError, type Bucket, type BucketBody, type BucketObject, type BucketRead, type ListOptions, type ListPage, type PutOptions, type PutResult, type SignedUrlOptions } from './bucket.js';
 import { HttpProblem, conflict, forbidden, notFound } from './problem.js';
 import { sha256Hex } from './sha256.js';
+import { hyphenateUUID, isHyphenatedUUID, uuidFromDb, uuidValue } from './uuid.js';
 
 export type ErasureStage =
   | 'submitted'
@@ -163,11 +164,21 @@ export interface WorkLease {
   readonly expiresAt: Date;
 }
 
+/** A hop from a row to its parent: the column that holds the parent's key, and the parent's table and key column (id unless set). */
+export interface ErasureTableHop {
+  readonly column: string;
+  readonly parentTable: string;
+  readonly parentPkColumn?: string;
+}
+
 export interface ErasureTablePlan {
   readonly typeName: string;
   readonly tableName: string;
   readonly pkColumn?: string;
+  /** The hops from the table up to the root; none for the root's own table. */
+  readonly path?: readonly ErasureTableHop[];
   readonly retain?: boolean;
+  /** The column a retained row lets go of its parent by; the first hop's unless set. */
   readonly clearColumn?: string;
   readonly anonymizeCols?: readonly string[];
   readonly detachCols?: readonly string[];
@@ -681,7 +692,7 @@ export class ErasureExecutor {
           pkColumn: table.pkColumn ?? 'id',
           keys: batch,
           retain: table.retain,
-          clearColumn: table.clearColumn,
+          clearColumn: table.clearColumn ?? (table.retain ? table.path?.[0]?.column : undefined),
           anonymizeCols: table.anonymizeCols,
           detachCols: table.detachCols,
           versioned: table.versioned,
@@ -836,43 +847,84 @@ export interface ErasureOperationDescriptor {
   readonly root: string;
 }
 
-/** Dispatches one @erasureOperations endpoint against executor, returning status + JSON payload. */
+/** An id of the store's as the wire holds a UUID, in base62. */
+const wireId = (id: string): string => (isHyphenatedUUID(id) ? uuidFromDb(id) : id);
+
+/** A request as its routes answer it: the store's lease on it stays the store's. */
+function wireRequest({ leaseHolder: _holder, leaseGeneration: _generation, leaseExpiresAt: _expires, ...request }: ErasureRequest): Omit<ErasureRequest, 'leaseHolder' | 'leaseGeneration' | 'leaseExpiresAt'> {
+  return {
+    ...request,
+    id: wireId(request.id),
+    rootId: wireId(request.rootId),
+    ...(request.requestedBy === undefined ? {} : { requestedBy: wireId(request.requestedBy) }),
+    ...(request.mediatingActor === undefined ? {} : { mediatingActor: wireId(request.mediatingActor) }),
+    ...(request.approvedBy === undefined ? {} : { approvedBy: wireId(request.approvedBy) }),
+  };
+}
+
+/** A UUID in either of its forms as a database holds it, hyphenated; undefined for any other value. */
+function storedId(value: unknown): string | undefined {
+  const uuid = typeof value === 'string' ? uuidValue(value) : undefined;
+  return uuid === undefined ? undefined : hyphenateUUID(uuid);
+}
+
+const badRequest = (detail: string): HttpProblem => new HttpProblem(400, detail, { code: 'bad_request' });
+
+/**
+ * Dispatches one @erasureOperations endpoint against executor, returning
+ * status + JSON payload. The ids it takes are UUIDs in either form and those
+ * it answers base62; the executor and its store hold them hyphenated. An
+ * actor whose id is no UUID is not kept, as the columns that name one are.
+ * A request of another root is not found: the set's callers may hold a
+ * permission that does not reach that root.
+ */
 export async function dispatchErasureOperation(
   executor: ErasureExecutor,
   desc: ErasureOperationDescriptor,
-  params: { request?: string },
-  body: Record<string, unknown> | undefined,
+  params: { readonly request?: unknown },
+  body: Readonly<Record<string, unknown>> | undefined,
   actorId?: string,
 ): Promise<{ status: number; data: unknown }> {
+  const requested = async (): Promise<ErasureRequest> => {
+    const id = storedId(params.request);
+    const request = id === undefined ? undefined : await executor.status(id);
+    if (request?.rootType !== desc.root) throw new ErasureError('not_found', 404, `erasure request ${String(params.request)} not found`);
+    return request;
+  };
   try {
     switch (desc.op) {
       case 'submitErasure': {
-        const requestId = String(body?.['requestId'] ?? '');
-        const rootId = String(body?.['rootId'] ?? '');
-        const mediatingActor = typeof body?.['mediatingActor'] === 'string' ? body['mediatingActor'] : undefined;
-        if (!requestId || !rootId) {
-          throw new HttpProblem(400, 'requestId and rootId are required', { code: 'bad_request' });
-        }
-        const { request } = await executor.submit(requestId, { rootType: desc.root, rootId }, actorId, mediatingActor);
-        return { status: 202, data: request };
+        const requestId = storedId(body?.['requestId']);
+        const rootId = storedId(body?.['rootId']);
+        if (requestId === undefined || rootId === undefined) throw badRequest('requestId and rootId are required, each a UUID');
+        const mediatingActor = storedId(body?.['mediatingActor']);
+        if (mediatingActor === undefined && typeof body?.['mediatingActor'] === 'string') throw badRequest('mediatingActor is a UUID');
+        const { request } = await executor.submit(requestId, { rootType: desc.root, rootId }, storedId(actorId), mediatingActor);
+        return { status: 202, data: wireRequest(request) };
       }
       case 'erasureStatus':
-        return { status: 200, data: await executor.status(params.request ?? '') };
-      case 'erasureInventory':
-        return { status: 200, data: await executor.inventory(params.request ?? '') };
+        return { status: 200, data: wireRequest(await requested()) };
+      case 'erasureInventory': {
+        const inventory = await executor.inventory((await requested()).id);
+        return {
+          status: 200,
+          data: {
+            ...inventory,
+            requestId: wireId(inventory.requestId),
+            rootId: wireId(inventory.rootId),
+            chunks: inventory.chunks.map(({ requestId: _request, createdAt: _created, ...chunk }) => ({ ...chunk, id: wireId(chunk.id) })),
+          },
+        };
+      }
       case 'approveErasure': {
         const digest = String(body?.['inventoryDigest'] ?? '');
-        if (!digest) {
-          throw new HttpProblem(400, 'inventoryDigest is required', { code: 'bad_request' });
-        }
-        return { status: 200, data: await executor.approve(params.request ?? '', digest, actorId) };
+        if (!digest) throw badRequest('inventoryDigest is required');
+        return { status: 200, data: wireRequest(await executor.approve((await requested()).id, digest, storedId(actorId))) };
       }
       case 'abortErasure':
-        return { status: 200, data: await executor.abort(params.request ?? '') };
-      case 'drainErasure': {
-        const res = await executor.advanceAll(params.request ?? '');
-        return { status: 200, data: res.request };
-      }
+        return { status: 200, data: wireRequest(await executor.abort((await requested()).id)) };
+      case 'drainErasure':
+        return { status: 200, data: wireRequest((await executor.advanceAll((await requested()).id)).request) };
     }
   } catch (err) {
     throw toErasureProblem(err);

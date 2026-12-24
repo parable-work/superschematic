@@ -123,7 +123,7 @@ func (r *resolver) defaultApps() {
 					Name:     appName,
 					Kind:     ir.DeployableApp,
 					Services: []ir.ServiceRef{{Name: svc.Name, Kind: svc.Kind}},
-					App:      &ir.ResolvedApp{API: name, Name: app.Name, Extensions: slices.Clone(app.Extensions), Readiness: app.Readiness},
+					App:      &ir.ResolvedApp{API: name, Name: app.Name, Extensions: slices.Clone(app.Extensions), Readiness: app.Readiness, HTTP: app.HTTP},
 				},
 				app: app,
 			}

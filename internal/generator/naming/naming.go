@@ -323,10 +323,184 @@ type Naming struct {
 	// as data (D203).
 	Tasks TasksConfig `toml:"tasks"`
 
+	// Imports is the [imports.<alias>] table: external Superschematic
+	// repositories or published Schema Bundles this schemas root imports
+	// services, types, SDKs, or task sections from.
+	Imports map[string]ImportConfig `toml:"imports"`
+
 	// dir is the directory the file this naming was read from sits in,
-	// the schemas root, which Behaviors is relative to; empty for the
-	// defaults.
+	// the schemas root, which Behaviors and relative import paths resolve
+	// against; empty for the defaults.
 	dir string
+}
+
+// LocalOverridesFileName is the optional gitignored override file beside
+// superschematic.toml that redirects [imports.<alias>] to local checkouts
+// during cross-repo development.
+const LocalOverridesFileName = "superschematic.local.toml"
+
+// ImportConfig is one [imports.<alias>] table in superschematic.toml.
+// Exactly one transport is set:
+//   - OCI bundle: oci + (tag and/or digest)
+//   - Git repository: git + rev (+ optional schemas subdirectory, default "schemas")
+//   - Local path: path (relative to schemas root or absolute when overridden)
+type ImportConfig struct {
+	// OCI is an OCI registry artifact reference (for example
+	// "oci://us-east1-docker.pkg.dev/acme-org/schemas/pods").
+	OCI string `toml:"oci"`
+	// Tag is the OCI tag to resolve when Digest is unset or as a label beside Digest.
+	Tag string `toml:"tag"`
+	// Digest pins an OCI manifest digest ("sha256:...").
+	Digest string `toml:"digest"`
+
+	// Git is a git repository URL to fetch a pinned commit from.
+	Git string `toml:"git"`
+	// Rev is the git commit SHA (or ref pinned in superschematic.lock) to check out.
+	Rev string `toml:"rev"`
+	// Schemas is the path to the schemas root inside the git repo (default "schemas").
+	Schemas string `toml:"schemas"`
+
+	// Path is a local filesystem path to either a schemas root directory or a
+	// schema bundle directory/archive.
+	Path string `toml:"path"`
+}
+
+// Kind returns "oci", "git", "path", or "" if unset/ambiguous.
+func (c ImportConfig) Kind() string {
+	n := 0
+	kind := ""
+	if c.OCI != "" {
+		n++
+		kind = "oci"
+	}
+	if c.Git != "" {
+		n++
+		kind = "git"
+	}
+	if c.Path != "" {
+		n++
+		kind = "path"
+	}
+	if n != 1 {
+		return ""
+	}
+	return kind
+}
+
+// SchemasSubdir returns the schemas subdirectory within a git checkout,
+// defaulting to "schemas".
+func (c ImportConfig) SchemasSubdir() string {
+	if c.Schemas == "" {
+		return "schemas"
+	}
+	return c.Schemas
+}
+
+// EnvOverrideKey returns the environment variable name that overrides the
+// import alias to a local path: SUPERSCHEMATIC_IMPORT_<UPPER_SNAKE_ALIAS>.
+func ImportEnvOverrideKey(alias string) string {
+	return "SUPERSCHEMATIC_IMPORT_" + strings.ToUpper(strings.ReplaceAll(alias, "-", "_"))
+}
+
+// Dir returns the schemas root directory the naming file was loaded from, or
+// "" for Default() or Parse().
+func (n Naming) Dir() string {
+	return n.dir
+}
+
+var importAliasRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+func checkImports(imports map[string]ImportConfig) error {
+	for _, alias := range slices.Sorted(maps.Keys(imports)) {
+		if !importAliasRE.MatchString(alias) {
+			return fmt.Errorf("[imports.%s]: an import alias is lowercase words joined by hyphens", alias)
+		}
+		cfg := imports[alias]
+		switch cfg.Kind() {
+		case "oci":
+			if !strings.HasPrefix(cfg.OCI, "oci://") {
+				return fmt.Errorf("[imports.%s]: oci %q must start with \"oci://\"", alias, cfg.OCI)
+			}
+			if cfg.Tag == "" && cfg.Digest == "" {
+				return fmt.Errorf("[imports.%s]: oci import must set tag or digest", alias)
+			}
+			if cfg.Digest != "" && !strings.HasPrefix(cfg.Digest, "sha256:") {
+				return fmt.Errorf("[imports.%s]: digest %q must start with \"sha256:\"", alias, cfg.Digest)
+			}
+			if cfg.Rev != "" || cfg.Schemas != "" {
+				return fmt.Errorf("[imports.%s]: oci import may not set git keys (rev, schemas)", alias)
+			}
+		case "git":
+			if cfg.Rev == "" {
+				return fmt.Errorf("[imports.%s]: git import must set rev", alias)
+			}
+			if cfg.Schemas != "" {
+				if isAbsPath(cfg.Schemas) || strings.Contains(cfg.Schemas, `\`) || filepath.ToSlash(filepath.Clean(cfg.Schemas)) != cfg.Schemas || cfg.Schemas == ".." || strings.HasPrefix(cfg.Schemas, "../") {
+					return fmt.Errorf("[imports.%s]: schemas %q must be a clean relative path inside the repository", alias, cfg.Schemas)
+				}
+			}
+			if cfg.Tag != "" || cfg.Digest != "" {
+				return fmt.Errorf("[imports.%s]: git import may not set oci keys (tag, digest)", alias)
+			}
+		case "path":
+			if strings.Contains(cfg.Path, `\`) {
+				return fmt.Errorf("[imports.%s]: path %q must use forward slashes", alias, cfg.Path)
+			}
+			if cfg.Tag != "" || cfg.Digest != "" || cfg.Rev != "" || cfg.Schemas != "" {
+				return fmt.Errorf("[imports.%s]: path import may not set oci or git keys", alias)
+			}
+		default:
+			return fmt.Errorf("[imports.%s]: set exactly one of oci, git, or path", alias)
+		}
+	}
+	return nil
+}
+
+// LocalOverrides holds optional local overrides from superschematic.local.toml.
+type LocalOverrides struct {
+	Imports map[string]ImportConfig `toml:"imports"`
+}
+
+// ApplyLocalOverrides applies overrides from <schemasRoot>/superschematic.local.toml
+// and SUPERSCHEMATIC_IMPORT_<ALIAS> environment variables to n.Imports.
+func (n *Naming) ApplyLocalOverrides(schemasRoot string) error {
+	if len(n.Imports) == 0 {
+		return nil
+	}
+	if schemasRoot != "" {
+		localPath := filepath.Join(schemasRoot, LocalOverridesFileName)
+		if data, err := os.ReadFile(localPath); err == nil {
+			var ov LocalOverrides
+			md, err := toml.Decode(string(data), &ov)
+			if err != nil {
+				return fmt.Errorf("naming: parse %s: %w", localPath, err)
+			}
+			if len(md.Undecoded()) > 0 {
+				var keys []string
+				for _, k := range md.Undecoded() {
+					keys = append(keys, k.String())
+				}
+				return fmt.Errorf("naming: %s: unknown keys: %s", localPath, strings.Join(keys, ", "))
+			}
+			for _, alias := range slices.Sorted(maps.Keys(ov.Imports)) {
+				if _, declared := n.Imports[alias]; !declared {
+					return fmt.Errorf("naming: %s: [imports.%s] overrides an alias not declared in %s", localPath, alias, FileName)
+				}
+				n.Imports[alias] = ov.Imports[alias]
+			}
+			if err := checkImports(n.Imports); err != nil {
+				return fmt.Errorf("naming: %s: %w", localPath, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("naming: read %s: %w", localPath, err)
+		}
+	}
+	for _, alias := range slices.Sorted(maps.Keys(n.Imports)) {
+		if envPath := strings.TrimSpace(os.Getenv(ImportEnvOverrideKey(alias))); envPath != "" {
+			n.Imports[alias] = ImportConfig{Path: filepath.ToSlash(envPath)}
+		}
+	}
+	return nil
 }
 
 // TasksConfig is the [tasks] table of superschematic.toml.
@@ -340,9 +514,10 @@ type TasksConfig struct {
 	Sections map[string]TaskSectionConfig `toml:"sections"`
 }
 
-// TaskSectionConfig is one [tasks.sections.<name>] table: the JSON Schema
-// files of the section's two parts, relative to the schemas root and
-// slash-separated. A section gives one or both.
+// TaskSectionConfig is one [tasks.sections.<name>] table: either the JSON
+// Schema files of the section's two parts (relative to the schemas root and
+// slash-separated), or `from = "<import-alias>"` to load the section directly
+// from a declared [imports.<alias>] repository or bundle.
 type TaskSectionConfig struct {
 	// File is the JSON Schema of the section's part that belongs to the
 	// task file, which @tasks holds.
@@ -350,19 +525,35 @@ type TaskSectionConfig struct {
 	// Task is the JSON Schema of the section's part of one task, which
 	// @task holds.
 	Task string `toml:"task"`
+	// From names an alias in [imports] whose exported task section of the same
+	// name supplies File and Task. Mutually exclusive with File and Task.
+	From string `toml:"from"`
 
 	// fileSchema and taskSchema are the files' bytes, read when the naming
-	// is read from a file. They are part of the value, so the build cache,
-	// which keys on it, rebuilds a Tasks service when a schema changes.
+	// is read from a file or populated from an imported bundle. They are part
+	// of the value, so the build cache, which keys on it, rebuilds a Tasks
+	// service when a schema changes.
 	fileSchema []byte
 	taskSchema []byte
+	// fromLoaded marks that an import-backed section's schemas were populated.
+	fromLoaded bool
+}
+
+// SetSchemas populates the raw JSON Schema bytes for an import-backed section.
+func (c *TaskSectionConfig) SetSchemas(file, task []byte) {
+	c.fileSchema = slices.Clone(file)
+	c.taskSchema = slices.Clone(task)
+	c.fromLoaded = true
 }
 
 // Schemas returns the bytes of the section's two schema files, nil for a
 // part the section does not give. loaded is false for a naming that was
-// parsed from bytes and never read from a file, which has no directory to
-// read them from.
+// parsed from bytes and never read from a file (or whose imported section has
+// not been resolved yet).
 func (c TaskSectionConfig) Schemas() (file, task []byte, loaded bool) {
+	if c.From != "" {
+		return c.fileSchema, c.taskSchema, c.fromLoaded
+	}
 	loaded = (c.File == "" || c.fileSchema != nil) && (c.Task == "" || c.taskSchema != nil)
 	return c.fileSchema, c.taskSchema, loaded
 }
@@ -370,15 +561,25 @@ func (c TaskSectionConfig) Schemas() (file, task []byte, loaded bool) {
 var taskSectionNameRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // check refuses a section whose name is no section name, that gives
-// neither schema, or whose schema is no path under the schemas root.
-func (c TasksConfig) check() error {
+// neither schema nor from, mixes from with file/task, names an undeclared
+// import alias, or whose schema is no path under the schemas root.
+func (c TasksConfig) check(imports map[string]ImportConfig) error {
 	for _, name := range slices.Sorted(maps.Keys(c.Sections)) {
 		section := c.Sections[name]
 		if !taskSectionNameRE.MatchString(name) {
 			return fmt.Errorf("[tasks.sections.%s]: a section's name is lowercase words joined by hyphens", name)
 		}
+		if section.From != "" {
+			if section.File != "" || section.Task != "" {
+				return fmt.Errorf("[tasks.sections.%s]: from cannot be combined with file or task", name)
+			}
+			if _, ok := imports[section.From]; !ok {
+				return fmt.Errorf("[tasks.sections.%s]: from %q names no declared [imports.%s]", name, section.From, section.From)
+			}
+			continue
+		}
 		if section.File == "" && section.Task == "" {
-			return fmt.Errorf("[tasks.sections.%s] names neither file nor task, the JSON Schemas of its two parts, so the section holds nothing", name)
+			return fmt.Errorf("[tasks.sections.%s] names neither file, task, nor from, so the section holds nothing", name)
 		}
 		for _, part := range []struct {
 			key string
@@ -398,10 +599,14 @@ func (c TasksConfig) check() error {
 	return nil
 }
 
-// load reads each section's schema files from dir, the schemas root.
+// load reads each local section's schema files from dir, the schemas root.
+// Import-backed sections (From != "") are populated when imports resolve.
 func (c *TasksConfig) load(dir string) error {
 	for _, name := range slices.Sorted(maps.Keys(c.Sections)) {
 		section := c.Sections[name]
+		if section.From != "" {
+			continue
+		}
 		for _, part := range []struct {
 			key string
 			rel string
@@ -1701,14 +1906,14 @@ func LoadFile(path string) (Naming, error) {
 	if err := n.Tasks.load(filepath.Dir(path)); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", path, err)
 	}
-	if n.Behaviors == "" {
-		return n, nil
-	}
 	abs, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
 		return Naming{}, fmt.Errorf("naming: resolve %s: %w", path, err)
 	}
 	n.dir = abs
+	if err := n.ApplyLocalOverrides(abs); err != nil {
+		return Naming{}, err
+	}
 	return n, nil
 }
 
@@ -1777,7 +1982,10 @@ func Parse(data []byte, name string) (Naming, error) {
 	if err := n.Python.check(); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
-	if err := n.Tasks.check(); err != nil {
+	if err := checkImports(n.Imports); err != nil {
+		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
+	}
+	if err := n.Tasks.check(n.Imports); err != nil {
 		return Naming{}, fmt.Errorf("naming: %s: %w", name, err)
 	}
 	if n.TypeComments != TypeCommentsAttached && n.TypeComments != TypeCommentsLeading {

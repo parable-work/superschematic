@@ -274,6 +274,9 @@
         "sdk": {
           "$ref": "#/definitions/SdkOutputConfig"
         },
+        "server": {
+          "$ref": "#/definitions/TargetOutputConfig"
+        },
         "sql": {
           "$ref": "#/definitions/SqlOutputConfig"
         },
@@ -309,6 +312,10 @@
       "additionalProperties": false,
       "description": "A service reference in the JSON/YAML config forms, in dependencies, calls, buckets, memoryStores and rateLimitStore. The TypeScript form builds ServiceHandle sentinels with the service() helper; the data forms carry the same name + kind pair as a plain object.",
       "properties": {
+        "import": {
+          "description": "Optional import alias from [imports.<alias>] for a service owned by another repository.",
+          "type": "string"
+        },
         "kind": {
           "$ref": "#/definitions/SchemaKindName"
         },

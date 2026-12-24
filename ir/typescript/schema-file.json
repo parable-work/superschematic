@@ -63,6 +63,9 @@
           },
           "type": "array"
         },
+        "http": {
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },
@@ -6125,6 +6128,10 @@
         "dailyCostCapMicros": {
           "type": "integer"
         },
+        "dialect": {
+          "default": "",
+          "type": "string"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -6742,6 +6749,13 @@
         "target": {
           "default": "",
           "type": "string"
+        },
+        "uses": {
+          "additionalProperties": {
+            "$ref": "#/$defs/StackUse"
+          },
+          "default": {},
+          "type": "object"
         },
         "values": {
           "default": {},
@@ -9748,6 +9762,10 @@
     "ServiceRef": {
       "additionalProperties": false,
       "properties": {
+        "import": {
+          "default": "",
+          "type": "string"
+        },
         "kind": {
           "enum": [
             "API",
@@ -9830,6 +9848,35 @@
         },
         "search": {
           "$ref": "#/$defs/ServiceRef"
+        }
+      },
+      "type": "object"
+    },
+    "StackUse": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "default": "",
+          "type": "string"
+        },
+        "environment": {
+          "default": "",
+          "type": "string"
+        },
+        "services": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ServiceRef"
+          },
+          "type": "array"
+        },
+        "stack": {
+          "default": "",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"

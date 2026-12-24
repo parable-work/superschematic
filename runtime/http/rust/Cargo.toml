@@ -335,6 +335,10 @@ name = "identity_role_review"
 required-features = ["server", "identity-sqlite"]
 
 [[test]]
+name = "identity_tenancy"
+required-features = ["server", "identity-sqlite"]
+
+[[test]]
 name = "oauth_parity"
 required-features = ["identity"]
 
@@ -402,6 +406,11 @@ required-features = ["server", "sqlite"]
 
 [[test]]
 name = "moderation_postgres"
+required-features = ["server", "postgres"]
+
+# The erasure executor's store (#926) on Postgres.
+[[test]]
+name = "erasure_postgres"
 required-features = ["server", "postgres"]
 
 # Trace export against an OTLP receiver in the test's process (D67).

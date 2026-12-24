@@ -20,6 +20,7 @@ import (
 	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
+	"github.com/parable-work/superschematic/internal/imports"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
@@ -75,6 +76,7 @@ type stackProject struct {
 
 	names    naming.Naming
 	reg      *registry.Registry
+	imports  *importedCatalog
 	services []buildplan.Service
 	// stack is the stack service; its name is the stack's.
 	stack buildplan.Service
@@ -114,9 +116,11 @@ func openStackProject(cmd *cobra.Command, a *app, dir, out, namingPath string) (
 		return nil, fmt.Errorf("stack service directory not found: %s", dir)
 	}
 	p := &stackProject{dir: abs, servicesRoot: filepath.Dir(abs), schemasRoot: filepath.Dir(filepath.Dir(abs))}
-	if p.names, p.reg, err = a.openNaming(namingPath, p.schemasRoot); err != nil {
+	var resolvedImports map[string]*imports.ResolvedImport
+	if p.names, p.reg, resolvedImports, err = a.openNamingWithImports(cmd.Context(), namingPath, p.schemasRoot); err != nil {
 		return nil, err
 	}
+	p.imports = newImportedCatalog(resolvedImports)
 	p.outputRoot = out
 	if p.outputRoot == "" {
 		p.outputRoot = filepath.Join(p.schemasRoot, "dist")

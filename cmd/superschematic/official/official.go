@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 	"github.com/parable-work/superschematic/extensions/embedded"
 	"github.com/parable-work/superschematic/extensions/gcp"
+	"github.com/parable-work/superschematic/extensions/gke"
 	"github.com/parable-work/superschematic/extensions/keyauth"
 	"github.com/parable-work/superschematic/extensions/kubernetes"
 	"github.com/parable-work/superschematic/extensions/lake"
@@ -43,6 +44,7 @@ func Extensions() []registry.Extension {
 		lake.Extension{},
 		oidc.Extension{},
 		kubernetes.Extension{},
+		gke.Extension{},
 		workerd.Extension{},
 		pulumi.Extension{ProviderVersions: map[string]string{
 			"gcp":              gcp.ProviderVersion,

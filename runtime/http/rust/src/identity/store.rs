@@ -53,8 +53,9 @@ pub enum StoreError {
     NotPending,
     /// A proposer tried to approve their own role proposal (#625).
     SelfApproval,
-    /// The login's channel identity is a row of a tenant's table, and the
-    /// task is in no tenant (#923). Nothing was written.
+    /// The login's channel identity, a role grant or a role proposal is a
+    /// row of a tenant's table, and the task is in no tenant (#923).
+    /// Nothing was written.
     NoTenant,
     /// A login the login scalar does not parse, with the scalar's reason,
     /// or one the login field's `Validate` rules refuse (#1035): `scalar`
@@ -281,13 +282,17 @@ pub struct NewUserGrants {
     /// ([`Store::approve_user`]) before they sign in.
     pub pending: bool,
     /// The names of the roles the user is granted with their row, each
-    /// created with no permissions when no role has the name.
+    /// created with no permissions when no role has the name. When role
+    /// grants are a tenant's rows they are the task's tenant's (#923), and
+    /// with none no user is created: [`StoreError::NoTenant`].
     pub roles: Vec<String>,
     /// When no role grant exists yet, makes the user the database's first
     /// administrator, as `identity bootstrap` would: never pending, and
     /// granted the role, created with its permissions when no role has the
     /// name, beside `roles`. Two users created at once make one
-    /// administrator.
+    /// administrator. When role grants are a tenant's rows the user is the
+    /// first of the task's tenant, whatever another's hold, and in no tenant
+    /// is refused as `roles` is.
     pub first: Option<FirstUser>,
     /// The trust the login's email identity is written with (#815), in the
     /// same transaction, when the descriptor names a channel identity table
@@ -578,6 +583,12 @@ pub trait Store: Send + Sync + 'static {
 
     /// Whether the schema has a `UserRole` table. Without one, `user_roles`
     /// answers none and the other role methods [`StoreError::NoRoles`].
+    ///
+    /// When role grants are a tenant's rows (#923), `user_roles`,
+    /// `grant_role` and `revoke_role`, and the roles `get_user`,
+    /// `list_users` and `change_login` answer with, are the task's tenant's,
+    /// and in a task with none are [`StoreError::NoTenant`]. The
+    /// `_in_tenant` methods name the tenant themselves.
     fn has_roles(&self) -> bool;
     /// The roles the user holds, by name.
     async fn user_roles(&self, user_id: &str) -> Result<Vec<Role>, StoreError>;
@@ -608,7 +619,11 @@ pub trait Store: Send + Sync + 'static {
     /// or role that does not exist is [`StoreError::NotFound`].
     async fn revoke_role(&self, user_id: &str, role_id: &str) -> Result<(), StoreError>;
 
-    /// Whether the descriptor names a `UserRoleProposal` table (#625).
+    /// Whether the descriptor names a `UserRoleProposal` table (#625). When
+    /// proposals are a tenant's rows (#923), each method opens, lists and
+    /// decides the task's tenant's alone: another tenant's is
+    /// [`StoreError::NotFound`], and a task with none
+    /// [`StoreError::NoTenant`].
     fn has_role_proposals(&self) -> bool {
         false
     }

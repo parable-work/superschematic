@@ -435,10 +435,11 @@ func TestBootstrapRefuses(t *testing.T) {
 	}
 }
 
-// TestBootstrapOnPostgres runs the bootstrap against the Postgres
-// postgresURLEnv names, in a schema of its own, and signs the user in
-// through the identity runtime.
-func TestBootstrapOnPostgres(t *testing.T) {
+// newPostgres creates the fixture's tables in a schema of its own on the
+// Postgres postgresURLEnv names, and returns the URL that reaches them and
+// the schema. It skips the test when the variable is unset.
+func newPostgres(t *testing.T) (dbURL, schema string) {
+	t.Helper()
 	base := os.Getenv(postgresURLEnv)
 	if base == "" {
 		t.Skipf("%s is unset: the bootstrap runs on SQLite alone", postgresURLEnv)
@@ -456,7 +457,7 @@ func TestBootstrapOnPostgres(t *testing.T) {
 			t.Fatalf("create %s: %v", ext, err)
 		}
 	}
-	schema := fmt.Sprintf("identity_bootstrap_%d", time.Now().UnixNano())
+	schema = fmt.Sprintf("identity_bootstrap_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +470,7 @@ func TestBootstrapOnPostgres(t *testing.T) {
 	query := u.Query()
 	query.Set("search_path", schema+",public")
 	u.RawQuery = query.Encode()
-	dbURL := u.String()
+	dbURL = u.String()
 	db, err := openDatabase(identity.Postgres, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -478,11 +479,149 @@ func TestBootstrapOnPostgres(t *testing.T) {
 		t.Fatalf("apply create.sql: %v", err)
 	}
 	_ = db.Close()
+	return dbURL, schema
+}
 
+// TestBootstrapOnPostgres runs the bootstrap against the Postgres
+// postgresURLEnv names, in a schema of its own, and signs the user in
+// through the identity runtime.
+func TestBootstrapOnPostgres(t *testing.T) {
+	dbURL, _ := newPostgres(t)
 	config, cfg := lowCostConfig(t)
 	invoke(t, adminPassword+"\n", nil, nil, adminArgs(dbURL, config)...).
 		expect(t, exitOK, "created user alice@example.com").noSecret(t, adminPassword)
 	checkAdministrator(t, identity.Postgres, dbURL, cfg)
 	invoke(t, adminPassword+"\n", nil, nil, append(adminArgs(dbURL, config), "--login", "bob@example.com")...).
 		expect(t, exitFailed, "holds a role grant already")
+}
+
+const (
+	alphaTenant = "11111111-1111-4111-8111-111111111111"
+	betaTenant  = "22222222-2222-4222-8222-222222222222"
+	noTenant    = "33333333-3333-4333-8333-333333333333"
+)
+
+// tenantDescriptor is the fixture's descriptor as a schema with a @tenant
+// table has it: the grants are a tenant's rows.
+func tenantDescriptor(t *testing.T) string {
+	return descriptorFile(t, func(d map[string]any) {
+		d["roleGrant"].(map[string]any)["columns"].(map[string]any)["tenant"] = "tenant_id"
+		d["tenancy"] = map[string]any{"tenantTable": "workspace", "tenantKey": "id"}
+	})
+}
+
+const tenantSQLite = `
+DROP INDEX "uq_user_role_grant_user_role";
+CREATE TABLE "workspace" ("id" TEXT PRIMARY KEY);
+INSERT INTO "workspace" ("id") VALUES ('` + alphaTenant + `'), ('` + betaTenant + `');
+ALTER TABLE "user_role_grant" ADD COLUMN "tenant_id" TEXT NOT NULL CHECK ("tenant_id" <> '') DEFAULT '';
+CREATE UNIQUE INDEX "uq_user_role_grant_tenant" ON "user_role_grant" ("tenant_id", "user_id", "role_id");`
+
+const tenantPostgres = `
+DROP INDEX uq_user_role_grant_user_role;
+CREATE TABLE workspace (id UUID PRIMARY KEY);
+INSERT INTO workspace (id) VALUES ('` + alphaTenant + `'), ('` + betaTenant + `');
+ALTER TABLE user_role_grant ADD COLUMN tenant_id UUID NOT NULL REFERENCES workspace(id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX uq_user_role_grant_tenant ON user_role_grant (tenant_id, user_id, role_id);
+ALTER TABLE user_role_grant ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_role_grant FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON user_role_grant
+  USING (current_setting('app.tenant_bypass', true) = 'on' OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+  WITH CHECK (current_setting('app.tenant_bypass', true) = 'on' OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);`
+
+// checkTenantBootstrap: with --tenant bootstrap grants the role in that
+// tenant, once per tenant, and refuses a tenant with no row and a run that
+// names none. query reads the grants past any policy.
+func checkTenantBootstrap(t *testing.T, dbURL string, query *sql.DB) {
+	t.Helper()
+	config, _ := lowCostConfig(t)
+	descriptor := tenantDescriptor(t)
+	run := func(login, role string, extra ...string) invocation {
+		return invoke(t, adminPassword+"\n", nil, nil, append([]string{
+			"bootstrap", "--descriptor", descriptor, "--database-url", dbURL, "--config", config,
+			"--login", login, "--role", role, "--permission", "identity",
+		}, extra...)...)
+	}
+	run("alice@example.com", "admin").expect(t, exitFailed, "a role is granted in a tenant: name its key with --tenant")
+	run("alice@example.com", "admin", "--tenant", noTenant).expect(t, exitFailed, "--tenant "+noTenant+": no tenant has that key")
+	run("alice@example.com", "admin", "--tenant", "acme").expect(t, exitFailed, "--tenant acme: no tenant has that key")
+	run("alice@example.com", "admin", "--tenant", "a b").expect(t, exitUsage, "must not contain whitespace")
+
+	run("alice@example.com", "admin", "--tenant", alphaTenant).
+		expect(t, exitOK, ", who holds role admin in tenant "+alphaTenant+"\n")
+	run("bob@example.com", "second", "--tenant", alphaTenant).
+		expect(t, exitFailed, "tenant "+alphaTenant+" holds a role grant already", "once per tenant")
+	// A role is every tenant's, so the next tenant's takes a name of its own.
+	run("cy@example.com", "admin", "--tenant", betaTenant).expect(t, exitFailed, "a role named admin exists")
+	run("cy@example.com", "beta-admin", "--tenant", betaTenant).
+		expect(t, exitOK, ", who holds role beta-admin in tenant "+betaTenant+"\n")
+
+	rows, err := query.Query(`SELECT CAST(g.tenant_id AS TEXT), CAST(u.email AS TEXT), r.name FROM user_role_grant g JOIN "user" u ON u.id = g.user_id JOIN role r ON r.id = g.role_id ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var tenant, login, role string
+		if err := rows.Scan(&tenant, &login, &role); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, tenant+" "+login+" "+role)
+	}
+	want := []string{alphaTenant + " alice@example.com admin", betaTenant + " cy@example.com beta-admin"}
+	if err := rows.Err(); err != nil || !slices.Equal(got, want) {
+		t.Errorf("the grants are %q (%v), want %q", got, err, want)
+	}
+}
+
+func TestBootstrapInATenantOnSQLite(t *testing.T) {
+	path := newSQLite(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(tenantSQLite); err != nil {
+		t.Fatal(err)
+	}
+	checkTenantBootstrap(t, "sqlite:"+path, db)
+}
+
+// TestBootstrapInATenantOnPostgres runs as a role the grants' policies hold.
+func TestBootstrapInATenantOnPostgres(t *testing.T) {
+	dbURL, schema := newPostgres(t)
+	db, err := openDatabase(identity.Postgres, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	role := schema + "_app"
+	if _, err := db.Exec(tenantPostgres + fmt.Sprintf(`
+CREATE ROLE %[1]s NOSUPERUSER NOBYPASSRLS;
+GRANT USAGE ON SCHEMA %[2]s TO %[1]s;
+GRANT ALL ON ALL TABLES IN SCHEMA %[2]s TO %[1]s;`, role, schema)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec("DROP OWNED BY " + role + "; DROP ROLE " + role) })
+	u, err := url.Parse(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := u.Query()
+	query.Set("role", role)
+	u.RawQuery = query.Encode()
+	checkTenantBootstrap(t, u.String(), db)
+}
+
+// TestBootstrapRefusesATenantWithoutTenancy: a schema whose grants are no
+// tenant's takes no --tenant.
+func TestBootstrapRefusesATenantWithoutTenancy(t *testing.T) {
+	config, _ := lowCostConfig(t)
+	path := newSQLite(t)
+	invoke(t, adminPassword+"\n", nil, nil, append(adminArgs("sqlite:"+path, config), "--tenant", alphaTenant)...).
+		expect(t, exitFailed, "--tenant: the schema has no @tenant table")
+	if users, roles, grants := count(t, path); users+roles+grants != 0 {
+		t.Errorf("a refused bootstrap wrote %d users, %d roles and %d grants", users, roles, grants)
+	}
 }

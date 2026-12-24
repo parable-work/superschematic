@@ -182,6 +182,7 @@ GO_MODULES = [
     "extensions/lake",
     "extensions/oidc",
     "extensions/kubernetes",
+    "extensions/gke",
     "extensions/workerd",
     "extensions/pulumi",
     "cmd/superschematic",
@@ -558,6 +559,18 @@ def sites():
         )
     out.append(
         (
+            ROOT / "extensions" / "gke" / "go.mod",
+            [
+                (go_require_pattern(GO_MODULE), 1),
+                (go_require_pattern(GO_MODULE + "/ir"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/gcp"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
+            ],
+            "gomod",
+        )
+    )
+    out.append(
+        (
             ROOT / "extensions" / "workerd" / "go.mod",
             [
                 (go_require_pattern(GO_MODULE), 1),
@@ -586,6 +599,7 @@ def sites():
                 (go_require_pattern(GO_MODULE), 1),
                 (go_require_pattern(GO_MODULE + "/ir"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/gcp"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/gke"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/cloudflare"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/tailscale"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
@@ -611,6 +625,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/ir"), 1),
                 (go_require_pattern(GO_MODULE + "/cmd/superschematic"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/gcp"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/gke"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/cloudflare"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/tailscale"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),

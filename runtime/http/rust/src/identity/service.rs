@@ -2399,6 +2399,29 @@ impl Service {
         self.user(id).await
     }
 
+    /// The user with the roles they hold in `tenant`, which need not be the
+    /// task's.
+    async fn user_in_tenant(
+        &self,
+        tenant: &crate::tenancy::TenantContext,
+        id: &str,
+    ) -> Result<IdentityUser, ApiError> {
+        let record = self
+            .store
+            .find_credential(id)
+            .await
+            .map_err(|err| store_error(err, "User"))?;
+        let roles = self
+            .store
+            .user_roles_in_tenant(tenant.tenant_id(), id)
+            .await
+            .map_err(store_failure)?;
+        Ok(identity_user(User {
+            roles,
+            ..record.user
+        }))
+    }
+
     async fn user(&self, id: &str) -> Result<IdentityUser, ApiError> {
         self.store
             .get_user(id)
@@ -2598,15 +2621,10 @@ impl Service {
             .map_err(|err| store_error(err, "Role"))
     }
 
-    /// Grants a user a role (`roles.write`). The caller's permissions must
-    /// cover each of the role's. Refused when role review is enabled (use
-    /// [`Service::propose_role_grant`]).
-    pub async fn grant_role(
-        &self,
-        caller: &IdentityPrincipal,
-        user_id: &str,
-        role_id: &str,
-    ) -> Result<IdentityUser, ApiError> {
+    /// Refuses a grant of the role that the caller may not make directly:
+    /// without `roles.write`, when role review is enabled, or of a role with
+    /// a permission they do not hold.
+    async fn check_grant(&self, caller: &IdentityPrincipal, role_id: &str) -> Result<(), ApiError> {
         self.require(caller, PERMISSION_ROLES_WRITE)?;
         if self.role_review.is_some() {
             return Err(forbidden(
@@ -2622,6 +2640,19 @@ impl Service {
         if !missing.is_empty() {
             return Err(not_held(missing));
         }
+        Ok(())
+    }
+
+    /// Grants a user a role (`roles.write`). The caller's permissions must
+    /// cover each of the role's. Refused when role review is enabled (use
+    /// [`Service::propose_role_grant`]).
+    pub async fn grant_role(
+        &self,
+        caller: &IdentityPrincipal,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<IdentityUser, ApiError> {
+        self.check_grant(caller, role_id).await?;
         self.store
             .grant_role(user_id, role_id, self.now())
             .await
@@ -2629,7 +2660,8 @@ impl Service {
         self.user(user_id).await
     }
 
-    /// Grants a role to a user within `tenant` (`roles.write`).
+    /// [`Service::grant_role`] within `tenant`, which need not be the task's.
+    /// It is refused as that is, when role review is enabled included.
     pub async fn grant_role_in_tenant(
         &self,
         caller: &IdentityPrincipal,
@@ -2637,31 +2669,12 @@ impl Service {
         user_id: &str,
         role_id: &str,
     ) -> Result<IdentityUser, ApiError> {
-        self.require(caller, PERMISSION_ROLES_WRITE)?;
-        let role = self
-            .store
-            .get_role(role_id)
-            .await
-            .map_err(|err| store_error(err, "Role"))?;
-        let missing = uncovered(&caller.permissions, &role.permissions);
-        if !missing.is_empty() {
-            return Err(not_held(missing));
-        }
+        self.check_grant(caller, role_id).await?;
         self.store
             .grant_role_in_tenant(tenant.tenant_id(), user_id, role_id, self.now())
             .await
             .map_err(|err| store_error(err, "User or role"))?;
-        let mut user = self
-            .store
-            .get_user(user_id)
-            .await
-            .map_err(|err| store_error(err, "User"))?;
-        user.roles = self
-            .store
-            .user_roles_in_tenant(tenant.tenant_id(), user_id)
-            .await
-            .map_err(store_failure)?;
-        Ok(identity_user(user))
+        self.user_in_tenant(tenant, user_id).await
     }
 
     fn require_role_review(&self, caller: &IdentityPrincipal) -> Result<(), ApiError> {
@@ -2843,17 +2856,7 @@ impl Service {
             .revoke_role_in_tenant(tenant.tenant_id(), user_id, role_id)
             .await
             .map_err(|err| store_error(err, "User or role"))?;
-        let mut user = self
-            .store
-            .get_user(user_id)
-            .await
-            .map_err(|err| store_error(err, "User"))?;
-        user.roles = self
-            .store
-            .user_roles_in_tenant(tenant.tenant_id(), user_id)
-            .await
-            .map_err(store_failure)?;
-        Ok(identity_user(user))
+        self.user_in_tenant(tenant, user_id).await
     }
 
     /// Admits the caller of an API key operation of the session set

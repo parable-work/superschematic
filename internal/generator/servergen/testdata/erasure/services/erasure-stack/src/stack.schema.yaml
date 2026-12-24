@@ -1,0 +1,18 @@
+# fixture-erasure-api on the local target, in the language the test
+# generates it in: its default server builds the erasure service its
+# @erasureOperations routes run, over fixture-erasure-db (#926).
+kind: Stack
+types:
+  Erasure:
+    name: Erasure
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-erasure-api, kind: API }
+      expose:
+        - service: { name: fixture-erasure-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

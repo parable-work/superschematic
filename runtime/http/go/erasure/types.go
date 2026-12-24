@@ -91,6 +91,10 @@ func ToAppError(err error) *apperror.AppError {
 	if err == nil {
 		return nil
 	}
+	var mapped *apperror.AppError
+	if errors.As(err, &mapped) {
+		return mapped
+	}
 	switch {
 	case IsRootFencedError(err):
 		return (&apperror.AppError{

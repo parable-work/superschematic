@@ -35,6 +35,7 @@ type identityBootstrapFlags struct {
 	login       string
 	name        string
 	role        string
+	tenant      string
 	permissions []string
 	config      string
 	noPassword  bool
@@ -70,6 +71,13 @@ administration routes. No one grants what they do not hold, so give the
 role every permission the administrator hands out, the administration
 routes' own among them: identity covers identity.users.read and the rest,
 under the default identity_permission_prefix.
+
+In a schema with a @tenant table a role is granted in a tenant, so
+--tenant is required: the key of the tenant's row, as the database holds
+it. The row must exist. bootstrap then runs once per tenant. Users and
+roles are every tenant's, so each run takes a --login and a --role no
+earlier one made. It adds no @tenantMembers row: in a schema with that
+table, add the administrator's before they sign in to the tenant.
 
 The tables are those of the DB service at <db-service-dir>, whose schema
 has the User and UserRole traits. It loads as build loads it, and its
@@ -113,6 +121,7 @@ Examples:
   superschematic identity bootstrap ./schemas/services/shop-db --login admin@example.com --permission identity --permission orders
   printf '%s\n' "$ADMIN_PASSWORD" | superschematic identity bootstrap ./schemas/services/shop-db --database-url "$SHOP_DB_URL" --login admin@example.com --name "Shop Admin" --role owner --permission identity
   superschematic identity bootstrap ./schemas/services/shop-db --login admin@example.com --permission identity --no-password
+  superschematic identity bootstrap ./schemas/services/saas-db --tenant 7f9c24e8-3b12-4c1a-9d57-0a6e5b8f2d31 --login admin@example.com --permission identity
   superschematic identity bootstrap --descriptor ./schemas/dist/types/go/shop-db/identity/shop-db.json --database-url sqlite:./shop.db --login admin@example.com --permission identity`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -125,6 +134,7 @@ Examples:
 	cmd.Flags().StringVar(&flags.login, "login", "", "the administrator's login, a value of the User table's login scalar (required)")
 	cmd.Flags().StringVar(&flags.name, "name", "", "the administrator's display name (default the login), for a User table that names a name field")
 	cmd.Flags().StringVar(&flags.role, "role", "admin", "the name of the role the administrator holds")
+	cmd.Flags().StringVar(&flags.tenant, "tenant", "", "the key of the tenant the role is granted in, required for a schema with a @tenant table")
 	cmd.Flags().StringArrayVar(&flags.permissions, "permission", nil, "a permission the role carries, such as identity or orders.read (repeatable; at least one)")
 	cmd.Flags().StringVar(&flags.config, "config", "", "an identity config JSON file whose password.argon2 sets the hash's cost (default the runtime's)")
 	cmd.Flags().BoolVar(&flags.noPassword, "no-password", false, "create the administrator with no password, for APIs with @userSessions({ passwords: false })")
@@ -212,6 +222,7 @@ func bootstrapRunnerArgs(cmd *cobra.Command, flags *identityBootstrapFlags, desc
 		{"login", flags.login},
 		{"name", flags.name},
 		{"role", flags.role},
+		{"tenant", flags.tenant},
 		{"config", flags.config},
 	} {
 		if cmd.Flags().Changed(f.name) {
