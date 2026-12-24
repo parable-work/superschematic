@@ -372,7 +372,7 @@ fn a_lookup_reads_as_its_caller_by_the_route_and_by_the_tool() {
     assert_eq!(namespace, "east");
     assert_eq!(answer, Answer::Row, "a row, with its entity tag");
     assert_eq!(
-        request,
+        *request,
         lookup("Model", json!({"source": "crm", "externalId": 42}))
     );
     for (query, detail) in [

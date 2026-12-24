@@ -574,7 +574,7 @@ fn the_route_reads_a_batchs_items_as_the_requests_they_are() {
     };
     assert_eq!(namespace, "east");
     assert_eq!(
-        request,
+        *request,
         batch(vec![
             Request::Create {
                 type_name: "Task".into(),

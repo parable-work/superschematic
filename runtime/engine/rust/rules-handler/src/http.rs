@@ -131,7 +131,7 @@ pub enum Routed {
     /// A request of the handler, its namespace, and how its answer is written.
     Handle {
         namespace: String,
-        request: Request,
+        request: Box<Request>,
         answer: Answer,
     },
     /// The event queue's read ([`crate::events::EventsQuery`]).
@@ -765,7 +765,7 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
     let handle = |request: Request, answer: Answer| {
         Ok(Routed::Handle {
             namespace: namespace.clone(),
-            request,
+            request: Box::new(request),
             answer,
         })
     };
@@ -1072,23 +1072,47 @@ mod tests {
         )
     }
 
+    fn get_handle(path: &str) -> (String, Request, Answer) {
+        let Routed::Handle {
+            namespace,
+            request,
+            answer,
+        } = get(path, "")
+        else {
+            panic!("expected Routed::Handle for {path}");
+        };
+        (namespace, *request, answer)
+    }
+
     #[test]
     fn a_path_routes_to_its_request_across_valid_namespaces_and_rejects_invalid() {
-        assert!(matches!(
-            get("/namespaces/default/schemas/Order/instances/o%3A1", ""),
-            Routed::Handle { namespace, request: Request::Get { id, .. }, answer: Answer::Row }
-                if namespace == "default" && id == "o:1"
-        ));
-        assert!(matches!(
-            get("/namespaces/east/schemas", ""),
-            Routed::Handle { namespace, request: Request::Types, answer: Answer::Data }
-                if namespace == "east"
-        ));
-        assert!(matches!(
-            get("/namespaces/tenant-a/schemas/Order", ""),
-            Routed::Handle { namespace, request: Request::Describe { type_name }, answer: Answer::Schema { namespace: answer_ns } }
-                if namespace == "tenant-a" && type_name == "Order" && answer_ns == "tenant-a"
-        ));
+        assert_eq!(
+            get_handle("/namespaces/default/schemas/Order/instances/o%3A1"),
+            (
+                "default".into(),
+                Request::Get {
+                    type_name: "Order".into(),
+                    id: "o:1".into(),
+                },
+                Answer::Row,
+            )
+        );
+        assert_eq!(
+            get_handle("/namespaces/east/schemas"),
+            ("east".into(), Request::Types, Answer::Data)
+        );
+        assert_eq!(
+            get_handle("/namespaces/tenant-a/schemas/Order"),
+            (
+                "tenant-a".into(),
+                Request::Describe {
+                    type_name: "Order".into(),
+                },
+                Answer::Schema {
+                    namespace: "tenant-a".into(),
+                },
+            )
+        );
         assert!(matches!(
             get("/namespaces/tenant-a/events", ""),
             Routed::Events(query) if query.namespace == "tenant-a"
@@ -1123,20 +1147,19 @@ mod tests {
 
     #[test]
     fn a_lists_query_carries_where_brackets_sort_limit_and_cursor() {
-        let Routed::Handle {
-            request:
-                Request::List {
-                    filter,
-                    sort,
-                    limit,
-                    cursor,
-                    ..
-                },
-            ..
-        } = get(
+        let Routed::Handle { request, .. } = get(
             "/namespaces/default/schemas/Task/instances",
             "where=%7B%22title%22%3A%7B%22eq%22%3A%22a%22%7D%7D&filter[estimate][gte]=2&filter[status]=todo&filter[kind][in]=a,%20b&sort=-estimate,title&limit=5&cursor=c1",
-        )
+        ) else {
+            panic!("a list");
+        };
+        let Request::List {
+            filter,
+            sort,
+            limit,
+            cursor,
+            ..
+        } = *request
         else {
             panic!("a list");
         };
