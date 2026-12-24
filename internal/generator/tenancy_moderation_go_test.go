@@ -34,7 +34,7 @@ func TestGoTenantScopedModerationEndToEnd(t *testing.T) {
 		t.Skip("set " + behaviorServerDatabaseEnv + " to run the Go moderation of a tenant's rows against Postgres")
 	}
 	outputRoot := testpaths.TempDir(t)
-	schema, cfg, err := loader.LoadServiceWithConfig(writeTenantRequestsDB(t))
+	schema, cfg, err := loader.LoadServiceWithConfig(writeTenantDB(t, tenantRequestsDB, tenantRequestsConfig, tenantRequestsSchema))
 	if err != nil {
 		t.Fatalf("load %s: %v", tenantRequestsDB, err)
 	}

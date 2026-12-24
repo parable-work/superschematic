@@ -376,6 +376,12 @@ type TypeDef struct {
 	// not declare. Nil for every other type. See [AgentsDef].
 	Agents *AgentsDef `json:"agents,omitempty" yaml:"agents,omitempty"`
 
+	// Imports marks a DB class that is one of the tables importers keep
+	// (@imports("runs"), @imports("lines") or @queue() @imports("work"),
+	// #820). The loader fills its fields and indexes. Nil for every other
+	// type. See [ImportsDef].
+	Imports *ImportsDef `json:"imports,omitempty" yaml:"imports,omitempty"`
+
 	// MCPTasks marks a DB class that is one of the MCP Tasks extension's
 	// backing tables (@mcpTasks("tasks") or @queue() @mcpTasks("work"),
 	// SEP-2663). The loader fills its fields and indexes. Nil for every other type.
@@ -930,6 +936,12 @@ type FieldDef struct {
 	// authored operation. The data forms have no key for it. See
 	// [ExportOperation].
 	ExportOperation *ExportOperation `json:"exportOperation,omitempty" yaml:"exportOperation,omitempty" jsonschema:"-"`
+
+	// ImportOperation marks an operation the loader added for an @importer
+	// class (#820) that no table operation serves: a server routes it to the
+	// runtime's importer. Nil for every authored operation. The data forms
+	// have no key for it. See [ImportOperation].
+	ImportOperation *ImportOperation `json:"importOperation,omitempty" yaml:"importOperation,omitempty" jsonschema:"-"`
 
 	// HTTPMethod is the explicit HTTP method for operation fields
 	// ("GET", "POST", "PUT", "PATCH", "DELETE"). There is no

@@ -15,7 +15,7 @@
     "@people/people-api-types": "workspace:*",
     "@people/people-db-types": "workspace:*",
     "@superschematic/http-runtime": "*",
-    "hono": "4.13.8"
+    "hono": "4.13.26"
   },
   "devDependencies": {
     "@types/bun": "1.4.0",

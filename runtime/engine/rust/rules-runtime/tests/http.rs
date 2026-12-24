@@ -1210,3 +1210,174 @@ async fn runtime_axum_router_isolates_multiple_namespaces_over_http_and_mcp() {
         "Scoped via MCP"
     );
 }
+
+/// The server asks the bucket with the runtime free: another request is
+/// answered while an upload's bytes are read, and an audience it narrows
+/// holds the upload once they are.
+#[cfg(feature = "server")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_is_asked_while_the_runtime_serves() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use superschematic_rules_runtime::{server, Publish};
+    use tower::ServiceExt;
+
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let bucket = common::bucket::MemoryBucket::shared();
+    let mut runtime = Runtime::open(file("server-bucket"))
+        .expect("sqlite opens")
+        .with_binaries(binaries)
+        .with_bucket(bucket.clone());
+    let field = |name: &str, of: &str| json!({"name": name, "typeRef": {"name": of}});
+    let page = json!({
+        "Released": {"name": "Released", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+        "Page": {"name": "Page", "role": "DBTable", "audience": {"owner": "owner", "levels": ["read", "edit"]},
+            "attachments": {"released": "Released"},
+            "fields": [common::key(), field("owner", "Identity.UUID"), field("title", "string")]}
+    });
+    runtime
+        .publish(&Publish::of(vec![common::document(page)]))
+        .expect("a publish");
+    let (owner, editor) = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+    );
+    let options = server::Options::new(server::dev_callers(None));
+    let app = server::router(Arc::new(Mutex::new(runtime)), options);
+    let send = |by: &str, method: &str, path: &str, body: Value| {
+        let app = app.clone();
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("/namespaces/default/schemas/Page/instances{path}"))
+            .header(server::SUBJECT_HEADER, by)
+            .header(
+                "content-type",
+                if method == "PATCH" { MERGE_PATCH } else { JSON },
+            )
+            .body(Body::from(body.to_string()))
+            .expect("a request");
+        async move {
+            let answer = app.oneshot(request).await.expect("an answer");
+            let status = answer.status().as_u16();
+            let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .expect("a body");
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).expect("JSON")["data"].clone(),
+            )
+        }
+    };
+    let made =
+        json!({"title": "Plans", "owner": owner, "audience": "named", "audienceEdit": [editor]});
+    let (status, page) = send(owner, "POST", "", json!({"data": made})).await;
+    assert!(status < 300, "{status} {page}");
+    let id = page["id"].as_str().expect("a key").to_owned();
+    let mut files = Vec::new();
+    for name in ["one.txt", "two.txt"] {
+        let declared = json!({"name": name, "mediaType": "text/plain", "size": 5,
+            "sha256": common::bucket::sha256(b"Bytes")});
+        let (status, begun) = send(editor, "POST", &format!("/{id}/files"), declared).await;
+        assert_eq!(status, 200, "{begun}");
+        bucket.upload(&begun["upload"], b"Bytes");
+        files.push(
+            begun["attachment"]["id"]
+                .as_str()
+                .expect("an id")
+                .to_owned(),
+        );
+    }
+    let complete = |file: &str| {
+        send(
+            editor,
+            "POST",
+            &format!("/{id}/files/{file}/complete"),
+            Value::Null,
+        )
+    };
+    let (status, ready) = complete(&files[0]).await;
+    assert_eq!((status, &ready["state"]), (200, &json!("ready")));
+
+    let reads = bucket.asked().1;
+    bucket.hold_reads();
+    let completing = tokio::spawn(complete(&files[1]));
+    while bucket.asked().1 == reads {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let narrows = send(
+        owner,
+        "PATCH",
+        &format!("/{id}"),
+        json!({"audienceEdit": []}),
+    );
+    let (status, _) = tokio::time::timeout(Duration::from_secs(10), narrows)
+        .await
+        .expect("answered while the bucket is read");
+    assert_eq!(status, 200);
+    bucket.open_reads();
+    assert_eq!(completing.await.expect("an answer").0, 404);
+    let (_, listed) = send(owner, "GET", &format!("/{id}/files"), Value::Null).await;
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+}
+
+/// A search, a reference and a file are of their namespace's rows alone,
+/// though two namespaces share a bucket.
+#[test]
+fn row_features_keep_to_their_namespace() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let bucket = common::bucket::MemoryBucket::shared();
+    let mut runtime = Runtime::open(file("row-features-ns"))
+        .expect("sqlite opens")
+        .with_binaries(binaries)
+        .with_bucket(bucket.clone());
+    let queue =
+        |name: &str| json!({"name": name, "role": "EmbeddedStruct", "queue": {}, "fields": []});
+    let types = json!({
+        "Released": queue("Released"), "Cleared": queue("Cleared"), "Indexing": queue("Indexing"),
+        "Page": {"name": "Page", "role": "DBTable",
+            "attachments": {"released": "Released"}, "rowReferences": {"cleared": "Cleared"},
+            "searchable": {"title": "title", "queue": "Indexing"},
+            "fields": [common::key(), {"name": "title", "typeRef": {"name": "string"}}]}
+    });
+    let me = Caller::new("me", Vec::<String>::new());
+    let mut send = |namespace: &str, method: &str, path: &str, body: Option<Value>| {
+        let body = body.map(|body| (JSON, body));
+        let answer = call_in(&mut runtime, namespace, Some(&me), method, path, body, &[]);
+        (answer.status, answer.json())
+    };
+    let mut pages = Vec::new();
+    for namespace in ["one", "two"] {
+        let publishes = json!({"documents": [common::document(types.clone())]});
+        let (status, said) = send(namespace, "POST", "/publish", Some(publishes));
+        assert_eq!(status, 200, "{said}");
+        let made = json!({"data": {"title": format!("Oak of {namespace}")}});
+        let (_, page) = send(namespace, "POST", "/schemas/Page/instances", Some(made));
+        pages.push(page["data"]["id"].as_str().expect("a key").to_owned());
+    }
+    let of = |id: &str, path: &str| format!("/schemas/Page/instances/{id}/{path}");
+    let declared = json!({"name": "a.txt", "mediaType": "text/plain", "size": 1,
+        "sha256": common::bucket::sha256(b"a")});
+    let (_, begun) = send("one", "POST", &of(&pages[0], "files"), Some(declared));
+    let begun = &begun["data"];
+    bucket.upload(&begun["upload"], b"a");
+    let file = begun["attachment"]["id"].as_str().expect("an id");
+    let completes = of(&pages[0], &format!("files/{file}/complete"));
+    assert_eq!(send("two", "POST", &completes, None).0, 404);
+    assert_eq!(send("one", "POST", &completes, None).0, 200);
+    assert_eq!(send("two", "GET", &of(&pages[0], "files"), None).0, 404);
+    let under = of(&pages[1], &format!("files/{file}"));
+    assert_eq!(send("two", "GET", &under, None).0, 404);
+
+    let across = json!({"to": {"table": "Page", "key": pages[0]}});
+    let points = of(&pages[1], "references");
+    assert_eq!(send("two", "POST", &points, Some(across)).0, 404);
+    let (_, found) = send("two", "GET", "/search?q=oak", None);
+    assert_eq!(found["data"]["total"], 1, "{found}");
+    assert_eq!(found["data"]["items"][0]["key"], json!(pages[1]));
+}

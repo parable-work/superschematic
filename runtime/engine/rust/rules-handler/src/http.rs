@@ -356,7 +356,9 @@ fn body(request: &HttpRequest, request_id: &str) -> Result<Option<Value>, HttpRe
     }
 }
 
-fn required_body(
+/// A request's JSON body, or the problem of one with none or of another
+/// media type.
+pub fn required_body(
     request: &HttpRequest,
     media: &str,
     request_id: &str,

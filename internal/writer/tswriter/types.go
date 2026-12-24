@@ -271,6 +271,9 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		// fields the loader adds again on reading it back.
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("agents"), quote(def.Agents.Part))
 	}
+	if def.Imports != nil {
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("imports"), quote(def.Imports.Part))
+	}
 	if def.MCPTasks != nil {
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("mcpTasks"), quote(def.MCPTasks.Part))
 	}

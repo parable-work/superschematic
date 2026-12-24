@@ -41,6 +41,8 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/graphops"
 	"github.com/parable-work/superschematic/internal/loader/idempotency"
 	"github.com/parable-work/superschematic/internal/loader/identity"
+	"github.com/parable-work/superschematic/internal/loader/importops"
+	"github.com/parable-work/superschematic/internal/loader/imports"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
 	"github.com/parable-work/superschematic/internal/loader/mcpevents"
 	"github.com/parable-work/superschematic/internal/loader/mcptasks"
@@ -646,6 +648,10 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 			required = true
 		}
 	}
+	if len(schema.Importers()) > 0 {
+		why = "whose tables its @importer classes write"
+		required = true
+	}
 	if schema.HasTableOperations() {
 		why = "whose tables its @tableOperation operations read and write"
 		required = true
@@ -1151,6 +1157,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	agents.ExpandExternal(vin.ExternalTypes)
 	mcptasks.ExpandExternal(vin.ExternalTypes)
 	mcpevents.ExpandExternal(vin.ExternalTypes)
+	imports.ExpandExternal(vin.ExternalTypes)
 	erasure.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns
 	// before the pass, which checks it as any other table (D140).
@@ -1321,6 +1328,20 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
+	// The routes of an @importer class (#820) join it with the types they take
+	// and answer with, before the export its lines' list declares. The data
+	// formats have no types of another service, and the views the routes
+	// answer with are of tables their document need not import.
+	if vin.ExternalTypes == nil && len(schema.Importers()) > 0 {
+		vin.ExternalTypes = map[string]*ir.TypeDef{}
+	}
+	if err := verify.CheckImporters(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else if added := importops.Expand(schema, vin.Database, vin.ExternalTypes, reg); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
 	// A batch of an update, a delete or a behavior's operation (#819) and
 	// an export of a list (#820) join the set that declares them, once the
 	// behavior sets hold theirs, so each meets every check an authored
@@ -1406,6 +1427,13 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 		}
 	}
 	if added := mcpevents.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
+	// Declared importers (#820): the fields of a database's @imports classes
+	// join them before the pass, so it reads them as their own.
+	if added := imports.Expand(schema); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}

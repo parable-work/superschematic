@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use backend::{answer, in_tx, rows_of, Backend};
+use backend::{answer, in_tx, rows_of, scoped, system, Backend};
 use runtime::access::IssueGrant;
 use runtime::orm::agents::{
     params_hash, AgentRunRequest, AgentSandboxTool, AgentTool, AgentToolContext, AgentToolRun,
@@ -46,6 +46,7 @@ use runtime::providers::{
     SandboxToolHandler, SecretValue, SendResult,
 };
 use runtime::queue::QueueDefinition;
+use runtime::tenancy::{tenant_layer, TenantResolutionConfig};
 use runtime::{BoxError, Principal, PrincipalKind};
 use serde_json::{json, Map, Value};
 
@@ -416,6 +417,29 @@ fn tool(description: &str, required: &[&str], class: OperationClass, run: Arc<dy
     AgentTool::new(description, json!({ "type": "object", "required": required, "properties": properties }), class, run)
 }
 
+/// The generated repositories of a database with no tenant's table, which
+/// have no `with_tenant` of their own: theirs comes before this one.
+#[allow(dead_code)]
+trait NoTenant: Sized {
+    fn with_tenant(self, _tenant: runtime::tenancy::TenantContext) -> Self {
+        self
+    }
+}
+
+impl<C> NoTenant for types::orm::postgres::Repositories<'_, C> {}
+
+impl NoTenant for types::orm::sqlite::Repositories<'_> {}
+
+/// The routes, whose calls run in the tenant the cases do, where there is
+/// one, as a server's tenant layer has them.
+fn routed(router: axum::Router) -> axum::Router {
+    let Some(tenant) = backend::tenant() else {
+        return router;
+    };
+    let hosts = std::collections::HashMap::from([("127.0.0.1".to_owned(), tenant.tenant_id().to_owned())]);
+    router.layer(tenant_layer(TenantResolutionConfig::host(Arc::new(hosts))))
+}
+
 struct Ids {
     a: String,
     b: String,
@@ -560,13 +584,13 @@ async fn world() -> World {
     assert!(agents.set_inbound(inbound.clone()));
     let router = agents.routes(None);
     let server = tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
+        axum::serve(listener, routed(router)).await.unwrap();
     });
 
     let mut client = store.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
     let (ann, boss) = {
-        let r = tx.db().repositories(store.definition().unwrap()).unwrap().as_system().with_rules_of(&store);
+        let r = system(tx.db(), &store);
         let create = async |table: &str, row: Value| text(&r.table(table).unwrap().create_one(&values(row)).await.unwrap(), "id");
         let ann = create("Account", json!({ "email": "ann@example.test" })).await;
         let boss = create("Account", json!({ "email": "boss@example.test" })).await;
@@ -609,7 +633,7 @@ async fn world() -> World {
     let mut client = store.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
     let ids = {
-        let r = tx.db().repositories(store.definition().unwrap()).unwrap().as_system().with_rules_of(&store);
+        let r = system(tx.db(), &store);
         let create = async |table: &str, row: Value| text(&r.table(table).unwrap().create_one(&values(row)).await.unwrap(), "id");
         let a = create("Task", json!({ "title": "Pump overhaul", "details": "replace the pump seal", "state": "open", "createdAt": "2026-11-26T12:00:00Z" })).await;
         let b = create("Task", json!({ "title": "Pump spare", "details": "a pump in storage", "state": "open", "createdAt": "2026-11-26T12:00:00Z" })).await;
@@ -648,8 +672,8 @@ impl World {
     async fn index_all(&self) {
         let definition = self.store.definition().unwrap();
         match &self.backend {
-            Backend::Postgres { pool, .. } => loop {
-                let mut client = pool.get().await.unwrap();
+            Backend::Postgres { owner, .. } => loop {
+                let mut client = owner.get().await.unwrap();
                 let rows = client
                     .query(
                         "DELETE FROM search_indexing_queue WHERE id IN (SELECT id FROM search_indexing_queue WHERE state = 'ready' LIMIT 100) RETURNING source_table, source_key::text",
@@ -751,10 +775,11 @@ impl World {
     /// The newest run of an agent.
     async fn run_of(&self, agent: &str) -> Values {
         let id = self.agent_id(agent).await;
-        let client = self.store.client().await.unwrap();
-        let repos = client.db().repositories(self.store.definition().unwrap()).unwrap().as_system();
         let options = FindOptions { order_by: vec![OrderBy::desc("createdAt")], limit: Some(1), ..FindOptions::default() };
-        repos.table("AgentRun").unwrap().find_many(Some(&values(json!({ "agent": { "eq": id } }))), &options).await.unwrap().rows.remove(0)
+        in_tx(&self.store, async |repos| {
+            repos.table("AgentRun").unwrap().find_many(Some(&values(json!({ "agent": { "eq": id } }))), &options).await.unwrap().rows.remove(0)
+        })
+        .await
     }
 
     fn token(&self, run: &str) -> String {
@@ -959,7 +984,10 @@ async fn a_scheduled_run_reads_only_its_target() {
             Backend::Postgres { pool, .. } => {
                 let mut client = pool.get().await.unwrap();
                 let tx = client.transaction().await.unwrap();
-                let repos = types::orm::postgres::Repositories::new(&tx).unwrap().as_system();
+                let mut repos = types::orm::postgres::Repositories::new(&tx).unwrap().as_system();
+                if let Some(tenant) = backend::tenant() {
+                    repos = repos.with_tenant(tenant);
+                }
                 let run = repos.task().unwrap().run_deadline(&claimed.message, Some(claim)).await.unwrap();
                 drop(repos);
                 tx.commit().await.unwrap();
@@ -967,7 +995,10 @@ async fn a_scheduled_run_reads_only_its_target() {
             }
             Backend::Sqlite { database, .. } => database
                 .write(|conn| {
-                    let repos = types::orm::sqlite::Repositories::new(conn)?.as_system();
+                    let mut repos = types::orm::sqlite::Repositories::new(conn)?.as_system();
+                    if let Some(tenant) = backend::tenant() {
+                        repos = repos.with_tenant(tenant);
+                    }
                     repos.task()?.run_deadline(&claimed.message, Some(claim))
                 })
                 .unwrap(),
@@ -1035,12 +1066,9 @@ async fn a_scheduled_run_reads_only_its_target() {
     let entries = w.transcript(&id).await;
     assert!(entries.iter().any(|e| e["kind"] == "call" && e["tool"] == "search" && e["outcome"] == "done"), "{entries:?}");
     // The run is on the timeline of the row that started it.
-    let client = w.store.client().await.unwrap();
-    let repos = client.db().repositories(w.store.definition().unwrap()).unwrap().as_system();
-    let backlinks = repos.references().unwrap().referenced_by(&RowRef::new("Task", a.clone()), None).await.unwrap();
+    let task = RowRef::new("Task", a.clone());
+    let backlinks = in_tx(&w.store, async |repos| repos.references().unwrap().referenced_by(&task, None).await.unwrap()).await;
     assert!(backlinks.items.iter().any(|l| l.table == "AgentRun" && l.key == id), "{backlinks:?}");
-    drop(repos);
-    drop(client);
     // The run ends with its instance, and its token with it.
     w.watch().await;
     let done = w.run(&id).await;
@@ -1473,8 +1501,8 @@ async fn a_partys_run_keeps_to_its_grants_paths_and_an_entered_sender_asks() {
     // The paths end with the grant: the tenant's grant revoked, the run
     // reaches no note.
     {
-        let client = w.store.client().await.unwrap();
-        client.db().revoke_grant(w.store.definition().unwrap(), &grant, SystemTime::now()).await.unwrap();
+        let definition = w.store.definition().unwrap();
+        in_tx(&w.store, async |repos| repos.db().revoke_grant(definition, &grant, SystemTime::now()).await.unwrap()).await;
     }
     assert_eq!(w.mcp(&verified, "read_note", json!({ "key": note_a })).await.2["status"], json!(404));
 
@@ -1520,7 +1548,7 @@ async fn an_unanswered_question_makes_a_follow_up_row() {
             let mut client = store.client().await.unwrap();
             let tx = client.transaction().await.unwrap();
             let listed = {
-                let repos = tx.db().repositories(store.definition().unwrap()).unwrap().as_system().with_rules_of(&store);
+                let repos = system(tx.db(), &store);
                 repos.table("Task").unwrap().operation("comments", "listMessages", &json!(a), &json!({}), &WriteOptions::default()).await.unwrap()
             };
             tx.commit().await.unwrap();
@@ -1549,6 +1577,7 @@ async fn an_unanswered_question_makes_a_follow_up_row() {
                 .acting(Some(w.ids.ann.clone()))
                 .with_caller(runtime::orm::Caller { subject: w.ids.ann.clone(), ..runtime::orm::Caller::default() })
                 .with_rules_of(&w.store);
+            let repos = backend::kept(repos);
             repos.table("Task").unwrap().operation("comments", "post", &json!(a), &json!({ "body": "Tuesday", "thread": asked["id"] }), &WriteOptions::default()).await.unwrap();
         }
         tx.commit().await.unwrap();
@@ -1626,6 +1655,10 @@ async fn administering_agents_is_permissions() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_runs_end_to_end() {
+    scoped(cases()).await;
+}
+
+async fn cases() {
     a_scheduled_run_reads_only_its_target().await;
     a_runs_search_keeps_to_its_scope().await;
     each_turn_replays_its_earlier_completions().await;

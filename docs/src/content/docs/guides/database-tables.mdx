@@ -699,6 +699,10 @@ Cron firing, within about a minute, since a trigger's enqueue sends no
 wake. Access never waits on the queue. `reindexSearch(orm)` builds every
 row's index row, once, for a table made `@searchable` with rows in it.
 
+[Runtime mode](/superschematic/guides/runtime-mode/#search) serves the
+same search over the types it publishes, from the `search` route and tool,
+and indexes the rows of a table that becomes searchable by itself.
+
 ### Searching
 
 ```ts
@@ -1916,6 +1920,10 @@ holder and a row it points at, a cleared message may name the holder
 the same statement deleted, which its worker finds gone. Go's and
 Rust's repositories on SQLite read and write both sub-tables
 ([Go on SQLite](#go-on-sqlite); Rust's below, #611).
+
+[Runtime mode](/superschematic/guides/runtime-mode/#references-and-files)
+serves both over the types it publishes, as routes and requests, with the
+files in the bucket its host passes in.
 
 ### References and backlinks
 

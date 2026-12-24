@@ -1,0 +1,36 @@
+{
+  "about": "What a search of fixture-search-db answers alike in a compiled server and in runtime mode (#1325): testdata/search_rust.rs and testdata/search_rust_sqlite.rs ask the generated Rust repositories, and runtime/engine/rust/rules-runtime's tests/common/search.rs runtime mode, on Postgres and on SQLite. A row is written as its writer, a caller by its name or the system, and `$name` is a caller's id or a row's key. A search answers the table, the key and the text that matched of each hit in its order, or in any order where `anyOrder` says so, with the total, and `more` where rows follow the page. A refused search is none a server can answer",
+  "callers": {"owner": 161, "named": 162, "stranger": 163},
+  "rows": [
+    {"as": "owner", "name": "closed", "table": "Folder", "row": {"name": "Teak private", "owner": "$owner", "audience": "private"}},
+    {"as": "owner", "name": "open", "table": "Folder", "row": {"name": "Teak shared", "owner": "$owner"}},
+    {"as": "owner", "name": "among", "table": "Folder", "row": {"name": "Between two", "owner": "$owner", "audience": "named", "audienceNamed": ["$named"]}},
+    {"as": "owner", "name": "inClosed", "table": "Document", "row": {"folderId": "$closed", "title": "Teak plan", "text": "The plan in brief."}},
+    {"as": "owner", "name": "inOpen", "table": "Document", "row": {"folderId": "$open", "title": "Memo", "text": "A teak desk for the hall."}},
+    {"as": "owner", "name": "inAmong", "table": "Document", "row": {"folderId": "$among", "title": "Letter", "text": "Two teak chairs."}},
+    {"as": "system", "name": "idea", "table": "Note", "row": {"project": "p1", "title": "Teak idea", "text": "Oil it twice."}},
+    {"as": "system", "name": "pine", "table": "Note", "row": {"project": "p2", "title": "Pine idea", "text": "A teak stain on pine."}},
+    {"as": "system", "name": "gone", "table": "Note", "row": {"project": "p1", "title": "Teak draft", "text": "Gone soon."}, "deleted": true}
+  ],
+  "searches": [
+    {"name": "a caller finds the rows it may read, and the total counts no other", "as": "stranger", "request": {"q": "teak", "tables": ["Folder", "Document"]},
+      "found": [["Folder", "$open", "title"], ["Document", "$inOpen", "body"]], "total": 2},
+    {"name": "a row that names the caller is found, and one that inherits it", "as": "named", "request": {"q": "teak", "tables": ["Document"]},
+      "found": [["Document", "$inAmong", "body"], ["Document", "$inOpen", "body"]], "total": 2, "anyOrder": true},
+    {"name": "its owner finds its own", "as": "owner", "request": {"q": "teak plan"},
+      "found": [["Document", "$inClosed", "title"]], "total": 1},
+    {"name": "another caller does not", "as": "stranger", "request": {"q": "teak plan"}, "found": [], "total": 0},
+    {"name": "a page holds its part and the whole total", "as": "owner", "request": {"q": "teak", "tables": ["Document"], "limit": 1},
+      "found": [["Document", "$inClosed", "title"]], "total": 3, "more": true},
+    {"name": "a scope narrows, and a deleted row is found by no one", "as": "stranger", "request": {"q": "teak", "scope": ["p1"]},
+      "found": [["Note", "$idea", "title"]], "total": 1},
+    {"name": "a phrase, a prefix and an excluded term", "as": "stranger", "request": {"q": "\"teak stain\" pin* -oil"},
+      "found": [["Note", "$pine", "body"]], "total": 1},
+    {"name": "no words find nothing", "as": "owner", "request": {"q": "  "}, "found": [], "total": 0}
+  ],
+  "refused": [
+    {"name": "a table that is not searchable", "as": "owner", "request": {"q": "teak", "tables": ["Account"]}},
+    {"name": "a page past what a search answers", "as": "owner", "request": {"q": "teak", "limit": 101}},
+    {"name": "an offset past it", "as": "owner", "request": {"q": "teak", "offset": 10001}}
+  ]
+}

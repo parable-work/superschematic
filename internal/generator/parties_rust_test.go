@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -52,11 +53,31 @@ var storeBackendRust string
 // without dsn. env is given to both.
 func rustRuntimeCrate(t *testing.T, cargo, db, name, manifest, source, dsn string, env ...string) (onSQLite, onPostgres string) {
 	t.Helper()
+	run := writeRustRuntimeCrate(t, cargo, db, name, manifest, source, nil, "", env...)
+	run(nil, "clippy", "--quiet", "--all-targets", "--", "-D", "warnings")
+	onSQLite = run([]string{"RUST_E2E_STORE=sqlite"}, "test", "--quiet", "--", "--nocapture")
+	if dsn != "" {
+		onPostgres = run([]string{"RUST_E2E_STORE=postgres", "RUST_E2E_DATABASE_URL=" + dsn}, "test", "--quiet", "--", "--nocapture")
+	} else {
+		t.Log("set " + behaviorServerDatabaseEnv + " to run the cases on Postgres too and hold the two runs' answers equal")
+	}
+	return onSQLite, onPostgres
+}
+
+// writeRustRuntimeCrate writes rustRuntimeCrate's test crate, of db's
+// schema as edit leaves it where it is set, and answers what runs cargo in
+// it: with extra beside env as its environment, and target, or a directory
+// of the test's own, as its target directory.
+func writeRustRuntimeCrate(t *testing.T, cargo, db, name, manifest, source string, edit func(*ir.Schema), target string, env ...string) func(extra []string, args ...string) string {
+	t.Helper()
 	paths := testpaths.Local(t)
 	outputRoot := testpaths.TempDir(t)
 	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, db))
 	if err != nil {
 		t.Fatalf("load %s: %v", db, err)
+	}
+	if edit != nil {
+		edit(schema)
 	}
 	types, _ := cfg.Outputs["types"].(map[string]any)
 	if types == nil {
@@ -107,11 +128,12 @@ func rustRuntimeCrate(t *testing.T, cargo, db, name, manifest, source, dsn strin
 	if keep := os.Getenv("RUST_E2E_KEEP"); keep != "" {
 		_ = exec.Command("cp", "-R", crateDir, keep).Run()
 	}
-	target := os.Getenv("CARGO_TARGET_DIR")
-	if target == "" {
+	if shared := os.Getenv("CARGO_TARGET_DIR"); shared != "" {
+		target = shared
+	} else if target == "" {
 		target = filepath.Join(outputRoot, "target")
 	}
-	run := func(extra []string, args ...string) string {
+	return func(extra []string, args ...string) string {
 		cmd := exec.Command(cargo, args...)
 		cmd.Dir = crateDir
 		cmd.Env = append(append(append(os.Environ(), "CARGO_TARGET_DIR="+target), env...), extra...)
@@ -121,14 +143,6 @@ func rustRuntimeCrate(t *testing.T, cargo, db, name, manifest, source, dsn strin
 		}
 		return string(out)
 	}
-	run(nil, "clippy", "--quiet", "--all-targets", "--", "-D", "warnings")
-	onSQLite = run([]string{"RUST_E2E_STORE=sqlite"}, "test", "--quiet", "--", "--nocapture")
-	if dsn != "" {
-		onPostgres = run([]string{"RUST_E2E_STORE=postgres", "RUST_E2E_DATABASE_URL=" + dsn}, "test", "--quiet", "--", "--nocapture")
-	} else {
-		t.Log("set " + behaviorServerDatabaseEnv + " to run the cases on Postgres too and hold the two runs' answers equal")
-	}
-	return onSQLite, onPostgres
 }
 
 // checkRustRuns holds each run's output to cases, every one of which must

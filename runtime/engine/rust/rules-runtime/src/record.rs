@@ -16,6 +16,8 @@ use superschematic_rules_adapter::{Column, Layout, Table};
 use superschematic_rules_handler::document::{self, Field, Model};
 use superschematic_rules_handler::{Context, Declarations, Handler, HandlerStep, Reading, Request};
 
+use crate::features::Features;
+
 /// The table a runtime database keeps its record in, one row per DB
 /// service, beside the runner's `superschematic_schema_state` and
 /// `superschematic_migrations`.
@@ -86,8 +88,13 @@ pub(crate) struct Types {
     /// Each type's version in the record the types were read from: what a
     /// publish that moves no model still moves (#1320).
     pub versions: BTreeMap<String, i64>,
+    /// When the record was written, as its column holds it: what tells a
+    /// server that a publish recorded another layout of the same types.
+    pub published: String,
     pub types: BTreeMap<String, Served>,
     pub models: BTreeMap<String, Model>,
+    /// The features of the tables that are no behavior's.
+    pub features: Features,
 }
 
 impl Types {
@@ -265,8 +272,10 @@ pub(crate) fn serve(
     Ok(Types {
         model_hash: record.model_hash.clone(),
         versions: record.versions.clone(),
+        published: String::new(),
         types,
         models,
+        features: Features::of(&record.layout)?,
     })
 }
 

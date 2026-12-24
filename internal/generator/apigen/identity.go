@@ -42,7 +42,7 @@ import (
 // (UnservedTableOperations); one the loader did not fill is an error that
 // names it.
 func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
-	identity, behavior, table, graph, rowFeature, grants, triage, erasureOps, moderation := false, false, false, false, false, false, false, false, false
+	identity, behavior, table, graph, rowFeature, grants, triage, erasureOps, moderation, imports := false, false, false, false, false, false, false, false, false, false
 	for _, endpoint := range output.Endpoints {
 		identity = identity || endpoint.IdentityOperation != ""
 		behavior = behavior || endpoint.BehaviorOperation() != nil
@@ -53,8 +53,9 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		triage = triage || endpoint.TriageOperation() != nil
 		erasureOps = erasureOps || endpoint.ErasureOperation() != nil
 		moderation = moderation || endpoint.ModerationOperation() != nil
+		imports = imports || endpoint.ImportOperation() != nil
 	}
-	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps && !moderation {
+	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps && !moderation && !imports {
 		filterCopies, err := planFilterCopies(output)
 		if err != nil {
 			return nil, err
@@ -126,6 +127,7 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.ErasureEndpoints = nil
 	view.ModerationEndpoints = nil
 	view.RepeatedEndpoints = nil
+	view.ImporterEndpoints = nil
 	view.Graphs = graphs
 	if graphs != nil && graphs.DBTypesModule != "" {
 		view.AddIndirectModules([]string{graphs.DBTypesModule})
@@ -148,6 +150,8 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			view.ErasureEndpoints = append(view.ErasureEndpoints, endpoint)
 		case endpoint.ModerationOperation() != nil:
 			view.ModerationEndpoints = append(view.ModerationEndpoints, endpoint)
+		case endpoint.ImportOperation() != nil:
+			view.ImporterEndpoints = append(view.ImporterEndpoints, endpoint)
 		case endpoint.BehaviorOperation() != nil:
 			view.BehaviorEndpoints = append(view.BehaviorEndpoints, endpoint)
 		case endpoint.ServedTable() != nil && tables.byHand[endpoint.Operation]:
@@ -210,6 +214,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	for _, endpoint := range view.ModerationEndpoints {
 		view.summarizeRoute(endpoint)
 	}
+	// And the importers' (#820).
+	for _, endpoint := range view.ImporterEndpoints {
+		view.summarizeRoute(endpoint)
+	}
 	// And the batches' and the exports'.
 	for _, endpoint := range view.RepeatedEndpoints {
 		view.summarizeRoute(endpoint)
@@ -222,11 +230,11 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		return nil, err
 	}
 	view.FilterCopies = filterCopies
-	imports, err := rawBodyCheckImports(view.HandlerEndpoints())
+	checkImports, err := rawBodyCheckImports(view.HandlerEndpoints())
 	if err != nil {
 		return nil, err
 	}
-	view.RawBodyCheckImports = imports
+	view.RawBodyCheckImports = checkImports
 	return &view, nil
 }
 

@@ -1,0 +1,16 @@
+# roster-api, and the worker of its imports, on the local target.
+kind: Stack
+types:
+  Roster:
+    name: Roster
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: roster-api, kind: API }
+      expose:
+        - service: { name: roster-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

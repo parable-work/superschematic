@@ -18,7 +18,7 @@ use superschematic_rules_handler::values::base62;
 use superschematic_rules_handler::{
     serve, Context, Declarations, Handler, Reading, Request, Store,
 };
-use superschematic_rules_runtime::{hub, Binaries, Publish, Runtime, Served};
+use superschematic_rules_runtime::{hub, Binaries, Drain, Publish, Runtime, Served};
 
 use super::{document, key, run, scalars, Clock, Open};
 
@@ -27,7 +27,7 @@ const PARITY: &str =
 
 /// The host of a scenario, with the compiled filters and validators where
 /// the build has them: both hold a row alike.
-fn host(open: Open<'_>, binaries: &Binaries, clock: &Clock) -> Runtime {
+pub(super) fn host(open: Open<'_>, binaries: &Binaries, clock: &Clock) -> Runtime {
     let runtime = super::host(open, binaries, clock);
     #[cfg(feature = "jit")]
     let runtime = runtime.with_jit();
@@ -35,12 +35,12 @@ fn host(open: Open<'_>, binaries: &Binaries, clock: &Clock) -> Runtime {
 }
 
 /// The UUID the compiled server's test gives a number, in its wire form.
-fn uuid(n: u128) -> String {
+pub(super) fn uuid(n: u128) -> String {
     base62((0x4000_u128 << 64) | (0x8000_u128 << 48) | n)
 }
 
 /// A compiled fixture's schema document, as `format --to=json` writes it.
-fn fixture(binaries: &Binaries, file: &str) -> Value {
+pub(super) fn fixture(binaries: &Binaries, file: &str) -> Value {
     let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../internal/loader/tsreader/testdata/services")
         .join(file);
@@ -58,7 +58,7 @@ fn fixture(binaries: &Binaries, file: &str) -> Value {
 }
 
 /// Text with each `$name` read as its value, the longest name first.
-fn named(value: &Value, names: &BTreeMap<String, String>) -> Value {
+pub(super) fn named(value: &Value, names: &BTreeMap<String, String>) -> Value {
     let mut names: Vec<(&String, &String)> = names.iter().collect();
     names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
     let text = names.iter().fold(value.to_string(), |text, (name, value)| {
@@ -113,7 +113,7 @@ fn said(refusal: &Refusal, key: &str, other: &str) -> String {
         .replace(key, other)
 }
 
-fn needs(refusal: &Refusal) -> Option<&str> {
+pub(super) fn needs(refusal: &Refusal) -> Option<&str> {
     refusal
         .details
         .as_deref()
@@ -315,7 +315,7 @@ struct Studio {
     own: String,
 }
 
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     value
         .as_str()
         .unwrap_or_else(|| panic!("{value} is no text"))
@@ -323,13 +323,13 @@ fn text(value: &Value) -> String {
 }
 
 /// What a caller is answered, which must be no refusal.
-fn does(runtime: &mut Runtime, caller: &Caller, request: Value) -> Value {
+pub(super) fn does(runtime: &mut Runtime, caller: &Caller, request: Value) -> Value {
     runtime
         .answer(caller, &request)
         .unwrap_or_else(|refusal| panic!("{request} was refused: {refusal:?}"))
 }
 
-fn refused(runtime: &mut Runtime, caller: &Caller, request: Value) -> Refusal {
+pub(super) fn refused(runtime: &mut Runtime, caller: &Caller, request: Value) -> Refusal {
     match runtime.answer(caller, &request) {
         Err(refusal) => refusal,
         Ok(answer) => panic!("{request} answered {answer}"),
@@ -338,7 +338,7 @@ fn refused(runtime: &mut Runtime, caller: &Caller, request: Value) -> Refusal {
 
 /// Holds a request about a row its caller may not read to the answer of
 /// the same request of a key no row has, word for word.
-fn unseen(runtime: &mut Runtime, caller: &Caller, id: &str, request: &Value) {
+pub(super) fn unseen(runtime: &mut Runtime, caller: &Caller, id: &str, request: &Value) {
     let nowhere = uuid(0xfff);
     let hidden = refused(runtime, caller, request.clone());
     let elsewhere =
@@ -351,7 +351,7 @@ fn unseen(runtime: &mut Runtime, caller: &Caller, id: &str, request: &Value) {
     );
 }
 
-fn lacks(runtime: &mut Runtime, caller: &Caller, level: &str, request: Value) {
+pub(super) fn lacks(runtime: &mut Runtime, caller: &Caller, level: &str, request: Value) {
     let refusal = refused(runtime, caller, request.clone());
     assert_eq!(
         (refusal.code, refusal.status, needs(&refusal)),
@@ -360,23 +360,23 @@ fn lacks(runtime: &mut Runtime, caller: &Caller, level: &str, request: Value) {
     );
 }
 
-fn of(caller: &Caller) -> &str {
+pub(super) fn of(caller: &Caller) -> &str {
     &caller.subject
 }
 
-fn create(type_name: &str, data: Value) -> Value {
+pub(super) fn create(type_name: &str, data: Value) -> Value {
     json!({"kind": "create", "type": type_name, "data": data})
 }
 
-fn get(type_name: &str, id: &str) -> Value {
+pub(super) fn get(type_name: &str, id: &str) -> Value {
     json!({"kind": "get", "type": type_name, "id": id})
 }
 
-fn update(type_name: &str, id: &str, patch: Value) -> Value {
+pub(super) fn update(type_name: &str, id: &str, patch: Value) -> Value {
     json!({"kind": "update", "type": type_name, "id": id, "patch": patch})
 }
 
-fn operation(type_name: &str, id: &str, used: &str, name: &str, params: Value) -> Value {
+pub(super) fn operation(type_name: &str, id: &str, used: &str, name: &str, params: Value) -> Value {
     json!({"kind": "operation", "type": type_name, "id": id, "use": used, "operation": name, "params": params})
 }
 
@@ -977,7 +977,7 @@ pub fn table_operations_and_the_background(open: Open<'_>, binaries: &Binaries) 
     unseen(&mut at.runtime, &stranger, &ticket, &get("Ticket", &ticket));
 }
 
-fn http(
+pub(super) fn http(
     runtime: &mut Runtime,
     caller: &Caller,
     (method, path): (&str, &str),
@@ -1293,36 +1293,99 @@ pub fn publishes_resolve_every_row(open: Open<'_>, binaries: &Binaries) {
     assert!(row.get("audience").is_none(), "{row}");
 }
 
-/// A publish whose documents hold a table whose audience a queue resolves
-/// is refused whole, and so is its plan: nothing would run the queue's
-/// worker. Nothing is applied, so the database then takes another publish
-/// from empty.
-pub fn a_queued_audience_is_refused(open: Open<'_>, binaries: &Binaries) {
-    let mut runtime = host(open, binaries, &Clock::now());
-    let queued = fixture(binaries, "fixture-audience-queue-db/src/folders.schema.ts");
-    for refusal in [
-        runtime
-            .plan(&Publish::of(vec![queued.clone()]))
-            .expect_err("a plan"),
-        runtime
-            .publish(&Publish::of(vec![queued]))
-            .expect_err("a publish"),
-    ] {
-        assert_eq!(refusal.code, Code::InvalidSchema, "{refusal:?}");
-        assert!(
-            refusal
-                .message
-                .contains("which runtime mode does not serve"),
-            "{refusal:?}"
-        );
+/// An audience a queue passes down is resolved by the background, as a
+/// build's worker resolves it: until it has run, a page keeps the audience
+/// it had, for a reader who gains it and for one who loses it, in a read of
+/// one row and in a list's and an aggregate's query alike. Any server of
+/// the environment may run it, and the queue's class is no type.
+pub fn a_queue_passes_an_audience_down(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock).with_drain(Drain::WhenAsked);
+    let folders = fixture(binaries, "fixture-audience-queue-db/src/folders.schema.ts");
+    let published = runtime
+        .publish(&Publish::of(vec![folders.clone()]))
+        .expect("the folders publish");
+    assert_eq!(published["versions"], json!({"Folder": 1, "Page": 1}));
+    let person = |n: u128| Caller::new(uuid(n), Vec::<String>::new());
+    let (owner, reader) = (person(1), person(2));
+    let now = "2026-01-02T03:04:05.000Z";
+    let folder = create(
+        "Folder",
+        json!({"name": "f", "owner": of(&owner), "audience": "private", "createdAt": now}),
+    );
+    let folder = text(&does(&mut runtime, &owner, folder)["id"]);
+    // More pages than one statement resolves.
+    const PAGES: usize = 503;
+    let mut page = String::new();
+    for n in 0..PAGES {
+        let data = json!({"title": format!("p{n:03}"), "folderId": folder, "createdAt": now});
+        page = text(&does(&mut runtime, &owner, create("Page", data))["id"]);
     }
-    let first = runtime
-        .publish(&Publish::of(vec![notes(
-            Some(json!({"owner": "owner"})),
-            None,
-        )]))
-        .expect("the table without a queue");
-    assert_eq!(first["from"], "", "the refused publish applied nothing");
+    let own = json!({"title": "own", "folderId": folder, "audience": "private", "createdAt": now});
+    does(&mut runtime, &owner, create("Page", own));
+
+    let count = |runtime: &mut Runtime, caller: &Caller| {
+        does(
+            runtime,
+            caller,
+            json!({"kind": "aggregate", "type": "Page", "measures": [{"name": "n", "op": "count"}]}),
+        )["groups"][0]["measures"]["n"]
+            .clone()
+    };
+    let share = |audience: &str| update("Folder", &folder, json!({"audience": audience}));
+    assert_eq!(count(&mut runtime, &owner), PAGES + 1);
+    unseen(&mut runtime, &reader, &page, &get("Page", &page));
+
+    // The reader gains the folder at once and its pages when the
+    // background has run, here on another server of the environment.
+    does(&mut runtime, &owner, share("everyone"));
+    does(&mut runtime, &reader, get("Folder", &folder));
+    unseen(&mut runtime, &reader, &page, &get("Page", &page));
+    assert_eq!(count(&mut runtime, &reader), 0);
+    host(open, binaries, &clock)
+        .run_due()
+        .expect("another server's background");
+    does(&mut runtime, &reader, get("Page", &page));
+    assert_eq!(count(&mut runtime, &reader), PAGES);
+
+    // It loses them the same way.
+    does(&mut runtime, &owner, share("private"));
+    unseen(&mut runtime, &reader, &folder, &get("Folder", &folder));
+    does(&mut runtime, &reader, get("Page", &page));
+    runtime.run_due().expect("the background runs");
+    unseen(&mut runtime, &reader, &page, &get("Page", &page));
+    assert_eq!(count(&mut runtime, &reader), 0);
+    assert_eq!(count(&mut runtime, &owner), PAGES + 1);
+
+    // A host that drains after each request leaves no window behind an
+    // answer.
+    let mut runtime = host(open, binaries, &clock);
+    does(&mut runtime, &owner, share("everyone"));
+    assert_eq!(count(&mut runtime, &reader), PAGES);
+
+    // The queue's messages are no rows of a type.
+    let listed = json!({"kind": "list", "type": "AudienceResolving"});
+    assert_eq!(refused(&mut runtime, &owner, listed).code, Code::NotFound);
+
+    // A publish that takes the queue off, with a message still on it,
+    // resolves every row in its own steps, and leaves nothing to run.
+    let mut runtime = host(open, binaries, &clock).with_drain(Drain::WhenAsked);
+    does(&mut runtime, &owner, share("private"));
+    let mut inline = folders;
+    let types = inline["types"].as_object_mut().expect("types");
+    types.remove("AudienceResolving");
+    types["Page"]["audience"]
+        .as_object_mut()
+        .expect("an audience")
+        .remove("queue");
+    let mut publish = Publish::of(vec![inline]);
+    let plan = runtime.plan(&publish).expect("a plan");
+    for hazard in plan["hazards"].as_array().expect("hazards") {
+        publish = publish.allow(text(&hazard["id"]));
+    }
+    runtime.publish(&publish).expect("a publish");
+    runtime.run_due().expect("the background runs");
+    assert_eq!(count(&mut runtime, &reader), 0);
 }
 
 /// A development store's rows move under the audience the published

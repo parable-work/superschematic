@@ -57,6 +57,10 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitErasureOperationsSet(set, owner)
 		return
 	}
+	if set.IsImporter() {
+		e.emitImporterSet(set, owner)
+		return
+	}
 	if set.IsModerationOperations() {
 		e.emitModerationOperationsSet(set, owner)
 		return
@@ -478,6 +482,77 @@ func (e *emitter) emitTriageOperationsSet(set *ir.OperationSet, owner string) {
 	}
 	if set.Public {
 		fmt.Fprintf(&e.body, "@%s\n", e.use("publicRoute"))
+	}
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+// emitImporterSet renders @importer<Table>({ ... }) (#820).
+func (e *emitter) emitImporterSet(set *ir.OperationSet, owner string) {
+	if len(set.Operations) > 0 {
+		e.failf("%s: an @importer class has no members; write the set the loader has not filled", owner)
+	}
+	if set.Encrypted {
+		e.failf("%s: an @importer class is not Encrypted", owner)
+	}
+	cfg := set.Importer
+	imported := false
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, cfg.Type) {
+			e.importSymbol(imp.Package, cfg.Type)
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		e.failf("%s: the table %s of its @importer is not covered by the document's imports", owner, cfg.Type)
+	}
+	list := func(names []string) string {
+		quoted := make([]string, len(names))
+		for i, name := range names {
+			quoted[i] = quote(name)
+		}
+		return "[" + strings.Join(quoted, ", ") + "]"
+	}
+	key := list(cfg.Key)
+	if len(cfg.Key) == 1 {
+		key = quote(cfg.Key[0])
+	}
+	options := []string{"key: " + key, "fields: " + list(cfg.Fields)}
+	text := func(name, value string) {
+		if value != "" {
+			options = append(options, name+": "+quote(value))
+		}
+	}
+	number := func(name string, value int64) {
+		if value != 0 {
+			options = append(options, fmt.Sprintf("%s: %d", name, value))
+		}
+	}
+	text("path", cfg.Path)
+	text("bucket", cfg.Bucket)
+	number("maxBytes", cfg.MaxBytes)
+	number("maxLines", int64(cfg.MaxLines))
+	number("maxLineBytes", int64(cfg.MaxLineBytes))
+	if cfg.RetentionSeconds != 0 {
+		options = append(options, fmt.Sprintf(`retention: "%ds"`, cfg.RetentionSeconds))
+	}
+	text("readPermission", cfg.ReadPermission)
+	if len(cfg.By) > 0 {
+		options = append(options, "by: "+list(cfg.By))
+	}
+	text("overridePermission", cfg.OverridePermission)
+
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	fmt.Fprintf(&e.body, "@%s<%s>({ %s })\n", e.use("importer"), e.ident(cfg.Type, "table"), strings.Join(options, ", "))
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("requirePermission"), list(set.Permissions))
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)

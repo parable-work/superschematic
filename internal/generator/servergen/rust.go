@@ -593,6 +593,12 @@ type RustAPI struct {
 	// and for a job or a worker, which mounts no routes.
 	ManualRoutes string
 
+	// Imports is the variable of the API's importers (#820), which the API
+	// crate's importers::importers builds of Deps and Handlers: a server's
+	// Implementations::new takes them, and a worker of the @imports("work")
+	// queue runs them. Empty for an API with none.
+	Imports string
+
 	// Providers is true when Deps holds the runtime providers the API's
 	// config names (D159, D185), which the API crate's providers::from_config
 	// reads from its config.
@@ -1082,7 +1088,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			Runtime:      w.Runtime,
 			TenantScoped: tenantScoped,
 		}
-		if w.Runtime != "" {
+		if w.Runtime != "" && w.Runtime != rustrestgen.RuntimeImports {
 			s.Worker.RunFunc = w.RunFunc()
 		}
 		s.Package = n.RustWorkerCrate(in.Stack, in.Server)
@@ -1253,6 +1259,9 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.Tables = true
 			api.FieldKeys = o.TableFieldKeys()
+		}
+		if o.HasImporters() && (!background || (s.Worker != nil && s.Worker.Runtime == rustrestgen.RuntimeImports)) {
+			api.Imports = taken.Take(stem + "_imports")
 		}
 		if o.HasGraphOperations() {
 			if api.Database == nil || api.Database.Service != o.GraphDatabase() {
@@ -1505,7 +1514,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				types := api.Alias + "::" + rustrestgen.DatabaseTypesModule + "::"
 				s.Worker.Message, s.Worker.Descriptor = types+s.Worker.Queue, types+s.Worker.QueueConst
 			}
-			if s.Worker.Runtime != "" && api.Wiring == nil {
+			if s.Worker.RunFunc != "" && api.Wiring == nil {
 				return nil, fmt.Errorf("stack %s: worker %s of %s runs %s through a runtime part of %s, which the API's crate builds none of", in.Stack, in.Server, o.SchemaName, s.Worker.Queue, o.Deps.Database)
 			}
 		}
@@ -2701,6 +2710,9 @@ func (a *RustAPI) ImplementationsArgs() []string {
 	if a.Triage && a.Wiring != nil {
 		args = append(args, a.Wiring.Wired+".inbound.clone()")
 	}
+	if a.Imports != "" {
+		args = append(args, a.Imports)
+	}
 	if a.HasTenancy {
 		if a.TenancyVar != "" {
 			args = append(args, a.TenancyVar)
@@ -2709,6 +2721,21 @@ func (a *RustAPI) ImplementationsArgs() []string {
 		}
 	}
 	return args
+}
+
+// CreateLet is the statement that builds the API's Handlers through its
+// implementation's create. Its importers read Deps after (#820).
+func (a *RustAPI) CreateLet() string {
+	deps := a.Deps
+	if a.Imports != "" {
+		deps += ".clone()"
+	}
+	return rustLet(a.Handlers, a.ImplAlias+"::create("+deps+")", ".await", "map_err(|err| format!(\"implementation of "+a.Service+": {err}\"))?")
+}
+
+// ImportsLet is the statement that builds the API's importers (#820).
+func (a *RustAPI) ImportsLet() string {
+	return rustLet(a.Imports, a.Alias+"::importers::importers(&"+a.Deps+", &"+a.Handlers+")", "map_err(|err| format!(\"importers of "+a.Service+": {err}\"))?")
 }
 
 // rustCallWidth is the widest a call's arguments run on one line before

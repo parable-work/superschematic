@@ -714,6 +714,25 @@ try {
 }
 ```
 
+## A file to import
+
+An [`@importer`](/superschematic/guides/api-routes/#import-rows-from-a-file)
+class is a namespace of its methods (#820). `start` uploads the file and
+answers the import, `get` reads how far it is, and `exportLines` iterates
+what came of each line as an [export](#exports) does:
+
+```ts
+const started = await sdk.contactImports.start({ columns: { Email: 'handle' } }, { file });
+const run = await sdk.contactImports.get(started.id);
+for await (const line of sdk.contactImports.exportLines(started.id, { filter: { outcome: 'refused' } })) {
+  console.log(line.line, line.code, line.errors);
+}
+```
+
+`start` sends an [`Idempotency-Key`](#an-idempotency-key), so a retry of it
+starts no second import. In every language the rest are `list`,
+`listLines` and `cancel`, spelled as the language spells its methods.
+
 ## A batch of rows
 
 An operation with [`batch`](/superschematic/guides/api-routes/#a-batch-of-rows)

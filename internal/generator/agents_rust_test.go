@@ -67,15 +67,7 @@ func TestRustAgentRunsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Skip("cargo not found, skipping the Rust agent dispatcher")
 	}
-	providers, err := filepath.Abs("../../examples/runtime-providers/rust")
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest := strings.NewReplacer(
-		"{{stub-model}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "stub-model"))),
-		"{{vault-broker}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "vault-broker"))),
-	).Replace(agentsRustManifest)
-	onSQLite, onPostgres := rustRuntimeCrate(t, cargo, "fixture-agent-runs-db", "agents", manifest, agentsRustTest, os.Getenv(behaviorServerDatabaseEnv))
+	onSQLite, onPostgres := rustRuntimeCrate(t, cargo, "fixture-agent-runs-db", "agents", agentsRustManifestOf(t), agentsRustTest, os.Getenv(behaviorServerDatabaseEnv))
 	checkRustRuns(t, "agents", agentsRustCases, onSQLite, onPostgres)
 	for _, out := range []string{onSQLite, onPostgres} {
 		for _, secret := range []string{"site-key-4b9e17c2", "vault-broker-token-9d2c", "grant_"} {
@@ -97,21 +89,27 @@ func TestRustReplyInterpreterEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Skip("cargo not found, skipping the Rust reply interpreter")
 	}
-	providers, err := filepath.Abs("../../examples/runtime-providers/rust")
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest := strings.NewReplacer(
-		"{{stub-model}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "stub-model"))),
-		"{{vault-broker}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "vault-broker"))),
-	).Replace(agentsRustManifest)
-	onSQLite, onPostgres := rustRuntimeCrate(t, cargo, "fixture-agent-runs-db", "reply_interpreter", manifest, replyInterpreterRustTest, os.Getenv(behaviorServerDatabaseEnv))
+	onSQLite, onPostgres := rustRuntimeCrate(t, cargo, "fixture-agent-runs-db", "reply_interpreter", agentsRustManifestOf(t), replyInterpreterRustTest, os.Getenv(behaviorServerDatabaseEnv))
 	checkRustRuns(t, "reply_interpreter", replyInterpreterRustCases, onSQLite, onPostgres)
 	for _, out := range []string{onSQLite, onPostgres} {
 		if strings.Contains(out, "grant_") {
 			t.Errorf("a run token reached the test's output:\n%s", out)
 		}
 	}
+}
+
+// agentsRustManifestOf is agentsRustManifest with the model stub's and the
+// vault broker's directories in place of their marks.
+func agentsRustManifestOf(t *testing.T) string {
+	t.Helper()
+	providers, err := filepath.Abs("../../examples/runtime-providers/rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.NewReplacer(
+		"{{stub-model}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "stub-model"))),
+		"{{vault-broker}}", strconv.Quote(filepath.ToSlash(filepath.Join(providers, "vault-broker"))),
+	).Replace(agentsRustManifest)
 }
 
 // agentsRustManifest is the test crate's Cargo.toml, given the types

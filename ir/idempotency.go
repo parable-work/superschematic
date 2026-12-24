@@ -21,6 +21,12 @@ type IdempotentConfig struct {
 	// Required refuses a call without the header with 400. Without it such
 	// a call runs as an operation that is not @idempotent runs.
 	Required bool `json:"required,omitempty" yaml:"required,omitempty"`
+
+	// Own marks an operation the loader added that keeps its keys in a table
+	// of its own, and not in the API's IdempotencyKeys class: an import's
+	// start keeps its key on the import (#820). The loader writes it, and the
+	// data forms have no key for it.
+	Own bool `json:"own,omitempty" yaml:"own,omitempty" jsonschema:"-"`
 }
 
 // TTL is how long a key's answer is kept, in seconds.
@@ -115,7 +121,8 @@ func (s *Schema) IdempotencyKeysTable() *TypeDef {
 }
 
 // IdempotentOperations returns the schema's @idempotent operations, each
-// as `<Set>.<operation>`, in the sets' order.
+// as `<Set>.<operation>`, in the sets' order, without one that keeps its
+// keys itself (IdempotentConfig.Own).
 func (s *Schema) IdempotentOperations() []string {
 	if s == nil {
 		return nil
@@ -126,7 +133,7 @@ func (s *Schema) IdempotentOperations() []string {
 			continue
 		}
 		for _, op := range set.Operations {
-			if op != nil && op.Idempotent != nil {
+			if op != nil && op.Idempotent != nil && !op.Idempotent.Own {
 				out = append(out, set.Name+"."+op.Name)
 			}
 		}

@@ -191,6 +191,11 @@ type Layout struct {
 	// in sorted order so every language's behaviors store enforces tenant
 	// isolation even under Postgres superusers or SQLite (#923).
 	TenantTables []string `json:"tenantTables,omitempty"`
+	// Features is what runtime mode's handler reads of a table's features
+	// that are no behavior's (rustgen.RuntimeFeatures, #1325). Only a
+	// publish's layout has it (`migrate plan --request` with layout), and
+	// only for a schema that declares one.
+	Features json.RawMessage `json:"features,omitempty"`
 }
 
 // Table is the layout of one table that composes behaviors: where the core's

@@ -101,6 +101,13 @@ func sqliteBehaviorError(err error, typeName string, id any) error {
 	if rules.IsNotFound(err) {
 		return behaviorNotFound(err, typeName, id)
 	}
+	return sqliteBehaviorCreateError(err)
+}
+
+// sqliteBehaviorCreateError maps an error from the behaviors' core on a
+// create: a SQLite constraint, a unique key another row holds among them,
+// becomes a *pgconn.PgError, as every other create's does.
+func sqliteBehaviorCreateError(err error) error {
 	if refused := sqliteConstraint(err); refused != nil {
 		return fmt.Errorf("sqlite: %w", refused)
 	}

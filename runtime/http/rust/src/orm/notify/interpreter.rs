@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use super::super::agents::{
     AgentTool, AgentToolContext, AgentToolRun, AgentsError, OperationClass,
 };
-use super::super::store::{Db, PgClient, PoolTransaction};
+use super::super::store::{in_task_tenant, Db, PgClient, PoolTransaction};
 use super::super::{FindOptions, Values};
 use super::notifier::{
     at_text, ended, eq, key, none, number, obj, string, text, Notifier, NotifierError,
@@ -134,7 +134,7 @@ impl Notifier {
             "reference": notice_ref,
             "outcome": "interpreting",
         })));
-        let reply = self.record(tx.db(), values).await?;
+        let reply = self.record(tx.db(), &values).await?;
         let request = json!({
             "step": "start",
             "trigger": "reply",
@@ -199,12 +199,12 @@ impl Notifier {
             return Ok(());
         };
         let row = {
-            let client = self.store().client().await?;
             let filter = obj(json!({ "id": { "eq": reply_id } }));
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(replies_table)?
                 .find_one(Some(&filter), &FindOptions::default())
-                .await?
+                .await?)
         };
         let Some(row) = row else {
             return Ok(());
@@ -221,25 +221,25 @@ impl Notifier {
             }
         };
         {
-            let client = self.store().client().await?;
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(replies_table)?
                 .update_one(
                     &key(&string(&row, "id")),
                     &obj(json!({ "outcome": "refused", "detail": why })),
                     &none(),
                 )
-                .await?;
+                .await?);
         }
         let ref_part = if let Some(notice_id) = text(&row, "notice").filter(|s| !s.is_empty()) {
-            let client = self.store().client().await?;
             let filter = obj(json!({ "id": { "eq": notice_id } }));
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(&self.inner.parts.inbox)?
                 .find_one(Some(&filter), &FindOptions::default())
-                .await?
-                .map(|notice| format!(" ({})", number(&notice, "reference")))
-                .unwrap_or_default()
+                .await?)
+            .map(|notice| format!(" ({})", number(&notice, "reference")))
+            .unwrap_or_default()
         } else {
             String::new()
         };

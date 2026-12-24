@@ -149,6 +149,12 @@
 // was never held in triage is 404 not_found, and a settle or dismiss of one
 // no longer held 409.
 {{- end }}
+{{- if .HasImporters }}
+//
+// The start and cancel routes of its @importer classes (#820) run through
+// options.imports (importersOf) with no implementation method, and a start
+// reads its own body as it arrives.
+{{- end }}
 {{- if .HasModeration }}
 //
 // The operations of its @moderationOperations set (#931) run through
@@ -188,7 +194,7 @@ import {
 {{- if .HasBatches }}
   failureAnswer,
 {{- end }}
-{{- if .HasManualMounts }}
+{{- if or .HasManualMounts .HasImporters }}
   mountManualOperation,
 {{- end }}
   mountOperation,
@@ -653,6 +659,13 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    */
   erasure: ErasureExecutor;
 {{- end }}
+{{- if .HasImporters }}
+  /**
+   * The importers (#820), importersOf(deps, { personOf }), which the start
+   * and cancel routes of the @importer classes run through.
+   */
+  imports: Imports;
+{{- end }}
 {{- if .HasModeration }}
   /**
    * The moderation service (#931) that handles @moderationOperations routes
@@ -859,7 +872,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // around non-identity routes.
   const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
 {{- end }}
-{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasModeration -}}
+{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasImporters .HasModeration -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, {{ if .NamesResponseHeaders }}routerOptions{{ else }}options{{ end }}: RouterOptions<E>): Hono<E> {
 {{- if .NamesResponseHeaders }}
   // Each answer carries the headers its implementation names (#1051),
@@ -904,6 +917,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- if .HasTriage }}
   if (!options.inbound) {
     throw new Error({{ tsString (printf "RouterOptions.inbound is required: it runs the triage operations of %s (#746), Deps.inbound" .SchemaName) }});
+  }
+{{- end }}
+{{- if .HasImporters }}
+  if (!options.imports) {
+    throw new Error({{ tsString (printf "RouterOptions.imports is required: it runs the @importer classes of %s (#820), importersOf(deps, { personOf })" .SchemaName) }});
   }
 {{- end }}
 {{- if .HasModeration }}
@@ -1229,6 +1247,29 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       timeoutSeconds: timeouts.{{ .Key }},
     }
   );
+{{- else if .Import }}
+{{- if .Import.Starts }}
+  // {{ .Import.Set }}'s start (#820): it keeps the file it reads, and the worker
+  // settles the lines.
+  mountManualOperation(router, operationSpecs.{{ .Key }}, (_c, ctx) => options.imports.start({{ tsString .Import.Set }}, ctx), {{ $runtime }}, {
+    bodyLimitBytes: bodyLimits.{{ .Key }},
+    rateLimitPerMinute: rateLimits.{{ .Key }},
+    timeoutSeconds: timeouts.{{ .Key }},
+  });
+{{- else }}
+  // {{ .Import.Set }}'s cancel (#820).
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+    (ctx, request) => options.imports.cancel({{ tsString .Import.Set }}, ctx, String(request.path.id)),
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+    }
+  );
+{{- end }}
 {{- else if .Moderation }}
   // {{ .Moderation.Operation }} for {{ .Moderation.Target }} (#931): runs through options.moderation.
   mountOperation(
