@@ -196,7 +196,7 @@ func TestCoreRegistryPipelinesMatchTheFormerKindSwitch(t *testing.T) {
 			t.Errorf("Pipeline(%s) = %v, want %v", kind, got, pipeline)
 		}
 	}
-	if got := reg.OutputKeys(); !reflect.DeepEqual(got, []string{"types", "sql", "api", "sdk", "ci", "tasks"}) {
+	if got := reg.OutputKeys(); !reflect.DeepEqual(got, []string{"types", "sql", "api", "sdk", "server", "ci", "tasks"}) {
 		t.Errorf("OutputKeys() = %v", got)
 	}
 }

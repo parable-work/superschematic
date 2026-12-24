@@ -56,7 +56,7 @@ const serverGenerator = "server"
 // build's entrypoints and every implementation as they were. A build
 // without a repository root writes none: the implementations live under it.
 func (r run) generateServers() error {
-	if r.Options.RepositoryRoot == "" {
+	if r.Options.RepositoryRoot == "" || (r.Outputs != nil && r.Outputs.Server != nil && !r.Outputs.Server.Enabled) {
 		r.Skip(serverGenerator)
 		return nil
 	}

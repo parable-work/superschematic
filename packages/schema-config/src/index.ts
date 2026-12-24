@@ -400,6 +400,7 @@ export type SchemaOutputs = {
   readonly api?: ApiOutputConfig;
   readonly sdk?: SdkOutputConfig;
   readonly sql?: SqlOutputConfig;
+  readonly server?: TargetOutputConfig;
   readonly ci?: CiOutputConfig;
   readonly tasks?: TasksOutputConfig;
 };
