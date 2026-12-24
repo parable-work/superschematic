@@ -178,6 +178,10 @@ type CalendarTable struct {
 type SearchAudience struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
+	// Public is a table whose rows may be public, a null Effective, and
+	// Links one whose rows a share link may open (#1360).
+	Public bool `json:"public,omitempty"`
+	Links  bool `json:"links,omitempty"`
 }
 
 // SearchComments is a table's Comments messages sub-table, whose posted

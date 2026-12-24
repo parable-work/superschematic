@@ -95,11 +95,13 @@ type ReferencesHolder struct {
 // column, whether its key is a UUID, and an @audience table's owner and
 // resolved audience columns.
 type ReferenceTarget struct {
-	Table        string `json:"table"`
-	Key          string `json:"key"`
-	UUID         bool   `json:"uuid,omitempty"`
-	Owner        string `json:"owner,omitempty"`
-	Restricted   string `json:"restricted,omitempty"`
+	Table      string `json:"table"`
+	Key        string `json:"key"`
+	UUID       bool   `json:"uuid,omitempty"`
+	Owner      string `json:"owner,omitempty"`
+	Restricted string `json:"restricted,omitempty"`
+	// Public is a table whose rows may be public, a null Restricted (#1360).
+	Public       bool   `json:"public,omitempty"`
 	TenantScoped bool   `json:"tenantScoped,omitempty"`
 	TenantColumn string `json:"tenantColumn,omitempty"`
 }

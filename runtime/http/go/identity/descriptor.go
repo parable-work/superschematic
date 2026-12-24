@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
 )
 
 // DescriptorVersion is the identity descriptor format the store reads.
@@ -52,6 +54,9 @@ type Descriptor struct {
 	// Directory is the tables an issuer's directory keeps teams in (#1323),
 	// which this runtime holds to the descriptor's rules and does not write.
 	Directory *DirectoryDescriptor `json:"directory,omitempty"`
+	// Invitation is the @invitations table and the tables it invites an
+	// address to a row of (#1360); nil for a schema without one.
+	Invitation *share.Invitation `json:"invitation,omitempty"`
 }
 
 // DirectoryDescriptor is the @team, @teamMembers and DirectorySync tables of
@@ -125,6 +130,8 @@ type TenantMembersColumns struct {
 	User      string `json:"user"`
 	CreatedAt string `json:"createdAt"`
 	RevokedAt string `json:"revokedAt"`
+	// Guest is "" unless the table marks its guests (#1360).
+	Guest string `json:"guest,omitempty"`
 }
 
 // DescriptorUser is the table with the User trait.
@@ -135,6 +142,9 @@ type DescriptorUser struct {
 		Key   string `json:"key"`
 		Login string `json:"login"`
 		Name  string `json:"name"`
+		// Guest is "" unless the User trait names the field that says a
+		// user is a guest (#1360).
+		Guest string `json:"guest,omitempty"`
 	} `json:"columns"`
 	KeyScalar   string `json:"keyScalar"`
 	LoginScalar string `json:"loginScalar"`
@@ -452,6 +462,14 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		names["directory.teamMember.columns.createdAt"], names["directory.teamMember.columns.syncedAt"] = member.Columns.CreatedAt, member.Columns.SyncedAt
 		names["directory.sync.table"], names["directory.sync.columns.id"], names["directory.sync.columns.startedAt"] = sync.Table, sync.Columns.ID, sync.Columns.StartedAt
 	}
+	if g := d.User.Columns.Guest; g != "" {
+		names["user.columns.guest"] = g
+	}
+	if i := d.Invitation; i != nil {
+		if err := i.Check(); err != nil {
+			return Descriptor{}, fmt.Errorf("identity: descriptor: invitation%w", err)
+		}
+	}
 	if td := d.Tenancy; td != nil {
 		names["tenancy.tenantTable"], names["tenancy.tenantKey"] = td.TenantTable, td.TenantKey
 		if rawTenancyKeys(data)["hostColumn"] || td.HostColumn != "" {
@@ -464,6 +482,9 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 			names["tenancy.members.columns.user"] = m.Columns.User
 			names["tenancy.members.columns.createdAt"] = m.Columns.CreatedAt
 			names["tenancy.members.columns.revokedAt"] = m.Columns.RevokedAt
+			if m.Columns.Guest != "" {
+				names["tenancy.members.columns.guest"] = m.Columns.Guest
+			}
 		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(names)) {

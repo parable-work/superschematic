@@ -170,6 +170,10 @@ func sqliteSearchable(postgres *rustSearchable, body []string) *rustSearchable {
 type rustSearchAudience struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
+	// Public is the table's @audience's, and Links whether it names the
+	// share links (#1360).
+	Public bool `json:"public,omitempty"`
+	Links  bool `json:"links,omitempty"`
 }
 
 type rustSearchComments struct {
@@ -252,7 +256,7 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 		out.DeletedAt = c.Quoted
 	}
 	if td.Audience != nil {
-		a := &rustSearchAudience{}
+		a := &rustSearchAudience{Public: td.Audience.Public, Links: td.Audience.Links != ""}
 		if a.Effective, err = quoted(td.Name, ir.EffectiveAudienceField); err != nil {
 			return nil, err
 		}

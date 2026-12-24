@@ -17,6 +17,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
+	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -62,6 +63,18 @@ type Descriptor struct {
 	// Nil unless the issuer's directory creates the project's users and the
 	// schema has a @team table.
 	Directory *Directory `json:"directory,omitempty"`
+	// Invitation is the @invitations table, and the tables whose rows it
+	// invites an address to, which a store writes when it claims a user's
+	// invitations (#1360). Nil unless the schema declares one.
+	Invitation *Invitation `json:"invitation,omitempty"`
+}
+
+// Invitation is the @invitations table with its targets by type
+// (sharedesc).
+type Invitation struct {
+	Table   string                       `json:"table"`
+	Columns sharedesc.InvitationsColumns `json:"columns"`
+	Targets map[string]sharedesc.Target  `json:"targets"`
 }
 
 // Directory is the @team and @teamMembers tables of a schema whose teams an
@@ -162,6 +175,9 @@ type TenantMembersColumns struct {
 	User      string `json:"user"`
 	CreatedAt string `json:"createdAt"`
 	RevokedAt string `json:"revokedAt"`
+	// Guest is the column that says a member is a guest (#1360), present
+	// for @tenantMembers({ guests: true }).
+	Guest string `json:"guest,omitempty"`
 }
 
 // ChannelIdentity is the @channelIdentities table (D153, #815).
@@ -238,6 +254,9 @@ type UserColumns struct {
 	Key   string `json:"key"`
 	Login string `json:"login"`
 	Name  string `json:"name"`
+	// Guest is the column that says a user is a guest (#1360), present when
+	// the trait names one.
+	Guest string `json:"guest,omitempty"`
 }
 
 // Session is the Session table the loader adds.
@@ -599,6 +618,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 			},
 		},
 	}
+	if guest := userTable.User.Guest; guest != "" {
+		d.User.Columns.Guest = user.column(user.field(guest))
+	}
 	if user.err != nil {
 		return Descriptor{}, user.err
 	}
@@ -685,6 +707,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 		return Descriptor{}, err
 	}
 	if d.Directory, err = describeDirectory(schema); err != nil {
+		return Descriptor{}, err
+	}
+	if d.Invitation, err = describeInvitation(schema); err != nil {
 		return Descriptor{}, err
 	}
 
@@ -918,11 +943,31 @@ func describeTenancy(schema *ir.Schema, userTable *ir.TypeDef) (*Tenancy, error)
 				RevokedAt: mc.column(mc.field(ir.TenantMemberRevokedAtField)),
 			},
 		}
+		if membersTable.TenantMembers.Guests {
+			t.Members.Columns.Guest = mc.column(mc.field(ir.TenantMemberGuestField))
+		}
 		if mc.err != nil {
 			return nil, mc.err
 		}
 	}
 	return t, nil
+}
+
+// describeInvitation describes the schema's @invitations table and the
+// tables its rows name, as the share descriptor has them (#1360).
+func describeInvitation(schema *ir.Schema) (*Invitation, error) {
+	if schema.InvitationsTable() == nil {
+		return nil, nil
+	}
+	shared, err := sharedesc.Of(schema)
+	if err != nil {
+		return nil, err
+	}
+	d := &Invitation{Table: shared.Invitations.Table, Columns: shared.Invitations.Columns, Targets: map[string]sharedesc.Target{}}
+	for _, name := range shared.Invitations.Targets {
+		d.Targets[name] = shared.Targets[name]
+	}
+	return d, nil
 }
 
 // added returns the table the loader adds under name beside a User table.

@@ -102,8 +102,8 @@ export interface SearchableDefinition {
   readonly scope?: string;
   /** A soft-deleting table's deleted_at, quoted. */
   readonly deletedAt?: string;
-  /** An @audience table's resolved columns, quoted. */
-  readonly audience?: { readonly effective: string; readonly agents: string };
+  /** An @audience table's resolved columns, quoted, and whether its rows may be public, a null effective, and a share link may open one (#1360). */
+  readonly audience?: { readonly effective: string; readonly agents: string; readonly public?: boolean; readonly links?: boolean };
   /** The table's Comments messages, whose posted bodies an index row holds. */
   readonly comments?: { readonly table: string; readonly row: string; readonly body: string; readonly state: string; readonly order: string };
   /** The table's files, whose extracted text an index row holds. */

@@ -72,6 +72,9 @@ pub struct ReferenceTarget {
     pub owner: Option<String>,
     #[serde(default)]
     pub restricted: Option<String>,
+    /// Whether the table's rows may be public, a null `restricted` (#1360).
+    #[serde(default)]
+    pub public: bool,
 }
 
 /// A table's Comments messages sub-table, whose ref blocks are the row's

@@ -38,6 +38,9 @@ type rustReferenceTarget struct {
 	UUID       bool   `json:"uuid,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 	Restricted string `json:"restricted,omitempty"`
+	// Public is a target whose @audience says public: true, where a null
+	// Restricted is the public (#1360).
+	Public bool `json:"public,omitempty"`
 }
 
 // rustCommentsSource is orm::rowfeatures::CommentsSource.
@@ -201,6 +204,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 						return nil, nil, err
 					}
 				}
+				target.Public = a.Public
 				if target.Restricted, err = column(name, ir.EffectiveAudienceField); err != nil {
 					return nil, nil, err
 				}

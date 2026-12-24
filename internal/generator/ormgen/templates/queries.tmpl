@@ -177,7 +177,7 @@ var {{ .SQLiteColumnsVar }} = map[string]*sqliteColumn{
 // {{ .AudienceVar }} are the :audience marks of the query {{ .Name }} (#735), by the n of their %A{n}: each table's audience through its alias.
 var {{ .AudienceVar }} = []accessTable{
 {{- range .Audience }}
-	{effective: {{ goRawString .Effective }}, agents: {{ goRawString .Agents }}{{ if .Probe }}, probe: {{ goRawString .Probe }}{{ end }}},
+	{effective: {{ goRawString .Effective }}, agents: {{ goRawString .Agents }}{{ if .Probe }}, probe: {{ goRawString .Probe }}{{ end }}{{ if .Public }}, public: true{{ end }}{{ if .Links }}, links: true{{ end }}},
 {{- end }}
 }
 {{- end }}

@@ -175,6 +175,10 @@ pub struct Definition {
     /// none for a database with none.
     #[serde(default)]
     pub attachments: Option<rowfeatures::AttachmentsDefinition>,
+    /// The share links, the invitations and the people mentioned of the
+    /// database (#1360): none for a database with none of them.
+    #[serde(default)]
+    pub share: Option<crate::share::ShareDefinition>,
     /// The environment's search index a search database holds (#740), on
     /// Postgres alone; none for any other database.
     #[serde(default)]
@@ -771,6 +775,14 @@ pub struct Audience {
     /// A projection's probe of its source's rows.
     #[serde(default)]
     pub probe: Option<String>,
+    /// Whether the table's rows may be public (#1360): a null `effective`
+    /// is then the public, and [`crate::share::MEMBERS_PRINCIPAL`] among its ids
+    /// is everyone.
+    #[serde(default)]
+    pub public: bool,
+    /// Whether a share link may open a row of the table (#1360).
+    #[serde(default)]
+    pub links: bool,
     /// The statement that resolves again a batch of the table's rows that
     /// inherit from one parent, on a table whose `@audience` names a queue
     /// (#734): [`resolve_audience`] runs it.

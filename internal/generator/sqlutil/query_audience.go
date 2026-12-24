@@ -53,6 +53,8 @@ type QueryAudienceMark struct {
 	Effective string
 	Agents    string
 	Probe     string
+	// Public and Links are the table's (AudienceModel, #1360).
+	Public, Links bool
 }
 
 // Directive is the mark's directive in the query's text.
@@ -296,7 +298,7 @@ func audienceMarksOf(scan QueryScan, reads map[string]audienceRead) ([]QueryAudi
 		if read.Through != "" {
 			return nil, nil, fmt.Errorf(":audience(%s) names a view that reads the @audience table %s through a join, which no mark holds; read %s itself and mark it", use.Alias, read.Through, read.Through)
 		}
-		mark := QueryAudienceMark{Alias: use.Alias, Table: read.Table}
+		mark := QueryAudienceMark{Alias: use.Alias, Table: read.Table, Public: read.Model.Public, Links: read.Model.Links}
 		if read.Key == "" {
 			mark.Effective = QuoteIdentifier(use.Alias) + "." + QuoteIdentifier(codegen.ToSnakeCase(ir.EffectiveAudienceField))
 			mark.Agents = QuoteIdentifier(use.Alias) + "." + QuoteIdentifier(codegen.ToSnakeCase(ir.EffectiveAgentsField))
