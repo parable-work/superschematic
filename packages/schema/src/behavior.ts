@@ -154,6 +154,16 @@ export type CommentsBlockKind = "ref" | "action" | "code" | "attachment";
 
 /** Revisions' config. */
 export interface RevisionsConfig {
+  /** Folds changes that follow each other into one revision (#1360); each change makes a revision of its own when absent. */
+  readonly fold?: {
+    /** How many minutes without a change end a revision, 1 to 60. */
+    readonly quietMinutes: number;
+  };
+  /** Deletes a revision without a name some days after its last change (#1360); every revision stays when absent. */
+  readonly keep?: {
+    /** How many days a revision without a name stays, 1 to 3650. */
+    readonly days: number;
+  };
   /** Turns on the review step: propose, approve, reject and listProposals. */
   readonly review?: {
     /** The permission a caller needs to approve or reject a proposal. */

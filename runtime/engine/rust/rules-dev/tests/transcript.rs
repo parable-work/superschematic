@@ -36,7 +36,7 @@ use superschematic_rules_testkit::{
 
 /// The transcripts and the floors `superschematic-rules-adapter`'s replay
 /// holds them to: each store replays every one.
-const TRANSCRIPTS: [(&str, usize); 48] = [
+const TRANSCRIPTS: [(&str, usize); 49] = [
     ("core-workflow", 96),
     ("core-timers", 138),
     ("core-reactions", 618),
@@ -67,6 +67,7 @@ const TRANSCRIPTS: [(&str, usize); 48] = [
     ("core-numbering", 104),
     ("core-lease-numbering", 14),
     ("core-revisions", 112),
+    ("core-revisions-fold", 54),
     ("core-comments", 361),
     ("core-comments-beside", 25),
     ("core-derived-provenance", 75),
@@ -591,12 +592,12 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             for table in declared.tables.iter().filter(|table| !table.shared) {
                 let rows = match self
                     .store(database)
-                    .read(&StoreRead::SubRows {
-                        type_name: type_name.to_owned(),
-                        id: row_key.to_owned(),
-                        use_id: use_id.clone(),
-                        table: table.name.clone(),
-                    })
+                    .read(&StoreRead::sub_rows(
+                        type_name,
+                        row_key,
+                        use_id.as_str(),
+                        table.name.as_str(),
+                    ))
                     .expect("the sub-table rows read")
                 {
                     StoreAnswer::SubRows(rows) => rows,

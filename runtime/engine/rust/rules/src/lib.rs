@@ -118,11 +118,11 @@ pub use core::{Core, Outcome, Source, StaleUse, Step, MAX_ROUNDS};
 pub use namespace::{
     is_valid_namespace, NamespaceCx, DEFAULT_NAMESPACE, MAX_NAMESPACE_LEN, NAMESPACE,
 };
-pub use patch::merge_patch;
+pub use patch::{diff_patch, merge_patch};
 pub use permissions::{covers, has_any_permission, DottedPermissions, PermissionMatcher};
 pub use reads::{
     key_of, nearest, Answer, Answered, Answers, Condition, Cursor, KeyedRow, LinkedRows, LockKey,
-    ReadRequest, Row, SharedRow, Side, SubRow, TableRef, Walk, LINKED_PAGE,
+    ReadRequest, Row, SharedRow, Side, SubRow, SubRowsPage, TableRef, Walk, LINKED_PAGE,
 };
 pub use refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,

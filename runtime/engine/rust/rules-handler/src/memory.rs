@@ -648,7 +648,11 @@ impl Store for MemoryStore {
                 id,
                 use_id,
                 table,
-            } => StoreAnswer::SubRows(self.sub_rows(type_name, id, use_id, table)),
+                ..
+            } => StoreAnswer::SubRows(
+                read.sub_rows_page()
+                    .of(None, self.sub_rows(type_name, id, use_id, table)),
+            ),
             StoreRead::TableSubRows {
                 type_name,
                 use_id,

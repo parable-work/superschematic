@@ -1320,3 +1320,95 @@ fn the_time_an_edit_of_a_long_page_takes() {
         });
     }
 }
+
+// ---- a version of the page put back (#1360) ----
+
+/// A page that keeps its history in Revisions beside its draft.
+fn page_with_history(body: Value) -> Page {
+    let mut page = Page::new(json!({}), Value::Null);
+    let spec = page_type(json!({})).with(UseSpec::on_type(
+        "Revisions",
+        json!({ "fold": { "quietMinutes": 5 } }),
+    ));
+    let audience = FieldSpec::new("audience", "string").unrestored();
+    page.host = Host::new(core(), spec.with_field(audience));
+    changed(page.host.create(
+        &ann(),
+        PAGE,
+        json!({ "title": "Page", "body": body, "audience": "private" }),
+    ));
+    page
+}
+
+impl Page {
+    fn revise(&mut self, who: &str, name: &str, params: Value) -> Value {
+        self.now += 1;
+        let outcome =
+            self.host
+                .invoke_at(&caller(who, &[]), self.now, PAGE, "Revisions", name, params);
+        if let superschematic_rules::Outcome::Changed(changes) = &outcome {
+            self.heard(changes);
+        }
+        result(outcome)
+    }
+}
+
+/// A restore lands in the draft as the smallest edit that says the version:
+/// every block it leaves keeps its id, and what another person is typing in a
+/// block it does not touch stays, in their copy and on the page.
+#[test]
+fn a_restored_version_keeps_block_ids_and_what_others_are_typing() {
+    let body = doc_of(&[para("The plan"), para("Its cost"), list(&["one", "two"])]);
+    let mut page = page_with_history(body);
+    let mut editors = [
+        Editor::open(&mut page, "ann", 11),
+        Editor::open(&mut page, "bob", 12),
+    ];
+    let ids: Vec<String> = ["The plan", "Its cost", "one", "two"]
+        .iter()
+        .map(|text| page.id(text))
+        .collect();
+    page.revise(
+        "ann",
+        "nameRevision",
+        json!({ "revision": 1, "name": "Agreed" }),
+    );
+
+    // Somebody rewrites a paragraph, takes an item away and shares the page.
+    editors[0].type_after("The plan", " nobody agreed to");
+    sync(&mut page, &mut editors);
+    let two = page.id("two");
+    page.edit(json!([{ "delete": two }]));
+    page.update(json!({ "audience": "everyone" }));
+    sync(&mut page, &mut editors);
+
+    // Bob is typing in the other paragraph, and has not sent it yet.
+    editors[1].type_after("Its cost", ", in pounds");
+    let done = page.revise("ann", "restoreRevision", json!({ "revision": 1 }));
+    assert_eq!(done["restored"], json!(true));
+    assert_eq!(done["fields"], json!(["body"]));
+    sync(&mut page, &mut editors);
+
+    let shown = settled(&mut page, &editors, "after the restore");
+    for (text, id) in ["The plan", "Its cost, in pounds", "one"].iter().zip(&ids) {
+        assert_eq!(&id_of(&shown, text), id, "{text}");
+    }
+    let text = page.markdown();
+    assert!(text.contains("two") && !text.contains("nobody"), "{text}");
+    // Who may read it is no part of a version.
+    assert_eq!(page.host.row(PAGE).own["audience"], "everyone");
+
+    // The restore is a version of its own, and what Bob typed is the next.
+    let listed = page.revise(
+        "ann",
+        "listRevisions",
+        json!({ "newest": true, "limit": 2, "data": false }),
+    );
+    let made: Vec<Value> = listed["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| json!([item["createdBy"], item["restoredFrom"]]))
+        .collect();
+    assert_eq!(made, [json!(["bob", null]), json!(["ann", 1])]);
+}

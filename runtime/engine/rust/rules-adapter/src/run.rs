@@ -16,10 +16,10 @@ use superschematic_rules::{
     Action, Answer, Answered, Answers, Caller, ChangeSet, Code, Command, Condition, Core,
     DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal,
     Row, RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Step,
-    SubRow, SubRowChange, SubRowWrite, TableRef, TypeSpec, ValidationIssue, WriteKind,
+    SubRow, SubRowChange, SubRowWrite, SubRowsPage, TableRef, TypeSpec, ValidationIssue, WriteKind,
 };
 
-use crate::condition::{and_clauses, condition_clauses, count_clauses};
+use crate::condition::{and_clauses, count_clauses, page_clauses};
 use crate::convert::{
     base62, from_cell, internal, key_value, to_column, uuid_value, Bind, Cell, UUID_TYPES,
 };
@@ -1349,9 +1349,15 @@ pub(crate) async fn read_sub_rows_of<S: Store>(
         return Ok(Vec::new());
     };
     let store = TenantStore::new(store, host);
-    read_sub_rows(&store, of, sub_table_of(of, use_id, table)?, key, None)
-        .await
-        .map(|(rows, _)| rows)
+    read_sub_rows(
+        &store,
+        of,
+        sub_table_of(of, use_id, table)?,
+        key,
+        &SubRowsPage::new(),
+    )
+    .await
+    .map(|(rows, _)| rows)
 }
 
 /// The command a wrapper builds: the caller, the host's time and a request
@@ -1651,13 +1657,14 @@ async fn answer_of<S: Store>(
             key,
             use_id,
             table: name,
-            condition,
+            ..
         } => {
             let Some(table) = layout.table(type_name) else {
                 return Ok((Answer::SubRows(Vec::new()), None));
             };
             let sub = sub_table_of(table, use_id, name)?;
-            let (rows, raw) = read_sub_rows(store, table, sub, key, condition.as_ref()).await?;
+            let page = request.page().unwrap_or_default();
+            let (rows, raw) = read_sub_rows(store, table, sub, key, &page).await?;
             Ok((Answer::SubRows(rows), Some(RawSubRowsCapture::SubRows(raw))))
         }
         // How many of a row's sub-table rows meet a condition (#587),
@@ -2701,44 +2708,108 @@ async fn read_page_sub_rows<S: Store>(
     Ok(())
 }
 
+/// The rows a page of a use's sub-table on one row selects (#1360), and
+/// where it is cut.
+struct SubRange {
+    /// `FROM <table> WHERE ...`: the row, the condition's tests the adapter
+    /// maps, and the key the page starts after.
+    from: String,
+    /// Its binds, the row's key first.
+    binds: Vec<Bind>,
+    /// The page's limit, unless a test of the condition was left out: the
+    /// core applies that one to the rows it is answered, so they are not
+    /// cut before.
+    limit: Option<usize>,
+}
+
+/// The sub-table's key column in the order a page is read in: by code point,
+/// as the core's reference host orders the rows.
+fn sub_key_order(dialect: Dialect, sub: &SubTable) -> String {
+    let key = quote(&sub.key.column.column);
+    match dialect {
+        Dialect::Postgres => format!("{key} COLLATE \"C\""),
+        Dialect::Sqlite => key,
+    }
+}
+
+/// The range a page of a use's sub-table selects on one row.
+fn sub_range(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    key: &str,
+    page: &SubRowsPage,
+) -> Result<SubRange, Error> {
+    let (clauses, mut binds, whole) = match &page.condition {
+        Some(condition) => page_clauses(dialect, table, sub, condition, 2)?,
+        None => (Vec::new(), Vec::new(), true),
+    };
+    binds.insert(0, key_value(table, key)?);
+    let mut from = format!(
+        "FROM {} WHERE {} = {}{}",
+        quote(&sub.table),
+        quote(&sub.row),
+        placeholder(dialect, 1),
+        and_clauses(&clauses)
+    );
+    if let Some(after) = &page.after {
+        binds.push(to_column(
+            &Value::String(after.clone()),
+            &sub.key.column,
+            table,
+        )?);
+        from.push_str(&format!(
+            " AND {} {} {}",
+            sub_key_order(dialect, sub),
+            if page.descending { "<" } else { ">" },
+            placeholder(dialect, binds.len())
+        ));
+    }
+    Ok(SubRange {
+        from,
+        binds,
+        limit: page.limit.filter(|_| whole),
+    })
+}
+
 /// The rows of a use's sub-table on one row, in key order (by code point,
-/// as the core's reference host orders them): each by its key, its values
-/// by the declared field's name, converted as an owned field's are, a NULL
-/// column absent.
+/// as the core's reference host orders them), or the page of them the core
+/// asks for (#1360): each by its key, its values by the declared field's
+/// name, converted as an owned field's are, a NULL column absent, and a
+/// field the page leaves out not selected.
 async fn read_sub_rows<S: Store>(
     store: &S,
     table: &Table,
     sub: &SubTable,
     key: &str,
-    condition: Option<&Condition>,
+    page: &SubRowsPage,
 ) -> Result<(Vec<SubRow>, Vec<RawSubRow>), Error> {
     let dialect = store.dialect();
-    let (clauses, mut binds) = match condition {
-        Some(condition) => condition_clauses(dialect, table, sub, condition, 2)?,
-        None => (Vec::new(), Vec::new()),
-    };
+    let range = sub_range(dialect, table, sub, key, page)?;
+    let fields: Vec<_> = sub
+        .fields
+        .iter()
+        .filter(|field| !page.without.contains(&field.name))
+        .collect();
     let list: Vec<String> = std::iter::once(&sub.key)
-        .chain(&sub.fields)
+        .chain(fields.iter().copied())
         .enumerate()
         .map(|(i, field)| format!("{} AS c{i}", selected(dialect, &field.column.column)))
         .collect();
-    let order = match dialect {
-        Dialect::Postgres => " COLLATE \"C\"",
-        Dialect::Sqlite => "",
-    };
     let text = format!(
-        "SELECT {} FROM {} WHERE {} = {}{} ORDER BY {}{order}",
+        "SELECT {} {} ORDER BY {}{}{}",
         list.join(", "),
-        quote(&sub.table),
-        quote(&sub.row),
-        placeholder(dialect, 1),
-        and_clauses(&clauses),
-        quote(&sub.key.column.column)
+        range.from,
+        sub_key_order(dialect, sub),
+        if page.descending { " DESC" } else { "" },
+        range
+            .limit
+            .map(|limit| format!(" LIMIT {limit}"))
+            .unwrap_or_default()
     );
     let mut rows = Vec::new();
     let mut raw = Vec::new();
-    binds.insert(0, key_value(table, key)?);
-    for cells in store.query(&text, &binds).await? {
+    for cells in store.query(&text, &range.binds).await? {
         let mut cells = cells.into_iter();
         let raw_key = cells.next().unwrap_or(Cell::Null);
         let at = match from_cell(raw_key.clone(), &sub.key.column, table)? {
@@ -2747,8 +2818,8 @@ async fn read_sub_rows<S: Store>(
             None => continue,
         };
         let mut values = Map::new();
-        let mut raw_fields = Vec::with_capacity(sub.fields.len());
-        for field in &sub.fields {
+        let mut raw_fields = Vec::with_capacity(fields.len());
+        for field in &fields {
             let cell = cells.next().unwrap_or(Cell::Null);
             raw_fields.push(cell.clone());
             if let Some(value) = from_cell(cell, &field.column, table)? {
@@ -3008,7 +3079,7 @@ fn fences_of<S: Store>(
                     key,
                     use_id,
                     table: sub_name,
-                    condition,
+                    ..
                 },
                 Answer::SubRows(decoded),
             ) => {
@@ -3021,14 +3092,12 @@ fn fences_of<S: Store>(
                         RawSubRowsCapture::SubRows(rows) if req == request => Some(rows.as_slice()),
                         _ => None,
                     });
-                    let condition = condition.as_ref();
+                    let page = request.page().unwrap_or_default();
                     if let Some(raw_rows) = capture {
-                        fences.extend(sub_row_fences(
-                            dialect, table, sub, key, raw_rows, condition,
-                        )?);
+                        fences.extend(sub_row_fences(dialect, table, sub, key, raw_rows, &page)?);
                     } else {
                         fences.extend(sub_row_fences_from_decoded(
-                            dialect, table, sub, key, decoded, condition,
+                            dialect, table, sub, key, decoded, &page,
                         )?);
                     }
                     continue;
@@ -3215,7 +3284,12 @@ fn fences_of<S: Store>(
                             map.get(&(keyed.key.clone(), named.use_id.clone(), named.table.clone()))
                         }) {
                             fences.extend(sub_row_fences(
-                                dialect, table, sub, &keyed.key, raw_rows, None,
+                                dialect,
+                                table,
+                                sub,
+                                &keyed.key,
+                                raw_rows,
+                                &SubRowsPage::new(),
                             )?);
                         } else {
                             let decoded = keyed
@@ -3225,7 +3299,12 @@ fn fences_of<S: Store>(
                                 .map(Vec::as_slice)
                                 .unwrap_or(&[]);
                             fences.extend(sub_row_fences_from_decoded(
-                                dialect, table, sub, &keyed.key, decoded, None,
+                                dialect,
+                                table,
+                                sub,
+                                &keyed.key,
+                                decoded,
+                                &SubRowsPage::new(),
                             )?);
                         }
                     }
@@ -3386,80 +3465,127 @@ fn page_fences(
     Ok(fences)
 }
 
+/// The check that a page of one row's sub-table rows read under a lock
+/// still holds as many rows (D103, #1360): of a page as long as its limit,
+/// the rows up to its last alone, so one past the page that another writer
+/// made, changed or took is no matter of the command's; of any other, every
+/// row past the key it starts after, so none was added at its end.
+fn sub_page_fence(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    row_key: &str,
+    (rows, last): (usize, Option<Bind>),
+    page: &SubRowsPage,
+) -> Result<Statement, Error> {
+    let SubRange {
+        mut from,
+        mut binds,
+        limit,
+    } = sub_range(dialect, table, sub, row_key, page)?;
+    let Some(last) = last else {
+        return Ok(Statement::check(
+            format!("NOT EXISTS (SELECT 1 {from})"),
+            binds,
+        ));
+    };
+    if limit.is_some_and(|limit| rows >= limit) {
+        binds.push(last);
+        from.push_str(&format!(
+            " AND {} {} {}",
+            sub_key_order(dialect, sub),
+            if page.descending { ">=" } else { "<=" },
+            placeholder(dialect, binds.len())
+        ));
+    }
+    let count = i64::try_from(rows).map_err(|_| internal("sub-row count overflows i64"))?;
+    binds.push(Bind::Int(count));
+    Ok(Statement::check(
+        format!(
+            "(SELECT COUNT(*) {from}) = {}",
+            placeholder(dialect, binds.len())
+        ),
+        binds,
+    ))
+}
+
+/// The check that one sub-table row read under a lock is there with the
+/// values read, `None` for a NULL: a sub-table row has no version, so its
+/// values are what says it moved. A page checks the fields it read.
+fn sub_row_fence(
+    dialect: Dialect,
+    sub: &SubTable,
+    (row, key): (Bind, Bind),
+    held: impl IntoIterator<Item = (String, Option<Bind>)>,
+) -> Statement {
+    let mut values = vec![row, key];
+    let mut conds = vec![
+        format!("{} = {}", quote(&sub.row), placeholder(dialect, 1)),
+        format!(
+            "{} = {}",
+            quote(&sub.key.column.column),
+            placeholder(dialect, 2)
+        ),
+    ];
+    for (column, value) in held {
+        match value {
+            None => conds.push(format!("{} IS NULL", quote(&column))),
+            Some(value) => {
+                values.push(value);
+                conds.push(format!(
+                    "{} = {}",
+                    quote(&column),
+                    placeholder(dialect, values.len())
+                ));
+            }
+        }
+    }
+    Statement::check(
+        format!(
+            "EXISTS (SELECT 1 FROM {} WHERE {})",
+            quote(&sub.table),
+            conds.join(" AND ")
+        ),
+        values,
+    )
+}
+
 /// Fence checks for one row's sub-table rows of a beside-writing behavior
-/// under a lock (D103).
+/// under a lock (D103), of the page of them the read asked for (#1360).
 fn sub_row_fences(
     dialect: Dialect,
     table: &Table,
     sub: &SubTable,
     row_key: &str,
     raw_rows: &[RawSubRow],
-    condition: Option<&Condition>,
+    page: &SubRowsPage,
 ) -> Result<Vec<Statement>, Error> {
     let bound_row = key_value(table, row_key)?;
-    let matching = |first: usize| match condition {
-        Some(condition) => condition_clauses(dialect, table, sub, condition, first),
-        None => Ok((Vec::new(), Vec::new())),
-    };
-    if raw_rows.is_empty() {
-        let (clauses, mut binds) = matching(2)?;
-        binds.insert(0, bound_row);
-        return Ok(vec![Statement::check(
-            format!(
-                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {}{})",
-                quote(&sub.table),
-                quote(&sub.row),
-                placeholder(dialect, 1),
-                and_clauses(&clauses)
-            ),
-            binds,
-        )]);
-    }
-    let count =
-        i64::try_from(raw_rows.len()).map_err(|_| internal("sub-row count overflows i64"))?;
-    let (clauses, mut binds) = matching(3)?;
-    binds.splice(0..0, [bound_row.clone(), Bind::Int(count)]);
-    let mut fences = vec![Statement::check(
-        format!(
-            "(SELECT COUNT(*) FROM {} WHERE {} = {}{}) = {}",
-            quote(&sub.table),
-            quote(&sub.row),
-            placeholder(dialect, 1),
-            and_clauses(&clauses),
-            placeholder(dialect, 2)
-        ),
-        binds,
-    )];
+    let last = raw_rows.last().map(|raw| Bind::of_cell(&raw.key));
+    let mut fences = vec![sub_page_fence(
+        dialect,
+        table,
+        sub,
+        row_key,
+        (raw_rows.len(), last),
+        page,
+    )?];
     for raw in raw_rows {
-        let mut values = vec![bound_row.clone(), Bind::of_cell(&raw.key)];
-        let mut conds = vec![
-            format!("{} = {}", quote(&sub.row), placeholder(dialect, 1)),
-            format!(
-                "{} = {}",
-                quote(&sub.key.column.column),
-                placeholder(dialect, 2)
-            ),
-        ];
-        for (i, field) in sub.fields.iter().enumerate() {
-            let cell = raw.fields.get(i).unwrap_or(&Cell::Null);
-            if matches!(cell, Cell::Null) {
-                conds.push(format!("{} IS NULL", quote(&field.column.column)));
-            } else {
-                values.push(Bind::of_cell(cell));
-                conds.push(format!(
-                    "{} = {}",
-                    quote(&field.column.column),
-                    placeholder(dialect, values.len())
-                ));
-            }
-        }
-        fences.push(Statement::check(
-            format!(
-                "EXISTS (SELECT 1 FROM {} WHERE {})",
-                quote(&sub.table),
-                conds.join(" AND ")
-            ),
-            values,
+        let held = sub
+            .fields
+            .iter()
+            .filter(|field| !page.without.contains(&field.name))
+            .enumerate()
+            .map(|(i, field)| {
+                let cell = raw.fields.get(i).unwrap_or(&Cell::Null);
+                let value = (!matches!(cell, Cell::Null)).then(|| Bind::of_cell(cell));
+                (field.column.column.clone(), value)
+            });
+        fences.push(sub_row_fence(
+            dialect,
+            sub,
+            (bound_row.clone(), Bind::of_cell(&raw.key)),
+            held,
         ));
     }
     Ok(fences)
@@ -3473,73 +3599,36 @@ fn sub_row_fences_from_decoded(
     sub: &SubTable,
     row_key: &str,
     rows: &[SubRow],
-    condition: Option<&Condition>,
+    page: &SubRowsPage,
 ) -> Result<Vec<Statement>, Error> {
     let bound_row = key_value(table, row_key)?;
-    let matching = |first: usize| match condition {
-        Some(condition) => condition_clauses(dialect, table, sub, condition, first),
-        None => Ok((Vec::new(), Vec::new())),
-    };
-    if rows.is_empty() {
-        let (clauses, mut binds) = matching(2)?;
-        binds.insert(0, bound_row);
-        return Ok(vec![Statement::check(
-            format!(
-                "NOT EXISTS (SELECT 1 FROM {} WHERE {} = {}{})",
-                quote(&sub.table),
-                quote(&sub.row),
-                placeholder(dialect, 1),
-                and_clauses(&clauses)
-            ),
-            binds,
-        )]);
-    }
-    let count = i64::try_from(rows.len()).map_err(|_| internal("sub-row count overflows i64"))?;
-    let (clauses, mut binds) = matching(3)?;
-    binds.splice(0..0, [bound_row.clone(), Bind::Int(count)]);
-    let mut fences = vec![Statement::check(
-        format!(
-            "(SELECT COUNT(*) FROM {} WHERE {} = {}{}) = {}",
-            quote(&sub.table),
-            quote(&sub.row),
-            placeholder(dialect, 1),
-            and_clauses(&clauses),
-            placeholder(dialect, 2)
-        ),
-        binds,
-    )];
+    let last = rows.last().map(|row| Bind::Text(row.key.clone()));
+    let mut fences = vec![sub_page_fence(
+        dialect,
+        table,
+        sub,
+        row_key,
+        (rows.len(), last),
+        page,
+    )?];
     for row in rows {
-        let mut values = vec![bound_row.clone(), Bind::Text(row.key.clone())];
-        let mut conds = vec![
-            format!("{} = {}", quote(&sub.row), placeholder(dialect, 1)),
-            format!(
-                "{} = {}",
-                quote(&sub.key.column.column),
-                placeholder(dialect, 2)
-            ),
-        ];
-        for field in &sub.fields {
-            match row.values.get(&field.name) {
-                None | Some(Value::Null) => {
-                    conds.push(format!("{} IS NULL", quote(&field.column.column)));
-                }
-                Some(value) => {
-                    values.push(to_column(value, &field.column, table)?);
-                    conds.push(format!(
-                        "{} = {}",
-                        quote(&field.column.column),
-                        placeholder(dialect, values.len())
-                    ));
-                }
-            }
+        let mut held = Vec::with_capacity(sub.fields.len());
+        for field in sub
+            .fields
+            .iter()
+            .filter(|field| !page.without.contains(&field.name))
+        {
+            let value = match row.values.get(&field.name) {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(to_column(value, &field.column, table)?),
+            };
+            held.push((field.column.column.clone(), value));
         }
-        fences.push(Statement::check(
-            format!(
-                "EXISTS (SELECT 1 FROM {} WHERE {})",
-                quote(&sub.table),
-                conds.join(" AND ")
-            ),
-            values,
+        fences.push(sub_row_fence(
+            dialect,
+            sub,
+            (bound_row.clone(), Bind::Text(row.key.clone())),
+            held,
         ));
     }
     Ok(fences)

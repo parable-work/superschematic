@@ -778,6 +778,16 @@ export type RetriesConfigSchema = {
 
 /** Revisions' configSchema. */
 export type RevisionsConfigSchema = {
+  /** Folds changes that follow each other into one revision, so a page typed in for ten minutes keeps one and not one a pause. A change goes into the latest revision while less than quietMinutes went by since the last change to it and less than an hour since its first, unless it is closed: named, the base of a proposal, or made by an approval or a restore. Each change makes a revision of its own when absent. */
+  readonly fold?: {
+    /** How many minutes without a change end a revision. */
+    readonly quietMinutes: number;
+  };
+  /** Deletes a revision without a name this long after its last change. The latest one stays, and so does one a proposal of the row was made against, made or cites. Every revision stays when absent. */
+  readonly keep?: {
+    /** How many days a revision without a name stays. */
+    readonly days: number;
+  };
   /** Turns on the review step: propose, approve, reject and listProposals. */
   readonly review?: {
     /** The permission a caller needs to approve or reject a proposal. */

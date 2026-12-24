@@ -606,6 +606,13 @@ type FieldSpec struct {
 	// Uncopied is (#1360): a copy of a row belongs to who makes it. An owner
 	// a write stamps (createdBy) is uncopied, and stamped anew.
 	Owner bool `json:"owner,omitempty"`
+	// Unrestored marks a field that restoring an earlier version of a row
+	// leaves as it is (#1360), given on a table that composes Revisions
+	// (unrestoredFields), false on any other.
+	Unrestored bool `json:"unrestored,omitempty"`
+	// Required marks a field that takes no null, given as Unrestored is:
+	// restoring a version from before the field was there leaves its value.
+	Required bool `json:"required,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1241,6 +1248,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 		t.Spec.Fields = append(t.Spec.Fields, FieldSpec{Name: c.Field, Type: c.Type, DateTime: c.Convert == ConvertEpochMillis})
 	}
 	treeSpec(schema, td, model, t)
+	revisionsSpec(td, model, t)
 	armsDeadlines := false
 	for _, ref := range td.TableBehaviors() {
 		where := fmt.Sprintf("behaviorlayout: table %s: field %s", td.Name, ref.Field)

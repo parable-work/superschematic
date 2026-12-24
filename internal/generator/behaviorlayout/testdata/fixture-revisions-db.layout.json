@@ -1,0 +1,519 @@
+{
+  "database": "fixture-revisions-db",
+  "types": {
+    "Note": {
+      "type": "Note",
+      "table": "note",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "text",
+          "column": "text",
+          "type": "string"
+        }
+      ],
+      "uses": [
+        {
+          "id": "Revisions",
+          "behavior": "Revisions",
+          "member": "revisions",
+          "fields": [
+            {
+              "name": "revision",
+              "field": "revisionsRevision",
+              "column": "revisions_revision",
+              "type": "Generic.Int64"
+            }
+          ],
+          "operations": [
+            {
+              "name": "listRevisions",
+              "writes": false
+            },
+            {
+              "name": "getRevision",
+              "writes": false
+            },
+            {
+              "name": "nameRevision",
+              "writes": true
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true
+            },
+            {
+              "name": "propose",
+              "writes": true
+            },
+            {
+              "name": "approve",
+              "writes": true
+            },
+            {
+              "name": "reject",
+              "writes": true
+            },
+            {
+              "name": "listProposals",
+              "writes": false
+            }
+          ],
+          "tables": [
+            {
+              "name": "revisions",
+              "table": "note_revisions_revisions",
+              "row": "note_id",
+              "key": {
+                "name": "revision",
+                "field": "revision",
+                "column": "revision",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "data",
+                  "field": "data",
+                  "column": "data",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "createdBy",
+                  "field": "createdBy",
+                  "column": "created_by",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "proposal",
+                  "field": "proposal",
+                  "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
+                  "type": "Generic.Int64"
+                }
+              ]
+            },
+            {
+              "name": "proposals",
+              "table": "note_revisions_proposals",
+              "row": "note_row_id",
+              "key": {
+                "name": "proposal",
+                "field": "proposal",
+                "column": "proposal",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "patch",
+                  "field": "patch",
+                  "column": "patch",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "note",
+                  "field": "note",
+                  "column": "note",
+                  "type": "string"
+                },
+                {
+                  "name": "evidence",
+                  "field": "evidence",
+                  "column": "evidence",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "base",
+                  "field": "base",
+                  "column": "base",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "createdBy",
+                  "field": "createdBy",
+                  "column": "created_by",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "reviewedBy",
+                  "field": "reviewedBy",
+                  "column": "reviewed_by",
+                  "type": "string"
+                },
+                {
+                  "name": "reviewedAt",
+                  "field": "reviewedAt",
+                  "column": "reviewed_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "reason",
+                  "field": "reason",
+                  "column": "reason",
+                  "type": "string"
+                },
+                {
+                  "name": "revision",
+                  "field": "revision",
+                  "column": "revision",
+                  "type": "Generic.Int64"
+                }
+              ]
+            }
+          ],
+          "view": [
+            "pendingProposals"
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Note",
+        "uses": [
+          {
+            "behavior": "Revisions",
+            "anchor": "type"
+          }
+        ],
+        "fields": [
+          {
+            "name": "text",
+            "type": "string",
+            "required": true
+          }
+        ]
+      }
+    },
+    "Policy": {
+      "type": "Policy",
+      "table": "policy",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "body",
+          "column": "body",
+          "type": "string"
+        }
+      ],
+      "uses": [
+        {
+          "id": "Revisions",
+          "behavior": "Revisions",
+          "member": "revisions",
+          "fields": [
+            {
+              "name": "revision",
+              "field": "revisionsRevision",
+              "column": "revisions_revision",
+              "type": "Generic.Int64"
+            }
+          ],
+          "operations": [
+            {
+              "name": "listRevisions",
+              "writes": false
+            },
+            {
+              "name": "getRevision",
+              "writes": false
+            },
+            {
+              "name": "nameRevision",
+              "writes": true
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true
+            },
+            {
+              "name": "propose",
+              "writes": true
+            },
+            {
+              "name": "approve",
+              "writes": true
+            },
+            {
+              "name": "reject",
+              "writes": true
+            },
+            {
+              "name": "listProposals",
+              "writes": false
+            }
+          ],
+          "tables": [
+            {
+              "name": "revisions",
+              "table": "policy_revisions_revisions",
+              "row": "policy_id",
+              "key": {
+                "name": "revision",
+                "field": "revision",
+                "column": "revision",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "data",
+                  "field": "data",
+                  "column": "data",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "createdBy",
+                  "field": "createdBy",
+                  "column": "created_by",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "proposal",
+                  "field": "proposal",
+                  "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
+                  "type": "Generic.Int64"
+                }
+              ]
+            },
+            {
+              "name": "proposals",
+              "table": "policy_revisions_proposals",
+              "row": "policy_id",
+              "key": {
+                "name": "proposal",
+                "field": "proposal",
+                "column": "proposal",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "patch",
+                  "field": "patch",
+                  "column": "patch",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "note",
+                  "field": "note",
+                  "column": "note",
+                  "type": "string"
+                },
+                {
+                  "name": "evidence",
+                  "field": "evidence",
+                  "column": "evidence",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "base",
+                  "field": "base",
+                  "column": "base",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "createdBy",
+                  "field": "createdBy",
+                  "column": "created_by",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "reviewedBy",
+                  "field": "reviewedBy",
+                  "column": "reviewed_by",
+                  "type": "string"
+                },
+                {
+                  "name": "reviewedAt",
+                  "field": "reviewedAt",
+                  "column": "reviewed_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "reason",
+                  "field": "reason",
+                  "column": "reason",
+                  "type": "string"
+                },
+                {
+                  "name": "revision",
+                  "field": "revision",
+                  "column": "revision",
+                  "type": "Generic.Int64"
+                }
+              ]
+            }
+          ],
+          "view": [
+            "pendingProposals"
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Policy",
+        "uses": [
+          {
+            "behavior": "Revisions",
+            "config": {
+              "review": {
+                "permission": "policies.review"
+              }
+            },
+            "anchor": "type"
+          }
+        ],
+        "fields": [
+          {
+            "name": "title",
+            "type": "string",
+            "required": true
+          },
+          {
+            "name": "body",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  }
+}

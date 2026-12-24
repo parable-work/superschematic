@@ -1296,6 +1296,8 @@ mod tests {
                 schema: None,
                 uncopied: false,
                 owner: false,
+                unrestored: false,
+                required: false,
             }],
             validated_by: Vec::new(),
             heard_by: Vec::new(),

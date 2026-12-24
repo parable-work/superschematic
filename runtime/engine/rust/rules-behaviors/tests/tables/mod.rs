@@ -196,13 +196,12 @@ impl Tables {
                 }
                 RowWrite::Update {
                     expected_version,
-                    own,
                     owned,
                     ..
                 } => {
                     let held = self.rows.get_mut(&row).expect("the row");
                     assert_eq!(held.version, *expected_version, "{row:?}");
-                    held.own = merge_patch(&held.own, own);
+                    held.own = merge_patch(&held.own, &write.patch_over(&held.own));
                     for (use_id, fields) in owned {
                         let kept = held.owned.entry(use_id.clone()).or_default();
                         for (field, value) in fields {

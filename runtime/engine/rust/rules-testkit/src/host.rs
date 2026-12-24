@@ -48,10 +48,10 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use superschematic_rules::{
-    key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Code, Command, Core, Cursor,
-    DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome, ReadRequest,
-    Refusal, Row, RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange, Side, Step,
-    SubRow, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
+    diff_patch, key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Code, Command,
+    Core, Cursor, DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome,
+    ReadRequest, Refusal, Row, RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange,
+    Side, Step, SubRow, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
@@ -313,33 +313,6 @@ impl Logged {
             .filter(|(_, fields)| !fields.is_empty())
             .collect()
     }
-}
-
-// diff_patch is the merge patch that turns one object into another: each
-// member that is new or changed, a nested object changed member by member,
-// and null for a member the second no longer has, as the engine's event
-// recorded the change of an object field.
-fn diff_patch(before: &Map<String, Value>, after: &Map<String, Value>) -> Map<String, Value> {
-    let mut patch = Map::new();
-    for (key, value) in after {
-        let previous = before.get(key);
-        if previous == Some(value) {
-            continue;
-        }
-        let changed = match (previous, value) {
-            (Some(Value::Object(previous)), Value::Object(value)) => {
-                Value::Object(diff_patch(previous, value))
-            }
-            _ => value.clone(),
-        };
-        patch.insert(key.clone(), changed);
-    }
-    for key in before.keys() {
-        if !after.contains_key(key) {
-            patch.insert(key.clone(), Value::Null);
-        }
-    }
-    patch
 }
 
 /// What the host keeps: types, rows, sub-table rows, the outbox, the armed
@@ -1411,7 +1384,6 @@ impl Store {
             }
             RowWrite::Update {
                 expected_version,
-                own,
                 owned,
                 ..
             } => {
@@ -1419,7 +1391,7 @@ impl Store {
                 if row.version != *expected_version {
                     return Err(ApplyError::Moved);
                 }
-                row.own = merge_patch(&row.own, own);
+                row.own = merge_patch(&row.own, &write.patch_over(&row.own));
                 set_owned(&mut row.owned, owned);
                 row.version += 1;
                 Ok(Some(row.version))
@@ -1456,12 +1428,11 @@ impl Store {
             }
             RowWrite::Restore {
                 expected_version,
-                own,
                 owned,
                 ..
             } => {
                 let mut row = self.take_trashed(type_name, key, *expected_version)?;
-                row.own = merge_patch(&row.own, own);
+                row.own = merge_patch(&row.own, &write.patch_over(&row.own));
                 set_owned(&mut row.owned, owned);
                 row.version += 1;
                 let version = row.version;
@@ -2222,6 +2193,30 @@ impl MemoryHost {
                                 &rows,
                             );
                             answers.answer(request, Answer::Count(count));
+                            continue;
+                        }
+                        // A page of them (#1360) is what a SQL host's
+                        // statement selects, so a core that asked for too
+                        // little fails here as it would there.
+                        if let (
+                            ReadRequest::SubRows {
+                                type_name,
+                                key,
+                                use_id,
+                                table,
+                                ..
+                            },
+                            Some(page),
+                        ) = (&request, request.page())
+                        {
+                            let rows = self.core.page_sub_rows(
+                                self.store.live(type_name),
+                                use_id,
+                                table,
+                                &page,
+                                self.store.sub_table(type_name, key, use_id, table),
+                            );
+                            answers.answer(request, Answer::SubRows(rows));
                             continue;
                         }
                         // A kind of read this host does not take is its

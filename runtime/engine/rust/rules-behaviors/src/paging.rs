@@ -49,6 +49,18 @@ impl Page<Value> {
 /// this operation did not write is the issue `/cursor`, which the caller
 /// refuses as the operation's parameters.
 pub(crate) fn page_request(params: &Value) -> Result<PageRequest, SchemaIssue> {
+    page_request_in(params, OLDEST_FIRST)
+}
+
+/// The word a cursor of a list from the least number up begins with.
+pub(crate) const OLDEST_FIRST: &str = "after:";
+/// The word a cursor of a list from the greatest number down begins with
+/// (#1360), so that neither order takes the other's.
+pub(crate) const NEWEST_FIRST: &str = "before:";
+
+/// [`page_request`] of a list in the order whose cursors begin with
+/// `order`.
+pub(crate) fn page_request_in(params: &Value, order: &str) -> Result<PageRequest, SchemaIssue> {
     // The paramsSchema holds limit to an integer, which JSON may write as
     // 2 or 2.0.
     let limit = match params.get("limit") {
@@ -59,7 +71,7 @@ pub(crate) fn page_request(params: &Value) -> Result<PageRequest, SchemaIssue> {
         return Ok(PageRequest { limit, after: 0 });
     };
     let decoded = String::from_utf8_lossy(&base64url_decode(cursor)).into_owned();
-    match decoded.strip_prefix("after:") {
+    match decoded.strip_prefix(order) {
         Some(digits)
             if (1..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) =>
         {
@@ -77,13 +89,23 @@ pub(crate) fn page_request(params: &Value) -> Result<PageRequest, SchemaIssue> {
 
 /// The first `limit` of rows read with a limit of `limit + 1`, and the
 /// cursor after the last of them when more follow (`page`).
-pub(crate) fn page<T>(mut rows: Vec<T>, limit: i64, number_of: impl Fn(&T) -> i64) -> Page<T> {
+pub(crate) fn page<T>(rows: Vec<T>, limit: i64, number_of: impl Fn(&T) -> i64) -> Page<T> {
+    page_in(rows, limit, OLDEST_FIRST, number_of)
+}
+
+/// [`page`] of a list in the order whose cursors begin with `order`.
+pub(crate) fn page_in<T>(
+    mut rows: Vec<T>,
+    limit: i64,
+    order: &str,
+    number_of: impl Fn(&T) -> i64,
+) -> Page<T> {
     let limit = usize::try_from(limit).unwrap_or(0);
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next = if more {
         rows.last()
-            .map(|last| base64url_encode(format!("after:{}", number_of(last)).as_bytes()))
+            .map(|last| base64url_encode(format!("{order}{}", number_of(last)).as_bytes()))
     } else {
         None
     };
@@ -199,6 +221,13 @@ mod tests {
         assert_eq!(
             page_request(&json!({ "cursor": "bogus" })).unwrap_err(),
             SchemaIssue::new("/cursor", "is not a cursor this operation returned")
+        );
+        let newest = page_in(vec![3, 2, 1], 2, NEWEST_FIRST, |n| *n);
+        let cursor = json!({ "cursor": newest.next.clone().unwrap() });
+        assert_eq!(page_request_in(&cursor, NEWEST_FIRST).unwrap().after, 2);
+        assert!(
+            page_request(&cursor).is_err(),
+            "a cursor is of one order alone"
         );
         let long = base64url_encode(b"after:1234567890123456");
         assert!(page_request(&json!({ "cursor": long })).is_err());

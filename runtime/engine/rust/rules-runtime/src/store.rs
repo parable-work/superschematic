@@ -26,7 +26,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 use superschematic_http_runtime::bucket::Bucket;
 use superschematic_rules::{
-    Code, Refusal, RowChange, RowImage, SharedRow, SharedRowChange, SubRow, SubRowChange, WriteKind,
+    Code, Condition, Refusal, RowChange, RowImage, SharedRow, SharedRowChange, SubRow,
+    SubRowChange, WriteKind,
 };
 use superschematic_rules_adapter::{SharedTable, SubTable};
 use superschematic_rules_handler::document::{Field, Kind};
@@ -813,19 +814,100 @@ impl RuntimeStore {
         Ok(SubRow::new(key, values))
     }
 
-    fn sub_rows(
+    // sub_rows_page answers a read of a row's sub-table rows, a page of them
+    // among them (#1360): in the key's order by code point, past a key, cut
+    // at a limit, with no column it leaves out. Of a condition's tests it
+    // selects by the ones it knows, a field with a value or none and the
+    // key itself; one it does not leaves the limit out with it, since the
+    // core tests the rows it is answered.
+    fn sub_rows_page(
         &mut self,
         served: &Served,
-        id: Option<&str>,
+        id: &str,
+        (use_id, name): (&str, &str),
+        condition: Option<&Condition>,
+        read: &StoreRead,
+    ) -> Result<Vec<SubRow>, Refusal> {
+        let sub = Self::sub_table(served, use_id, name)?.clone();
+        let dialect = self.dialect();
+        let mut page = read.sub_rows_page();
+        let key = quote(&sub.key.column.column);
+        let ordered = match dialect {
+            Dialect::Postgres => format!("{key} COLLATE \"C\""),
+            Dialect::Sqlite => key.clone(),
+        };
+        let mut params = vec![Self::key(served, id)?];
+        let mut text = format!(
+            "SELECT {} FROM {} WHERE {} = {}",
+            std::iter::once(&sub.key)
+                .chain(&sub.fields)
+                .filter(|field| !page.without.contains(&field.name))
+                .map(|field| quote(&field.column.column))
+                .collect::<Vec<_>>()
+                .join(", "),
+            quote(&sub.table),
+            quote(&sub.row),
+            placeholder(dialect, 1),
+        );
+        let mut whole = true;
+        for (field, tests) in condition.iter().flat_map(|condition| &condition.0) {
+            for (test, operand) in tests {
+                let column = std::iter::once(&sub.key)
+                    .chain(&sub.fields)
+                    .find(|known| known.name == *field)
+                    .map(|known| quote(&known.column.column));
+                match (column, test.as_str(), operand) {
+                    (Some(column), "isNull", Value::Bool(null)) => {
+                        let not = if *null { "" } else { "NOT " };
+                        text.push_str(&format!(" AND {column} IS {not}NULL"));
+                    }
+                    (Some(column), "eq", Value::String(_)) if sub.key.name == *field => {
+                        params.push(operand.clone());
+                        text.push_str(&format!(
+                            " AND {column} = {}",
+                            placeholder(dialect, params.len())
+                        ));
+                    }
+                    _ => whole = false,
+                }
+            }
+        }
+        if let (StoreRead::SubRows { limit, .. }, true) = (read, whole) {
+            page.limit = *limit;
+        }
+        let (past, order) = if page.descending {
+            ("<", " DESC")
+        } else {
+            (">", "")
+        };
+        if let Some(after) = &page.after {
+            params.push(Value::String(after.clone()));
+            text.push_str(&format!(
+                " AND {ordered} {past} {}",
+                placeholder(dialect, params.len())
+            ));
+        }
+        text.push_str(&format!(" ORDER BY {ordered}{order}"));
+        if let Some(limit) = page.limit {
+            text.push_str(&format!(" LIMIT {limit}"));
+        }
+        self.db
+            .query(&text, &params)?
+            .iter()
+            .map(|row| self.sub_row(&sub, row))
+            .collect()
+    }
+
+    // table_sub_rows is the rows of a use's sub-table on every row of the
+    // type, in id and then key order.
+    fn table_sub_rows(
+        &mut self,
+        served: &Served,
         use_id: &str,
         name: &str,
     ) -> Result<Vec<HeldSubRow>, Refusal> {
         let sub = Self::sub_table(served, use_id, name)?.clone();
-        let conds = match id {
-            Some(id) => vec![(sub.row.as_str(), Self::key(served, id)?)],
-            None => Vec::new(),
-        };
-        let rows = select_rows(&mut self.db, &sub.table, &conds)?;
+        let rows = select_rows(&mut self.db, &sub.table, &[])?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             let held = row.get(&sub.row).unwrap_or(&Value::Null);
@@ -1981,14 +2063,17 @@ impl Store for RuntimeStore {
                 id,
                 use_id,
                 table,
+                condition,
+                ..
             } => {
                 let served = types.get(type_name)?;
-                StoreAnswer::SubRows(
-                    self.sub_rows(served, Some(id), use_id, table)?
-                        .into_iter()
-                        .map(|held| held.row)
-                        .collect(),
-                )
+                StoreAnswer::SubRows(self.sub_rows_page(
+                    served,
+                    id,
+                    (use_id, table),
+                    condition.as_ref(),
+                    read,
+                )?)
             }
             StoreRead::TableSubRows {
                 type_name,
@@ -1996,7 +2081,7 @@ impl Store for RuntimeStore {
                 table,
             } => {
                 let served = types.get(type_name)?;
-                StoreAnswer::TableSubRows(self.sub_rows(served, None, use_id, table)?)
+                StoreAnswer::TableSubRows(self.table_sub_rows(served, use_id, table)?)
             }
             StoreRead::SharedRow {
                 type_name,

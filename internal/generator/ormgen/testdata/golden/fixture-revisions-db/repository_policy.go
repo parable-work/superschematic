@@ -49,10 +49,16 @@ func (input *PolicyCreate) row() *types.Policy {
 // PolicyRevisionsListRevisionsParams are the parameters of revisions's
 // listRevisions.
 type PolicyRevisionsListRevisionsParams struct {
-	// Cursor is the next of the previous page.
+	// Cursor is the next of the previous page, listed in the same order.
 	Cursor *string `json:"cursor,omitempty"`
+	// Data is whether each item holds the revision's data; true when absent.
+	Data *bool `json:"data,omitempty"`
 	// Limit is at most this many revisions; 50 when absent.
 	Limit *int64 `json:"limit,omitempty"`
+	// Named is only the revisions with a name.
+	Named *bool `json:"named,omitempty"`
+	// Newest is newest first; oldest first when absent.
+	Newest *bool `json:"newest,omitempty"`
 }
 
 // PolicyRevisionsListRevisionsResult is what revisions's listRevisions
@@ -66,16 +72,32 @@ type PolicyRevisionsListRevisionsResult struct {
 // PolicyRevisionsListRevisionsResultItemsItem types an item of
 // PolicyRevisionsListRevisionsResultItems.
 type PolicyRevisionsListRevisionsResultItemsItem struct {
-	// CreatedAt is when, in epoch milliseconds.
+	// CreatedAt is when it was made, in epoch milliseconds.
 	CreatedAt int64 `json:"createdAt"`
-	// CreatedBy is the subject of the caller whose change it records.
+	// CreatedBy is the subject of the caller whose change it records, the first
+	// of them when it holds several.
 	CreatedBy string `json:"createdBy"`
-	// Data is the instance's own fields as the change left them.
-	Data json.RawMessage `json:"data"`
+	// Data is the instance's own fields as the change left them; absent with
+	// data: false.
+	Data json.RawMessage `json:"data,omitempty"`
+	// Editors is the subjects of the callers whose changes it holds, in the
+	// order each joined; absent when it holds one change.
+	Editors []string `json:"editors,omitempty"`
+	// Name is its name, when a person gave it one.
+	Name *string `json:"name,omitempty"`
+	// NamedAt is when it was named, in epoch milliseconds.
+	NamedAt *int64 `json:"namedAt,omitempty"`
+	// NamedBy is the subject of the caller who named it.
+	NamedBy *string `json:"namedBy,omitempty"`
 	// Proposal is the proposal whose approval made it.
 	Proposal *int64 `json:"proposal,omitempty"`
+	// RestoredFrom is the revision a restore made it from.
+	RestoredFrom *int64 `json:"restoredFrom,omitempty"`
 	// Revision is its number: 1, 2, 3, ...
 	Revision int64 `json:"revision"`
+	// UpdatedAt is when the last change folded into it was made, in epoch
+	// milliseconds; absent when it holds one change.
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
 }
 
 // PolicyRevisionsGetRevisionParams are the parameters of revisions's
@@ -87,15 +109,91 @@ type PolicyRevisionsGetRevisionParams struct {
 
 // PolicyRevisionsGetRevisionResult is what revisions's getRevision returns.
 type PolicyRevisionsGetRevisionResult struct {
-	// CreatedAt is when, in epoch milliseconds.
+	// CreatedAt is when it was made, in epoch milliseconds.
 	CreatedAt int64 `json:"createdAt"`
-	// CreatedBy is the subject of the caller whose change it records.
+	// CreatedBy is the subject of the caller whose change it records, the first
+	// of them when it holds several.
 	CreatedBy string `json:"createdBy"`
 	// Data is the instance's own fields as the change left them.
 	Data json.RawMessage `json:"data"`
+	// Editors is the subjects of the callers whose changes it holds, in the
+	// order each joined; absent when it holds one change.
+	Editors []string `json:"editors,omitempty"`
+	// Name is its name, when a person gave it one.
+	Name *string `json:"name,omitempty"`
+	// NamedAt is when it was named, in epoch milliseconds.
+	NamedAt *int64 `json:"namedAt,omitempty"`
+	// NamedBy is the subject of the caller who named it.
+	NamedBy *string `json:"namedBy,omitempty"`
 	// Proposal is the proposal whose approval made it.
 	Proposal *int64 `json:"proposal,omitempty"`
+	// RestoredFrom is the revision a restore made it from.
+	RestoredFrom *int64 `json:"restoredFrom,omitempty"`
 	// Revision is its number: 1, 2, 3, ...
+	Revision int64 `json:"revision"`
+	// UpdatedAt is when the last change folded into it was made, in epoch
+	// milliseconds; absent when it holds one change.
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
+}
+
+// PolicyRevisionsNameRevisionParams are the parameters of revisions's
+// nameRevision.
+type PolicyRevisionsNameRevisionParams struct {
+	// Name is the name, 1 to 200 characters without the spaces around it, or
+	// null to take it away. Two revisions may have one name.
+	Name rules.Optional[string] `json:"name,omitzero"`
+	// Revision is the revision's number.
+	Revision int64 `json:"revision"`
+}
+
+// PolicyRevisionsNameRevisionResult is what revisions's nameRevision returns.
+type PolicyRevisionsNameRevisionResult struct {
+	// CreatedAt is when it was made, in epoch milliseconds.
+	CreatedAt int64 `json:"createdAt"`
+	// CreatedBy is the subject of the caller whose change it records, the first
+	// of them when it holds several.
+	CreatedBy string `json:"createdBy"`
+	// Editors is the subjects of the callers whose changes it holds, in the
+	// order each joined; absent when it holds one change.
+	Editors []string `json:"editors,omitempty"`
+	// Name is its name, when a person gave it one.
+	Name *string `json:"name,omitempty"`
+	// NamedAt is when it was named, in epoch milliseconds.
+	NamedAt *int64 `json:"namedAt,omitempty"`
+	// NamedBy is the subject of the caller who named it.
+	NamedBy *string `json:"namedBy,omitempty"`
+	// Proposal is the proposal whose approval made it.
+	Proposal *int64 `json:"proposal,omitempty"`
+	// RestoredFrom is the revision a restore made it from.
+	RestoredFrom *int64 `json:"restoredFrom,omitempty"`
+	// Revision is its number: 1, 2, 3, ...
+	Revision int64 `json:"revision"`
+	// UpdatedAt is when the last change folded into it was made, in epoch
+	// milliseconds; absent when it holds one change.
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
+}
+
+// PolicyRevisionsRestoreRevisionParams are the parameters of revisions's
+// restoreRevision.
+type PolicyRevisionsRestoreRevisionParams struct {
+	// Fields is the own fields to restore, as a revision's data names them. When
+	// absent, the fields the table's Collaborative names, or on a table with
+	// none every field a restore may write.
+	Fields []string `json:"fields,omitempty"`
+	// Revision is the number of the revision to restore.
+	Revision int64 `json:"revision"`
+}
+
+// PolicyRevisionsRestoreRevisionResult is what revisions's restoreRevision
+// returns.
+type PolicyRevisionsRestoreRevisionResult struct {
+	// Fields is the own fields it changed.
+	Fields []string `json:"fields"`
+	// Restored is whether the instance changed; false when it already held the
+	// revision's values.
+	Restored bool `json:"restored"`
+	// Revision is the instance's latest revision: the one the restore made, when
+	// it made one.
 	Revision int64 `json:"revision"`
 }
 
@@ -263,13 +361,22 @@ type PolicyRevisionsListProposalsResultItemsItemEvidenceItem struct {
 // Revisions (D103), each run through the behaviors' core on the row whose key
 // it takes, in a transaction.
 type PolicyRevisionsOperations interface {
-	// ListRevisions lists the instance's revisions, oldest first, one page at a
-	// time.
+	// ListRevisions lists the instance's revisions, oldest first or with newest
+	// the newest first, one page at a time.
 	ListRevisions(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsListRevisionsParams) (*PolicyRevisionsListRevisionsResult, error)
 	// GetRevision reads one of the instance's revisions by its number: the own
 	// fields as that change left them. A number the instance has not reached is
-	// not_found.
+	// not_found, and so is a revision deleted since.
 	GetRevision(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsGetRevisionParams) (*PolicyRevisionsGetRevisionResult, error)
+	// NameRevision names one of the instance's revisions, or takes its name
+	// away. A named revision takes no more changes and is never deleted while it
+	// has its name.
+	NameRevision(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsNameRevisionParams) (*PolicyRevisionsNameRevisionResult, error)
+	// RestoreRevision puts back the own fields one of the instance's revisions
+	// holds, as an update whose checks run, and records a revision of its own.
+	// Who may read the instance and where it sits stay as they are. A field the
+	// revision has no value of is cleared where it may be.
+	RestoreRevision(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsRestoreRevisionParams) (*PolicyRevisionsRestoreRevisionResult, error)
 	// Propose proposes a change to the instance's own fields as a JSON merge
 	// patch, for a reviewer to approve or reject. The patch must change the
 	// instance and leave it valid; nothing changes until a reviewer approves it.
@@ -336,6 +443,44 @@ func (o policyRevisionsOperations) GetRevision(ctx context.Context, id types.Ide
 		out = &PolicyRevisionsGetRevisionResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
 			return nil, fmt.Errorf("orm: the result of Policy's revisions getRevision, %s: %w", raw, err)
+		}
+		return out, nil
+	})
+}
+
+// NameRevision runs revisions's nameRevision on the row id names, in a
+// transaction, and returns its result. It returns ErrNotFound when no live
+// row holds id, and any other refusal of the core's as the *rules.Refusal it
+// is.
+func (o policyRevisionsOperations) NameRevision(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsNameRevisionParams) (*PolicyRevisionsNameRevisionResult, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (*PolicyRevisionsNameRevisionResult, error) {
+		var out *PolicyRevisionsNameRevisionResult
+		raw, err := rules.RunOperation(ctx, rulesHost(tx), "Policy", id.String(), "Revisions", "nameRevision", params, behaviorCaller(ctx), o.r.operationOptions(ctx))
+		if err != nil {
+			return out, behaviorNotFound(err, "Policy", id)
+		}
+		out = &PolicyRevisionsNameRevisionResult{}
+		if err := json.Unmarshal(raw, out); err != nil {
+			return nil, fmt.Errorf("orm: the result of Policy's revisions nameRevision, %s: %w", raw, err)
+		}
+		return out, nil
+	})
+}
+
+// RestoreRevision runs revisions's restoreRevision on the row id names, in a
+// transaction, and returns its result. It returns ErrNotFound when no live
+// row holds id, and any other refusal of the core's as the *rules.Refusal it
+// is.
+func (o policyRevisionsOperations) RestoreRevision(ctx context.Context, id types.IdentityUUID, params PolicyRevisionsRestoreRevisionParams) (*PolicyRevisionsRestoreRevisionResult, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (*PolicyRevisionsRestoreRevisionResult, error) {
+		var out *PolicyRevisionsRestoreRevisionResult
+		raw, err := rules.RunOperation(ctx, rulesHost(tx), "Policy", id.String(), "Revisions", "restoreRevision", params, behaviorCaller(ctx), o.r.operationOptions(ctx))
+		if err != nil {
+			return out, behaviorNotFound(err, "Policy", id)
+		}
+		out = &PolicyRevisionsRestoreRevisionResult{}
+		if err := json.Unmarshal(raw, out); err != nil {
+			return nil, fmt.Errorf("orm: the result of Policy's revisions restoreRevision, %s: %w", raw, err)
 		}
 		return out, nil
 	})

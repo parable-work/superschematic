@@ -398,6 +398,7 @@ fn a_purge_of_a_row_that_is_no_deleted_one_writes_nothing_and_is_spent() {
                 &restore("p9", json!({})),
                 &superschematic_rules::ChangeSet {
                     rows: vec![superschematic_rules::RowWrite::Restore {
+                        whole: Vec::new(),
                         type_name: "Page".into(),
                         key: "p9".into(),
                         expected_version: 2,

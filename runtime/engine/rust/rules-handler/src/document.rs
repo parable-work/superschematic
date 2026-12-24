@@ -241,7 +241,9 @@ impl Model {
     /// The type as the core runs it: its uses in order and its own fields,
     /// an instant's marked, a relation's naming it, and a field a Derived
     /// use derives or a Formulas use computes carrying its JSON Schema (D73,
-    /// #1312, [`derived_output`]).
+    /// #1312, [`derived_output`]). On a type that composes Revisions each
+    /// says whether a restore leaves it and whether it takes no null, as a
+    /// table's layout does (#1360).
     pub fn spec(&self) -> TypeSpec {
         let mut spec = TypeSpec::new(&self.name);
         for used in &self.uses {
@@ -257,6 +259,7 @@ impl Model {
             .filter_map(|used| used.spec.config.as_ref()?.get("fields")?.as_object())
             .flat_map(|fields| fields.keys().map(String::as_str))
             .collect();
+        let unrestored = self.use_on_type("Revisions").map(|_| self.unrestored());
         for field in &self.fields {
             let mut entry = match &field.relation {
                 Some(relation) => FieldSpec::relation(
@@ -271,11 +274,73 @@ impl Model {
             if derived.contains(&field.name.as_str()) {
                 entry = entry.with_schema(derived_output(field));
             }
+            if let Some(unrestored) = &unrestored {
+                entry.unrestored = unrestored.contains(&field.name);
+                entry.required = field.required && !entry.unrestored;
+            }
             spec = spec.with_field(entry);
         }
         spec
     }
 }
+
+impl Model {
+    // use_on_type is the type's use of a behavior on the type itself.
+    fn use_on_type(&self, behavior: &str) -> Option<&Use> {
+        self.uses
+            .iter()
+            .find(|used| used.spec.behavior == behavior && used.spec.field().is_none())
+    }
+
+    // unrestored are the own fields a restore of an earlier version of a row
+    // leaves as they are (#1360), as the compiler's layout names a table's
+    // (behaviorlayout's unrestoredFields): the audience's, its owner and the
+    // relation it is inherited through, a Tree's parent, the audit fields, a
+    // fenced counter, and a field a Formulas use computes.
+    fn unrestored(&self) -> Vec<String> {
+        let mut out: Vec<String> = AUDIT.iter().map(|name| (*name).to_owned()).collect();
+        if let Some(audience) = &self.audience {
+            out.extend(audience.fields().into_iter().map(|field| field.name));
+            out.push(audience.owner.clone());
+            out.extend(audience.parent.as_ref().map(|parent| parent.member.clone()));
+        }
+        let config = |behavior: &str, member: &str| {
+            let config = self.use_on_type(behavior)?.spec.config.as_ref()?;
+            config.get(member).cloned()
+        };
+        if let Some(Value::String(parent)) = config("Tree", "parent") {
+            out.extend(self.relation(&parent).map(|field| field.name.clone()));
+        }
+        if let Some(Value::Object(fields)) = config("Formulas", "fields") {
+            out.extend(
+                fields
+                    .iter()
+                    .filter(|(_, field)| field.get("overridable") != Some(&Value::Bool(true)))
+                    .map(|(name, _)| name.clone()),
+            );
+        }
+        let declared = self.document.pointer(&format!("{}/fences", self.at));
+        out.extend(
+            declared
+                .or_else(|| self.document.get("fences"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|fence| fence.get("field")?.as_str().map(str::to_owned)),
+        );
+        out
+    }
+}
+
+/// The audit fields, which a write stamps.
+const AUDIT: [&str; 6] = [
+    "createdAt",
+    "createdBy",
+    "updatedAt",
+    "updatedBy",
+    "deletedAt",
+    "deletedBy",
+];
 
 /// The JSON Schema of a field a Derived use derives (D73): the output a
 /// deriver asks for, as the engine's describe and a table's layout write

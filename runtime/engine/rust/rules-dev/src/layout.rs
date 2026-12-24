@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    Code, Refusal, RowChange, SharedRow, SharedRowChange, SubRow, SubRowChange,
+    Code, Refusal, RowChange, SharedRow, SharedRowChange, SubRow, SubRowChange, SubRowsPage,
 };
 use superschematic_rules_handler::document::storage_key;
 use superschematic_rules_handler::{
@@ -420,17 +420,55 @@ impl Layout {
         use_id: &str,
         table: &str,
     ) -> Result<Vec<SubRow>, Refusal> {
+        self.sub_rows_page(
+            db,
+            namespace,
+            (type_name, id, use_id, table),
+            &SubRowsPage::new(),
+        )
+    }
+
+    /// A page of a row's rows of one use's sub-table (#1360), whose
+    /// condition the caller took off: the layout holds a row's values as
+    /// one JSON text, so it orders and cuts by the key alone, and reads the
+    /// values a page leaves out before it drops them.
+    fn sub_rows_page(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        (type_name, id, use_id, table): (&str, &str, &str, &str),
+        page: &SubRowsPage,
+    ) -> Result<Vec<SubRow>, Refusal> {
+        let c = self.collate;
+        let (past, order) = if page.descending {
+            ("<", " DESC")
+        } else {
+            (">", "")
+        };
+        let after = page.after.as_deref();
+        let bound = after
+            .map(|_| format!(" AND key{c} {past} $6"))
+            .unwrap_or_default();
+        let limit = page
+            .limit
+            .map(|limit| format!(" LIMIT {limit}"))
+            .unwrap_or_default();
         let mut out = Vec::new();
         for sub_table in self.sub_tables.values() {
             let sql = format!(
-                "SELECT key, data FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND tbl = $5"
+                "SELECT key, data FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND tbl = $5{bound} ORDER BY key{c}{order}{limit}"
             );
-            for row in db.query(&sql, args![namespace, type_name, id, use_id, table])? {
+            let rows = match after {
+                Some(after) => {
+                    db.query(&sql, args![namespace, type_name, id, use_id, table, after])?
+                }
+                None => db.query(&sql, args![namespace, type_name, id, use_id, table])?,
+            };
+            for row in rows {
                 out.push(SubRow::new(row.text(0)?, row.json(1)?));
             }
         }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        Ok(page.of(None, out))
     }
 
     fn table_sub_rows(
@@ -1037,7 +1075,13 @@ impl Layout {
                 id,
                 use_id,
                 table,
-            } => StoreAnswer::SubRows(self.sub_rows(db, namespace, type_name, id, use_id, table)?),
+                ..
+            } => StoreAnswer::SubRows(self.sub_rows_page(
+                db,
+                namespace,
+                (type_name, id, use_id, table),
+                &read.sub_rows_page(),
+            )?),
             StoreRead::TableSubRows {
                 type_name,
                 use_id,

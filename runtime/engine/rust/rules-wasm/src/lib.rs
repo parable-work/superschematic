@@ -22,8 +22,9 @@
 //!   that names a field is held to; a read asks for a row, whether a type
 //!   has rows, a type's live version, or one sub-table's rows of a row
 //!   (`{"kind": "subRows", "type", "key", "useId", "table"}`, answered
-//!   `{"subRows": [{"key", "values"}]}` in key order), or one page of the
-//!   rows of a type whose own field holds a key (`{"kind": "linked", "type",
+//!   `{"subRows": [{"key", "values"}]}` in key order; with `where`, `after`,
+//!   `descending`, `limit` or `without`, a page of them, #1360), or one page
+//!   of the rows of a type whose own field holds a key (`{"kind": "linked", "type",
 //!   "field", "key", "after"?, "limit"}`, answered `{"linked": {"rows":
 //!   [{"key", "row"}], "more"}}` in key order), or one page of the rows of a
 //!   type whose use's owned field holds a value (`{"kind": "holding",

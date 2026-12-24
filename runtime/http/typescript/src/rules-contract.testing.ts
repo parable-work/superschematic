@@ -94,7 +94,7 @@ export interface Contract {
 const owned = { status: { status: 'draft' } } as const;
 const useSpec = { behavior: 'Workflow', config: { states: ['draft', 'paid'] }, anchor: { field: 'status' } } as const satisfies Full<CoreUseSpec>;
 const relationSpec = { name: 'project', type: 'Project' } as const satisfies Full<CoreRelationSpec>;
-const fieldSpec = { name: 'projectId', type: 'uuid', dateTime: true, relation: relationSpec, schema: { type: 'string' }, uncopied: true, owner: true } as const satisfies Full<CoreFieldSpec>;
+const fieldSpec = { name: 'projectId', type: 'uuid', dateTime: true, relation: relationSpec, schema: { type: 'string' }, uncopied: true, owner: true, unrestored: true, required: true } as const satisfies Full<CoreFieldSpec>;
 const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec], validatedBy: ['Change'], heardBy: ['Order'] } as const satisfies Full<CoreTypeSpec>;
 const caller = {
   subject: 'alice',
@@ -131,9 +131,9 @@ const refusal = {
 const rowRef = { type: 'Order', key: 'o1' } as const satisfies Full<CoreRowRef>;
 const rowWrites = [
   { kind: 'create', type: 'Order', key: 'o1', own: { title: 'Desk' }, owned },
-  { kind: 'update', type: 'Order', key: 'o1', expectedVersion: 1, own: { title: 'Chair' }, owned },
+  { kind: 'update', type: 'Order', key: 'o1', expectedVersion: 1, own: { title: 'Chair' }, whole: ['title'], owned },
   { kind: 'delete', type: 'Order', key: 'o1', expectedVersion: 2, owned },
-  { kind: 'restore', type: 'Order', key: 'o1', expectedVersion: 3, own: { title: 'Chair' }, owned },
+  { kind: 'restore', type: 'Order', key: 'o1', expectedVersion: 3, own: { title: 'Chair' }, whole: ['title'], owned },
   { kind: 'purge', type: 'Order', key: 'o1', expectedVersion: 4 },
   { kind: 'gone', type: 'Order', key: 'o1', keeps: [deadlineRef] },
 ] as const satisfies readonly Full<CoreRowWrite>[];

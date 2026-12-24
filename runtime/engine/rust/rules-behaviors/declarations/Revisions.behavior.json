@@ -1,9 +1,41 @@
 {
   "name": "Revisions",
-  "description": "Immutable revisions of the instance's own fields: one when it is created and one each time they change, numbered 1, 2, 3, ..., read a page at a time or one by its number. With review in its config, a caller can propose a change as a merge patch, citing instances as evidence, and a caller who holds the review permission approves it, which applies the patch as an update, or rejects it; pendingProposals counts the proposals waiting. Deleting the instance deletes its revisions and proposals.",
+  "description": "Revisions of the instance's own fields: one when it is created and one each time they change, numbered 1, 2, 3, ..., read a page at a time or one by its number, named, and restored. With fold in its config, changes that follow each other make one revision, and with keep the ones without a name are deleted after some days. With review in its config, a caller can propose a change as a merge patch, citing instances as evidence, and a caller who holds the review permission approves it, which applies the patch as an update, or rejects it; pendingProposals counts the proposals waiting. Deleting the instance deletes its revisions and proposals.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
+      "fold": {
+        "additionalProperties": false,
+        "description": "Folds changes that follow each other into one revision, so a page typed in for ten minutes keeps one and not one a pause. A change goes into the latest revision while less than quietMinutes went by since the last change to it and less than an hour since its first, unless it is closed: named, the base of a proposal, or made by an approval or a restore. Each change makes a revision of its own when absent.",
+        "properties": {
+          "quietMinutes": {
+            "description": "How many minutes without a change end a revision.",
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "quietMinutes"
+        ],
+        "type": "object"
+      },
+      "keep": {
+        "additionalProperties": false,
+        "description": "Deletes a revision without a name this long after its last change. The latest one stays, and so does one a proposal of the row was made against, made or cites. Every revision stays when absent.",
+        "properties": {
+          "days": {
+            "description": "How many days a revision without a name stays.",
+            "maximum": 3650,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "type": "object"
+      },
       "review": {
         "additionalProperties": false,
         "description": "Turns on the review step: propose, approve, reject and listProposals.",
@@ -36,7 +68,7 @@
   "tables": [
     {
       "name": "revisions",
-      "description": "On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. A revision is never changed or removed while the row exists; a delete of the row deletes them.",
+      "description": "On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. Without fold and keep in the config, a revision's data never changes and it is not removed while the row exists; a delete of the row deletes them.",
       "key": "revision",
       "fields": [
         {
@@ -51,17 +83,52 @@
         },
         {
           "name": "createdBy",
-          "description": "The subject of the caller whose change it records.",
+          "description": "The subject of the caller whose change it records, the first of them when it holds several.",
           "type": "string"
         },
         {
           "name": "createdAt",
-          "description": "When, in epoch milliseconds.",
+          "description": "When it was made, in epoch milliseconds.",
           "type": "Temporal.DateTime"
         },
         {
           "name": "proposal",
           "description": "The proposal whose approval made it; absent for any other change.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "updatedAt",
+          "description": "When the last change folded into it was made; absent when it holds one change.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "editors",
+          "description": "The subjects of the callers whose changes it holds, in the order each joined; absent when it holds one change.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "name",
+          "description": "Its name; absent when it has none.",
+          "type": "string"
+        },
+        {
+          "name": "namedBy",
+          "description": "The subject of the caller who named it.",
+          "type": "string"
+        },
+        {
+          "name": "namedAt",
+          "description": "When it was named.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "closed",
+          "description": "Whether no later change may go into it, though it has no name and no proposal.",
+          "type": "boolean"
+        },
+        {
+          "name": "restoredFrom",
+          "description": "The revision a restore made it from.",
           "type": "Generic.Int64"
         }
       ]
@@ -134,22 +201,35 @@
       ]
     }
   ],
+  "armsDeadlines": true,
   "operations": [
     {
       "name": "listRevisions",
-      "description": "Lists the instance's revisions, oldest first, one page at a time.",
+      "description": "Lists the instance's revisions, oldest first or with newest the newest first, one page at a time.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
           "cursor": {
-            "description": "The next of the previous page.",
+            "description": "The next of the previous page, listed in the same order.",
             "type": "string"
+          },
+          "data": {
+            "description": "Whether each item holds the revision's data; true when absent.",
+            "type": "boolean"
           },
           "limit": {
             "description": "At most this many revisions; 50 when absent.",
             "maximum": 500,
             "minimum": 1,
             "type": "integer"
+          },
+          "named": {
+            "description": "Only the revisions with a name.",
+            "type": "boolean"
+          },
+          "newest": {
+            "description": "Newest first; oldest first when absent.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -162,29 +242,55 @@
               "additionalProperties": false,
               "properties": {
                 "createdAt": {
-                  "description": "When, in epoch milliseconds.",
+                  "description": "When it was made, in epoch milliseconds.",
                   "type": "integer"
                 },
                 "createdBy": {
-                  "description": "The subject of the caller whose change it records.",
+                  "description": "The subject of the caller whose change it records, the first of them when it holds several.",
                   "type": "string"
                 },
                 "data": {
-                  "description": "The instance's own fields as the change left them.",
+                  "description": "The instance's own fields as the change left them; absent with data: false.",
                   "type": "object"
+                },
+                "editors": {
+                  "description": "The subjects of the callers whose changes it holds, in the order each joined; absent when it holds one change.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "description": "Its name, when a person gave it one.",
+                  "type": "string"
+                },
+                "namedAt": {
+                  "description": "When it was named, in epoch milliseconds.",
+                  "type": "integer"
+                },
+                "namedBy": {
+                  "description": "The subject of the caller who named it.",
+                  "type": "string"
                 },
                 "proposal": {
                   "description": "The proposal whose approval made it.",
                   "type": "integer"
                 },
+                "restoredFrom": {
+                  "description": "The revision a restore made it from.",
+                  "type": "integer"
+                },
                 "revision": {
                   "description": "Its number: 1, 2, 3, ...",
+                  "type": "integer"
+                },
+                "updatedAt": {
+                  "description": "When the last change folded into it was made, in epoch milliseconds; absent when it holds one change.",
                   "type": "integer"
                 }
               },
               "required": [
                 "revision",
-                "data",
                 "createdBy",
                 "createdAt"
               ],
@@ -209,7 +315,7 @@
     },
     {
       "name": "getRevision",
-      "description": "Reads one of the instance's revisions by its number: the own fields as that change left them. A number the instance has not reached is not_found.",
+      "description": "Reads one of the instance's revisions by its number: the own fields as that change left them. A number the instance has not reached is not_found, and so is a revision deleted since.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -229,23 +335,50 @@
         "description": "The revision.",
         "properties": {
           "createdAt": {
-            "description": "When, in epoch milliseconds.",
+            "description": "When it was made, in epoch milliseconds.",
             "type": "integer"
           },
           "createdBy": {
-            "description": "The subject of the caller whose change it records.",
+            "description": "The subject of the caller whose change it records, the first of them when it holds several.",
             "type": "string"
           },
           "data": {
             "description": "The instance's own fields as the change left them.",
             "type": "object"
           },
+          "editors": {
+            "description": "The subjects of the callers whose changes it holds, in the order each joined; absent when it holds one change.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name, when a person gave it one.",
+            "type": "string"
+          },
+          "namedAt": {
+            "description": "When it was named, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "namedBy": {
+            "description": "The subject of the caller who named it.",
+            "type": "string"
+          },
           "proposal": {
             "description": "The proposal whose approval made it.",
             "type": "integer"
           },
+          "restoredFrom": {
+            "description": "The revision a restore made it from.",
+            "type": "integer"
+          },
           "revision": {
             "description": "Its number: 1, 2, 3, ...",
+            "type": "integer"
+          },
+          "updatedAt": {
+            "description": "When the last change folded into it was made, in epoch milliseconds; absent when it holds one change.",
             "type": "integer"
           }
         },
@@ -257,6 +390,149 @@
         ],
         "type": "object"
       }
+    },
+    {
+      "name": "nameRevision",
+      "description": "Names one of the instance's revisions, or takes its name away. A named revision takes no more changes and is never deleted while it has its name.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The name, 1 to 200 characters without the spaces around it, or null to take it away. Two revisions may have one name.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "The revision's number.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "name"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The revision, without its data.",
+        "properties": {
+          "createdAt": {
+            "description": "When it was made, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "createdBy": {
+            "description": "The subject of the caller whose change it records, the first of them when it holds several.",
+            "type": "string"
+          },
+          "editors": {
+            "description": "The subjects of the callers whose changes it holds, in the order each joined; absent when it holds one change.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name, when a person gave it one.",
+            "type": "string"
+          },
+          "namedAt": {
+            "description": "When it was named, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "namedBy": {
+            "description": "The subject of the caller who named it.",
+            "type": "string"
+          },
+          "proposal": {
+            "description": "The proposal whose approval made it.",
+            "type": "integer"
+          },
+          "restoredFrom": {
+            "description": "The revision a restore made it from.",
+            "type": "integer"
+          },
+          "revision": {
+            "description": "Its number: 1, 2, 3, ...",
+            "type": "integer"
+          },
+          "updatedAt": {
+            "description": "When the last change folded into it was made, in epoch milliseconds; absent when it holds one change.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "createdBy",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "level": "edit"
+    },
+    {
+      "name": "restoreRevision",
+      "description": "Puts back the own fields one of the instance's revisions holds, as an update whose checks run, and records a revision of its own. Who may read the instance and where it sits stay as they are. A field the revision has no value of is cleared where it may be.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "description": "The own fields to restore, as a revision's data names them. When absent, the fields the table's Collaborative names, or on a table with none every field a restore may write.",
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "revision": {
+            "description": "The number of the revision to restore.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "What it restored.",
+        "properties": {
+          "fields": {
+            "description": "The own fields it changed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "restored": {
+            "description": "Whether the instance changed; false when it already held the revision's values.",
+            "type": "boolean"
+          },
+          "revision": {
+            "description": "The instance's latest revision: the one the restore made, when it made one.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "restored",
+          "revision",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "level": "edit"
     },
     {
       "name": "propose",
@@ -723,6 +999,14 @@
     {
       "code": "not_pending",
       "description": "approve or reject of a proposal that is no longer pending."
+    },
+    {
+      "code": "not_restorable",
+      "description": "restoreRevision of a field that says who may read the instance or where it sits, or that no caller writes."
+    },
+    {
+      "code": "revision_open",
+      "description": "propose citing another instance's revision that its next change may still go into, so what was cited would change."
     }
   ]
 }
