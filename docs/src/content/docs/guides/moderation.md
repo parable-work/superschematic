@@ -137,7 +137,9 @@ structural tables, and each reportable table with the settings of its
   since a queue has no repository.
 - Go: `moderation.NewService(moderation.ServiceOptions{...})`, as
   `Config.Moderation`. A caller sees every row unless `ReadTarget` reads the
-  target as the caller.
+  target as the caller. Over `@tenantScoped` tables each operation keeps to
+  the tenant the request resolved, and is refused with `403` when it resolved
+  none.
 - Rust: `SqliteModerationService::new(SqliteServiceOptions { ... })`, as the
   last argument of `Implementations::new`. A caller sees every row unless
   `read_target` reads the target as the caller. The runtime has no service

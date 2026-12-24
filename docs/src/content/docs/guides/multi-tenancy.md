@@ -367,6 +367,13 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   `RestrictionReader` of your own that reads a tenant's rows implements
   `teams_in` or `active_restriction_in`, which take the tenant; the default
   of each calls the method without it.
+- In Go, `moderation.Authenticator` over `moderation.NewORMRestrictions(db,
+  table)` holds a caller to the restrictions of the tenant the request
+  resolved, or of the one `db` is bound to with `db.InTenant(tc)`, and to none
+  with no tenant. A raw statement of your own over a tenant's rows runs in
+  `WithinTenant`, a method of the generated `*orm.Database`: it opens a
+  transaction that names the tenant to the policies, which `Query`, on the
+  pool, does not.
 
 SQLite has no Row Level Security, so there the predicates are all that keeps
 one tenant's rows from another. On a SQLite file the Rust runtime's own
@@ -377,6 +384,13 @@ of active grants run in that tenant too, and refuse a request with none.
 `SqliteModerationService` runs a report, the queue and a decision in the
 tenant `TenantLayer` or `scope_tenant` set, and answers 403 with none; it
 tells a tenant's table by its `tenant_id` column.
+
+Go's `moderation.Service` runs a report, the queue and a decision in the tenant
+of its `context.Context`, on SQLite and on Postgres, and answers 403 with none,
+or with only a system bypass. Its statements name the tenant beside the
+policies, so it holds under a role that bypasses them, and it too tells a
+tenant's table by its `tenant_id` column. Give it the server's `*sql.DB`: it
+needs no handle bound to a tenant.
 
 ### Fail-closed ORM operations and explicit scoping
 
