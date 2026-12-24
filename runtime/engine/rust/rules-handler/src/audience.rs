@@ -126,6 +126,26 @@ impl Audience {
             issues.push(SchemaIssue::new(path, "an audience is a JSON object"));
             return None;
         };
+        // Both change who reads a row the audience shares with everyone, so
+        // a handler that does not resolve them refuses the type and never
+        // serves its rows by the older rule (#1360).
+        for (name, given) in [
+            (
+                "public",
+                given
+                    .get("public")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            ),
+            ("links", text(given, "links").is_some()),
+        ] {
+            if given {
+                issues.push(SchemaIssue::new(
+                    format!("{path}/{name}"),
+                    format!("an audience's {name} is not served in runtime mode (#1360)"),
+                ));
+            }
+        }
         let member = |name: &str| {
             fields.iter().find(|field| {
                 field.name == name
@@ -758,6 +778,8 @@ mod tests {
             json!({"owner": "owner", "inheritFrom": "title"}),
             json!({"owner": "owner", "levels": ["edit", "read"]}),
             json!({"owner": "owner", "levels": ["read", "own"]}),
+            json!({"owner": "owner", "levels": ["read", "edit"], "public": true}),
+            json!({"owner": "owner", "levels": ["read", "edit"], "links": "ShareLink"}),
         ] {
             let document = json!({"name": "Page", "role": "DBTable", "audience": audience, "fields": [
                 {"name": "id", "typeRef": {"name": "Identity.UUID"}, "key": true},

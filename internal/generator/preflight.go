@@ -102,10 +102,70 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 	if err := r.checkFormulaSources(); err != nil {
 		problems = append(problems, err)
 	}
+	if err := r.checkShareServed(); err != nil {
+		problems = append(problems, err)
+	}
 	if err := r.checkStack(); err != nil {
 		problems = append(problems, err)
 	}
 	return errors.Join(problems...)
+}
+
+// shareServers are the languages whose generated server and runtime hold a
+// caller to public rows, share links and guests, and run the operations of
+// @shareLinkOperations and @invitationOperations and the row feature
+// mentions (#1360, #1348). A language joins once all of it is built.
+var shareServers = map[string]bool{}
+
+// checkShareServed refuses an API server of a language that is not one of
+// shareServers, over a database with public rows, share links, invitations
+// or guests, or with an operation that shares a row or lists whom it
+// mentions. All of it decides who may read a row: a server that knew no
+// guest would show one what is everyone's, so nothing is left to an
+// implementation or served in part. The first such operation or table is
+// named. A database the check cannot load is reported by its own check.
+func (r run) checkShareServed() error {
+	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() || shareServers[r.Outputs.API.Language] {
+		return nil
+	}
+	refuse := func(what, does string) error {
+		return fmt.Errorf("schema %s: %s %s, and a %s server does not hold its callers to share links, guests and public rows yet (#1360)", r.Config.Name, what, does, r.Outputs.API.Language)
+	}
+	for _, set := range r.Schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		for _, op := range set.Operations {
+			switch {
+			case op == nil:
+			case op.ShareLinkOperation != nil, op.InvitationOperation != nil:
+				return refuse(set.Name+"."+op.Name, "shares a row")
+			case op.RowFeatureOperation != nil && op.RowFeatureOperation.Operation == "mentions":
+				return refuse(set.Name+"."+op.Name, "lists the people a row mentions")
+			}
+		}
+	}
+	db, _, ok := r.Schema.Database()
+	if !ok {
+		return nil
+	}
+	schema, err := r.LoadDependency(db)
+	if err != nil || schema == nil {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		td, where := schema.Types[name], db+"'s "+name
+		switch {
+		case td == nil:
+		case td.Audience != nil && td.Audience.Public:
+			return refuse(where, "has public rows")
+		case td.ShareLinks != nil, td.Invitations != nil:
+			return refuse(where, "keeps who a row is shared with")
+		case td.TenantMembers != nil && td.TenantMembers.Guests, td.User != nil && td.User.Guest != "":
+			return refuse(where, "marks guests")
+		}
+	}
+	return nil
 }
 
 // checkFormulaSources refuses a Go API server over a database one of whose
@@ -434,6 +494,8 @@ func (r run) typeScriptNeedsORM() bool {
 			set.IsGraphOperations() ||
 			set.IsRowFeatureOperations() ||
 			set.IsAccessGrantsOperations() ||
+			set.IsShareLinkOperations() ||
+			set.IsInvitationOperations() ||
 			set.IsErasureOperations() ||
 			set.IsTriageOperations() ||
 			set.IsModerationOperations() ||
@@ -493,7 +555,7 @@ func (r run) checkRustQueuesOutputs(db string) error {
 func (r run) checkRustTableTypesOutputs(db string) (bool, error) {
 	graphs := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool { return set != nil && set.IsGraphOperations() })
 	rows := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool {
-		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations() || set.IsErasureOperations() || set.IsTriageOperations() || set.IsModerationOperations() || set.IsImporter())
+		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations() || set.IsShareLinkOperations() || set.IsInvitationOperations() || set.IsErasureOperations() || set.IsTriageOperations() || set.IsModerationOperations() || set.IsImporter())
 	})
 	files := r.rustFiles(db)
 	held := false
