@@ -250,6 +250,11 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}, page 
 {{- else }}
 func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .Result }}, error) {
 {{- end }}
+{{- if and $.HeldByAccess (not .Audience) }}
+	if err := refuseLinkQuery(ctx, {{ printf "%q" .Name }}); err != nil {
+		return {{ if .Page }}nil{{ else }}{{ .Zero }}{{ end }}, err
+	}
+{{- end }}
 {{- if $.SQLite }}
 	if q != nil && q.sqliteRunner != nil {
 {{- if not .RunsSQLite }}
@@ -662,7 +667,7 @@ func queryAudience(ctx context.Context, text string, marks []accessTable, args *
 					condition := "TRUE"
 					if held {
 						paramNum := len(*args)
-						condition = audienceCondition(marks[n], caller, args, &paramNum, false)
+						condition = audienceCondition(marks[n], caller, args, &paramNum, {{ if .Access.Levels }}accessRead{{ else }}false{{ end }})
 					}
 					b.WriteString(strings.ReplaceAll(condition, "%", "%%"))
 					i += 3 + end
@@ -696,7 +701,7 @@ func querySQLiteAudience(ctx context.Context, text string, marks []accessTable, 
 				if n, err := strconv.Atoi(text[i+3 : i+3+end]); err == nil && n < len(marks) {
 					condition := "1 = 1"
 					if held {
-						condition = sqliteAudienceCondition(marks[n], caller, args, false)
+						condition = sqliteAudienceCondition(marks[n], caller, args, {{ if .Access.Levels }}accessRead{{ else }}false{{ end }})
 					}
 					b.WriteString(strings.ReplaceAll(condition, "%", "%%"))
 					i += 3 + end

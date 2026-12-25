@@ -43,6 +43,9 @@ const (
 	// RuntimeAudience is an @audience declaration's queue (D156, #734),
 	// each message handed to the ORM's ResolveAudience.
 	RuntimeAudience = "audience"
+	// RuntimeMentions is a @mentions declaration's queue (#1348), each
+	// message handed to the notifier's Mentioned.
+	RuntimeMentions = "mentions"
 	// RuntimeImports is the @imports("work") queue (#820), each message a
 	// part of an import, handed to the API's importers (importers.go).
 	RuntimeImports = "imports"
@@ -90,6 +93,11 @@ type DepsWiring struct {
 	// ORM's ResolveAudience, on Postgres or, for a database that lists
 	// sqlite first, on its SQLite file.
 	AudienceQueues []string
+
+	// MentionQueues are the @mentions declarations' queues (#1348), sorted:
+	// a @worker of one hands each message to the notifier, which tells the
+	// people it names. Empty for a database that hosts no notifier.
+	MentionQueues []string
 
 	// Grants reports whether the database keeps @accessGrants, whose
 	// tokens Authenticator establishes (session.GrantAuthenticator), on
@@ -163,6 +171,14 @@ func WiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		}
 	}
 	sort.Strings(w.AudienceQueues)
+	if w.Notifier != "" {
+		for _, td := range db.MentionsTables() {
+			if q := td.Mentions.Queue; q != "" && !slices.Contains(w.MentionQueues, q) {
+				w.MentionQueues = append(w.MentionQueues, q)
+			}
+		}
+		sort.Strings(w.MentionQueues)
+	}
 	w.Grants = db.AccessGrantsTable() != nil
 	w.Teams = db.TeamMembersTable() != nil
 	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
@@ -229,6 +245,8 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 		return RuntimeSearch
 	case slices.Contains(w.AudienceQueues, queue):
 		return RuntimeAudience
+	case slices.Contains(w.MentionQueues, queue):
+		return RuntimeMentions
 	}
 	return ""
 }
@@ -291,6 +309,18 @@ func (o *APIOutput) HasAudienceWorkers() bool {
 		}
 	}
 	return false
+}
+
+// HasMentionWorkers reports whether a @worker's queue is a @mentions
+// declaration's (#1348), whose queue wiring.go claims itself.
+func (o *APIOutput) HasMentionWorkers() bool {
+	return slices.ContainsFunc(o.Workers, func(w WorkerInfo) bool { return w.Runtime == RuntimeMentions })
+}
+
+// HasTenantMentionWorkers reports whether such a queue's messages are each a
+// tenant's, in whose name wiring.go hands them on.
+func (o *APIOutput) HasTenantMentionWorkers() bool {
+	return slices.ContainsFunc(o.Workers, func(w WorkerInfo) bool { return w.Runtime == RuntimeMentions && w.TenantScoped })
 }
 
 // HasSearchWorkers reports whether a @worker's queue is a @searchable

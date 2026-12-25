@@ -89,6 +89,8 @@ type User struct {
 	ID    string
 	Login string
 	Name  string
+	// Guest: the column the User trait marks its guests with is set (#1360).
+	Guest bool
 	// Disabled: the user's credential has disabledAt set.
 	Disabled bool
 	// Pending: the user's credential has pendingAt set; they wait for an

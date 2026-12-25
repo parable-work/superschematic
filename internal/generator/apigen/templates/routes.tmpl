@@ -61,7 +61,7 @@ import (
 	"github.com/go-chi/chi/v5"
 {{- $routesImports := authSnippet "routesImports" . }}
 {{- $routesImports }}
-{{- if and (or .HasBehaviorPermissions .ConformanceTrace) (not (contains $routesImports "/session\"")) }}
+{{- if and (or .HasBehaviorPermissions .ConformanceTrace .HasShareLinks) (not (contains $routesImports "/session\"")) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/clientversion"
@@ -182,6 +182,11 @@ type Config struct {
 {{- else if .HasAccessGrantEndpoints }}
 	// DB is the ORM of {{ .Deps.Database }}, the API's database: the active grants
 	// are read through its ActiveGrants (#735).
+	DB orm.DatabaseInterface
+{{- else if or .HasShareEndpoints .HasShareLinks }}
+	// DB is the ORM of {{ .Deps.Database }}, the API's database: a request's share
+	// link is resolved against its links, and its rows are shared through it
+	// (#1360).
 	DB orm.DatabaseInterface
 {{- else if .DefaultTenantLookupFromDB }}
 	// DB is the ORM of {{ .Deps.Database }}, used for default tenant resolution
@@ -368,6 +373,13 @@ type Config struct {
 	// from HTTP input.
 	ConformanceSink runtimeconformance.Sink
 {{- end }}
+{{- if .HasShareLinks }}
+
+	// callerOutside is set where no AuthMiddleware was given: a middleware in
+	// front of the API's routes then establishes the caller, and a share
+	// link beside it is resolved all the same (#1360).
+	callerOutside bool
+{{- end }}
 
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
@@ -412,6 +424,10 @@ func (c *Config) Validate() error {
 {{- else if .HasAccessGrantEndpoints }}
 	if c.DB == nil {
 		return fmt.Errorf("Config.DB is required: the active grants of {{ .SchemaName }} are read through it (#735)")
+	}
+{{- else if or .HasShareEndpoints .HasShareLinks }}
+	if c.DB == nil {
+		return fmt.Errorf("Config.DB is required: the rows of {{ .SchemaName }} are shared through it (#1360)")
 	}
 {{- else if .IsPublic }}
 	if c.DB == nil {
@@ -630,6 +646,28 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// preflights of the identity config's trusted origins.
 	r.Use(cfg.Identity.CORS())
 {{- end }}
+{{- if .HasGuests }}
+
+	// Whoever establishes the caller, this router's auth step or a middleware
+	// around it, a guest is marked behind it (#1360).
+	if cfg.AuthMiddleware == nil {
+		r.Use(guestAuthenticator(cfg))
+	}
+{{- end }}
+{{- if .HasShareLinks }}
+
+	// A request with a Share-Link header is held to its link around every
+	// other auth step (#1360).
+	cfg.callerOutside = cfg.AuthMiddleware == nil
+{{- end }}
+{{- if .HasGuests }}
+	if cfg.AuthMiddleware != nil {
+		cfg.AuthMiddleware = guestAuthenticator(cfg)
+	}
+{{- end }}
+{{- if .HasShareLinks }}
+	cfg.AuthMiddleware = shareLinkAuthenticator(cfg)
+{{- end }}
 {{- if .HasBehaviorPermissions }}
 {{- if .Auth.Identity }}
 	if matcher := cfg.PermissionMatcher; matcher != nil {
@@ -768,6 +806,33 @@ func NewTenantMiddlewareFromDB(db orm.DatabaseInterface) func(gohttp.Handler) go
 	})
 }
 {{- end }}
+{{- if .HasGuests }}
+
+// guestAuthenticator is cfg.AuthMiddleware, and then the marking of a caller
+// the database knows for a guest, or an agent run for one (#1360): an auth
+// step that knows of no guests lets none pass for a member.
+func guestAuthenticator(cfg Config) func(gohttp.Handler) gohttp.Handler {
+	return runtimesession.GuestAuthenticator(cfg.DB.Sharing(), cfg.AuthMiddleware)
+}
+{{- end }}
+{{- if .HasShareLinks }}
+
+// shareLinkAuthenticator is cfg.AuthMiddleware behind the resolving of the
+// Share-Link header against the database's links (#1360).
+func shareLinkAuthenticator(cfg Config) func(gohttp.Handler) gohttp.Handler {
+	return runtimesession.ShareLinkAuthenticator(cfg.DB.Sharing(), cfg.AuthMiddleware)
+}
+
+// The steps of a route after its caller is established (#1360):
+// admitShareLink on one that takes a share link with no other credential,
+// refuseShareLink on every other that needs a caller, and onShareLink around
+// the auth step of one that needs none.
+var (
+	admitShareLink  = runtimesession.AdmitShareLink
+	refuseShareLink = runtimesession.RefuseShareLink
+	onShareLink     = runtimesession.OnShareLink
+)
+{{- end }}
 {{- if .NeedsOptionalAuthHelper }}
 
 // optionalAuthMiddleware returns mw when non-nil, or a pass-through
@@ -848,7 +913,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 			{{- $first := authSnippet "routeMiddlewaresFirst" .EndpointInfo }}
 			{{- $afterDecrypt := authSnippet "routeMiddlewaresAfterDecrypt" .EndpointInfo }}
 			{{- $tenantDB := and .Output.HasTenancy .Output.IsPublic (not .RequiresAuth) (or (not .PublicRoute) .PublicAllowTenantGlobalDB) }}
-			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .RouteKeeps .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
+			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .RouteKeeps .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog (and .LinkGate (not .ServiceCallers)) .PublicLinkStep }}
 			Middlewares: []runtimerouting.Middleware{
 				{{- if .Output.ConformanceTrace }}
 				conformanceRouteMiddleware({{ printf "%q" (printf "%s /api%s" .Method .RoutePath) }}, {{ printf "%q" .Name }}, {{ .RequiresAuth }}, {{ if .RequiredPerms }}true{{ else }}false{{ end }}),
@@ -856,6 +921,10 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 				{{- if $tenantDB }}
 				DatabaseMiddleware(cfg.DB),
 				{{- end }}
+				{{- if not .ServiceCallers }}
+				{{- .LinkGate }}
+				{{- end }}
+				{{- .PublicLinkStep }}
 				{{- $first }}
 				{{- if ne .WebhookHMACProviderTypesExpr "" }}
 				webhookHMACVerifierMiddleware(cfg, {{ .WebhookHMACProviderTypesExpr }}),
@@ -919,6 +988,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 				{{- else if and .Output.HasOptionalAuthMiddleware .RequiresAuth }}
 				optionalAuthMiddleware(cfg.AuthMiddleware),
 				{{- end }}
+				{{- .LinkGate }}
 				{{- if .RequiredPerms }}
 				{{- template "routePermissionCheck" . }}
 				{{- end }}
@@ -940,8 +1010,8 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 // as its route did, and answers the request that carries it or the problem
 // it is refused with. The export runs it before each page after the first.
 func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Request, []byte) {
-	{{- if and .Output.HasOptionalAuthMiddleware .RequiresAuth }}
-	if cfg.AuthMiddleware == nil {
+	{{- if or (and .Output.HasOptionalAuthMiddleware .RequiresAuth) .PublicLinkStep }}
+	if {{ if .Output.HasShareLinks }}cfg.callerOutside{{ else }}cfg.AuthMiddleware == nil{{ end }} {
 		// The caller is one a middleware in front of this API's routes put
 		// on the request, which it cannot run again.
 		return nil
@@ -963,6 +1033,7 @@ func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Reques
 					{{- template "routeUserStep" . }}
 				),
 			{{- end }}
+			{{- .PublicLinkStep }}
 			{{- if .TableRequiresCaller }}
 				func(next gohttp.Handler) gohttp.Handler { return requireTableCaller(next.ServeHTTP) },
 			{{- end }}
@@ -996,6 +1067,7 @@ func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Reques
 {{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .ShareOperation }}create{{ .HandlerName }}(&{{ .ShareRoutes }}{shareRoutes{db: cfg.DB}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .ErasureOperation }}create{{ .HandlerName }}(&erasureRoutes{runtimeerasure.Operations{Executor: cfg.Erasure, RootType: {{ printf "%q" .ErasureOperation.Root }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .ModerationOperation }}create{{ .HandlerName }}(&moderationRoutes{service: cfg.Moderation}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
@@ -1254,6 +1326,11 @@ var {{ .VarName }} = {{ .Literal }}
 // It lists the active grants of {{ .Database }} the caller may see (#735), through the
 // method of accessgrants.go that serves it: no implementation method serves it.
 {{- end }}
+{{- with .ShareOperation }}
+//
+// It runs {{ .Operation }} of {{ .Type }}'s {{ if .Links }}links{{ else }}invitations{{ end }}, of {{ .Database }} (#1360), through the
+// method of shares.go that serves it: no implementation method serves it.
+{{- end }}
 {{- with .TriageOperation }}
 //
 // It runs {{ .Operation }} of the inbound path's triage of {{ .Database }} (#746), through the
@@ -1277,6 +1354,8 @@ func create{{ .HandlerName }}(impl *{{ .GraphRoutes }}{{ if .Subscribable }}, su
 func create{{ .HandlerName }}(impl *{{ .RowFeatureRoutes }}{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .AccessGrantsOperation }}
 func create{{ .HandlerName }}(impl *accessGrantRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
+{{- else if .ShareOperation }}
+func create{{ .HandlerName }}(impl *{{ .ShareRoutes }}{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .TriageOperation }}
 func create{{ .HandlerName }}(impl *triageRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .ErasureOperation }}

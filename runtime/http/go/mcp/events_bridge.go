@@ -386,6 +386,10 @@ func (b *EventBridge) reads(ctx context.Context, h notifications.Host, sub Event
 			principal.Teams = teams
 		}
 	}
+	principal, err := access.ActsAs(ctx, h, principal)
+	if err != nil {
+		return false, fmt.Errorf("mcp: who a webhook subscriber is: %w", err)
+	}
 	_, found, err := h.Record(h.As(ctx, principal), table, key)
 	return err == nil && found, nil
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
@@ -43,11 +44,17 @@ type PrincipalReader func(*http.Request) string
 // SessionPrincipal is the principal of the core's @rateLimit key
 // 'principal': when the caller authenticated with an API key, it keys by
 // "key:<credentialID>" so each key gets its own rate limit bucket;
-// otherwise it returns the authenticated principal's subject ID.
+// otherwise it returns the authenticated principal's subject ID. Whoever
+// holds a share link is one caller, so for a link alone (#1360) the client's
+// address is in the key beside the link, and one reader of a page does not use
+// up the others' requests.
 func SessionPrincipal(r *http.Request) string {
 	caller := session.GetCaller(r.Context())
 	if caller.Credential != nil && caller.Credential.Kind == access.CredentialAPIKey && caller.Credential.ID != "" {
 		return "key:" + caller.Credential.ID
+	}
+	if caller.Kind == access.KindLink {
+		return "link:" + caller.Subject + ":" + requestctx.GetClientIP(r)
 	}
 	return caller.Subject
 }

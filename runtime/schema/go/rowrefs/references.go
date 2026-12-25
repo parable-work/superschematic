@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
 )
 
 // DocumentRole is the role of the references a row's RichText documents hold
@@ -179,6 +182,9 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 	if r == nil {
 		return Reference{}, ErrNoDatabase
 	}
+	if err := refuseLink(ctx, r.host); err != nil {
+		return Reference{}, err
+	}
 	holder, err := r.holderOf(in.From.Table)
 	if err != nil {
 		return Reference{}, err
@@ -273,6 +279,9 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 func (r *References) Remove(ctx context.Context, in RemoveInput) (int64, error) {
 	if r == nil {
 		return 0, ErrNoDatabase
+	}
+	if err := refuseLink(ctx, r.host); err != nil {
+		return 0, err
 	}
 	if in.Role != nil {
 		if err := appRole(*in.Role); err != nil {
@@ -377,6 +386,22 @@ func (r *References) Of(ctx context.Context, row RowRef) ([]Reference, error) {
 		}
 	}
 	return out, nil
+}
+
+// restrictedFor is the condition that a row of target is not everyone's, as
+// caller, its owner, means everyone (#1360): a null audience and, on a target
+// with Members, one that holds the members' id are everyone's to a member.
+// To a guest who owns a row only a public one is.
+func restrictedFor(target ReferenceTarget, caller access.Principal, w sqlWords) string {
+	terms := access.Audience{Members: target.Members, Public: target.Public}.For(caller)
+	restricted := "TRUE"
+	if terms.NullRead {
+		restricted = target.Restricted + " IS NOT NULL"
+	}
+	if slices.Contains(terms.IDs, share.MembersPrincipal) {
+		restricted += " AND NOT " + w.holds(target.Restricted, "'"+share.MembersPrincipal+"'")
+	}
+	return "(" + restricted + ")"
 }
 
 // ReferencedBy is the rows that point at row, across every table, each
@@ -523,7 +548,7 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 		if err != nil {
 			return Backlinks{}, err
 		}
-		ownSQL := fmt.Sprintf(`SELECT %s AS owner, %s IS NOT NULL AS restricted FROM %s WHERE %s = $1`, w.text(target.Owner), target.Restricted, target.Table, target.Key)
+		ownSQL := fmt.Sprintf(`SELECT %s AS owner, %s AS restricted FROM %s WHERE %s = $1`, w.text(target.Owner), restrictedFor(target, caller, w), target.Table, target.Key)
 		ownArgs := []any{key}
 		if filterTenant {
 			ownSQL += fmt.Sprintf(` AND %s = $2`, target.tenantCol())

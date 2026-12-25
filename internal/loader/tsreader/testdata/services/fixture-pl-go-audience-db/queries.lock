@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "queries": [
+    {
+      "name": "memos",
+      "hash": "sha256:206cb0e8188faa8fb9a7d67820a4f04b57bd2f2432b9d8f5cfa5c6001edc8612",
+      "params": [
+        "text"
+      ],
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notNull": true
+        }
+      ],
+      "tables": [
+        "Memo"
+      ]
+    },
+    {
+      "name": "nestedFolders",
+      "hash": "sha256:155ce489299d0ac6d7c6cc8661c22eb45759ee379c02f3dc1060224e6a733c99",
+      "params": [
+        "text"
+      ],
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notNull": true
+        }
+      ],
+      "tables": [
+        "Folder"
+      ]
+    },
+    {
+      "name": "visibleFolders",
+      "hash": "sha256:7bbb769d4ccece675d5d852bb9494b3f1d968da1700cd29375c704a7ce68e4a3",
+      "params": [
+        "text"
+      ],
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notNull": true
+        }
+      ],
+      "tables": [
+        "Folder"
+      ]
+    }
+  ]
+}

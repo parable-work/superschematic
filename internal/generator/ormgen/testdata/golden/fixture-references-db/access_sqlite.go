@@ -48,6 +48,10 @@ func sqliteAccessConditions(ctx context.Context, table string, args *[]any, writ
 		return nil
 	}
 	def := accessTables[table]
+	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
+		// A share link alone has no row of a table no link opens (#1360).
+		return []string{"FALSE"}
+	}
 	var out []string
 	if def.effective != "" {
 		out = append(out, sqliteAudienceCondition(def, caller, args, write))
@@ -87,24 +91,16 @@ func sqliteAccessConditions(ctx context.Context, table string, args *[]any, writ
 // effective audience, a JSON array of ids, is everyone (null) or holds the
 // caller's id, or for an agent run its own or the id of whom it acts for,
 // and whose agent access lets an agent run read them, or with write write
-// them. A caller with no id that is a UUID sees the rows everyone may.
+// them. Whose ids they are and whether a null is for the caller is
+// access.Audience's to say (#1360).
 func sqliteAudienceCondition(def accessTable, caller access.Principal, args *[]any, write bool) string {
-	// The caller's ids: its own, whom an agent run acts for, and its teams
-	// (#735).
-	subjects := access.AudienceSubjects(caller)
+	whom := def.audience().For(caller)
 	var placeholders []string
-	for _, subject := range subjects {
-		id, err := ParseUserID(subject)
-		if subject == "" || err != nil {
-			continue
-		}
-		*args = append(*args, id.ToUUID().String())
+	for _, id := range whom.IDs {
+		*args = append(*args, id)
 		placeholders = append(placeholders, fmt.Sprintf(`?%d`, len(*args)))
 	}
-	parts := []string{def.effective + " IS NULL"}
-	if len(placeholders) > 0 {
-		parts[0] = "(" + def.effective + " IS NULL OR " + fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))`, def.effective, strings.Join(placeholders, ", ")) + ")"
-	}
+	parts := []string{audiencePart(def.effective, whom.Null(false), len(placeholders) > 0, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))`, def.effective, strings.Join(placeholders, ", ")))}
 	if caller.Kind == access.KindAgent {
 		if write {
 			parts = append(parts, def.agents+" = 'followRole'")

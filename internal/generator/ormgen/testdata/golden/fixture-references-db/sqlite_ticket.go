@@ -409,6 +409,11 @@ func (r *TicketSQLiteRepository) accessWhere(ctx context.Context, filter *Ticket
 // requireReach returns ErrNotFound unless the row whose key binds as key
 // is one the operation's caller sees, or with write may write (D156).
 func (r *TicketSQLiteRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+			return err
+		}
+	}
 	return sqliteRequireReach(ctx, r.q(), "Ticket", ticketSQLite.quoted, key, write)
 }
 
@@ -625,6 +630,9 @@ func (r *TicketSQLiteRepository) FindPage(ctx context.Context, filter *TicketFil
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *TicketSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Ticket, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return nil, err
+	}
 	records, err := ticketSQLite.query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Ticket rows: %w", err)
@@ -675,6 +683,9 @@ func (r *TicketSQLiteRepository) inTx(ctx context.Context, fn func(tx *sql.Tx) e
 // CreateOne creates a Ticket row through the behaviors' core (D103), in a
 // transaction, whose uses initialize the fields they own, and reads it back.
 func (r *TicketSQLiteRepository) CreateOne(ctx context.Context, input *TicketCreate) (*types.Ticket, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return nil, err
+	}
 	var out *types.Ticket
 	err := r.inTx(ctx, func(tx *sql.Tx) error {
 		pg := r.pg()
@@ -1411,6 +1422,9 @@ func (o ticketSQLiteCommentsOperations) View(ctx context.Context, id types.Ident
 // CreateMany inserts the rows, in order, each a create of the behaviors'
 // core (D103), in one transaction.
 func (r *TicketSQLiteRepository) CreateMany(ctx context.Context, inputs []*TicketCreate) ([]*types.Ticket, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return nil, err
+	}
 	out := make([]*types.Ticket, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
@@ -1471,6 +1485,9 @@ func (r *TicketSQLiteRepository) stamped(ctx context.Context, update *TicketUpda
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *TicketSQLiteRepository) UpdateMany(ctx context.Context, filter *TicketFilter, update *TicketUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return 0, err
+	}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -1500,6 +1517,9 @@ func (r *TicketSQLiteRepository) deletedBy(ctx context.Context) (any, error) {
 // DeleteMany deletes the live rows filter finds, and
 // answers how many.
 func (r *TicketSQLiteRepository) DeleteMany(ctx context.Context, filter *TicketFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return 0, err
+	}
 	by, err := r.deletedBy(ctx)
 	if err != nil {
 		return 0, err

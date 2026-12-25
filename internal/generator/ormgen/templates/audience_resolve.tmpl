@@ -52,7 +52,11 @@ func (db *Database) ResolveAudience(ctx context.Context, childTable, parentKey s
 	for {
 		var n int64
 		var last *string
+		{{- if .HasTenancy }}
+		if err := db.resolveBatch(ctx, statement, parentKey, after, &n, &last); err != nil {
+		{{- else }}
 		if err := db.pool.QueryRow(ctx, statement, parentKey, after, AudienceResolveBatch).Scan(&n, &last); err != nil {
+		{{- end }}
 			return resolved, fmt.Errorf("orm: resolve the audience of %s's rows of %s: %w", childTable, parentKey, err)
 		}
 		resolved += n
@@ -62,6 +66,27 @@ func (db *Database) ResolveAudience(ctx context.Context, childTable, parentKey s
 		after = last
 	}
 }
+{{- if .HasTenancy }}
+
+// resolveBatch runs one batch of ResolveAudience past the tenants' row
+// policies (#1360): a message names a row's key, and its worker no tenant.
+// Without it the policies hide every row, and a parent that stopped being
+// shared would leave its rows open.
+func (db *Database) resolveBatch(ctx context.Context, statement, parentKey string, after *string, n *int64, last **string) error {
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, statement, parentKey, after, AudienceResolveBatch).Scan(n, last); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+{{- end }}
 {{- if .HasSQLiteRepositories }}
 
 // sqliteAudienceResolves are audienceResolves on SQLite: each answers a row

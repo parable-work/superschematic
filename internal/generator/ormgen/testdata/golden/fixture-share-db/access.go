@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
@@ -52,6 +54,10 @@ type accessView struct {
 // what it may see. The zero principal is the anonymous caller, who sees
 // only the rows everyone may.
 func WithPrincipal(ctx context.Context, principal access.Principal) context.Context {
+	if access.NamesMembers(principal) {
+		// The members' id is nobody's (#1360): whoever claims it is anonymous.
+		principal = access.Principal{}
+	}
 	ctx = WithCaller(ctx, principal.Subject)
 	return context.WithValue(ctx, accessContextKey, accessView{caller: principal})
 }
@@ -92,6 +98,18 @@ func asSystemAccess(ctx context.Context) context.Context {
 // transaction the write rolls back with it. An *AccessRefusedError, of a row the
 // caller sees and may not write so, is one too.
 var ErrAccessRefused = errors.New("the row is not one the caller's grants reach")
+
+// refuseLinkWrite is the refusal of a write of table by a share link alone
+// (#1360), nil for any other caller: whoever holds a link reads the row it
+// opens and may comment on it, and creates, changes and enqueues nothing,
+// whatever a row's lists say. Every write of the repositories asks it first,
+// so code of the project's own behind @linkAccess() is held to it too.
+func refuseLinkWrite(ctx context.Context, table string) error {
+	if caller, ok := PrincipalOf(ctx); !ok || caller.Kind != access.KindLink {
+		return nil
+	}
+	return &AccessRefusedError{Needs: accessEdit, message: table + ": a share link alone writes nothing here"}
+}
 
 // restoredOutOfReach is err, of the read of a row a restore through the
 // behaviors' core just brought back, as the restore answers it (#1360): a
@@ -330,6 +348,71 @@ func refusesShare(subject, rule string) error {
 	return &AccessRefusedError{Needs: "share", message: subject + ": " + rule}
 }
 
+// MembersNamedError is the error of a write that names the members' id
+// (access.IsMembersID) as somebody a row is shared with or as its owner
+// (#1360): a bad value of Member, a member of the table Type, which the
+// database would refuse too. A row is everyone's by its audience, not by a
+// list. A generated table operation answers it as the 400 of the member.
+type MembersNamedError struct {
+	Type, Member string
+}
+
+// Error names the member and says what to write in its place.
+func (e *MembersNamedError) Error() string {
+	return e.Type + " " + e.Member + ": the members' id names nobody; an audience of everyone is how a row says it"
+}
+
+// membersField is a member of a table's writes that holds principals: its
+// name, and the fields of a create and of an update that give it.
+type membersField struct {
+	member string
+	fields []string
+}
+
+// refuseMembers is the *MembersNamedError of the first of writes, creates or
+// updates of table, that names the members' id in one of fields.
+func refuseMembers[W any](table string, fields []membersField, writes ...*W) error {
+	for _, write := range writes {
+		if write == nil {
+			continue
+		}
+		row := reflect.ValueOf(write).Elem()
+		for _, field := range fields {
+			for _, name := range field.fields {
+				if value := row.FieldByName(name); value.IsValid() && holdsMembers(value) {
+					return &MembersNamedError{Type: table, Member: field.member}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// holdsMembers reports whether value, a principal's id, a list of them, a
+// row's reference to one, or a pointer to any, holds the members' id.
+func holdsMembers(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		return !value.IsNil() && holdsMembers(value.Elem())
+	case reflect.Slice:
+		for i := range value.Len() {
+			if holdsMembers(value.Index(i)) {
+				return true
+			}
+		}
+		return false
+	}
+	if id, ok := value.Interface().(interface{ ToUUID() uuid.UUID }); ok {
+		return access.IsMembersID(id.ToUUID().String())
+	}
+	if value.Kind() == reflect.Struct {
+		if id := value.FieldByName("Id"); id.IsValid() {
+			return holdsMembers(id)
+		}
+	}
+	return false
+}
+
 // accessStep is a relation a path steps through: the table it reaches, the
 // condition that keeps the rows whose relation reaches a row of it of the
 // WHERE %s, and that table's live condition.
@@ -503,10 +586,17 @@ var accessTables = map[string]accessTable{
 }
 
 // accessHeld reports whether the reads of table keep to a caller now: an
-// @audience table's, or any table's for a caller with grants.
+// @audience table's, or any table's for a caller with grants and for a share
+// link alone (#1360), which has no row of a table that no link opens.
 func accessHeld(ctx context.Context, table string) bool {
 	caller, ok := PrincipalOf(ctx)
-	return ok && (accessTables[table].effective != "" || caller.Grants != nil)
+	return ok && (accessTables[table].effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
+}
+
+// audience is what the table's definition says of its rows, by which
+// access.Audience decides whom a caller is to them (#1360).
+func (def accessTable) audience() access.Audience {
+	return access.Audience{Members: def.members, Public: def.public, Links: def.links}
 }
 
 // accessGranted reports whether ctx's caller calls through grants.
@@ -518,6 +608,9 @@ func accessGranted(ctx context.Context) bool {
 // refuseHeldUpsert refuses an upsert of a table whose reads keep to the
 // caller (D156): its update could reach a row the caller does not see.
 func refuseHeldUpsert(ctx context.Context, method, table string) error {
+	if err := refuseLinkWrite(ctx, table); err != nil {
+		return err
+	}
 	if !accessHeld(ctx, table) {
 		return nil
 	}
@@ -572,6 +665,10 @@ func accessConditionsAt(ctx context.Context, table string, args *[]any, paramNum
 		return nil
 	}
 	def := accessTables[table]
+	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
+		// A share link alone has no row of a table no link opens (#1360).
+		return []string{"FALSE"}
+	}
 	var out []string
 	if def.effective != "" {
 		out = append(out, audienceCondition(def, caller, args, paramNum, need))
@@ -612,17 +709,16 @@ func accessConditionsAt(ctx context.Context, table string, args *[]any, paramNum
 // may see, or with write write (D156): the rows whose effective audience is
 // everyone or holds the caller's id, or for an agent run its own or the id
 // of whom it acts for, and whose agent access lets an agent run read them,
-// or with write write them. A caller with no id that is a UUID sees the
-// rows everyone may. need is the level asked for (#1324), read for a
+// or with write write them. Whose ids they are, the members' among them, and
+// whether a null is for the caller is access.Audience's to say (#1360); a
+// caller with neither has no row. need is the level asked for (#1324), read for a
 // read.
 func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, need string) string {
-	// The caller's ids: its own, whom an agent run acts for, and its teams
-	// (#735).
-	subjects := access.AudienceSubjects(caller)
+	whom := def.audience().For(caller)
 	var placeholders []string
-	for _, subject := range subjects {
-		id, err := ParseUserID(subject)
-		if subject == "" || err != nil {
+	for _, text := range whom.IDs {
+		id, err := ParseUserID(text)
+		if err != nil {
 			continue
 		}
 		*paramNum++
@@ -630,12 +726,8 @@ func audienceCondition(def accessTable, caller access.Principal, args *[]any, pa
 		placeholders = append(placeholders, fmt.Sprintf("$%d", *paramNum))
 	}
 	var parts []string
-	for _, effective := range def.audiences(need) {
-		if len(placeholders) == 0 {
-			parts = append(parts, effective+" IS NULL")
-			continue
-		}
-		parts = append(parts, "("+effective+" IS NULL OR "+effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[])")
+	for i, effective := range def.audiences(need) {
+		parts = append(parts, audiencePart(effective, whom.Null(i > 0), len(placeholders) > 0, effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]"))
 	}
 	if caller.Kind == access.KindAgent {
 		if need != accessRead {
@@ -650,6 +742,21 @@ func audienceCondition(def accessTable, caller access.Principal, args *[]any, pa
 		return fmt.Sprintf(def.probe, " WHERE "+text)
 	}
 	return text
+}
+
+// audiencePart is the condition of one resolved column: the rows whose null
+// is for the caller, with null, and with ids those that holds, its condition
+// on the caller's ids, keeps; FALSE with neither.
+func audiencePart(effective string, null, ids bool, holds string) string {
+	switch {
+	case null && ids:
+		return "(" + effective + " IS NULL OR " + holds + ")"
+	case null:
+		return effective + " IS NULL"
+	case ids:
+		return "(" + holds + ")"
+	}
+	return "FALSE"
 }
 
 // withAccess is conditions, a filter's of a read of table whose values

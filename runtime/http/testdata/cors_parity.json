@@ -26,7 +26,7 @@
         "answer": true,
         "headers": {
           "Access-Control-Allow-Credentials": "true",
-          "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, X-Client-Version",
+          "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, Share-Link, X-Client-Version",
           "Access-Control-Allow-Methods": "GET, POST",
           "Access-Control-Allow-Origin": "https://shop-web.acme.dev",
           "Access-Control-Max-Age": "600",
@@ -59,7 +59,7 @@
         "answer": true,
         "headers": {
           "Access-Control-Allow-Credentials": "true",
-          "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, X-Client-Version",
+          "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, Share-Link, X-Client-Version",
           "Access-Control-Allow-Methods": "GET, POST",
           "Access-Control-Allow-Origin": "https://shop-web.acme.dev",
           "Access-Control-Max-Age": "600",
@@ -91,7 +91,7 @@
         "answer": true,
         "headers": {
           "Access-Control-Allow-Credentials": "true",
-          "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, X-Client-Version",
+          "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, Share-Link, X-Client-Version",
           "Access-Control-Allow-Methods": "GET, POST",
           "Access-Control-Allow-Origin": "http://127.0.0.1:20441",
           "Access-Control-Max-Age": "600",

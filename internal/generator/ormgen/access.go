@@ -271,7 +271,7 @@ func sourceLive(table *sqlutil.TableModel) string {
 // Encrypted<T> fields (D85), or its access package, which holds the
 // principal a database with per-record access keeps its reads to (D180).
 func (o *ORMOutput) RequiresSchemaRuntime() bool {
-	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil || len(o.AuditChains) > 0 || o.Share != ""
+	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil || len(o.AuditChains) > 0 || o.Share != "" || o.Sharing != nil
 }
 
 // IDList is a table's list of ids a row rule may name (#735): its field,
@@ -488,6 +488,44 @@ func (r Repository) HoldsRows() bool { return r.AudienceWrites != nil || r.Audie
 
 // HasLevels reports whether the table's @audience lists levels (#1324).
 func (r Repository) HasLevels() bool { return r.AudienceWrites != nil && r.AudienceWrites.Levels }
+
+// NamesMembers reports whether a write of the table could name the members'
+// id among whom a row is shared with (#1360), which the repository refuses
+// before the database does: a table with public rows or share links.
+func (r Repository) NamesMembers() bool {
+	return r.AudienceWrites != nil && r.Table.Audience.Members && len(r.MembersFieldList()) > 0
+}
+
+// MembersField is a member of a write that holds principals, and the fields
+// of a create and an update that give it.
+type MembersField struct {
+	Member string
+	Fields []string
+}
+
+// MembersFieldList are the table's: the lists of the levels, and the owner
+// where a write names it.
+func (r Repository) MembersFieldList() []MembersField {
+	var out []MembersField
+	for _, m := range r.AudienceWrites.Shared {
+		var fields []string
+		switch {
+		case m.Relationship != nil:
+			fields = []string{codegen.ToPascalCase(m.Relationship.FieldName), m.GoField()}
+		case m.IDList():
+			fields = []string{m.GoField(), m.GoField() + "Add"}
+		case m.Field.IsUUIDScalar:
+			fields = []string{m.GoField()}
+		default:
+			continue
+		}
+		out = append(out, MembersField{Member: m.Member, Fields: fields})
+	}
+	return out
+}
+
+// MembersFields is the variable that holds the table's MembersFieldList.
+func (r Repository) MembersFields() string { return codegen.LowerFirst(r.TypeName) + "MembersFields" }
 
 // AudienceProposes reports whether op, an operation of use, proposes a
 // change of the row's fields, which its approval writes: Revisions'

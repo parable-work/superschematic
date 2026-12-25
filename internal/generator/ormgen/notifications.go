@@ -74,6 +74,7 @@ type NotificationsSeats struct {
 type notifierPartDef struct {
 	Type    string                       `json:"type"`
 	Table   string                       `json:"table"`
+	Tenant  string                       `json:"tenant,omitempty"`
 	Columns map[string]notifierColumnDef `json:"columns"`
 }
 
@@ -189,7 +190,11 @@ func notificationsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 			if len(columns) == 0 {
 				return nil, fmt.Errorf("ormgen: @notifier(%q) on %s: its table has no columns", part, td.Name)
 			}
-			defs.Parts[part] = notifierPartDef{Type: td.Name, Table: t.Quoted, Columns: columns}
+			tenant := ""
+			if t.TenantScoped && schema.HasTenancy() {
+				tenant = sqlutil.QuoteIdentifier(t.TenantColumn)
+			}
+			defs.Parts[part] = notifierPartDef{Type: td.Name, Table: t.Quoted, Tenant: tenant, Columns: columns}
 		}
 		defs.Tables[repo.TypeName] = def
 		model.Tables = append(model.Tables, NotificationsTable{Type: repo.TypeName, KeyType: repo.PrimaryKeyType, Released: repo.Released, Seats: notifierSeatsOf(schema, td, repo)})

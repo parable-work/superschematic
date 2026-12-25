@@ -36,6 +36,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -945,6 +946,11 @@ func CallerFromRequest(r *http.Request) Caller {
 		perms = append(perms, role.Permissions...)
 	}
 	callerKey := subject
+	if session.GetCaller(ctx).Kind == access.KindLink {
+		// Everyone who holds a share link is one caller (#1360): their
+		// address keeps one of them from taking the others' streams.
+		callerKey = "link:" + subject + ":" + requestctx.GetClientIP(r)
+	}
 	if callerKey == "" {
 		if svc, ok := serviceauth.CallerFromContext(ctx); ok && svc != nil && svc.Deployable != "" {
 			callerKey = "service:" + svc.Deployable
