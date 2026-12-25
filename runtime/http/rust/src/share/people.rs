@@ -42,6 +42,9 @@ pub struct PersonStanding {
     /// waiting for approval, and with an active membership of the tenant
     /// where the database keeps memberships.
     pub active: bool,
+    /// Whether they are a member: with an active membership of the tenant
+    /// where the database keeps memberships, whatever they may sign in to.
+    pub member: bool,
     /// Whether they are a guest, or nothing says that they are none.
     pub guest: bool,
 }
@@ -107,11 +110,13 @@ pub(crate) async fn standing_of<H: SystemRows>(
     let Some(people) = &definition.people else {
         return Ok(PersonStanding {
             active: true,
+            member: true,
             guest: may_have_guests(definition),
         });
     };
     let nobody = PersonStanding {
         active: false,
+        member: false,
         guest: true,
     };
     if parse_uuid(person).is_none() || super::is_members_principal(person) {
@@ -130,6 +135,7 @@ pub(crate) async fn standing_of<H: SystemRows>(
     };
     let mut standing = PersonStanding {
         active: true,
+        member: true,
         guest: match &people.guest {
             Some(guest) => is_true(&user, member(definition, &people.type_name, guest)?),
             None => false,
@@ -316,6 +322,7 @@ mod tests {
 
     const NOBODY: PersonStanding = PersonStanding {
         active: false,
+        member: false,
         guest: true,
     };
 
@@ -328,6 +335,7 @@ mod tests {
             asked(vec![person.clone(), membership(false, None)]).await,
             PersonStanding {
                 active: true,
+                member: true,
                 guest: false
             }
         );
@@ -335,6 +343,7 @@ mod tests {
             asked(vec![person.clone(), membership(true, None)]).await,
             PersonStanding {
                 active: true,
+                member: true,
                 guest: true
             }
         );
@@ -386,6 +395,7 @@ mod tests {
                 standing(&rows, ANN).await,
                 PersonStanding {
                     active: true,
+                    member: true,
                     guest
                 }
             );

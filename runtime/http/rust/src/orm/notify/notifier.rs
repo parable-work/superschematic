@@ -1384,6 +1384,37 @@ impl Notifier {
         Ok(reader)
     }
 
+    /// The principal `recipient` acts as when it answers a notice, holding
+    /// `permissions`: a guest where [`Self::reader_of`] says so (#1360).
+    async fn answering(
+        &self,
+        recipient: &RecipientRef,
+        permissions: Vec<String>,
+    ) -> Result<Principal> {
+        let kind = recipient.principal_kind();
+        let mut principal = Principal::new(recipient.id.as_str(), permissions).of_kind(kind);
+        principal.guest = match kind {
+            PrincipalKind::User => in_task_tenant!(self.store(), |db, _tenant| {
+                standing_of(&self.sys(db)?, &recipient.id).await?.guest
+            }),
+            PrincipalKind::Agent => may_have_guests(self.inner.definition),
+            _ => false,
+        };
+        Ok(principal)
+    }
+
+    /// Whether `recipient` has left the task's tenant (#1360): whatever list
+    /// still names them, they are told of none of its rows, as their own
+    /// request is refused. Nobody has where the database keeps no members.
+    async fn has_left<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+    ) -> Result<bool> {
+        Ok(recipient.principal_kind() == PrincipalKind::User
+            && !standing_of(&self.sys(client)?, &recipient.id).await?.member)
+    }
+
     /// The reach of each active grant of `holder`, read through `sys`, the
     /// system's repositories.
     async fn grants_as<C: PgClient>(
@@ -1476,6 +1507,9 @@ impl Notifier {
         };
         let repositories = match reader {
             Some(reader) => {
+                if self.has_left(client, reader).await? {
+                    return Ok(false);
+                }
                 let principal = self.reader_in(client, reader).await?;
                 self.as_reader(client, &principal)?
             }
@@ -2951,6 +2985,12 @@ impl Notifier {
             return Ok(());
         }
         let recipient = RecipientRef::user(string(&row, "principal"));
+        if in_task_tenant!(self.store(), |db, _tenant| self
+            .has_left(db, &recipient)
+            .await?)
+        {
+            return Ok(());
+        }
         let mut lines: Vec<String> = Vec::new();
         if let Some(def) = self.definition_of(text(&row, "subjectTable")) {
             // The saved query runs as its recipient: a row they cannot read
@@ -3750,11 +3790,9 @@ impl Notifier {
             permissions
         };
         let held = self.permissions_of(&recipient).await?;
-        let principal = Principal::new(
-            recipient.id.as_str(),
-            narrowed_permissions(&held, cap.as_deref()),
-        )
-        .of_kind(recipient.principal_kind());
+        let principal = self
+            .answering(&recipient, narrowed_permissions(&held, cap.as_deref()))
+            .await?;
 
         if read.acknowledges() {
             return self.reply_ack(&ctx, &notice).await;
@@ -4109,11 +4147,9 @@ impl Notifier {
         let undo = done.get("undo").filter(|u| !u.is_null()).cloned();
         let held = self.permissions_of(ctx.recipient).await?;
         let (_, cap) = self.trust_of(&ctx.input.channel).await?;
-        let principal = Principal::new(
-            ctx.recipient.id.as_str(),
-            narrowed_permissions(&held, cap.as_deref()),
-        )
-        .of_kind(ctx.recipient.principal_kind());
+        let principal = self
+            .answering(ctx.recipient, narrowed_permissions(&held, cap.as_deref()))
+            .await?;
         let verb = string(done, "verb");
         let notice_key = string(notice, "id");
         let notice_ref = number(notice, "reference");
