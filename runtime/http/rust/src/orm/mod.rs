@@ -56,7 +56,7 @@ pub mod postgres;
 pub mod queries;
 pub mod routes;
 pub mod rowfeatures;
-mod run;
+pub(crate) mod run;
 pub mod search_tables;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;

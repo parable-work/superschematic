@@ -46,6 +46,7 @@ const (
 	RuntimeRuns     = "runs"
 	RuntimeSearch   = "search"
 	RuntimeAudience = "audience"
+	RuntimeMentions = "mentions"
 	RuntimeMcpTasks = "mcptasks"
 	// RuntimeMcpWebhooks is the @mcpEvents("deliveries") queue's: each
 	// message a webhook delivery (#1106).
@@ -95,6 +96,12 @@ type DepsWiring struct {
 	// (D156, #734), sorted, whose worker resolves a changed parent's
 	// children again a batch at a time (orm::resolve_audience).
 	Audience []SearchQueue
+
+	// Mentions are the queues of the database's @mentions declarations
+	// (#1348), sorted, whose worker hands the notifier the people a write
+	// added to those a row's documents mention (Notifier::mentioned). The
+	// loader takes @mentions only beside the notifier.
+	Mentions []SearchQueue
 
 	// Calendar is whether a table is a @calendarSource (D152).
 	Calendar bool
@@ -157,8 +164,8 @@ type DepsWiring struct {
 	ModerationRestrictionsTable string
 }
 
-// SearchQueue is a @searchable declaration's queue, or an @audience
-// declaration's: its class and its descriptor's constant.
+// SearchQueue is a @searchable declaration's queue, or an @audience or a
+// @mentions declaration's: its class and its descriptor's constant.
 type SearchQueue struct {
 	Queue string
 	Const string
@@ -203,6 +210,14 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		}
 	}
 	slices.SortFunc(w.Audience, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
+	if w.Notifier() {
+		for _, td := range db.MentionsTables() {
+			if q := td.Mentions.Queue; q != "" && !slices.ContainsFunc(w.Mentions, func(m SearchQueue) bool { return m.Queue == q }) {
+				w.Mentions = append(w.Mentions, SearchQueue{Queue: q, Const: rustgen.QueueConst(q)})
+			}
+		}
+		slices.SortFunc(w.Mentions, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
+	}
 	for _, td := range db.Types {
 		if td != nil && len(td.CalendarSources) > 0 {
 			w.Calendar = true
@@ -273,6 +288,8 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 		return RuntimeSearch
 	case slices.ContainsFunc(w.Audience, func(q SearchQueue) bool { return q.Queue == queue }):
 		return RuntimeAudience
+	case slices.ContainsFunc(w.Mentions, func(q SearchQueue) bool { return q.Queue == queue }):
+		return RuntimeMentions
 	case queue == w.McpWork:
 		return RuntimeMcpTasks
 	case queue == w.McpDeliveries:
@@ -293,7 +310,7 @@ func RuntimeQueues(db *ir.Schema) map[string]bool {
 		}
 	}
 	if w != nil {
-		for _, q := range append(slices.Clone(w.Search), w.Audience...) {
+		for _, q := range slices.Concat(w.Search, w.Audience, w.Mentions) {
 			out[q.Queue] = true
 		}
 	}

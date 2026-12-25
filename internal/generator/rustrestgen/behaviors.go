@@ -95,6 +95,55 @@ type BehaviorInfo struct {
 	// handler takes it out of the input's JSON and hands it to the core
 	// with the command, as the adapter's run_operation_with takes it.
 	Preconditions bool
+
+	// TellsMentions is an operation that writes the documents of a table
+	// with @mentions (#1348): its answer has, beside what the behavior
+	// declares, whom it added to the people they mention who may not read
+	// the row (mentionsUnread), read in its transaction. AddsMentions is
+	// one whose output type does not declare the member, which the handler
+	// then answers around it (MentionsTold).
+	TellsMentions bool
+	AddsMentions  bool
+}
+
+// mentionsUnread is the member of such an answer that names them.
+const mentionsUnread = "mentionsUnread"
+
+// tellsMentions reports whether op, on the table td, writes documents that
+// tell the people they mention (#1348).
+func tellsMentions(td *ir.TypeDef, op *BehaviorInfo) bool {
+	return td != nil && td.Mentions != nil && op.Behavior == "Collaborative" && (op.Operation == "applyUpdate" || op.Operation == "editDocument")
+}
+
+func databaseType(databases map[string]*ir.Schema, op *BehaviorInfo) *ir.TypeDef {
+	if db := databases[op.Database]; db != nil {
+		return db.Types[op.Type]
+	}
+	return nil
+}
+
+// AnswerType is the Rust type the handler of a behavior operation reads its
+// answer as: its output's, or that and whom it mentioned.
+func (e EndpointInfo) AnswerType() string {
+	if e.Behavior != nil && e.Behavior.AddsMentions {
+		return "crate::runtime::share::MentionsTold<" + e.OutputRustType + ">"
+	}
+	return e.OutputRustType
+}
+
+// MentionOperations are the mounted operations whose answers tell whom they
+// mentioned (#1348), each once.
+func (o *APIOutput) MentionOperations() []BehaviorInfo {
+	var out []BehaviorInfo
+	for _, endpoint := range o.Endpoints {
+		b := endpoint.Behavior
+		if b != nil && b.TellsMentions && !slices.ContainsFunc(out, func(s BehaviorInfo) bool {
+			return s.Type == b.Type && s.Use == b.Use && s.Operation == b.Operation
+		}) {
+			out = append(out, *b)
+		}
+	}
+	return out
 }
 
 // PreconditionsMember is the member of a behavior operation's input that
@@ -835,7 +884,7 @@ func (e EndpointInfo) BehaviorCall() string {
 		run = "run_table_operation"
 		args = slices.Delete(args, 3, 4)
 	}
-	head := indent + "let result: Result<" + e.OutputRustType + ", ApiError> = behaviors::" + run + "("
+	head := indent + "let result: Result<" + e.AnswerType() + ", ApiError> = behaviors::" + run + "("
 	return head + "\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await;"
 }
 

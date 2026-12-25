@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::auth::Principal;
 use crate::orm::store::{Db, PgClient};
-use crate::orm::{Definition, Error, Values, ACCESS_TEAM_MEMBERS};
+use crate::orm::{Definition, Error, FieldCell, FieldKeys, Values, ACCESS_TEAM_MEMBERS};
 use crate::tenancy::TenantContext;
 use crate::uuid62::parse_uuid;
 
@@ -47,6 +47,30 @@ pub struct PersonStanding {
     pub member: bool,
     /// Whether they are a guest, or nothing says that they are none.
     pub guest: bool,
+}
+
+/// The keys of a read that only asks whether a row is there, or one of its
+/// flags: an `Encrypted<T>` value of it stays shut, and reads as null, so
+/// asking who somebody is takes no key of the database's.
+pub(super) struct Unopened;
+
+impl FieldKeys for Unopened {
+    fn seal(&self, _cell: FieldCell<'_>, _plaintext: &str) -> Result<String, String> {
+        Err("a read that opens no field seals none".to_owned())
+    }
+
+    fn open(&self, _cell: FieldCell<'_>, _envelope: &str) -> Result<String, String> {
+        Ok("null".to_owned())
+    }
+
+    fn open_value(
+        &self,
+        _cell: FieldCell<'_>,
+        _expected_type_tag: &str,
+        _envelope: &str,
+    ) -> Result<String, String> {
+        Ok("null".to_owned())
+    }
 }
 
 /// What a person's standing is read through: a host's repositories, as the
@@ -205,6 +229,22 @@ async fn teams_on<C: PgClient>(
     Ok(Vec::new())
 }
 
+/// Whose teams `principal`'s are, and in which tenant; none on a database
+/// with no `@teamMembers`, or where they are a tenant's and there is none.
+pub(super) fn team_question<'t>(
+    definition: &Definition,
+    tenant: Option<&'t TenantContext>,
+    principal: &Principal,
+) -> Option<(Option<&'t TenantContext>, Vec<uuid::Uuid>)> {
+    crate::access::teams::teams_statement(definition).ok()?;
+    let ids = crate::access::team_subjects(principal);
+    let scoped = definition
+        .access_table(ACCESS_TEAM_MEMBERS)
+        .is_some_and(|table| table.tenant_scoped);
+    let tenant = tenant.filter(|_| scoped);
+    (!ids.is_empty() && (!scoped || tenant.is_some())).then_some((tenant, ids))
+}
+
 /// `principal` with the teams it is a member of now, on a database with
 /// `@teamMembers` (#735, #1167): read on `client`, in its transaction when
 /// it is one, as [`crate::access::TeamAuthenticator`] reads a caller's on
@@ -216,25 +256,24 @@ pub(crate) async fn with_teams_now<C: PgClient>(
     tenant: Option<&TenantContext>,
     mut principal: Principal,
 ) -> Result<Principal, Error> {
-    if crate::access::teams::teams_statement(definition).is_err() {
+    let Some((tenant, ids)) = team_question(definition, tenant, &principal) else {
         return Ok(principal);
-    }
-    let ids = crate::access::team_subjects(&principal);
-    if ids.is_empty() {
-        return Ok(principal);
-    }
-    let scoped = definition
-        .access_table(ACCESS_TEAM_MEMBERS)
-        .is_some_and(|table| table.tenant_scoped);
-    let tenant = tenant.filter(|_| scoped);
-    if scoped && tenant.is_none() {
-        return Ok(principal);
-    }
+    };
     let teams = teams_on(client, definition, tenant, &ids).await?;
     if !teams.is_empty() {
         principal.teams = Some(teams);
     }
     Ok(principal)
+}
+
+/// The caller `person` is by their standing, with no team yet; none for one
+/// who may do nothing.
+pub(super) fn reader_with(standing: PersonStanding, person: &str) -> Option<Principal> {
+    standing.active.then(|| {
+        let mut reader = Principal::new(person, Vec::<String>::new());
+        reader.guest = standing.guest;
+        reader
+    })
 }
 
 /// The caller `person`, a user's id, would be now: a guest where they are
@@ -246,13 +285,14 @@ pub(crate) async fn reader_of<C: PgClient>(
     tenant: Option<&TenantContext>,
     person: &str,
 ) -> Result<Option<Principal>, Error> {
-    let system = client.repositories(definition)?.system_in(tenant);
+    let system = client
+        .repositories(definition)?
+        .system_in(tenant)
+        .with_keys(&Unopened);
     let standing = standing_of(&system, person).await?;
-    if !standing.active {
+    let Some(reader) = reader_with(standing, person) else {
         return Ok(None);
-    }
-    let mut reader = Principal::new(person, Vec::<String>::new());
-    reader.guest = standing.guest;
+    };
     with_teams_now(client, definition, tenant, reader)
         .await
         .map(Some)

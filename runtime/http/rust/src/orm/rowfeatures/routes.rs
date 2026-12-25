@@ -427,7 +427,7 @@ async fn mentions_of(
     tenant: Option<&TenantContext>,
     request: &RowFeatureRequest,
 ) -> Result<Value, ApiError> {
-    crate::share::mentions(
+    crate::share::mentions_of(
         &tables.into(),
         operation.table,
         principal.as_ref(),

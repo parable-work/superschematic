@@ -417,6 +417,9 @@ where
     let granted_tenant = tenant.clone();
     {{- end }}
     {{- end }}
+    {{- if and .MentionOperations .HasTenancy }}
+    let told = ctx.tenant().cloned();
+    {{- end }}
     let ran = behaviors
         .db
         .write_async(move |connection| {
@@ -460,6 +463,9 @@ where
             let host = Host::new(core(), layout());
             {{- end }}
             {{- end }}
+            {{- if .MentionOperations }}
+            let mentioning = mentioning(connection, {{ if .HasTenancy }}told.as_ref(), {{ end }}&type_name, &key, &use_id, &operation)?;
+            {{- end }}
             {{- if .BehaviorStamps }}
             sqlite::run_operation_with(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
@@ -473,6 +479,14 @@ where
             {{- if and .BehaviorsHeld .BehaviorCreates }}
             .and_then(|result| {
                 reach_created(connection, granted, {{ if .HasTenancy }}granted_tenant, {{ end }}&type_name, &created)?;
+                Ok(result)
+            })
+            {{- end }}
+            {{- if .MentionOperations }}
+            .and_then(|mut result| {
+                if let Some(mentioning) = &mentioning {
+                    mentioning.tell_sqlite(connection, &mut result)?;
+                }
                 Ok(result)
             })
             {{- end }}
@@ -787,6 +801,9 @@ where
     let granted_tenant = tenant.clone();
     {{- end }}
     {{- end }}
+    {{- if and .MentionOperations .HasTenancy }}
+    let told = ctx.tenant().cloned();
+    {{- end }}
     let ran = behaviors
         .db
         .write_async(move |connection| {
@@ -830,6 +847,9 @@ where
             let host = Host::new(core(), layout());
             {{- end }}
             {{- end }}
+            {{- if .MentionOperations }}
+            let mentioning = mentioning(connection, {{ if .HasTenancy }}told.as_ref(), {{ end }}&type_name, &key, &use_id, &operation)?;
+            {{- end }}
             sqlite::run_operation_with(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
             )
@@ -837,6 +857,14 @@ where
             {{- if and .BehaviorsHeld .BehaviorCreates }}
             .and_then(|result| {
                 reach_created(connection, granted, {{ if .HasTenancy }}granted_tenant, {{ end }}&type_name, &created)?;
+                Ok(result)
+            })
+            {{- end }}
+            {{- if .MentionOperations }}
+            .and_then(|mut result| {
+                if let Some(mentioning) = &mentioning {
+                    mentioning.tell_sqlite(connection, &mut result)?;
+                }
                 Ok(result)
             })
             {{- end }}
@@ -1065,6 +1093,42 @@ fn require_change(
 }
 {{- end }}
 {{- end }}
+{{- with .MentionOperations }}
+
+/// The operations that write the documents of a table that tells the people
+/// they mention (#1348), each its table, its use and its name.
+const MENTIONING: &[(&str, &str, &str)] = &[
+    {{- range . }}
+    ("{{ .Type }}", "{{ .Use }}", "{{ .Operation }}"),
+    {{- end }}
+];
+
+/// What such an operation's answer tells its caller, begun before it runs:
+/// whom it added to the people the row mentions who may not read the row.
+/// None for any other operation.
+fn mentioning<'a>(
+    connection: &{{ $.RuntimeCrateIdent }}::orm::sqlite::rusqlite::Connection,
+    {{- if $.HasTenancy }}
+    tenant: Option<&'a {{ $.RuntimeCrateIdent }}::tenancy::TenantContext>,
+    {{- end }}
+    type_name: &'a str,
+    key: &'a str,
+    use_id: &str,
+    operation: &str,
+) -> Result<Option<{{ $.RuntimeCrateIdent }}::share::Mentioning<'a>>, Failure> {
+    if !MENTIONING.contains(&(type_name, use_id, operation)) {
+        return Ok(None);
+    }
+    let definition = crate::database_types::orm::sqlite_definition()?;
+    {{- if not $.HasTenancy }}
+    let tenant = None;
+    {{- end }}
+    let before = {{ $.RuntimeCrateIdent }}::share::Mentioning::before_sqlite(
+        connection, definition, tenant, type_name, key,
+    )?;
+    Ok(Some(before))
+}
+{{- end }}
 {{- if .HasBehaviorBatches }}
 
 /// Runs `operation` of the use `use_id` on each row of `type_name` that
@@ -1076,6 +1140,9 @@ fn require_change(
 {{- if .HasBehaviorPreconditions }} The
 /// caller's preconditions are taken out of `params` when it `carries` them,
 /// as `run_operation_with_preconditions` takes them, and hold for every row.
+{{- end }}
+{{- if .HasBehaviorPreconditions }}
+#[allow(clippy::too_many_arguments)]
 {{- end }}
 pub(crate) async fn run_batch<P, R>(
     behaviors: &Behaviors,
@@ -1132,6 +1199,9 @@ where
         use_id.to_owned(),
         operation.to_owned(),
     );
+    {{- if and .MentionOperations .HasTenancy }}
+    let told = ctx.tenant().cloned();
+    {{- end }}
     let result = run_on_file(&behaviors.db, batch, move |connection, id| {
         let key = match id {
             Value::String(key) => key.clone(),
@@ -1173,6 +1243,9 @@ where
             let created = orm::CreatedKeys::default();
             let options = ExecuteOptions { created: Some(created.clone()), ..options.clone() };
             {{- end }}
+            {{- if .MentionOperations }}
+            let mentioning = mentioning(connection, {{ if .HasTenancy }}told.as_ref(), {{ end }}&type_name, &key, &use_id, &operation)?;
+            {{- end }}
             sqlite::run_operation_with(
                 &host,
                 connection,
@@ -1188,6 +1261,14 @@ where
             {{- if and .BehaviorsHeld .BehaviorCreates }}
             .and_then(|result| {
                 reach_created(connection, access.clone(), {{ if .HasTenancy }}tenant.clone(), {{ end }}&type_name, &created)?;
+                Ok(result)
+            })
+            {{- end }}
+            {{- if .MentionOperations }}
+            .and_then(|mut result| {
+                if let Some(mentioning) = &mentioning {
+                    mentioning.tell_sqlite(connection, &mut result)?;
+                }
                 Ok(result)
             })
             {{- end }}

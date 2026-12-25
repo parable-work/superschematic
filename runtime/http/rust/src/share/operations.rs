@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::links::{find_open_link_on, link_ended, new_token};
-use super::people::reader_of;
+use super::mentions::{mentioned, person_reads};
 use super::ShareTarget;
 use crate::access::grant_token_hash;
 use crate::auth::{Principal, PrincipalKind};
@@ -28,8 +28,8 @@ use crate::orm::store::{
     in_tenant, Db, PgClient, PoolTransaction, SqlValue, Store, StoreRepositories, StoreTx,
 };
 use crate::orm::{
-    rfc3339_millis, routes::member_refusal, AccessCaller, AudienceLevel, AudienceNeed, Caller,
-    Column, Definition, Error, FindOptions, OrderBy, Table, Values, WriteOptions,
+    rfc3339_millis, routes::member_refusal, AccessCaller, AudienceNeed, Caller, Column, Definition,
+    Error, FindOptions, OrderBy, Table, Values, WriteOptions,
 };
 use crate::tenancy::TenantContext;
 use crate::uuid62::parse_uuid;
@@ -844,94 +844,6 @@ pub(super) fn held_row_sql(
     (sql, values)
 }
 
-/// The people the documents of the row `key` of `table` mention now, by
-/// their ids, the first mentioned first.
-pub(crate) async fn mentioned<C: PgClient>(
-    db: Db<'_, C>,
-    definition: &Definition,
-    tenant: Option<&TenantContext>,
-    table: &str,
-    key: &str,
-) -> Result<Vec<String>, Error> {
-    let mentions = definition
-        .share
-        .as_ref()
-        .and_then(|share| share.mentions.get(table))
-        .ok_or_else(|| {
-            Error::Definition(format!(
-                "the ORM says nothing of {table}'s mentions (#1348)"
-            ))
-        })?;
-    let row_uuid = definition.table(table)?.key_column().uuid;
-    let sqlite = db.is_sqlite();
-    let bound = |n: usize, uuid: bool| match (sqlite, uuid) {
-        (true, _) => format!("?{n}"),
-        (false, true) => format!("${n}::text::uuid"),
-        (false, false) => format!("${n}::text"),
-    };
-    let as_text = |column: &str| format!("CAST({} AS TEXT)", quote(column));
-    let columns = &mentions.columns;
-    let row = if row_uuid || sqlite {
-        quote(&columns.row)
-    } else {
-        as_text(&columns.row)
-    };
-    let mut sql = format!(
-        "SELECT {} FROM {} WHERE {row} = {} AND {} IS NULL",
-        as_text(&columns.person),
-        quote(&mentions.table),
-        bound(1, row_uuid),
-        quote(&columns.removed_at),
-    );
-    let key = match parse_uuid(key).filter(|_| row_uuid) {
-        Some(uuid) => uuid.hyphenated().to_string(),
-        None if row_uuid => return Ok(Vec::new()),
-        None => key.to_owned(),
-    };
-    let mut values = vec![SqlValue::Text(Some(key))];
-    if let (Some(column), Some(tenant)) = (&columns.tenant, tenant) {
-        sql.push_str(&format!(" AND {} = {}", quote(column), bound(2, true)));
-        values.push(SqlValue::Text(Some(tenant.tenant_id().to_owned())));
-    }
-    sql.push_str(&format!(
-        " ORDER BY {}, {}",
-        quote(&columns.mentioned_at),
-        quote(&columns.person)
-    ));
-    db.texts(&sql, &values).await
-}
-
-/// Whether `person` may read the row `key` of `table` now, as what they are
-/// now: with their teams, and as a guest where they are one. Somebody who is
-/// disabled, or is no member of the tenant, reads nothing.
-pub(crate) async fn person_reads<C: PgClient>(
-    db: Db<'_, C>,
-    definition: &Definition,
-    tenant: Option<&TenantContext>,
-    person: &str,
-    table: &str,
-    key: &Value,
-) -> Result<bool, Error> {
-    let Some(reader) = reader_of(db, definition, tenant, person).await? else {
-        return Ok(false);
-    };
-    let mut repositories = db
-        .repositories(definition)?
-        .with_access(AccessCaller::of(Some(&reader)));
-    if let Some(tenant) = tenant {
-        repositories = repositories.with_tenant(tenant.clone());
-    }
-    match repositories
-        .table(table)?
-        .require_reach(key, AudienceNeed::Level(AudienceLevel::Read))
-        .await
-    {
-        Ok(()) => Ok(true),
-        Err(Error::NotFound(_) | Error::AccessRefused { .. }) => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
 /// The answer of a row's `mentions` (#1348): each person its documents
 /// mention now, with whether they may read the row. Whoever may edit the
 /// row is told.
@@ -954,7 +866,7 @@ pub(crate) async fn mentions(
         let mut answered = Vec::new();
         for person in mentioned(db, definition, tenant, table, key).await? {
             let reads = person_reads(db, definition, tenant, &person, table, &row).await?;
-            answered.push(json!({ "id": person, "reads": reads }));
+            answered.push(json!({ "id": crate::orm::notify::same_id(&person), "reads": reads }));
         }
         Value::Array(answered)
     }))

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -1422,6 +1423,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 		if info.Behavior, err = behaviorInfo(endpoint, info); err != nil {
 			return nil, err
+		}
+		if info.Behavior != nil && tellsMentions(databaseType(output.databases, info.Behavior), info.Behavior) {
+			info.Behavior.TellsMentions = true
+			answer := schema.Types[endpoint.OutputType]
+			info.Behavior.AddsMentions = answer == nil || !slices.ContainsFunc(answer.Fields, func(f *ir.FieldDef) bool { return f.Name == mentionsUnread })
 		}
 		// A table operation's handler serves it from the table's
 		// repository (D106): its namespace has no method for it either.

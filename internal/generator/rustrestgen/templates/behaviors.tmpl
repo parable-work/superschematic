@@ -403,6 +403,9 @@ where
     let created = orm::CreatedKeys::default();
     let options = ExecuteOptions { created: Some(created.clone()), ..{{ if .BehaviorStamps }}options{{ else }}ExecuteOptions::default(){{ end }} };
     {{- end }}
+    {{- if .MentionOperations }}
+    let mentioning = mentioning(&tx, ctx, type_name, &key, use_id, operation).await?;
+    {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     {{- if .BehaviorSignals }}
     let sent = Sent::default();
@@ -423,9 +426,14 @@ where
     )
     .await;
     match ran {
-        Ok(result) => {
+        Ok({{ if .MentionOperations }}mut {{ end }}result) => {
             {{- if and .BehaviorsHeld .BehaviorCreates }}
             reach_created(&tx, ctx, type_name, &created).await?;
+            {{- end }}
+            {{- if .MentionOperations }}
+            if let Some(mentioning) = &mentioning {
+                mentioning.tell(&tx, &mut result).await.map_err(internal)?;
+            }
             {{- end }}
             tx.commit().await.map_err(internal)?;
             {{- if .BehaviorSignals }}
@@ -662,6 +670,9 @@ where
     let created = orm::CreatedKeys::default();
     let options = ExecuteOptions { created: Some(created.clone()), ..options };
     {{- end }}
+    {{- if .MentionOperations }}
+    let mentioning = mentioning(&tx, ctx, type_name, &key, use_id, operation).await?;
+    {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     {{- if .BehaviorSignals }}
     let sent = Sent::default();
@@ -680,9 +691,14 @@ where
     )
     .await;
     match ran {
-        Ok(result) => {
+        Ok({{ if .MentionOperations }}mut {{ end }}result) => {
             {{- if and .BehaviorsHeld .BehaviorCreates }}
             reach_created(&tx, ctx, type_name, &created).await?;
+            {{- end }}
+            {{- if .MentionOperations }}
+            if let Some(mentioning) = &mentioning {
+                mentioning.tell(&tx, &mut result).await.map_err(internal)?;
+            }
             {{- end }}
             tx.commit().await.map_err(internal)?;
             {{- if .BehaviorSignals }}
@@ -775,6 +791,9 @@ impl<R: Serialize + DeserializeOwned> BatchRows for OperationRows<'_, R> {
             require_change(tx, self.ctx, self.sharer.clone(), type_name, &key, change).await?;
         }
         {{- end }}
+        {{- if .MentionOperations }}
+        let mentioning = mentioning(tx, self.ctx, type_name, &key, use_id, operation).await?;
+        {{- end }}
         {{- if .BehaviorSignals }}
         let held = self.sent.held();
         {{- end }}
@@ -800,9 +819,14 @@ impl<R: Serialize + DeserializeOwned> BatchRows for OperationRows<'_, R> {
         }
         {{- end }}
         match ran {
-            Ok(result) => {
+            Ok({{ if .MentionOperations }}mut {{ end }}result) => {
                 {{- if and .BehaviorsHeld .BehaviorCreates }}
                 reach_created(tx, self.ctx, type_name, &created).await?;
+                {{- end }}
+                {{- if .MentionOperations }}
+                if let Some(mentioning) = &mentioning {
+                    mentioning.tell(tx, &mut result).await.map_err(internal)?;
+                }
                 {{- end }}
                 let result: R = serde_json::from_value(result).map_err(internal)?;
                 serde_json::to_value(result).map_err(internal)
@@ -823,6 +847,9 @@ impl<R: Serialize + DeserializeOwned> BatchRows for OperationRows<'_, R> {
 {{- if .HasBehaviorPreconditions }} The caller's preconditions are taken out of
 /// `params` when it `carries` them, as `run_operation_with_preconditions`
 /// takes them, and hold for every row.
+{{- end }}
+{{- if .HasBehaviorPreconditions }}
+#[allow(clippy::too_many_arguments)]
 {{- end }}
 pub(crate) async fn run_batch<P, R>(
     behaviors: &Behaviors,
@@ -1055,6 +1082,37 @@ async fn reach_created(
         Err(err @ orm::Error::AccessRefused { .. }) => Err(err.into()),
         other => other.map_err(internal),
     }
+}
+{{- end }}
+{{- with .MentionOperations }}
+
+/// The operations that write the documents of a table that tells the people
+/// they mention (#1348), each its table, its use and its name.
+const MENTIONING: &[(&str, &str, &str)] = &[
+    {{- range . }}
+    ("{{ .Type }}", "{{ .Use }}", "{{ .Operation }}"),
+    {{- end }}
+];
+
+/// What such an operation's answer tells its caller, begun before it runs:
+/// whom it added to the people the row mentions who may not read the row.
+/// None for any other operation.
+async fn mentioning<'a>(
+    tx: &'a {{ $.RuntimeCrateIdent }}::postgres::deadpool_postgres::Transaction<'a>,
+    {{ if $.HasTenancy }}ctx: &'a RequestContext{{ else }}_ctx: &RequestContext{{ end }},
+    type_name: &'a str,
+    key: &'a str,
+    use_id: &str,
+    operation: &str,
+) -> Result<Option<{{ $.RuntimeCrateIdent }}::share::Mentioning<'a>>, ApiError> {
+    if !MENTIONING.contains(&(type_name, use_id, operation)) {
+        return Ok(None);
+    }
+    let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
+    let tenant = {{ if $.HasTenancy }}ctx.tenant(){{ else }}None{{ end }};
+    let before =
+        {{ $.RuntimeCrateIdent }}::share::Mentioning::before(tx, definition, tenant, type_name, key);
+    before.await.map(Some).map_err(internal)
 }
 {{- end }}
 {{- if .BehaviorLevels }}

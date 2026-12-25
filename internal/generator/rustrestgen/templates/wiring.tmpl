@@ -26,6 +26,10 @@
 //! - the resolving of each @audience declaration's queue, which brings a
 //!   changed parent's children to its audience (D156, #734);
 {{- end }}
+{{- if $w.Mentions }}
+//! - the telling of each @mentions declaration's queue, which hands the
+//!   notifier the people a write mentioned who may read the row (#1348);
+{{- end }}
 {{- if .WiringAuthenticates }}
 //! - the grants' authenticator or the access log around the
 //!   implementation's (D156, D181);
@@ -1046,6 +1050,25 @@ impl Wired {
     ) -> Result<(), QueueError> {
         let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
 {{- template "mcp-webhook-worker" $w }}
+    }
+{{- else if eq .Runtime "mentions" }}
+
+    /// Runs the worker {{ .Name }} of the queue {{ .Queue }}: the notifier tells
+    /// each person a write added to those a row's documents mention, who may
+    /// read the row now, once (`Notifier::mentioned`, #1348).
+    pub async fn {{ .RunFunc }}(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
+        let notifier = self.notifier.clone();
+        let handle = move |message| {
+            let notifier = notifier.clone();
+            async move { notifier.mentioned(message).await.map_err(BoxError::from) }
+        };
+        let queue = self.notifier.mentions_queue(definition)?;
+        run_worker(queue, handle, options, shutdown).await
     }
 {{- else if and (eq .Runtime "audience") (not $w.SQLite) }}
 

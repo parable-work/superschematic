@@ -21,6 +21,9 @@ const (
 	plRustShareDB  = "fixture-share-db"
 	// The same pages with no tenants, where a user's own row marks a guest.
 	plRustSharePlainDB = "fixture-share-plain-db"
+	// Pages written together, which tell the people they mention.
+	plRustWrittenAPI = "fixture-pl-rust-written-api"
+	plRustWrittenDB  = "fixture-pl-rust-written-db"
 )
 
 // plRustShareManifest is batchOpRustManifest with what keeps the server's
@@ -35,6 +38,9 @@ var plRustShareTest string
 
 //go:embed testdata/pl_rust_share_signins.rs
 var plRustShareSignIns string
+
+//go:embed testdata/pl_rust_written.rs
+var plRustWrittenTest string
 
 //go:embed testdata/pl_rust_share_postgres.rs
 var plRustSharePostgres string
@@ -120,8 +126,15 @@ func plRustRunShare(t *testing.T, dialect, store string, env ...string) {
 		"plain.sql":          plRustCreateSQL(t, plain, plRustSharePlainDB, dialect),
 		"tests/store/mod.rs": store,
 	})
+	plRustRunCrate(t, cargo, dialect, outputRoot, apiDir, crateDir, env...)
+}
+
+// plRustRunCrate lints the generated crate at apiDir and the crate of tests
+// at crateDir, both below outputRoot, and runs the tests.
+func plRustRunCrate(t *testing.T, cargo, dialect, outputRoot, apiDir, crateDir string, env ...string) {
+	t.Helper()
 	if kept := os.Getenv("PL_RUST_KEEP"); kept != "" {
-		if err := os.CopyFS(filepath.Join(kept, dialect), os.DirFS(outputRoot)); err != nil {
+		if err := os.CopyFS(filepath.Join(kept, filepath.Base(crateDir)+"-"+dialect), os.DirFS(outputRoot)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -145,4 +158,48 @@ func plRustRunShare(t *testing.T, dialect, store string, env ...string) {
 			t.Fatalf("no test ran:\n%s", out)
 		}
 	}
+}
+
+// TestPlRustWrittenEndToEnd edits the documents of
+// fixture-pl-rust-written-api's pages as a Rust server serves them, on
+// Postgres (#1348): what an edit answers of the people it mentions, and whom
+// the generated workers tell. It skips as TestPlRustShareEndToEnd does.
+func TestPlRustWrittenEndToEnd(t *testing.T) {
+	dsn := os.Getenv(behaviorServerDatabaseEnv)
+	if dsn == "" {
+		t.Skip("set " + behaviorServerDatabaseEnv + " to run the generated Rust server's mentions against Postgres")
+	}
+	plRustRunWritten(t, "postgres", plRustSharePostgres, "PL_RUST_DATABASE_URL="+dsn)
+}
+
+// TestPlRustWrittenEndToEndOnSQLite is TestPlRustWrittenEndToEnd over a
+// SQLite file.
+func TestPlRustWrittenEndToEndOnSQLite(t *testing.T) {
+	plRustRunWritten(t, "sqlite", plRustShareSQLite)
+}
+
+func plRustRunWritten(t *testing.T, dialect, store string, env ...string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping the generated Rust server's mentions in -short mode")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not found, skipping the generated Rust server's mentions")
+	}
+	const crate = "server/written"
+	outputRoot := buildServed(t, plRustWrittenDB, plRustWrittenAPI, dialect, APILanguageRust, crate+"/create.sql")
+	apiDir, crateDir := APIDir(outputRoot, plRustWrittenAPI), filepath.Join(outputRoot, filepath.FromSlash(crate))
+	lock, err := os.ReadFile(filepath.Join(testpaths.Local(t).HTTPRuntimeRust, "Cargo.lock"))
+	if err != nil {
+		t.Fatalf("the HTTP runtime's lockfile: %v", err)
+	}
+	ptRoutesWrite(t, crateDir, map[string]string{
+		"Cargo.toml":         fmt.Sprintf(plRustShareManifest, naming.Default().RustAPICrate(plRustWrittenAPI), filepath.ToSlash(apiDir), filepath.ToSlash(testpaths.Local(t).HTTPRuntimeRust)),
+		"Cargo.lock":         string(lock),
+		"src/lib.rs":         "//! The generated Rust server of " + plRustWrittenAPI + ": see tests/.\n",
+		"tests/written.rs":   plRustWrittenTest,
+		"tests/store/mod.rs": store,
+	})
+	plRustRunCrate(t, cargo, dialect, outputRoot, apiDir, crateDir, env...)
 }

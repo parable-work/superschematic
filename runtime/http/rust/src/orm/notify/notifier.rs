@@ -99,11 +99,11 @@ pub(super) fn refused(message: impl Into<String>) -> NotifierError {
     NotifierError::Refused(message.into())
 }
 
-fn failed(err: impl fmt::Display) -> NotifierError {
+pub(super) fn failed(err: impl fmt::Display) -> NotifierError {
     NotifierError::Failed(err.to_string())
 }
 
-type Result<T, E = NotifierError> = std::result::Result<T, E>;
+pub(super) type Result<T, E = NotifierError> = std::result::Result<T, E>;
 
 /// A principal a notice is for, as the notifier names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,7 +422,7 @@ pub trait RoutedEvents: Send + Sync {
 pub(super) struct Inner {
     tables: Store,
     queue: PartQueue<NoticeWork>,
-    definition: &'static Definition,
+    pub(super) definition: &'static Definition,
     pub(super) dispatch: QueueDefinition,
     pub(super) parts: Parts,
     providers: Arc<Providers>,

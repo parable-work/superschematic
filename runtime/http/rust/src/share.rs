@@ -11,6 +11,8 @@ use serde_json::Value;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod links;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod mentions;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod operations;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod people;
@@ -18,7 +20,11 @@ mod people;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use links::{ShareLinkAuthenticator, LINK_ENDED, SIGN_IN_REQUIRED};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) use operations::mentions;
+pub(crate) use mentions::{mentioned, person_reads};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use mentions::{Mentioning, MentionsMessage, MentionsTold};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) use operations::mentions as mentions_of;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use operations::{ShareOp, ShareOperation, ShareRequest, Sharing};
 
