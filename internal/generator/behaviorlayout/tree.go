@@ -2,6 +2,7 @@ package behaviorlayout
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -124,7 +125,7 @@ func uncopiedFields(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool {
 }
 
 // formulaFields are the fields of td a Formulas use computes and no caller
-// may write: every one its config names but the overridable.
+// may write: every one its config names but the overridable, by name.
 func formulaFields(td *ir.TypeDef) []string {
 	var out []string
 	for _, ref := range td.TableBehaviors() {
@@ -145,5 +146,6 @@ func formulaFields(td *ir.TypeDef) []string {
 			}
 		}
 	}
+	slices.Sort(out)
 	return out
 }
