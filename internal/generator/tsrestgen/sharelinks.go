@@ -107,6 +107,11 @@ func (b *builder) shareEndpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 		return endpoint, fmt.Errorf("tsrestgen: %s.%s serves a row's %s (#1360) and its marker is not whole; the loader fills it, so load the schema before generating", route.Set, ep.Operation.Name, route.What())
 	}
 	endpoint.Share = route
+	for pkg, symbols := range own.validatorImports {
+		for symbol := range symbols {
+			b.addImport(b.validatorImports, pkg, symbol)
+		}
+	}
 	return endpoint, nil
 }
 
