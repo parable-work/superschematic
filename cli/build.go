@@ -211,10 +211,23 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 	}
 	repoRoot := filepath.Dir(schemasRoot)
 	buildcache.SetSchemasRoot(schemasRoot)
-	names, reg, err := a.openNaming(flags.namingPath, schemasRoot)
+	var scanDirs []string
+	if flags.withDeps {
+		if entries, readErr := os.ReadDir(filepath.Dir(servicePath)); readErr == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					scanDirs = append(scanDirs, filepath.Join(filepath.Dir(servicePath), e.Name()))
+				}
+			}
+		}
+	} else {
+		scanDirs = []string{servicePath}
+	}
+	names, reg, resolvedImports, err := a.openNamingForServices(cmd.Context(), flags.namingPath, schemasRoot, scanDirs)
 	if err != nil {
 		return err
 	}
+	importCatalog := newImportedCatalog(resolvedImports)
 
 	// Sibling sentinels must be on disk before a program that imports them
 	// is constructed: for a target whose kind imports them, a target whose
@@ -246,7 +259,7 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 	outputRoot = absOutputRoot
 
 	if flags.withDeps {
-		return runBuildWithDeps(cmd, reg, names, flags, servicePath, outputRoot, schemasRoot)
+		return runBuildWithDeps(cmd, reg, names, importCatalog, flags, servicePath, outputRoot, schemasRoot)
 	}
 	implementationRoot := ""
 	if flags.scaffold {
@@ -255,9 +268,10 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 
 	// The load reads an API's authDb through the loader the generators
 	// use, so the build reads it once.
-	loadDependency := memoizedSchemas(func(name string) (*ir.Schema, error) {
+	localLoadDep := func(name string) (*ir.Schema, error) {
 		return loader.LoadService(filepath.Join(servicePath, "..", name), loader.WithProfiler(prof), loader.WithNaming(names), loader.WithRegistry(reg))
-	})
+	}
+	loadDependency := memoizedSchemas(importCatalog.wrapLoadDependency(localLoadDep))
 	loadOpts = append(loadOpts, loader.WithDependencyLoader(loadDependency))
 
 	_, err = buildService(buildServiceOptions{
@@ -268,15 +282,17 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 		Paths:          names.LocalPaths(repoRoot),
 		LoadOptions:    loadOpts,
 		LoadDependency: loadDependency,
-		LoadDependencyConfig: func(name string) (*schemaconfig.SchemaConfig, error) {
+		LoadDependencyConfig: importCatalog.wrapLoadDependencyConfig(func(name string) (*schemaconfig.SchemaConfig, error) {
 			return buildplan.ReadConfig(filepath.Join(servicePath, "..", name), reg)
-		},
-		Log:         cmd.OutOrStdout(),
-		Profile:     prof,
-		EmitIR:      flags.emitIR,
-		SkipFormat:  flags.skipFormat,
-		Registry:    reg,
-		APILanguage: flags.apiLanguage,
+		}),
+		DependencyFieldNames: importCatalog.fieldNamesFunc(),
+		DependencyArtifacts:  importCatalog.artifactsFunc(),
+		Log:                  cmd.OutOrStdout(),
+		Profile:              prof,
+		EmitIR:               flags.emitIR,
+		SkipFormat:           flags.skipFormat,
+		Registry:             reg,
+		APILanguage:          flags.apiLanguage,
 
 		ImplementationRoot: implementationRoot,
 		RewriteMigrations:  flags.rewriteMigrations,
@@ -324,7 +340,7 @@ func apiLanguageFlag(value string) (string, error) {
 // in which order. Unlike build-all it writes no dependency graph and runs no
 // build-all hooks: both describe the whole services root, and a closure is a
 // slice of it.
-func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.Naming, flags *buildFlags, servicePath, outputRoot, schemasRoot string) error {
+func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.Naming, importCatalog *importedCatalog, flags *buildFlags, servicePath, outputRoot, schemasRoot string) error {
 	absServicePath, err := filepath.Abs(servicePath)
 	if err != nil {
 		return fmt.Errorf("resolving service path: %w", err)
@@ -351,11 +367,12 @@ func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.N
 	}
 
 	opts := closureBuild{
-		outputRoot:  outputRoot,
-		schemasRoot: schemasRoot,
-		profile:     flags.profile,
-		skipFormat:  flags.skipFormat,
-		apiLanguage: map[string]string{rootName: flags.apiLanguage},
+		outputRoot:    outputRoot,
+		schemasRoot:   schemasRoot,
+		profile:       flags.profile,
+		skipFormat:    flags.skipFormat,
+		apiLanguage:   map[string]string{rootName: flags.apiLanguage},
+		importCatalog: importCatalog,
 	}
 	if flags.scaffold {
 		opts.scaffoldRoot = filepath.Dir(schemasRoot)
@@ -376,6 +393,8 @@ type closureBuild struct {
 	// forceWorkersBundles emits Workers entrypoints for TypeScript deployables
 	// even when no environment declares a bundle platform (`stack dev --runtime workerd`).
 	forceWorkersBundles bool
+	// importCatalog resolves imported services from [imports.<alias>].
+	importCatalog *importedCatalog
 }
 
 // buildClosure builds closure, a slice of the discovered services in
@@ -388,6 +407,14 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 		closureNames = append(closureNames, service.Name)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Resolved %d schema services for %s: %s\n", len(closure), root, strings.Join(closureNames, ", "))
+
+	if opts.importCatalog != nil {
+		if _, err := opts.importCatalog.buildReferencedClients(
+			closure, opts.outputRoot, filepath.Dir(opts.schemasRoot), opts.schemasRoot, names, reg, opts.skipFormat, cmd.OutOrStdout(),
+		); err != nil {
+			return err
+		}
+	}
 
 	// The catalog is build-all's: a document that references another service
 	// by name resolves it against every discovered service, not only the
@@ -414,6 +441,7 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 		loaded:              newLoadedServices(),
 		scaffoldRoot:        opts.scaffoldRoot,
 		forceWorkersBundles: opts.forceWorkersBundles,
+		imports:             opts.importCatalog,
 	}
 	tsServiceDirs, err := tsServiceDirectories(closure)
 	if err != nil {

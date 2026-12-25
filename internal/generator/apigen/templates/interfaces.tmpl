@@ -168,6 +168,14 @@ type Implementations struct {
 	// builds with NewModeration. Optional: the zero value keeps its defaults.
 	Moderation ModerationOptions
 {{- end }}
+{{- if .HasErasureService }}
+	// Erasure is what the project sets of the erasure service its
+	// @erasureOperations routes run through (#926), which a stack's server
+	// builds with NewErasure: how what an erased row owns outside its
+	// database is deleted.{{ if .Erasure.Objects }} Its Objects is required.{{ else }} Optional: the zero value erases the database
+	// alone.{{ end }}
+	Erasure ErasureOptions
+{{- end }}
 }
 
 // ValidateImplementations checks that all required implementations are provided.

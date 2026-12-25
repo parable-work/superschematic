@@ -76,7 +76,7 @@ func TestNamingKeysBoundsWhatABuildOfAKindReads(t *testing.T) {
 	require.NoError(t, reg.Use(declaringTestExtension{namingTestExtension{name: "forge", register: section}, []string{"go_module_root"}}))
 	keys, ok = reg.NamingKeys("Tasks")
 	require.True(t, ok)
-	require.Equal(t, []string{"auth_provider", "authoring_packages", "behaviors", "extension", "go_module_root", "package_aliases", "tasks"}, keys)
+	require.Equal(t, []string{"auth_provider", "authoring_packages", "behaviors", "extension", "go_module_root", "imports", "package_aliases", "tasks"}, keys)
 
 	// A check on every kind, and a scalar catalog, run in it too.
 	for name, register := range map[string]func(r *Registry) error{

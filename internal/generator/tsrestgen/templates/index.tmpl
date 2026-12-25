@@ -36,6 +36,9 @@ export * from './filters';
 {{- if .HasModerationService }}
 export * from './moderation';
 {{- end }}
+{{- if .HasErasureService }}
+export * from './erasure';
+{{- end }}
 {{- range .AuthProviderExports }}
 export * from '{{ . }}';
 {{- end }}

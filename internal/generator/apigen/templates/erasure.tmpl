@@ -7,105 +7,172 @@ package {{ toPackageName .SchemaName }}
 
 import (
 	"context"
+{{- if .HasErasureService }}
+	"database/sql"
+{{- end }}
 	"encoding/json"
+{{- if and .HasErasureService .Erasure.Objects }}
+	"errors"
+{{- end }}
 
 	runtimeerasure "{{ $.Naming.HTTPRuntimeGoModule }}/erasure"
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 	types "{{ .TypesModule }}"
 )
 
+{{- if .HasErasureService }}
+
+// ErasureOptions is what a project may set of the erasure service: how what
+// an erased row owns outside {{ .Deps.Database }} is found and deleted, which
+// its schema does not say.
+type ErasureOptions struct {
+	// Objects finds and deletes the objects of a root in its buckets.
+{{- if .Erasure.Objects }}
+	// Required: the roots of {{ .SchemaName }} reach files, and an erasure
+	// that left their objects would not be one.
+{{- else }} Without
+	// it none are.
+{{- end }}
+	Objects runtimeerasure.ObjectPurger
+	// Search finds and deletes the documents of a root in a search service.
+	// Without it none are; a search index in the database loses a row's
+	// entries with the row.
+	Search runtimeerasure.SearchPurger
+	// MemoryStore finds and deletes the keys of a root in its memory stores.
+	// Without it they stay until they expire.
+	MemoryStore runtimeerasure.MemoryStorePurger
+}
+
+// NewErasure is the erasure service Config.Erasure takes: over the tables
+// {{ .Deps.Database }} keeps its erasures in and the rows each root of
+// {{ .SchemaName }} reaches, as the schema names them, with what options
+// sets. handle is the database/sql handle over the same Postgres. A stack's
+// server builds it, and so may a host of your own.
+func NewErasure(handle *sql.DB, options ErasureOptions) (*runtimeerasure.Executor, error) {
+{{- if .Erasure.Objects }}
+	if options.Objects == nil {
+		return nil, errors.New("the erasure of {{ .SchemaName }} reaches files (#926), whose objects no one deletes: set Erasure.Objects in what the implementation's New returns")
+	}
+{{- end }}
+	store, err := runtimeerasure.NewPostgresStore(handle, runtimeerasure.PostgresTables{
+		Requests:      {{ printf "%q" .Erasure.Requests }},
+		Manifests:     {{ printf "%q" .Erasure.Manifests }},
+		ServingLeases: {{ printf "%q" .Erasure.ServingLeases }},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return runtimeerasure.NewExecutor(store, erasureRoots(),
+		runtimeerasure.WithObjectPurger(options.Objects),
+		runtimeerasure.WithSearchPurger(options.Search),
+		runtimeerasure.WithMemoryStorePurger(options.MemoryStore),
+	), nil
+}
+
+// erasureRoots are the roots {{ .SchemaName }} erases, each with the tables
+// its rows own, a table before the ones it refers to.
+func erasureRoots() []runtimeerasure.RootConfig {
+	return []runtimeerasure.RootConfig{
+{{- range .Erasure.Roots }}
+		{
+			RootType:           {{ printf "%q" .Type }},
+			Approval:           {{ printf "%q" .Approval }},
+			SettleDelaySeconds: {{ .SettleDelaySeconds }},
+{{- if .Tenant }}
+			Tenant:             true,
+{{- end }}
+{{- if .ReferenceTables }}
+			ReferenceTables:    []string{ {{- template "erasure-strings" .ReferenceTables -}} },
+{{- end }}
+			Tables: []runtimeerasure.TablePlan{
+{{- range .Tables }}
+				{
+					TypeName:  {{ printf "%q" .Type }},
+					TableName: {{ printf "%q" .SQLTable }},
+					PKColumn:  {{ printf "%q" .KeyColumn }},
+{{- if .Path }}
+					Path: []runtimeerasure.GraphHop{
+{{- range .Path }}
+						{Column: {{ printf "%q" .Column }}, ParentTable: {{ printf "%q" .ParentTable }}, ParentPKColumn: {{ printf "%q" .ParentKeyColumn }}},
+{{- end }}
+					},
+{{- end }}
+{{- if .Retain }}
+					Retain: true,
+{{- end }}
+{{- if .Anonymize }}
+					AnonymizeCols: []string{ {{- template "erasure-strings" .Anonymize -}} },
+{{- end }}
+{{- if .Detach }}
+					DetachCols: []string{ {{- template "erasure-strings" .Detach -}} },
+{{- end }}
+{{- if .History }}
+					Versioned:    true,
+					HistoryTable: {{ printf "%q" .History }},
+{{- end }}
+{{- if .Searchable }}
+					Searchable: true,
+{{- end }}
+{{- if .Objects }}
+					Objects: true,
+{{- end }}
+				},
+{{- end }}
+			},
+		},
+{{- end }}
+	}
+}
+{{- end }}
+
+// erasureRoutes serves one root's operations.
 type erasureRoutes struct {
-	exec *runtimeerasure.Executor
+	runtimeerasure.Operations
 }
 
-func erasureMarshalInto[T any](src any) (*T, error) {
+// erasureRecode is value as T, through the JSON both hold.
+func erasureRecode[T any](value any) (*T, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
 	var out T
-	raw, err := json.Marshal(src)
+	return &out, json.Unmarshal(raw, &out)
+}
+
+// erasureAnswer is what an operation answered, as its route does.
+func erasureAnswer[T any](value any, err error) (*T, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	return erasureRecode[T](value)
+}
+{{- range .ErasureHandlers }}
+{{- $op := .ErasureOperation.Op }}
+
+func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}{{ if .HasInput }}, input *types.{{ .InputType }}{{ end }}) ({{ .GoResultType }}, error) {
+{{- if eq $op "submitErasure" }}
+	in, err := erasureRecode[runtimeerasure.SubmitInput](input)
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
-}
-
-func erasureActor(ctx context.Context) *string {
-	if id := runtimesession.GetPrincipalID(ctx); id != "" {
-		return &id
-	}
-	return nil
-}
-{{- range .ErasureEndpoints }}
-{{- $op := .ErasureOperation }}
-
-{{- if eq $op.Op "submitErasure" }}
-func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context, input *types.{{ .InputType }}) ({{ .GoResultType }}, error) {
-	var payload runtimeerasure.SubmitInput
-	if input != nil {
-		raw, err := json.Marshal(input)
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw, &payload); err != nil {
-			return nil, err
-		}
-	}
-	req, _, err := r.exec.Submit(ctx, payload.RequestID, runtimeerasure.RootRef{RootType: {{ printf "%q" $op.Root }}, RootID: payload.RootID}, erasureActor(ctx), payload.MediatingActor)
+	req, err := r.Submit(ctx, *in, runtimesession.GetPrincipalID(ctx))
+{{- else if eq $op "erasureStatus" }}
+	req, err := r.Status(ctx, request.String())
+{{- else if eq $op "erasureInventory" }}
+	req, err := r.Inventory(ctx, request.String())
+{{- else if eq $op "approveErasure" }}
+	in, err := erasureRecode[runtimeerasure.ApproveInput](input)
 	if err != nil {
-		return nil, runtimeerasure.ToAppError(err)
+		return nil, err
 	}
-	return erasureMarshalInto[{{ .OutputGoType }}](req)
-}
-{{- else if eq $op.Op "erasureStatus" }}
-func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
-	req, err := r.exec.Status(ctx, request.String())
-	if err != nil {
-		return nil, runtimeerasure.ToAppError(err)
-	}
-	return erasureMarshalInto[{{ .OutputGoType }}](req)
-}
-{{- else if eq $op.Op "erasureInventory" }}
-func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
-	inv, err := r.exec.Inventory(ctx, request.String())
-	if err != nil {
-		return nil, runtimeerasure.ToAppError(err)
-	}
-	return erasureMarshalInto[{{ .OutputGoType }}](inv)
-}
-{{- else if eq $op.Op "approveErasure" }}
-func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}, input *types.{{ .InputType }}) ({{ .GoResultType }}, error) {
-	var payload runtimeerasure.ApproveInput
-	if input != nil {
-		raw, err := json.Marshal(input)
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw, &payload); err != nil {
-			return nil, err
-		}
-	}
-	req, err := r.exec.Approve(ctx, request.String(), payload.InventoryDigest, erasureActor(ctx))
-	if err != nil {
-		return nil, runtimeerasure.ToAppError(err)
-	}
-	return erasureMarshalInto[{{ .OutputGoType }}](req)
-}
-{{- else if eq $op.Op "abortErasure" }}
-func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
-	req, err := r.exec.Abort(ctx, request.String())
-	if err != nil {
-		return nil, runtimeerasure.ToAppError(err)
-	}
-	return erasureMarshalInto[{{ .OutputGoType }}](req)
-}
-{{- else if eq $op.Op "drainErasure" }}
-func (r *erasureRoutes) {{ .ShortImplName }}(ctx context.Context{{- range .PathParams }}, {{ .Name }} {{ .GoType }}{{- end }}) ({{ .GoResultType }}, error) {
-	res, err := r.exec.AdvanceAll(ctx, request.String())
-	if err != nil {
-		return nil, runtimeerasure.ToAppError(err)
-	}
-	return erasureMarshalInto[{{ .OutputGoType }}](res.Request)
+	req, err := r.Approve(ctx, request.String(), *in, runtimesession.GetPrincipalID(ctx))
+{{- else if eq $op "abortErasure" }}
+	req, err := r.Abort(ctx, request.String())
+{{- else if eq $op "drainErasure" }}
+	req, err := r.Drain(ctx, request.String())
+{{- end }}
+	return erasureAnswer[{{ .OutputGoType }}](req, err)
 }
 {{- end }}
-{{- end }}
+{{- define "erasure-strings" }}{{ range $i, $s := . }}{{ if $i }}, {{ end }}{{ printf "%q" $s }}{{ end }}{{ end }}

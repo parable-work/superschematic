@@ -971,6 +971,8 @@ type PackageImport struct {
 type APIOutput struct {
 	// moderation is what the API's moderation service runs on (#931).
 	moderation *sqlutil.Moderation
+	// erasure is what the API's erasure service runs on (#926).
+	erasure *sqlutil.Erasure
 	// IdempotencyTable names the table of the API's database that keeps
 	// the keys of its @idempotent operations (D140), nil for an API with
 	// none: router.ts exports the names for the entrypoint's store.
@@ -1684,6 +1686,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	// The operation each batch and export runs, by their keys.
 	repeats := map[string]string{}
 	var moderationOperations []*ir.ModerationOperation
+	var erasureOperations []*ir.ErasureOperation
 	for _, ep := range apiOutput.Endpoints {
 		// The user model's operations are the identity runtime's (D50): the
 		// implementation interfaces leave them out, and the router mounts
@@ -1785,6 +1788,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			continue
 		}
 		if ep.Operation != nil && ep.Operation.ErasureOperation != nil {
+			erasureOperations = append(erasureOperations, ep.Operation.ErasureOperation)
 			endpoint, err := b.erasureEndpoint(ep, ep.Operation.ErasureOperation)
 			if err != nil {
 				return nil, err
@@ -1861,6 +1865,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		return nil, err
 	}
 	if err := b.setModeration(output, moderationOperations); err != nil {
+		return nil, err
+	}
+	if err := b.setErasure(output, erasureOperations); err != nil {
 		return nil, err
 	}
 	if err := output.importersOf(b, apiOutput, opts.Importers); err != nil {
@@ -3374,6 +3381,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{output.HasAudienceQueues(), "audience.tmpl", AudienceFile},
 		{output.HasFilterCopies(), "filters.tmpl", FiltersFile},
 		{output.HasModerationService(), "moderation.tmpl", ModerationFile},
+		{output.HasErasureService(), "erasure.tmpl", ErasureFile},
 	} {
 		if file.write {
 			if err := generateFile(file.template, filepath.Join(outputDir, file.name), output); err != nil {
@@ -3434,7 +3442,9 @@ func templateFuncs() template.FuncMap {
 		"tsString": tsString,
 		// moderationTarget is a reportable table's config (#931).
 		"moderationTarget": ModerationTargetLiteral,
-		"jsonString":       jsonStringLiteral,
+		// erasureTable is a table an erasure reaches (#926).
+		"erasureTable": ErasureTableLiteral,
+		"jsonString":   jsonStringLiteral,
 		// jsonQuote is a JSON string, as a package.json writes it: unlike
 		// jsonString it leaves <, > and & as they are.
 		"jsonQuote":    tsutil.QuoteDouble,

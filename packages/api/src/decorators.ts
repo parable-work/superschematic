@@ -1508,6 +1508,8 @@ export type AppOptions = {
   readonly extensions?: readonly string[];
   /** The path the app's program answers with 200 once it is ready to take traffic, and with another status until then (`"/readyz"`): an absolute path with no query. `stack dev` waits for a GET of it to answer 200, and Cloud Run's startup probe asks it. Without it the app is ready once its port accepts a connection. */
   readonly readiness?: string;
+  /** Whether the app serves HTTP traffic (default `true`). Set `false` for non-HTTP companion daemons or controllers (such as a Kubernetes controller) that deploy without a Service or HTTP probes. */
+  readonly http?: boolean;
 };
 
 /**

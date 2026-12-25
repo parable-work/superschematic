@@ -549,6 +549,12 @@ type Outputs struct {
 	// is written by, keyed by the renderer's name (D47).
 	CI map[string]CIOptions `json:"ci,omitempty"`
 
+	// Server controls whether a Stack generates server entrypoints,
+	// Dockerfiles, and missing implementation scaffolds. Nil (omitted)
+	// defaults to enabled; set `{ enabled: false }` for stacks whose services
+	// ship their own hand-authored binaries and Dockerfiles.
+	Server *TargetOutputConfig `json:"server,omitempty"`
+
 	// Raw holds every key of the block verbatim so extension generators can
 	// decode their own section with DecodeOutput.
 	Raw map[string]json.RawMessage `json:"-"`

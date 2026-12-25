@@ -671,47 +671,26 @@ impl SqlStore {
         self.scan_user(row)
     }
 
-    async fn user_roles_in(&self, q: &mut dyn Run, key: &str) -> Result<Vec<Role>, StoreError> {
-        if !self.has_roles() {
-            return Ok(Vec::new());
-        }
-        let t = &self.t;
-        let query = format!(
-            "SELECT r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{} WHERE g.{} = ?",
-            t.role_key,
-            t.role_name,
-            t.role_permissions,
-            t.grant,
-            t.role,
-            t.role_key,
-            t.grant_role,
-            t.grant_user
-        );
-        let rows = q.rows(&self.sql(&query), &[key.into()]).await?;
-        let mut roles: Vec<Role> = self
-            .scan_roles(&rows, false)?
-            .into_iter()
-            .map(|(_, role)| role)
-            .collect();
-        sort_roles(&mut roles);
-        Ok(roles)
-    }
-
-    async fn user_roles_in_tenant_in(
+    /// The roles the user with the database key `key` holds, by name, in
+    /// `tenant` when role grants are a tenant's rows, read in `q`, a
+    /// transaction that names the tenant ([`Self::set_tenant_local`]).
+    async fn user_roles_in(
         &self,
         q: &mut dyn Run,
-        tenant_id: &str,
+        tenant: Option<&str>,
         key: &str,
     ) -> Result<Vec<Role>, StoreError> {
         if !self.has_roles() {
             return Ok(Vec::new());
         }
-        let Some(grant_tenant) = &self.t.grant_tenant else {
-            return self.user_roles_in(q, key).await;
-        };
+        let (query, args) = self.user_roles_query(tenant, key);
+        self.sorted_roles(&q.rows(&query, &args).await?)
+    }
+
+    fn user_roles_query(&self, tenant: Option<&str>, key: &str) -> (String, Vec<SqlValue>) {
         let t = &self.t;
         let query = format!(
-            "SELECT r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{} WHERE g.{grant_tenant} = ? AND g.{} = ?",
+            "SELECT r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{} WHERE g.{} = ?{}",
             t.role_key,
             t.role_name,
             t.role_permissions,
@@ -719,13 +698,17 @@ impl SqlStore {
             t.role,
             t.role_key,
             t.grant_role,
-            t.grant_user
+            t.grant_user,
+            and_tenant(t.grant_tenant.as_deref(), "g.")
         );
-        let rows = q
-            .rows(&self.sql(&query), &[tenant_id.into(), key.into()])
-            .await?;
+        let mut args = vec![key.into()];
+        args.extend(tenant.map(SqlValue::from));
+        (self.sql(&query), args)
+    }
+
+    fn sorted_roles(&self, rows: &[Vec<SqlValue>]) -> Result<Vec<Role>, StoreError> {
         let mut roles: Vec<Role> = self
-            .scan_roles(&rows, false)?
+            .scan_roles(rows, false)?
             .into_iter()
             .map(|(_, role)| role)
             .collect();
@@ -733,94 +716,75 @@ impl SqlStore {
         Ok(roles)
     }
 
-    fn has_rls_identity_tables(&self) -> bool {
-        self.dialect == Dialect::Postgres
-            && (self.t.grant_tenant.is_some() || self.t.proposal_tenant.is_some())
+    /// [`Self::user_roles_in`] outside a transaction, of a schema with roles.
+    async fn read_user_roles(
+        &self,
+        tenant: Option<&str>,
+        key: &str,
+    ) -> Result<Vec<Role>, StoreError> {
+        let (query, args) = self.user_roles_query(tenant, key);
+        self.sorted_roles(&self.rows_in_tenant(tenant, &query, &args).await?)
     }
 
-    async fn set_tenant_local(&self, q: &mut dyn Run, tenant_id: &str) -> Result<(), StoreError> {
-        if self.has_rls_identity_tables() {
+    /// The tenant role grants are written and read in (#923): the task's,
+    /// which `TenantLayer` sets for a request, and `None` when they are no
+    /// tenant's. A tenant's grants in a task with none are
+    /// [`StoreError::NoTenant`].
+    fn grant_tenant(&self) -> Result<Option<String>, StoreError> {
+        task_tenant(self.t.grant_tenant.as_deref())
+    }
+
+    /// [`Self::grant_tenant`] for role proposals.
+    fn proposal_tenant(&self) -> Result<Option<String>, StoreError> {
+        task_tenant(self.t.proposal_tenant.as_deref())
+    }
+
+    /// Names `tenant` to Postgres's row-level security from here to the end
+    /// of `q`, a transaction. SQLite has none, so every statement over a
+    /// tenant's table names the tenant beside this.
+    async fn set_tenant_local(
+        &self,
+        q: &mut dyn Run,
+        tenant: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if let Some(tenant) = tenant.filter(|_| self.dialect == Dialect::Postgres) {
             q.rows(
                 "SELECT set_config('app.tenant_id', $1, true)",
-                &[tenant_id.into()],
+                &[tenant.into()],
             )
             .await?;
         }
         Ok(())
     }
 
+    /// Lets the rest of `q`, a transaction, reach every tenant's grants on
+    /// Postgres: a deleted role's go in each.
     async fn set_tenant_bypass(&self, q: &mut dyn Run) -> Result<(), StoreError> {
-        if self.has_rls_identity_tables() {
+        if self.dialect == Dialect::Postgres && self.t.grant_tenant.is_some() {
             q.rows("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
                 .await?;
         }
         Ok(())
     }
 
-    async fn change_grant_in_tenant(
+    /// The rows of a query over a table of `tenant`'s, `None` when it is no
+    /// tenant's.
+    async fn rows_in_tenant(
         &self,
-        tenant_id: &str,
-        user_id: &str,
-        role_id: &str,
-        grant: Option<SystemTime>,
-    ) -> Result<(), StoreError> {
-        let Some(grant_tenant) = self.t.grant_tenant.clone() else {
-            return self.change_grant(user_id, role_id, grant).await;
-        };
-        let user = self.user_key(user_id)?;
-        let role = self.role_key(role_id)?;
+        tenant: Option<&str>,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<Vec<Vec<SqlValue>>, StoreError> {
+        if tenant.is_none() || self.dialect == Dialect::Sqlite {
+            return self.direct().rows(sql, args).await;
+        }
         let mut tx = self.begin().await?;
         let result = async {
-            self.set_tenant_local(&mut tx, tenant_id).await?;
-            self.change_grant_in_tenant_tx(&mut tx, &grant_tenant, tenant_id, &user, &role, grant)
-                .await
+            self.set_tenant_local(&mut tx, tenant).await?;
+            tx.rows(sql, args).await
         }
         .await;
         finish(tx, result).await
-    }
-
-    async fn change_grant_in_tenant_tx(
-        &self,
-        q: &mut dyn Run,
-        grant_tenant: &str,
-        tenant_id: &str,
-        user: &str,
-        role: &str,
-        grant: Option<SystemTime>,
-    ) -> Result<(), StoreError> {
-        let t = &self.t;
-        self.require(q, &t.user, &t.user_key, user).await?;
-        self.require(q, &t.role, &t.role_key, role).await?;
-        match grant {
-            Some(at) => {
-                let query = format!(
-                    "INSERT INTO {} ({grant_tenant}, {}, {}, {}) VALUES (?, ?, ?, ?) ON CONFLICT ({grant_tenant}, {}, {}) DO NOTHING",
-                    t.grant, t.grant_user, t.grant_role, t.granted_at, t.grant_user, t.grant_role
-                );
-                q.run(
-                    &self.sql(&query),
-                    &[
-                        tenant_id.into(),
-                        user.into(),
-                        role.into(),
-                        self.time_arg(at),
-                    ],
-                )
-                .await?;
-            }
-            None => {
-                let query = format!(
-                    "DELETE FROM {} WHERE {grant_tenant} = ? AND {} = ? AND {} = ?",
-                    t.grant, t.grant_user, t.grant_role
-                );
-                q.run(
-                    &self.sql(&query),
-                    &[tenant_id.into(), user.into(), role.into()],
-                )
-                .await?;
-            }
-        }
-        Ok(())
     }
 
     fn role_select(&self) -> String {
@@ -1035,27 +999,15 @@ impl SqlStore {
         &self,
         q: &mut dyn Run,
     ) -> Result<Option<String>, StoreError> {
-        if self.t.identity_tenant.is_none() {
-            return Ok(None);
-        }
-        let tenant = crate::tenancy::current_tenant().ok_or(StoreError::NoTenant)?;
-        if self.dialect == Dialect::Postgres {
-            q.rows(
-                "SELECT set_config('app.tenant_id', $1, true)",
-                &[tenant.tenant_id().into()],
-            )
-            .await?;
-        }
-        Ok(Some(tenant.tenant_id().to_owned()))
+        let tenant = task_tenant(self.t.identity_tenant.as_deref())?;
+        self.set_tenant_local(q, tenant.as_deref()).await?;
+        Ok(tenant)
     }
 
     /// The end of a `WHERE` that keeps a statement over the channel identity
     /// table to the tenant, whose argument comes last.
     fn in_identity_tenant(&self) -> String {
-        match &self.t.identity_tenant {
-            Some(tenant) => format!(" AND {tenant} = ?"),
-            None => String::new(),
-        }
+        and_tenant(self.t.identity_tenant.as_deref(), "")
     }
 
     /// Writes the login's email identity for the user with the database key
@@ -1237,8 +1189,11 @@ impl SqlStore {
     ) -> Result<User, StoreError> {
         let t = &self.t;
         let mut rec = self.find_user_in(q, &t.user_key, key.to_owned()).await?;
+        let grant_tenant = self.grant_tenant()?;
+        let grant_tenant = grant_tenant.as_deref();
+        self.set_tenant_local(q, grant_tenant).await?;
         if parsed == self.normalize_stored_login(&rec.user.login) {
-            rec.user.roles = self.user_roles_in(q, key).await?;
+            rec.user.roles = self.user_roles_in(q, grant_tenant, key).await?;
             return Ok(rec.user);
         }
         let taken = format!(
@@ -1314,7 +1269,7 @@ impl SqlStore {
             .find_user_in(q, &t.user_key, key.to_owned())
             .await?
             .user;
-        updated.roles = self.user_roles_in(q, key).await?;
+        updated.roles = self.user_roles_in(q, grant_tenant, key).await?;
         Ok(updated)
     }
 
@@ -1391,10 +1346,44 @@ impl SqlStore {
             .await
     }
 
-    /// Whether no role grant exists.
-    async fn no_grant(&self, q: &mut dyn Run) -> Result<bool, StoreError> {
-        let query = format!("SELECT 1 FROM {} LIMIT 1", self.t.grant);
-        Ok(q.rows(&query, &[]).await?.is_empty())
+    /// The query that finds a role grant, in `tenant` when they are a
+    /// tenant's.
+    fn any_grant_query(&self, tenant: Option<&str>) -> (String, Vec<SqlValue>) {
+        let t = &self.t;
+        let (filter, args) = match (&t.grant_tenant, tenant) {
+            (Some(column), Some(tenant)) => (format!(" WHERE {column} = ?"), vec![tenant.into()]),
+            _ => (String::new(), Vec::new()),
+        };
+        let query = format!("SELECT 1 FROM {}{filter} LIMIT 1", t.grant);
+        (self.sql(&query), args)
+    }
+
+    /// Grants the user the role in `q`, a transaction, by their database
+    /// keys, in `tenant` when role grants are a tenant's rows. A role
+    /// already held stays granted.
+    async fn insert_grant_in(
+        &self,
+        q: &mut dyn Run,
+        tenant: Option<&str>,
+        user: &str,
+        role: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let t = &self.t;
+        let mut columns = format!("{}, {}", t.grant_user, t.grant_role);
+        let mut args: Vec<SqlValue> = vec![user.into(), role.into()];
+        if let (Some(column), Some(tenant)) = (&t.grant_tenant, tenant) {
+            columns = format!("{column}, {columns}");
+            args.insert(0, tenant.into());
+        }
+        args.push(self.time_arg(at));
+        let query = format!(
+            "INSERT INTO {} ({columns}, {}) VALUES ({}) ON CONFLICT ({columns}) DO NOTHING",
+            t.grant,
+            t.granted_at,
+            vec!["?"; args.len()].join(", ")
+        );
+        q.run(&self.sql(&query), &args).await.map(drop)
     }
 
     /// Creates the user with `grants` in `q`, a transaction, and returns
@@ -1405,10 +1394,12 @@ impl SqlStore {
         q: &mut dyn Run,
         user: (&str, &str, &NewUser),
         grants: &NewUserGrants,
+        grant_tenant: Option<&str>,
         first: bool,
     ) -> Result<(String, bool, Vec<Role>), StoreError> {
         let (login, name, new) = user;
         let t = &self.t;
+        self.set_tenant_local(q, grant_tenant).await?;
         // Two first users at once make one administrator, as two
         // bootstraps do (D81). On Postgres the lock conflicts with itself
         // and with every write to the grants, so a second waits for the
@@ -1438,7 +1429,8 @@ impl SqlStore {
             .map(|role| (role.as_str(), &[] as &[String]))
             .collect();
         if let Some(admin) = grants.first.as_ref().filter(|_| first) {
-            if self.no_grant(q).await? {
+            let (query, args) = self.any_grant_query(grant_tenant);
+            if q.rows(&query, &args).await?.is_empty() {
                 if pending {
                     let query = format!(
                         "UPDATE {} SET {} = NULL WHERE {} = ?",
@@ -1472,15 +1464,8 @@ impl SqlStore {
                     StoreError::database(format!("role {role} is missing once created"))
                 })?;
             let role_key = self.role_key(&stored.id)?;
-            let grant = format!(
-                "INSERT INTO {} ({}, {}, {}) VALUES (?, ?, ?) ON CONFLICT ({}, {}) DO NOTHING",
-                t.grant, t.grant_user, t.grant_role, t.granted_at, t.grant_user, t.grant_role
-            );
-            q.run(
-                &self.sql(&grant),
-                &[key.as_str().into(), role_key.into(), self.time_arg(new.at)],
-            )
-            .await?;
+            self.insert_grant_in(q, grant_tenant, &key, &role_key, new.at)
+                .await?;
             if !held.iter().any(|r| r.name == stored.name) {
                 held.push(stored);
             }
@@ -1609,10 +1594,11 @@ impl SqlStore {
         Ok(())
     }
 
-    /// Finds the user and the role, then grants or revokes, in one
-    /// transaction.
+    /// Finds the user and the role, then grants or revokes in `tenant`, when
+    /// role grants are a tenant's rows, in one transaction.
     async fn change_grant(
         &self,
+        tenant: Option<&str>,
         user_id: &str,
         role_id: &str,
         grant: Option<SystemTime>,
@@ -1620,13 +1606,19 @@ impl SqlStore {
         let user = self.user_key(user_id)?;
         let role = self.role_key(role_id)?;
         let mut tx = self.begin().await?;
-        let result = self.change_grant_in(&mut tx, &user, &role, grant).await;
+        let result = async {
+            self.set_tenant_local(&mut tx, tenant).await?;
+            self.change_grant_in(&mut tx, tenant, &user, &role, grant)
+                .await
+        }
+        .await;
         finish(tx, result).await
     }
 
     async fn change_grant_in(
         &self,
         q: &mut dyn Run,
+        tenant: Option<&str>,
         user: &str,
         role: &str,
         grant: Option<SystemTime>,
@@ -1634,28 +1626,19 @@ impl SqlStore {
         let t = &self.t;
         self.require(q, &t.user, &t.user_key, user).await?;
         self.require(q, &t.role, &t.role_key, role).await?;
-        match grant {
-            Some(at) => {
-                let query = format!(
-                    "INSERT INTO {} ({}, {}, {}) VALUES (?, ?, ?) ON CONFLICT ({}, {}) DO NOTHING",
-                    t.grant, t.grant_user, t.grant_role, t.granted_at, t.grant_user, t.grant_role
-                );
-                q.run(
-                    &self.sql(&query),
-                    &[user.into(), role.into(), self.time_arg(at)],
-                )
-                .await?;
-            }
-            None => {
-                let query = format!(
-                    "DELETE FROM {} WHERE {} = ? AND {} = ?",
-                    t.grant, t.grant_user, t.grant_role
-                );
-                q.run(&self.sql(&query), &[user.into(), role.into()])
-                    .await?;
-            }
+        if let Some(at) = grant {
+            return self.insert_grant_in(q, tenant, user, role, at).await;
         }
-        Ok(())
+        let query = format!(
+            "DELETE FROM {} WHERE {} = ? AND {} = ?{}",
+            t.grant,
+            t.grant_user,
+            t.grant_role,
+            and_tenant(t.grant_tenant.as_deref(), "")
+        );
+        let mut args = vec![user.into(), role.into()];
+        args.extend(tenant.map(SqlValue::from));
+        q.run(&self.sql(&query), &args).await.map(drop)
     }
 
     fn proposal_columns(&self) -> String {
@@ -1700,12 +1683,14 @@ impl SqlStore {
     async fn create_role_proposal_in(
         &self,
         q: &mut dyn Run,
+        tenant: Option<&str>,
         new: &NewRoleProposal,
         role_db: &str,
         proposer_db: &str,
         user_db: Option<&str>,
     ) -> Result<String, StoreError> {
         let t = &self.t;
+        self.set_tenant_local(q, tenant).await?;
         self.require(q, &t.role, &t.role_key, role_db).await?;
         self.require(q, &t.user, &t.user_key, proposer_db).await?;
         let mut args: Vec<SqlValue> = vec![
@@ -1746,8 +1731,15 @@ impl SqlStore {
         };
         args.push(proposer_db.into());
         args.push(self.time_arg(new.proposed_at));
+        let (tenant_column, tenant_expr) = match (&t.proposal_tenant, tenant) {
+            (Some(column), Some(tenant)) => {
+                args.push(tenant.into());
+                (format!(", {column}"), ", ?")
+            }
+            _ => (String::new(), ""),
+        };
         let query = format!(
-            "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}, {}) VALUES (?, ?, ?, {user_expr}, {role_name_expr}, {perms_expr}, ?, ?) RETURNING {}",
+            "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}, {}{tenant_column}) VALUES (?, ?, ?, {user_expr}, {role_name_expr}, {perms_expr}, ?, ?{tenant_expr}) RETURNING {}",
             t.proposal,
             t.proposal_kind,
             t.proposal_status,
@@ -1769,30 +1761,75 @@ impl SqlStore {
     async fn select_role_proposal_for_update(
         &self,
         q: &mut dyn Run,
+        tenant: Option<&str>,
         proposal_db: &str,
     ) -> Result<Vec<SqlValue>, StoreError> {
         let t = &self.t;
         let mut query = format!(
-            "SELECT {} FROM {} p WHERE p.{} = ?",
+            "SELECT {} FROM {} p WHERE p.{} = ?{}",
             self.proposal_columns(),
             t.proposal,
-            t.proposal_id
+            t.proposal_id,
+            and_tenant(t.proposal_tenant.as_deref(), "p.")
         );
         if self.dialect == Dialect::Postgres {
             query.push_str(" FOR UPDATE");
         }
-        let rows = q.rows(&self.sql(&query), &[proposal_db.into()]).await?;
+        let mut args = vec![proposal_db.into()];
+        args.extend(tenant.map(SqlValue::from));
+        let rows = q.rows(&self.sql(&query), &args).await?;
         rows.into_iter().next().ok_or(StoreError::NotFound)
+    }
+
+    /// Writes the reviewer's decision on a proposal still pending; one
+    /// already decided is [`StoreError::NotPending`].
+    async fn decide_role_proposal_in(
+        &self,
+        q: &mut dyn Run,
+        tenant: Option<&str>,
+        proposal_db: &str,
+        status: &str,
+        reviewer_db: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let t = &self.t;
+        let query = format!(
+            "UPDATE {} SET {} = ?, {} = ?, {} = ? WHERE {} = ? AND {} = ?{}",
+            t.proposal,
+            t.proposal_status,
+            t.proposal_decided_by,
+            t.proposal_decided_at,
+            t.proposal_id,
+            t.proposal_status,
+            and_tenant(t.proposal_tenant.as_deref(), "")
+        );
+        let mut args = vec![
+            status.into(),
+            reviewer_db.into(),
+            self.time_arg(at),
+            proposal_db.into(),
+            ROLE_PROPOSAL_STATUS_PENDING.into(),
+        ];
+        args.extend(tenant.map(SqlValue::from));
+        if q.run(&self.sql(&query), &args).await? == 0 {
+            return Err(StoreError::NotPending);
+        }
+        Ok(())
     }
 
     async fn approve_role_proposal_in(
         &self,
         q: &mut dyn Run,
+        tenant: Option<&str>,
+        grant_tenant: Option<&str>,
         proposal_db: &str,
         reviewer_db: &str,
         at: SystemTime,
     ) -> Result<RoleProposal, StoreError> {
-        let row = self.select_role_proposal_for_update(q, proposal_db).await?;
+        self.set_tenant_local(q, tenant).await?;
+        let row = self
+            .select_role_proposal_for_update(q, tenant, proposal_db)
+            .await?;
         let status = text(&row, 2)?;
         if status != ROLE_PROPOSAL_STATUS_PENDING {
             return Err(StoreError::NotPending);
@@ -1812,7 +1849,8 @@ impl SqlStore {
             }
             ROLE_PROPOSAL_KIND_GRANT_ROLE => {
                 let target_user = user_db.as_deref().ok_or(StoreError::NotFound)?;
-                self.change_grant_in(q, target_user, &role_db, Some(at))
+                self.set_tenant_local(q, grant_tenant).await?;
+                self.change_grant_in(q, grant_tenant, target_user, &role_db, Some(at))
                     .await?;
             }
             other => {
@@ -1821,31 +1859,15 @@ impl SqlStore {
                 )));
             }
         }
-        let t = &self.t;
-        let query = format!(
-            "UPDATE {} SET {} = ?, {} = ?, {} = ? WHERE {} = ? AND {} = ?",
-            t.proposal,
-            t.proposal_status,
-            t.proposal_decided_by,
-            t.proposal_decided_at,
-            t.proposal_id,
-            t.proposal_status
-        );
-        let updated = q
-            .run(
-                &self.sql(&query),
-                &[
-                    ROLE_PROPOSAL_STATUS_APPROVED.into(),
-                    reviewer_db.into(),
-                    self.time_arg(at),
-                    proposal_db.into(),
-                    ROLE_PROPOSAL_STATUS_PENDING.into(),
-                ],
-            )
-            .await?;
-        if updated == 0 {
-            return Err(StoreError::NotPending);
-        }
+        self.decide_role_proposal_in(
+            q,
+            tenant,
+            proposal_db,
+            ROLE_PROPOSAL_STATUS_APPROVED,
+            reviewer_db,
+            at,
+        )
+        .await?;
         proposal.status = ROLE_PROPOSAL_STATUS_APPROVED.to_owned();
         proposal.decided_by = Some(self.user_key.to_wire(reviewer_db));
         proposal.decided_at = Some(at);
@@ -1855,46 +1877,52 @@ impl SqlStore {
     async fn deny_role_proposal_in(
         &self,
         q: &mut dyn Run,
+        tenant: Option<&str>,
         proposal_db: &str,
         reviewer_db: &str,
         at: SystemTime,
     ) -> Result<RoleProposal, StoreError> {
-        let row = self.select_role_proposal_for_update(q, proposal_db).await?;
+        self.set_tenant_local(q, tenant).await?;
+        let row = self
+            .select_role_proposal_for_update(q, tenant, proposal_db)
+            .await?;
         let status = text(&row, 2)?;
         if status != ROLE_PROPOSAL_STATUS_PENDING {
             return Err(StoreError::NotPending);
         }
         let mut proposal = self.scan_role_proposal(&row)?;
-        let t = &self.t;
-        let query = format!(
-            "UPDATE {} SET {} = ?, {} = ?, {} = ? WHERE {} = ? AND {} = ?",
-            t.proposal,
-            t.proposal_status,
-            t.proposal_decided_by,
-            t.proposal_decided_at,
-            t.proposal_id,
-            t.proposal_status
-        );
-        let updated = q
-            .run(
-                &self.sql(&query),
-                &[
-                    ROLE_PROPOSAL_STATUS_DENIED.into(),
-                    reviewer_db.into(),
-                    self.time_arg(at),
-                    proposal_db.into(),
-                    ROLE_PROPOSAL_STATUS_PENDING.into(),
-                ],
-            )
-            .await?;
-        if updated == 0 {
-            return Err(StoreError::NotPending);
-        }
+        self.decide_role_proposal_in(
+            q,
+            tenant,
+            proposal_db,
+            ROLE_PROPOSAL_STATUS_DENIED,
+            reviewer_db,
+            at,
+        )
+        .await?;
         proposal.status = ROLE_PROPOSAL_STATUS_DENIED.to_owned();
         proposal.decided_by = Some(self.user_key.to_wire(reviewer_db));
         proposal.decided_at = Some(at);
         Ok(proposal)
     }
+}
+
+/// The tenant of the task, for a table whose tenant column is `column`:
+/// `None` when it has none, and [`StoreError::NoTenant`] for a tenant's
+/// table in a task that runs in no tenant.
+fn task_tenant(column: Option<&str>) -> Result<Option<String>, StoreError> {
+    if column.is_none() {
+        return Ok(None);
+    }
+    let tenant = crate::tenancy::current_tenant().ok_or(StoreError::NoTenant)?;
+    Ok(Some(tenant.tenant_id().to_owned()))
+}
+
+/// The end of a `WHERE` that keeps a statement to one tenant's rows, whose
+/// argument comes last: empty for a table with no tenant `column`. `alias`
+/// is the table's in the statement, with its dot.
+fn and_tenant(column: Option<&str>, alias: &str) -> String {
+    column.map_or_else(String::new, |column| format!(" AND {alias}{column} = ?"))
 }
 
 fn is_unique_violation(err: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
@@ -1929,7 +1957,8 @@ impl Store for SqlStore {
             .collect::<Result<Vec<_>, _>>()?;
         if self.has_roles() {
             let t = &self.t;
-            let query = format!(
+            let tenant = self.grant_tenant()?;
+            let mut query = format!(
                 "SELECT g.{}, r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{}",
                 t.grant_user,
                 t.role_key,
@@ -1940,21 +1969,13 @@ impl Store for SqlStore {
                 t.role_key,
                 t.grant_role
             );
-            let rows = if self.has_rls_identity_tables() {
-                let mut tx = self.begin().await?;
-                let res = async {
-                    if let Some(tc) = crate::tenancy::current_tenant() {
-                        self.set_tenant_local(&mut tx, tc.tenant_id()).await?;
-                    } else {
-                        self.set_tenant_bypass(&mut tx).await?;
-                    }
-                    tx.rows(&query, &[]).await
-                }
-                .await;
-                finish(tx, res).await?
-            } else {
-                self.direct().rows(&query, &[]).await?
-            };
+            if let Some(column) = &t.grant_tenant {
+                query.push_str(&format!(" WHERE g.{column} = ?"));
+            }
+            let args: Vec<SqlValue> = tenant.as_deref().map(SqlValue::from).into_iter().collect();
+            let rows = self
+                .rows_in_tenant(tenant.as_deref(), &self.sql(&query), &args)
+                .await?;
             let grants = self.scan_roles(&rows, true)?;
             for user in &mut users {
                 user.roles = grants
@@ -1990,12 +2011,24 @@ impl Store for SqlStore {
         if (!grants.roles.is_empty() || grants.first.is_some()) && !self.has_roles() {
             return Err(StoreError::NoRoles);
         }
+        // A user created with no role is no tenant's, so it needs none.
+        let grant_tenant = if grants.roles.is_empty() && grants.first.is_none() {
+            None
+        } else {
+            self.grant_tenant()?
+        };
+        let grant_tenant = grant_tenant.as_deref();
         // A grant seen now rules out the first administrator without the
         // lock, so only the registrations of an empty database take it.
-        let first = grants.first.is_some() && self.no_grant(&mut self.direct()).await?;
+        let mut first = grants.first.is_some();
+        if first {
+            let (query, args) = self.any_grant_query(grant_tenant);
+            let found = self.rows_in_tenant(grant_tenant, &query, &args).await?;
+            first = found.is_empty();
+        }
         let mut tx = self.begin().await?;
         let result = self
-            .create_user_with_in(&mut tx, (&login, &name, &new), &grants, first)
+            .create_user_with_in(&mut tx, (&login, &name, &new), &grants, grant_tenant, first)
             .await;
         let (key, pending, roles) = finish(tx, result).await?;
         Ok(User {
@@ -2570,7 +2603,8 @@ impl Store for SqlStore {
             return Ok(Vec::new());
         }
         let key = self.user_key(user_id)?;
-        self.user_roles_in(&mut self.direct(), &key).await
+        self.read_user_roles(self.grant_tenant()?.as_deref(), &key)
+            .await
     }
 
     async fn list_roles(&self) -> Result<Vec<Role>, StoreError> {
@@ -2640,11 +2674,15 @@ impl Store for SqlStore {
         role_id: &str,
         at: SystemTime,
     ) -> Result<(), StoreError> {
-        self.change_grant(user_id, role_id, Some(at)).await
+        let tenant = self.grant_tenant()?;
+        self.change_grant(tenant.as_deref(), user_id, role_id, Some(at))
+            .await
     }
 
     async fn revoke_role(&self, user_id: &str, role_id: &str) -> Result<(), StoreError> {
-        self.change_grant(user_id, role_id, None).await
+        let tenant = self.grant_tenant()?;
+        self.change_grant(tenant.as_deref(), user_id, role_id, None)
+            .await
     }
 
     fn has_role_proposals(&self) -> bool {
@@ -2655,6 +2693,7 @@ impl Store for SqlStore {
         if !self.has_role_proposals() {
             return Err(StoreError::NoRoleProposals);
         }
+        let tenant = self.proposal_tenant()?;
         let role_codec = self.role_codec()?;
         let role_db = self.role_key(&new.role_id)?;
         let proposer_db = self.user_key(&new.proposed_by)?;
@@ -2666,7 +2705,14 @@ impl Store for SqlStore {
         };
         let mut tx = self.begin().await?;
         let result = self
-            .create_role_proposal_in(&mut tx, &new, &role_db, &proposer_db, user_db.as_deref())
+            .create_role_proposal_in(
+                &mut tx,
+                tenant.as_deref(),
+                &new,
+                &role_db,
+                &proposer_db,
+                user_db.as_deref(),
+            )
             .await;
         let id = finish(tx, result).await?;
         let is_update = new.kind == ROLE_PROPOSAL_KIND_UPDATE_ROLE;
@@ -2696,33 +2742,29 @@ impl Store for SqlStore {
         if !self.has_role_proposals() {
             return Err(StoreError::NoRoleProposals);
         }
+        let tenant = self.proposal_tenant()?;
         let t = &self.t;
         let mut query = format!("SELECT {} FROM {} p", self.proposal_columns(), t.proposal);
         let mut args: Vec<SqlValue> = Vec::new();
+        let mut clauses = Vec::new();
+        if let (Some(column), Some(tenant)) = (&t.proposal_tenant, &tenant) {
+            clauses.push(format!("p.{column} = ?"));
+            args.push(tenant.as_str().into());
+        }
         if let Some(status) = status.filter(|s| !s.is_empty()) {
-            query.push_str(&format!(" WHERE p.{} = ?", t.proposal_status));
+            clauses.push(format!("p.{} = ?", t.proposal_status));
             args.push(status.into());
+        }
+        if !clauses.is_empty() {
+            query.push_str(&format!(" WHERE {}", clauses.join(" AND ")));
         }
         query.push_str(&format!(
             " ORDER BY p.{} DESC, p.{} DESC",
             t.proposal_proposed_at, t.proposal_id
         ));
-        let sql = self.sql(&query);
-        let rows = if self.has_rls_identity_tables() {
-            let mut tx = self.begin().await?;
-            let res = async {
-                if let Some(tc) = crate::tenancy::current_tenant() {
-                    self.set_tenant_local(&mut tx, tc.tenant_id()).await?;
-                } else {
-                    self.set_tenant_bypass(&mut tx).await?;
-                }
-                tx.rows(&sql, &args).await
-            }
-            .await;
-            finish(tx, res).await?
-        } else {
-            self.direct().rows(&sql, &args).await?
-        };
+        let rows = self
+            .rows_in_tenant(tenant.as_deref(), &self.sql(&query), &args)
+            .await?;
         rows.iter()
             .map(|row| self.scan_role_proposal(row))
             .collect()
@@ -2737,11 +2779,20 @@ impl Store for SqlStore {
         if !self.has_role_proposals() {
             return Err(StoreError::NoRoleProposals);
         }
+        let tenant = self.proposal_tenant()?;
+        let grant_tenant = self.grant_tenant()?;
         let proposal_db = self.proposal_key(id)?;
         let reviewer_db = self.user_key(reviewer_id)?;
         let mut tx = self.begin().await?;
         let result = self
-            .approve_role_proposal_in(&mut tx, &proposal_db, &reviewer_db, at)
+            .approve_role_proposal_in(
+                &mut tx,
+                tenant.as_deref(),
+                grant_tenant.as_deref(),
+                &proposal_db,
+                &reviewer_db,
+                at,
+            )
             .await;
         finish(tx, result).await
     }
@@ -2755,11 +2806,12 @@ impl Store for SqlStore {
         if !self.has_role_proposals() {
             return Err(StoreError::NoRoleProposals);
         }
+        let tenant = self.proposal_tenant()?;
         let proposal_db = self.proposal_key(id)?;
         let reviewer_db = self.user_key(reviewer_id)?;
         let mut tx = self.begin().await?;
         let result = self
-            .deny_role_proposal_in(&mut tx, &proposal_db, &reviewer_db, at)
+            .deny_role_proposal_in(&mut tx, tenant.as_deref(), &proposal_db, &reviewer_db, at)
             .await;
         finish(tx, result).await
     }
@@ -2940,17 +2992,8 @@ impl Store for SqlStore {
             return Ok(Vec::new());
         }
         let key = self.user_key(user_id)?;
-        if self.has_rls_identity_tables() {
-            let mut tx = self.begin().await?;
-            let result = async {
-                self.set_tenant_local(&mut tx, tenant_id).await?;
-                self.user_roles_in_tenant_in(&mut tx, tenant_id, &key).await
-            }
-            .await;
-            return finish(tx, result).await;
-        }
-        self.user_roles_in_tenant_in(&mut self.direct(), tenant_id, &key)
-            .await
+        let tenant = self.t.grant_tenant.as_ref().map(|_| tenant_id);
+        self.read_user_roles(tenant, &key).await
     }
 
     async fn grant_role_in_tenant(
@@ -2960,8 +3003,8 @@ impl Store for SqlStore {
         role_id: &str,
         at: SystemTime,
     ) -> Result<(), StoreError> {
-        self.change_grant_in_tenant(tenant_id, user_id, role_id, Some(at))
-            .await
+        let tenant = self.t.grant_tenant.as_ref().map(|_| tenant_id);
+        self.change_grant(tenant, user_id, role_id, Some(at)).await
     }
 
     async fn revoke_role_in_tenant(
@@ -2970,8 +3013,8 @@ impl Store for SqlStore {
         user_id: &str,
         role_id: &str,
     ) -> Result<(), StoreError> {
-        self.change_grant_in_tenant(tenant_id, user_id, role_id, None)
-            .await
+        let tenant = self.t.grant_tenant.as_ref().map(|_| tenant_id);
+        self.change_grant(tenant, user_id, role_id, None).await
     }
 
     async fn resolve_tenant_by_host(&self, host: &str) -> Result<Option<String>, StoreError> {

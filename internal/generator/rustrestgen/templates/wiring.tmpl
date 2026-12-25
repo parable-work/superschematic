@@ -30,6 +30,9 @@
 //! - the grants' authenticator or the access log around the
 //!   implementation's (D156, D181);
 {{- end }}
+{{- if .HasErasureService }}
+//! - the erasure service the API's `@erasureOperations` run through (#926);
+{{- end }}
 {{- if $w.McpTasks }}
 //! - the MCP endpoint's task set, over the `@mcpTasks("tasks")` table, whose
 //!   tasks the `@mcpTasks("work")` queue's worker runs (#1106);
@@ -149,6 +152,9 @@ use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticator
 {{ end -}}
 {{ end -}}
 {{ end -}}
+{{ end -}}
+{{ if .HasErasureService -}}
+use crate::runtime::erasure::{ErasureHandler, ErasureOptions};
 {{ end -}}
 {{ with .WiringMcpUse -}}
 {{ . }}
@@ -286,7 +292,7 @@ pub struct WiringDeps {
 /// a part as the generated wiring built it, in the order the parts take
 /// each other, and answers the part the server runs; each default answers
 /// it as built.
-{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates $w.McpTasks) }}
+{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .KeepsWire $w.McpTasks) }}
 pub trait Wire: Send + Sync {}
 {{- else }}
 pub trait Wire: Send + Sync {
@@ -372,6 +378,21 @@ pub trait Wire: Send + Sync {
 {{- end }}
     fn moderation(&self, options: {{ .ModerationOptions }}) -> Result<{{ .ModerationOptions }}, BoxError> {
         Ok(options)
+    }
+{{- $gap = "\n" }}
+{{- end }}
+{{- if .HasErasureService }}
+{{ $gap }}    /// How what an erased row owns outside {{ .Deps.Database }} is found and
+    /// deleted (#926): its objects in buckets, its documents in a search
+    /// service and its keys in memory stores, which the schema does not
+    /// say. Without one, that store is left as it is; a search index in the
+    /// database loses a row's entries with the row.
+{{- if .Deps.Erasure.Objects }}
+    /// `objects` is required: the roots of {{ .SchemaName }} reach files, and an
+    /// erasure that left their objects would not be one.
+{{- end }}
+    fn erasure(&self) -> Result<ErasureOptions, BoxError> {
+        Ok(ErasureOptions::default())
     }
 {{- $gap = "\n" }}
 {{- end }}
@@ -461,9 +482,13 @@ pub struct Wired {
     /// What delivers the events to their webhook subscriptions (#1106).
     pub mcp_webhook_deliveries: McpWebhookDeliveries,
 {{- end }}
+{{- if .KeepsWire }}
 {{- if .WiringAuthenticates }}
     /// The implementation's `Wire`, which `wrap_authenticator` asks for the
     /// authenticator; a wiring that wraps none has no use for it.
+{{- else }}
+    /// The implementation's `Wire`, which `erasure` asks for its options.
+{{- end }}
     wire: Arc<dyn Wire>,
 {{- end }}
 }
@@ -553,12 +578,12 @@ impl Wired {
 {{- if and .WiresMcpEvents (not .BridgesMcpEvents) }}
 {{- template "mcp-event-set" . }}
 {{- end }}
-{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates .WiresMcpStores) }}
+{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .KeepsWire .WiresMcpStores) }}
         // No part asks `wire` for anything, nor does `handlers`.
         let _ = wire;
         Ok(Self { tables })
 {{- else }}
-{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .WiringAuthenticates $w.McpTasks) }}
+{{- if not (or $w.Agents $w.Notifier $w.Inbound $w.Search $w.Calendar .KeepsWire $w.McpTasks) }}
         // No part asks `wire` for anything, nor does `handlers`.
         let _ = wire;
 {{- end }}
@@ -594,7 +619,7 @@ impl Wired {
 {{- if .DeliversMcpWebhooks }}
             mcp_webhook_deliveries,
 {{- end }}
-{{- if .WiringAuthenticates }}
+{{- if .KeepsWire }}
             wire,
 {{- end }}
         })
@@ -629,6 +654,15 @@ impl Wired {
 {{- end }}
         let service = {{ .ModerationService }}::new(self.wire.moderation(options)?);
         Ok(Arc::new(service))
+    }
+{{- end }}
+{{- if .HasErasureService }}
+
+    /// The service the API's `@erasureOperations` run through (#926), with
+    /// the options `Wire::erasure` answers, which `Implementations::new`
+    /// takes.
+    pub fn erasure(&self) -> Result<Arc<dyn ErasureHandler>, BoxError> {
+        crate::erasure::service(&self.tables, self.wire.erasure()?)
     }
 {{- end }}
 {{- if .WiringAuthenticates }}

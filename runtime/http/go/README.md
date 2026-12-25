@@ -178,11 +178,18 @@ superschematic-identity version
 | `--login` | (required) | the administrator's login, a value of the `User` table's login scalar |
 | `--permission` | (required) | a permission the role carries; repeatable |
 | `--role` | `admin` | the role's name |
+| `--tenant` | none | the key of the tenant the role is granted in; required for a schema with a `@tenant` table, and refused for one without |
 | `--name` | the login | the administrator's display name, for a `User` trait that names a `name` field |
 | `--database-url` | `$DATABASE_URL` | a `postgres://` or `postgresql://` URL is Postgres; a `sqlite:` URL, a `file:` URI or a path is SQLite, which must exist |
 | `--dialect` | the URL's | `postgres` or `sqlite` |
 | `--config` | the runtime's cost | an identity config file; its `password.argon2` sets the hash's cost |
 | `--no-password` | off | create the administrator with no password and read no standard input, for a project that signs people in with `Service.IssueSession`; `--config` is refused beside it |
+
+In a schema with a `@tenant` table a role grant is a tenant's row, so
+`--tenant` names the key of the tenant's row, which must exist, and
+bootstrap runs once per tenant. Users and roles are every tenant's, so each
+run takes a `--login` and a `--role` no earlier one made. It adds no
+`@tenantMembers` row.
 
 The password is read from standard input, never from a flag or the
 environment: at a terminal it is asked for twice with the echo off,

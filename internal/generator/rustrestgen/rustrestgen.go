@@ -822,6 +822,9 @@ type APIOutput struct {
 	// moderationOperations are the API's moderation operations (#931), by
 	// which SetDeps reads what their service runs on.
 	moderationOperations []*ir.ModerationOperation
+	// erasureOperations are the API's erasure operations (#926), by which
+	// SetDeps reads what their service runs on.
+	erasureOperations []*ir.ErasureOperation
 
 	// Multi-tenancy metadata from schema.Tenancy and dependent DBs (#923).
 	HasTenancy              bool
@@ -1440,6 +1443,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			if info.Erasure, err = erasureInfo(endpoint, info); err != nil {
 				return nil, err
 			}
+			if info.Erasure != nil {
+				output.erasureOperations = append(output.erasureOperations, endpoint.ErasureOperation())
+			}
 		}
 		if info.Behavior == nil && info.Table == nil && info.Graph == nil && info.RowFeature == nil && info.AccessGrants == nil && info.Triage == nil && info.Erasure == nil {
 			if info.Moderation, err = moderationInfo(endpoint, info); err != nil {
@@ -1898,12 +1904,14 @@ func templateFuncs() template.FuncMap {
 		"rustString":  rustString,
 		// moderationTargetLines is a reportable table's config (#931).
 		"moderationTargetLines": ModerationTargetLines,
-		"tracingVersion":        func() string { return TracingVersion },
-		"databaseTypesModule":   func() string { return DatabaseTypesModule },
-		"rulesAdapterCrate":     func() string { return RulesAdapterCrate },
-		"rulesBehaviorsCrate":   func() string { return RulesBehaviorsCrate },
-		"rulesSerdeVersion":     func() string { return RulesSerdeVersion },
-		"graphInput":            graphInput,
+		// erasureTableLines is a table's plan (#926).
+		"erasureTableLines":   ErasureTableLines,
+		"tracingVersion":      func() string { return TracingVersion },
+		"databaseTypesModule": func() string { return DatabaseTypesModule },
+		"rulesAdapterCrate":   func() string { return RulesAdapterCrate },
+		"rulesBehaviorsCrate": func() string { return RulesBehaviorsCrate },
+		"rulesSerdeVersion":   func() string { return RulesSerdeVersion },
+		"graphInput":          graphInput,
 	})
 }
 

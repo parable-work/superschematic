@@ -454,6 +454,9 @@ export class Account {}
   registrations at once make one administrator: on Postgres the first
   locks the grants table until it commits, and SQLite lets one transaction
   write at a time. A self-hosted app then needs no bootstrap step.
+  In a [database with tenants](/superschematic/guides/multi-tenancy/) a grant
+  is a tenant's, so the first registration in each tenant makes that tenant's
+  administrator.
 
 `defaultRoles` and `firstUser` need a `UserRole` table in the `authDb`.
 Open registration, the default, grants the default roles too, and its
@@ -566,6 +569,10 @@ The compiler builds the descriptor and hands the write to
 database driver is in the compiler. A deploy job runs the runner itself,
 with the descriptor the build wrote and the password from a secret on
 standard input. See [CLI](/superschematic/reference/cli/).
+
+In a [database with tenants](/superschematic/guides/multi-tenancy/) each
+tenant has its own first administrator: `--tenant` names the tenant's key,
+and the command refuses once that tenant has a role grant.
 
 `--no-password` creates the administrator with no password and reads
 nothing from standard input. They sign in through the project's own

@@ -10,7 +10,6 @@ const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop
 /// A UUID's base62 form, as superscalar's `Identity.UUID` writes it: the
 /// 128-bit value in base62, most significant digit first, with no padding
 /// (`0` for the nil UUID).
-#[cfg_attr(not(feature = "identity"), allow(dead_code))]
 pub fn uuid_to_base62(uuid: uuid::Uuid) -> String {
     let mut number = uuid.as_u128();
     if number == 0 {

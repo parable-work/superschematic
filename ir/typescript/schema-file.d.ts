@@ -57,6 +57,7 @@ export interface AgentsDef {
 export interface App {
   comment?: string;
   extensions?: string[];
+  http?: boolean;
   name: string;
   readiness?: string;
 }
@@ -279,6 +280,7 @@ export interface DeployableRef {
 export interface DeployableSettings {
   concurrency?: number;
   dailyCostCapMicros?: number;
+  dialect?: string;
   enabled?: boolean;
   env?: { [key: string]: EnvValue };
   idle?: string;
@@ -409,6 +411,7 @@ export interface EnvironmentDecl {
   parameters?: string[];
   settings?: DeployableSettings[];
   target?: string;
+  uses?: { [key: string]: StackUse };
   values?: { [key: string]: unknown };
 }
 
@@ -1226,6 +1229,7 @@ export interface ServiceCallers {
 }
 
 export interface ServiceRef {
+  import?: string;
   kind: 'API' | 'Bucket' | 'DB' | 'General' | 'MemoryStore' | 'Site' | 'Stack' | 'Tasks';
   name: string;
 }
@@ -1250,6 +1254,14 @@ export interface StackDecl {
   images?: DeployableImage[];
   origins?: Origin[];
   search?: ServiceRef;
+}
+
+export interface StackUse {
+  audience?: string;
+  environment?: string;
+  services?: ServiceRef[];
+  stack?: string;
+  url?: string;
 }
 
 export interface StateMachine {

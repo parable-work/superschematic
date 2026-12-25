@@ -433,9 +433,33 @@ type Environment struct {
 	// Settings set values per deployable.
 	Settings []*DeployableSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 
+	// Uses binds external services provided by other deployed stacks (or direct
+	// URLs in local dev) instead of deploying them inside this stack.
+	Uses map[string]*StackUse `json:"uses,omitempty" yaml:"uses,omitempty"`
+
 	// Parameters make the environment a family, one member per value
 	// (section 5.4). A value is never written into a generated file.
 	Parameters []string `json:"parameters,omitempty" yaml:"parameters,omitempty"`
+}
+
+// StackUse binds one external stack (or direct URL) whose deployed services
+// this environment calls without deploying them locally.
+type StackUse struct {
+	// Stack names the external stack (whose Pulumi project is derived from it).
+	Stack string `json:"stack,omitempty" yaml:"stack,omitempty"`
+
+	// Environment names the external stack's environment (e.g. "Production").
+	Environment string `json:"environment,omitempty" yaml:"environment,omitempty"`
+
+	// Services lists the API services provided by this external stack.
+	Services []ServiceRef `json:"services,omitempty" yaml:"services,omitempty"`
+
+	// URL optionally supplies a static base URL (e.g. for local dev) instead
+	// of reading the address from a cross-stack reference.
+	URL string `json:"url,omitempty" yaml:"url,omitempty"`
+
+	// Audience optionally supplies the service auth audience when URL is set.
+	Audience string `json:"audience,omitempty" yaml:"audience,omitempty"`
 }
 
 // DNSPlacement names the DNS platform that holds an environment's records
@@ -456,6 +480,10 @@ type DeployableSettings struct {
 	// Platform places the deployable on a platform other than the one its
 	// environment's target names for its kind.
 	Platform string `json:"platform,omitempty" yaml:"platform,omitempty"`
+
+	// Dialect selects the SQL dialect for a DB deployable when its schema
+	// declares multiple dialects (such as ["sqlite", "postgres"]).
+	Dialect string `json:"dialect,omitempty" yaml:"dialect,omitempty"`
 
 	// Values are the platform settings (`minInstances`, `tier`), checked
 	// against the schema of the platform the deployable lands on.
@@ -600,6 +628,7 @@ type EnvironmentDecl struct {
 	DNS        *DNSPlacement         `json:"dns,omitempty" yaml:"dns,omitempty"`
 	Networks   []*NetworkPlacement   `json:"networks,omitempty" yaml:"networks,omitempty"`
 	Settings   []*DeployableSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
+	Uses       map[string]*StackUse  `json:"uses,omitempty" yaml:"uses,omitempty"`
 	Parameters []string              `json:"parameters,omitempty" yaml:"parameters,omitempty"`
 
 	// Order is the environment's place in declaration order, from 1. The
@@ -669,6 +698,7 @@ func StackOf(schema *Schema) *Stack {
 			DNS:        e.DNS,
 			Networks:   e.Networks,
 			Settings:   e.Settings,
+			Uses:       e.Uses,
 			Parameters: e.Parameters,
 		})
 	}

@@ -704,6 +704,10 @@ func (r run) generateAPI() error {
 			return err
 		}
 	}
+	// No runtime erases rows of a SQLite database (#926).
+	if err := r.checkErasure(); err != nil {
+		return fmt.Errorf("generator: %w", err)
+	}
 	// A Go server runs no formula's source, and a Rust one only from a
 	// checkout (#1314).
 	if err := r.checkFormulaSources(); err != nil {

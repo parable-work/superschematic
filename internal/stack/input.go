@@ -64,6 +64,20 @@ type Service struct {
 	// Name is the service's name.
 	Name string
 
+	// Import is the optional [imports.<alias>] alias for a service owned by
+	// another repository; empty for a local service.
+	Import string
+
+	// FieldNames optionally overrides Input.FieldNames for edges originating
+	// from this service (for imported prebuilt binaries compiled against their
+	// own repository's [derived_fields]).
+	FieldNames *ir.DerivedFieldNames
+
+	// Artifacts holds digest-pinned prebuilt container images for this service
+	// from an imported bundle, keyed by role ("server", "worker:<name>",
+	// "job:<name>", "deriver:<name>", "app:<name>").
+	Artifacts map[string]ir.PrebuiltImage
+
 	// Kind is the service's schema kind.
 	Kind ir.SchemaKind
 

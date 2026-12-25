@@ -30,7 +30,8 @@ var (
 	// ErrNoOAuth: the descriptor names no OAuth tables (#695).
 	ErrNoOAuth = errors.New("identity: the schema has no OAuth tables")
 	// ErrGrantExists: Bootstrap found a role grant, so someone holds a
-	// role already and the database is past its first administrator.
+	// role already and the database, or the tenant when grants are a
+	// tenant's, is past its first administrator.
 	ErrGrantExists = errors.New("identity: a role grant exists")
 	// ErrNotPending: ApproveUser found the user not waiting for approval,
 	// or ApproveRoleProposal/DenyRoleProposal found the proposal already decided.
@@ -490,8 +491,10 @@ type Store interface {
 	// Bootstrap creates a database's first administrator in one
 	// transaction: the role with its permissions, the user with their
 	// credential, and the grant of the one to the other. It writes nothing
-	// when any grant exists (ErrGrantExists), so it runs once per database,
-	// and refuses as CreateRole and CreateUser do (ErrRoleNameTaken,
+	// when any grant exists (ErrGrantExists), so it runs once per database.
+	// When role grants are a tenant's rows (#923) the grant is the one of
+	// ctx's tenant and only that tenant's rule it out, so it runs once per
+	// tenant; without one it is ErrMissingTenant. It refuses as CreateRole and CreateUser do (ErrRoleNameTaken,
 	// ErrLoginTaken, *InvalidLoginError, *InvalidNameError). The user it
 	// returns holds the role.
 	Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, error)

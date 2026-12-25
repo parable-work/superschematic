@@ -542,3 +542,6 @@ outputs:
   pricing-api.deployment.id: ${pricing-api-deployment.id}
   pricing-api.ingress.id: ${pricing-api-ingress.id}
   pricing-api.service.id: ${pricing-api-service.id}
+  exports.service.catalog-api.address: http://catalog-api-pr${pr}.mesh-staging.svc.cluster.local
+  exports.service.orders-api.address: http://orders-api-pr${pr}.mesh-staging.svc.cluster.local
+  exports.service.pricing-api.address: http://pricing-api-pr${pr}.mesh-staging.svc.cluster.local

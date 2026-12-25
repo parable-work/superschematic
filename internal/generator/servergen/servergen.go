@@ -652,6 +652,11 @@ type API struct {
 	// its database.
 	Moderation bool
 
+	// Erasure is true when the API serves @erasureOperations (#926), which
+	// run through the erasure service the API package builds over its
+	// database.
+	Erasure bool
+
 	// CORS is true when a site of the stack calls the API, whose server
 	// then answers CORS for the origins its CORS field lists, with
 	// CORSMethods, the methods of its operations, sorted (D55).
@@ -885,6 +890,9 @@ type Database struct {
 	Idempotency bool
 	MCPStores   bool
 	Moderation  bool
+	// Erasure is true when an API's erasure service runs on it (#926),
+	// through that handle again.
+	Erasure bool
 
 	// Field is the derived config field the connection is read from, and
 	// From the expression that reads it from the first API's config.
@@ -1219,6 +1227,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].AccessGrants = o.HasAccessGrantEndpoints()
 				apis[i].Triage = o.HasTriageEndpoints()
 				apis[i].Moderation = o.HasModerationService()
+				apis[i].Erasure = o.HasErasureService()
 				apis[i].Importers = o.HasImporters()
 				apis[i].Attachments = o.RowFeatureBucket() != ""
 				// A provider that calls the app with its key runs as itself on
@@ -1357,6 +1366,12 @@ func Plan(in Input) (*Server, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose moderation operations run over the tables of its database (#931), and it has no database", in.Stack, in.Server, o.SchemaName)
 			}
 			api.Database.Moderation = true
+		}
+		if api.Erasure {
+			if api.Database == nil {
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose erasure operations run over the tables of its database (#926), and it has no database", in.Stack, in.Server, o.SchemaName)
+			}
+			api.Database.Erasure = true
 		}
 		if o.HasSubscribableEndpoints() && !s.Background() && s.App == nil && api.Database != nil {
 			if api.Database.SubscriptionsHub == "" {
@@ -2202,7 +2217,7 @@ func templateFuncs() template.FuncMap {
 		},
 		"anyPostgresHandle": func(databases []*Database) bool {
 			return slices.ContainsFunc(databases, func(d *Database) bool {
-				return !d.SQLite && (d.Identity || d.Idempotency || d.MCPStores || d.Moderation)
+				return !d.SQLite && (d.Identity || d.Idempotency || d.MCPStores || d.Moderation || d.Erasure)
 			})
 		},
 		"anyMCPStores": func(apis []*API) bool {

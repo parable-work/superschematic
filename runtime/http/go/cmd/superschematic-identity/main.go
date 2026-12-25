@@ -4,7 +4,7 @@
 // writes; superschematic identity bootstrap runs it, and a deploy job runs it
 // without the compiler. runtime/http/go/README.md describes it.
 //
-//	superschematic-identity bootstrap --descriptor identity/<schema>.json --login LOGIN --permission P... [--name NAME] [--role admin] [--config identity.json] [--database-url URL] [--dialect postgres|sqlite]
+//	superschematic-identity bootstrap --descriptor identity/<schema>.json --login LOGIN --permission P... [--tenant KEY] [--name NAME] [--role admin] [--config identity.json] [--database-url URL] [--dialect postgres|sqlite]
 //	superschematic-identity version
 //
 // The password is read from standard input, never from a flag or the
@@ -34,7 +34,7 @@ const (
 )
 
 const usage = `usage:
-  superschematic-identity bootstrap --descriptor identity/<schema>.json --login LOGIN --permission P... [--name NAME] [--role admin] [--config identity.json] [--database-url URL] [--dialect postgres|sqlite]
+  superschematic-identity bootstrap --descriptor identity/<schema>.json --login LOGIN --permission P... [--tenant KEY] [--name NAME] [--role admin] [--config identity.json] [--database-url URL] [--dialect postgres|sqlite]
   superschematic-identity version
 
 bootstrap creates a database's first administrator in one transaction: a
@@ -43,6 +43,11 @@ password read from standard input, and the grant of the role to the user.
 It refuses when any role grant exists, so it runs once per database. The
 tables are those the identity descriptor names, the
 identity/<schema>.json the DB build writes.
+
+In a schema with a @tenant table a grant is a tenant's, so --tenant is
+required: the key of the tenant's row, which must exist. bootstrap then
+runs once per tenant. A user and a role are every tenant's, so each run
+takes a --login and a --role of its own.
 
 The password comes from standard input: at a terminal it is asked for
 twice with the echo off; otherwise it is the first line. It must be an

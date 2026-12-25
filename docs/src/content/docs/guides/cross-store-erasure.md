@@ -58,11 +58,11 @@ export abstract class SearchIndexQueue {
 @tenant()
 @erasureRoot({
   approval: "required",
-  settleDelaySeconds: 300,
+  settleDelaySeconds: 30,
   retentionExempt: [
     {
       table: AuditAccessLog,
-      anonymize: { actor: "anonymized" },
+      anonymize: ["principal"],
     },
   ],
 })
@@ -89,8 +89,9 @@ export abstract class ErasureManifestChunk {}
 @erasure("servingLeases")
 export abstract class ServingWriteLease {}
 
+@queue()
 @erasure("work")
-export abstract class ErasureWorkQueue {}
+export abstract class ErasureWork {}
 ```
 
 - **`@erasureRoot({ approval?, settleDelaySeconds?, retentionExempt? })`** marks
@@ -101,28 +102,29 @@ export abstract class ErasureWorkQueue {}
     the inventory SHA-256 digest before fencing starts. `"owner-automatic"`
     transitions directly from `inventoried` to `approved` for self-service
     subject deletion.
-  - `settleDelaySeconds`: non-negative integer wait (default `300` seconds)
+  - `settleDelaySeconds`: integer wait from `0` to `86400` (default `30` seconds)
     between `purging` completion and `verifying` so asynchronous caches,
     replicas and indexers can settle before final zero-residue verification.
-  - `retentionExempt`: array of `{ table, anonymize }` entries declaring every
-    reachable retention-bound table that must keep rows rather than delete them,
-    together with the column-to-value anonymization map applied during `purging`.
+  - `retentionExempt`: array of tables, or `{ table, anonymize? }` entries,
+    declaring every reachable retention-bound table that must keep rows rather
+    than delete them. During `purging` a kept row lets go of its parent, and the
+    fields `anonymize` lists are set to null, so each of them is nullable.
 - **`@erasure("requests" | "manifests" | "servingLeases" | "work")`** marks the
   four control tables of the pipeline. Leave each class empty; the loader fills
   all columns and indexes:
   - `requests`: request lifecycle (`id`, `rootType`, `rootId`, `stage`,
-    `inventoryDigest`, `approvedBy`, `approvedDigest`, `leaseHolder`,
-    `leaseGeneration`, `leaseExpiresAt`, `errorMessage`, `createdAt`,
-    `updatedAt`, `completedAt`) plus the partial unique index
+    `requestedBy`, `mediatingActor`, `inventoryDigest`, `approvedBy`,
+    `approvedAt`, `leaseHolder`, `leaseGeneration`, `leaseExpiresAt`,
+    `diagnostic`, `createdAt`, `updatedAt`, `abortedAt`, `completedAt`) plus the
+    partial unique index
     `UNIQUE (root_type, root_id) WHERE stage NOT IN ('aborted', 'deleted')`
     enforcing at most one active erasure per root.
-  - `manifests`: bounded inventory chunks (`id`, `requestId`, `storeKind`,
-    `seq`, `payload`, `chunkDigest`, `purgedAt`, `verifiedAt`).
+  - `manifests`: bounded inventory chunks (`id`, `request`, `storeKind`,
+    `chunkSeq`, `payload`, `chunkDigest`, `purgedAt`, `createdAt`).
   - `servingLeases`: short-TTL in-flight serving-write leases (`id`, `rootType`,
-    `rootId`, `holder`, `operation`, `acquiredAt`, `renewedAt`, `expiresAt`)
+    `rootId`, `operation`, `holder`, `expiresAt`, `releasedAt`, `createdAt`)
     indexed on `(rootType, rootId, expiresAt)`.
-  - `work`: durable stage-execution work items (`id`, `requestId`, `stage`,
-    `chunkId`, `attempts`, `availableAt`, `completedAt`, `lastError`).
+  - `work`: a `@queue()` class of stage-execution work items.
 
 When a DB schema declares any `@erasureRoot`, the loader verifies that all four
 `@erasure(...)` tables are declared (each at most once). Control tables are
@@ -149,15 +151,96 @@ OpenAPI and SDK types:
 
 | Operation | Method and path | Purpose |
 | --- | --- | --- |
-| `submitErasure` | `POST /api/erasure/<root>` | Submit an idempotent erasure request (`requestId`, `rootId`, optional `mediatingActor`) |
-| `erasureStatus` | `GET /api/erasure/<root>/{requestId}` | Read current stage, digest, approval and timestamps |
-| `erasureInventory` | `GET /api/erasure/<root>/{requestId}/inventory` | Read chunk summary and `inventoryDigest` |
-| `approveErasure` | `POST /api/erasure/<root>/{requestId}/approve` | Approve an `inventoried` request bound to `inventoryDigest` |
-| `abortErasure` | `POST /api/erasure/<root>/{requestId}/abort` | Abort while reversible (`submitted` through `fenced`) |
-| `drainErasure` | `POST /api/erasure/<root>/{requestId}/drain` | Advance staged execution and report current status |
+| `submitErasure` | `POST /api/erasure/<root>` | Submit an idempotent erasure request (`requestId`, `rootId`, optional `mediatingActor`); answers `200` with its status |
+| `erasureStatus` | `GET /api/erasure/<root>/{request}` | Read current stage, digest, approval and timestamps |
+| `erasureInventory` | `GET /api/erasure/<root>/{request}/inventory` | Read chunk summary and `inventoryDigest` |
+| `approveErasure` | `POST /api/erasure/<root>/{request}/approve` | Approve an `inventoried` request bound to `inventoryDigest` |
+| `abortErasure` | `POST /api/erasure/<root>/{request}/abort` | Abort while reversible (`submitted` through `fenced`) |
+| `drainErasure` | `POST /api/erasure/<root>/{request}/drain` | Advance staged execution and report current status |
 
 `@publicRoute` is refused on `@erasureOperations`. Use `@requirePermission`
-(and optional per-operation `permissions` overrides) to restrict callers.
+(and optional per-operation `permissions` overrides) to restrict callers. A
+request of one root is `404 not_found` on another root's routes, whose callers
+may hold another permission.
+
+A request records who submitted and who approved it when the caller's id is a
+UUID, as a user's is. Another caller's id is not kept.
+
+### Run the routes
+
+The routes run on an erasure service. A server that a
+[stack](/superschematic/guides/stacks/) generates builds it from the schema:
+the control tables, and each root with the tables its graph reaches. It runs in
+Go, TypeScript and Rust. You write no code for it unless a root owns something
+outside its database.
+
+The service runs on Postgres. No runtime has an erasure store for SQLite, so
+`check` and `build` refuse an API with `@erasureOperations` whose database lists
+`sqlite` first in `outputs.sql.dialects`, in every language.
+
+#### Say how other stores are purged
+
+The schema does not say where a row's objects, search documents and cached keys
+are, so the implementation does. It sets up to three purgers, each of which
+lists what a root owns and deletes it:
+
+| Purger | Finds and deletes | Without it |
+| --- | --- | --- |
+| objects | objects in buckets | the server refuses to start when a root reaches `@attachments`, and otherwise leaves objects as they are |
+| search | documents in a search service of your own | they are left; entries of the database's own search index go with their rows |
+| memory store | keys in memory stores | they stay until they expire |
+
+The objects purger is given the prefix `tenants/<id>/` for the `@tenant` table,
+as a tenant's bucket names its objects, and `<root type in lowercase>/<id>/` for
+any other root. The memory store purger is given `<id>:`. Each `<id>` is the
+hyphenated UUID. When your names differ, ignore the prefix and find them by the
+root, which each call is given too.
+
+In TypeScript, export `erasureOptions`:
+
+```ts
+import { bucketObjectPurger } from '@superschematic/http-runtime';
+import type { Deps } from '@schemas/app-api-api';
+
+export const erasureOptions = (deps: Deps) => ({
+  objects: bucketObjectPurger(deps.uploads),
+});
+```
+
+In Go, set `Erasure` in what `New` returns:
+
+```go
+return api.Implementations{
+	Erasure: api.ErasureOptions{
+		Objects: &erasure.BucketObjectPurger{Bucket: deps.Uploads},
+	},
+}, nil
+```
+
+In Rust, implement `erasure` of the `Wire` trait, with a type of your own that
+implements `ObjectPurger`:
+
+```rust
+impl Wire for AppApiWiring {
+    fn erasure(&self) -> Result<ErasureOptions, BoxError> {
+        Ok(ErasureOptions {
+            objects: Some(Arc::new(self.uploads.clone())),
+            ..ErasureOptions::default()
+        })
+    }
+}
+```
+
+#### Build the service in a host of your own
+
+A host you write, without a stack, passes the service itself:
+
+- TypeScript: `erasureService(implementation, deps)` of the generated API
+  package, as the router's `erasure`.
+- Go: `NewErasure(handle, options)` of the generated API package, over a
+  `*sql.DB`, as `Config.Erasure`.
+- Rust: `erasure::service(&tables, options)` of the generated API crate, as the
+  last argument of `Implementations::new`.
 
 ## Static `ErasureGraph` and retention checks
 
@@ -195,13 +278,14 @@ For Postgres, `sqlgen` and `sqlmigrate` emit:
   returns `FALSE` when transaction-local `app.erasure_bypass = 'on'` is set (used
   solely by the executor during `purging`), and otherwise returns `TRUE` when
   an active `erasure_request` row exists in stage `fenced`, `drained`,
-  `purging`, `verifying` or `deleted`.
+  `purging` or `verifying`.
 - `BEFORE INSERT / UPDATE / DELETE` triggers on the `@erasureRoot` table, direct
   children, and `serving_write_lease` that raise `ERRCODE = 'SSE01'` with
   message `root_fenced` whenever `erasure_is_root_fenced(...)` is true.
 
-For SQLite, `sqlgen` and `sqlmigrate` emit equivalent `BEFORE INSERT / UPDATE /
-DELETE` triggers using `RAISE(ABORT, 'root_fenced')`.
+For SQLite, `sqlgen` and `sqlmigrate` emit equivalent `BEFORE INSERT / UPDATE`
+triggers using `RAISE(ABORT, 'root_fenced')`, though no runtime has an erasure
+store that sets a fence there ([Run the routes](#run-the-routes)).
 
 Across Go (`apperror`), TypeScript (`toErasureProblem`) and Rust (`ApiError`),
 `SSE01` / `root_fenced` maps uniformly to HTTP `403` with RFC 9457 problem code
@@ -232,7 +316,7 @@ and Rust (`runtime/http/rust`):
 3. **Protect**: `guard.Protect(ctx, fn)` / `guard.protect(fn)` runs a
    verify-before check, races `fn` against heartbeat cancellation, and runs a
    verify-after check before committing metadata or returning success.
-4. **Release**: Dropping or releasing the guard deletes the lease row so a
+4. **Release**: Dropping or releasing the guard marks the lease released so a
    waiting `fenced -> drained` transition can advance immediately.
 
 Built-in wrappers wire `ServingWriteGuard` into storage paths:
@@ -258,7 +342,7 @@ submitted -> inventoried -> approved -> fenced -> drained -> purging -> verifyin
 ```
 
 1. **`submitted`**: Created idempotently with a client-supplied `requestId`
-   UUID. Repeating `(requestId, rootId)` returns `202` with the current stage;
+   UUID. Repeating `(requestId, rootId)` returns `200` with the current stage;
    submitting a different `requestId` while another request is active on the
    same root returns `409 conflict` (enforced by the partial unique index).
 2. **`inventoried`**: Enumerates every reachable store into bounded chunks in

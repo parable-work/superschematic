@@ -215,7 +215,7 @@ type Config struct {
 {{- if .HasErasureEndpoints }}
 
 	// Erasure is the staged cross-store erasure executor (#926) serving
-	// @erasureOperations routes.
+	// @erasureOperations routes{{ if .HasErasureService }}, which NewErasure builds{{ end }}.
 	Erasure *runtimeerasure.Executor
 {{- end }}
 {{- if .HasImporters }}
@@ -997,7 +997,7 @@ func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Reques
 {{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
-{{- else if .ErasureOperation }}create{{ .HandlerName }}(&erasureRoutes{exec: cfg.Erasure}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .ErasureOperation }}create{{ .HandlerName }}(&erasureRoutes{runtimeerasure.Operations{Executor: cfg.Erasure, RootType: {{ printf "%q" .ErasureOperation.Root }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .ModerationOperation }}create{{ .HandlerName }}(&moderationRoutes{service: cfg.Moderation}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- end }}

@@ -20,6 +20,8 @@ replace github.com/parable-work/superschematic/extensions/embedded => ../embedde
 
 replace github.com/parable-work/superschematic/extensions/gcp => ../gcp
 
+replace github.com/parable-work/superschematic/extensions/gke => ../gke
+
 replace github.com/parable-work/superschematic/extensions/pulumi => ../pulumi
 
 replace github.com/parable-work/superschematic/extensions/resolvers => ../resolvers
@@ -150,10 +152,11 @@ require (
 	github.com/parable-work/superschematic/extensions/cloudflare v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/embedded v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/gcp v0.0.0 // indirect
+	github.com/parable-work/superschematic/extensions/gke v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/keyauth v0.0.0 // indirect
+	github.com/parable-work/superschematic/extensions/kubernetes v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/lake v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/oidc v0.0.0 // indirect
-	github.com/parable-work/superschematic/extensions/kubernetes v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/resolvers v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/tailscale v0.0.0 // indirect

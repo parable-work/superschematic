@@ -82,8 +82,23 @@ type ResolvedEnvironment struct {
 	// lowered the environment to.
 	Resources *ResourceGraph `json:"resources"`
 
+	// ExternalStacks lists external stacks referenced via `@environment({ uses })`,
+	// sorted by alias.
+	ExternalStacks []*ResolvedExternalStack `json:"externalStacks,omitempty"`
+
 	// DeployOrder is the order the steps run in (section 5.3).
 	DeployOrder []*DeployStep `json:"deployOrder"`
+}
+
+// ResolvedExternalStack records one cross-stack binding consumed by this
+// environment.
+type ResolvedExternalStack struct {
+	Alias       string       `json:"alias"`
+	Stack       string       `json:"stack,omitempty"`
+	Environment string       `json:"environment,omitempty"`
+	Services    []ServiceRef `json:"services,omitempty"`
+	URL         string       `json:"url,omitempty"`
+	Audience    string       `json:"audience,omitempty"`
 }
 
 // Deployable returns the deployable named name, or nil.
@@ -389,6 +404,11 @@ type ResolvedDeployable struct {
 	// environment, since one image serves them all.
 	Image *ResolvedImage `json:"image,omitempty"`
 
+	// Prebuilt records a digest-pinned upstream container image (and optional
+	// command/args override) supplied by an imported schema bundle. When set,
+	// deploys use this image directly instead of building a local Dockerfile.
+	Prebuilt *PrebuiltImage `json:"prebuilt,omitempty"`
+
 	// Job is what a job runs and when; nil for every other kind.
 	Job *ResolvedJob `json:"job,omitempty"`
 
@@ -478,6 +498,19 @@ type ResolvedImage struct {
 	// Extend is the Dockerfile that extends the generated image, a
 	// slash-separated path relative to the repository root, or empty.
 	Extend string `json:"extend,omitempty"`
+}
+
+// PrebuiltImage is a digest-pinned upstream container image (and optional
+// entrypoint/args override) exported by an imported schema bundle.
+type PrebuiltImage struct {
+	// Image is the digest-pinned image reference (`<repo>@sha256:...`).
+	Image string `json:"image"`
+
+	// Command overrides the container entrypoint/command when non-empty.
+	Command []string `json:"command,omitempty"`
+
+	// Args overrides the container arguments when non-empty.
+	Args []string `json:"args,omitempty"`
 }
 
 // HasImage reports whether a deploy builds, pins and records an image for
@@ -777,6 +810,17 @@ type ResolvedApp struct {
 	// it is in the environment, with its edges, and its target runs
 	// nothing for it.
 	Enabled bool `json:"enabled"`
+
+	// HTTP reports whether this app serves HTTP traffic (nil means true).
+	// When false, targets deploy it as a non-HTTP companion daemon/controller
+	// with no Service or HTTP probes.
+	HTTP *bool `json:"http,omitempty"`
+}
+
+// IsHTTP reports whether the resolved app serves HTTP traffic (true unless
+// HTTP is explicitly false).
+func (a *ResolvedApp) IsHTTP() bool {
+	return a == nil || a.HTTP == nil || *a.HTTP
 }
 
 // UnmarshalJSON decodes a deployable and turns the references in its name

@@ -1,0 +1,138 @@
+import { expect, test } from 'bun:test';
+import { ErasureExecutor, type ErasureRootConfig, type ErasureRootRef, type ErasureTablePlan } from './erasure';
+import { PostgresErasureStore } from './erasure-postgres';
+import { connectPostgres } from './postgres';
+
+/** The variable that names a Postgres the store runs against; the test is skipped without it. */
+const dsn = process.env.SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL ?? '';
+
+const TABLES = `CREATE TABLE workspace (id UUID PRIMARY KEY, name TEXT NOT NULL, lead_id UUID);
+CREATE TABLE task (task_id UUID PRIMARY KEY, workspace_id UUID NOT NULL REFERENCES workspace(id));
+ALTER TABLE workspace ADD FOREIGN KEY (lead_id) REFERENCES task(task_id);
+CREATE TABLE step (id UUID PRIMARY KEY, task_id UUID NOT NULL REFERENCES task(task_id));
+CREATE TABLE step_history (history_id SERIAL PRIMARY KEY, id UUID NOT NULL);
+CREATE TABLE receipt (id UUID PRIMARY KEY, workspace_id UUID REFERENCES workspace(id), payer TEXT);
+CREATE TABLE link (target_table TEXT NOT NULL, target_key TEXT NOT NULL);
+CREATE TYPE erasure_stage AS ENUM ('submitted', 'inventoried', 'approved', 'fenced', 'drained', 'purging', 'verifying', 'deleted', 'aborted');
+CREATE TABLE erasure_request (
+  id UUID PRIMARY KEY, root_type TEXT NOT NULL, root_id UUID NOT NULL, stage erasure_stage NOT NULL,
+  requested_by UUID, mediating_actor UUID, inventory_digest TEXT, approved_by UUID, approved_at TIMESTAMPTZ,
+  lease_holder TEXT, lease_generation BIGINT NOT NULL, lease_expires_at TIMESTAMPTZ, diagnostic TEXT,
+  created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, aborted_at TIMESTAMPTZ, completed_at TIMESTAMPTZ);
+CREATE UNIQUE INDEX one_active_erasure ON erasure_request (root_type, root_id) WHERE stage NOT IN ('aborted', 'deleted');
+CREATE TABLE erasure_manifest_chunk (
+  id UUID PRIMARY KEY, request_id UUID NOT NULL REFERENCES erasure_request(id), store_kind TEXT NOT NULL, chunk_seq BIGINT NOT NULL,
+  payload JSONB NOT NULL, chunk_digest TEXT NOT NULL, purged_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL,
+  UNIQUE (request_id, store_kind, chunk_seq));
+CREATE TABLE serving_write_lease (
+  id UUID PRIMARY KEY, root_type TEXT NOT NULL, root_id UUID NOT NULL, operation TEXT NOT NULL, holder TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL, released_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL);
+CREATE FUNCTION fence() RETURNS trigger AS $fence$ BEGIN
+  IF current_setting('app.erasure_bypass', true) IS DISTINCT FROM 'on' AND EXISTS (SELECT 1 FROM erasure_request WHERE stage IN ('fenced', 'drained', 'purging', 'verifying')) THEN
+    RAISE EXCEPTION 'root_fenced' USING ERRCODE = 'SSE01';
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $fence$ LANGUAGE plpgsql;
+CREATE TRIGGER step_fence BEFORE INSERT OR UPDATE OR DELETE ON step FOR EACH ROW EXECUTE FUNCTION fence();`;
+
+const owner = { column: 'workspace_id', parentTable: 'workspace' };
+
+/** A workspace whose lead is a task of its own, so its rows make a cycle, which letting go of the lead breaks. */
+const workspace: ErasureRootConfig = {
+  rootType: 'Workspace',
+  approval: 'required',
+  settleDelaySeconds: 0,
+  maxChunkSize: 1,
+  referenceTables: ['link'],
+  tables: [
+    { typeName: 'Workspace', tableName: 'workspace', retain: true, clearColumn: 'lead_id' },
+    { typeName: 'Receipt', tableName: 'receipt', path: [owner], retain: true, anonymizeCols: ['payer'] },
+    { typeName: 'Step', tableName: 'step', path: [{ column: 'task_id', parentTable: 'task', parentPkColumn: 'task_id' }, owner], versioned: true },
+    { typeName: 'Task', tableName: 'task', pkColumn: 'task_id', path: [owner] },
+    { typeName: 'Workspace', tableName: 'workspace' },
+  ] satisfies ErasureTablePlan[],
+};
+
+test.skipIf(dsn === '')('PostgresErasureStore leases, fences and purges', async () => {
+  const schema = `erasure_${crypto.randomUUID().replaceAll('-', '')}`;
+  const pool = await connectPostgres({ url: dsn }, { pool: { max: 2, options: `-c search_path=${schema}` } });
+  const transaction = async <T>(fn: (tx: { query: typeof pool.query }) => Promise<T>): Promise<T> => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const value = await fn(client as never);
+      await client.query('COMMIT');
+      return value;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+  const count = async (from: string): Promise<number> => (await pool.query(`SELECT count(*)::int AS n FROM ${from}`)).rows[0].n;
+  try {
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    await pool.query(TABLES);
+    const [erased, kept] = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const root of [erased, kept]) {
+      await pool.query(`INSERT INTO workspace VALUES ('${root}', 'w');
+        INSERT INTO task VALUES ('${root}', '${root}');
+        UPDATE workspace SET lead_id = '${root}' WHERE id = '${root}';
+        INSERT INTO step VALUES ('${root}', '${root}');
+        INSERT INTO step_history (id) VALUES ('${root}');
+        INSERT INTO receipt VALUES ('${root}', '${root}', 'Ada');
+        INSERT INTO link VALUES ('Task', '${root}'), ('Other', '${root}')`);
+    }
+    const store = new PostgresErasureStore(
+      { asSystem: () => ({ transaction }) },
+      { requests: 'erasure_request', manifests: 'erasure_manifest_chunk', servingLeases: 'serving_write_lease' }
+    );
+    const executor = new ErasureExecutor(store, [workspace]);
+    const root: ErasureRootRef = { rootType: 'Workspace', rootId: erased };
+
+    // One request holds a root; the same one again is the one it made.
+    const request = crypto.randomUUID();
+    expect((await executor.submit(request, root)).created).toBe(true);
+    expect((await executor.submit(request, root)).created).toBe(false);
+    await expect(executor.submit(crypto.randomUUID(), root)).rejects.toMatchObject({ status: 409, code: 'conflict' });
+
+    // Another holder's work lease keeps the executor off the request until
+    // it runs out, after which its generation is over.
+    const stale = await store.claimWorkLease(request, 'other', 300);
+    await expect(executor.advanceAll(request)).rejects.toMatchObject({ status: 409, code: 'conflict' });
+    await new Promise(resolve => setTimeout(resolve, 320));
+    const { request: inventoried } = await executor.advanceAll(request);
+    expect(inventoried.stage).toBe('inventoried');
+    await expect(store.transitionStage(stale, 'inventoried', 'approved')).rejects.toMatchObject({ code: 'conflict' });
+    await executor.approve(request, inventoried.inventoryDigest!);
+
+    // A serving write under way holds the fenced root back, and no other
+    // starts.
+    const lease = await store.acquireServingLease(root, 'put', 'replica', 30_000);
+    expect((await store.renewServingLease(lease.id, root, 60_000)).getTime()).toBeGreaterThan(lease.expiresAt.getTime());
+    expect(await store.isServingLeaseAlive(lease.id, root)).toBe(true);
+    const waiting = await executor.advanceAll(request);
+    expect(waiting).toMatchObject({ waitingDrain: true, activeLeases: 1, request: { stage: 'fenced' } });
+    expect(await store.isRootFenced(root)).toBe(true);
+    await expect(store.acquireServingLease(root, 'put', 'replica', 30_000)).rejects.toMatchObject({ status: 403, code: 'root_fenced' });
+    await expect(pool.query(`UPDATE step SET id = id WHERE id = '${erased}'`)).rejects.toMatchObject({ code: 'SSE01' });
+    await store.releaseServingLease(lease.id);
+
+    const { request: deleted } = await executor.advanceAll(request);
+    expect(deleted.stage).toBe('deleted');
+    expect(deleted.completedAt).toBeInstanceOf(Date);
+    await expect(executor.abort(request)).rejects.toMatchObject({ code: 'erasure_irreversible' });
+    await expect(store.renewServingLease(lease.id, root, 60_000)).rejects.toMatchObject({ code: 'serving_lease_lost' });
+
+    for (const table of ['workspace', 'task', 'step', 'step_history']) expect([table, await count(table)]).toEqual([table, 1]);
+    expect(await count(`link WHERE target_key = '${erased}'`)).toBe(1);
+    expect(await count('link')).toBe(3);
+    expect(await count('receipt WHERE workspace_id IS NULL AND payer IS NULL')).toBe(1);
+    expect(await count('receipt')).toBe(2);
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.end();
+  }
+});

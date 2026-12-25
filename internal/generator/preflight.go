@@ -36,6 +36,8 @@ import (
 //   - a Formulas field that gives its source (#1314): a Go API server has
 //     no evaluator to run one, and a Rust one takes it from a checkout
 //     (checkFormulaSources);
+//   - an API's @erasureOperations over a database that lists sqlite first,
+//     which no runtime has an erasure store for (checkErasure);
 //   - a Stack service's environments (checkStack, #1130): each resolves as
 //     the stack generator resolves it, a provider of each runtime feature
 //     its APIs use among the checks, with nothing written.
@@ -105,6 +107,9 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 	if err := r.checkShareServed(); err != nil {
 		problems = append(problems, err)
 	}
+	if err := r.checkErasure(); err != nil {
+		problems = append(problems, err)
+	}
 	if err := r.checkStack(); err != nil {
 		problems = append(problems, err)
 	}
@@ -166,6 +171,27 @@ func (r run) checkShareServed() error {
 		}
 	}
 	return nil
+}
+
+// checkErasure refuses an API server whose @erasureOperations (#926) erase
+// rows of a database that lists sqlite first: the erasure stores of the
+// TypeScript, Go and Rust runtimes run on Postgres alone, so its routes
+// would have nothing to run through.
+func (r run) checkErasure() error {
+	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() {
+		return nil
+	}
+	i := slices.IndexFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool { return set != nil && set.IsErasureOperations() })
+	if i < 0 {
+		return nil
+	}
+	db, _, ok := r.Schema.Database()
+	if !ok {
+		return nil
+	}
+	return r.checkDependencyOutput(db, func(o *registry.Outputs) bool { return o.SQLDialects()[0] != registry.SQLDialectSQLite },
+		"schema %s: %s declares @erasureOperations (#926), and %s lists sqlite first in its outputs.sql.dialects: a server's erasure service runs on Postgres alone; list postgres first in %s's config, or remove the set",
+		r.Config.Name, r.Schema.OperationSets[i].Name, db, db)
 }
 
 // checkFormulaSources refuses a Go API server over a database one of whose
