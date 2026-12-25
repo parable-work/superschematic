@@ -109,6 +109,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// openedSchema is the schema of the last database openMentions opened on
+// Postgres.
+var openedSchema string
+
 func openMentions(t *testing.T) (DatabaseInterface, func(sql string)) {
 	t.Helper()
 	ctx := context.Background()
@@ -142,6 +146,7 @@ func openMentions(t *testing.T) (DatabaseInterface, func(sql string)) {
 	}
 	t.Cleanup(admin.Close)
 	schema := fmt.Sprintf("plgo_mentions_%d", time.Now().UnixNano())
+	openedSchema = schema
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
