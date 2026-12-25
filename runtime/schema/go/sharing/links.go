@@ -126,8 +126,9 @@ func (s *Store) in(h Host) *Store {
 // CreateLink makes a link that opens the row of typeName key names at level,
 // until endsAt when it is given, and answers its token, which nothing answers
 // again. The link's id joins the row's list of the level as the row's own
-// update by ctx's caller, a private row becoming named, but for a link of
-// level edit: it opens nothing until somebody accepts it (AcceptLink).
+// update by ctx's caller, but for a link of level edit: it opens nothing until
+// somebody accepts it (AcceptLink). A private row opens with it, for a link of
+// any level, and for nobody its lists named before (Change.Opens).
 func (s *Store) CreateLink(ctx context.Context, typeName, key, level string, endsAt *time.Time) (Link, string, error) {
 	if s == nil || s.def.Links == nil {
 		return Link{}, "", ErrNoDatabase
@@ -173,10 +174,13 @@ func (s *Store) CreateLink(ctx context.Context, typeName, key, level string, end
 			return err
 		}
 		link = linkOf(rows[0])
-		if level == levelEdit {
+		change := Change{Field: at.Field, Opens: audience == audiencePrivate}
+		if level != levelEdit {
+			change.Add = []string{id}
+		} else if !change.Opens {
 			return nil
 		}
-		return h.Change(ctx, typeName, key, Change{Field: at.Field, Add: []string{id}, Named: audience == audiencePrivate})
+		return h.Change(ctx, typeName, key, change)
 	})
 	if err != nil {
 		return Link{}, "", err
@@ -278,7 +282,9 @@ func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link,
 // AcceptLink puts ctx's caller, a guest or a member, in the list of the level
 // edit of the row token opens, a row of typeName: the one thing a link of that
 // level does. The link stands in for the right to share the row, for that one
-// write. One of an earlier level changes nothing.
+// write. One of an earlier level changes nothing. A private row is closed:
+// only who may share it opens it, and a link of it has ended for anybody but
+// its owner, whom no link changes anything for.
 func (s *Store) AcceptLink(ctx context.Context, typeName, token string) (Link, error) {
 	if s == nil || s.def.Links == nil {
 		return Link{}, ErrNoDatabase
@@ -303,22 +309,25 @@ func (s *Store) AcceptLink(ctx context.Context, typeName, token string) (Link, e
 		if !there {
 			return ErrLinkEnded
 		}
-		if link.Level != levelEdit {
-			return nil
-		}
 		// Again, now that the row is held: a revoke that came first holds.
 		if link, err = in.ResolveLink(ctx, token); err != nil {
 			return err
 		}
-		owns, listed, err := s.names(ctx, h, typeName, link.TargetID, levelEdit, caller.Subject)
-		if err != nil || owns || listed && audience != audiencePrivate {
+		owns, listed, err := s.names(ctx, h, typeName, link.TargetID, link.Level, caller.Subject)
+		if err != nil || owns {
 			return err
+		}
+		if audience == audiencePrivate {
+			return ErrLinkEnded
+		}
+		if listed || link.Level != levelEdit {
+			return nil
 		}
 		at, err := s.levelOf(typeName, levelEdit)
 		if err != nil {
 			return err
 		}
-		return h.Change(h.Granted(ctx), typeName, link.TargetID, Change{Field: at.Field, Add: []string{access.UUIDText(caller.Subject)}, Named: audience == audiencePrivate})
+		return h.Change(h.Granted(ctx), typeName, link.TargetID, Change{Field: at.Field, Add: []string{access.UUIDText(caller.Subject)}})
 	})
 	return link, err
 }

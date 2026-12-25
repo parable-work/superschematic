@@ -134,6 +134,9 @@ func sharedIDs[K any](into *[]K, ids []string) error {
 	return nil
 }
 
+// sharedNobody sets a list of an update to nobody.
+func sharedNobody[K any](into **[]K) { *into = &[]K{} }
+
 // sharedAudience sets an update's audience to value.
 func sharedAudience[T ~string](into **T, value string) {
 	audience := T(value)
@@ -389,15 +392,25 @@ func (r *{{ .Name }}) sharedChange(ctx context.Context, key string, change shari
 		return ErrNotFound
 	}
 	update := &{{ .Table.TypeName }}Update{}
-	if change.Named {
+	if change.Opens {
+		// The whole of every list, whoever it named before (#1360).
 		sharedAudience(&update.Audience, "named")
+		if change.Field != "" && len(change.Remove) > 0 {
+			return errors.New("orm: a private row that opens has nobody to take out of a list")
+		}
+{{- range .Table.Levels }}
+		sharedNobody(&update.{{ .GoField }})
+{{- end }}
 	}
 	var err error
-	switch change.Field {
+	switch {
 {{- range .Table.Levels }}
-	case {{ printf "%q" .Field }}:
+	case change.Opens && change.Field == {{ printf "%q" .Field }}:
+		err = sharedIDs(update.{{ .GoField }}, change.Add)
+	case change.Field == {{ printf "%q" .Field }}:
 		err = errors.Join(sharedIDs(&update.{{ .GoField }}Add, change.Add), sharedIDs(&update.{{ .GoField }}Remove, change.Remove))
 {{- end }}
+	case change.Opens && change.Field == "":
 	default:
 		err = fmt.Errorf("orm: {{ .Table.TypeName }} has no list %q", change.Field)
 	}

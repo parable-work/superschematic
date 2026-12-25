@@ -67,12 +67,14 @@ type Host interface {
 }
 
 // Change is a change of whom a row is shared with: Add and Remove are ids of
-// the list of the level Field names, and Named sets the audience to named,
-// which a private row needs before a list of its own counts.
+// the list of the level Field names. Opens is of a private row, whose lists
+// named nobody while it was: the audience becomes named and every level's
+// list holds what Add gives it and no more, so that nobody the row was shared
+// with before comes back. Field may be "" then.
 type Change struct {
 	Field       string
 	Add, Remove []string
-	Named       bool
+	Opens       bool
 }
 
 // Store shares the rows of a database.

@@ -382,9 +382,9 @@ func (s *SQLStore) ClaimInvitation(ctx context.Context, invitation OpenInvitatio
 var errNotClaimed = errors.New("identity: the invitation gives nothing")
 
 // giveTarget puts user in the list of the invitation's level on its row, once,
-// and reports false for a row that is gone or in the trash. A private row
-// becomes named, unless it is the user's own, which they read already. The
-// row's triggers resolve who reads it.
+// and reports false for a row that is gone, in the trash or private: whoever
+// may share a private row opens it, and no claim does. The row's triggers
+// resolve who reads it.
 func (s *SQLStore) giveTarget(ctx context.Context, tx *sql.Tx, target share.Target, list, id, tenant, user, forUpdate, asUUID string) (bool, error) {
 	quote := sqldialect.QuoteIdent
 	table, audience := quote(target.Table), quote(target.Audience)
@@ -409,23 +409,20 @@ func (s *SQLStore) giveTarget(ctx context.Context, tx *sql.Tx, target share.Targ
 	if err != nil {
 		return false, fmt.Errorf("identity: read an invitation's row: %w", err)
 	}
-	if owns || listed && now != "private" {
+	if now == "private" {
+		return false, nil
+	}
+	if owns || listed {
 		return true, nil
 	}
-	set, args := "", []any{}
-	if !listed {
-		set, args = ", "+list+" = "+added, append(args, user)
-	}
-	if now == "private" {
-		set += ", " + audience + " = 'named'"
-	}
+	set, args := list+" = "+added, []any{user}
 	if target.UpdatedAt != "" {
 		set += ", " + quote(target.UpdatedAt) + " = " + s.databaseNow()
 	}
 	if target.Version != "" {
 		set += ", " + quote(target.Version) + " = " + quote(target.Version) + " + 1"
 	}
-	if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+table+" SET "+set[2:]+" WHERE "+where), append(args, whereArgs...)...); err != nil {
+	if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+table+" SET "+set+" WHERE "+where), append(args, whereArgs...)...); err != nil {
 		return false, fmt.Errorf("identity: share an invitation's row: %w", err)
 	}
 	return true, nil
