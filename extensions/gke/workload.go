@@ -161,13 +161,72 @@ func (p gkePod) template() map[string]any {
 	return map[string]any{"metadata": p.metadata, "spec": p.spec}
 }
 
+func k8sProviderResource(v values) *ir.Resource {
+	props := map[string]any{
+		"enableServerSideApply": true,
+	}
+	if v.kubeContext != "" {
+		props["context"] = v.kubeContext
+	}
+	return &ir.Resource{
+		ID:         k8sProviderID,
+		Type:       TypeK8sProvider,
+		Phase:      ir.PhaseInfrastructure,
+		Properties: props,
+	}
+}
+
+func namespaceResource(v values) *ir.Resource {
+	labels := map[string]any{
+		managedByLabel: managedBy,
+	}
+	for _, k := range slices.Sorted(maps.Keys(v.namespaceLabels)) {
+		labels[k] = v.namespaceLabels[k]
+	}
+	return &ir.Resource{
+		ID:       namespaceNodeID,
+		Type:     TypeNamespace,
+		Phase:    ir.PhaseInfrastructure,
+		Provider: k8sProviderID,
+		Properties: map[string]any{
+			"metadata": map[string]any{
+				"name":   v.namespace,
+				"labels": labels,
+			},
+		},
+	}
+}
+
+func attachK8sProvider(v values, res *ir.Resource) {
+	if res == nil || !strings.HasPrefix(res.Type, "kubernetes:") {
+		return
+	}
+	if res.Provider == "" {
+		res.Provider = k8sProviderID
+	}
+	if v.createNamespace && res.Type != TypeNamespace && res.Type != TypeClusterRole && res.Type != TypeClusterRoleBinding {
+		if !slices.Contains(res.DependsOn, namespaceNodeID) {
+			res.DependsOn = append(res.DependsOn, namespaceNodeID)
+		}
+	}
+}
+
 func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gkePod, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
 
 	var out registry.Lowered
-	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
+	add := func(res ...*ir.Resource) {
+		for _, r := range res {
+			attachK8sProvider(v, r)
+			out.Resources = append(out.Resources, r)
+		}
+	}
+	add(k8sProviderResource(v))
+	if v.createNamespace {
+		add(namespaceResource(v))
+	}
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
 	var gsaEmailVal any
@@ -684,7 +743,12 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
+	add := func(res ...*ir.Resource) {
+		for _, r := range res {
+			attachK8sProvider(v, r)
+			out.Resources = append(out.Resources, r)
+		}
+	}
 
 	containerPorts := []any{map[string]any{"name": "http", "containerPort": port, "protocol": "TCP"}}
 	var extraSvcPorts []any
@@ -892,12 +956,16 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		}
 		add(&ir.Resource{
 			ID:        d.Name + ".httproute",
-			Type:      TypeHTTPRoute,
+			Type:      TypeConfigGroup,
 			Phase:     ir.PhaseExposure,
 			DependsOn: []string{d.Name + ".service"},
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, resname.Join(d.ResourceName, "-route")),
-				"spec":     routeSpec,
+				"objs": []any{map[string]any{
+					"apiVersion": "gateway.networking.k8s.io/v1",
+					"kind":       "HTTPRoute",
+					"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-route")),
+					"spec":       routeSpec,
+				}},
 			},
 		})
 		hcPath := livenessPath
@@ -906,44 +974,27 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		}
 		add(&ir.Resource{
 			ID:        d.Name + ".healthcheck",
-			Type:      TypeHealthCheckPolicy,
+			Type:      TypeConfigGroup,
 			Phase:     ir.PhaseExposure,
 			DependsOn: []string{d.Name + ".service"},
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, resname.Join(d.ResourceName, "-hc")),
-				"spec": map[string]any{
-					"default": map[string]any{
-						"checkIntervalSec":   10,
-						"timeoutSec":         5,
-						"healthyThreshold":   1,
-						"unhealthyThreshold": 3,
-						"config": map[string]any{
-							"type": "HTTP",
-							"httpHealthCheck": map[string]any{
-								"port":        port,
-								"requestPath": hcPath,
-							},
-						},
-					},
-					"targetRef": map[string]any{
-						"group": "",
-						"kind":  "Service",
-						"name":  d.ResourceName,
-					},
-				},
-			},
-		})
-		if secPolicy, ok := d.Settings["securityPolicy"].(string); ok && secPolicy != "" {
-			add(&ir.Resource{
-				ID:        d.Name + ".backendpolicy",
-				Type:      TypeBackendPolicy,
-				Phase:     ir.PhaseExposure,
-				DependsOn: []string{d.Name + ".service"},
-				Properties: map[string]any{
-					"metadata": metadataOf(env, v, d, resname.Join(d.ResourceName, "-bp")),
+				"objs": []any{map[string]any{
+					"apiVersion": "networking.gke.io/v1",
+					"kind":       "HealthCheckPolicy",
+					"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-hc")),
 					"spec": map[string]any{
 						"default": map[string]any{
-							"securityPolicy": secPolicy,
+							"checkIntervalSec":   10,
+							"timeoutSec":         5,
+							"healthyThreshold":   1,
+							"unhealthyThreshold": 3,
+							"config": map[string]any{
+								"type": "HTTP",
+								"httpHealthCheck": map[string]any{
+									"port":        port,
+									"requestPath": hcPath,
+								},
+							},
 						},
 						"targetRef": map[string]any{
 							"group": "",
@@ -951,6 +1002,31 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 							"name":  d.ResourceName,
 						},
 					},
+				}},
+			},
+		})
+		if secPolicy, ok := d.Settings["securityPolicy"].(string); ok && secPolicy != "" {
+			add(&ir.Resource{
+				ID:        d.Name + ".backendpolicy",
+				Type:      TypeConfigGroup,
+				Phase:     ir.PhaseExposure,
+				DependsOn: []string{d.Name + ".service"},
+				Properties: map[string]any{
+					"objs": []any{map[string]any{
+						"apiVersion": "networking.gke.io/v1",
+						"kind":       "GCPBackendPolicy",
+						"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-bp")),
+						"spec": map[string]any{
+							"default": map[string]any{
+								"securityPolicy": secPolicy,
+							},
+							"targetRef": map[string]any{
+								"group": "",
+								"kind":  "Service",
+								"name":  d.ResourceName,
+							},
+						},
+					}},
 				},
 			})
 		}
@@ -989,8 +1065,8 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 	if n, ok := d.Settings["replicas"]; ok {
 		replicas = n
 	}
-	out.Resources = append(out.Resources,
-		&ir.Resource{
+	bgRes := []*ir.Resource{
+		{
 			ID:   d.Name + ".deployment",
 			Type: kubernetes.TypeDeployment,
 			Properties: map[string]any{
@@ -1002,7 +1078,7 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 				},
 			},
 		},
-		&ir.Resource{
+		{
 			ID:    d.Name + ".ingress",
 			Type:  kubernetes.TypeNetworkPolicy,
 			Phase: ir.PhaseInfrastructure,
@@ -1015,7 +1091,11 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 				},
 			},
 		},
-	)
+	}
+	for _, r := range bgRes {
+		attachK8sProvider(v, r)
+		out.Resources = append(out.Resources, r)
+	}
 	return out, nil
 }
 
@@ -1053,7 +1133,7 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 		schedule = "0 0 1 1 *"
 		suspend = true
 	}
-	out.Resources = append(out.Resources, &ir.Resource{
+	cronRes := &ir.Resource{
 		ID:   d.Name + ".cronjob",
 		Type: kubernetes.TypeCronJob,
 		Properties: map[string]any{
@@ -1068,6 +1148,8 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 				},
 			},
 		},
-	})
+	}
+	attachK8sProvider(v, cronRes)
+	out.Resources = append(out.Resources, cronRes)
 	return out, nil
 }

@@ -326,16 +326,21 @@ func TestGKEAdoptedPlatformWorkload(t *testing.T) {
 	if ksaAnn["iam.gke.io/gcp-service-account"] != "sa-acme-apps@acme-staging.iam.gserviceaccount.com" {
 		t.Fatalf("KSA annotation = %v", ksaAnn["iam.gke.io/gcp-service-account"])
 	}
-	// Cloud Armor GCPBackendPolicy + pathPrefix /api/slack on HTTPRoute.
+	// Cloud Armor GCPBackendPolicy + pathPrefix /api/slack on HTTPRoute (via ConfigGroup).
 	bp := env.Resources.Resource("slack-gateway.backendpolicy")
-	if bp == nil || bp.Type != gke.TypeBackendPolicy {
-		t.Fatalf("expected GCPBackendPolicy resource, got %+v", bp)
+	if bp == nil || bp.Type != gke.TypeConfigGroup {
+		t.Fatalf("expected ConfigGroup GCPBackendPolicy resource, got %+v", bp)
+	}
+	bpObj := bp.Properties["objs"].([]any)[0].(map[string]any)
+	if bpObj["kind"] != "GCPBackendPolicy" {
+		t.Fatalf("backendpolicy kind = %v, want GCPBackendPolicy", bpObj["kind"])
 	}
 	route := env.Resources.Resource("slack-gateway.httproute")
-	if route == nil {
-		t.Fatal("missing slack-gateway.httproute")
+	if route == nil || route.Type != gke.TypeConfigGroup {
+		t.Fatal("missing slack-gateway.httproute ConfigGroup")
 	}
-	matches := route.Properties["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)["matches"].([]any)
+	routeObj := route.Properties["objs"].([]any)[0].(map[string]any)
+	matches := routeObj["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)["matches"].([]any)
 	gotPrefix := matches[0].(map[string]any)["path"].(map[string]any)["value"]
 	if gotPrefix != "/api/slack" {
 		t.Fatalf("HTTPRoute pathPrefix = %v, want /api/slack", gotPrefix)

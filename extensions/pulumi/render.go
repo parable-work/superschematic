@@ -217,7 +217,7 @@ func newProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]stri
 				prog.extStacks[ext.Alias] = externalStackRef{
 					alias:     ext.Alias,
 					refKey:    refKey,
-					stackName: extProj + "/" + extStack,
+					stackName: "organization/" + extProj + "/" + extStack,
 				}
 			}
 			prog.keys[res.ID] = refKey
@@ -290,7 +290,11 @@ func (p *program) collectExports() error {
 		if res.ExternalStack != "" {
 			continue
 		}
-		seen[ir.Output{Resource: res.ID, Name: "id"}] = true
+		if isComponentResource(res.Type) {
+			seen[ir.Output{Resource: res.ID, Name: "urn"}] = true
+		} else {
+			seen[ir.Output{Resource: res.ID, Name: "id"}] = true
+		}
 		if res.Inherited {
 			continue
 		}
@@ -370,6 +374,19 @@ func (p *program) collectExports() error {
 }
 
 func exportKey(out ir.Output) string { return out.Resource + "." + out.Name }
+
+// isComponentResource reports whether a Pulumi resource type token is a
+// component resource, which exposes `urn` rather than a provider `id`.
+func isComponentResource(typ string) bool {
+	switch typ {
+	case "kubernetes:yaml/v2:ConfigGroup",
+		"kubernetes:yaml/v2:ConfigFile",
+		"kubernetes:yaml:ConfigGroup",
+		"kubernetes:yaml:ConfigFile":
+		return true
+	}
+	return false
+}
 
 var (
 	// tokenPattern is a Pulumi type token: package, module and type.
