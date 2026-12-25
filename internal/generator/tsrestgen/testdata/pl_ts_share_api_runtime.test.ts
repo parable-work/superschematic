@@ -388,6 +388,40 @@ describe(`the share operations on ${dialect}`, () => {
     }
   });
 
+  test('an agent run for a guest is one, and one for a member reads as a member', async () => {
+    // What an agent's host makes a run's caller of, at each of its requests.
+    const { withStanding } = await import(new URL('./people.js', import.meta.resolve('@superschematic/http-runtime/postgres')).href);
+    const RUN = uuid(0x401);
+    const run = (subject: string, more: object = {}) => ({ subject: RUN, kind: 'agent', actingFor: { kind: 'user', subject }, permissions: [], ...more });
+    const page = await newPage('For members', { audience: 'everyone' });
+    const named = await newPage('For the guest', { audience: 'named', audienceNamed: [GUEST, GONE] });
+    const { link } = await linkTo(`page/${named.id}`, 'read');
+    await inOne(async () => {
+      const seen = async (principal: Principal) => {
+        const as = orm.as(principal);
+        return [page, named].map(async each => (await as.page.findOne({ id: { eq: each.id } })) !== null);
+      };
+      for (const [who, guest, want] of [
+        [GUEST, true, [false, true]],
+        [STRANGER, undefined, [true, false]],
+        // Who left the tenant, and who never was in it, are nobody it vouches for.
+        [ELSEWHERE, true, [false, false]],
+        [NOWHERE, true, [false, false]],
+      ] as const) {
+        const principal = await withStanding(orm, run(who));
+        expect(principal.guest).toBe(guest);
+        expect(await Promise.all(await seen(principal))).toEqual([...want]);
+      }
+      // A run carries no link of the request that started it, and an agent is no guest for itself.
+      expect(await withStanding(orm, run(STRANGER, { links: [link.id] }))).not.toHaveProperty('links');
+      expect(await withStanding(orm, { subject: RUN, kind: 'agent', permissions: [] })).not.toHaveProperty('guest');
+      // The flag is the person's as they are now.
+      await sql(`UPDATE member SET guest = TRUE WHERE user_id = '${raw(0xa5)}'`);
+      expect((await withStanding(orm, run(STRANGER))).guest).toBe(true);
+      await sql(`UPDATE member SET guest = FALSE WHERE user_id = '${raw(0xa5)}'`);
+    });
+  });
+
   test('who may share a row makes, lists and revokes its links', async () => {
     const page = await newPage('Roles', { audience: 'named', audienceNamed: [READER, GUEST], audienceComment: [COMMENTER], audienceEdit: [EDITOR] });
     const other = await newPage('Not it');
