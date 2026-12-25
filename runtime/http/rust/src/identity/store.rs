@@ -292,7 +292,8 @@ pub struct NewUserGrants {
     /// name, beside `roles`. Two users created at once make one
     /// administrator. When role grants are a tenant's rows the user is the
     /// first of the task's tenant, whatever another's hold, and in no tenant
-    /// is refused as `roles` is.
+    /// is refused as `roles` is. With a `@tenantMembers` table they are a
+    /// member of that tenant too, no guest.
     pub first: Option<FirstUser>,
     /// The trust the login's email identity is written with (#815), in the
     /// same transaction, when the descriptor names a channel identity table

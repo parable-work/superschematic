@@ -126,6 +126,7 @@ struct Names {
     members_table: Option<String>,
     members_tenant: Option<String>,
     members_user: Option<String>,
+    members_created_at: Option<String>,
     members_revoked_at: Option<String>,
     members_guest: Option<String>,
     user_guest: Option<String>,
@@ -420,6 +421,7 @@ impl SqlStore {
                 t.members_table = Some(quote(&members.table));
                 t.members_tenant = Some(quote(&members.columns.tenant));
                 t.members_user = Some(quote(&members.columns.user));
+                t.members_created_at = Some(quote(&members.columns.created_at));
                 t.members_revoked_at = Some(quote(&members.columns.revoked_at));
                 t.members_guest = members.columns.guest.as_deref().map(quote);
             }
@@ -1401,6 +1403,38 @@ impl SqlStore {
         q.run(&self.sql(&query), &args).await.map(drop)
     }
 
+    /// Makes the first administrator with the database key `user` a member
+    /// of `tenant`, no guest, where the schema has a `@tenantMembers` table:
+    /// every request of someone who is no member is refused. A membership
+    /// they have already stays as it is.
+    async fn join_as_administrator_in(
+        &self,
+        q: &mut dyn Run,
+        tenant: Option<&str>,
+        user: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let t = &self.t;
+        let (Some(tenant), Some(table), Some(tenant_column), Some(user_column), Some(created_at)) = (
+            tenant,
+            &t.members_table,
+            &t.members_tenant,
+            &t.members_user,
+            &t.members_created_at,
+        ) else {
+            return Ok(());
+        };
+        let query = format!(
+            "INSERT INTO {table} ({tenant_column}, {user_column}, {created_at}) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"
+        );
+        q.run(
+            &self.sql(&query),
+            &[tenant.into(), user.into(), self.time_arg(at)],
+        )
+        .await
+        .map(drop)
+    }
+
     /// Creates the user with `grants` in `q`, a transaction, and returns
     /// their database key, whether they are pending, and the roles they
     /// hold, by name.
@@ -1464,6 +1498,8 @@ impl SqlStore {
                     pending = false;
                 }
                 roles.push((admin.role.as_str(), admin.permissions.as_slice()));
+                self.join_as_administrator_in(q, grant_tenant, &key, new.at)
+                    .await?;
             }
         }
         let mut held: Vec<Role> = Vec::new();

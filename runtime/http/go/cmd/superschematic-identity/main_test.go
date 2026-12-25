@@ -501,12 +501,15 @@ const (
 	noTenant    = "33333333-3333-4333-8333-333333333333"
 )
 
-// tenantDescriptor is the fixture's descriptor as a schema with a @tenant
-// table has it: the grants are a tenant's rows.
+// tenantDescriptor is the fixture's descriptor as a schema with a @tenant and
+// a @tenantMembers table has it: the grants are a tenant's rows.
 func tenantDescriptor(t *testing.T) string {
 	return descriptorFile(t, func(d map[string]any) {
 		d["roleGrant"].(map[string]any)["columns"].(map[string]any)["tenant"] = "tenant_id"
-		d["tenancy"] = map[string]any{"tenantTable": "workspace", "tenantKey": "id"}
+		d["tenancy"] = map[string]any{"tenantTable": "workspace", "tenantKey": "id", "members": map[string]any{
+			"table":   "workspace_member",
+			"columns": map[string]any{"id": "id", "tenant": "tenant_id", "user": "user_id", "createdAt": "created_at", "revokedAt": "revoked_at", "guest": "guest"},
+		}}
 	})
 }
 
@@ -515,7 +518,10 @@ DROP INDEX "uq_user_role_grant_user_role";
 CREATE TABLE "workspace" ("id" TEXT PRIMARY KEY);
 INSERT INTO "workspace" ("id") VALUES ('` + alphaTenant + `'), ('` + betaTenant + `');
 ALTER TABLE "user_role_grant" ADD COLUMN "tenant_id" TEXT NOT NULL CHECK ("tenant_id" <> '') DEFAULT '';
-CREATE UNIQUE INDEX "uq_user_role_grant_tenant" ON "user_role_grant" ("tenant_id", "user_id", "role_id");`
+CREATE UNIQUE INDEX "uq_user_role_grant_tenant" ON "user_role_grant" ("tenant_id", "user_id", "role_id");
+CREATE TABLE "workspace_member" (
+  "id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL REFERENCES "workspace" ("id"), "user_id" TEXT NOT NULL REFERENCES "user" ("id"),
+  "created_at" TEXT NOT NULL, "revoked_at" TEXT, "guest" INTEGER NOT NULL DEFAULT 0, UNIQUE ("tenant_id", "user_id"));`
 
 const tenantPostgres = `
 DROP INDEX uq_user_role_grant_user_role;
@@ -523,6 +529,9 @@ CREATE TABLE workspace (id UUID PRIMARY KEY);
 INSERT INTO workspace (id) VALUES ('` + alphaTenant + `'), ('` + betaTenant + `');
 ALTER TABLE user_role_grant ADD COLUMN tenant_id UUID NOT NULL REFERENCES workspace(id) ON DELETE CASCADE;
 CREATE UNIQUE INDEX uq_user_role_grant_tenant ON user_role_grant (tenant_id, user_id, role_id);
+CREATE TABLE workspace_member (
+  id UUID PRIMARY KEY, tenant_id UUID NOT NULL REFERENCES workspace(id), user_id UUID NOT NULL REFERENCES "user"(id),
+  created_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ, guest BOOLEAN NOT NULL DEFAULT FALSE, UNIQUE (tenant_id, user_id));
 ALTER TABLE user_role_grant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_role_grant FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON user_role_grant
@@ -530,8 +539,9 @@ CREATE POLICY tenant_isolation ON user_role_grant
   WITH CHECK (current_setting('app.tenant_bypass', true) = 'on' OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);`
 
 // checkTenantBootstrap: with --tenant bootstrap grants the role in that
-// tenant, once per tenant, and refuses a tenant with no row and a run that
-// names none. query reads the grants past any policy.
+// tenant and makes the user a member of it, once per tenant, and refuses a
+// tenant with no row and a run that names none. query reads the grants past
+// any policy.
 func checkTenantBootstrap(t *testing.T, dbURL string, query *sql.DB) {
 	t.Helper()
 	config, _ := lowCostConfig(t)
@@ -548,31 +558,37 @@ func checkTenantBootstrap(t *testing.T, dbURL string, query *sql.DB) {
 	run("alice@example.com", "admin", "--tenant", "a b").expect(t, exitUsage, "must not contain whitespace")
 
 	run("alice@example.com", "admin", "--tenant", alphaTenant).
-		expect(t, exitOK, ", who holds role admin in tenant "+alphaTenant+"\n")
+		expect(t, exitOK, ", who holds role admin in tenant "+alphaTenant+" and is a member of it\n")
 	run("bob@example.com", "second", "--tenant", alphaTenant).
 		expect(t, exitFailed, "tenant "+alphaTenant+" holds a role grant already", "once per tenant")
 	// A role is every tenant's, so the next tenant's takes a name of its own.
 	run("cy@example.com", "admin", "--tenant", betaTenant).expect(t, exitFailed, "a role named admin exists")
 	run("cy@example.com", "beta-admin", "--tenant", betaTenant).
-		expect(t, exitOK, ", who holds role beta-admin in tenant "+betaTenant+"\n")
+		expect(t, exitOK, ", who holds role beta-admin in tenant "+betaTenant+" and is a member of it\n")
 
-	rows, err := query.Query(`SELECT CAST(g.tenant_id AS TEXT), CAST(u.email AS TEXT), r.name FROM user_role_grant g JOIN "user" u ON u.id = g.user_id JOIN role r ON r.id = g.role_id ORDER BY 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rows.Close() }()
-	var got []string
-	for rows.Next() {
-		var tenant, login, role string
-		if err := rows.Scan(&tenant, &login, &role); err != nil {
+	check := func(what, statement string, want ...string) {
+		t.Helper()
+		rows, err := query.Query(statement)
+		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, tenant+" "+login+" "+role)
+		defer func() { _ = rows.Close() }()
+		var got []string
+		for rows.Next() {
+			var tenant, login, rest string
+			if err := rows.Scan(&tenant, &login, &rest); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, tenant+" "+login+" "+rest)
+		}
+		if err := rows.Err(); err != nil || !slices.Equal(got, want) {
+			t.Errorf("the %s are %q (%v), want %q", what, got, err, want)
+		}
 	}
-	want := []string{alphaTenant + " alice@example.com admin", betaTenant + " cy@example.com beta-admin"}
-	if err := rows.Err(); err != nil || !slices.Equal(got, want) {
-		t.Errorf("the grants are %q (%v), want %q", got, err, want)
-	}
+	check("grants", `SELECT CAST(g.tenant_id AS TEXT), CAST(u.email AS TEXT), r.name FROM user_role_grant g JOIN "user" u ON u.id = g.user_id JOIN role r ON r.id = g.role_id ORDER BY 1`,
+		alphaTenant+" alice@example.com admin", betaTenant+" cy@example.com beta-admin")
+	check("memberships", `SELECT CAST(m.tenant_id AS TEXT), CAST(u.email AS TEXT), CASE WHEN m.guest THEN 'guest' WHEN m.revoked_at IS NULL THEN 'member' ELSE 'ended' END FROM workspace_member m JOIN "user" u ON u.id = m.user_id ORDER BY 1`,
+		alphaTenant+" alice@example.com member", betaTenant+" cy@example.com member")
 }
 
 func TestBootstrapInATenantOnSQLite(t *testing.T) {
