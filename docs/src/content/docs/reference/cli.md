@@ -2020,9 +2020,9 @@ In a schema with a [`@tenant` table](/superschematic/guides/multi-tenancy/)
 a role grant is a tenant's row, so `--tenant` is required. It is the key of
 the tenant's row as the database holds it, and the row must exist. The
 command then runs once per tenant. Users and roles are every tenant's, so
-each run takes a `--login` and a `--role` no earlier one made. It adds no
-`@tenantMembers` row: in a schema with that table, add the administrator's,
-or every request they make in the tenant is 403.
+each run takes a `--login` and a `--role` no earlier one made. In a schema
+with a `@tenantMembers` table the same transaction makes the administrator a
+member of the tenant.
 
 The tables are those of the DB service at `<db-service-dir>`, which loads
 as `build` loads it; its identity descriptor is built in process, and a

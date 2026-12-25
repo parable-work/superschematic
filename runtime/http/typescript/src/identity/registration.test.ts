@@ -690,3 +690,108 @@ for (const kind of databaseKinds) {
     });
   });
 }
+
+/*
+The first administrator of a tenant (#923): in a schema with a @tenantMembers
+table the registration that makes them one makes them a member too, or every
+request they make in the tenant would be refused.
+*/
+
+const MEMBERS_DDL = {
+  sqlite: `
+DROP INDEX "uq_user_role_grant_user_role";
+CREATE TABLE "workspace" ("id" TEXT PRIMARY KEY);
+INSERT INTO "workspace" ("id") VALUES ('${TENANTS.alpha}'), ('${TENANTS.beta}');
+ALTER TABLE "user_role_grant" ADD COLUMN "tenant_id" TEXT NOT NULL CHECK ("tenant_id" <> '') DEFAULT '';
+CREATE UNIQUE INDEX "uq_user_role_grant_tenant" ON "user_role_grant" ("tenant_id", "user_id", "role_id");
+CREATE TABLE "workspace_member" (
+  "id" TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  "tenant_id" TEXT NOT NULL REFERENCES "workspace" ("id"),
+  "user_id" TEXT NOT NULL REFERENCES "user" ("id"),
+  "created_at" TEXT NOT NULL,
+  "revoked_at" TEXT,
+  "guest" INTEGER NOT NULL DEFAULT 0,
+  UNIQUE ("tenant_id", "user_id")
+);`,
+  postgres: `
+DROP INDEX uq_user_role_grant_user_role;
+CREATE TABLE workspace (id UUID PRIMARY KEY);
+INSERT INTO workspace (id) VALUES ('${TENANTS.alpha}'), ('${TENANTS.beta}');
+ALTER TABLE user_role_grant ADD COLUMN tenant_id UUID NOT NULL REFERENCES workspace(id);
+CREATE UNIQUE INDEX uq_user_role_grant_tenant ON user_role_grant (tenant_id, user_id, role_id);
+CREATE TABLE workspace_member (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL REFERENCES workspace(id),
+  user_id UUID NOT NULL REFERENCES "user"(id),
+  created_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  guest BOOLEAN NOT NULL DEFAULT FALSE,
+  UNIQUE (tenant_id, user_id)
+);`,
+};
+
+const withMembers = (keyScalar?: string) =>
+  descriptorWith(d => {
+    // A key that is no UUID takes D1's other batch, which finds the user by login.
+    if (keyScalar) d.user.keyScalar = keyScalar;
+    d.roleGrant.columns.tenant = 'tenant_id';
+    d.tenancy = {
+      tenantTable: 'workspace',
+      tenantKey: 'id',
+      members: {
+        table: 'workspace_member',
+        columns: { id: 'id', tenant: 'tenant_id', user: 'user_id', createdAt: 'created_at', revokedAt: 'revoked_at', guest: 'guest' },
+      },
+    };
+  });
+
+const memberCases = databaseKinds.flatMap(kind => [
+  { kind, on: kind.name as string, descriptor: withMembers() },
+  ...(kind.name === 'D1' ? [{ kind, on: 'D1, a key that is no UUID', descriptor: withMembers('string') }] : []),
+]);
+
+for (const { kind, on, descriptor } of memberCases) {
+  describe(`a tenant's first administrator on ${on}`, () => {
+    const openTenanted = async () => {
+      const db = await kind.open(kind.name === 'postgres' ? postgresDDL + MEMBERS_DDL.postgres : sqliteDDL + MEMBERS_DDL.sqlite);
+      open.push(db);
+      const service = new IdentityService({ store: db.store(descriptor), config: TEST_CONFIG, now: () => at(), registration: FIRST_USER });
+      const register = (tenant: TenantName, login: string) => inTenant(tenant, () => service.register({ login, name: 'A User', password: NEW_PASSWORD, session: 'bearer' }));
+      const memberships = async () =>
+        (await db.query('SELECT CAST(m.tenant_id AS TEXT) AS tenant, u.email AS login, m.guest, m.revoked_at FROM workspace_member m JOIN "user" u ON u.id = m.user_id'))
+          .map(row => `${Object.entries(TENANTS).find(([, id]) => id === row.tenant)?.[0]} ${row.login}${row.guest ? ' guest' : ''}${row.revoked_at === null ? '' : ' ended'}`)
+          .sort();
+      return { service, register, memberships };
+    };
+    const get = (token: string) => ({ method: 'GET', host: 'api.example.com', headers: new Headers({ authorization: `Bearer ${token}` }) });
+
+    test('is a member of the tenant, no guest, and nobody else who registers is', async () => {
+      const { service, register, memberships } = await openTenanted();
+      const ada = await register('alpha', 'ada@example.com');
+      if (ada.pending) throw new Error('the first administrator waits for approval');
+      const caller = await inTenant('alpha', () => service.authenticate(get(ada.session.token)));
+      expect(names([...caller.roles])).toEqual(['admin', 'member']);
+      expect(caller.guest).toBeFalsy();
+      await expect(inTenant('beta', () => service.authenticate(get(ada.session.token)))).rejects.toMatchObject({ status: 403 });
+
+      expect((await register('alpha', 'bob@example.com')).pending).toBe(true);
+      await register('beta', 'cy@example.com');
+      expect(await memberships()).toEqual(['alpha ada@example.com', 'beta cy@example.com']);
+    });
+
+    test('registrations that race in a tenant make one member', async () => {
+      const { register, memberships } = await openTenanted();
+      const all = await Promise.all(['ada', 'bob', 'cy', 'di'].map(name => register('alpha', `${name}@example.com`)));
+      const active = all.filter(one => !one.pending);
+      expect(active.length).toBe(1);
+      expect(await memberships()).toEqual([`alpha ${active[0]!.user.login}`]);
+    });
+
+    test('a taken login writes no membership', async () => {
+      const { register, memberships } = await openTenanted();
+      await register('alpha', 'ada@example.com');
+      await expect(register('beta', 'ada@example.com')).rejects.toMatchObject({ status: 409 });
+      expect(await memberships()).toEqual(['alpha ada@example.com']);
+    });
+  });
+}

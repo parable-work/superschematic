@@ -558,11 +558,21 @@ model (`implements User`, `implements UserRole`):
 
 `superschematic identity bootstrap --tenant <key>` creates a tenant's first
 administrator: it grants the role in the tenant with that key, whose row must
-exist, and refuses once the tenant has a role grant. It adds no membership, and
-neither does a registration under `firstUser`. When the database declares
-`@tenantMembers`, your own code adds the administrator's row, or every request
-they make in the tenant answers 403. See
+exist, and refuses once the tenant has a role grant. See
 [the command](/superschematic/reference/cli/#identity-bootstrap-db-service-dir).
+A registration under
+[`firstUser`](/superschematic/guides/users-and-sessions/#approve-new-users)
+does the same for the first person who registers in a tenant with no role
+grant, in Go, TypeScript and Rust.
+
+When the database declares `@tenantMembers`, both also make the administrator
+a member of the tenant, never a guest, in the same transaction, so their first
+request there is served. Nobody else who registers becomes a member.
+
+Under `firstUser` the administrator of a new tenant is whoever registers first
+at its host, a stranger included. When people you do not know can reach that
+host, leave `firstUser` out and create each tenant's administrator with the
+command.
 
 ### Managing memberships from an API
 
@@ -620,17 +630,23 @@ export class Members extends Authenticated {
 
 ### A tenant's first member
 
-The build writes no membership, and the identity runtime answers every
-request of a user who is no member of the request's tenant `403`, so nobody
-can call `addMember` at a tenant that has no member yet. A person who
-registers at a tenant's host has a user account and no membership. The first
-membership of a tenant, and the role grant that lets that member add others,
-is written by whatever creates the tenant: a provisioning job, worker or
-operator script that inserts the `@tenant` row, its first `@tenantMembers` row
-and that member's `UserRoleGrant` together, in the new tenant (on PostgreSQL,
-in a transaction that sets `app.tenant_id` to the new tenant's id, or as a
-role that bypasses row-level security). From then on, a member who holds the
-permission adds and removes members through the API, as above.
+The identity runtime answers every request of a user who is no member of the
+request's tenant `403`, so nobody can call `addMember` at a tenant that has no
+member yet. A person who registers at a tenant's host has a user account and
+no membership, unless `firstUser` makes them the tenant's first administrator.
+The first member is that administrator, whom `identity bootstrap --tenant` or
+`firstUser` creates with their membership
+([above](#the-first-administrator-of-a-tenant)).
+
+Both create a new user. To give a new tenant to somebody who has an account
+already, whatever creates the tenant writes the rows: a provisioning job,
+worker or operator script that inserts the `@tenant` row, its first
+`@tenantMembers` row and that member's `UserRoleGrant` together, in the new
+tenant (on PostgreSQL, in a transaction that sets `app.tenant_id` to the new
+tenant's id, or as a role that bypasses row-level security).
+
+From then on, a member who holds the permission adds and removes members
+through the API, as above.
 
 ## Tenant-isolated `MemoryStore` and `Bucket`
 

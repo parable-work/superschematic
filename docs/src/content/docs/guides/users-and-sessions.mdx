@@ -456,7 +456,9 @@ export class Account {}
   write at a time. A self-hosted app then needs no bootstrap step.
   In a [database with tenants](/superschematic/guides/multi-tenancy/) a grant
   is a tenant's, so the first registration in each tenant makes that tenant's
-  administrator.
+  administrator, and a member of it where the database has a `@tenantMembers`
+  table. Whoever registers first at a new tenant's host gets the role: see
+  [the first administrator of a tenant](/superschematic/guides/multi-tenancy/#the-first-administrator-of-a-tenant).
 
 `defaultRoles` and `firstUser` need a `UserRole` table in the `authDb`.
 Open registration, the default, grants the default roles too, and its
@@ -572,7 +574,8 @@ standard input. See [CLI](/superschematic/reference/cli/).
 
 In a [database with tenants](/superschematic/guides/multi-tenancy/) each
 tenant has its own first administrator: `--tenant` names the tenant's key,
-and the command refuses once that tenant has a role grant.
+and the command refuses once that tenant has a role grant. It makes them a
+member of the tenant too, where the database has a `@tenantMembers` table.
 
 `--no-password` creates the administrator with no password and reads
 nothing from standard input. They sign in through the project's own

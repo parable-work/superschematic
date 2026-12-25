@@ -188,8 +188,9 @@ superschematic-identity version
 In a schema with a `@tenant` table a role grant is a tenant's row, so
 `--tenant` names the key of the tenant's row, which must exist, and
 bootstrap runs once per tenant. Users and roles are every tenant's, so each
-run takes a `--login` and a `--role` no earlier one made. It adds no
-`@tenantMembers` row.
+run takes a `--login` and a `--role` no earlier one made. Where the schema
+has a `@tenantMembers` table the administrator becomes a member of the
+tenant in the same transaction.
 
 The password is read from standard input, never from a flag or the
 environment: at a terminal it is asked for twice with the echo off,

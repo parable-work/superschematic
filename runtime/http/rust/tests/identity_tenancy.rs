@@ -64,6 +64,31 @@ CREATE TABLE user_role_proposal (
   decided_at TIMESTAMPTZ
 );"#;
 
+/// A `@tenant` table and its `@tenantMembers`, which marks guests.
+const SQLITE_MEMBERS_DDL: &str = r#"
+CREATE TABLE "workspace" ("id" TEXT PRIMARY KEY);
+CREATE TABLE "workspace_member" (
+  "id" TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+  "tenant_id" TEXT NOT NULL,
+  "user_id" TEXT NOT NULL REFERENCES "user" ("id"),
+  "created_at" TEXT NOT NULL,
+  "revoked_at" TEXT,
+  "guest" INTEGER NOT NULL DEFAULT 0,
+  UNIQUE ("tenant_id", "user_id")
+);"#;
+
+const POSTGRES_MEMBERS_DDL: &str = r#"
+CREATE TABLE workspace (id UUID PRIMARY KEY);
+CREATE TABLE workspace_member (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL,
+  user_id UUID NOT NULL REFERENCES "user"(id),
+  created_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  guest BOOLEAN NOT NULL DEFAULT FALSE,
+  UNIQUE (tenant_id, user_id)
+);"#;
+
 struct Harness {
     db: TestDb,
     store: Arc<SqlStore>,
@@ -75,11 +100,19 @@ struct Harness {
 /// nor bypasses their policies, on the store's one connection, so a tenant
 /// that outlived its transaction would show.
 async fn harnesses() -> Vec<Harness> {
+    harnesses_of(false).await
+}
+
+/// [`harnesses`], with a `@tenantMembers` table when `members` is set.
+async fn harnesses_of(members: bool) -> Vec<Harness> {
     let mut out = Vec::new();
     for db in databases().await {
         let role = match db.client.dialect() {
             Dialect::Sqlite => {
                 execute_all(&db, SQLITE_DDL).await;
+                if members {
+                    execute_all(&db, SQLITE_MEMBERS_DDL).await;
+                }
                 None
             }
             // The role is set on a connection, which a pool has many of.
@@ -87,10 +120,29 @@ async fn harnesses() -> Vec<Harness> {
                 db.close().await;
                 continue;
             }
-            Dialect::Postgres => Some(enter_role(&db).await),
+            Dialect::Postgres => {
+                if members {
+                    execute_all(&db, POSTGRES_MEMBERS_DDL).await;
+                }
+                Some(enter_role(&db).await)
+            }
         };
         let store = Arc::new(db.store(&support::descriptor(|d| {
             d["roleGrant"]["columns"]["tenant"] = json!("tenant_id");
+            if members {
+                d["tenancy"] = json!({
+                    "tenantTable": "workspace",
+                    "tenantKey": "id",
+                    "members": {
+                        "table": "workspace_member",
+                        "columns": {
+                            "id": "id", "tenant": "tenant_id", "user": "user_id",
+                            "createdAt": "created_at", "revokedAt": "revoked_at",
+                            "guest": "guest"
+                        }
+                    }
+                });
+            }
             d["roleProposal"] = json!({
                 "table": "user_role_proposal",
                 "columns": {
@@ -299,6 +351,56 @@ async fn each_tenant_has_its_own_first_administrator() {
         assert_eq!(h.held(BETA, &ids[2]).await, ["admin"]);
         assert!(h.held(ALPHA, &ids[2]).await.is_empty());
         assert!(h.held(BETA, &ids[3]).await.is_empty());
+        h.close().await;
+    }
+}
+
+/// With a `@tenantMembers` table the first administrator of a tenant is a
+/// member of it, no guest, so their requests there are served, and nobody
+/// else who registers is one.
+#[tokio::test]
+async fn a_tenants_first_administrator_is_a_member_of_it() {
+    for h in harnesses_of(true).await {
+        let service = h.service(Registration {
+            first_user: Some(FirstUser {
+                role: "admin".to_owned(),
+                permissions: vec!["identity".to_owned()],
+            }),
+            ..Registration::default()
+        });
+        let mut ids = Vec::new();
+        let mut tokens = Vec::new();
+        for (tenant, login) in [
+            (ALPHA, "ada@example.com"),
+            (ALPHA, "bob@example.com"),
+            (BETA, "cy@example.com"),
+        ] {
+            let input = RegisterInput {
+                session: "bearer".to_owned(),
+                ..registering(login)
+            };
+            let registered = in_tenant(tenant, service.register(&input)).await.unwrap();
+            let result = registered.register_result();
+            ids.push(result.user.id);
+            tokens.push(result.token.unwrap());
+        }
+        for (user, alpha, beta) in [(0, true, false), (1, false, false), (2, false, true)] {
+            for (tenant, member) in [(ALPHA, alpha), (BETA, beta)] {
+                let found = h.store.is_tenant_member(tenant, &ids[user]).await.unwrap();
+                assert_eq!(found, member, "user {user} in {tenant}");
+                let tenant = TenantContext::for_test(tenant, None);
+                let caller = service
+                    .authenticate_token_in_tenant(&tokens[user], Transport::Bearer, Some(&tenant))
+                    .await;
+                if member {
+                    let caller = caller.unwrap();
+                    assert_eq!(names(&caller.roles), ["admin"]);
+                    assert!(!caller.guest);
+                } else {
+                    assert_eq!(caller.unwrap_err().code, CODE_FORBIDDEN);
+                }
+            }
+        }
         h.close().await;
     }
 }
