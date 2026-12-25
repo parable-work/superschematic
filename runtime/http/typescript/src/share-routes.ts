@@ -1,7 +1,7 @@
 import type { AccessCaller } from './caller.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import type { RequestContext } from './operation.js';
-import { calledOrm, ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
+import { calledOrm, holdRow, ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
 import { HttpProblem, conflict, forbidden, notFound, unauthorized } from './problem.js';
 import { SHARE_LINK_TOKEN_PREFIX, type ShareTargetDefinition } from './share.js';
 import { linkEnded, openShareLink, repositoryOfType, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
@@ -207,9 +207,15 @@ function problemOf(type: string, error: unknown): unknown {
   return error;
 }
 
-/** Holds the caller to what sharing the row asks (requireSharing), and answers the row, read past its reach. */
-async function sharedRow(target: Target, key: string): Promise<Values> {
+/**
+ * Holds the caller to what sharing the row asks (requireSharing), and
+ * answers the row, read past its reach. An operation that writes holds the
+ * row from here on, before any link or invitation of it: a claim and another
+ * operation take them in the same order.
+ */
+async function sharedRow(target: Target, key: string, writes: boolean): Promise<Values> {
   await requireSharing(target.rows, key);
+  if (writes) await holdRow(target.all, key);
   const row = await target.all.findOne({ [target.all.def.key]: { eq: key } });
   if (!row) throw notFound(`${target.type} not found`);
   return row as Values;
@@ -277,7 +283,7 @@ export async function shareLinkOperation(orm: object, operation: ShareLinkOperat
   const key = keyOf(operation, request);
   return inShareTransaction(orm, operation.type, ctx, async (tx, all) => {
     const target = targetOf(tx, all, operation.type);
-    const row = await sharedRow(target, key);
+    const row = await sharedRow(target, key, operation.operation !== 'list');
     const share = definitionOf(tx).share;
     if (!share?.links) throw new Error("share link operation: the database's share descriptor names no @shareLinks table; rebuild the database's types");
     const links = repositoryOf(all, share.links.type);
@@ -339,6 +345,7 @@ async function acceptLink(orm: object, operation: ShareLinkOperation, ctx: Reque
     const link: ShareLinkRow | undefined = typeof token === 'string' ? await openShareLink(tx, token.trim()) : undefined;
     if (link === undefined || link.targetType !== operation.type) throw linkEnded();
     const target = targetOf(tx, all, operation.type);
+    await holdRow(target.all, link.targetId);
     const row = (await target.all.findOne({ [target.all.def.key]: { eq: link.targetId } })) as Values | null;
     if (!row) throw linkEnded();
     const owns = idKey(row[target.owner]) === idKey(principal.subject);
@@ -378,7 +385,7 @@ export async function invitationOperation(orm: object, operation: InvitationOper
   const key = keyOf(operation, request);
   return inShareTransaction(orm, operation.type, ctx, async (tx, all) => {
     const target = targetOf(tx, all, operation.type);
-    const row = await sharedRow(target, key);
+    const row = await sharedRow(target, key, operation.operation !== 'list');
     const share = definitionOf(tx).share;
     if (!share?.invitations) throw new Error("invitation operation: the database's share descriptor names no @invitations table; rebuild the database's types");
     const invitations = repositoryOf(all, share.invitations.type);

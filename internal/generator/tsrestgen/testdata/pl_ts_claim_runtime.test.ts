@@ -330,6 +330,42 @@ for (const [kind, open] of Object.entries(kinds)) {
         expect((await pageOf(target)).sees.sort()).toEqual([OWNER, id].sort());
       });
 
+      // SQLite has one writer at a time.
+      if (kind === 'postgres') {
+        test('a claim waits for whoever opens the row, and neither for the other for good', async () => {
+          // How the row is opened: a link's create revokes every invitation, and an invite to
+          // the address itself writes the one there is anew. A page that is open already is held alike.
+          for (const [audience, how] of [['named', 'create'], ['named', 'invite'], ['private', 'create'], ['private', 'invite']] as const) {
+            const email = `opening-${audience}-${how}@example.test`;
+            const [id, target] = [await user(email), await page(ONE, audience)];
+            const waiting = await invite(email, target, { level: 'edit' });
+            const said = lines.length;
+            const opener = new pg.Client({ connectionString: dsn });
+            await opener.connect();
+            try {
+              await opener.query(`SET search_path = ${(await at.sql('SHOW search_path'))[0].search_path}`);
+              await opener.query('BEGIN');
+              await opener.query(`SELECT 1 FROM page WHERE id = '${target}' FOR UPDATE`);
+              const claimed = service.claimInvitations(wire(id), email);
+              const blocked = `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ${(await opener.query('SELECT pg_backend_pid() AS pid')).rows[0].pid} = ANY(pg_blocking_pids(pid))`;
+              for (const end = Date.now() + 20_000; (await at.sql(blocked)).length === 0; await Bun.sleep(10)) {
+                if (Date.now() > end) throw new Error('the claim waits for nobody');
+              }
+              await opener.query(`UPDATE page SET audience = 'named' WHERE id = '${target}'`);
+              await opener.query(`UPDATE invitation SET ${how === 'create' ? 'revoked_at = now()' : "level = 'read'"} WHERE id = '${waiting}'`);
+              await opener.query('COMMIT');
+              expect(await claimed).toBe(how === 'create' ? 0 : 1);
+            } finally {
+              await opener.end();
+            }
+            expect(await accepted(waiting)).toEqual(how === 'create' ? [] : [id]);
+            const { read, edit } = await pageOf(target);
+            expect({ read, edit }).toEqual({ read: how === 'create' ? [] : [id], edit: [] });
+            expect(lines.slice(said)).toEqual([]);
+          }
+        });
+      }
+
       test('one who is disabled or waits for approval claims nothing, whoever vouches', async () => {
         for (const column of ['disabled_at', 'pending_at']) {
           const email = `${column.replace('_', '-')}@example.test`;

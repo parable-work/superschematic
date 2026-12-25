@@ -624,6 +624,43 @@ describe(`the share operations on ${dialect}`, () => {
     expect([row.audience, row.audienceNamed]).toEqual(['private', [READER]]);
   });
 
+  // SQLite has one writer at a time.
+  if (dialect === 'postgres') {
+    test('every operation that writes holds the page before a link or an invitation of it', async () => {
+      const page = await newPage('Locked by its operations', { audience: 'named' });
+      const path = `page/${page.id}`;
+      const [link, invitation] = [await linkTo(path, 'edit'), await ok('POST', `${path}/invitations`, owner, { email: 'held@example.test', level: 'read' })];
+      const key = await keyOf(page);
+      const operations: Record<string, () => Promise<string>> = {
+        accept: () => said('POST', 'page/links/accept', { as: STRANGER }, { token: link.token }),
+        create: () => said('POST', `${path}/links`, owner, { level: 'edit' }),
+        invite: () => said('POST', `${path}/invitations`, owner, { email: 'held@example.test', level: 'edit' }),
+        'revoke an invitation': () => said('POST', `${path}/invitations/${invitation.id}/revoke`, owner),
+        'revoke a link': () => said('POST', `${path}/links/${link.link.id}/revoke`, owner),
+      };
+      const holder = new pg.Client({ connectionString: dsn });
+      await holder.connect();
+      try {
+        await holder.query(`SET search_path = ${schema}, public`);
+        const { pid } = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0];
+        for (const [name, run] of Object.entries(operations)) {
+          await holder.query('BEGIN');
+          await holder.query(`SELECT 1 FROM page WHERE id = '${key}' FOR UPDATE`);
+          const answer = run();
+          for (const end = Date.now() + 20_000; (await admin.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rows.length === 0; await Bun.sleep(10)) {
+            if (Date.now() > end) throw new Error(`${name} waits for nobody`);
+          }
+          // It holds none of them while it waits, or this would be refused.
+          for (const table of ['share_link', 'invitation']) await holder.query(`SELECT 1 FROM ${table} WHERE target_id = '${key}' FOR UPDATE NOWAIT`);
+          await holder.query('COMMIT');
+          expect([name, await answer]).toEqual([name, '200']);
+        }
+      } finally {
+        await holder.end();
+      }
+    });
+  }
+
   test('an invitation answers alike whoever has the address, updates the open one, and is revoked', async () => {
     const page = await newPage('Invited');
     const path = `page/${page.id}/invitations`;
