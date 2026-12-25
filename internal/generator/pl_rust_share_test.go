@@ -18,6 +18,11 @@ const (
 	plRustShareDB  = "fixture-share-db"
 )
 
+// plRustShareManifest is batchOpRustManifest with what keeps the server's
+// log, which the test searches for tokens.
+var plRustShareManifest = strings.Replace(batchOpRustManifest, "\n\n# Its own workspace",
+	"\ntracing-subscriber = { version = \"0.3.23\", default-features = false, features = [\"fmt\"] }\n\n# Its own workspace", 1)
+
 //go:embed testdata/pl_rust_share.rs
 var plRustShareTest string
 
@@ -68,7 +73,7 @@ func plRustRunShare(t *testing.T, dialect, store string, env ...string) {
 		t.Fatalf("the HTTP runtime's lockfile: %v", err)
 	}
 	ptRoutesWrite(t, crateDir, map[string]string{
-		"Cargo.toml":         fmt.Sprintf(batchOpRustManifest, naming.Default().RustAPICrate(plRustShareAPI), filepath.ToSlash(apiDir)),
+		"Cargo.toml":         fmt.Sprintf(plRustShareManifest, naming.Default().RustAPICrate(plRustShareAPI), filepath.ToSlash(apiDir)),
 		"Cargo.lock":         string(lock),
 		"src/lib.rs":         "//! The generated Rust server of " + plRustShareAPI + ": see tests/.\n",
 		"tests/shares.rs":    plRustShareTest,

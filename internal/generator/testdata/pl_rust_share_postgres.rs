@@ -15,8 +15,6 @@ use api::runtime::Principal;
 use api::{Handlers, Implementations};
 use serde_json::{json, Value};
 
-pub const SQLITE: bool = false;
-
 static STORES: AtomicU64 = AtomicU64::new(0);
 
 pub struct Store {
@@ -80,6 +78,15 @@ impl Store {
     pub async fn rows(&self, sql: &str) -> Vec<Vec<Option<String>>> {
         let rows = self.owner.query(sql, &[]).await.unwrap_or_else(|err| panic!("{err:?}: {sql}"));
         rows.iter().map(|row| (0..row.len()).map(|at| row.get(at)).collect()).collect()
+    }
+
+    /// Has the database refuse every change of a page from now on.
+    pub async fn refuse_changes(&self) {
+        self.exec(
+            "CREATE FUNCTION pl_rust_refuses() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
+             CREATE TRIGGER pl_rust_refuses BEFORE UPDATE ON page FOR EACH ROW EXECUTE FUNCTION pl_rust_refuses()",
+        )
+        .await;
     }
 
     /// A list of ids as a column holds it.

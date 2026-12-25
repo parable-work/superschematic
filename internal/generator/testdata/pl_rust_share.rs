@@ -7,11 +7,11 @@ mod store;
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 
 use api::runtime::access::grant_token_hash;
 use api::runtime::orm::search_tables::SearchRequest;
-use api::runtime::orm::{AccessCaller, Definition};
+use api::runtime::orm::{self, AccessCaller, Definition};
 use api::runtime::stackconfig::{Cors, Database as DatabaseConfig};
 use api::runtime::tenancy::{TenancyMode, TenantError, TenantHostLookup, TenantResolutionConfig};
 use api::runtime::{bearer_token, ActingFor, ApiError, Authenticator, Principal, PrincipalKind, RequestContext};
@@ -305,6 +305,11 @@ impl World {
 /// Runs a test over a database of its own, which goes whatever becomes of
 /// the test.
 async fn over<F: Future<Output = ()> + Send + 'static>(test: impl FnOnce(Arc<World>) -> F) {
+    static LOG: Once = Once::new();
+    LOG.call_once(|| {
+        let levels = tracing_subscriber::filter::LevelFilter::DEBUG;
+        tracing_subscriber::fmt().with_max_level(levels).with_ansi(false).with_writer(|| Log).init();
+    });
     let world = Arc::new(World::open().await);
     let ran = tokio::spawn(test(Arc::clone(&world))).await;
     world.store.close().await;
@@ -680,6 +685,501 @@ async fn tables_with_fewer_options() {
                 let want = titles(rows, |at| may(kind, rows, &caller, at, 0));
                 assert_eq!(as_set(texts(&list.data()["items"], "title")), want, "{name}: {path}");
             }
+        }
+    })
+    .await;
+}
+
+/// Everything the server logged, at every level.
+static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Log;
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOGGED.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn logged(text: &str) -> bool {
+    String::from_utf8_lossy(&LOGGED.lock().unwrap()).contains(text)
+}
+
+/// The pages the tests of routes and operations share: one per audience,
+/// owned by the first member, who may share it.
+struct Pages {
+    owner: Caller,
+}
+
+impl Pages {
+    fn key(audience: &str) -> String {
+        id("5", ["everyone", "private", "named", "public", "inherit"].iter().position(|held| *held == audience).unwrap() + 1)
+    }
+
+    /// `named` names an editor (30), one with the permission (31), a reader
+    /// (32), a commenter (33) and a guest who edits (34).
+    async fn new(world: &World) -> Self {
+        for audience in ["everyone", "private", "named", "public", "inherit"] {
+            let named = audience != "private";
+            let list = |ids: Vec<String>| Store::list(if named { &ids } else { &[] }).to_string();
+            world
+                .store
+                .exec(&format!(
+                    "INSERT INTO page (tenant_id, id, title, created_by, audience, audience_named, audience_comment, audience_edit) \
+                     VALUES ('{}', '{}', '{audience}', '{}', '{audience}', {}, {}, {})",
+                    id("0", 1),
+                    Self::key(audience),
+                    id("a", 20),
+                    list(vec![id("a", 32)]),
+                    list(vec![id("a", 33)]),
+                    list(vec![id("a", 30), id("a", 31), id("a", 34)]),
+                ))
+                .await;
+        }
+        Self { owner: Caller::person("the owner", &id("a", 20)) }
+    }
+}
+
+impl World {
+    async fn text(&self, sql: &str) -> Option<String> {
+        self.store.rows(sql).await.into_iter().next().and_then(|row| row.into_iter().next().flatten())
+    }
+
+    /// A page's column, its text as the database writes it.
+    async fn page(&self, key: &str, column: &str) -> String {
+        self.text(&format!("SELECT CAST({column} AS TEXT) FROM page WHERE id = '{key}'")).await.unwrap_or_default()
+    }
+
+    /// Makes a link by the owner's own request: its id, hyphenated, and its
+    /// token.
+    async fn made(&self, pages: &Pages, key: &str, level: &str) -> (String, String) {
+        let made = self.ask(&pages.owner, "POST", &format!("/api/page/{key}/links"), Some(json!({ "level": level }))).await;
+        assert_eq!(made.status, 200, "{}", made.text);
+        let token = made.data()["token"].as_str().unwrap().to_owned();
+        let kept = self
+            .text(&format!("SELECT CAST(id AS TEXT) FROM share_link WHERE token_hash = '{}'", grant_token_hash(&token)))
+            .await
+            .unwrap();
+        assert_eq!(made.data()["link"]["id"], wire(&kept));
+        (kept, token)
+    }
+
+    async fn holding(&self, link: &str, method: &str, path: &str, body: Option<Value>) -> Answer {
+        self.send("one.test", None, Some(link), method, path, body).await
+    }
+}
+
+/// A link alone over every route of the API (section 14.3): the open ones
+/// are those of TestPlBuildOpenToLinks, and any other one answers 401 as it
+/// does with no credential.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_alone_reaches_the_open_routes() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        let page = Pages::key("public");
+        let (_, token) = world.made(&pages, &page, "comment").await;
+        let open: BTreeSet<&str> = [
+            "NotesGetNote", "NotesListNotes",
+            "PageCommentsGetMessage", "PageCommentsListEdits", "PageCommentsListMessages", "PageCommentsListPinned",
+            "PageCommentsListReactions", "PageCommentsPost", "PageCommentsReact", "PageCommentsView",
+            "PageTreeAncestors", "PageTreeSubtree", "PageFeaturesBacklinks", "PageFeaturesReferences",
+            "PagesCountPages", "PagesExportPages", "PagesGetPage", "PagesListPages", "SiteSitePage",
+        ]
+        .into();
+        let document = world.ask(&Caller::nobody(), "GET", "/api/openapi.json", None).await.json();
+        let mut seen = BTreeSet::new();
+        for (path, methods) in document["paths"].as_object().unwrap() {
+            for (method, operation) in methods.as_object().unwrap() {
+                let Some(name) = operation["operationId"].as_str().and_then(|id| id.strip_suffix("Handler")) else {
+                    continue;
+                };
+                let path = path.replace("{id}", &page).replace("{link}", &id("b", 9)).replace("{invitation}", &id("b", 9));
+                let method = method.to_uppercase();
+                let body = (method != "GET").then(|| json!({}));
+                let got = world.holding(&token, &method, &path, body.clone()).await;
+                if open.contains(name) {
+                    assert_ne!(got.status, 401, "{name} is open: {}", got.text);
+                    seen.insert(name.to_owned());
+                } else {
+                    assert_eq!(got.status, 401, "{name} is closed: {}", got.text);
+                    let nobody = world.ask(&Caller::nobody(), &method, &path, body).await;
+                    assert_eq!((nobody.status, nobody.code()), (got.status, got.code()), "{name}: as with no credential");
+                }
+            }
+        }
+        assert_eq!(seen.iter().map(String::as_str).collect::<BTreeSet<_>>(), open);
+        // The routes the runtime adds beside the API's.
+        for path in ["/api/search?q=public", "/api/notices", "/api/notices/unread"] {
+            let got = world.holding(&token, "GET", path, None).await;
+            assert!([401, 404].contains(&got.status.as_u16()), "{path}: {}", got.text);
+        }
+        assert_eq!(world.holding(&token, "GET", "/api/search?q=public", None).await.status, 401);
+    })
+    .await;
+}
+
+/// Behind @linkAccess() a hand-written operation has the repositories, which
+/// refuse a link alone every kind of write, whatever the row's lists say.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_alone_writes_no_row() {
+    over(|world| async move {
+        let _pages = Pages::new(&world).await;
+        let link = Principal::share_link(id("b", 1));
+        let key = Pages::key("named");
+        // A link a list names at `edit`, which no operation puts there.
+        world
+            .store
+            .exec(&format!("UPDATE page SET audience_edit = {} WHERE id = '{key}'", Store::list(&[id("b", 1)])))
+            .await;
+        let tables: orm::store::Store = world.wired.tables.clone().into();
+        let tenant = api::runtime::tenancy::TenantContext::for_test(id("0", 1), None);
+        let mut client = tables.client().await.unwrap();
+        let values = |value: Value| value.as_object().unwrap().clone();
+        for what in ["create", "update", "update many", "delete", "restore", "delete for good"] {
+            let tx = client.transaction_in_tenant(&tenant).await.unwrap();
+            let repositories = tx
+                .db()
+                .repositories(tables.definition().unwrap())
+                .unwrap()
+                .with_tenant(tenant.clone())
+                .with_access(AccessCaller::of(Some(&link)))
+                .with_caller(orm::Caller::of(Some(&link)))
+                .with_rules_of(&tables);
+            let page = repositories.table("Page").unwrap();
+            let at = json!(key);
+            assert!(page.get_one(&at).await.is_ok(), "the link reads the page");
+            let title = values(json!({ "title": "changed" }));
+            let refused = match what {
+                "create" => page.create_one(&title).await.err(),
+                "update" => page.update_one(&at, &title, &Default::default()).await.err(),
+                "update many" => page.update_many(None, &title).await.err(),
+                "delete" => page.delete_one(&at, &Default::default()).await.err(),
+                "restore" => page.restore(&at, &title, &Default::default()).await.err(),
+                _ => page.hard_delete_one(&at).await.err(),
+            };
+            let refused = ApiError::from(refused.unwrap_or_else(|| panic!("a link alone may {what}")));
+            assert_eq!(refused.status, 403, "{what}: {refused:?}");
+        }
+        assert_eq!(world.page(&key, "title").await, "named");
+        assert_eq!(world.text("SELECT CAST(COUNT(*) AS TEXT) FROM page").await.unwrap(), "5");
+    })
+    .await;
+}
+
+/// A link that opens nothing answers the same whyever it does, alone and
+/// signed in, on a public route too (section 14.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_opens_nothing() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        let key = Pages::key("private");
+        let (_, good) = world.made(&pages, &key, "read").await;
+        let (revoked, revoked_token) = world.made(&pages, &key, "read").await;
+        let (ended, ended_token) = world.made(&pages, &key, "comment").await;
+        let (elsewhere, other_table) = world.made(&pages, &key, "read").await;
+        let (_, edit) = world.made(&pages, &key, "edit").await;
+        let past = "2020-01-01T00:00:00.000Z";
+        world.store.exec(&format!("UPDATE share_link SET revoked_at = '{past}' WHERE id = '{revoked}'")).await;
+        world.store.exec(&format!("UPDATE share_link SET ends_at = '{past}' WHERE id = '{ended}'")).await;
+        // A table the schema opened to links once, and opens no more.
+        world.store.exec(&format!("UPDATE share_link SET target_type = 'Board' WHERE id = '{elsewhere}'")).await;
+        let someone = credential(&Principal::new(id("a", 21), Vec::<String>::new()));
+        let unknown = format!("link_{}", "x".repeat(43));
+        let mut answers = BTreeSet::new();
+        for (why, host, link) in [
+            ("unknown", "one.test", unknown.as_str()),
+            ("malformed", "one.test", "link_short"),
+            ("no token at all", "one.test", "%%%"),
+            ("ended", "one.test", &ended_token),
+            ("revoked", "one.test", &revoked_token),
+            ("of a table links open no more", "one.test", &other_table),
+            ("of another tenant", "two.test", &good),
+        ] {
+            for who in [None, Some(someone.as_str())] {
+                for path in ["pages", &format!("pages/{key}"), &format!("site/pages/{key}")] {
+                    let got = world.send(host, who, Some(link), "GET", &format!("/api/{path}"), None).await;
+                    assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{why}: {path}: {}", got.text);
+                    let mut said = got.json();
+                    said.as_object_mut().unwrap().remove("requestId");
+                    answers.insert(said.to_string());
+                }
+            }
+        }
+        assert_eq!(answers.len(), 1, "one answer tells nobody why: {answers:?}");
+        // One that opens its page, alone, signed in and on the public route.
+        for who in [None, Some(someone.as_str())] {
+            for path in [format!("pages/{key}"), format!("site/pages/{key}")] {
+                let got = world.send("one.test", who, Some(&good), "GET", &format!("/api/{path}"), None).await;
+                assert_eq!(got.status, 200, "{path}: {}", got.text);
+            }
+        }
+        // Without the link neither sees it.
+        assert_eq!(world.send("one.test", Some(&someone), None, "GET", &format!("/api/pages/{key}"), None).await.status, 404);
+        // A link of level edit lets a person in who accepts it, alone nobody.
+        let got = world.holding(&edit, "GET", &format!("/api/pages/{key}"), None).await;
+        assert_eq!((got.status.as_u16(), got.code().as_str()), (401, "sign_in_required"), "{}", got.text);
+        let got = world.send("one.test", Some(&someone), Some(&edit), "GET", &format!("/api/pages/{key}"), None).await;
+        assert_eq!(got.status, 404, "an edit link nobody accepted adds nothing: {}", got.text);
+        // A bad credential beside a good link is a bad credential.
+        let got = world.send("one.test", Some("bad"), Some(&good), "GET", &format!("/api/pages/{key}"), None).await;
+        assert_eq!((got.status.as_u16(), got.code().as_str()), (401, "unauthorized"), "{}", got.text);
+        // The owner makes the page private again, and the link opens nothing.
+        let private = Some(json!({ "audience": "private" }));
+        assert_eq!(world.ask(&pages.owner, "PATCH", &format!("/api/pages/{key}"), private).await.status, 200);
+        assert_eq!(world.holding(&good, "GET", &format!("/api/pages/{key}"), None).await.status, 404);
+        for token in [good, revoked_token, ended_token, other_table, edit] {
+            assert!(!logged(&token), "a token was logged");
+        }
+    })
+    .await;
+}
+
+/// The id of every member, in a list, as an owner, a subject, a team and
+/// whom an agent acts for: refused, and nobody becomes a member by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_id_of_every_member_is_refused() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        for field in ["audienceNamed", "audienceComment", "audienceEdit"] {
+            let body = json!({ "title": "t", "audience": "named", field: [MEMBERS] });
+            let got = world.ask(&pages.owner, "POST", "/api/pages", Some(body)).await;
+            assert_eq!(got.status, 400, "{field}: {}", got.text);
+        }
+        let mut team = Caller::person("a member by a claimed team", &id("a", 21)).of_team(MEMBERS);
+        let mut agent = Caller::guest("a guest", MEMBERS).agent(&id("d", 1));
+        for (caller, why) in [
+            (&mut Caller::person("one who claims it", MEMBERS), "subject"),
+            (&mut Caller::guest("a guest who claims it", MEMBERS), "subject"),
+            (&mut team, "team"),
+            (&mut agent, "whom it acts for"),
+        ] {
+            for path in ["/api/pages", "/api/notes", "/api/boards"] {
+                let got = world.ask(caller, "GET", path, None).await;
+                assert_eq!(got.status, 401, "{why}: {path}: {}", got.text);
+            }
+            let access = AccessCaller::of(caller.principal.as_ref());
+            assert!(!access.audience_ids().contains(&MEMBERS.to_owned()), "{why}");
+        }
+    })
+    .await;
+}
+
+/// Who asks for a share operation, and what each is answered before the
+/// operation looks at anything else.
+fn askers(pages: &Pages) -> Vec<(Caller, u16)> {
+    vec![
+        (pages.owner.clone(), 200),
+        (Caller::person("an editor", &id("a", 30)), 403),
+        (Caller::person("an editor with the permission", &id("a", 31)).holding("pages.share"), 200),
+        (Caller::person("a reader with the permission", &id("a", 32)).holding("pages.share"), 403),
+        (Caller::person("a commenter", &id("a", 33)), 403),
+        (Caller::person("a stranger", &id("a", 40)).holding("pages.share"), 404),
+        (Caller::guest("a guest", &id("a", 41)), 404),
+        (Caller::guest("a guest who edits", &id("a", 34)), 403),
+        (Caller::nobody().with_link(1), 401),
+        (Caller::nobody(), 401),
+    ]
+}
+
+/// The operations of links, invitations and mentions, by everyone who may
+/// ask (section 14.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_may_share_a_page_runs_its_operations() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        let key = Pages::key("named");
+        world.link(1, "read", ("Page", &Pages::key("public"))).await;
+        for (caller, want) in askers(&pages) {
+            let name = &caller.name;
+            let asked = |answer: &Answer, what: &str| {
+                assert_eq!(answer.status, want, "{name}: {what}: {}", answer.text);
+                want == 200
+            };
+            let at = |path: &str| format!("/api/page/{key}/{path}");
+            asked(&world.ask(&caller, "GET", &at("links"), None).await, "the links");
+            asked(&world.ask(&caller, "GET", &at("invitations"), None).await, "the invitations");
+            let made = world.ask(&caller, "POST", &at("links"), Some(json!({ "level": "comment" }))).await;
+            let link = if asked(&made, "a link") {
+                let token = made.data()["token"].as_str().unwrap().to_owned();
+                assert!(token.starts_with("link_") && token.len() == 48, "{name}: {token}");
+                let listed = world.ask(&caller, "GET", &at("links"), None).await;
+                assert!(!listed.text.contains(&token) && !listed.text.contains(&grant_token_hash(&token)), "{name}: {}", listed.text);
+                assert_eq!(listed.data()[0]["id"], made.data()["link"]["id"], "{name}: the newest first");
+                assert_eq!(listed.data()[0]["createdBy"], wire(&caller.principal.as_ref().unwrap().subject));
+                assert!(!logged(&token), "{name}: a token was logged");
+                made.data()["link"]["id"].as_str().unwrap().to_owned()
+            } else {
+                world.made(&pages, &key, "comment").await.0
+            };
+            asked(&world.ask(&caller, "POST", &at(&format!("links/{link}/revoke")), Some(json!({}))).await, "revoking a link");
+            let address = json!({ "email": format!("{}@Example.com ", name.replace(' ', ".")), "level": "read" });
+            let invited = world.ask(&caller, "POST", &at("invitations"), Some(address.clone())).await;
+            if asked(&invited, "an invitation") {
+                assert_eq!(invited.data()["email"], format!("{}@example.com", name.replace(' ', ".")).to_lowercase());
+            } else {
+                assert_eq!(world.ask(&pages.owner, "POST", &at("invitations"), Some(address)).await.status, 200);
+            }
+            let listed = world.ask(&pages.owner, "GET", &at("invitations"), None).await;
+            let invitation = listed.data()[0]["id"].as_str().unwrap().to_owned();
+            let path = at(&format!("invitations/{invitation}/revoke"));
+            asked(&world.ask(&caller, "POST", &path, Some(json!({}))).await, "revoking an invitation");
+            // Whom the page mentions is for those who may edit it.
+            let mentions = world.ask(&caller, "GET", &at("mentions"), None).await;
+            let edits = [id("a", 20), id("a", 30), id("a", 31), id("a", 34)];
+            let subject = caller.principal.as_ref().map(|person| person.subject.clone());
+            let want = if subject.is_some_and(|subject| edits.contains(&subject)) { 200 } else { want };
+            assert_eq!(mentions.status, want, "{name}: the mentions: {}", mentions.text);
+        }
+        // What no page is asked about before the caller is.
+        for (body, what) in [
+            (json!({ "level": "own" }), "a level the table does not have"),
+            (json!({ "level": "read", "endsAt": "2020-01-01T00:00:00.000Z" }), "an end in the past"),
+            (json!({}), "no level"),
+        ] {
+            let got = world.ask(&pages.owner, "POST", &format!("/api/page/{key}/links"), Some(body)).await;
+            assert_eq!(got.status, 400, "{what}: {}", got.text);
+        }
+        let bad = json!({ "email": "nobody", "level": "read" });
+        let got = world.ask(&pages.owner, "POST", &format!("/api/page/{key}/invitations"), Some(bad)).await;
+        assert_eq!(got.status, 400, "a bad address: {}", got.text);
+        // Another page's link and invitation are not this one's.
+        let other = Pages::key("public");
+        let (link, _) = world.made(&pages, &key, "read").await;
+        let got = world.ask(&pages.owner, "POST", &format!("/api/page/{other}/links/{link}/revoke"), Some(json!({}))).await;
+        assert_eq!(got.status, 404, "another page's link: {}", got.text);
+        let got = world.ask(&pages.owner, "POST", &format!("/api/note/{key}/links/{link}/revoke"), Some(json!({}))).await;
+        assert_eq!(got.status, 404, "another table's link: {}", got.text);
+        // A deleted page is not there.
+        world.store.exec(&format!("UPDATE page SET deleted_at = '2020-01-01T00:00:00.000Z' WHERE id = '{key}'")).await;
+        let got = world.ask(&pages.owner, "GET", &format!("/api/page/{key}/links"), None).await;
+        assert_eq!(got.status, 404, "a deleted page: {}", got.text);
+    })
+    .await;
+}
+
+/// A link made, revoked and accepted on a page of each audience.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_links_life() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        for audience in ["everyone", "private", "named", "public", "inherit"] {
+            let key = Pages::key(audience);
+            let named = if audience == "private" { "named" } else { audience };
+            for (level, list) in [("read", "audience_named"), ("comment", "audience_comment")] {
+                let before: i64 = world.page(&key, "_version").await.parse().unwrap();
+                let (link, token) = world.made(&pages, &key, level).await;
+                assert!(world.page(&key, list).await.contains(&link), "{audience}: the {level} list");
+                assert_eq!(world.page(&key, "audience").await, named, "{audience}: after a {level} link");
+                assert_eq!(world.page(&key, "updated_by").await, id("a", 20), "{audience}");
+                assert!(world.page(&key, "_version").await.parse::<i64>().unwrap() > before, "{audience}: the version");
+                assert_eq!(world.holding(&token, "GET", &format!("/api/pages/{key}"), None).await.status, 200, "{audience}");
+                let post = Some(json!({ "body": "a word" }));
+                let post = world.holding(&token, "POST", &format!("/api/page/{key}/comments/post"), post).await;
+                assert_eq!(post.status, if level == "read" { 403 } else { 200 }, "{audience}: {level}: {}", post.text);
+                for _ in 0..2 {
+                    let path = format!("/api/page/{key}/links/{link}/revoke");
+                    let got = world.ask(&pages.owner, "POST", &path, Some(json!({}))).await;
+                    assert_eq!(got.status, 200, "{audience}: {}", got.text);
+                    assert!(got.data()["revokedAt"].is_string(), "{}", got.text);
+                }
+                assert!(!world.page(&key, list).await.contains(&link), "{audience}: the {level} list, revoked");
+                assert_eq!(world.page(&key, "audience").await, named, "{audience}: revoked");
+                assert_eq!(world.holding(&token, "GET", &format!("/api/pages/{key}"), None).await.code(), "link_ended");
+            }
+            // An edit link waits for a person.
+            if audience == "private" {
+                let reset = Some(json!({ "audience": "private" }));
+                assert_eq!(world.ask(&pages.owner, "PATCH", &format!("/api/pages/{key}"), reset).await.status, 200);
+            }
+            let (link, token) = world.made(&pages, &key, "edit").await;
+            assert_eq!(world.page(&key, "audience").await, audience, "an edit link leaves the audience");
+            for list in ["audience_named", "audience_comment", "audience_edit"] {
+                assert!(!world.page(&key, list).await.contains(&link), "{audience}: an edit link is in no list");
+            }
+            let accept = |token: &str| Some(json!({ "token": token }));
+            let path = "/api/page/links/accept";
+            let guest = Caller::guest("a guest", &id("a", 41));
+            assert_eq!(world.holding(&token, "POST", path, accept(&token)).await.code(), "sign_in_required");
+            assert_eq!(world.ask(&Caller::nobody(), "POST", path, accept(&token)).await.status, 401);
+            for times in 1..=2 {
+                let got = world.ask(&guest, "POST", path, accept(&token)).await;
+                assert_eq!(got.status, 200, "{audience}: accepting {times}: {}", got.text);
+                assert_eq!(got.data(), json!({ "targetType": "Page", "targetId": got.data()["targetId"], "level": "edit" }));
+                assert_eq!(world.page(&key, "audience_edit").await.matches(&id("a", 41)).count(), 1, "{audience}: once");
+            }
+            assert_eq!(world.page(&key, "audience").await, named, "{audience}: accepted");
+            let change = Some(json!({ "title": "by the guest" }));
+            assert_eq!(world.ask(&guest, "PATCH", &format!("/api/pages/{key}"), change.clone()).await.status, 200, "{audience}");
+            let revoke = format!("/api/page/{key}/links/{link}/revoke");
+            assert_eq!(world.ask(&pages.owner, "POST", &revoke, Some(json!({}))).await.status, 200);
+            assert_eq!(world.ask(&guest, "PATCH", &format!("/api/pages/{key}"), change).await.status, 200, "{audience}: stays");
+            assert_eq!(world.ask(&guest, "POST", path, accept(&token)).await.code(), "link_ended", "{audience}: revoked");
+            // A link that only reads is accepted and changes nothing.
+            let (_, reads) = world.made(&pages, &key, "read").await;
+            let before = world.page(&key, "_version").await;
+            assert_eq!(world.ask(&guest, "POST", path, accept(&reads)).await.data()["level"], "read");
+            assert_eq!(world.page(&key, "_version").await, before);
+            // Another table's operation knows nothing of the page's link.
+            let got = world.ask(&guest, "POST", "/api/note/links/accept", accept(&reads)).await;
+            assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{}", got.text);
+            assert!(!logged(&token) && !logged(&reads), "a token was logged");
+        }
+        let links = || world.text("SELECT CAST(COUNT(*) AS TEXT) FROM share_link");
+        let before = links().await;
+        world.store.refuse_changes().await;
+        let path = format!("/api/page/{}/links", Pages::key("named"));
+        let got = world.ask(&pages.owner, "POST", &path, Some(json!({ "level": "read" }))).await;
+        assert_ne!(got.status, 200, "{}", got.text);
+        assert_eq!(links().await, before, "a list the page refused leaves no link");
+        // The log these tests search for tokens is the server's.
+        assert!(logged("refused"), "the server's log is kept");
+    })
+    .await;
+}
+
+/// An invitation says nothing of whether its address has an account, and an
+/// address holds one open invitation to a page (section 14.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitations_life() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        let key = Pages::key("private");
+        world.store.exec(&format!("INSERT INTO person (id, email, name) VALUES ('{}', 'known@example.com', 'K')", id("a", 50))).await;
+        let path = format!("/api/page/{key}/invitations");
+        let invite = |email: &str, level: &str| Some(json!({ "email": email, "level": level }));
+        let mut shapes = Vec::new();
+        for email in ["known@example.com", "unknown@example.com"] {
+            let got = world.ask(&pages.owner, "POST", &path, invite(email, "read")).await;
+            assert_eq!(got.status, 200, "{}", got.text);
+            let mut said = got.data();
+            for own in ["id", "email", "createdAt"] {
+                said.as_object_mut().unwrap().remove(own);
+            }
+            shapes.push(said);
+        }
+        assert_eq!(shapes[0], shapes[1], "an address with an account answers as one without");
+        assert_eq!(world.page(&key, "audience").await, "private", "an invitation writes no list");
+        let again = world.ask(&pages.owner, "POST", &path, invite(" Known@Example.COM", "edit")).await;
+        assert_eq!(again.status, 200, "{}", again.text);
+        assert_eq!(again.data()["level"], "edit");
+        let listed = world.ask(&pages.owner, "GET", &path, None).await.data();
+        assert_eq!(listed.as_array().unwrap().len(), 2, "inviting twice updates: {listed}");
+        let invitation = again.data()["id"].as_str().unwrap().to_owned();
+        let accepted = "UPDATE invitation SET accepted_at = '2020-01-01T00:00:00.000Z' WHERE email = 'known@example.com'";
+        world.store.exec(accepted).await;
+        let got = world.ask(&pages.owner, "POST", &format!("{path}/{invitation}/revoke"), Some(json!({}))).await;
+        assert_eq!(got.status, 409, "an accepted one: {}", got.text);
+        let fresh = world.ask(&pages.owner, "POST", &path, invite("known@example.com", "read")).await;
+        assert_eq!(fresh.status, 200, "{}", fresh.text);
+        assert_ne!(fresh.data()["id"], invitation.as_str(), "an accepted one is not open");
+        for _ in 0..2 {
+            let open = fresh.data()["id"].as_str().unwrap().to_owned();
+            let got = world.ask(&pages.owner, "POST", &format!("{path}/{open}/revoke"), Some(json!({}))).await;
+            assert!(got.status == 200 && got.data()["revokedAt"].is_string(), "{}", got.text);
         }
     })
     .await;

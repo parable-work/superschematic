@@ -14,8 +14,6 @@ use api::runtime::Principal;
 use api::{Handlers, Implementations};
 use serde_json::{json, Value};
 
-pub const SQLITE: bool = true;
-
 static STORES: AtomicU64 = AtomicU64::new(0);
 
 pub struct Store {
@@ -60,6 +58,11 @@ impl Store {
         let width = statement.column_count();
         let rows = statement.query_map([], |row| (0..width).map(|at| row.get(at)).collect()).unwrap();
         rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// Has the database refuse every change of a page from now on.
+    pub async fn refuse_changes(&self) {
+        self.exec("CREATE TRIGGER pl_rust_refuses BEFORE UPDATE ON page BEGIN SELECT RAISE(ABORT, 'refused'); END").await;
     }
 
     /// A list of ids as a column holds it.
