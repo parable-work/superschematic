@@ -32,8 +32,10 @@ afterAll(async () => {
 });
 
 const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+/** For everyone who signs in to read and write. A page made with nothing said is its writer's alone. */
+const everyones = { audience: 'everyone', audienceEveryone: 'edit' };
 const newPage = async (title: string, ...lines: string[]) =>
-  (await ann.sdk.pages.createPage({ title, body: { type: 'doc', content: lines.map(paragraph) } as never })).id;
+  (await ann.sdk.pages.createPage({ title, body: { type: 'doc', content: lines.map(paragraph) } as never, ...everyones })).id;
 const open = (wiki: Wiki, id: string) => openPage({ wiki, id, place: document.createElement('div') });
 const commented = (page: OpenPage) => commentRanges(page.editor.state.doc);
 const text = (page: OpenPage) => page.editor.getText({ blockSeparator: '\n' });
@@ -150,7 +152,7 @@ interface Outline {
 }
 async function outline(pages: Outline, parent?: string, ids: Record<string, string> = {}): Promise<Record<string, string>> {
   for (const [title, inside] of Object.entries(pages)) {
-    ids[title] = (await ann.sdk.pages.createPage({ title, parentId: parent as never })).id;
+    ids[title] = (await ann.sdk.pages.createPage({ title, parentId: parent as never, ...(parent ? {} : everyones) })).id;
     await outline(inside, ids[title], ids);
   }
   return ids;
@@ -228,7 +230,9 @@ test('a page is moved by the keys, and keeps the focus', async () => {
   await until('Salad out again', () => inside('Kitchen').join() === 'Bread,Salad,Soup');
   tree.focus(ids['Bread']);
   press('ArrowLeft', true);
-  await until('Bread at the top', async () => (await bob.pagesIn(null)).some(page => page.title === 'Bread'));
+  await until('Bread at the top', async () => (await ann.pagesIn(null)).some(page => page.title === 'Bread'));
+  // It was for whoever Kitchen is for. At the top it is its writer's alone.
+  expect((await bob.pagesIn(null)).some(page => page.title === 'Bread')).toBe(false);
   expect(said).toEqual([]);
 });
 
@@ -373,7 +377,7 @@ test('a page is deleted with those inside it, and restored with them', async () 
   const place = document.createElement('ul');
   const restored: string[] = [];
   const say = (words: string) => void said.push(words);
-  const show = () => showTrash({ wiki: bob, place, onRestored: id => void restored.push(id), say });
+  const show = () => showTrash({ wiki: ann, place, onRestored: id => void restored.push(id), say });
   const restore = async (title: string) => {
     await show();
     place.querySelector<HTMLElement>(`[aria-label="Restore ${title}"]`)!.click();
@@ -381,7 +385,7 @@ test('a page is deleted with those inside it, and restored with them', async () 
   };
   // Museums was in Trip, which is in the trash, so it goes to the top.
   await restore('Museums');
-  expect(await bob.above(ids['Museums']!)).toEqual([]);
+  expect(await ann.above(ids['Museums']!)).toEqual([]);
   await restore('Trip');
   expect(await titles(ids['Trip']!)).toEqual(['Flights', 'Hotels']);
   expect(await titles(ids['Hotels']!)).toEqual(['Booking']);
@@ -446,14 +450,16 @@ test('a link inside what is duplicated names the copy', async () => {
   const { tree, opened, said } = sidebar(ann);
   await tree.refresh();
   await tree.duplicate(recipe!, true);
-  const copies = await bob.pagesIn(opened[0]!);
+  // A copy at the top is for whoever made it, until they share it.
+  expect(await bob.pagesIn(opened[0]!)).toEqual([]);
+  const copies = await ann.pagesIn(opened[0]!);
   expect(copies.map(page => page.title)).toEqual(['Sauce', 'Steps']);
   expect(said).toEqual(['Duplicated 3 pages.']);
-  const { body } = await bob.sdk.pages.getPage(copies[1]!.id);
+  const { body } = await ann.sdk.pages.getPage(copies[1]!.id);
   expect(body!.content).toMatchObject([card(copies[0]!.id), card(outside)]);
 
   await tree.duplicate(recipe!, false);
-  expect(await bob.pagesIn(opened[1]!)).toEqual([]);
+  expect(await ann.pagesIn(opened[1]!)).toEqual([]);
 });
 
 test('the trash is emptied after 30 days', async () => {
