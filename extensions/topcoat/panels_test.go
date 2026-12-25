@@ -148,10 +148,7 @@ impl PageAuthenticator for Callers {
             permissions,
             claims: Map::new(),
             acting_for: None,
-            grants: None,
-            teams: None,
-            credential: None,
-            assurance: None,
+            ..Principal::default()
         }))
     }
 }
