@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
@@ -71,6 +72,22 @@ func (t table) holds(field, id string) bool {
 		return rowrefs.UUIDToDB(id) != ""
 	}
 	return true
+}
+
+// tenant is the tenant of ctx, which a statement on t names: "" for a table
+// every tenant shares, and for a context past the tenants. A context that
+// names none has no row of a tenant's table, and says so.
+func (t table) tenant(ctx context.Context) (string, error) {
+	if t.Tenant == "" {
+		return "", nil
+	}
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), nil
+	}
+	if tenancy.IsSystemBypass(ctx) {
+		return "", nil
+	}
+	return "", fmt.Errorf("notify: the rows of %s are a tenant's, and the context names none", t.Type)
 }
 
 // where is the conditions of a statement and their values. Each condition
@@ -142,6 +159,13 @@ func (w *where) sql(sqlite bool) string {
 // find reads up to limit rows w keeps, ordered by order ("" for none).
 func (n *Notifier) find(ctx context.Context, h notifications.Host, w *where, order string, limit int) ([]row, error) {
 	sqlite := notifications.OnSQLite(h)
+	tenant, err := w.t.tenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tenant != "" {
+		w.cond(w.t.Tenant + " = " + w.arg(tenant))
+	}
 	sql := fmt.Sprintf("SELECT %s FROM %s%s", w.t.selectList(), w.t.Table, w.sql(sqlite))
 	if order != "" {
 		sql += " ORDER BY " + order
@@ -190,6 +214,14 @@ func (n *Notifier) insert(ctx context.Context, h notifications.Host, t table, va
 		placeholders[i] = "$" + strconv.Itoa(i+1)
 		args[i] = t.arg(field, values[field], sqlite)
 	}
+	tenant, err := t.tenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tenant != "" {
+		args = append(args, tenant)
+		columns, placeholders = append(columns, t.Tenant), append(placeholders, "$"+strconv.Itoa(len(args)))
+	}
 	sql := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) RETURNING %s", t.Table, strings.Join(columns, ", "), strings.Join(placeholders, ", "), t.selectList())
 	sql, args = notifications.Statement(h, sql, args)
 	rows, err := h.Query(ctx, sql, args...)
@@ -214,6 +246,14 @@ func (n *Notifier) update(ctx context.Context, h notifications.Host, t table, id
 	}
 	args = append(args, t.value("id", id))
 	sql := fmt.Sprintf("UPDATE %s SET %s WHERE %s = $%d", t.Table, strings.Join(sets, ", "), t.c("id"), len(args))
+	tenant, err := t.tenant(ctx)
+	if err != nil {
+		return err
+	}
+	if tenant != "" {
+		args = append(args, tenant)
+		sql += fmt.Sprintf(" AND %s = $%d", t.Tenant, len(args))
+	}
 	sql, args = notifications.Statement(h, sql, args)
 	if _, err := h.Exec(ctx, sql, args...); err != nil {
 		return fmt.Errorf("notify: write %s: %w", t.Type, err)

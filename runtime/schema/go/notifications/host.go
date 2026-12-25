@@ -145,10 +145,12 @@ type Column struct {
 
 // Part is one of the notifier's tables (ir.NotifierParts, and
 // channelIdentities): its type, the table, quoted, and its columns by
-// field.
+// field. Tenant is the column of the tenant a row is of, quoted, "" for a
+// table every tenant shares.
 type Part struct {
 	Type    string            `json:"type"`
 	Table   string            `json:"table"`
+	Tenant  string            `json:"tenant,omitempty"`
 	Columns map[string]Column `json:"columns"`
 }
 
