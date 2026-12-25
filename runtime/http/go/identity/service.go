@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"go.uber.org/zap"
 )
 
 // The administration routes' permissions, under the naming key
@@ -389,6 +390,9 @@ type Principal struct {
 	// SignedInAt is when the session signed in, its CreatedAt (D200); nil
 	// for an API key's principal, which signs no one in.
 	SignedInAt *time.Time
+	// Guest is whether the user, or their membership in the request's tenant,
+	// is a guest's (#1360), read on each request.
+	Guest bool
 }
 
 // The operations' inputs and results, by the contract's field names
@@ -645,7 +649,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (IssuedSession, erro
 	}
 	// A user created before the channel identity table was, or whose login
 	// changed, has their login's email identity written now (#815).
-	if err := s.keepLoginIdentity(ctx, rec.User.ID); err != nil {
+	if err := s.keepLoginIdentity(ctx, rec.User); err != nil {
 		return IssuedSession{}, err
 	}
 	return s.issue(ctx, rec.User, transport)
@@ -655,7 +659,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (IssuedSession, erro
 // does once the password verifies: it is for server code that has verified
 // who the person is itself, at an identity provider for one. It reads and
 // writes no password and ends no other session, and writes the login's
-// channel identity as a login does (#815). transport is TransportBearer
+// channel identity as a login does (#815). A login whose identity is verified
+// claims the invitations of its address; code that verified the address
+// itself calls ClaimInvitations before (#1360). transport is TransportBearer
 // when empty; for TransportCookie the caller sets Config's SessionCookie
 // with the token.
 //
@@ -679,7 +685,7 @@ func (s *Service) IssueSession(ctx context.Context, userID string, transport Tra
 	case user.Pending:
 		return IssuedSession{}, pendingApproval()
 	}
-	if err := s.keepLoginIdentity(ctx, user.ID); err != nil {
+	if err := s.keepLoginIdentity(ctx, user); err != nil {
 		return IssuedSession{}, err
 	}
 	return s.issue(ctx, user, transport)
@@ -687,11 +693,17 @@ func (s *Service) IssueSession(ctx context.Context, userID string, transport Tra
 
 // keepLoginIdentity writes the login's email identity of a user who signs in
 // and has none (#815). A sign-in in no tenant keeps none when the table is a
-// tenant's (#923): the user's next one in a tenant writes it there.
-func (s *Service) keepLoginIdentity(ctx context.Context, userID string) error {
-	if _, err := s.loginIdentity(ctx, userID); err != nil && !errors.Is(err, ErrMissingTenant) {
+// tenant's (#923): the user's next one in a tenant writes it there. One that
+// is verified claims the invitations of its address (#1360).
+func (s *Service) keepLoginIdentity(ctx context.Context, user User) error {
+	login, err := s.loginIdentity(ctx, user.ID)
+	if errors.Is(err, ErrMissingTenant) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
+	s.claimAtSignIn(ctx, user, login)
 	return nil
 }
 
@@ -918,7 +930,8 @@ func (s *Service) authenticateToken(ctx context.Context, token string, transport
 	if idle := s.cfg.IdleTimeout(); idle > 0 && now.Sub(lastSeen) >= idle {
 		return Principal{}, unauthenticated(errors.New("the session is idle"))
 	}
-	if err := s.checkTenantMembership(ctx, rec.User.ID); err != nil {
+	guest, err := s.checkTenantMembership(ctx, rec.User)
+	if err != nil {
 		return Principal{}, err
 	}
 	if interval := s.cfg.TouchInterval(); sess.LastSeenAt == nil || now.Sub(*sess.LastSeenAt) >= interval {
@@ -935,7 +948,7 @@ func (s *Service) authenticateToken(ctx context.Context, token string, transport
 	return Principal{
 		ID: rec.User.ID, Login: rec.User.Login, Name: rec.User.Name,
 		Roles: sessionRoles, Permissions: EffectivePermissions(sessionRoles),
-		SessionID: sess.ID, Transport: transport, SignedInAt: &signedInAt,
+		SessionID: sess.ID, Transport: transport, SignedInAt: &signedInAt, Guest: guest,
 	}, nil
 }
 
@@ -985,7 +998,8 @@ func (s *Service) authenticateAPIKey(ctx context.Context, token string, req *api
 			return Principal{}, unauthenticated(errors.New("the client address is not allowed for this API key"))
 		}
 	}
-	if err := s.checkTenantMembership(ctx, rec.User.ID); err != nil {
+	guest, err := s.checkTenantMembership(ctx, rec.User)
+	if err != nil {
 		return Principal{}, err
 	}
 	if interval := s.cfg.TouchInterval(); key.LastUsedAt == nil || now.Sub(*key.LastUsedAt) >= interval {
@@ -1004,7 +1018,7 @@ func (s *Service) authenticateAPIKey(ctx context.Context, token string, req *api
 	return Principal{
 		ID: rec.User.ID, Login: rec.User.Login, Name: rec.User.Name,
 		Roles: sessionRoles, Permissions: EffectivePermissions(sessionRoles),
-		APIKeyID: key.ID, Transport: TransportBearer,
+		APIKeyID: key.ID, Transport: TransportBearer, Guest: guest,
 	}, nil
 }
 
@@ -1097,7 +1111,8 @@ func (s *Service) authenticateOAuthToken(ctx context.Context, token string, audi
 	case user.Pending:
 		return Principal{}, unauthenticated(errors.New("the user waits for approval"))
 	}
-	if err := s.checkTenantMembership(ctx, user.ID); err != nil {
+	guest, err := s.checkTenantMembership(ctx, user)
+	if err != nil {
 		return Principal{}, err
 	}
 	if interval := s.cfg.TouchInterval(); grant.LastUsedAt == nil || now.Sub(*grant.LastUsedAt) >= interval {
@@ -1116,31 +1131,47 @@ func (s *Service) authenticateOAuthToken(ctx context.Context, token string, audi
 	return Principal{
 		ID: user.ID, Login: user.Login, Name: user.Name,
 		Roles: sessionRoles, Permissions: EffectivePermissions(sessionRoles),
-		OAuthGrantID: grant.ID, Transport: TransportBearer,
+		OAuthGrantID: grant.ID, Transport: TransportBearer, Guest: guest,
 	}, nil
 }
 
-// checkTenantMembership verifies that userID holds an active membership in the
-// request's active tenant when the store declares a @tenantMembers table (#923).
-// Rejection returns 403 forbidden wrapping ErrTenantAccessDenied without
-// revoking the user's global session.
-func (s *Service) checkTenantMembership(ctx context.Context, userID string) error {
+// checkTenantMembership verifies that user holds an active membership in the
+// request's active tenant when the store declares a @tenantMembers table (#923),
+// and reports whether they are a guest, by it or by their own row (#1360).
+// Someone who is no member and whose address is confirmed claims the tenant's
+// invitations first, which may make them one. Rejection returns 403 forbidden
+// wrapping ErrTenantAccessDenied without revoking the user's global session.
+func (s *Service) checkTenantMembership(ctx context.Context, user User) (guest bool, err error) {
 	ts, ok := s.store.(TenantStore)
 	if !ok || !ts.HasTenantMembers() {
-		return nil
+		return user.Guest, nil
 	}
 	tc, hasTenant := tenancy.FromContext(ctx)
+	guests, _ := s.store.(GuestStore)
 	if !hasTenant {
-		return nil
+		// Whether they are a guest is a tenant's to say, and none is named: a
+		// row shared with the members is not theirs until one is.
+		return user.Guest || guests != nil && guests.HasGuestMembers(), nil
 	}
-	member, err := ts.IsTenantMember(ctx, tc.TenantID(), userID)
+	membership := func() (member, guest bool, err error) {
+		if guests != nil {
+			return guests.TenantMembership(ctx, tc.TenantID(), user.ID)
+		}
+		member, err = ts.IsTenantMember(ctx, tc.TenantID(), user.ID)
+		return member, false, err
+	}
+	member, guest, err := membership()
+	if err == nil && !member {
+		s.claimInTenant(ctx, user, tc.TenantID())
+		member, guest, err = membership()
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !member {
-		return problem(apperror.ErrCodeForbidden, CodeForbidden, "Tenant access denied", ErrTenantAccessDenied)
+		return false, problem(apperror.ErrCodeForbidden, CodeForbidden, "Tenant access denied", ErrTenantAccessDenied)
 	}
-	return nil
+	return guest || user.Guest, nil
 }
 
 func toSessionRoles(roles []Role) []session.Role {
@@ -1393,6 +1424,10 @@ func (s *Service) ConfirmEmail(ctx context.Context, p Principal, in ConfirmEmail
 	if !ok {
 		f.add("code", "invalid", "code does not verify: it is wrong, spent or expired")
 		return f.err()
+	}
+	// The address is the caller's now, and what was shared with it (#1360).
+	if err := s.ClaimInvitations(ctx, p.ID, identity.Address); err != nil {
+		requestctx.LoggerFromContext(ctx).Warn("identity: no invitation was claimed", zap.Error(err))
 	}
 	return nil
 }

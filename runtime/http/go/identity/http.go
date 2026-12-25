@@ -33,7 +33,7 @@ type principalKey struct{}
 // its credential on session.Caller, and holds the narrowed roles.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
 	ctx = context.WithValue(ctx, principalKey{}, p)
-	caller := session.Caller{Subject: p.ID, Kind: access.KindUser}
+	caller := session.Caller{Subject: p.ID, Kind: access.KindUser, Guest: p.Guest}
 	switch {
 	case p.OAuthGrantID != "":
 		caller.Credential = &access.Credential{Kind: access.CredentialOAuth, ID: p.OAuthGrantID}

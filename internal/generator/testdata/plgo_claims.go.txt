@@ -1,0 +1,536 @@
+package fixtureshareapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	orm "example.com/schemas/orm/fixture-share-db"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+)
+
+// The claiming of invitations and the marking of guests by the identity store
+// (#1360), over the databases of fixture-share-db, which has tenants, and
+// fixture-share-plain-db, which has none. On Postgres the store connects as a
+// role the row policies hold, as a deployment's does.
+
+const third = "10000000-0000-4000-8000-000000000003"
+
+// A login's channel identity, which the fixtures do not declare.
+const claimsIdentityTable = `CREATE TABLE login_identity (id %[1]s PRIMARY KEY DEFAULT %[2]s, kind TEXT NOT NULL, address TEXT NOT NULL,
+	principal_kind TEXT NOT NULL, principal %[1]s NOT NULL, trust TEXT NOT NULL, verified_at %[3]s, created_at %[3]s NOT NULL, revoked_at %[3]s)`
+
+type claims struct {
+	t       *testing.T
+	db      *sql.DB
+	service *identity.Service
+	store   *identity.SQLStore
+	tenants bool
+	logs    *observer.ObservedLogs
+	log     *zap.Logger
+	verify  *verifier
+	made    int
+}
+
+// verifier confirms any code, as the notifier confirms the one it sent.
+type verifier struct{ c *claims }
+
+func (v *verifier) StartVerification(context.Context, string, string) error { return nil }
+
+func (v *verifier) ConfirmIdentity(_ context.Context, id, code string) (bool, error) {
+	if code != "123456" {
+		return false, nil
+	}
+	v.c.exec("UPDATE login_identity SET trust = 'verified' WHERE id = '" + access.UUIDText(id) + "'")
+	return true, nil
+}
+
+func openClaims(t *testing.T, name string) *claims {
+	t.Helper()
+	ctx := context.Background()
+	dir := filepath.Join("testdata", name)
+	read := func(file string) string {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	c := &claims{t: t, tenants: name == "fixture-share-db"}
+	dialect := identity.SQLite
+	if os.Getenv("PLGO_DIALECT") == "sqlite" {
+		raw, err := sql.Open("sqlite", orm.SQLiteDSN(filepath.Join(t.TempDir(), "claims.sqlite")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = raw.Close() })
+		c.db = raw
+		c.exec(read("sqlite.sql"))
+		c.exec(fmt.Sprintf(claimsIdentityTable, "TEXT", "(lower(substr(hex(randomblob(4)),1,8)||'-0000-4000-8000-'||hex(randomblob(6))))", "TEXT"))
+	} else {
+		dialect = identity.Postgres
+		target := os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL")
+		admin, err := pgxpool.New(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(admin.Close)
+		role := fmt.Sprintf("plgo_claims_%d", time.Now().UnixNano())
+		run := func(sql string) {
+			t.Helper()
+			if _, err := admin.Exec(ctx, sql); err != nil {
+				t.Fatalf("%v: %.200s", err, sql)
+			}
+		}
+		run("CREATE ROLE " + role + " LOGIN PASSWORD 'claims'")
+		t.Cleanup(func() {
+			for _, sql := range []string{"DROP SCHEMA " + role + " CASCADE", "DROP ROLE " + role} {
+				if _, err := admin.Exec(context.Background(), sql); err != nil {
+					t.Errorf("%v: %s", err, sql)
+				}
+			}
+		})
+		run("CREATE SCHEMA " + role + " AUTHORIZATION " + role)
+		cfg, err := pgx.ParseConfig(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.RuntimeParams["search_path"] = role + ",public"
+		ddl := cfg.Copy()
+		conn, err := pgx.ConnectConfig(ctx, ddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, read("postgres.sql")+";\n"+fmt.Sprintf(claimsIdentityTable, "UUID", "gen_random_uuid()", "TIMESTAMPTZ")+
+			";\nGRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "+role+" TO "+role+
+			";\nGRANT USAGE ON ALL SEQUENCES IN SCHEMA "+role+" TO "+role); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close(ctx)
+		cfg.User, cfg.Password = role, "claims"
+		c.db = stdlib.OpenDB(*cfg)
+		t.Cleanup(func() { _ = c.db.Close() })
+	}
+	var descriptor map[string]any
+	if err := json.Unmarshal([]byte(read("identity.json")), &descriptor); err != nil {
+		t.Fatal(err)
+	}
+	descriptor["channelIdentity"] = obj{"table": "login_identity", "columns": obj{
+		"id": "id", "kind": "kind", "address": "address", "principalKind": "principal_kind", "principal": "principal",
+		"trust": "trust", "verifiedAt": "verified_at", "createdAt": "created_at", "revokedAt": "revoked_at",
+	}}
+	data, err := json.Marshal(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.store, err = identity.NewSQLStore(c.db, dialect, data); err != nil {
+		t.Fatal(err)
+	}
+	c.verify = &verifier{c}
+	if c.service, err = identity.New(c.store, identity.Config{}, identity.WithEmailConfirmation(identity.EmailConfirmationCode, c.verify)); err != nil {
+		t.Fatal(err)
+	}
+	core, logs := observer.New(zap.WarnLevel)
+	c.logs, c.log = logs, zap.New(core)
+	if c.tenants {
+		for i, id := range []string{home, other, third} {
+			c.exec(fmt.Sprintf("INSERT INTO workspace (id, host) VALUES ('%s', 'h%d.test')", id, i))
+		}
+	}
+	c.exec(fmt.Sprintf("INSERT INTO person (id, email, name) VALUES ('%s', 'owner@example.com', 'O')", owner))
+	return c
+}
+
+// exec runs SQL as the system: outside a tenant's row policies.
+func (c *claims) exec(statement string) {
+	c.t.Helper()
+	tx, err := c.db.Begin()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if os.Getenv("PLGO_DIALECT") != "sqlite" {
+		if _, err := tx.Exec("SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(statement); err != nil {
+		c.t.Fatalf("%v: %.300s", err, statement)
+	}
+	if err := tx.Commit(); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// one reads one text as the system.
+func (c *claims) one(query string) string {
+	c.t.Helper()
+	tx, err := c.db.Begin()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if os.Getenv("PLGO_DIALECT") != "sqlite" {
+		if _, err := tx.Exec("SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	var out sql.NullString
+	if err := tx.QueryRow(query).Scan(&out); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		c.t.Fatalf("%v: %s", err, query)
+	}
+	return out.String
+}
+
+func (c *claims) is(want, query, what string) {
+	c.t.Helper()
+	if got := c.one(query); got != want {
+		c.t.Errorf("%s: %q, want %q", what, got, want)
+	}
+}
+
+func (c *claims) user(n int, trust string) string {
+	c.t.Helper()
+	id := person(n)
+	c.exec(fmt.Sprintf("INSERT INTO person (id, email, name) VALUES ('%s', 'u%d@example.com', 'U')", id, n))
+	if trust != "" {
+		c.exec(fmt.Sprintf("INSERT INTO login_identity (kind, address, principal_kind, principal, trust, created_at) VALUES ('email', 'u%d@example.com', 'user', '%s', '%s', '2026-01-01T00:00:00.000Z')", n, id, trust))
+	}
+	return id
+}
+
+func (c *claims) id(kind int) string {
+	c.made++
+	return fmt.Sprintf("%d0000000-0000-4000-8000-%012d", kind, c.made)
+}
+
+// inTenant are a statement's column and value of a tenant, where there is one.
+func (c *claims) of(tenant string) (string, string) {
+	if !c.tenants {
+		return "", ""
+	}
+	return ", tenant_id", ", '" + tenant + "'"
+}
+
+func (c *claims) page(tenant, audience, title string) string {
+	id := c.id(4)
+	column, value := c.of(tenant)
+	c.exec(fmt.Sprintf("INSERT INTO page (id, title, created_by, audience%s) VALUES ('%s', '%s', '%s', '%s'%s)", column, id, title, owner, audience, value))
+	return id
+}
+
+// invite writes an open invitation of user n, made the later the later it is
+// called.
+func (c *claims) invite(tenant string, n int, kind, target, level string) string {
+	id := c.id(5)
+	column, value := c.of(tenant)
+	c.exec(fmt.Sprintf("INSERT INTO invitation (id, email, target_type, target_id, level, invited_by, created_at%s) VALUES ('%s', 'u%d@example.com', '%s', '%s', '%s', '%s', '2026-01-01T00:00:%02d.000Z'%s)",
+		column, id, n, kind, target, level, owner, c.made%60, value))
+	return id
+}
+
+func (c *claims) ctx(tenant string) context.Context {
+	ctx := requestctx.ContextWithLogger(context.Background(), c.log)
+	if c.tenants && tenant != "" {
+		tc, err := tenancy.RestoreForWorker(tenant)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		ctx = tenancy.WithContext(ctx, tc)
+	}
+	return ctx
+}
+
+func (c *claims) signIn(tenant, user string) string {
+	c.t.Helper()
+	issued, err := c.service.IssueSession(c.ctx(tenant), user, identity.TransportBearer)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return issued.Token
+}
+
+func (c *claims) accepted(want bool, invitation, what string) {
+	c.t.Helper()
+	got := c.one("SELECT CAST(accepted_by AS TEXT) FROM invitation WHERE accepted_at IS NOT NULL AND id = '" + invitation + "'")
+	if (got != "") != want {
+		c.t.Errorf("the invitation %s is accepted by %q, want accepted %v", what, got, want)
+	}
+}
+
+// lists counts how often a row's list holds user.
+func (c *claims) lists(want int, table, id, list, user string) {
+	c.t.Helper()
+	text := c.one("SELECT CAST(" + list + " AS TEXT) FROM " + table + " WHERE id = '" + id + "'")
+	if got := strings.Count(text, user); got != want {
+		c.t.Errorf("%s of %s %s holds the user %d times, want %d: %s", list, table, id, got, want, text)
+	}
+}
+
+func eachClaims(t *testing.T, test func(t *testing.T, c *claims)) {
+	for _, name := range []string{"fixture-share-db", "fixture-share-plain-db"} {
+		t.Run(name, func(t *testing.T) { test(t, openClaims(t, name)) })
+	}
+}
+
+func TestClaimAtSignIn(t *testing.T) {
+	eachClaims(t, func(t *testing.T, c *claims) {
+		user := c.user(2, "verified")
+		private, named := c.page(home, "private", "private"), c.page(home, "named", "named")
+		inherits, elsewhere := c.page(home, "inherit", "inherits"), c.page(other, "everyone", "elsewhere")
+		gone, trashed := c.id(4), c.page(home, "private", "trashed")
+		c.exec("UPDATE page SET deleted_at = '2026-01-01T00:00:00.000Z' WHERE id = '" + trashed + "'")
+		column, value := c.of(home)
+		note, quiet := c.id(6), c.id(6)
+		for _, id := range []string{note, quiet} {
+			c.exec(fmt.Sprintf("INSERT INTO note (id, title, created_by, audience%s) VALUES ('%s', 'note', '%s', 'private'%s)", column, id, owner, value))
+		}
+
+		read, comment := c.invite(home, 2, "Page", private, "read"), c.invite(home, 2, "Page", named, "comment")
+		edit, far := c.invite(home, 2, "Page", inherits, "edit"), c.invite(other, 2, "Page", elsewhere, "edit")
+		noted := c.invite(home, 2, "Note", note, "read")
+		dead := map[string]string{
+			"of a row that is gone":     c.invite(home, 2, "Page", gone, "read"),
+			"of a row in the trash":     c.invite(home, 2, "Page", trashed, "read"),
+			"of a type nobody shares":   c.invite(home, 2, "Person", user, "read"),
+			"of a level there is not":   c.invite(home, 2, "Note", quiet, "comment"),
+			"of another address":        c.invite(home, 3, "Page", private, "edit"),
+			"that ended":                c.invite(home, 2, "Page", c.page(home, "private", "ended"), "edit"),
+			"that was revoked":          c.invite(home, 2, "Page", c.page(home, "private", "revoked"), "edit"),
+		}
+		c.exec("UPDATE invitation SET ends_at = '2026-01-02T00:00:00.000Z' WHERE id = '" + dead["that ended"] + "'")
+		c.exec("UPDATE invitation SET revoked_at = '2026-01-02T00:00:00.000Z' WHERE id = '" + dead["that was revoked"] + "'")
+		if c.tenants {
+			// A row of one tenant named by another's invitation is no row of it.
+			dead["of another tenant's row"] = c.invite(other, 2, "Page", private, "edit")
+		}
+
+		c.signIn("", user)
+		for what, id := range map[string]string{"read": read, "comment": comment, "edit": edit, "far": far, "noted": noted} {
+			c.accepted(true, id, what)
+		}
+		for what, id := range dead {
+			c.accepted(false, id, what)
+		}
+		c.is("named", "SELECT audience FROM page WHERE id = '"+private+"'", "a private row")
+		c.is("named", "SELECT audience FROM note WHERE id = '"+note+"'", "a private note")
+		c.is("inherit", "SELECT audience FROM page WHERE id = '"+inherits+"'", "a row that inherits")
+		c.is("everyone", "SELECT audience FROM page WHERE id = '"+elsewhere+"'", "a row for everyone")
+		c.is("private", "SELECT audience FROM page WHERE id = '"+trashed+"'", "a row in the trash")
+		// On SQLite the triggers that resolve the audience raise it too.
+		version := c.one("SELECT _version FROM page WHERE id = '" + private + "'")
+		if version < "2" {
+			t.Errorf("the version of a row shared is %s", version)
+		}
+		c.is("1", "SELECT count(*) FROM page WHERE updated_at IS NOT NULL AND id = '"+private+"'", "the time of a row shared")
+		c.lists(1, "page", private, "audience_named", user)
+		c.lists(1, "page", private, "effective_audience", user)
+		c.lists(0, "page", private, "effective_edit", user)
+		c.lists(1, "page", named, "effective_comment", user)
+		c.lists(1, "page", inherits, "effective_edit", user)
+		c.lists(1, "page", elsewhere, "effective_edit", user)
+		c.lists(1, "note", note, "effective_audience", user)
+
+		// An invitation to what they hold already is accepted and adds nothing.
+		again := c.invite(home, 2, "Page", private, "read")
+		c.signIn("", user)
+		c.accepted(true, again, "to a level held already")
+		c.lists(1, "page", private, "audience_named", user)
+		c.is(version, "SELECT _version FROM page WHERE id = '"+private+"'", "the version of a row not written")
+
+		if !c.tenants {
+			c.is("0", "SELECT count(*) FROM person WHERE guest AND id = '"+user+"'", "someone who had an account")
+			return
+		}
+		for _, tenant := range []string{home, other} {
+			c.is("1", fmt.Sprintf("SELECT count(*) FROM member WHERE guest AND revoked_at IS NULL AND tenant_id = '%s' AND user_id = '%s'", tenant, user), "the memberships")
+		}
+	})
+}
+
+func TestClaimRefused(t *testing.T) {
+	eachClaims(t, func(t *testing.T, c *claims) {
+		page := c.page(home, "private", "page")
+		for n, trust := range map[int]string{2: "", 3: "unverified", 4: "entered"} {
+			invitation := c.invite(home, n, "Page", page, "edit")
+			c.signIn("", c.user(n, trust))
+			c.accepted(false, invitation, "of an address of trust "+trust)
+		}
+		// Whose identity was verified for the address of a login since changed.
+		moved := c.user(5, "verified")
+		invitation := c.invite(home, 5, "Page", page, "edit")
+		c.exec("UPDATE person SET email = 'moved@example.com' WHERE id = '" + moved + "'")
+		c.signIn("", moved)
+		c.accepted(false, invitation, "of the address before")
+
+		for n, column := range map[int]string{6: "disabled_at", 7: "pending_at"} {
+			user := c.user(n, "verified")
+			invitation := c.invite(home, n, "Page", page, "edit")
+			c.exec(fmt.Sprintf("INSERT INTO user_credential (user_id, password_hash, password_changed_at, %s) VALUES ('%s', 'x', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')", column, user))
+			if err := c.service.ClaimInvitations(c.ctx(""), user, fmt.Sprintf("u%d@example.com", n)); err != nil {
+				t.Error(err)
+			}
+			c.accepted(false, invitation, column)
+		}
+		c.is("private", "SELECT audience FROM page WHERE id = '"+page+"'", "the row")
+	})
+}
+
+func TestClaimByConfirming(t *testing.T) {
+	eachClaims(t, func(t *testing.T, c *claims) {
+		user, page := c.user(2, ""), c.page(home, "private", "page")
+		invitation := c.invite(home, 2, "Page", page, "comment")
+		c.signIn("", user)
+		caller := identity.Principal{ID: user, SessionID: "a session"}
+		if err := c.service.ConfirmEmail(c.ctx(""), caller, identity.ConfirmEmailInput{Code: "000000"}); err == nil {
+			t.Error("a wrong code confirms")
+		}
+		c.accepted(false, invitation, "before the code")
+		if err := c.service.ConfirmEmail(c.ctx(""), caller, identity.ConfirmEmailInput{Code: "123456"}); err != nil {
+			t.Fatal(err)
+		}
+		c.accepted(true, invitation, "after the code")
+		c.lists(1, "page", page, "effective_comment", user)
+	})
+}
+
+// One that fails stops neither the sign-in nor the next, and the next sign-in
+// tries it again. The log names it and no address.
+func TestClaimThatFails(t *testing.T) {
+	eachClaims(t, func(t *testing.T, c *claims) {
+		user := c.user(2, "verified")
+		broken, whole := c.page(home, "private", "broken"), c.page(home, "private", "whole")
+		first, second := c.invite(home, 2, "Page", broken, "read"), c.invite(home, 2, "Page", whole, "read")
+		drop := "DROP TRIGGER plgo_broken"
+		if os.Getenv("PLGO_DIALECT") == "sqlite" {
+			c.exec("CREATE TRIGGER plgo_broken BEFORE UPDATE ON page WHEN OLD.title = 'broken' BEGIN SELECT RAISE(ABORT, 'broken'); END")
+		} else {
+			drop += " ON page"
+			c.admin("CREATE FUNCTION plgo_broken() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$ LANGUAGE plpgsql")
+			c.admin("CREATE TRIGGER plgo_broken BEFORE UPDATE ON page FOR EACH ROW WHEN (OLD.title = 'broken') EXECUTE FUNCTION plgo_broken()")
+		}
+		c.signIn("", user)
+		c.accepted(false, first, "that failed")
+		c.accepted(true, second, "after it")
+		c.is("private", "SELECT audience FROM page WHERE id = '"+broken+"'", "the row that failed")
+		entries := c.logs.All()
+		if len(entries) != 1 || !strings.Contains(fmt.Sprint(entries[0].ContextMap()), first) || strings.Contains(fmt.Sprint(entries[0].ContextMap()), "@") {
+			t.Errorf("the log: %v", entries)
+		}
+		if os.Getenv("PLGO_DIALECT") == "sqlite" {
+			c.exec(drop)
+		} else {
+			c.admin(drop)
+		}
+		c.signIn("", user)
+		c.accepted(true, first, "the next time")
+	})
+}
+
+// admin runs DDL as the owner of the tables.
+func (c *claims) admin(statement string) {
+	c.t.Helper()
+	cfg, err := pgx.ParseConfig(os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = c.one("SELECT current_schema()") + ",public"
+	conn, err := pgx.ConnectConfig(context.Background(), cfg)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(context.Background(), statement); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// Who a token is in a tenant, on each request: a member, a guest, or nobody
+// until an invitation to that tenant lets them in.
+func TestClaimAtTheMembershipCheck(t *testing.T) {
+	c := openClaims(t, "fixture-share-db")
+	who := func(tenant, token string) (identity.Principal, bool) {
+		t.Helper()
+		p, err := c.service.AuthenticateToken(c.ctx(tenant), token, identity.TransportBearer)
+		if err != nil && !errors.Is(err, identity.ErrTenantAccessDenied) {
+			t.Fatal(err)
+		}
+		return p, err == nil
+	}
+	join := func(tenant, user string, guest bool) {
+		c.exec(fmt.Sprintf("INSERT INTO member (id, tenant_id, user_id, guest) VALUES ('%s', '%s', '%s', %v)", c.id(3), tenant, user, guest))
+	}
+	user := c.user(2, "verified")
+	join(home, user, false)
+	token := c.signIn(home, user)
+	if p, ok := who(home, token); !ok || p.Guest {
+		t.Errorf("a member is %+v, %v", p, ok)
+	}
+	if p, ok := who("", token); !ok || !p.Guest {
+		t.Errorf("with no tenant named they are %+v, %v: nothing says that they are a member", p, ok)
+	}
+	if _, ok := who(other, token); ok {
+		t.Error("a member of one tenant is let into another")
+	}
+	here, there := c.page(other, "private", "here"), c.page(third, "private", "there")
+	one, two := c.invite(other, 2, "Page", here, "read"), c.invite(third, 2, "Page", there, "read")
+	if p, ok := who(other, token); !ok || !p.Guest {
+		t.Errorf("an invited person is %+v, %v", p, ok)
+	}
+	c.accepted(true, one, "to the request's tenant")
+	c.accepted(false, two, "to another tenant")
+	// The flag is read on each request.
+	c.exec("UPDATE member SET guest = FALSE WHERE tenant_id = '" + other + "'")
+	if p, ok := who(other, token); !ok || p.Guest {
+		t.Errorf("a guest made a member is %+v, %v", p, ok)
+	}
+	// An ended membership is not brought back, here or at a sign-in.
+	c.exec("UPDATE member SET revoked_at = '2026-01-01T00:00:00.000Z' WHERE tenant_id = '" + other + "'")
+	back := c.invite(other, 2, "Page", c.page(other, "private", "back"), "read")
+	if _, ok := who(other, token); ok {
+		t.Error("an invitation brings back a membership that ended")
+	}
+	c.signIn(home, user)
+	c.accepted(false, back, "of somebody who was removed")
+	c.is("private", "SELECT audience FROM page WHERE title = 'back'", "the row of an invitation that gave nothing")
+
+	unconfirmed := c.user(3, "unverified")
+	token = c.signIn("", unconfirmed)
+	waits := c.invite(home, 3, "Page", c.page(home, "private", "waits"), "read")
+	if _, ok := who(home, token); ok {
+		t.Error("an address nobody confirmed lets them in")
+	}
+	c.accepted(false, waits, "of an unconfirmed address")
+}
+
+func TestClaimGuestsWithoutTenants(t *testing.T) {
+	c := openClaims(t, "fixture-share-plain-db")
+	for _, guest := range []bool{true, false} {
+		n := 2
+		if guest {
+			n = 3
+		}
+		user := c.user(n, "")
+		c.exec(fmt.Sprintf("UPDATE person SET guest = %v WHERE id = '%s'", guest, user))
+		p, err := c.service.AuthenticateToken(c.ctx(""), c.signIn("", user), identity.TransportBearer)
+		if err != nil || p.Guest != guest {
+			t.Errorf("guest %v is %+v, %v", guest, p, err)
+		}
+	}
+}

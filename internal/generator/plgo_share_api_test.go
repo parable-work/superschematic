@@ -20,17 +20,21 @@ import (
 //go:embed testdata/plgo_share_api.go.txt
 var plGoShareAPITest string
 
+//go:embed testdata/plgo_claims.go.txt
+var plGoClaimsTest string
+
 // TestPlGoShareServer drives the generated Go server of fixture-share-api
 // over HTTP (#1360, #1348), on both databases: what each caller reads with a
 // link, an account, both or neither; the refusals of a link that ended; the
 // operations of links, invitations and mentions; a stream and an export with
-// a link; and the MCP tools a link is offered. The schema's two reads of one
+// a link; the MCP tools a link is offered; and the invitations a sign-in
+// claims. The schema's two reads of one
 // page become @subscribable here, on a clock of one second.
 func TestPlGoShareServer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the generated share server in -short mode")
 	}
-	const db, api = "fixture-share-db", "fixture-share-api"
+	const db, plain, api = "fixture-share-db", "fixture-share-plain-db", "fixture-share-api"
 	root := testpaths.TempDir(t)
 	load := func(name string) (*ir.Schema, *schemaconfig.SchemaConfig) {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, name))
@@ -38,7 +42,7 @@ func TestPlGoShareServer(t *testing.T) {
 			t.Fatalf("load %s: %v", name, err)
 		}
 		cfg.Outputs["types"] = map[string]any{"go": map[string]any{"enabled": true}}
-		if name == db {
+		if name != api {
 			cfg.Outputs["sql"] = map[string]any{"dialects": []any{"postgres", "sqlite"}}
 			return schema, cfg
 		}
@@ -54,7 +58,7 @@ func TestPlGoShareServer(t *testing.T) {
 		}
 		return schema, cfg
 	}
-	for _, name := range []string{db, api} {
+	for _, name := range []string{db, plain, api} {
 		schema, cfg := load(name)
 		if _, err := Run(schema, cfg, Options{
 			OutputRoot:       root,
@@ -68,15 +72,24 @@ func TestPlGoShareServer(t *testing.T) {
 		}
 	}
 	dir := filepath.Join(root, "api", api)
-	if err := os.MkdirAll(filepath.Join(dir, "testdata"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{db, plain} {
+		to := filepath.Join(dir, "testdata", name)
+		if err := os.MkdirAll(to, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(root, name), "create.sql"), filepath.Join(to, "postgres.sql"))
+		for from, file := range map[string]string{
+			filepath.Join(SQLDir(root, name), SQLiteSubdir, "create.sql"):      "sqlite.sql",
+			filepath.Join(root, "types", "go", name, "identity", name+".json"): "identity.json",
+		} {
+			data, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			batchOpSDKFile(t, filepath.Join(to, file), string(data))
+		}
 	}
-	pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(root, db), "create.sql"), filepath.Join(dir, "testdata", "postgres.sql"))
-	lite, err := os.ReadFile(filepath.Join(SQLDir(root, db), SQLiteSubdir, "create.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	batchOpSDKFile(t, filepath.Join(dir, "testdata", "sqlite.sql"), string(lite))
+	batchOpSDKFile(t, filepath.Join(dir, "plgo_claims_test.go"), plGoClaimsTest)
 	batchOpSDKFile(t, filepath.Join(dir, "plgo_share_test.go"), plGoShareAPITest)
 	batchOpSDKFile(t, filepath.Join(dir, "plgo_open_test.go"), plGoOpenShare)
 	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
@@ -90,8 +103,8 @@ func TestPlGoShareServer(t *testing.T) {
 			if dialect == "postgres" && os.Getenv(behaviorServerDatabaseEnv) == "" {
 				t.Skip("set " + behaviorServerDatabaseEnv + " to run the share server against Postgres")
 			}
-			out := batchOpSDKCommand(t, dir, []string{"PLGO_DIALECT=" + dialect}, binary, "-test.v", "-test.run", "^TestShare")
-			if strings.Count(out, "--- PASS: TestShare") < 8 {
+			out := batchOpSDKCommand(t, dir, []string{"PLGO_DIALECT=" + dialect}, binary, "-test.v", "-test.run", "^Test(Share|Claim)")
+			if strings.Count(out, "\n--- PASS: Test") < 15 {
 				t.Errorf("the server's tests did not all run:\n%s", out)
 			}
 		})
@@ -117,7 +130,7 @@ import (
 func openShare(t *testing.T) (orm.DatabaseInterface, func(sql string)) {
 	t.Helper()
 	ctx := context.Background()
-	ddl, err := os.ReadFile("testdata/" + os.Getenv("PLGO_DIALECT") + ".sql")
+	ddl, err := os.ReadFile("testdata/fixture-share-db/" + os.Getenv("PLGO_DIALECT") + ".sql")
 	if err != nil {
 		t.Fatal(err)
 	}
