@@ -1,7 +1,7 @@
 import { covers } from './auth.js';
 import type { RequestContext } from './operation.js';
 import type { PlainRepository } from './orm.js';
-import { HttpProblem, notFound } from './problem.js';
+import { forbidden, HttpProblem, notFound } from './problem.js';
 import { uuidValue } from './uuid.js';
 
 /*
@@ -305,6 +305,9 @@ async function commitOf(orm: object, set: GraphSet, root: string, id: string): P
  * caller, and a caller whose subject is no UUID, is 403 no_actor.
  */
 function writing(graph: GraphFacade, ctx: RequestContext): GraphFacade {
+  // Everyone who holds a share link is one caller, whom no ref, commit or
+  // merge is by (#1360).
+  if (ctx.principal?.kind === 'link') throw forbidden('A share link writes no version graph; it takes a signed-in caller');
   const subject = ctx.principal?.subject;
   if (subject === undefined || uuidValue(subject) === undefined) {
     throw new HttpProblem(403, "a write to a version graph records its caller, and the request's caller has no subject that is a UUID", { code: 'no_actor' });

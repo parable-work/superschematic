@@ -4,6 +4,7 @@ import { requestIdOf } from './envelope.js';
 import { badRequest, notFound, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { sha256 } from './sha256.js';
 import { heldQuery, ormDialect, type PlainRepository } from './orm.js';
+import { withStanding } from './people.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { uuidFromDb } from './uuid.js';
 
@@ -350,7 +351,8 @@ export async function calendarFeedOf(orm: object, token: string, now = new Date(
   const role = await roles.findOne({ name: { eq: grant.role } });
   const permissions = (role?.permissions as readonly string[] | null | undefined) ?? [];
   return {
-    principal: { subject: grant.holder, kind: 'user', permissions: [...permissions], credential: { kind: 'grant', id: grant.id } },
+    // Whether the holder is a guest is read as the feed is (#1360): nobody is calling to say so.
+    principal: await withStanding(db, { subject: grant.holder, kind: 'user', permissions: [...permissions], credential: { kind: 'grant', id: grant.id } }),
     scope: scopeOf(grant.targetType),
   };
 }

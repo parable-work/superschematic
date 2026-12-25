@@ -1,5 +1,5 @@
 import type { Principal } from './auth.js';
-import { accessCallerOf } from './caller.js';
+import { accessCallerOf, type AccessCaller } from './caller.js';
 import { requestIdOf } from './envelope.js';
 import { audienceConditions, heldQuery, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
@@ -298,6 +298,44 @@ function snippetParts(text: string): SnippetPart[] {
 }
 
 /**
+ * The condition that keeps a search's index rows to caller's (D155, #1360):
+ * an index holds rows of many tables, and what a null in a row's audience
+ * means is its own table's to say, so tables of one kind share a branch,
+ * which among names, and the branches are ORed. A table with no audience is
+ * open to a guest, and one no share link opens is closed to a link alone.
+ * on is how the index holds a list, where it is not Postgres's.
+ *
+ * @internal
+ */
+export function searchAudience<T>(
+  tables: readonly { readonly table: T; readonly definition: SearchableDefinition }[],
+  among: (tables: readonly T[]) => string,
+  on: { readonly contains?: string; readonly placeholder?: string },
+  caller: AccessCaller,
+  args: unknown[]
+): string {
+  const kinds = new Map<string, { readonly audience: SearchableDefinition['audience']; readonly tables: T[] }>();
+  for (const { table, definition } of tables) {
+    const { audience } = definition;
+    const kind = audience === undefined ? 'open' : [audience.members, audience.public, audience.links].map(flag => flag === true).join(' ');
+    const held = kinds.get(kind);
+    if (held) held.tables.push(table);
+    else kinds.set(kind, { audience, tables: [table] });
+  }
+  const branches: string[] = [];
+  for (const { audience, tables: kind } of kinds.values()) {
+    if (caller.kind === 'link' && !audience?.links) continue;
+    // An open table's index row holds a null for everyone, a guest among them.
+    const sees = audience === undefined && caller.guest ? { ...caller, guest: false } : caller;
+    const flags = { ...(audience?.members ? { members: true } : {}), ...(audience?.public ? { public: true } : {}), ...(audience?.links ? { links: true } : {}) };
+    const named = among(kind);
+    const held = audienceConditions({ effective: 'si.audience', agents: 'si.agents', ...on, ...flags }, sees, args, args.length);
+    branches.push([named, ...held].join(' AND '));
+  }
+  return branches.length === 0 ? 'FALSE' : `(${branches.map(branch => `(${branch})`).join(' OR ')})`;
+}
+
+/**
  * Searches every @searchable table of orm as principal (D155): the rows
  * that hold every word of request.q, of those principal may read, best
  * first, one page of them, and how many there are. A table a caller lacks
@@ -361,7 +399,7 @@ export async function searchTables(orm: object, principal: Principal | null, req
     conditions.push(`(${branches.join(' OR ')})`);
   }
   // The caller's audience, on the index row's copy of each row's.
-  conditions.push(...audienceConditions({ effective: 'si.audience', agents: 'si.agents' }, caller, args, args.length));
+  conditions.push(searchAudience(sources.map(([table, { definition }]) => ({ table, definition })), names => `si.source_table = ANY(${param(names)}::text[])`, {}, caller, args));
   if (request.scope !== undefined) conditions.push(`si.scope = ANY(${param(scopeForms(request.scope))}::text[])`);
   const ranked = await rankIndex(db, { index, document, regconfig }, { conditions, args, query, byVector, q: request.q, vector: request.vector, embeddings: options.embeddings, limit, offset }, 'searchTables');
   const items: SearchHit[] = ranked.rows.map(row => ({
@@ -638,11 +676,12 @@ async function searchOnSQLite(
     conditions.push(`(${branches.join(' OR ')})`);
   }
   conditions.push(
-    ...audienceConditions(
-      { effective: 'si.audience', agents: 'si.agents', contains: indexAudience?.contains ?? 'EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))', placeholder: indexAudience?.placeholder ?? '?%d' },
+    searchAudience(
+      sources.map(([table, { definition }]) => ({ table, definition })),
+      names => `si.source_table IN (${names.map(param).join(', ')})`,
+      { contains: indexAudience?.contains ?? 'EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))', placeholder: indexAudience?.placeholder ?? '?%d' },
       caller,
-      args,
-      args.length
+      args
     )
   );
   if (scope !== undefined) conditions.push(`si.scope IN (${scopeForms(scope).map(param).join(', ')})`);

@@ -1577,14 +1577,22 @@ export function mountMcp<E extends Env>(
     ...(runtime.logger ? { logger: runtime.logger } : {}),
   };
   // Each request is served as its caller, whom a confirmation is bound to.
-  const serve = (c: Context<E>, ctx: RequestContext) =>
-    serveMcp(c.req.raw, withServedTools(routerTools(app, byName, runtime, mount, c, ctx, options.callGate), served, ctx), {
-      ...server,
+  // A share link alone calls the tools of the routes open to links (#1360)
+  // and nothing beside them: a served tool, a durable task and an event
+  // subscription are of a caller who is somebody, and outlive its request.
+  const { tasks: _tasks, events: _events, ...linkServer } = server;
+  const none: ReadonlyMap<string, McpServedTool> = new Map();
+  const serve = (c: Context<E>, ctx: RequestContext) => {
+    const alone = ctx.principal?.kind === 'link';
+    return serveMcp(c.req.raw, withServedTools(routerTools(app, byName, runtime, mount, c, ctx, options.callGate), alone ? none : served, ctx), {
+      ...(alone ? linkServer : server),
       caller: callerOf(ctx),
       principal: ctx.principal,
       deployable: ctx.serviceCaller?.deployable ?? null,
       requestId: ctx.requestId,
     });
+  };
+  const linkTools = [...byName.values()].some(({ spec }) => spec.auth.public || spec.auth.links === true);
   // The 401 tells a client where to sign in (#695): middleware before the
   // routes, so it sees the gate's answer.
   const challenge = options.challenge;
@@ -1605,7 +1613,7 @@ export function mountMcp<E extends Env>(
       pathParams: [],
       queryParams: [],
       bodyParams: [],
-      auth: { public: !mount.requiresAuth, required: mount.requiresAuth, permissions: [] },
+      auth: { public: !mount.requiresAuth, required: mount.requiresAuth, permissions: [], ...(linkTools ? { links: true } : {}) },
       manual: true,
     };
     mountManualOperation(app, spec, serve, runtime, {

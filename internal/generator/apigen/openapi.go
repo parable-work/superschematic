@@ -336,6 +336,7 @@ func applyOpenAPIValidationConstraints(
 func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, scalarMap map[string]string, schema *ir.Schema, dependencies map[string]*ir.Schema) map[string]interface{} {
 	keys := openAPIKeysForNaming(output.Naming)
 	paths := make(map[string]interface{})
+	opensToLinks := output.OpensToLinks()
 
 	for _, endpoint := range output.Endpoints {
 		if paths[endpoint.Path] == nil {
@@ -401,6 +402,11 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		// An @idempotent operation takes the key of the request (D140).
 		if endpoint.Idempotent != nil {
 			parameters = append(parameters, idempotencyOpenAPIParameter(endpoint))
+		}
+
+		// A share link's token, where a link alone is let in (#1360).
+		if opensToLinks && endpoint.Operation.AdmitsLink() {
+			parameters = append(parameters, shareLinkOpenAPIParameter())
 		}
 
 		// A @subscribable GET operation accepts Last-Event-ID for SSE resume (#696).

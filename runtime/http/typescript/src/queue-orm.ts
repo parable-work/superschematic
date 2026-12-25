@@ -1,5 +1,5 @@
 import type { SqlDatabase } from './d1.js';
-import { ormDialect, ormTenantScope } from './orm.js';
+import { AccessRefusedError, actsAsLink, ormDialect, ormTenantScope } from './orm.js';
 import { inSqliteTurn } from './orm-sqlite.js';
 import { schemaPoolOf } from './schema-binding.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
@@ -94,6 +94,11 @@ export type QueueSource = QueuePool | SqlDatabase | Queue<unknown>;
  * database's clock, and no worker claims it before (D80). The statement is
  * SQLite's on an ORM or a transaction of sqliteOrm's, and Postgres's on
  * anything else.
+ *
+ * A share link with no other credential enqueues nothing (#1360): on
+ * repositories that act for one it throws AccessRefusedError, and a handler
+ * the build opened to links enqueues what the server itself has to say
+ * through orm.asSystem().
  */
 export async function enqueue<M, Enqueue = M>(
   client: QueueQueryable,
@@ -101,6 +106,7 @@ export async function enqueue<M, Enqueue = M>(
   message: Enqueue,
   options?: EnqueueOptions,
 ): Promise<void> {
+  if (actsAsLink(client)) throw new AccessRefusedError('a share link enqueues no message as itself');
   const tenantId = ormTenantScope(client).tenant?.tenantId ?? currentTenant()?.tenantId;
   const isSqlite = ormDialect(client) === 'sqlite';
   const { text, values, delay } = isSqlite

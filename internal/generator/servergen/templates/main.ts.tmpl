@@ -331,6 +331,10 @@ async function main(): Promise<void> {
   // A provider that calls the app with its key, its slot's CALLER_KEY,
   // runs as the provider with its role alone, before any other (#744).
 {{- end }}
+{{- if .ShareLinks }}
+  // A share link opens its row to whoever sends it (#1360): resolved
+  // outermost, it adds to the caller, or is one where there is no other.
+{{- end }}
   const {{ .Authenticate }} = await construct({{ tsQuote .Service }}, 'authenticator', {{ .AuthenticatorFactory }});
 {{- end }}
 {{- if .Identity }}
@@ -354,6 +358,10 @@ async function main(): Promise<void> {
 {{- if .CallerKeys }}
   // A provider that calls the app with its key, its slot's CALLER_KEY,
   // runs as the provider with its role alone, before any other (#744).
+{{- end }}
+{{- if .ShareLinks }}
+  // A share link opens its row to whoever sends it (#1360): resolved
+  // outermost, it adds to the caller, or is one where there is no other.
 {{- end }}
   const {{ .WrapAuthenticate }} = (inner: Authenticator): Authenticator => {{ .WrapIdentityExpr }};
 {{- end }}

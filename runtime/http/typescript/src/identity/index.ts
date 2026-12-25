@@ -135,9 +135,14 @@ export type {
   StoredUser,
   LoginIdentityTrust,
   StoredLoginIdentity,
+  TenantMembership,
 } from './store.js';
+export { claimInvitations } from './invitations.js';
+export type { ClaimInvitationsOptions } from './invitations.js';
+export { CLAIM_LIMIT, SqlInvitationStore } from './invitationstore.js';
+export type { InvitationStore, OpenInvitation } from './invitationstore.js';
 export { EXTERNAL_TOUCH_INTERVAL_SECONDS, ExternalUsers } from './external.js';
-export type { ExternalCaller, ExternalCredentials, ExternalSignIn, ExternalUser, ExternalUsersOptions } from './external.js';
+export type { ExternalCaller, ExternalCredentials, ExternalSignIn, ExternalUser, ExternalUserSignedIn, ExternalUsersOptions } from './external.js';
 export { SqlIdentityStore, loginAddress } from './sqlstore.js';
 export type { SqlBatchResult, SqlDialect, SqlParam, SqlRow, SqlRunner, SqlStatement, SqlWork } from './sqlstore.js';
 export { postgresIdentityStore, postgresRunner } from './postgres.js';

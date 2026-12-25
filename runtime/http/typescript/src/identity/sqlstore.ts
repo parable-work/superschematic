@@ -4,11 +4,13 @@ import { parseIdentityDescriptor, type IdentityDescriptor } from './descriptor.j
 import { compileLoginRules, type LoginRuleCheck } from './loginrules.js';
 import { SqlDirectoryStore } from './directorystore.js';
 import { SqlOAuthStore } from './oauthstore.js';
+import { SqlInvitationStore } from './invitationstore.js';
 import { compareCodePoints } from './permissions.js';
 import { quoteIdentifier as quote } from '../sql-text.js';
 import { NoTenantError, currentTenant, isSystemBypass, normalizeTenantHost } from '../tenancy.js';
 import { isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from '../uuid.js';
 import {
+  answersMembership,
   IdentityStoreError,
   type ApiKeyRecord,
   type IdentityStore,
@@ -27,6 +29,7 @@ import {
   type StoredRoleProposal,
   type StoredSession,
   type StoredUser,
+  type TenantMembership,
   type LoginIdentityTrust,
   type StoredLoginIdentity,
 } from './store.js';
@@ -214,6 +217,7 @@ interface Names {
   userKey: string;
   userLogin: string;
   userName: string;
+  userGuest: string;
   session: string;
   sessionId: string;
   sessionUser: string;
@@ -284,6 +288,7 @@ interface Names {
   memberUser: string;
   memberCreatedAt: string;
   memberRevokedAt: string;
+  memberGuest: string;
   external: string;
   externalUser: string;
   externalIssuer: string;
@@ -317,6 +322,7 @@ export class SqlIdentityStore implements IdentityStore {
   private readonly t: Names;
   private readonly oauthStore: SqlOAuthStore | undefined;
   private readonly directoryStore: SqlDirectoryStore | undefined;
+  private readonly invitationStore: SqlInvitationStore | undefined;
 
   constructor(runner: SqlRunner, descriptor: string | unknown) {
     if (runner.dialect !== 'postgres' && runner.dialect !== 'sqlite') {
@@ -340,6 +346,7 @@ export class SqlIdentityStore implements IdentityStore {
       userKey: quote(u.columns.key),
       userLogin: quote(u.columns.login),
       userName: quote(u.columns.name),
+      userGuest: u.columns.guest ? quote(u.columns.guest) : '',
       session: quote(s.table),
       sessionId: quote(s.columns.id),
       sessionUser: quote(s.columns.user),
@@ -410,6 +417,7 @@ export class SqlIdentityStore implements IdentityStore {
       memberUser: tn?.members ? quote(tn.members.columns.user) : '',
       memberCreatedAt: tn?.members ? quote(tn.members.columns.createdAt) : '',
       memberRevokedAt: tn?.members ? quote(tn.members.columns.revokedAt) : '',
+      memberGuest: tn?.members?.columns.guest ? quote(tn.members.columns.guest) : '',
       external: ex ? quote(ex.table) : '',
       externalUser: ex ? quote(ex.columns.user) : '',
       externalIssuer: ex ? quote(ex.columns.issuer) : '',
@@ -418,6 +426,7 @@ export class SqlIdentityStore implements IdentityStore {
       externalLastSeenAt: ex ? quote(ex.columns.lastSeenAt) : '',
       externalRemovedAt: ex?.columns.removedAt ? quote(ex.columns.removedAt) : '',
     };
+    this.invitationStore = d.invitation ? new SqlInvitationStore(runner, { ...d, invitation: d.invitation }, this.userKey) : undefined;
     this.oauthStore = d.oauth ? new SqlOAuthStore(runner, d, this.userKey) : undefined;
     this.directoryStore = ex?.columns.removedAt
       ? new SqlDirectoryStore(runner, d, {
@@ -441,6 +450,11 @@ export class SqlIdentityStore implements IdentityStore {
   /** The OAuth store over the descriptor's OAuth tables (#695), or undefined for a descriptor without them. */
   oauth(): SqlOAuthStore | undefined {
     return this.oauthStore;
+  }
+
+  /** The invitations a sign-in claims (#1360), or undefined for a descriptor with no @invitations table. */
+  invitations(): SqlInvitationStore | undefined {
+    return this.invitationStore;
   }
 
   get dialect(): SqlDialect {
@@ -571,10 +585,15 @@ export class SqlIdentityStore implements IdentityStore {
   private userSelect(): string {
     const t = this.t;
     return (
-      `SELECT u.${t.userKey} AS "user_key", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ` +
+      `SELECT u.${t.userKey} AS "user_key", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ${this.guestRead()}` +
       `c.${t.disabledAt} AS "disabled_at", c.${t.pendingAt} AS "pending_at", c.${t.passwordHash} AS "password_hash" ` +
       `FROM ${t.user} u LEFT JOIN ${t.credential} c ON c.${t.credentialUser} = u.${t.userKey}`
     );
+  }
+
+  /** The user's guest flag beside a select's other columns of u (#1360), when the schema has one. */
+  private guestRead(): string {
+    return this.t.userGuest === '' ? '' : `u.${this.t.userGuest} AS "user_guest", `;
   }
 
   private loginRecordOf(row: SqlRow): LoginRecord {
@@ -586,6 +605,7 @@ export class SqlIdentityStore implements IdentityStore {
         disabled: row.disabled_at !== null && row.disabled_at !== undefined,
         pending: row.pending_at !== null && row.pending_at !== undefined,
         roles: [],
+        ...guestOf(row),
       },
       passwordHash: textOf(row.password_hash),
     };
@@ -691,8 +711,14 @@ export class SqlIdentityStore implements IdentityStore {
       values += ', ?';
       params.push(name);
     }
+    const guest = user.guest === true && t.userGuest !== '';
+    if (guest) {
+      columns += `, ${t.userGuest}`;
+      values += `, ${this.boolTrue()}`;
+    }
     if (this.runner.batch) {
-      return this.createUserBatch(this.runner.batch.bind(this.runner), user, login, name, columns, values, params, roles, grantTenant);
+      const created = this.createUserBatch(this.runner.batch.bind(this.runner), user, login, name, columns, values, params, roles, grantTenant);
+      return guest ? created.then(made => ({ ...made, guest: true })) : created;
     }
     const create = (candidate: boolean) =>
       this.run(function* () {
@@ -728,7 +754,7 @@ export class SqlIdentityStore implements IdentityStore {
           granted.push({ name: user.first.role, permissions: user.first.permissions });
         }
         const held = yield* store.grantNewRoles(key, granted, user.at, grantTenant);
-        return { id: store.userKey.toWire(key), login, name, disabled: false, pending, roles: held };
+        return { id: store.userKey.toWire(key), login, name, disabled: false, pending, roles: held, ...(guest ? { guest: true } : {}) };
       }, true);
     // A grant seen now rules out the first administrator without the lock,
     // so only the registrations of an empty database take it.
@@ -995,7 +1021,7 @@ export class SqlIdentityStore implements IdentityStore {
     const t = this.t;
     return this.run(function* () {
       const found = yield* rows(
-        `SELECT x.${t.externalUser} AS "user_key", x.${t.externalLastSeenAt} AS "last_seen_at", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ` +
+        `SELECT x.${t.externalUser} AS "user_key", x.${t.externalLastSeenAt} AS "last_seen_at", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ${store.guestRead()}` +
           // Someone who left the directory signs in as nobody (#1323).
           `${t.externalRemovedAt === '' ? `c.${t.disabledAt}` : `COALESCE(x.${t.externalRemovedAt}, c.${t.disabledAt})`} AS "disabled_at", c.${t.pendingAt} AS "pending_at" ` +
           `FROM ${t.external} x JOIN ${t.user} u ON u.${t.userKey} = x.${t.externalUser} ` +
@@ -1281,7 +1307,7 @@ export class SqlIdentityStore implements IdentityStore {
     return this.run(function* () {
       const found = yield* rows(
         `SELECT s.${t.sessionId} AS "session_id", s.${t.sessionUser} AS "user_key", s.${t.createdAt} AS "created_at", s.${t.expiresAt} AS "expires_at", ` +
-          `s.${t.lastSeenAt} AS "last_seen_at", s.${t.revokedAt} AS "revoked_at", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ` +
+          `s.${t.lastSeenAt} AS "last_seen_at", s.${t.revokedAt} AS "revoked_at", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ${store.guestRead()}` +
           `c.${t.disabledAt} AS "disabled_at", c.${t.pendingAt} AS "pending_at" ` +
           `FROM ${t.session} s JOIN ${t.user} u ON u.${t.userKey} = s.${t.sessionUser} ` +
           `LEFT JOIN ${t.credential} c ON c.${t.credentialUser} = s.${t.sessionUser} ` +
@@ -1307,6 +1333,7 @@ export class SqlIdentityStore implements IdentityStore {
           disabled: row.disabled_at !== null && row.disabled_at !== undefined,
           pending: row.pending_at !== null && row.pending_at !== undefined,
           roles: [],
+          ...guestOf(row),
         },
       };
     });
@@ -1833,7 +1860,7 @@ export class SqlIdentityStore implements IdentityStore {
     const t = this.t;
     return this.run(function* () {
       const found = yield* rows(
-        `SELECT ${store.apiKeyColumns()}, u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ` +
+        `SELECT ${store.apiKeyColumns()}, u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ${store.guestRead()}` +
           `c.${t.disabledAt} AS "disabled_at", c.${t.pendingAt} AS "pending_at" ` +
           `FROM ${t.apiKey} k JOIN ${t.user} u ON u.${t.userKey} = k.${t.apiKeyUser} ` +
           `LEFT JOIN ${t.credential} c ON c.${t.credentialUser} = k.${t.apiKeyUser} ` +
@@ -1852,6 +1879,7 @@ export class SqlIdentityStore implements IdentityStore {
           disabled: row.disabled_at !== null && row.disabled_at !== undefined,
           pending: row.pending_at !== null && row.pending_at !== undefined,
           roles: [],
+          ...guestOf(row),
         },
       };
     });
@@ -2622,17 +2650,21 @@ export class SqlIdentityStore implements IdentityStore {
     return this.t.memberTable !== '';
   }
 
-  isTenantMember(tenantId: string, userId: string): Promise<boolean> {
-    if (!this.hasTenantMembers() || tenantId === '') return Promise.resolve(false);
+  async isTenantMember(tenantId: string, userId: string): Promise<boolean> {
+    return (await this.tenantMembership(tenantId, userId)) !== null;
+  }
+
+  tenantMembership(tenantId: string, userId: string): Promise<TenantMembership | null> {
+    if (!this.hasTenantMembers() || tenantId === '') return Promise.resolve(null);
     const userDb = this.userKey.toDB(userId);
-    if (userDb === undefined) return Promise.resolve(false);
+    if (userDb === undefined) return Promise.resolve(null);
     const t = this.t;
     return this.run(function* () {
       const found = yield* rows(
-        `SELECT 1 AS "one" FROM ${t.memberTable} WHERE ${t.memberTenant} = ? AND ${t.memberUser} = ? AND ${t.memberRevokedAt} IS NULL LIMIT 1`,
+        `SELECT ${t.memberGuest === '' ? '0' : t.memberGuest} AS "user_guest" FROM ${t.memberTable} WHERE ${t.memberTenant} = ? AND ${t.memberUser} = ? AND ${t.memberRevokedAt} IS NULL LIMIT 1`,
         [tenantId, userDb]
       );
-      return found.length > 0;
+      return found.length > 0 ? { guest: guestOf(found[0]!).guest === true } : null;
     });
   }
 
@@ -2663,6 +2695,8 @@ export class SqlIdentityStore implements IdentityStore {
   }
 }
 
+answersMembership(SqlIdentityStore.prototype.isTenantMember);
+
 /**
  * A login's address as the email channel identity a store writes for it
  * holds it (#815): trimmed and in lower case, or undefined for a login
@@ -2671,6 +2705,15 @@ export class SqlIdentityStore implements IdentityStore {
 export function loginAddress(login: string): string | undefined {
   const address = login.trim().toLowerCase();
   return address.includes('@') ? address : undefined;
+}
+
+/**
+ * A row's user_guest as a user's guest flag (#1360): present only when it is
+ * set. What is no boolean of either dialect is a guest, who sees less.
+ */
+export function guestOf(row: SqlRow): { guest?: true } {
+  const value = row.user_guest;
+  return value === undefined || value === false || value === 0 || value === 0n ? {} : { guest: true };
 }
 
 /** Whether error is a Postgres or SQLite UNIQUE constraint refusal. */

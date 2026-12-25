@@ -56,7 +56,14 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		// the routes the API authenticates, whether through a custom
 		// authenticator or the identity service (#744, #605).
 		api.CallerKeys = api.Providers && o.Deps.Providers.CallerKeys && hasAuth
-		if api.Identity != "" && (api.Grants || api.Teams || api.Moderation || api.CallerKeys) {
+		// A share link may come with every request, on an API of public
+		// routes alone too (#1360).
+		api.ShareLinks = o.Deps.Routes.ShareLinks
+		if api.ShareLinks && !hasAuth {
+			api.LinksAlone = true
+			api.Authenticate = taken.Take(stem + "Authenticate")
+		}
+		if api.Identity != "" && api.wrapsAuthenticator() {
 			api.WrapAuthenticate = taken.Take(stem + "WrapAuthenticate")
 		}
 	}
@@ -77,6 +84,9 @@ func (w *TypeScriptWorker) planRuntimeHandler(o *tsrestgen.APIOutput, info tsres
 		w.HandlerOptions = true
 	case tsrestgen.WorkerAudience:
 		w.Handler = "resolveAudienceMessage"
+	case tsrestgen.WorkerMentions:
+		w.Handler = "tellMentionedMessage"
+		w.HandlerID = true
 	case tsrestgen.WorkerMCPTasks:
 		// The runner, which worker.ts builds over the API's router.
 		w.MCPTasks = true
@@ -102,6 +112,8 @@ func (w *TypeScriptWorker) HandlerPiece() string {
 		return "search's indexing (D155)"
 	case "resolveAudienceMessage":
 		return "the audience's resolving (D156)"
+	case "tellMentionedMessage":
+		return "the notifier, for the people documents mention (#1348)"
 	}
 	if w.MCPTasks {
 		return "the MCP endpoint's durable tasks (#1106)"
@@ -132,13 +144,39 @@ func (a *TypeScriptAPI) RouteAuthenticator() string {
 }
 
 // WrapIdentityExpr is the expression a server's wrapAuthenticate callback
-// returns around the identity service's authenticator (#605, #702): inside
-// grantAuthenticator for a database with grants (D156), which hands a
-// run's token on to it (D194), inside teamAuthenticator for a database
-// with teams (#735), and inside the API package's callerAuthenticator,
-// outermost, when a provider its config lists calls the app (#744).
-func (a *TypeScriptAPI) WrapIdentityExpr() string {
-	inner := "inner"
+// returns around the identity service's authenticator (#605, #702): what
+// wrapAuthenticator puts around it.
+func (a *TypeScriptAPI) WrapIdentityExpr() string { return a.wrapAuthenticator("inner") }
+
+// AuthenticatorFactory is the expression a server builds the router's
+// authenticator with: the implementation's authenticate over Deps, inside
+// what wrapAuthenticator puts around it. An API whose routes establish no
+// end user has share links alone to resolve (#1360).
+func (a *TypeScriptAPI) AuthenticatorFactory() string {
+	if a.LinksAlone {
+		return "async () => shareLinkAuthenticator({ orm: " + a.Deps + ".orm })"
+	}
+	if !a.wrapsAuthenticator() {
+		return "() => " + a.Impl + ".authenticate(" + a.Deps + ")"
+	}
+	return "async () => " + a.wrapAuthenticator("await "+a.Impl+".authenticate("+a.Deps+")")
+}
+
+// wrapsAuthenticator reports whether wrapAuthenticator adds anything.
+func (a *TypeScriptAPI) wrapsAuthenticator() bool {
+	return a.Grants || a.Teams || a.Moderation || a.CallerKeys || a.ShareLinks
+}
+
+// wrapAuthenticator is the authenticator inner is an expression of, inside
+// grantAuthenticator for a database with grants (D156), which hands a run's
+// token on to it (D194), inside teamAuthenticator for a database with
+// teams, which puts the caller's teams on its principal (#735), inside
+// moderationAuthenticator for one with restrictions (#931), inside the API
+// package's callerAuthenticator when a provider its config lists calls the
+// app (#744), whose key runs as the provider, with its role alone, and
+// inside shareLinkAuthenticator, outermost, for one with share links: a link
+// adds to whoever the credential beside it names (#1360).
+func (a *TypeScriptAPI) wrapAuthenticator(inner string) string {
 	if a.Grants {
 		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
 	}
@@ -155,41 +193,10 @@ func (a *TypeScriptAPI) WrapIdentityExpr() string {
 	if a.CallerKeys {
 		inner = a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
 	}
+	if a.ShareLinks {
+		inner = "shareLinkAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+	}
 	return inner
-}
-
-// AuthenticatorFactory is the expression a server builds the router's
-// authenticator with: the implementation's authenticate over Deps, inside
-// grantAuthenticator for a database with grants (D156), which hands a run's
-// token on to it (D194), inside teamAuthenticator for a database with
-// teams, which puts the caller's teams on its principal (#735), and inside
-// the API package's callerAuthenticator, outermost, when a provider its
-// config lists calls the app (#744).
-func (a *TypeScriptAPI) AuthenticatorFactory() string {
-	inner := "await " + a.Impl + ".authenticate(" + a.Deps + ")"
-	if a.Grants {
-		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
-	}
-	if a.Teams {
-		if a.SingleflightAuthCacheMs > 0 {
-			inner = fmt.Sprintf("teamAuthenticator({ orm: %s.orm, inner: %s, singleflightCacheMs: %d })", a.Deps, inner, a.SingleflightAuthCacheMs)
-		} else {
-			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
-		}
-	}
-	if a.Moderation {
-		inner = "moderationAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
-	}
-	if a.CallerKeys {
-		// Outermost: a provider's key runs as the provider, with its role
-		// alone, and any other token goes on to the teams', the grants' or
-		// the implementation's authenticator (#744).
-		return "async () => " + a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
-	}
-	if a.Grants || a.Teams || a.Moderation {
-		return "async () => " + inner
-	}
-	return "() => " + a.Impl + ".authenticate(" + a.Deps + ")"
 }
 
 // runtimeRouterOptions are the router options of the runtime pieces: the
@@ -243,11 +250,12 @@ func (s *TypeScriptServer) AccessEntry() string {
 // runtime's AccessEntry for its APIs' grants, access log, and DB-backed
 // UUID tenant lookups (D156, #923).
 func (s *TypeScriptServer) AccessImports() []string {
-	var grants, log, teams, uuid bool
+	var grants, log, teams, links, uuid bool
 	for _, a := range s.APIs {
 		grants = grants || a.Grants
 		teams = teams || a.Teams
 		log = log || a.AccessLog
+		links = links || a.ShareLinks
 		uuid = uuid || a.NeedsTenantUUIDToDb()
 	}
 	var out []string
@@ -256,6 +264,9 @@ func (s *TypeScriptServer) AccessImports() []string {
 	}
 	if grants {
 		out = append(out, "grantAuthenticator")
+	}
+	if links {
+		out = append(out, "shareLinkAuthenticator")
 	}
 	if teams {
 		out = append(out, "teamAuthenticator")

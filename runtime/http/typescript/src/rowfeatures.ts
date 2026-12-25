@@ -1,5 +1,5 @@
 import { contentObjectName, ObjectNotFoundError, type Bucket, type ContentBucket } from './bucket.js';
-import type { AccessCaller } from './caller.js';
+import { isMember, type AccessCaller } from './caller.js';
 import {
   DEFAULT_MAX_IMAGE_PIXELS,
   SNIFF_HEADER_BYTES,
@@ -11,6 +11,7 @@ import {
 import { readsMediaType, type FileProcessor } from './providers/files.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { sha256Stream } from './sha256.js';
+import { MEMBERS_PRINCIPAL } from './share.js';
 import { sqlitePlaceholders } from './sql-text.js';
 import { NoTenantError, currentTenant, isSystemBypass, type TenantContext } from './tenancy.js';
 import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -865,8 +866,17 @@ function referencesOf(host: RowFeatureHost): References {
       // Only the owner of a row whose audience is not everyone hears how many
       // rows they cannot see point at it (D156).
       const sees = host.sees();
-      if (sees !== 'all' && target.owner && target.restricted && holders > visible) {
-        const own = (await host.query(`SELECT ${sql.text(target.owner)} AS owner, ${target.restricted} IS NOT NULL AS restricted FROM ${target.table} WHERE ${targetWhere}`, targetArgs)).rows[0];
+      if (sees !== 'all' && sees.kind !== 'link' && target.owner && target.restricted && holders > visible) {
+        // A row of a table with public rows or links names the members when
+        // each of them sees it, which is no restriction to a member and is
+        // one to a guest (#1360).
+        let restricted = `${target.restricted} IS NOT NULL`;
+        if (target.members && isMember(sees)) {
+          targetArgs.push(MEMBERS_PRINCIPAL);
+          const members = `$${targetArgs.length}`;
+          restricted += host.dialect === 'sqlite' ? ` AND NOT EXISTS (SELECT 1 FROM json_each(${target.restricted}) WHERE json_each.value = ${members})` : ` AND NOT (${members}::uuid = ANY(${target.restricted}))`;
+        }
+        const own = (await host.query(`SELECT ${sql.text(target.owner)} AS owner, ${restricted} AS restricted FROM ${target.table} WHERE ${targetWhere}`, targetArgs)).rows[0];
         if (truthOf(own?.restricted) && sameSubject(String(own?.owner ?? ''), sees.subject)) return { items, hidden: holders - visible };
       }
       return { items };

@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hasAnyPermission, type PermissionMatcher } from '../auth.js';
+import { internalErrorFields } from '../internal-error.js';
+import { createLogger, type Logger } from '../logger.js';
 import { HttpProblem } from '../problem.js';
 import { NoTenantError, currentTenant } from '../tenancy.js';
 import { parseIdentityConfig, type Argon2Params, type IdentityConfig } from './config.js';
@@ -43,6 +45,7 @@ import { capabilitiesOf, effectivePermissions, narrowRoles, uncovered, uncovered
 import {
   IdentityStoreError,
   isStoreError,
+  membershipOf,
   type IdentityStore,
   type NewUser,
   type RoleProposalKind,
@@ -58,6 +61,7 @@ import {
 import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type SessionTransport, type Transport } from './token.js';
 import { OAuthServer, type OAuthOptions } from './oauth.js';
 import { userDirectory, type UserDirectory } from './directory.js';
+import { claimInvitations } from './invitations.js';
 import { ExternalUsers, type ExternalCaller, type ExternalSignIn } from './external.js';
 import type { AccessLog } from '../access.js';
 
@@ -109,6 +113,11 @@ export interface IdentityPrincipal {
    * are the token's, and roles and the ids are empty.
    */
   readonly external?: Pick<ExternalCaller, 'claims' | 'credential'>;
+  /**
+   * The user is a guest (#1360): of the request's tenant, by their
+   * membership of it, or by their own row. Read with every request.
+   */
+  readonly guest?: boolean;
 }
 
 // The operations' inputs and results, by the contract's field names
@@ -415,6 +424,8 @@ export interface IdentityServiceOptions {
   readonly emailConfirmation?: 'code' | 'trusted' | boolean;
   /** The notifier the email confirmation routes send and check their code through (#815). */
   readonly verifier?: EmailVerifier;
+  /** Where an invitation a sign-in could not claim is logged (#1360); stdout when absent. */
+  readonly logger?: Logger;
   /** Revokes push devices bound to a revoked session or disabled user (#932). */
   readonly pushDevices?: PushDeviceRevoker;
   /**
@@ -634,6 +645,7 @@ export class IdentityService {
   readonly identityTrust: LoginIdentityTrust;
   private readonly verifier: EmailVerifier | undefined;
   private readonly pushDevices: PushDeviceRevoker | undefined;
+  private readonly logger: Logger | undefined;
 
   /** Validates the config and starts hashing the dummy password an unknown login verifies against, at the config's cost. */
   constructor(options: IdentityServiceOptions) {
@@ -679,6 +691,7 @@ export class IdentityService {
             random: size => this.random(size),
             permissions: () => this.routes.flatMap(route => route.permissions),
             requirePermission: (p, name) => this.require(p, name),
+            standing: user => this.standing(user),
             ...(options.accessLog ? { accessLog: options.accessLog } : {}),
           },
           options.oauth
@@ -690,6 +703,7 @@ export class IdentityService {
     this.identityTrust = confirmation === 'trusted' ? 'entered' : 'unverified';
     this.verifier = options.verifier;
     this.pushDevices = options.pushDevices;
+    this.logger = options.logger;
     this.directory = options.signIn?.directory
       ? userDirectory({ store: this.store, signIn: options.signIn, identityTrust: this.identityTrust, pushDevices: this.pushDevices, now: () => this.now() })
       : undefined;
@@ -785,6 +799,7 @@ export class IdentityService {
     // A user created before the channel identity table was, or whose login
     // changed, has their login's email identity written now (#815).
     await this.keepLoginIdentity(rec.user.id);
+    await this.claimConfirmed(rec.user.id);
     return this.issue(rec.user, transport);
   }
 
@@ -818,6 +833,7 @@ export class IdentityService {
     if (user.disabled) throw identityForbidden(DISABLED_MESSAGE);
     if (user.pending) throw pendingApproval();
     await this.keepLoginIdentity(user.id);
+    await this.claimConfirmed(user.id);
     return this.issue(user, travels);
   }
 
@@ -989,7 +1005,7 @@ export class IdentityService {
     const lastSeen = (session.lastSeenAt ?? session.createdAt).getTime();
     const idle = this.config.idleTimeoutSeconds * 1000;
     if (idle > 0 && now - lastSeen >= idle) throw unauthenticated(new Error('the session is idle'));
-    await this.requireTenantMembership(user.id);
+    const guest = await this.standing(user);
     const interval = this.config.touchIntervalSeconds * 1000;
     if (session.lastSeenAt === null || now - session.lastSeenAt.getTime() >= interval) {
       await this.store.touchSession(session.id, new Date(now), new Date(now - interval));
@@ -1005,6 +1021,7 @@ export class IdentityService {
       apiKeyId: '',
       transport,
       signedInAt: session.createdAt.getTime(),
+      ...(guest ? { guest: true } : {}),
     };
   }
 
@@ -1045,7 +1062,7 @@ export class IdentityService {
         throw unauthenticated(new Error('the client address is not allowed for this API key'));
       }
     }
-    await this.requireTenantMembership(user.id);
+    const guest = await this.standing(user);
     const interval = this.config.touchIntervalSeconds * 1000;
     if (key.lastUsedAt === null || now - key.lastUsedAt.getTime() >= interval) {
       await this.store.touchApiKey(key.id, new Date(now), new Date(now - interval));
@@ -1061,6 +1078,7 @@ export class IdentityService {
       sessionId: '',
       apiKeyId: key.id,
       transport: 'bearer',
+      ...(guest ? { guest: true } : {}),
     };
   }
 
@@ -1080,8 +1098,11 @@ export class IdentityService {
     });
     if (!caller) return null;
     if (caller.transport === 'cookie' && !this.crossOriginAllowed(request)) throw crossOrigin();
-    const user = await this.externalUsers.resolve(caller);
-    await this.requireTenantMembership(user.id);
+    const user = await this.externalUsers.signedIn(caller);
+    // The issuer vouches for the address it says it verified (#1360): at
+    // the first request of a sign-in, and once in a while after.
+    if (user.verifiedLogin !== undefined && user.signingIn) await this.claimInvitations(user.id, user.verifiedLogin);
+    const guest = await this.standing(user, user.verifiedLogin);
     return {
       id: user.id,
       login: user.login,
@@ -1092,15 +1113,54 @@ export class IdentityService {
       apiKeyId: '',
       transport: caller.transport,
       external: { claims: caller.claims, ...(caller.credential ? { credential: caller.credential } : {}) },
+      ...(guest ? { guest: true } : {}),
     };
   }
 
-  /** Enforces active @tenantMembers membership when a TenantContext is active (#923). */
-  private async requireTenantMembership(userId: string): Promise<void> {
+  /**
+   * Enforces active @tenantMembers membership when a TenantContext is active
+   * (#923), and answers whether the user is a guest there, or by their own
+   * row (#1360). Before it refuses someone whose address is confirmed, it
+   * claims the invitations the tenant has open for that address and looks
+   * once more. verified is the address the request's own issuer vouches for.
+   */
+  private async standing(user: { readonly id: string; readonly guest?: boolean }, verified?: string): Promise<boolean> {
     const tenant = currentTenant();
-    if (!tenant || !this.store.hasTenantMembers?.()) return;
-    const active = await this.store.isTenantMember!(tenant.tenantId, userId);
-    if (!active) throw identityForbidden('User is not an active member of this tenant');
+    if (!tenant || !this.store.hasTenantMembers?.()) return user.guest === true;
+    let membership = await membershipOf(this.store, tenant.tenantId, user.id);
+    if (!membership && (await this.claimConfirmed(user.id, verified, true)) > 0) membership = await membershipOf(this.store, tenant.tenantId, user.id);
+    // The answer is the same with an invitation waiting for an address
+    // nobody confirmed, and without one.
+    if (!membership) throw identityForbidden('User is not an active member of this tenant');
+    return user.guest === true || membership.guest;
+  }
+
+  /**
+   * Claims the open invitations of address for the user (#1360), in every
+   * tenant, and answers how many: claimInvitations over the service's store.
+   * The caller vouches for the address, which the person must have proven to
+   * hold. The service claims at its own sign-ins, so this is for a project
+   * that verifies an address some other way.
+   */
+  async claimInvitations(userId: string, address: string): Promise<number> {
+    return claimInvitations(this.store, userId, address, { now: this.now(), logger: this.logger });
+  }
+
+  /**
+   * Claims the invitations of the user's confirmed address: verified, or the
+   * login whose channel identity is verified. Nobody's sign-in fails by it.
+   */
+  private async claimConfirmed(userId: string, verified?: string, activeTenantOnly = false): Promise<number> {
+    const invitations = this.store.invitations?.();
+    if (!invitations) return 0;
+    let address = verified;
+    try {
+      address ??= await invitations.confirmedAddress(userId);
+    } catch (error) {
+      (this.logger ?? createLogger()).warn("a user's invitations could not be claimed", internalErrorFields(error));
+    }
+    if (address === undefined) return 0;
+    return claimInvitations(this.store, userId, address, { now: this.now(), activeTenantOnly, logger: this.logger });
   }
 
   /** Revokes the caller's session. An API key's principal has none to revoke and is 403 forbidden. */
@@ -1294,6 +1354,8 @@ export class IdentityService {
       f.add('code', 'invalid', 'code does not verify: it is wrong, spent or expired');
       f.throwIfAny();
     }
+    // The address is theirs now, and so is what was shared with it (#1360).
+    await this.claimConfirmed(p.id);
   }
 
   /** Refuses a caller the matcher does not give the administration permission name. */

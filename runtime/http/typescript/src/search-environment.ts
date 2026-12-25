@@ -2,7 +2,7 @@ import { reachesOf, rolesByName } from './access.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
 import { requestIdOf } from './envelope.js';
-import { audienceConditions, heldQuery, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
+import { heldQuery, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { postgresQuery, searchPlan } from './search-query.js';
 import { NoTenantError } from './tenancy.js';
@@ -18,6 +18,7 @@ import {
   type SearchOptions,
   type SearchRequest,
   type SearchableDefinition,
+  searchAudience,
 } from './search-tables.js';
 import { idKey, uuidFromDb, uuidToDb } from './uuid.js';
 
@@ -575,7 +576,20 @@ export async function searchEnvironment(
     if (entries.length === 0) return empty;
     conditions.push(`si.reach && ${param(entries)}::text[]`);
   }
-  conditions.push(...audienceConditions({ effective: 'si.audience', agents: 'si.agents' }, caller, args, args.length));
+  // Every row's table says what a null of its audience means (#1360).
+  conditions.push(
+    searchAudience(
+      [...tables].flatMap(([database, kept]) => [...kept].map(([name, definition]) => ({ table: { database, name }, definition }))),
+      among => {
+        const byDatabase = new Map<string, string[]>();
+        for (const { database, name } of among) byDatabase.set(database, [...(byDatabase.get(database) ?? []), name]);
+        return `(${[...byDatabase].map(([database, names]) => `(si.database = ${param(database)} AND si.source_table = ANY(${param(names)}::text[]))`).join(' OR ')})`;
+      },
+      {},
+      caller,
+      args
+    )
+  );
   if (request.scope !== undefined) conditions.push(`si.scope = ANY(${param(scopeForms(request.scope))}::text[])`);
   const ranked = await rankIndex(
     (index.orm as OrmShape).asSystem(),

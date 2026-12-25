@@ -46,6 +46,7 @@ import { partyPrincipal } from './parties.js';
 import type { QueueDefinition } from './queue-core.js';
 import type { QueueQueryable } from './queue-orm.js';
 import { SUBSCRIPTION_NOTIFY_CHANNEL, type SubscriptionHub } from './subscribe.js';
+import { withStanding } from './people.js';
 import { hasTeamMembers, teamsOf } from './teams.js';
 import { currentTenant, withTenant, type TenantContext } from './tenancy.js';
 
@@ -549,7 +550,8 @@ export class SqlMcpEventStore implements McpEventSet {
       const teams = await teamsOf(orm, [principal.subject]);
       if (teams.length > 0) principal = { ...principal, teams };
     }
-    return principal;
+    // Nobody is calling here to say whether the subscriber is a guest (#1360).
+    return orm ? withStanding(orm, principal) : principal;
   }
 
   /** Whether caller, as who, may see an occurrence about subject: authorizeSubject's answer, or the subject's row read through subjects (db, a transaction, when given) as who. */
@@ -881,6 +883,7 @@ function narrowSubscriber(recorded: Principal, current: Principal | null): Princ
     permissions: user ? intersectPermissions(recorded.permissions, current.permissions) : recorded.permissions,
     ...(current.grants !== undefined ? { grants: current.grants } : {}),
     ...(current.teams !== undefined ? { teams: current.teams } : {}),
+    ...(current.guest ? { guest: true } : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import type { OperationAuth, RequestContext } from './operation.js';
 import { forbidden, unauthorized } from './problem.js';
+import { SHARE_LINK_HEADER } from './share.js';
 
 /*
 The permission gate, with the semantics of the Go runtime's session
@@ -54,6 +55,22 @@ export interface Principal {
    */
   readonly teams?: readonly string[];
   /**
+   * Whether the principal is a guest (#1360): a person of outside, whom a row
+   * open to everyone leaves out and who sees what names them, a team of
+   * theirs, or what is public. An authenticator of a project's may set it,
+   * and the identity runtime reads it with the membership or the user; a
+   * runtime adds the flag and never takes it off. An agent run is one when
+   * whom it acts for is.
+   */
+  readonly guest?: boolean;
+  /**
+   * The share links resolved for this request (#1360), by their ids: an
+   * audience that names one of them admits the principal. shareLinkAuthenticator
+   * alone sets it, for one request; it is never taken from a client nor kept
+   * in a session, a job or an agent run.
+   */
+  readonly links?: readonly string[];
+  /**
    * The credential the call came with, for the access log (D114, D156): an
    * API key's, a grant's or an OAuth grant's id (#695); absent for a
    * session.
@@ -98,9 +115,11 @@ export function unwrapPrincipal(principal: Principal): Principal {
 /**
  * The kinds of principal (D156): a user, a party, an agent run, or a
  * runtime provider (D159), which acts as itself with the narrow role its
- * package declares (extensionPrincipal in ./providers).
+ * package declares (extensionPrincipal in ./providers). A link is a request
+ * that carries a share link and no other credential (#1360): its subject is
+ * the link's id, which everyone who holds the link shares.
  */
-export type PrincipalKind = 'user' | 'party' | 'agent' | 'extension';
+export type PrincipalKind = 'user' | 'party' | 'agent' | 'extension' | 'link';
 
 /**
  * Whom a principal acts for (D156): its kind and its subject. The engine's
@@ -130,11 +149,19 @@ export interface GrantReach {
  * none. One that sets `readsAuthorization` reads the Authorization header
  * itself and answers a malformed one with its own problem, so the Hono
  * adapter leaves the header to it: it does not run hono/bearer-auth, which
- * answers 400 to a malformed Bearer header, nor set ctx.bearerToken.
+ * answers 400 to a malformed Bearer header, nor set ctx.bearerToken. One
+ * that sets `resolvesShareLinks` (shareLinkAuthenticator, #1360) runs on a
+ * public route too, for a request that carries the Share-Link header.
  */
 export type Authenticator = ((ctx: RequestContext) => Promise<Principal | null>) & {
   readonly readsAuthorization?: boolean;
+  readonly resolvesShareLinks?: boolean;
 };
+
+/** Whether a request with headers carries a share link that authenticate resolves (#1360). */
+export function carriesShareLink(authenticate: Authenticator | undefined, headers: Headers): boolean {
+  return authenticate?.resolvesShareLinks === true && headers.has(SHARE_LINK_HEADER);
+}
 
 /**
  * The authenticator of a route the router does not mount (D152, D153,
@@ -142,10 +169,11 @@ export type Authenticator = ((ctx: RequestContext) => Promise<Principal | null>)
  * headers, its method and path, and its Bearer token as the Hono adapter
  * reads it. A route that is no operation has no operation spec, path
  * captures or request id of the router's, and an authenticator that reads
- * them reads them empty.
+ * them reads them empty. The build opened none of these routes to a share
+ * link, so a link with no other credential is no caller of theirs (#1360).
  */
 export function requestAuthenticator(authenticate: Authenticator): (request: Request) => Promise<Principal | null> {
-  return request => {
+  return async request => {
     const url = new URL(request.url);
     const header = request.headers.get('authorization') ?? '';
     const bearer = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
@@ -161,7 +189,8 @@ export function requestAuthenticator(authenticate: Authenticator): (request: Req
       signal: request.signal,
       ...(bearer !== '' && !authenticate.readsAuthorization ? { bearerToken: bearer } : {}),
     };
-    return authenticate(ctx as unknown as RequestContext);
+    const principal = await authenticate(ctx as unknown as RequestContext);
+    return principal?.kind === 'link' ? null : principal;
   };
 }
 
@@ -213,9 +242,16 @@ export function matchedPermissions(held: readonly string[], catalog: readonly st
   return matched;
 }
 
-/** Applies an operation's auth requirements to the established principal, throwing 401 or 403. */
+/**
+ * Applies an operation's auth requirements to the established principal,
+ * throwing 401 or 403. A share link with no other credential reaches an
+ * operation the build opened to links (auth.links, #1360) and is no caller
+ * of any other, whatever it asks.
+ */
 export function authorize(principal: Principal | null, auth: OperationAuth, matches: PermissionMatcher = hasAnyPermission): void {
-  if (auth.public || !auth.required) return;
+  if (auth.public) return;
+  if (principal?.kind === 'link' && auth.links !== true) throw unauthorized();
+  if (!auth.required) return;
   if (!principal) throw unauthorized();
   if (!matches(principal.permissions, auth.permissions)) throw forbidden();
 }

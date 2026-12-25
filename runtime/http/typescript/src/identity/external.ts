@@ -1,6 +1,7 @@
 import { NoTenantError, currentTenant, withSystemBypass } from '../tenancy.js';
 import type { DirectorySettings } from './directory.js';
 import { DISABLED_MESSAGE, identityForbidden, pendingApproval } from './errors.js';
+import { invitationAddress } from './invitationstore.js';
 import { isStoreError, type ExternalSubject, type ExternalUserRecord, type IdentityStore, type LoginIdentityTrust, type StoredUser } from './store.js';
 import type { Transport } from './token.js';
 
@@ -69,6 +70,16 @@ export interface ExternalUser {
   readonly name: string;
 }
 
+/** The user an ExternalCaller is, with what the service claims invitations and marks guests by (#1360). */
+export interface ExternalUserSignedIn extends ExternalUser {
+  /** The user's login, when it is the address the token's issuer says it verified (#1360): what an invitation may be claimed by. */
+  readonly verifiedLogin?: string;
+  /** Whether this is their first request, or their first since EXTERNAL_TOUCH_INTERVAL_SECONDS: the sign-in of a session the issuer keeps. */
+  readonly signingIn: boolean;
+  /** The user's row says they are a guest (#1360). */
+  readonly guest?: boolean;
+}
+
 export interface ExternalUsersOptions {
   readonly store: IdentityStore;
   readonly linkByEmail: boolean;
@@ -134,19 +145,34 @@ export class ExternalUsers {
    * directory wrote it.
    */
   async resolve(caller: ExternalCaller): Promise<ExternalUser> {
+    const { id, login, name } = await this.signedIn(caller);
+    return { id, login, name };
+  }
+
+  /** resolve, with whether this request signs the user in, by which verified address, and whether they are a guest. */
+  async signedIn(caller: ExternalCaller): Promise<ExternalUserSignedIn> {
     if (caller.client) throw identityForbidden(CLIENT_TOKEN);
     const now = this.now();
     const external: ExternalSubject = { issuer: caller.issuer, subject: caller.subject };
-    const { user, lastSeenAt } = (await this.find(external)) ?? (await this.signUp(caller, external, now));
+    const known = await this.find(external);
+    const { user, lastSeenAt } = known ?? (await this.signUp(caller, external, now));
     if (user.disabled) throw identityForbidden(DISABLED_MESSAGE);
     if (user.pending) throw pendingApproval();
     const interval = EXTERNAL_TOUCH_INTERVAL_SECONDS * 1000;
-    if (lastSeenAt === null || now.getTime() - lastSeenAt.getTime() >= interval) {
+    const stale = lastSeenAt === null || now.getTime() - lastSeenAt.getTime() >= interval;
+    if (stale) {
       await this.store.touchExternalIdentity!(external, now, new Date(now.getTime() - interval));
     }
-    if (this.directory) return { id: user.id, login: user.login, name: user.name };
-    const { login, name } = await this.update(user, caller, now);
-    return { id: user.id, login, name };
+    const { login, name } = this.directory ? user : await this.update(user, caller, now);
+    const verified = caller.emailVerified && caller.email !== undefined ? invitationAddress(caller.email) : undefined;
+    return {
+      id: user.id,
+      login,
+      name,
+      signingIn: stale || known === undefined,
+      ...(verified !== undefined && verified === invitationAddress(login) ? { verifiedLogin: verified } : {}),
+      ...(user.guest ? { guest: true } : {}),
+    };
   }
 
   private async find(external: ExternalSubject): Promise<ExternalUserRecord | undefined> {
@@ -164,7 +190,7 @@ export class ExternalUsers {
     if (caller.email === undefined) throw identityForbidden(FIRST_SIGN_IN_WITHOUT_EMAIL);
     let refusal: unknown;
     try {
-      return { user: await this.create(caller.email, caller.name ?? '', external, now), lastSeenAt: now };
+      return { user: await this.create(caller.email, caller.name ?? '', external, now, await this.invited(caller, now)), lastSeenAt: now };
     } catch (error) {
       if (isStoreError(error, 'invalid_login')) throw identityForbidden(FIRST_SIGN_IN_BAD_EMAIL);
       if (!isStoreError(error, 'login_taken') && !isStoreError(error, 'external_identity_taken')) throw error;
@@ -186,8 +212,18 @@ export class ExternalUsers {
     return linked;
   }
 
-  private async create(login: string, name: string, external: ExternalSubject, now: Date): Promise<StoredUser> {
-    const user = { login, name, passwordHash: '', at: now, identityTrust: this.identityTrust, external };
+  /**
+   * Whether the user a first sign-in creates is a guest (#1360): one whose
+   * verified address an invitation waits for, in a schema that marks guests
+   * by the user's row. With tenants the membership the claim writes says so.
+   */
+  private async invited(caller: ExternalCaller, now: Date): Promise<boolean> {
+    if (!caller.emailVerified || this.store.hasTenantMembers?.()) return false;
+    return ((await this.store.invitations?.()?.open(caller.email!, now)) ?? []).length > 0;
+  }
+
+  private async create(login: string, name: string, external: ExternalSubject, now: Date, guest: boolean): Promise<StoredUser> {
+    const user = { login, name, passwordHash: '', at: now, identityTrust: this.identityTrust, external, guest };
     try {
       return await this.store.createUser(user);
     } catch (error) {

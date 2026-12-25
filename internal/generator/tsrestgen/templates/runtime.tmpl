@@ -251,6 +251,16 @@ export function dispatchAgentMessage(deps: Deps, message: unknown): Promise<void
 export function notifyMessage(deps: Deps, message: unknown): Promise<void> {
   return deps.notifier.handle(message as NoticeWork);
 }
+{{- if .HasMentionQueues }}
+
+/**
+ * Has the notifier tell the people a message of {{ join .Deps.Routes.MentionQueues " or " }} names, whose id is id,
+ * that a row mentions them, those who may read it (#1348): what a worker of it runs.
+ */
+export function tellMentionedMessage(deps: Deps, message: unknown, id: string): Promise<void> {
+  return deps.notifier.mentioned(message as MentionsMessage, id);
+}
+{{- end }}
 
 /**
  * The prune a worker of {{ .Deps.Notifier.Dispatch }} runs beside its queue's, as it starts

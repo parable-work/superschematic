@@ -107,6 +107,18 @@ export interface StoredUser {
   readonly pending: boolean;
   /** The roles the user holds, by name: getUser and listUsers fill them in, other methods leave them empty. */
   readonly roles: readonly StoredRole[];
+  /**
+   * The user's row says they are a guest (#1360), by the field the User trait
+   * names; absent otherwise, and when the schema marks guests in its
+   * @tenantMembers table alone, which tenantMembership reads.
+   */
+  readonly guest?: boolean;
+}
+
+/** An active membership of a tenant (#1360). */
+export interface TenantMembership {
+  /** The member is a guest: not one of everyone, whom an audience names to be shown a row. */
+  readonly guest: boolean;
 }
 
 /** A user and the password hash they sign in with. */
@@ -192,6 +204,8 @@ export interface NewUser {
    * user's refuses external_identity_taken, and no user is created.
    */
   readonly external?: ExternalSubject;
+  /** Makes the user a guest (#1360), in a schema whose User trait names the field; no field, no guest. */
+  readonly guest?: boolean;
 }
 
 /** Who a person is to the OIDC issuer they sign in with (#1323): its iss and their sub there. */
@@ -246,6 +260,7 @@ export interface NewApiKeyRow {
 }
 
 import type { DirectoryStore } from './directorystore.js';
+import type { InvitationStore } from './invitationstore.js';
 import type { OAuthStore } from './oauthstore.js';
 
 /**
@@ -443,8 +458,42 @@ export interface IdentityStore {
   hasTenantMembers?(): boolean;
   /** Whether userId holds an active, non-revoked membership row in tenantId (#923). */
   isTenantMember?(tenantId: string, userId: string): Promise<boolean>;
+  /**
+   * userId's active, non-revoked membership of tenantId, and null without
+   * one (#1360). A store without it is asked isTenantMember, and its members
+   * are no guests: one whose schema marks guests must have it.
+   */
+  tenantMembership?(tenantId: string, userId: string): Promise<TenantMembership | null>;
+  /**
+   * The invitations a sign-in claims (#1360), over the same database;
+   * undefined when the descriptor names no @invitations table, or for a
+   * store that keeps none.
+   */
+  invitations?(): InvitationStore | undefined;
   /** Resolves a normalized request Host to a tenant key using the descriptor's @tenant table (#923). */
   resolveTenantByHost?(host: string): Promise<string | null>;
   /** Resolves a tenant key directly against the descriptor's @tenant table (#923). */
   resolveTenantByKey?(key: string): Promise<string | null>;
+}
+
+/** The isTenantMember that tenantMembership alone answers: the runtime's own stores'. */
+const answeredByMembership = new WeakSet<object>();
+
+/** Marks check as asking nothing that the store's tenantMembership does not. */
+export function answersMembership(check: NonNullable<IdentityStore['isTenantMember']>): void {
+  answeredByMembership.add(check);
+}
+
+/**
+ * userId's active membership of tenantId, from a store that may know no
+ * guests (#1360). isTenantMember still decides who is a member where a
+ * project has its own, over the runtime's store too: it may refuse one the
+ * table holds, or admit one it does not, who is no guest. tenantMembership
+ * then says only whether a member is a guest.
+ */
+export async function membershipOf(store: IdentityStore, tenantId: string, userId: string): Promise<TenantMembership | null> {
+  const check = store.isTenantMember;
+  if (store.tenantMembership && (!check || answeredByMembership.has(check))) return store.tenantMembership(tenantId, userId);
+  if (!(await check!.call(store, tenantId, userId))) return null;
+  return (await store.tenantMembership?.(tenantId, userId)) ?? { guest: false };
 }

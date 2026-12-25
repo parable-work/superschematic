@@ -14,6 +14,7 @@ import type { QueueDefinition } from './queue-core.js';
 import { enqueue, type QueueQueryable } from './queue-orm.js';
 import { Sha256 } from './sha256.js';
 import { databaseError, tableCreate, tableRead, tableUpdate, type TableOperation } from './table-routes.js';
+import { withStanding } from './people.js';
 import { hasTeamMembers, teamsOf } from './teams.js';
 import { NoTenantError, currentTenant, withSystemBypass } from './tenancy.js';
 import { BODY_NOT_MULTIPART, DATA_PART, mediaTypeOf, parseUploadFields } from './upload.js';
@@ -355,13 +356,13 @@ class ApiImports implements Imports {
     const { orm, permissionMatcher } = this.options;
     const teams = now.teams ?? (hasTeamMembers(orm) ? await teamsOf(orm, [caller.subject]) : undefined);
     const { teams: _teams, ...rest } = now;
-    const person: Principal = {
+    const person = await withStanding(orm, {
       ...rest,
       subject: caller.subject,
       kind: 'user',
       permissions: intersectPermissions(caller.permissions, now.permissions),
       ...(teams && teams.length > 0 ? { teams } : {}),
-    };
+    });
     if (plan.permissions.length > 0 && !(permissionMatcher ?? hasAnyPermission)(person.permissions, plan.permissions)) {
       throw new ImportStop('permission_lost', 'The person who started the import may no longer import');
     }

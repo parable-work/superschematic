@@ -1,6 +1,7 @@
 import type { Bucket, ContentBucket } from './bucket.js';
 import type { RequestContext } from './operation.js';
-import { HttpProblem, internal, notFound } from './problem.js';
+import { HttpProblem, forbidden, internal, notFound } from './problem.js';
+import { calledOrm } from './orm.js';
 import { uuidValue } from './uuid.js';
 
 /*
@@ -29,7 +30,9 @@ A refusal of the declaration's rules (the runtime's RowFeatureError) is
 the 422 problem of its code and details: table_not_allowed, too_many,
 invalid, media_type, too_large, row_full, not_pending, expired,
 not_uploaded, mismatch, not_ready and the rest; and the repositories'
-NotFoundError the 404. Any other error is the server's own.
+NotFoundError the 404. The people a row's documents mention (#1348) are read
+by a caller who may edit the row: one who only reads it is the 403 of the
+repositories' AccessRefusedError. Any other error is the server's own.
 
 It imports nothing from pg or the repositories, so the main entry stays
 free of them: it takes the repositories as a value, by the shape of what
@@ -49,7 +52,8 @@ export type RowFeatureOperationName =
   | 'download'
   | 'captionAttachment'
   | 'fileAttachment'
-  | 'removeAttachment';
+  | 'removeAttachment'
+  | 'mentions';
 
 /** A row feature operation as the generated router carries it: the table, its key's path parameter and the operation. */
 export interface RowFeatureOperation {
@@ -97,6 +101,9 @@ interface RowFeatureOrm {
   };
 }
 
+/** The key the repositories hold the read of a row's mentions under (orm.ts), whichever copy of the runtime opened them. */
+const ORM_MENTIONS = Symbol.for('superschematic.orm.mentions');
+
 type Values = Readonly<Record<string, unknown>>;
 
 /** The members of the route's body, an object the input type's parser read; nulls stand for absent members. */
@@ -142,9 +149,8 @@ export async function rowFeatureOperation(
   // The repositories as the route's principal, explicitly, so the reads
   // keep to the caller and the writes record them whichever copy of the
   // runtime the repositories were opened with, as a table operation's do
-  // (orm.as): a principal whose subject is no UUID reads as no one.
-  const acting = ctx.principal && uuidValue(ctx.principal.subject) !== undefined ? ctx.principal : null;
-  const repositories = (orm as { as(principal: unknown): RowFeatureOrm }).as(acting);
+  // (calledOrm): a principal whose subject is no UUID stamps no write.
+  const repositories = calledOrm(orm, ctx.principal ?? null) as RowFeatureOrm;
   const row: RowRefShape = { table: operation.type, key: keyOf(operation, request) };
   const body = bodyOf(request);
   const references = () => {
@@ -196,6 +202,11 @@ export async function rowFeatureOperation(
       case 'removeAttachment':
         await attachments().detach(await file());
         return true;
+      case 'mentions': {
+        const mentions = (repositories as { [ORM_MENTIONS]?: (type: string, key: string) => Promise<unknown> })[ORM_MENTIONS];
+        if (!mentions) throw new Error(`row feature operation: the repositories read no mentions, which ${operation.type}'s mentions runs through`);
+        return await mentions.call(repositories, operation.type, row.key);
+      }
     }
   } catch (error) {
     throw problemOf(operation, error);
@@ -209,6 +220,7 @@ function problemOf(operation: RowFeatureOperation, error: unknown): unknown {
   if (error === null || typeof error !== 'object') return error;
   const { name, code, message, details } = error as { name?: unknown; code?: unknown; message?: unknown; details?: unknown };
   if (name === 'NotFoundError') return notFound(typeof message === 'string' && message !== '' ? message : `${operation.type} not found`, { cause: error });
+  if (name === 'AccessRefusedError') return forbidden(typeof message === 'string' ? message : undefined, { cause: error });
   if (name === 'RowFeatureError' && typeof code === 'string') {
     const status = code === 'attachment_processing' ? 409 : 422;
     return new HttpProblem(status, typeof message === 'string' ? message : code, {
