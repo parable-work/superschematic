@@ -528,7 +528,7 @@ func TestGKECronJobNativeSidecarAndSettings(t *testing.T) {
 				{
 					Of: ir.DeployableRef{Service: &maint, Job: "IngestionLedgerSweep"},
 					Values: map[string]any{
-						"command":                    []any{"/usr/local/bin/parable-ingestion", "converge-plans"},
+						"command":                    []any{"/usr/local/bin/acme-ingestion", "converge-plans"},
 						"args":                       []any{"--retention-days", "90"},
 						"concurrencyPolicy":          "Forbid",
 						"activeDeadlineSeconds":      900,
@@ -606,7 +606,7 @@ func TestGKECronJobNativeSidecarAndSettings(t *testing.T) {
 		t.Fatalf("CronJob containers len = %d, want 1 (cloud-sql-proxy must be native initContainer sidecar)", len(containers))
 	}
 	mainC := containers[0].(map[string]any)
-	if fmt.Sprint(mainC["command"]) != "[/usr/local/bin/parable-ingestion converge-plans]" {
+	if fmt.Sprint(mainC["command"]) != "[/usr/local/bin/acme-ingestion converge-plans]" {
 		t.Fatalf("command = %v", mainC["command"])
 	}
 	if fmt.Sprint(mainC["args"]) != "[--retention-days 90]" {
@@ -704,7 +704,7 @@ func TestGKEInClusterProviderAndExactPathTimeout(t *testing.T) {
 				Of: ir.DeployableRef{Service: &api},
 				Values: map[string]any{
 					"hostname":          "app.staging.acme.example",
-					"exactPaths":        []any{"/api/auth/login", "/api/parable/realtime"},
+					"exactPaths":        []any{"/api/auth/login", "/api/acme/realtime"},
 					"pathPrefixes":      []any{"/api/v1"},
 					"backendTimeoutSec": 3600,
 				},
@@ -746,7 +746,7 @@ func TestGKEInClusterProviderAndExactPathTimeout(t *testing.T) {
 	m1 := matches[1].(map[string]any)["path"].(map[string]any)
 	m2 := matches[2].(map[string]any)["path"].(map[string]any)
 	if m0["type"] != "Exact" || m0["value"] != "/api/auth/login" ||
-		m1["type"] != "Exact" || m1["value"] != "/api/parable/realtime" ||
+		m1["type"] != "Exact" || m1["value"] != "/api/acme/realtime" ||
 		m2["type"] != "PathPrefix" || m2["value"] != "/api/v1" {
 		t.Fatalf("unexpected matches: %v", matches)
 	}
