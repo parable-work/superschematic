@@ -306,13 +306,13 @@ func TestClaimAtSignIn(t *testing.T) {
 		edit, far := c.invite(home, 2, "Page", inherits, "edit"), c.invite(other, 2, "Page", elsewhere, "edit")
 		noted := c.invite(home, 2, "Note", note, "read")
 		dead := map[string]string{
-			"of a row that is gone":     c.invite(home, 2, "Page", gone, "read"),
-			"of a row in the trash":     c.invite(home, 2, "Page", trashed, "read"),
-			"of a type nobody shares":   c.invite(home, 2, "Person", user, "read"),
-			"of a level there is not":   c.invite(home, 2, "Note", quiet, "comment"),
-			"of another address":        c.invite(home, 3, "Page", listed, "edit"),
-			"that ended":                c.invite(home, 2, "Page", c.page(home, "named", "ended"), "edit"),
-			"that was revoked":          c.invite(home, 2, "Page", c.page(home, "named", "revoked"), "edit"),
+			"of a row that is gone":   c.invite(home, 2, "Page", gone, "read"),
+			"of a row in the trash":   c.invite(home, 2, "Page", trashed, "read"),
+			"of a type nobody shares": c.invite(home, 2, "Person", user, "read"),
+			"of a level there is not": c.invite(home, 2, "Note", quiet, "comment"),
+			"of another address":      c.invite(home, 3, "Page", listed, "edit"),
+			"that ended":              c.invite(home, 2, "Page", c.page(home, "named", "ended"), "edit"),
+			"that was revoked":        c.invite(home, 2, "Page", c.page(home, "named", "revoked"), "edit"),
 		}
 		c.exec("UPDATE invitation SET ends_at = '2026-01-02T00:00:00.000Z' WHERE id = '" + dead["that ended"] + "'")
 		c.exec("UPDATE invitation SET revoked_at = '2026-01-02T00:00:00.000Z' WHERE id = '" + dead["that was revoked"] + "'")

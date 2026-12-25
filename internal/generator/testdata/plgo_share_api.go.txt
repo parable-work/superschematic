@@ -605,7 +605,8 @@ func TestShareLinkOperations(t *testing.T) {
 			t.Errorf("a list holds a token or its hash: %s", listed.body)
 		}
 	}
-	// A link whose row refuses the audience it needs is not left behind.
+	// A link or an invitation whose private row refuses to open is not left
+	// behind.
 	refused := s.page("refused", "private", nil)
 	if os.Getenv("PLGO_DIALECT") == "sqlite" {
 		s.exec("CREATE TRIGGER plgo_refused BEFORE UPDATE ON page WHEN OLD.title = 'refused' BEGIN SELECT RAISE(ABORT, 'refused'); END")
@@ -613,11 +614,17 @@ func TestShareLinkOperations(t *testing.T) {
 		s.exec("CREATE FUNCTION plgo_refused() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql")
 		s.exec("CREATE TRIGGER plgo_refused BEFORE UPDATE ON page FOR EACH ROW WHEN (OLD.title = 'refused') EXECUTE FUNCTION plgo_refused()")
 	}
-	if got := s.do(as{user: owner}, "POST", path(refused), obj{"level": "read"}); got.status < 400 || strings.Contains(string(got.body), "link_") {
-		t.Errorf("a link of a row that refuses it: %d %s", got.status, got.body)
-	}
-	if rows := s.want(200, "", as{user: owner}, "GET", path(refused), nil).data(t).([]any); len(rows) != 0 {
-		t.Errorf("a refused link is left behind: %v", rows)
+	invited := "/page/" + refused + "/invitations"
+	for _, one := range []struct {
+		path string
+		body obj
+	}{{path(refused), obj{"level": "read"}}, {path(refused), obj{"level": "edit"}}, {invited, obj{"email": "x@example.com", "level": "read"}}} {
+		if got := s.do(as{user: owner}, "POST", one.path, one.body); got.status < 400 || strings.Contains(string(got.body), "link_") {
+			t.Errorf("%v of a row that refuses it: %d %s", one, got.status, got.body)
+		}
+		if rows := s.want(200, "", as{user: owner}, "GET", one.path, nil).data(t).([]any); len(rows) != 0 {
+			t.Errorf("a refused %v is left behind: %v", one, rows)
+		}
 	}
 	// A private row closes its links until its audience changes again.
 	id := s.page("closed", "named", nil)

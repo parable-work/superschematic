@@ -395,7 +395,7 @@ func (r *{{ .Name }}) sharedChange(ctx context.Context, key string, change shari
 	if change.Opens {
 		// The whole of every list, whoever it named before (#1360).
 		sharedAudience(&update.Audience, "named")
-		if change.Field != "" && len(change.Remove) > 0 {
+		if len(change.Remove) > 0 {
 			return errors.New("orm: a private row that opens has nobody to take out of a list")
 		}
 {{- range .Table.Levels }}
