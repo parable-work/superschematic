@@ -12,7 +12,7 @@ import { attachSqliteSubscriptions, behaviorSignalHook, createSubscriptionHub, n
 import { createNotifier, indexSearch, notifierRoutes, searchRoutes, shareLinkAuthenticator } from '@superschematic/http-runtime/d1';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { claimsOver, openSqlite, workerQueueOf } from '@superschematic/http-runtime/sqlite';
-import { runWorkers, type WorkerQueue } from '@superschematic/http-runtime/worker';
+import { runWorkers } from '@superschematic/http-runtime/worker';
 import { buildRouter, pageTimersQueues } from '@schemas/wiki-api-api';
 import type { ContactEmail, IdentityUUID } from '@schemas/wiki-db-types';
 import { createOrm } from '@schemas/wiki-db-types/orm/sqlite';
@@ -65,12 +65,8 @@ export async function startWiki(options: { file: string; port: number }): Promis
     await indexSearch(orm, message);
   });
   const notifier = createNotifier({ orm, dispatch: noticeWorkQueue });
-  const mentioned = claimsOver(db, pageMentionsQueue);
-  const mentions: WorkerQueue = {
-    ...workerQueueOf(mentioned, async () => {}),
-    // The notifier takes the message's id too, so that one handled twice tells once.
-    claim: async (n, lease) => (await mentioned.claim(n, lease)).map(({ message, ...claim }) => ({ ...claim, handle: () => notifier.mentioned(message, claim.id) })),
-  };
+  // The notifier takes the message's id too, so that one handled twice tells once.
+  const mentions = workerQueueOf(claimsOver(db, pageMentionsQueue), (message, id) => notifier.mentioned(message, id));
   const worker = runWorkers([indexing, mentions, notifier.workerQueue(db), ...pageTimersQueues(db, orm)], { signal: stopping.signal, idleMs: 200 });
 
   const app = new Hono();

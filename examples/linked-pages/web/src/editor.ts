@@ -29,14 +29,14 @@ export interface OpenPageOptions {
 export async function openPage({ wiki, id, place, editable = true, onOpen, onChange, onUnread, onGone }: OpenPageOptions) {
   let binding: RichTextBinding | undefined;
   let closed = false;
-  const draft = wiki.sdk.page.collaborative;
-  const row = {
-    ...bindCollaborativeRow(draft, id),
+  const draft = bindCollaborativeRow(wiki.sdk.page.collaborative, id);
+  const row: typeof draft = {
+    ...draft,
     // The answer of an edit names the people it mentions who may not read the page.
-    async applyUpdate(update: Parameters<typeof draft.applyUpdate>[1]) {
-      const done = await draft.applyUpdate(id, update);
+    async applyUpdate(update) {
+      const done = await draft.applyUpdate(update);
       if (done.mentionsUnread?.length) onUnread?.();
-      return done as never;
+      return done;
     },
   };
   const session = createCollaborativeSession(row, {
