@@ -23,6 +23,9 @@ pub struct Store {
 }
 
 impl Store {
+    /// The file has one writer at a time.
+    pub const WRITERS_WAIT: bool = false;
+
     pub async fn open() -> Self {
         Self::holding(include_str!("../../create.sql")).await
     }
@@ -85,7 +88,7 @@ impl Store {
         Implementations::new(handlers, Arc::clone(&self.db), tenancy)
     }
 
-    fn tables(&self) -> Tables {
+    pub fn tables(&self) -> Tables {
         api::database_types::orm::sqlite::tables(Arc::clone(&self.db))
     }
 

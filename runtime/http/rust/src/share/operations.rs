@@ -172,6 +172,13 @@ impl Sharing {
         request: &ShareRequest,
     ) -> Result<Value, ApiError> {
         let store = &self.store;
+        // Asked before the token is looked at, and before a subject that is
+        // no user's id is refused as nobody's: a list names people, and whom
+        // an agent's run acts for did not choose it (#1360).
+        let person = |caller: &Principal| caller.kind == PrincipalKind::User || caller.is_link();
+        if operation.operation == ShareOp::AcceptLink && !principal.is_none_or(person) {
+            return Err(ApiError::forbidden("Only a person accepts a share link"));
+        }
         let caller = SignedIn::of(principal)?;
         let of = OfTable::new(store.definition()?, operation)?;
         let tenant = store.tenant_to_set(tenant)?;
@@ -555,21 +562,23 @@ impl<'w, 't> Work<'w, 't> {
         Ok(())
     }
 
-    /// Opens the row to whom the caller shares it with: `added`, the id of a
-    /// link and the list it goes in, or nobody yet. A private row becomes
-    /// `named` with every list emptied in the same update (#1360): its lists
-    /// had no effect, and whom they still name is not let back in because
+    /// Opens the row to whom the caller shares it with by `given`, the id of
+    /// a new link or of the invitation, which goes in the list `added` where
+    /// it goes in one. A private row becomes `named` with every list emptied
+    /// in the same update (#1360), and what was given of it before is
+    /// revoked: none of it had an effect, and nobody is let back in because
     /// the row is shared with somebody else.
     async fn open_to(
         &self,
         key: &Value,
         audience: &str,
-        added: Option<(&str, Value)>,
+        given: &Value,
+        added: Option<&str>,
     ) -> Result<(), Error> {
         if audience != "private" {
             return match added {
-                Some((field, id)) => {
-                    self.write_list(self.as_caller()?, key, field, json!({ "add": [id] }))
+                Some(field) => {
+                    self.write_list(self.as_caller()?, key, field, json!({ "add": [given] }))
                         .await
                 }
                 None => Ok(()),
@@ -582,13 +591,42 @@ impl<'w, 't> Work<'w, 't> {
         for level in &self.of.target.levels {
             update.insert(level.field.clone(), json!([]));
         }
-        if let Some((field, id)) = added {
-            update.insert(field.to_owned(), json!([id]));
+        if let Some(field) = added {
+            update.insert(field.to_owned(), json!([given]));
         }
         self.as_caller()?
             .table(&self.of.table.name)?
             .update_one(key, &update, &WriteOptions::default())
             .await?;
+        self.revoke_all_but(key, given).await
+    }
+
+    /// Revokes the row's links and its open invitations, but `given`.
+    async fn revoke_all_but(&self, key: &Value, given: &Value) -> Result<(), Error> {
+        let Some(share) = &self.of.definition.share else {
+            return Ok(());
+        };
+        let links = share.links.as_ref().map(|links| (&links.type_name, false));
+        let invitations = share
+            .invitations
+            .as_ref()
+            .map(|invitations| (&invitations.type_name, true));
+        let revoked = Values::from_iter([(
+            "revokedAt".to_owned(),
+            json!(rfc3339_millis(SystemTime::now())),
+        )]);
+        for (kept, accepts) in links.into_iter().chain(invitations) {
+            let mut open = of_row(self.of, key);
+            open.insert("id".to_owned(), json!({ "ne": given }));
+            open.insert("revokedAt".to_owned(), json!({ "isNull": true }));
+            if accepts {
+                open.insert("acceptedAt".to_owned(), json!({ "isNull": true }));
+            }
+            self.as_system()?
+                .table(kept)?
+                .update_many(Some(&open), &revoked)
+                .await?;
+        }
         Ok(())
     }
 
@@ -614,12 +652,9 @@ impl<'w, 't> Work<'w, 't> {
             .await?;
         // An `edit` link opens nothing by itself: whoever accepts it is
         // named in its place.
-        let added = self
-            .of
-            .list_of(level)
-            .filter(|_| level != "edit")
-            .map(|field| (field, link.get("id").cloned().unwrap_or(Value::Null)));
-        self.open_to(key, audience, added).await?;
+        let added = self.of.list_of(level).filter(|_| level != "edit");
+        let id = link.get("id").unwrap_or(&Value::Null);
+        self.open_to(key, audience, id, added).await?;
         Ok(json!({ "link": view(Kept::Links, &link), "token": token }))
     }
 
@@ -676,11 +711,9 @@ impl<'w, 't> Work<'w, 't> {
     /// link gives the right to this one write, so nothing asks whether the
     /// caller may share the row, and nothing else is left out. It never
     /// changes an audience: a row its owner made private is closed to its
-    /// links until the owner shares it again (#1360).
+    /// links until the owner shares it again (#1360). The owner has every
+    /// right to it already, so theirs changes nothing.
     async fn accept(&self, request: &ShareRequest) -> Result<Value, ApiError> {
-        if self.caller.principal.kind != PrincipalKind::User {
-            return Err(ApiError::forbidden("Only a person accepts a link"));
-        }
         let token = request.text("token").unwrap_or_default();
         let find = || async {
             Ok::<_, Error>(
@@ -698,14 +731,11 @@ impl<'w, 't> Work<'w, 't> {
         let link = find().await?.ok_or_else(link_ended)?;
         // Held, the row's links are not revoked meanwhile, and one that was
         // since it was read opens nothing.
-        self.hold(&link.target_id)
-            .await?
-            .filter(|audience| audience != "private")
-            .ok_or_else(link_ended)?;
+        let audience = self.hold(&link.target_id).await?.ok_or_else(link_ended)?;
         let link = find().await?.ok_or_else(link_ended)?;
-        if link.level == "edit" {
+        let closed = audience == "private";
+        if closed || link.level == "edit" {
             let key = Value::String(link.target_id.clone());
-            let field = self.of.list_of("edit").ok_or_else(link_ended)?;
             let repositories = || -> Result<_, Error> {
                 let mut repositories = self
                     .as_system()?
@@ -721,19 +751,25 @@ impl<'w, 't> Work<'w, 't> {
                 .get_one(&key)
                 .await?;
             let owner = self.of.member(&self.of.target.owner)?;
-            let named = row.get(owner).is_some_and(|id| self.is_caller(id))
-                || row
+            let owns = row.get(owner).is_some_and(|id| self.is_caller(id));
+            if closed && !owns {
+                return Err(link_ended());
+            }
+            if !owns {
+                let field = self.of.list_of("edit").ok_or_else(link_ended)?;
+                let named = row
                     .get(field)
                     .and_then(Value::as_array)
                     .is_some_and(|ids| ids.iter().any(|id| self.is_caller(id)));
-            if !named {
-                self.write_list(
-                    repositories()?,
-                    &key,
-                    field,
-                    json!({ "add": [self.caller.subject()] }),
-                )
-                .await?;
+                if !named {
+                    self.write_list(
+                        repositories()?,
+                        &key,
+                        field,
+                        json!({ "add": [self.caller.subject()] }),
+                    )
+                    .await?;
+                }
             }
         }
         Ok(json!({
@@ -792,7 +828,8 @@ impl<'w, 't> Work<'w, 't> {
                 invitations.create_one(&written).await?
             }
         };
-        self.open_to(key, audience, None).await?;
+        let id = invitation.get("id").unwrap_or(&Value::Null);
+        self.open_to(key, audience, id, None).await?;
         Ok(view(Kept::Invitations, &invitation))
     }
 

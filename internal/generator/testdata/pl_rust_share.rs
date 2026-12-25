@@ -634,6 +634,59 @@ async fn every_caller_reads_what_the_audiences_say() {
     .await;
 }
 
+/// How many rows that point at a page a reader does not see is said to the
+/// owner of a page that is not everyone's, and to nobody else (#1360).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_of_a_restricted_page_is_told_what_is_hidden() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        // Two pages of somebody else's that nobody but they read, and one
+        // the owner reads, point at each page.
+        for n in [1, 2] {
+            let sql = format!(
+                "INSERT INTO page (tenant_id, id, title, created_by, audience) VALUES ('{}', '{}', 'theirs', '{}', 'private')",
+                id("0", 1),
+                id("6", n),
+                id("a", 70)
+            );
+            world.store.exec(&sql).await;
+        }
+        let shown = Pages::key("public");
+        for audience in ["everyone", "private", "named", "inherit"] {
+            for from in [id("6", 1), id("6", 2), shown.clone()] {
+                let to = Pages::key(audience);
+                let sql = format!(
+                    "INSERT INTO page_references (tenant_id, page_id, target_table, target_key) VALUES ('{}', '{from}', 'Page', '{to}')",
+                    id("0", 1)
+                );
+                world.store.exec(&sql).await;
+            }
+        }
+        let reader = Caller::person("a reader", &id("a", 32));
+        let guest = Caller::guest("a guest who edits", &id("a", 34));
+        let owner_as_guest = Caller::guest("the owner, a guest", &id("a", 20));
+        for (audience, caller, hidden) in [
+            ("named", &pages.owner, Some(2)),
+            ("private", &pages.owner, Some(2)),
+            ("inherit", &pages.owner, Some(2)),
+            // Everyone's is not restricted for a member, and is for a guest.
+            ("everyone", &pages.owner, None),
+            ("everyone", &owner_as_guest, Some(2)),
+            ("named", &reader, None),
+            ("named", &guest, None),
+            ("everyone", &reader, None),
+        ] {
+            let path = format!("/api/page/{}/backlinks", Pages::key(audience));
+            let got = world.ask(caller, "GET", &path, None).await;
+            let name = &caller.name;
+            assert_eq!(got.status, 200, "{audience}: {name}: {}", got.text);
+            assert_eq!(texts(&got.data()["items"], "key"), [wire(&shown)], "{audience}: {name}");
+            assert_eq!(got.data()["hidden"].as_u64(), hidden, "{audience}: {name}: {}", got.text);
+        }
+    })
+    .await;
+}
+
 /// The same over a table with links alone, one with neither, and the pages as
 /// a table with public rows alone would hold them.
 #[tokio::test(flavor = "multi_thread")]
@@ -1107,6 +1160,17 @@ async fn a_links_life() {
             let guest = Caller::guest("a guest", &id("a", 41));
             assert_eq!(world.holding(&token, "POST", path, accept(&token)).await.code(), "sign_in_required");
             assert_eq!(world.ask(&Caller::nobody(), "POST", path, accept(&token)).await.status, 401);
+            // Only a person accepts, whomever an agent's run acts for and
+            // whatever it sends.
+            for agent in [guest.clone().agent(&id("d", 1)), pages.owner.clone().agent(&id("d", 1)), guest.clone().agent("a run")] {
+                for sent in [token.as_str(), "nonsense"] {
+                    let got = world.ask(&agent, "POST", path, accept(sent)).await;
+                    assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "forbidden"), "{}: {}", agent.name, got.text);
+                }
+            }
+            for list in ["audience_named", "audience_comment", "audience_edit"] {
+                assert!(!world.page(&key, list).await.contains(&id("a", 41)), "{audience}: a run accepted for the guest");
+            }
             for times in 1..=2 {
                 let got = world.ask(&guest, "POST", path, accept(&token)).await;
                 assert_eq!(got.status, 200, "{audience}: accepting {times}: {}", got.text);
@@ -1153,6 +1217,19 @@ async fn a_private_page_is_closed() {
         let key = Pages::key("named");
         let (page, share) = (format!("/api/pages/{key}"), format!("/api/page/{key}"));
         let accept = |token: &str| Some(json!({ "token": token }));
+        let open = || async {
+            let sql = "SELECT CAST((SELECT COUNT(*) FROM share_link WHERE revoked_at IS NULL) + (SELECT COUNT(*) FROM invitation WHERE revoked_at IS NULL AND accepted_at IS NULL) AS TEXT)";
+            world.text(sql).await.unwrap()
+        };
+        // Those of another page, and an accepted invitation of this one, are
+        // never touched.
+        let other = Pages::key("everyone");
+        let (_, elsewhere) = world.made(&pages, &other, "read").await;
+        let there = Some(json!({ "level": "read", "email": "other@example.com" }));
+        assert_eq!(world.ask(&pages.owner, "POST", &format!("/api/page/{other}/invitations"), there).await.status, 200);
+        let taken = Some(json!({ "level": "read", "email": "taken@example.com" }));
+        assert_eq!(world.ask(&pages.owner, "POST", &format!("{share}/invitations"), taken).await.status, 200);
+        world.store.exec("UPDATE invitation SET accepted_at = '2020-01-01T00:00:00.000Z' WHERE email = 'taken@example.com'").await;
         let bo = Caller::person("bo", &id("a", 61));
         let cy = Caller::guest("cy", &id("a", 62));
         // Every list names bo.
@@ -1167,6 +1244,11 @@ async fn a_private_page_is_closed() {
             assert_eq!(world.ask(&bo, "GET", &page, None).await.status, 200, "shared with bo");
             let (_, edit) = world.made(&pages, &key, "edit").await;
             let (read_link, read) = world.made(&pages, &key, "read").await;
+            let (_, comment) = world.made(&pages, &key, "comment").await;
+            let before = json!({ "level": "edit", "email": "before@example.com" });
+            let before = world.ask(&pages.owner, "POST", &format!("{share}/invitations"), Some(before)).await;
+            assert_eq!(before.status, 200, "{}", before.text);
+            let before_id = before.data()["id"].clone();
             let version = || async { world.page(&key, "_version").await.parse::<i64>().unwrap() };
             let shared = version().await;
             assert_eq!(world.ask(&pages.owner, "PATCH", &page, close()).await.status, 200);
@@ -1176,9 +1258,14 @@ async fn a_private_page_is_closed() {
 
             // Neither a link from before nor who holds it opens anything.
             let before = (world.page(&key, "_version").await, lists().await);
-            for (who, token) in [(&cy, &edit), (&cy, &read), (&bo, &edit), (&pages.owner, &edit)] {
+            for (who, token) in [(&cy, &edit), (&cy, &read), (&bo, &edit), (&bo, &comment)] {
                 let got = world.ask(who, "POST", "/api/page/links/accept", accept(token)).await;
                 assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{}: {}", who.name, got.text);
+            }
+            // The owner's own changes nothing either, and says so.
+            for token in [&edit, &read] {
+                let got = world.ask(&pages.owner, "POST", "/api/page/links/accept", accept(token)).await;
+                assert_eq!(got.status, 200, "{}", got.text);
             }
             assert_eq!(world.page(&key, "audience").await, "private");
             assert_eq!((world.page(&key, "_version").await, lists().await), before, "nothing is written");
@@ -1206,11 +1293,37 @@ async fn a_private_page_is_closed() {
             assert_eq!(world.page(&key, "updated_by").await, id("a", 20));
             assert!(lists().await.iter().all(|list| !list.contains(&id("a", 61))), "{how} {level}: every list is emptied");
             assert_eq!(world.ask(&bo, "GET", &page, None).await.status, 404, "{how} {level}: bo is not back");
+            // What was given of the page before is revoked, and what opened
+            // it is not; the other page's two stay.
+            assert_eq!(open().await, "3", "{how} {level}");
+            let kept = world.ask(&pages.owner, "GET", &format!("{share}/invitations"), None).await.data();
+            let kept = kept.as_array().unwrap().iter().find(|kept| kept["id"] == before_id).unwrap();
+            assert!(kept["revokedAt"].is_string(), "{how} {level}: the invitation from before: {kept}");
+            for token in [&edit, &read, &comment] {
+                for who in [&cy, &pages.owner] {
+                    let got = world.ask(who, "POST", "/api/page/links/accept", accept(token)).await;
+                    assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{}: {}", who.name, got.text);
+                }
+                assert_eq!(world.holding(token, "GET", &page, None).await.code(), "link_ended");
+            }
+            assert_eq!(world.holding(&elsewhere, "GET", &format!("/api/pages/{other}"), None).await.status, 200);
             if how == "links" && level != "edit" {
                 let token = got.data()["token"].as_str().unwrap().to_owned();
                 assert_eq!(world.holding(&token, "GET", &page, None).await.status, 200, "{level}: the new link reads it");
             }
         }
+        // An invitation to an address that has one is the one that stays.
+        let twice = |level: &str| Some(json!({ "level": level, "email": "twice@example.com" }));
+        let first = world.ask(&pages.owner, "POST", &format!("{share}/invitations"), twice("read")).await.data()["id"].clone();
+        assert_eq!(world.ask(&pages.owner, "PATCH", &page, close()).await.status, 200);
+        let again = world.ask(&pages.owner, "POST", &format!("{share}/invitations"), twice("comment")).await.data();
+        assert_eq!((&again["id"], &again["revokedAt"]), (&first, &Value::Null), "{again}");
+        assert_eq!(open().await, "3");
+        // The owner who says themselves who may read revokes nothing.
+        world.store.exec(&set("private")).await;
+        let named = Some(json!({ "audience": "named" }));
+        assert_eq!(world.ask(&pages.owner, "PATCH", &page, named).await.status, 200);
+        assert_eq!(open().await, "3");
         // The owner who accepts their own link is not put in a list.
         let (_, edit) = world.made(&pages, &key, "edit").await;
         let before = (world.page(&key, "_version").await, lists().await);

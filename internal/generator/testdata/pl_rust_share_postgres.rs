@@ -32,6 +32,9 @@ async fn connect(config: &tokio_postgres::Config) -> tokio_postgres::Client {
 }
 
 impl Store {
+    /// Two transactions may write at once, and wait for each other.
+    pub const WRITERS_WAIT: bool = true;
+
     pub async fn open() -> Self {
         Self::holding(include_str!("../../create.sql")).await
     }
@@ -111,7 +114,7 @@ impl Store {
         Implementations::new(handlers, self.db.clone(), tenancy)
     }
 
-    fn tables(&self) -> Tables {
+    pub fn tables(&self) -> Tables {
         api::database_types::orm::postgres::tables(self.db.clone())
     }
 

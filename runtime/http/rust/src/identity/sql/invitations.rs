@@ -237,6 +237,10 @@ impl SqlStore {
     /// takes none, or its row is gone, in the trash or private. A private row
     /// is closed until its owner shares it again (#1360), and the invitation
     /// stays open.
+    ///
+    /// The row is held first, as an operation that revokes its invitations
+    /// holds it, so neither waits for the other; the invitation is read
+    /// again once it is.
     async fn held_invitation_in<'d>(
         &self,
         q: &mut dyn Run,
@@ -267,15 +271,13 @@ impl SqlStore {
             query.push_str(&format!(" AND {} = ?", quote(column)));
             args.push(tenant.as_str().into());
         }
-        let rows = q.rows(&self.sql(&format!("{query}{lock}")), &args).await?;
+        let of = args;
+        let rows = q.rows(&self.sql(&query), &of).await?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        let (target_type, target_id, level) = (text(row, 0)?, text(row, 1)?, text(row, 2)?);
+        let (target_type, target_id) = (text(row, 0)?, text(row, 1)?);
         let Some(target) = invitation.targets.get(&target_type) else {
-            return Ok(None);
-        };
-        let Some(list) = target.levels.iter().find(|held| held.level == level) else {
             return Ok(None);
         };
         // A tenant's row under an invitation of none could be any tenant's.
@@ -289,17 +291,31 @@ impl SqlStore {
             Some(column) => format!(" AND {} IS NULL", quote(column)),
             None => String::new(),
         };
-        let query = format!(
+        let row_held = format!(
             "SELECT 1 FROM {} WHERE {condition}{alive} AND {} <> 'private'{lock}",
             quote(&target.table),
             quote(&target.audience)
         );
-        let rows = q.rows(&self.sql(&query), &args).await?;
-        Ok((!rows.is_empty()).then_some(Held {
-            target,
-            target_id,
-            list: &list.column,
-        }))
+        if q.rows(&self.sql(&row_held), &args).await?.is_empty() {
+            return Ok(None);
+        }
+        let rows = q.rows(&self.sql(&format!("{query}{lock}")), &of).await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        if text(row, 0)? != target_type || text(row, 1)? != target_id {
+            return Ok(None);
+        }
+        let level = text(row, 2)?;
+        Ok(target
+            .levels
+            .iter()
+            .find(|held| held.level == level)
+            .map(|list| Held {
+                target,
+                target_id,
+                list: &list.column,
+            }))
     }
 
     /// Whether the user is an active member of `tenant` once somebody with
