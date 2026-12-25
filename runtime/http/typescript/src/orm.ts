@@ -2469,6 +2469,24 @@ export async function requireSharing(repository: object, id: unknown): Promise<v
   await check.call(repository, id);
 }
 
+/** The key a repository holds holdRow's lock under, which no table's member takes. */
+const REPOSITORY_HOLD = Symbol.for('superschematic.orm.repositoryHold');
+
+/**
+ * Locks the row of repository, a transaction's, whose key is id, until the
+ * transaction ends. Whoever writes a row's links and invitations holds the
+ * row first (#1360), so that two of them wait for each other in one order.
+ * SQLite has one writer at a time, and D1 no transaction to hold it in:
+ * there it does nothing. No package entry exports it.
+ *
+ * @internal
+ */
+export async function holdRow(repository: object, id: unknown): Promise<void> {
+  const hold = (repository as { [REPOSITORY_HOLD]?: (id: unknown) => Promise<void> })[REPOSITORY_HOLD];
+  if (!hold) throw new TypeError('holdRow: not a repository the runtime opened');
+  await hold.call(repository, id);
+}
+
 /**
  * The key an ORM and a transaction hold the read of a row's mentions under
  * (#1348), which the main entry's route runs (rowfeature-routes.ts) whichever
@@ -3259,6 +3277,20 @@ class TableRepository implements PlainRepository<Values> {
     if (this.sees === ALL || sharing === undefined || this.sharesAny(sharing, this.caller())) return;
     if (await this.holdsValues(id, {}, [], sharing.owner)) return;
     throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
+  }
+
+  /** Locks the row whose key is id, on Postgres (holdRow). */
+  async [REPOSITORY_HOLD](id: unknown): Promise<void> {
+    if (this.orm.dialect === 'sqlite') return;
+    const key = this.keyColumn();
+    const args: unknown[] = [this.encode(id, key, 'key')];
+    let text = `SELECT 1 FROM ${this.def.table} WHERE ${key.column} = ${fill(this.clauses.placeholder, 1)}`;
+    const tenant = this.resolveTenantForReadOrModify();
+    if (tenant) {
+      args.push(tenant.tenantId);
+      text += this.tenantAndSql(args.length);
+    }
+    await run(this.runner, `${text} FOR UPDATE`, args);
   }
 
   /** Holds the caller to seeing the row whose key is id, and to being one who may edit it (#1348). */
