@@ -1098,7 +1098,7 @@ async fn a_links_life() {
                 assert_eq!(world.ask(&pages.owner, "PATCH", &format!("/api/pages/{key}"), reset).await.status, 200);
             }
             let (link, token) = world.made(&pages, &key, "edit").await;
-            assert_eq!(world.page(&key, "audience").await, audience, "an edit link leaves the audience");
+            assert_eq!(world.page(&key, "audience").await, named, "{audience}: after an edit link");
             for list in ["audience_named", "audience_comment", "audience_edit"] {
                 assert!(!world.page(&key, list).await.contains(&link), "{audience}: an edit link is in no list");
             }
@@ -1143,6 +1143,98 @@ async fn a_links_life() {
     .await;
 }
 
+/// A page its owner made private is closed to whoever its lists and links
+/// name, until the owner shares it again, and then to all but whom it is
+/// shared with (#1360).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_page_is_closed() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        let key = Pages::key("named");
+        let (page, share) = (format!("/api/pages/{key}"), format!("/api/page/{key}"));
+        let accept = |token: &str| Some(json!({ "token": token }));
+        let bo = Caller::person("bo", &id("a", 61));
+        let cy = Caller::guest("cy", &id("a", 62));
+        // Every list names bo.
+        let set = |audience: &str| {
+            let ids = Store::list(&[id("a", 61)]);
+            format!("UPDATE page SET audience = '{audience}', audience_named = {ids}, audience_comment = {ids}, audience_edit = {ids} WHERE id = '{key}'")
+        };
+        let close = || Some(json!({ "audience": "private" }));
+        let lists = || async { [world.page(&key, "audience_named").await, world.page(&key, "audience_comment").await, world.page(&key, "audience_edit").await] };
+        for (how, level) in [("links", "read"), ("links", "comment"), ("links", "edit"), ("invitations", "read"), ("invitations", "edit")] {
+            world.store.exec(&set("named")).await;
+            assert_eq!(world.ask(&bo, "GET", &page, None).await.status, 200, "shared with bo");
+            let (_, edit) = world.made(&pages, &key, "edit").await;
+            let (read_link, read) = world.made(&pages, &key, "read").await;
+            let version = || async { world.page(&key, "_version").await.parse::<i64>().unwrap() };
+            let shared = version().await;
+            assert_eq!(world.ask(&pages.owner, "PATCH", &page, close()).await.status, 200);
+            // What one write of an audience adds to the version: on SQLite
+            // the trigger that resolves it counts too.
+            let one_write = version().await - shared;
+
+            // Neither a link from before nor who holds it opens anything.
+            let before = (world.page(&key, "_version").await, lists().await);
+            for (who, token) in [(&cy, &edit), (&cy, &read), (&bo, &edit), (&pages.owner, &edit)] {
+                let got = world.ask(who, "POST", "/api/page/links/accept", accept(token)).await;
+                assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{}: {}", who.name, got.text);
+            }
+            assert_eq!(world.page(&key, "audience").await, "private");
+            assert_eq!((world.page(&key, "_version").await, lists().await), before, "nothing is written");
+            for who in [&bo, &cy] {
+                assert_eq!(world.ask(who, "GET", &page, None).await.status, 404, "{} reads nothing", who.name);
+            }
+            assert_eq!(world.holding(&read, "GET", &page, None).await.status, 404);
+
+            // Revoked, a link leaves the list, and the page stays closed.
+            let revoke = format!("{share}/links/{read_link}/revoke");
+            assert_eq!(world.ask(&pages.owner, "POST", &revoke, Some(json!({}))).await.status, 200);
+            assert!(!world.page(&key, "audience_named").await.contains(&read_link));
+            assert_eq!(world.page(&key, "audience").await, "private");
+
+            // The owner shares the page again, in one write of it.
+            let closed = version().await;
+            let body = match how {
+                "links" => json!({ "level": level }),
+                _ => json!({ "level": level, "email": format!("{level}@example.com") }),
+            };
+            let got = world.ask(&pages.owner, "POST", &format!("{share}/{how}"), Some(body)).await;
+            assert_eq!(got.status, 200, "{how} {level}: {}", got.text);
+            assert_eq!(world.page(&key, "audience").await, "named", "{how} {level}");
+            assert!((1..=one_write).contains(&(version().await - closed)), "{how} {level}: one write");
+            assert_eq!(world.page(&key, "updated_by").await, id("a", 20));
+            assert!(lists().await.iter().all(|list| !list.contains(&id("a", 61))), "{how} {level}: every list is emptied");
+            assert_eq!(world.ask(&bo, "GET", &page, None).await.status, 404, "{how} {level}: bo is not back");
+            if how == "links" && level != "edit" {
+                let token = got.data()["token"].as_str().unwrap().to_owned();
+                assert_eq!(world.holding(&token, "GET", &page, None).await.status, 200, "{level}: the new link reads it");
+            }
+        }
+        // The owner who accepts their own link is not put in a list.
+        let (_, edit) = world.made(&pages, &key, "edit").await;
+        let before = (world.page(&key, "_version").await, lists().await);
+        assert_eq!(world.ask(&pages.owner, "POST", "/api/page/links/accept", accept(&edit)).await.status, 200);
+        assert_eq!((world.page(&key, "_version").await, lists().await), before);
+
+        // A page that refuses the write keeps no link and no invitation.
+        world.store.exec(&set("private")).await;
+        let kept = || async {
+            let sql = "SELECT CAST((SELECT COUNT(*) FROM share_link) + (SELECT COUNT(*) FROM invitation) AS TEXT)";
+            world.text(sql).await
+        };
+        let before = kept().await;
+        world.store.refuse_changes().await;
+        for (path, body) in [("links", json!({ "level": "edit" })), ("invitations", json!({ "level": "read", "email": "new@example.com" }))] {
+            let got = world.ask(&pages.owner, "POST", &format!("{share}/{path}"), Some(body)).await;
+            assert_ne!(got.status, 200, "{path}: {}", got.text);
+        }
+        assert_eq!(kept().await, before);
+        assert_eq!(world.page(&key, "audience").await, "private");
+    })
+    .await;
+}
+
 /// An invitation says nothing of whether its address has an account, and an
 /// address holds one open invitation to a page (section 14.6).
 #[tokio::test(flavor = "multi_thread")]
@@ -1164,7 +1256,8 @@ async fn an_invitations_life() {
             shapes.push(said);
         }
         assert_eq!(shapes[0], shapes[1], "an address with an account answers as one without");
-        assert_eq!(world.page(&key, "audience").await, "private", "an invitation writes no list");
+        assert_eq!(world.page(&key, "audience").await, "named", "an invitation opens a private page");
+        assert_eq!(world.page(&key, "effective_audience").await.matches('-').count(), 4, "to its owner alone, so far");
         let again = world.ask(&pages.owner, "POST", &path, invite(" Known@Example.COM", "edit")).await;
         assert_eq!(again.status, 200, "{}", again.text);
         assert_eq!(again.data()["level"], "edit");

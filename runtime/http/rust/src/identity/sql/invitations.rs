@@ -234,7 +234,9 @@ impl SqlStore {
 
     /// Reads the invitation again and its row, and holds both: none when it
     /// is no longer open or of the address, names a table or a level that
-    /// takes none, or its row is gone or in the trash.
+    /// takes none, or its row is gone, in the trash or private. A private row
+    /// is closed until its owner shares it again (#1360), and the invitation
+    /// stays open.
     async fn held_invitation_in<'d>(
         &self,
         q: &mut dyn Run,
@@ -288,8 +290,9 @@ impl SqlStore {
             None => String::new(),
         };
         let query = format!(
-            "SELECT 1 FROM {} WHERE {condition}{alive}{lock}",
-            quote(&target.table)
+            "SELECT 1 FROM {} WHERE {condition}{alive} AND {} <> 'private'{lock}",
+            quote(&target.table),
+            quote(&target.audience)
         );
         let rows = q.rows(&self.sql(&query), &args).await?;
         Ok((!rows.is_empty()).then_some(Held {
@@ -351,9 +354,8 @@ impl SqlStore {
         Ok(!rows.is_empty())
     }
 
-    /// Adds the user to the row's list, once, and makes a private row one
-    /// that is read by whom it names. A row that names them already stays
-    /// as it is.
+    /// Adds the user to the row's list, once, and leaves its audience. A row
+    /// that names them already stays as it is.
     async fn name_in_list_in(
         &self,
         q: &mut dyn Run,
@@ -362,7 +364,7 @@ impl SqlStore {
         user: &str,
     ) -> Result<(), StoreError> {
         let target = held.target;
-        let (list, audience) = (quote(held.list), quote(&target.audience));
+        let list = quote(held.list);
         let (names, added, now) = match self.dialect {
             Dialect::Postgres => (
                 format!("COALESCE(CAST(? AS UUID) = ANY({list}), FALSE)"),
@@ -375,12 +377,7 @@ impl SqlStore {
                 "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
             ),
         };
-        let mut sets = vec![
-            format!("{list} = CASE WHEN {names} THEN {list} ELSE {added} END"),
-            format!(
-                "{audience} = CASE WHEN {audience} = 'private' THEN 'named' ELSE {audience} END"
-            ),
-        ];
+        let mut sets = vec![format!("{list} = {added}")];
         if let Some(version) = target.version.as_deref().map(quote) {
             sets.push(format!("{version} = {version} + 1"));
         }
@@ -389,11 +386,11 @@ impl SqlStore {
         }
         let (condition, of) = of_target(target, &held.target_id, open);
         let query = format!(
-            "UPDATE {} SET {} WHERE {condition} AND ({audience} = 'private' OR NOT {names})",
+            "UPDATE {} SET {} WHERE {condition} AND NOT {names}",
             quote(&target.table),
             sets.join(", ")
         );
-        let mut args: Vec<SqlValue> = vec![user.into(), user.into()];
+        let mut args: Vec<SqlValue> = vec![user.into()];
         args.extend(of);
         args.push(user.into());
         q.run(&self.sql(&query), &args).await.map(drop)

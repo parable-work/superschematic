@@ -313,21 +313,21 @@ async fn each_moment_claims() {
         // A sign-in of a user whose login is verified, in no tenant.
         let ana = door.user(ANA).await;
         door.trust(&ana, "verified").await;
-        let private = door.page(1, 1, "private").await;
-        let first = door.invite(1, 1, &private, ANA, "comment", "").await;
-        let version = door.version(&private).await;
+        let page = door.page(1, 1, "named").await;
+        let first = door.invite(1, 1, &page, ANA, "comment", "").await;
+        let version = door.version(&page).await;
         let token = door.login("Ana@Acme.test").await.unwrap();
         assert_eq!(door.accepted(&first).await, ana);
         assert_eq!(door.memberships(&ana).await, [('1', true, true)]);
-        assert_eq!(door.column(&private, "audience").await, "named", "a private page is read by whom it names");
-        assert!(door.column(&private, "audience_comment").await.contains(&ana));
-        assert!(!door.column(&private, "audience_edit").await.contains(&ana));
-        assert!(!door.column(&private, "audience_named").await.contains(&ana));
-        assert!(door.column(&private, "effective_audience").await.contains(&ana), "a trigger resolves the audience");
-        assert!(door.column(&private, "effective_comment").await.contains(&ana));
-        assert!(!door.column(&private, "effective_edit").await.contains(&ana));
-        assert!(door.version(&private).await > version);
-        assert!(!door.column(&private, "updated_at").await.is_empty());
+        assert_eq!(door.column(&page, "audience").await, "named");
+        assert!(door.column(&page, "audience_comment").await.contains(&ana));
+        assert!(!door.column(&page, "audience_edit").await.contains(&ana));
+        assert!(!door.column(&page, "audience_named").await.contains(&ana));
+        assert!(door.column(&page, "effective_audience").await.contains(&ana), "a trigger resolves the audience");
+        assert!(door.column(&page, "effective_comment").await.contains(&ana));
+        assert!(!door.column(&page, "effective_edit").await.contains(&ana));
+        assert!(door.version(&page).await > version);
+        assert!(!door.column(&page, "updated_at").await.is_empty());
         let asked = door.ask(&token, Some(1)).await.unwrap();
         assert!(asked.guest && asked.to_principal().guest);
         assert!(IdentityPrincipal::from_principal(&asked.to_principal()).unwrap().guest);
@@ -347,7 +347,7 @@ async fn each_moment_claims() {
 
         // A code that verifies the address.
         let bo = door.user("bo@acme.test").await;
-        let page = door.page(4, 1, "private").await;
+        let page = door.page(4, 1, "named").await;
         let invited = door.invite(4, 1, &page, "bo@acme.test", "read", "").await;
         let token = door.login("bo@acme.test").await.unwrap();
         assert_eq!(door.accepted(&invited).await, "");
@@ -359,12 +359,12 @@ async fn each_moment_claims() {
 
         // An issuer's first sign-in, and a later one once it is due.
         let cy = "cy@acme.test";
-        let page = door.page(5, 1, "private").await;
+        let page = door.page(5, 1, "named").await;
         let invited = door.invite(5, 1, &page, cy, "edit", "").await;
         let asked = door.issued("cy", cy, true, Some(1)).await.unwrap();
         assert!(asked.guest);
         assert_eq!(door.accepted(&invited).await, hyphenated(&asked));
-        let page = door.page(6, 2, "private").await;
+        let page = door.page(6, 2, "named").await;
         let invited = door.invite(6, 2, &page, cy, "edit", "").await;
         door.issued("cy", cy, true, Some(1)).await.unwrap();
         assert_eq!(door.accepted(&invited).await, "", "the same sign-in goes on");
@@ -372,7 +372,7 @@ async fn each_moment_claims() {
         door.issued("cy", cy, true, Some(1)).await.unwrap();
         assert_eq!(door.accepted(&invited).await, hyphenated(&asked));
         // And one whose check of a membership fails before it is due again.
-        let page = door.page(7, 3, "private").await;
+        let page = door.page(7, 3, "named").await;
         let invited = door.invite(7, 3, &page, cy, "edit", "").await;
         assert!(door.issued("cy", cy, true, Some(3)).await.unwrap().guest);
         assert_eq!(door.accepted(&invited).await, hyphenated(&asked));
@@ -386,7 +386,7 @@ async fn each_moment_claims() {
 async fn an_unconfirmed_address_claims_nothing() {
     over(true, |door| async move {
         let ana = door.user(ANA).await;
-        let page = door.page(1, 1, "private").await;
+        let page = door.page(1, 1, "named").await;
         let token = door.login(ANA).await.unwrap();
         let refused = door.ask(&token, Some(1)).await.unwrap_err();
         assert_eq!((refused.status.as_u16(), refused.code.as_ref()), (403, "forbidden"));
@@ -442,23 +442,23 @@ async fn a_claim_leaves_what_it_may_not_touch() {
         door.trust(&ana, "verified").await;
         door.member(&ana, 1, "").await;
         door.member(&ana, 2, "revoked_at=CURRENT_TIMESTAMP").await;
-        let members = door.page(1, 1, "private").await;
+        let members = door.page(1, 1, "named").await;
         let taken = door.invite(1, 1, &members, ANA, "read", "").await;
-        let ended = door.page(2, 2, "private").await;
+        let ended = door.page(2, 2, "named").await;
         let left = door.invite(2, 2, &ended, ANA, "read", "").await;
-        let trashed = door.page(3, 1, "private").await;
+        let trashed = door.page(3, 1, "named").await;
         door.store.exec(&format!("UPDATE page SET deleted_at = CURRENT_TIMESTAMP WHERE id = '{trashed}'")).await;
         let mut open = vec![door.invite(3, 1, &trashed, ANA, "read", "").await];
         open.push(door.invite(4, 1, &id("5", 99), ANA, "read", "").await);
         // Another tenant's page, which this tenant's invitation names.
-        let elsewhere = door.page(5, 3, "private").await;
+        let elsewhere = door.page(5, 3, "named").await;
         open.push(door.invite(5, 1, &elsewhere, ANA, "read", "").await);
-        let page = door.page(6, 1, "private").await;
+        let page = door.page(6, 1, "named").await;
         open.push(door.invite(6, 1, &page, ANA, "read", "ends_at='2020-01-01T00:00:00Z'").await);
         door.store.exec(&format!("UPDATE invitation SET revoked_at = CURRENT_TIMESTAMP WHERE id = '{}'", open[3])).await;
         open.push(door.invite(7, 1, &page, ANA, "read", "revoked_at=CURRENT_TIMESTAMP").await);
         open.push(door.invite(8, 1, &page, ANA, "own", "").await);
-        let later = door.page(9, 1, "private").await;
+        let later = door.page(9, 1, "named").await;
         let taken_too = door.invite(9, 1, &later, ANA, "read", "ends_at='2099-01-01T00:00:00Z'").await;
 
         let token = door.login(ANA).await.unwrap();
@@ -473,7 +473,7 @@ async fn a_claim_leaves_what_it_may_not_touch() {
             assert_eq!(door.accepted(invitation).await, "", "{at}");
         }
         for key in [&ended, &trashed, &elsewhere, &page] {
-            assert_eq!(door.column(key, "audience").await, "private");
+            assert_eq!(door.column(key, "audience").await, "named");
             assert!(!door.column(key, "audience_named").await.contains(&ana));
         }
 
@@ -504,7 +504,7 @@ async fn a_claim_that_fails_is_tried_again() {
     over(true, |door| async move {
         let ana = door.user(ANA).await;
         door.trust(&ana, "verified").await;
-        let page = door.page(1, 1, "private").await;
+        let page = door.page(1, 1, "named").await;
         let invited = door.invite(1, 1, &page, ANA, "read", "").await;
         door.store.refuse_changes().await;
         door.login(ANA).await.unwrap();
@@ -520,7 +520,7 @@ async fn two_sign_ins_claim_once() {
     over(true, |door| async move {
         let ana = door.user(ANA).await;
         door.trust(&ana, "verified").await;
-        let page = door.page(1, 1, "private").await;
+        let page = door.page(1, 1, "named").await;
         for (n, level) in ["read", "edit"].into_iter().enumerate() {
             let other = door.page(n + 2, 1, "named").await;
             door.invite(n + 2, 1, &other, ANA, level, "").await;
@@ -582,7 +582,7 @@ async fn a_guest_of_one_tenant_and_a_member_of_another() {
 #[tokio::test(flavor = "multi_thread")]
 async fn guests_without_tenants() {
     over(false, |door| async move {
-        let page = door.page(1, 0, "private").await;
+        let page = door.page(1, 0, "named").await;
         let invited = door.invite(1, 0, &page, "cy@acme.test", "comment", "").await;
         let cy = door.issued("cy", "cy@acme.test", true, None).await.unwrap();
         assert!(cy.guest);
@@ -604,4 +604,47 @@ async fn guests_without_tenants() {
         assert!(door.ask(&token, None).await.unwrap().guest);
     })
     .await;
+}
+
+/// A page its owner made private is closed to the invitations it had, and to
+/// whom its lists still name, until the owner shares it again (#1360).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_page_claims_nothing() {
+    for tenants in [true, false] {
+        over(tenants, move |door| async move {
+            let tenant = usize::from(tenants);
+            let ana = door.user(ANA).await;
+            door.trust(&ana, "verified").await;
+            let bo = id("a", 2);
+            let page = door.page(1, tenant, "named").await;
+            let lists = format!("audience_named = {0}, audience_comment = {0}, audience_edit = {0}", Store::list(std::slice::from_ref(&bo)));
+            door.store.exec(&format!("UPDATE page SET {lists} WHERE id = '{page}'")).await;
+            assert!(door.column(&page, "effective_audience").await.contains(&bo));
+            let invited = door.invite(1, tenant, &page, ANA, "edit", "").await;
+            door.store.exec(&format!("UPDATE page SET audience = 'private' WHERE id = '{page}'")).await;
+            let version = door.version(&page).await;
+            let token = door.login(ANA).await.unwrap();
+            if tenants {
+                assert_eq!(door.ask(&token, Some(1)).await.unwrap_err().status, 403);
+                assert_eq!(door.memberships(&ana).await, [], "nobody becomes a guest by a closed page");
+            }
+            assert_eq!(door.accepted(&invited).await, "", "the invitation stays open");
+            assert_eq!(door.column(&page, "audience").await, "private");
+            assert_eq!(door.version(&page).await, version);
+            for column in ["effective_audience", "effective_comment", "effective_edit"] {
+                let read = door.column(&page, column).await;
+                assert!(!read.contains(&ana) && !read.contains(&bo), "{column}: {read}");
+            }
+            // The owner shares it again, and the next sign-in claims it.
+            let none = Store::list(&[]);
+            door.store
+                .exec(&format!("UPDATE page SET audience = 'named', audience_named = {none}, audience_comment = {none}, audience_edit = {none} WHERE id = '{page}'"))
+                .await;
+            door.login(ANA).await.unwrap();
+            assert_eq!(door.accepted(&invited).await, ana);
+            let read = door.column(&page, "effective_audience").await;
+            assert!(read.contains(&ana) && !read.contains(&bo), "{read}");
+        })
+        .await;
+    }
 }

@@ -450,7 +450,7 @@ impl<'w, 't> Work<'w, 't> {
         match self.of.operation.operation {
             ShareOp::CreateLink => self.create(&key, &audience, request).await,
             ShareOp::RevokeLink => self.revoke_link(&key, request).await,
-            ShareOp::Invite => self.invite(&key, request).await,
+            ShareOp::Invite => self.invite(&key, &audience, request).await,
             ShareOp::RevokeInvitation => self.revoke_invitation(&key, request).await,
             ShareOp::AcceptLink | ShareOp::ListLinks | ShareOp::ListInvitations => Err(
                 ApiError::internal("share operation: a list runs in no transaction of its own"),
@@ -536,22 +536,56 @@ impl<'w, 't> Work<'w, 't> {
             })
     }
 
-    /// Writes the row's list: `change` of the list `field`, which takes a
-    /// private row's audience to `named` with it when it adds somebody.
+    /// Writes the row's list: `change` of the list `field`.
     async fn write_list(
         &self,
         repositories: StoreRepositories<'w, PoolTransaction<'t>>,
         key: &Value,
         field: &str,
         change: Value,
-        opens: Option<&str>,
     ) -> Result<(), Error> {
-        let mut update = Values::from_iter([(field.to_owned(), change)]);
-        if opens == Some("private") {
-            let audience = self.of.member(&self.of.target.audience)?;
-            update.insert(audience.to_owned(), json!("named"));
-        }
         repositories
+            .table(&self.of.table.name)?
+            .update_one(
+                key,
+                &Values::from_iter([(field.to_owned(), change)]),
+                &WriteOptions::default(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Opens the row to whom the caller shares it with: `added`, the id of a
+    /// link and the list it goes in, or nobody yet. A private row becomes
+    /// `named` with every list emptied in the same update (#1360): its lists
+    /// had no effect, and whom they still name is not let back in because
+    /// the row is shared with somebody else.
+    async fn open_to(
+        &self,
+        key: &Value,
+        audience: &str,
+        added: Option<(&str, Value)>,
+    ) -> Result<(), Error> {
+        if audience != "private" {
+            return match added {
+                Some((field, id)) => {
+                    self.write_list(self.as_caller()?, key, field, json!({ "add": [id] }))
+                        .await
+                }
+                None => Ok(()),
+            };
+        }
+        let mut update = Values::from_iter([(
+            self.of.member(&self.of.target.audience)?.to_owned(),
+            json!("named"),
+        )]);
+        for level in &self.of.target.levels {
+            update.insert(level.field.clone(), json!([]));
+        }
+        if let Some((field, id)) = added {
+            update.insert(field.to_owned(), json!([id]));
+        }
+        self.as_caller()?
             .table(&self.of.table.name)?
             .update_one(key, &update, &WriteOptions::default())
             .await?;
@@ -580,17 +614,12 @@ impl<'w, 't> Work<'w, 't> {
             .await?;
         // An `edit` link opens nothing by itself: whoever accepts it is
         // named in its place.
-        if let (Some(field), true) = (self.of.list_of(level), level != "edit") {
-            let id = link.get("id").cloned().unwrap_or(Value::Null);
-            self.write_list(
-                self.as_caller()?,
-                key,
-                field,
-                json!({ "add": [id] }),
-                Some(audience),
-            )
-            .await?;
-        }
+        let added = self
+            .of
+            .list_of(level)
+            .filter(|_| level != "edit")
+            .map(|field| (field, link.get("id").cloned().unwrap_or(Value::Null)));
+        self.open_to(key, audience, added).await?;
         Ok(json!({ "link": view(Kept::Links, &link), "token": token }))
     }
 
@@ -637,21 +666,17 @@ impl<'w, 't> Work<'w, 't> {
             .unwrap_or_default();
         if let (Some(field), true) = (self.of.list_of(level), level != "edit") {
             let id = link.get("id").cloned().unwrap_or(Value::Null);
-            self.write_list(
-                self.as_caller()?,
-                key,
-                field,
-                json!({ "remove": [id] }),
-                None,
-            )
-            .await?;
+            self.write_list(self.as_caller()?, key, field, json!({ "remove": [id] }))
+                .await?;
         }
         Ok(view(Kept::Links, &revoked))
     }
 
     /// Takes the caller into the list of the row its token's link opens. The
     /// link gives the right to this one write, so nothing asks whether the
-    /// caller may share the row, and nothing else is left out.
+    /// caller may share the row, and nothing else is left out. It never
+    /// changes an audience: a row its owner made private is closed to its
+    /// links until the owner shares it again (#1360).
     async fn accept(&self, request: &ShareRequest) -> Result<Value, ApiError> {
         if self.caller.principal.kind != PrincipalKind::User {
             return Err(ApiError::forbidden("Only a person accepts a link"));
@@ -673,7 +698,10 @@ impl<'w, 't> Work<'w, 't> {
         let link = find().await?.ok_or_else(link_ended)?;
         // Held, the row's links are not revoked meanwhile, and one that was
         // since it was read opens nothing.
-        let audience = self.hold(&link.target_id).await?.ok_or_else(link_ended)?;
+        self.hold(&link.target_id)
+            .await?
+            .filter(|audience| audience != "private")
+            .ok_or_else(link_ended)?;
         let link = find().await?.ok_or_else(link_ended)?;
         if link.level == "edit" {
             let key = Value::String(link.target_id.clone());
@@ -692,17 +720,18 @@ impl<'w, 't> Work<'w, 't> {
                 .table(&self.of.table.name)?
                 .get_one(&key)
                 .await?;
-            let named = row
-                .get(field)
-                .and_then(Value::as_array)
-                .is_some_and(|ids| ids.iter().any(|id| self.is_caller(id)));
-            if !named || audience == "private" {
+            let owner = self.of.member(&self.of.target.owner)?;
+            let named = row.get(owner).is_some_and(|id| self.is_caller(id))
+                || row
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|id| self.is_caller(id)));
+            if !named {
                 self.write_list(
                     repositories()?,
                     &key,
                     field,
                     json!({ "add": [self.caller.subject()] }),
-                    Some(&audience),
                 )
                 .await?;
             }
@@ -721,7 +750,12 @@ impl<'w, 't> Work<'w, 't> {
     /// Invites an address, or changes its open invitation to the row. The
     /// answer is the same whether the address is anybody's: nothing here
     /// looks.
-    async fn invite(&self, key: &Value, request: &ShareRequest) -> Result<Value, ApiError> {
+    async fn invite(
+        &self,
+        key: &Value,
+        audience: &str,
+        request: &ShareRequest,
+    ) -> Result<Value, ApiError> {
         let level = self.level(request)?;
         let ends_at = ends_at(request)?;
         let email = request
@@ -758,6 +792,7 @@ impl<'w, 't> Work<'w, 't> {
                 invitations.create_one(&written).await?
             }
         };
+        self.open_to(key, audience, None).await?;
         Ok(view(Kept::Invitations, &invitation))
     }
 
