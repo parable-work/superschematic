@@ -88,7 +88,7 @@ func TestPlBuildShareRoundTrip(t *testing.T) {
 
 func plBuildImports(schema *ir.Schema) {
 	for i := range schema.Imports {
-		schema.Imports[i].Types = []string{"Board", "Page"}
+		schema.Imports[i].Types = []string{"Board", "Note", "Page"}
 	}
 }
 
