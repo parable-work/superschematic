@@ -55,6 +55,10 @@ type DeployOptions struct {
 	// which the manifest records.
 	Services map[string]string
 
+	// Provenance records the source repository, commit, release version, and
+	// imported bundle pins applied by this deploy.
+	Provenance *DeployProvenance
+
 	// Gate is the hazards the deploy refuses unless acknowledged.
 	Gate Gate
 
@@ -221,7 +225,7 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 		return nil, err
 	}
 	d := &deploy{session: s, opts: o, now: now, req: req, images: images.images, contexts: images.contexts, sites: sites, bundles: pins, plans: plans, pending: pending}
-	d.manifest = nextManifest(prev, s.run, o.Services)
+	d.manifest = nextManifest(prev, s.run, o.Services, o.Provenance)
 	if err := d.checkpoint(ctx, ""); err != nil {
 		return nil, err
 	}

@@ -330,6 +330,147 @@ func Outputs(ctx context.Context, o Options) (*RunOutputs, error) {
 	return NewOutputs(s.env, maps.Clone(s.run.Parameters), resources), nil
 }
 
+// StatusVersion is the JSON format version of StatusResult.
+const StatusVersion = 1
+
+// StatusOptions configures Status, a read-only observation of a run's live
+// deploy manifest, lock state, and optional outputs.
+type StatusOptions struct {
+	Options
+
+	// IncludeOutputs also reads the provisioner's outputs.json when the run
+	// has been deployed.
+	IncludeOutputs bool
+}
+
+// DatabaseStatus summarizes the applied schema state of one DB service on a
+// database deployable without embedding the full SQL model document.
+type DatabaseStatus struct {
+	Dialect         string            `json:"dialect"`
+	Hash            string            `json:"hash,omitempty"`
+	Servers         []string          `json:"servers,omitempty"`
+	PendingPhase    ir.MigrationPhase `json:"pendingPhase,omitempty"`
+	PendingPlanHash string            `json:"pendingPlanHash,omitempty"`
+}
+
+// StatusResult is the structured read-only status of one environment run as
+// recorded in its target state store.
+type StatusResult struct {
+	Version     int                                   `json:"version"`
+	Stack       string                                `json:"stack"`
+	Environment string                                `json:"environment"`
+	Run         string                                `json:"run"`
+	Target      string                                `json:"target"`
+	Parameters  map[string]string                     `json:"parameters,omitempty"`
+	Deployed    bool                                  `json:"deployed"`
+	Status      Status                                `json:"status,omitempty"`
+	Step        string                                `json:"step,omitempty"`
+	Error       string                                `json:"error,omitempty"`
+	Time        *time.Time                            `json:"time,omitempty"`
+	Provenance  *DeployProvenance                     `json:"provenance,omitempty"`
+	Services    map[string]string                     `json:"services,omitempty"`
+	Images      map[string]string                     `json:"images,omitempty"`
+	Sites       map[string]string                     `json:"sites,omitempty"`
+	Bundles     map[string]string                     `json:"bundles,omitempty"`
+	Hosts       map[string]string                     `json:"hosts,omitempty"`
+	Databases   map[string]map[string]*DatabaseStatus `json:"databases,omitempty"`
+	Lock        *registry.DeployLock                  `json:"lock,omitempty"`
+	Outputs     *RunOutputs                           `json:"outputs,omitempty"`
+}
+
+// ReadStatus reads the run's current deploy manifest and deploy lock without
+// taking a lock or mutating any cloud state. When the run has never been
+// deployed, Deployed is false and no error is returned.
+func ReadStatus(ctx context.Context, o StatusOptions) (*StatusResult, error) {
+	s, err := open(o.Options)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireDeploy(); err != nil {
+		return nil, err
+	}
+	held, err := s.readLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prev, err := readManifest(ctx, s.target.State, s.run)
+	if err != nil {
+		return nil, err
+	}
+	res := &StatusResult{
+		Version:     StatusVersion,
+		Stack:       s.env.Stack,
+		Environment: s.env.Environment,
+		Run:         s.run.Name(),
+		Target:      s.env.Target,
+		Parameters:  maps.Clone(s.run.Parameters),
+		Lock:        held,
+	}
+	if prev == nil {
+		return res, nil
+	}
+	res.Deployed = true
+	res.Status = prev.Status
+	res.Step = prev.Step
+	res.Error = prev.Error
+	if !prev.Time.IsZero() {
+		ts := prev.Time.UTC()
+		res.Time = &ts
+	}
+	res.Provenance = prev.Provenance.Clone()
+	res.Services = maps.Clone(prev.Services)
+	res.Images = maps.Clone(prev.Images)
+	res.Sites = maps.Clone(prev.Sites)
+	res.Hosts = maps.Clone(prev.Hosts)
+	if len(prev.Bundles) > 0 {
+		res.Bundles = make(map[string]string, len(prev.Bundles))
+		for _, dep := range slices.Sorted(maps.Keys(prev.Bundles)) {
+			if b := prev.Bundles[dep]; b != nil {
+				res.Bundles[dep] = b.Digest
+			}
+		}
+	}
+	if len(prev.Databases) > 0 {
+		res.Databases = make(map[string]map[string]*DatabaseStatus, len(prev.Databases))
+		for _, dbName := range slices.Sorted(maps.Keys(prev.Databases)) {
+			svcs := prev.Databases[dbName]
+			if len(svcs) == 0 {
+				continue
+			}
+			dbMap := make(map[string]*DatabaseStatus, len(svcs))
+			for _, svcName := range slices.Sorted(maps.Keys(svcs)) {
+				applied := svcs[svcName]
+				if applied == nil {
+					continue
+				}
+				entry := &DatabaseStatus{
+					Dialect: applied.Dialect,
+					Hash:    applied.Hash,
+					Servers: slices.Clone(applied.Servers),
+				}
+				if applied.Pending != nil {
+					entry.PendingPhase = applied.Pending.Phase
+					if applied.Pending.Plan != nil {
+						entry.PendingPlanHash = applied.Pending.Plan.Hash
+					}
+				}
+				dbMap[svcName] = entry
+			}
+			if len(dbMap) > 0 {
+				res.Databases[dbName] = dbMap
+			}
+		}
+	}
+	if o.IncludeOutputs {
+		outputs, err := Outputs(ctx, o.Options)
+		if err != nil {
+			return nil, err
+		}
+		res.Outputs = outputs
+	}
+	return res, nil
+}
+
 // RunJobOptions is one run of a deployed job on demand.
 type RunJobOptions struct {
 	Options
