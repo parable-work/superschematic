@@ -80,7 +80,7 @@ func (o *APIOutput) HasTableEndpoints() bool {
 // table operations (D106) run through it, and so do its graph operations
 // (D138).
 func (o *APIOutput) TakesDatabase() bool {
-	return o.HasBehaviorEndpoints() || o.HasTableEndpoints() || o.HasGraphEndpoints() || o.HasRowFeatureEndpoints() || o.HasAccessGrantEndpoints() || o.HasShareLinks() || o.DefaultTenantLookupFromDB()
+	return o.HasBehaviorEndpoints() || o.HasTableEndpoints() || o.HasGraphEndpoints() || o.HasRowFeatureEndpoints() || o.HasAccessGrantEndpoints() || o.HasShareEndpoints() || o.HasShareLinks() || o.DefaultTenantLookupFromDB()
 }
 
 // TablesWrite reports whether a table operation of the view creates, updates,

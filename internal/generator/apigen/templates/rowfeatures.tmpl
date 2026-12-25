@@ -256,6 +256,33 @@ func rowFeatureVariant(variant *string) string {
 	return *variant
 }
 {{- end }}
+{{- if .RowFeatureUses "mentions" }}
+
+// rowMention is a person the row's documents mention now (#1348).
+type rowMention struct {
+	ID    string `json:"id"`
+	Reads bool   `json:"reads"`
+}
+
+// mentions are the people the row's documents mention, each with whether
+// they may read it, for a caller who may edit it.
+func (r *rowFeatureRoutes) mentions(ctx context.Context, row rowrefs.RowRef) ([]rowMention, error) {
+	people, err := r.db.Sharing().Mentions(ctx, row.Table, row.Key)
+	if err != nil {
+{{- if .AudienceLevels }}
+		if refused := levelRefusal(err); refused != nil {
+			return nil, refused
+		}
+{{- end }}
+		return nil, runtimeapperror.ShareProblem(err, orm.ErrNotFound)
+	}
+	out := make([]rowMention, len(people))
+	for i, person := range people {
+		out[i] = rowMention{ID: person.ID, Reads: person.Reads}
+	}
+	return out, nil
+}
+{{- end }}
 {{- range .RowFeatureEndpoints }}
 {{- $op := .RowFeatureOperation }}
 {{- $result := .GoResultType }}

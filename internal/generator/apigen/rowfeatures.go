@@ -220,7 +220,7 @@ func (e EndpointInfo) RowFeatureCall() string {
 	case ir.RowOpRemoveAttachment:
 		return "r.removeAttachment(ctx, ref)"
 	case ir.RowOpMentions:
-		return "r.db.MentionedPeople(ctx, row)"
+		return "r.mentions(ctx, row)"
 	}
 	return ""
 }
@@ -270,6 +270,10 @@ func (o *APIOutput) RowFeatureUses(feature string) bool {
 			}
 		case "download":
 			if op.Operation == ir.RowOpDownload {
+				return true
+			}
+		case "mentions":
+			if op.Operation == ir.RowOpMentions {
 				return true
 			}
 		case "attachments":
