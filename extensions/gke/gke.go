@@ -72,6 +72,7 @@ const targetValues = `{
     "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "createNamespace": {"type": "boolean"},
     "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "inCluster": {"type": "boolean"},
     "kubeContext": {"type": "string", "minLength": 1},
     "stateUrl": {"type": "string", "pattern": "^(gs|file)://.+"},
     "stateBucket": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$"},
@@ -168,6 +169,7 @@ const emptyDirVolumeSchema = `{
 const deploymentSettings = `{
   "type": "object",
   "properties": {
+    "enabled": {"type": "boolean"},
     "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -180,11 +182,15 @@ const deploymentSettings = `{
     "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "args": {"type": "array", "items": {"type": "string"}},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
     "hostname": {"type": "string", "minLength": 1},
     "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "securityPolicy": {"type": "string", "minLength": 1},
+    "backendTimeoutSec": {"type": "integer", "minimum": 1, "maximum": 86400},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
@@ -209,12 +215,55 @@ const deploymentSettings = `{
 const backgroundSettings = `{
   "type": "object",
   "properties": {
+    "enabled": {"type": "boolean"},
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "args": {"type": "array", "items": {"type": "string"}},
+    "runtimeClassName": {"type": "string", "minLength": 1},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
+    "readOnlyRootFilesystem": {"type": "boolean"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "existingGsaEmail": {"type": "string", "minLength": 1},
+    "existingWorkloadIdentity": {"type": "boolean"},
+    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNameEnv": {"type": "string", "minLength": 1},
+    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
+    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
+  },
+  "additionalProperties": false
+}`
+
+const cronJobSettings = `{
+  "type": "object",
+  "properties": {
+    "enabled": {"type": "boolean"},
+    "schedule": {"type": "string", "minLength": 1},
+    "suspend": {"type": "boolean"},
+    "concurrencyPolicy": {"enum": ["Allow", "Forbid", "Replace"]},
+    "activeDeadlineSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+    "backoffLimit": {"type": "integer", "minimum": 0, "maximum": 100},
+    "successfulJobsHistoryLimit": {"type": "integer", "minimum": 0, "maximum": 100},
+    "failedJobsHistoryLimit": {"type": "integer", "minimum": 0, "maximum": 100},
+    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "args": {"type": "array", "items": {"type": "string"}},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
@@ -290,7 +339,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			Provider:  Provider,
 			Kind:      ir.DeployableJob,
 			Languages: langs,
-			Settings:  json.RawMessage(backgroundSettings),
+			Settings:  json.RawMessage(cronJobSettings),
 			NameOf:    workloadResourceName,
 			AddressOf: func(registry.PlatformContext) any { return nil },
 			Lower:     lowerCronJob,
@@ -396,6 +445,7 @@ type values struct {
 	namespace            string
 	createNamespace      bool
 	namespaceLabels      map[string]any
+	inCluster            bool
 	kubeContext          string
 	stateURL             string
 	stateBucket          string
@@ -436,9 +486,10 @@ func valuesOf(env registry.StackEnvironment) values {
 	}
 	v.createNamespace, _ = env.Values["createNamespace"].(bool)
 	v.namespaceLabels, _ = env.Values["namespaceLabels"].(map[string]any)
+	v.inCluster, _ = env.Values["inCluster"].(bool)
 	v.production, _ = env.Values["production"].(bool)
 	v.mirrorImages, _ = env.Values["mirrorImages"].(bool)
-	if v.kubeContext == "" && v.project != "" && v.region != "" && v.cluster != "" {
+	if !v.inCluster && v.kubeContext == "" && v.project != "" && v.region != "" && v.cluster != "" {
 		v.kubeContext = fmt.Sprintf("gke_%s_%s_%s", v.project, v.region, v.cluster)
 	}
 	if v.imageRepository == "" && v.region != "" && v.project != "" {

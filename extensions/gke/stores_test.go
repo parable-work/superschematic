@@ -291,6 +291,9 @@ func TestGKEProviderAndCreateNamespace(t *testing.T) {
 	if prov.Properties["context"] != "gke_acme-dev_us-east1_acme-dev-cluster" {
 		t.Fatalf("provider context = %v", prov.Properties["context"])
 	}
+	if prov.Properties["namespace"] != "smoke-ns" {
+		t.Fatalf("provider namespace = %v, want smoke-ns", prov.Properties["namespace"])
+	}
 	ns := env.Resources.Resource("gke.namespace")
 	if ns == nil || ns.Type != gke.TypeNamespace || ns.Provider != "gke.provider" {
 		t.Fatalf("missing or invalid gke.namespace resource: %+v", ns)

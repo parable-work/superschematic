@@ -161,11 +161,46 @@ func (p gkePod) template() map[string]any {
 	return map[string]any{"metadata": p.metadata, "spec": p.spec}
 }
 
+func isEnabled(d ir.ResolvedDeployable) bool {
+	if enabled, ok := d.Settings["enabled"].(bool); ok {
+		return enabled
+	}
+	return true
+}
+
+func settingStringSlice(m map[string]any, key string) ([]any, bool) {
+	raw, ok := m[key].([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]any, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out, true
+}
+
+func settingInt(m map[string]any, key string) (int, bool) {
+	switch v := m[key].(type) {
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	default:
+		return 0, false
+	}
+}
+
 func k8sProviderResource(v values) *ir.Resource {
 	props := map[string]any{
 		"enableServerSideApply": true,
 	}
-	if v.kubeContext != "" {
+	if v.namespace != "" {
+		props["namespace"] = v.namespace
+	}
+	if !v.inCluster && v.kubeContext != "" {
 		props["context"] = v.kubeContext
 	}
 	return &ir.Resource{
@@ -211,7 +246,7 @@ func attachK8sProvider(v values, res *ir.Resource) {
 	}
 }
 
-func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gkePod, error) {
+func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (registry.Lowered, gkePod, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
@@ -508,14 +543,18 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
-	if d.Prebuilt != nil && len(d.Prebuilt.Command) > 0 {
+	if cmds, ok := settingStringSlice(d.Settings, "command"); ok && len(cmds) > 0 {
+		container["command"] = cmds
+	} else if d.Prebuilt != nil && len(d.Prebuilt.Command) > 0 {
 		cmds := make([]any, len(d.Prebuilt.Command))
 		for i, c := range d.Prebuilt.Command {
 			cmds[i] = c
 		}
 		container["command"] = cmds
 	}
-	if d.Prebuilt != nil && len(d.Prebuilt.Args) > 0 {
+	if args, ok := settingStringSlice(d.Settings, "args"); ok {
+		container["args"] = args
+	} else if d.Prebuilt != nil && len(d.Prebuilt.Args) > 0 {
 		args := make([]any, len(d.Prebuilt.Args))
 		for i, a := range d.Prebuilt.Args {
 			args[i] = a
@@ -635,6 +674,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 		}
 		managedCloudSQLInstances = append(managedCloudSQLInstances, inst)
 	}
+	var initContainers []any
 	if (len(managedCloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || len(existingCloudSQLArgs) > 0 {
 		proxyArgs := []any{"--auto-iam-authn", "--structured-logs"}
 		needsSocket := (len(managedCloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || existingNeedsUnixSocket
@@ -673,7 +713,15 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 		if len(proxyMounts) > 0 {
 			proxyContainer["volumeMounts"] = proxyMounts
 		}
-		containers = append(containers, proxyContainer)
+		if nativeSidecar {
+			// Kubernetes native sidecar (1.29+): starts before job containers and
+			// receives SIGTERM automatically when main containers exit so CronJobs
+			// terminate cleanly instead of hanging on the proxy.
+			proxyContainer["restartPolicy"] = "Always"
+			initContainers = append(initContainers, proxyContainer)
+		} else {
+			containers = append(containers, proxyContainer)
+		}
 	}
 	if len(mounts) > 0 {
 		container["volumeMounts"] = mounts
@@ -688,6 +736,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 			"seccompProfile": map[string]any{"type": "RuntimeDefault"},
 		},
 		"containers": containers,
+	}
+	if len(initContainers) > 0 {
+		spec["initContainers"] = initContainers
 	}
 	if len(volumes) > 0 {
 		spec["volumes"] = volumes
@@ -735,11 +786,14 @@ func extractCloudSQLInstance(v any) any {
 
 func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowered, error) {
 	d := ctx.Deployable
+	if !isEnabled(d) {
+		return registry.Lowered{}, nil
+	}
 	env := ctx.Environment
 	v := valuesOf(env)
 	port := containerPortOf(d)
 
-	out, p, err := lowerPod(ctx, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(port)}})
+	out, p, err := lowerPod(ctx, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(port)}}, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -925,21 +979,23 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		if v.gateway.namespace != "" {
 			parentRef["namespace"] = v.gateway.namespace
 		}
-		prefixes := []string{"/"}
-		if rawPrefixes, ok := d.Settings["pathPrefixes"].([]any); ok && len(rawPrefixes) > 0 {
-			prefixes = prefixes[:0]
-			for _, pfx := range rawPrefixes {
-				if s, ok := pfx.(string); ok && s != "" {
-					prefixes = append(prefixes, s)
+		var matches []any
+		if rawExacts, ok := d.Settings["exactPaths"].([]any); ok {
+			for _, ep := range rawExacts {
+				if s, ok := ep.(string); ok && s != "" {
+					matches = append(matches, map[string]any{"path": map[string]any{"type": "Exact", "value": s}})
 				}
 			}
-			if len(prefixes) == 0 {
-				prefixes = []string{"/"}
+		}
+		if rawPrefixes, ok := d.Settings["pathPrefixes"].([]any); ok {
+			for _, pfx := range rawPrefixes {
+				if s, ok := pfx.(string); ok && s != "" {
+					matches = append(matches, map[string]any{"path": map[string]any{"type": "PathPrefix", "value": s}})
+				}
 			}
 		}
-		matches := make([]any, 0, len(prefixes))
-		for _, pfx := range prefixes {
-			matches = append(matches, map[string]any{"path": map[string]any{"type": "PathPrefix", "value": pfx}})
+		if len(matches) == 0 {
+			matches = []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/"}}}
 		}
 		routeSpec := map[string]any{
 			"parentRefs": []any{parentRef},
@@ -1005,7 +1061,16 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				}},
 			},
 		})
-		if secPolicy, ok := d.Settings["securityPolicy"].(string); ok && secPolicy != "" {
+		secPolicy, _ := d.Settings["securityPolicy"].(string)
+		backendTimeoutSec, hasTimeout := settingInt(d.Settings, "backendTimeoutSec")
+		if secPolicy != "" || (hasTimeout && backendTimeoutSec > 0) {
+			bpDefault := map[string]any{}
+			if secPolicy != "" {
+				bpDefault["securityPolicy"] = secPolicy
+			}
+			if hasTimeout && backendTimeoutSec > 0 {
+				bpDefault["timeoutSec"] = backendTimeoutSec
+			}
 			add(&ir.Resource{
 				ID:        d.Name + ".backendpolicy",
 				Type:      TypeConfigGroup,
@@ -1017,9 +1082,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 						"kind":       "GCPBackendPolicy",
 						"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-bp")),
 						"spec": map[string]any{
-							"default": map[string]any{
-								"securityPolicy": secPolicy,
-							},
+							"default": bpDefault,
 							"targetRef": map[string]any{
 								"group": "",
 								"kind":  "Service",
@@ -1041,7 +1104,7 @@ func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
 
 func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
-	if d.App == nil || !d.App.Enabled {
+	if !isEnabled(d) || d.App == nil || !d.App.Enabled {
 		return registry.Lowered{}, nil
 	}
 	if !d.App.IsHTTP() {
@@ -1056,9 +1119,12 @@ func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 
 func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (registry.Lowered, error) {
 	d := ctx.Deployable
+	if !isEnabled(d) {
+		return registry.Lowered{}, nil
+	}
 	env := ctx.Environment
 	v := valuesOf(env)
-	out, p, err := lowerPod(ctx, nil)
+	out, p, err := lowerPod(ctx, nil, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -1119,34 +1185,55 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
-	if d.Job == nil {
+	if !isEnabled(d) || d.Job == nil {
 		return registry.Lowered{}, nil
 	}
-	out, p, err := lowerPod(ctx, nil)
+	out, p, err := lowerPod(ctx, nil, true)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
 	p.spec["restartPolicy"] = "OnFailure"
 	schedule := d.Job.Schedule
+	if s, ok := d.Settings["schedule"].(string); ok && s != "" {
+		schedule = s
+	}
 	suspend := false
 	if schedule == "" {
 		schedule = "0 0 1 1 *"
 		suspend = true
+	}
+	if s, ok := d.Settings["suspend"].(bool); ok {
+		suspend = s
+	}
+	jobSpec := map[string]any{
+		"template": p.template(),
+	}
+	if deadline, ok := settingInt(d.Settings, "activeDeadlineSeconds"); ok && deadline > 0 {
+		jobSpec["activeDeadlineSeconds"] = deadline
+	}
+	if backoff, ok := settingInt(d.Settings, "backoffLimit"); ok {
+		jobSpec["backoffLimit"] = backoff
+	}
+	cronSpec := map[string]any{
+		"schedule":    schedule,
+		"suspend":     suspend,
+		"jobTemplate": map[string]any{"spec": jobSpec},
+	}
+	if cp, ok := d.Settings["concurrencyPolicy"].(string); ok && cp != "" {
+		cronSpec["concurrencyPolicy"] = cp
+	}
+	if keep, ok := settingInt(d.Settings, "successfulJobsHistoryLimit"); ok {
+		cronSpec["successfulJobsHistoryLimit"] = keep
+	}
+	if keep, ok := settingInt(d.Settings, "failedJobsHistoryLimit"); ok {
+		cronSpec["failedJobsHistoryLimit"] = keep
 	}
 	cronRes := &ir.Resource{
 		ID:   d.Name + ".cronjob",
 		Type: kubernetes.TypeCronJob,
 		Properties: map[string]any{
 			"metadata": metadataOf(env, v, d, d.ResourceName),
-			"spec": map[string]any{
-				"schedule": schedule,
-				"suspend":  suspend,
-				"jobTemplate": map[string]any{
-					"spec": map[string]any{
-						"template": p.template(),
-					},
-				},
-			},
+			"spec":     cronSpec,
 		},
 	}
 	attachK8sProvider(v, cronRes)
