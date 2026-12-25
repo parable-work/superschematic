@@ -54,10 +54,12 @@ func MustParsePeople(definition string) *People {
 
 // Person is somebody who is not the caller, as they would be if they called
 // now: their principal, with their teams and whether they are a guest, and
-// Active, that they could sign in to the tenant of the context at all.
+// Active, that they could sign in to the tenant of the context at all. Known
+// is whether the database could tell: it keeps the person, and the context
+// names the tenant their membership is of.
 type Person struct {
-	Principal access.Principal
-	Active    bool
+	Principal     access.Principal
+	Active, Known bool
 }
 
 // Person reads who id is, for a check on another than the caller: whether
@@ -129,9 +131,10 @@ func (s *Store) personIn(ctx context.Context, h Host, id string) (Person, error)
 		}
 	}
 	if !active {
+		nobody.Known = true
 		return nobody, nil
 	}
-	person := Person{Principal: access.Principal{Subject: id, Kind: access.KindUser, Guest: guest}, Active: true}
+	person := Person{Principal: access.Principal{Subject: id, Kind: access.KindUser, Guest: guest}, Active: true, Known: s.people != nil}
 	teams, err := h.Teams(ctx, access.TeamSubjects(person.Principal))
 	if err != nil {
 		return Person{}, err
@@ -140,34 +143,70 @@ func (s *Store) personIn(ctx context.Context, h Host, id string) (Person, error)
 	return person, nil
 }
 
-// ActsAs is principal with what the database knows of the person it is or
-// acts for: whether they are a guest, and their teams. It adds a flag and
-// takes none off, so a guest an authenticator marked stays one. A party, a
-// service and a link are as they are.
+// ActsAs is principal, somebody other than the caller, with what the database
+// knows of the person it is or acts for (access.PersonAuthority): whether they
+// are a guest, and a user's teams. It adds a flag and takes none off, so a
+// guest an authenticator marked stays one. A user who may not sign in, by a
+// disabled account or a membership that ended, is nobody; one the database
+// cannot tell of is a guest. A party, a service and a link are as they are.
 func (s *Store) ActsAs(ctx context.Context, principal access.Principal) (access.Principal, error) {
-	subject := ""
-	switch {
-	case principal.Kind == access.KindUser:
-		subject = principal.Subject
-	case principal.Kind == access.KindAgent && principal.ActingFor != nil && (principal.ActingFor.Kind == access.KindUser || principal.ActingFor.Kind == ""):
-		subject = principal.ActingFor.Subject
-	default:
-		return principal, nil
-	}
-	if s == nil {
+	subject, ok := personOf(principal)
+	if s == nil || !ok {
 		return principal, nil
 	}
 	person, err := s.Person(ctx, subject)
 	if err != nil {
 		return principal, err
 	}
+	if principal.KindOrUser() == access.KindUser && person.Known && !person.Active {
+		return person.Principal, nil
+	}
 	principal.Guest = principal.Guest || person.Principal.Guest
+	if principal.KindOrUser() != access.KindUser {
+		return principal, nil
+	}
 	for _, team := range person.Principal.Teams {
 		if !slices.Contains(principal.Teams, team) {
 			principal.Teams = append(slices.Clip(principal.Teams), team)
 		}
 	}
 	return principal, nil
+}
+
+// MarkGuest is caller, whom an auth step has established, marked as a guest
+// when the database says that the person it is or acts for is one, or no
+// member of the tenant at all, and when it has guests by tenant and the
+// context names none. A caller the database does not know stays what the auth
+// step says, which takes no flag off either.
+func (s *Store) MarkGuest(ctx context.Context, caller access.Principal) (access.Principal, error) {
+	subject, ok := personOf(caller)
+	if s == nil || !ok || caller.Guest || s.people == nil {
+		return caller, nil
+	}
+	if m := s.people.Members; m != nil && m.Guest != "" && s.host.Tenant(ctx) == "" {
+		caller.Guest = true
+		return caller, nil
+	}
+	person, err := s.Person(ctx, subject)
+	if err != nil {
+		return caller, err
+	}
+	caller.Guest = person.Known && person.Principal.Guest
+	return caller, nil
+}
+
+// personOf is the id of the person principal is or acts for, false for one
+// that is no person's.
+func personOf(principal access.Principal) (string, bool) {
+	switch principal.KindOrUser() {
+	case access.KindUser:
+		return principal.Subject, principal.Subject != ""
+	case access.KindAgent:
+		if a := principal.ActingFor; a != nil && (a.Kind == access.KindUser || a.Kind == "") {
+			return a.Subject, a.Subject != ""
+		}
+	}
+	return "", false
 }
 
 // Mention is a person a row's documents mention, and whether they may read

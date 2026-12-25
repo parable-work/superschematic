@@ -2320,8 +2320,12 @@ func (a *Agents) SteerFromInbound(ctx context.Context, input inbound.SteerRunInp
 	if !a.holdsPermission(perms, PermissionSteer) {
 		return nil, nil
 	}
+	sender, err := access.ActsAs(ctx, a.host, access.Principal{Subject: input.Sender.Subject, Kind: access.Kind(input.Sender.Kind)})
+	if err != nil {
+		return nil, err
+	}
 	principal := orchestration.Principal{
-		Principal:   access.Principal{Subject: input.Sender.Subject, Kind: access.Kind(input.Sender.Kind)},
+		Principal:   sender,
 		Permissions: perms,
 	}
 	if _, err := a.Steer(ctx, principal, run.Str("id"), input.Body, input.Channel, input.From, input.ThreadID); err != nil {

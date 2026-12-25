@@ -40,6 +40,7 @@ func person(n int) string { return fmt.Sprintf("20000000-0000-4000-8000-%012d", 
 var (
 	owner, editor, reader, member = person(1), person(2), person(3), person(4)
 	visitor, outsider, admin      = person(5), person(6), person(7)
+	robot                         = person(99)
 )
 
 // same reports whether the answer's id, in its wire form, is the UUID id.
@@ -91,12 +92,13 @@ type server struct {
 	logs *observer.ObservedLogs
 }
 
-// bearer is the project's auth step: Authorization names the user, whom the
-// database knows, and a request with a link may come with none.
+// bearer is the project's auth step: Authorization names the user, or "agent "
+// and the user an agent's run is for, and a request with a link may come with
+// none. It knows of no guests, whom the server marks.
 func bearer(db orm.DatabaseInterface) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id := r.Header.Get("Authorization")
+			id, agent := strings.CutPrefix(r.Header.Get("Authorization"), "agent ")
 			if id == "" && session.NobodyAdmitted(r.Context()) {
 				next.ServeHTTP(w, r)
 				return
@@ -115,7 +117,11 @@ func bearer(db orm.DatabaseInterface) func(http.Handler) http.Handler {
 				RespondError(w, r, status, "no such caller")
 				return
 			}
-			ctx := session.ContextWithCaller(r.Context(), who.Principal)
+			caller := session.Caller{Subject: id, Kind: access.KindUser}
+			if agent {
+				caller = session.Caller{Subject: robot, Kind: access.KindAgent, ActingFor: &access.ActingFor{Kind: access.KindUser, Subject: id}}
+			}
+			ctx := session.ContextWithCaller(r.Context(), caller)
 			permissions := []string{}
 			if id == editor {
 				permissions = append(permissions, "pages.share")
@@ -333,6 +339,8 @@ func TestShareReads(t *testing.T) {
 		{"a guest", as{user: visitor}, []string{"named", "public"}, []string{}},
 		{"a guest with the link", as{user: visitor, link: token}, []string{"linked", "named", "public", "under"}, []string{}},
 		{"the link alone", as{link: token}, []string{"linked", "public", "under"}, []string{}},
+		{"a member's agent", as{user: "agent " + member}, []string{"everyone", "public"}, []string{"note"}},
+		{"a guest's agent", as{user: "agent " + visitor}, []string{"named", "public"}, []string{}},
 	} {
 		if got := s.titles(test.who, "/pages"); !slices.Equal(got, test.pages) {
 			t.Errorf("%s lists %v, want %v", test.name, got, test.pages)

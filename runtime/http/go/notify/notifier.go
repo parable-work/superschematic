@@ -612,11 +612,12 @@ func (n *Notifier) permissionsOf(ctx context.Context, recipient RecipientRef) ([
 }
 
 // readerOf is the principal a recipient reads as (D156): a user by its id,
-// a party or an agent run with its active grants.
+// as the guest they may be (#1360), a party or an agent run with its active
+// grants.
 func (n *Notifier) readerOf(ctx context.Context, h notifications.Host, recipient RecipientRef) (access.Principal, error) {
 	kind := recipient.principalKind()
 	if kind == access.KindUser {
-		return access.Principal{Subject: recipient.ID, Kind: access.KindUser}, nil
+		return access.ActsAs(ctx, h, access.Principal{Subject: recipient.ID, Kind: access.KindUser})
 	}
 	grants, err := h.ActiveGrants(ctx, recipient.ID, n.now())
 	if err != nil {
@@ -625,7 +626,7 @@ func (n *Notifier) readerOf(ctx context.Context, h notifications.Host, recipient
 	if grants == nil {
 		grants = []access.GrantReach{}
 	}
-	return access.Principal{Subject: recipient.ID, Kind: kind, Grants: grants}, nil
+	return access.ActsAs(ctx, h, access.Principal{Subject: recipient.ID, Kind: kind, Grants: grants})
 }
 
 // readsAs reports whether principal reads the record table and key name,

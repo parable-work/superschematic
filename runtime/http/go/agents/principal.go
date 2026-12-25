@@ -172,9 +172,14 @@ func (a *Agents) PrincipalOf(ctx context.Context, token string) (*RunPrincipal, 
 	if a.Plane() == PlaneProduct {
 		permissions = StripPlatformPermissions(permissions)
 	}
+	// Read on every call: a run for a guest reads as one (#1360).
+	principal, err := access.ActsAs(ctx, a.host, access.Principal{Subject: base.Principal.Subject, Kind: access.KindAgent, ActingFor: acting, Grants: reaches, Credential: base.Principal.Credential})
+	if err != nil {
+		return nil, err
+	}
 	out := &RunPrincipal{
 		Principal: orchestration.Principal{
-			Principal:   access.Principal{Subject: base.Principal.Subject, Kind: access.KindAgent, ActingFor: acting, Grants: reaches, Credential: base.Principal.Credential},
+			Principal:   principal,
 			Permissions: permissions,
 		},
 		Run:               run.Str("id"),

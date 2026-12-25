@@ -240,8 +240,14 @@ func FeedOf(ctx context.Context, h Host, token string, now time.Time) (Caller, C
 	if err != nil {
 		return Caller{}, CalendarFeedScope{}, "", err
 	}
+	// The feed is of its holder as they are now, a guest or nobody among it
+	// (#1360).
+	holder, err := access.ActsAs(ctx, h, access.Principal{Subject: grant.Holder, Kind: access.KindUser, Credential: &access.Credential{Kind: access.CredentialGrant, ID: grant.ID}})
+	if err != nil {
+		return Caller{}, CalendarFeedScope{}, "", err
+	}
 	caller := Caller{
-		Principal:   access.Principal{Subject: grant.Holder, Kind: access.KindUser, Credential: &access.Credential{Kind: access.CredentialGrant, ID: grant.ID}},
+		Principal:   holder,
 		Permissions: append([]string{}, permissions...),
 	}
 	return caller, FeedScopeOf(grant.TargetType), "", nil

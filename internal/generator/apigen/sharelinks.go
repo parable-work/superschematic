@@ -24,6 +24,25 @@ func (o *APIOutput) HasShareLinks() bool {
 	return db != nil && db.ShareLinksTable() != nil
 }
 
+// HasGuests reports whether the API's database marks guests, on its users or
+// on the members of a tenant (#1360): each auth step is then followed by one
+// that marks them.
+func (o *APIOutput) HasGuests() bool {
+	db := o.databaseSchema()
+	if db == nil {
+		return false
+	}
+	if user := db.UserTable(); user != nil && user.User != nil && user.User.Guest != "" {
+		return true
+	}
+	for _, t := range db.Types {
+		if t.TenantMembers != nil && t.TenantMembers.Guests {
+			return true
+		}
+	}
+	return false
+}
+
 // LinkGate is the step of a route that needs a caller after the one that
 // establishes it, in an API whose database keeps share links (#1360): the
 // route takes a request that holds a link and no other credential as the

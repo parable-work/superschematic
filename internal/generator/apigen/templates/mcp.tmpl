@@ -255,6 +255,11 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 		cfg.AuthMiddleware = cfg.Identity.Middleware
 	}
 {{- end }}
+{{- if .HasGuests }}
+	if cfg.AuthMiddleware != nil {
+		cfg.AuthMiddleware = guestAuthenticator(cfg)
+	}
+{{- end }}
 {{- if .HasShareLinks }}
 	cfg.AuthMiddleware = shareLinkAuthenticator(cfg)
 {{- end }}

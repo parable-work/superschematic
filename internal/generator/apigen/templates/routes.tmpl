@@ -646,11 +646,26 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// preflights of the identity config's trusted origins.
 	r.Use(cfg.Identity.CORS())
 {{- end }}
+{{- if .HasGuests }}
+
+	// Whoever establishes the caller, this router's auth step or a middleware
+	// around it, a guest is marked behind it (#1360).
+	if cfg.AuthMiddleware == nil {
+		r.Use(guestAuthenticator(cfg))
+	}
+{{- end }}
 {{- if .HasShareLinks }}
 
 	// A request with a Share-Link header is held to its link around every
 	// other auth step (#1360).
 	cfg.callerOutside = cfg.AuthMiddleware == nil
+{{- end }}
+{{- if .HasGuests }}
+	if cfg.AuthMiddleware != nil {
+		cfg.AuthMiddleware = guestAuthenticator(cfg)
+	}
+{{- end }}
+{{- if .HasShareLinks }}
 	cfg.AuthMiddleware = shareLinkAuthenticator(cfg)
 {{- end }}
 {{- if .HasBehaviorPermissions }}
@@ -789,6 +804,15 @@ func NewTenantMiddlewareFromDB(db orm.DatabaseInterface) func(gohttp.Handler) go
 		},
 {{- end }}
 	})
+}
+{{- end }}
+{{- if .HasGuests }}
+
+// guestAuthenticator is cfg.AuthMiddleware, and then the marking of a caller
+// the database knows for a guest, or an agent run for one (#1360): an auth
+// step that knows of no guests lets none pass for a member.
+func guestAuthenticator(cfg Config) func(gohttp.Handler) gohttp.Handler {
+	return runtimesession.GuestAuthenticator(cfg.DB.Sharing(), cfg.AuthMiddleware)
 }
 {{- end }}
 {{- if .HasShareLinks }}

@@ -204,6 +204,47 @@ func (h sharingHost) repository(typeName string) (sharedRepository, error) {
 	}
 	return sharedRepositoryOf(h.db, typeName)
 }
+{{- if .Notifications }}
+
+// ActsAs is principal as Sharing knows the person it is or acts for
+// (access.PersonAuthority), read in the host's transaction when it runs in
+// one: what the notifier and an agent's run take a guest from.
+func (h notifierHost) ActsAs(ctx context.Context, principal access.Principal) (access.Principal, error) {
+	if h.tx != nil {
+		return h.tx.Sharing().ActsAs(ctx, principal)
+	}
+{{- if .SQLite }}
+	if h.lite != nil {
+		return h.lite.Sharing().ActsAs(ctx, principal)
+	}
+{{- end }}
+	return h.db.Sharing().ActsAs(ctx, principal)
+}
+
+var _ access.PersonAuthority = notifierHost{}
+{{- end }}
+{{- if .CrossTables }}
+
+// ActsAs is principal as Sharing knows the person it is or acts for
+// (access.PersonAuthority): what a calendar feed takes a guest from.
+func (h crossTablesHost) ActsAs(ctx context.Context, principal access.Principal) (access.Principal, error) {
+	return h.db.Sharing().ActsAs(ctx, principal)
+}
+
+var _ access.PersonAuthority = crossTablesHost{}
+{{- if .SQLite }}
+
+// ActsAs is crossTablesHost.ActsAs on SQLite.
+func (h sqliteCrossTablesHost) ActsAs(ctx context.Context, principal access.Principal) (access.Principal, error) {
+	if h.tx != nil {
+		return h.tx.Sharing().ActsAs(ctx, principal)
+	}
+	return h.db.Sharing().ActsAs(ctx, principal)
+}
+
+var _ access.PersonAuthority = sqliteCrossTablesHost{}
+{{- end }}
+{{- end }}
 {{ template "sharingHostMembers" (sharingMembers $ "sharingHost") }}
 {{- if .HasSQLiteRepositories }}
 
