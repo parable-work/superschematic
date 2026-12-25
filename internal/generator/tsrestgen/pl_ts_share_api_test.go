@@ -75,3 +75,51 @@ func TestPlTsShareAPI(t *testing.T) {
 		})
 	}
 }
+
+// plTsWrittenFixture is fixture-pl-ts-written-api with its database, served
+// over MCP too: pages written together that links open and that mention
+// people, with no tenants.
+func plTsWrittenFixture(t *testing.T) apiFixture {
+	t.Helper()
+	const api, db = "fixture-pl-ts-written-api", "fixture-pl-ts-written-db"
+	reg := registry.New(naming.Default())
+	load := func(name string) *ir.Schema {
+		schema, err := loader.LoadService(filepath.Join(fixturesDir, name), loader.WithRegistry(reg))
+		if err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		return schema
+	}
+	schema, deps := load(api), map[string]*ir.Schema{db: load(db)}
+	endpoints, err := apigen.Generate(schema, apigen.Options{
+		Provider:       sessionauth.Provider{},
+		SchemaName:     api,
+		Dependencies:   deps,
+		Clock:          fixedClock,
+		ToolInvocation: reg.ToolInvocationPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	return apiFixture{name: api, schema: schema, deps: deps, endpoints: endpoints, registry: reg, mcp: true, depsInfo: DepsInfo{
+		Database:             db,
+		Dialect:              "postgres",
+		ORM:                  "FixturePlTsWrittenDbOrm",
+		DatabaseTypesPackage: "@schemas/fixture-pl-ts-written-db-types",
+	}}
+}
+
+// TestPlTsWrittenPages serves the drafts of pages under bun on both dialects:
+// what a link alone and a guest reach of them (#1360), and whom an edit
+// mentions that may not read the page, which its writer is told (#1348).
+func TestPlTsWrittenPages(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			plTsDialect(t, dialect)
+			fixture := plTsWrittenFixture(t)
+			fixture.sqlite = dialect == "sqlite"
+			tree := materializeAPI(t, fixture)
+			plTsRun(t, tree, "pl_ts_written_runtime.test.ts", 5, plTsCreateSQL(t, fixture, tree, "fixture-pl-ts-written-db", dialect)...)
+		})
+	}
+}
