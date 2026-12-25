@@ -20,6 +20,9 @@ import (
 {{- if .RowFeatures }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/rowrefs"
 {{- end }}
+{{- if .Sharing }}
+	"{{ .Naming.SchemaRuntimeGoModule }}/sharing"
+{{- end }}
 {{- if .HasTenancy }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
@@ -194,6 +197,11 @@ type DatabaseInterface interface {
 	{{- if and .RowFeatures .RowFeatures.Attachments }}
 	Attachments() *rowrefs.Attachments
 	{{- end }}
+	{{- if .Sharing }}
+	// Sharing shares rows by links and invitations, and reads somebody
+	// other than the caller as they would call (#1360).
+	Sharing() *sharing.Store
+	{{- end }}
 }
 
 // TxInterface defines repository access within a transaction.
@@ -213,6 +221,11 @@ type TxInterface interface {
 	{{- end }}
 	{{- if and .RowFeatures .RowFeatures.Attachments }}
 	Attachments() *rowrefs.Attachments
+	{{- end }}
+	{{- if .Sharing }}
+	// Sharing shares rows by links and invitations, and reads somebody
+	// other than the caller as they would call (#1360).
+	Sharing() *sharing.Store
 	{{- end }}
 }
 

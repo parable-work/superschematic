@@ -283,6 +283,11 @@ type ORMOutput struct {
 	// runtime, whose share package reads it.
 	Share string
 
+	// Sharing is what makes, lists and ends those, and reads another person
+	// as they would call (#1360), nil for a database whose rows open to
+	// nobody but the signed-in and that has no guests: it writes sharing.go.
+	Sharing *SharingModel
+
 	// CrossTables are the database's calendar sources and search index
 	// (D152, D155, D187), nil for a database with neither: it writes
 	// crosstable.go, and go.mod requires the schema runtime, whose
@@ -1911,6 +1916,10 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	sharing, err := sharingOf(schema, repositories, access)
+	if err != nil {
+		return nil, err
+	}
 	crossTables, err := crossTablesOf(schema, tables, opts.SQLite)
 	if err != nil {
 		return nil, err
@@ -2115,6 +2124,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		Access:                   access,
 		RowFeatures:              rowFeatures,
 		Share:                    shared,
+		Sharing:                  sharing,
 		CrossTables:              crossTables,
 		Notifications:            notifier,
 		SQLite:                   opts.SQLite,

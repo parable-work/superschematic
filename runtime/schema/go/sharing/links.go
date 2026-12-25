@@ -1,0 +1,345 @@
+package sharing
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
+)
+
+// Link is a share link, without its token, which nothing keeps.
+type Link struct {
+	ID, TargetType, TargetID, Level string
+	EndsAt, RevokedAt               *time.Time
+	CreatedBy                       string
+	CreatedAt                       time.Time
+}
+
+// ended reports whether the link opens nothing at now.
+func (l Link) ended(now time.Time) bool {
+	return l.RevokedAt != nil || l.EndsAt != nil && !l.EndsAt.After(now)
+}
+
+// newToken is a link's token: share.TokenPrefix and 43 characters of
+// base64url, 32 random bytes.
+func newToken() (string, error) {
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	return share.TokenPrefix + base64.RawURLEncoding.EncodeToString(random[:]), nil
+}
+
+// tokenHash is the SHA-256 of a token's text, the only trace a link keeps of
+// it, and "" for a text no link's token is, which is asked of no database.
+func tokenHash(token string) string {
+	body, ok := strings.CutPrefix(token, share.TokenPrefix)
+	if random, err := base64.RawURLEncoding.Strict().DecodeString(body); !ok || err != nil || len(random) != 32 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) linkColumns(w sqlWords) string {
+	c := s.def.Links.Columns
+	return strings.Join([]string{
+		w.text(quoted(c.ID)) + " AS id", quoted(c.TargetType) + " AS target_type", w.text(quoted(c.TargetID)) + " AS target_id",
+		quoted(c.Level) + " AS level", quoted(c.EndsAt) + " AS ends_at", quoted(c.RevokedAt) + " AS revoked_at",
+		w.text(quoted(c.CreatedBy)) + " AS created_by", quoted(c.CreatedAt) + " AS created_at",
+	}, ", ")
+}
+
+func linkOf(row Row) Link {
+	link := Link{
+		ID: text(row, "id"), TargetType: text(row, "target_type"), TargetID: text(row, "target_id"), Level: text(row, "level"),
+		EndsAt: timeOf(row, "ends_at"), RevokedAt: timeOf(row, "revoked_at"), CreatedBy: text(row, "created_by"),
+	}
+	if at := timeOf(row, "created_at"); at != nil {
+		link.CreatedAt = *at
+	}
+	return link
+}
+
+// links reads the links where keeps, in ctx's tenant.
+func (s *Store) links(ctx context.Context, h Host, where func(q *query, w sqlWords) string, rest string) ([]Link, error) {
+	c, w, q := s.def.Links.Columns, words(h), &query{}
+	condition := where(q, w)
+	if c.Tenant != "" {
+		tenant := h.Tenant(ctx)
+		if tenant == "" {
+			return nil, nil
+		}
+		condition += " AND " + quoted(c.Tenant) + " = " + q.arg(tenant) + w.uuid()
+	}
+	rows, err := h.Query(h.System(ctx), "SELECT "+s.linkColumns(w)+" FROM "+quoted(s.def.Links.Table)+" WHERE "+condition+rest, q.args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Link, len(rows))
+	for i, row := range rows {
+		out[i] = linkOf(row)
+	}
+	return out, nil
+}
+
+// ResolveLink is the link of token, in ctx's tenant: ErrLinkEnded for one
+// that opens nothing, whatever the reason. A text no token is asks the
+// database nothing.
+func (s *Store) ResolveLink(ctx context.Context, token string) (Link, error) {
+	if s == nil || s.def.Links == nil {
+		return Link{}, ErrLinkEnded
+	}
+	hash := tokenHash(token)
+	if hash == "" {
+		return Link{}, ErrLinkEnded
+	}
+	found, err := s.links(ctx, s.host, func(q *query, _ sqlWords) string {
+		return quoted(s.def.Links.Columns.TokenHash) + " = " + q.arg(hash)
+	}, "")
+	if err != nil {
+		return Link{}, err
+	}
+	if len(found) != 1 || found[0].ended(s.now()) || !slices.Contains(s.def.Links.Targets, found[0].TargetType) {
+		return Link{}, ErrLinkEnded
+	}
+	if _, err := s.levelOf(found[0].TargetType, found[0].Level); err != nil {
+		return Link{}, ErrLinkEnded
+	}
+	return found[0], nil
+}
+
+// in is the store over h, a transaction of its host.
+func (s *Store) in(h Host) *Store {
+	out := *s
+	out.host = h
+	return &out
+}
+
+// CreateLink makes a link that opens the row of typeName key names at level,
+// until endsAt when it is given, and answers its token, which nothing answers
+// again. The link's id joins the row's list of the level as the row's own
+// update by ctx's caller, a private row becoming named, but for a link of
+// level edit: it opens nothing until somebody accepts it (AcceptLink).
+func (s *Store) CreateLink(ctx context.Context, typeName, key, level string, endsAt *time.Time) (Link, string, error) {
+	if s == nil || s.def.Links == nil {
+		return Link{}, "", ErrNoDatabase
+	}
+	token, err := newToken()
+	if err != nil {
+		return Link{}, "", err
+	}
+	var link Link
+	err = s.host.Transaction(ctx, func(h Host) error {
+		caller, err := s.sharer(ctx, h, typeName, key)
+		if err != nil {
+			return err
+		}
+		at, err := s.levelOf(typeName, level)
+		if err != nil {
+			return err
+		}
+		ends, err := s.ending(endsAt)
+		if err != nil {
+			return err
+		}
+		target := access.UUIDText(key)
+		audience, there, err := s.lockTarget(ctx, h, typeName, target)
+		if err != nil {
+			return err
+		}
+		if !there {
+			return h.NotFound(typeName + " " + key + " is not there")
+		}
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		c, w, q := s.def.Links.Columns, words(h), &query{}
+		columns := []string{quoted(c.ID), quoted(c.TargetType), quoted(c.TargetID), quoted(c.Level), quoted(c.EndsAt), quoted(c.TokenHash), quoted(c.CreatedBy)}
+		values := []string{q.arg(id) + w.uuid(), q.arg(typeName), q.arg(target) + w.uuid(), q.arg(level), q.arg(ends), q.arg(tokenHash(token)), q.arg(access.UUIDText(caller.Subject)) + w.uuid()}
+		if c.Tenant != "" {
+			columns, values = append(columns, quoted(c.Tenant)), append(values, q.arg(h.Tenant(ctx))+w.uuid())
+		}
+		rows, err := h.Query(h.System(ctx), "INSERT INTO "+quoted(s.def.Links.Table)+" ("+strings.Join(columns, ", ")+") VALUES ("+strings.Join(values, ", ")+") RETURNING "+s.linkColumns(w), q.args...)
+		if err != nil {
+			return err
+		}
+		link = linkOf(rows[0])
+		if level == levelEdit {
+			return nil
+		}
+		return h.Change(ctx, typeName, key, Change{Field: at.Field, Add: []string{id}, Named: audience == audiencePrivate})
+	})
+	if err != nil {
+		return Link{}, "", err
+	}
+	return link, token, nil
+}
+
+// The names of a level and an audience the operations tell apart.
+const (
+	levelEdit       = "edit"
+	audiencePrivate = "private"
+)
+
+func newID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return access.FormatUUID(b), nil
+}
+
+// Links are the row's links, the newest first, those that ended among them,
+// for a caller who may share it.
+func (s *Store) Links(ctx context.Context, typeName, key string) ([]Link, error) {
+	if s == nil || s.def.Links == nil {
+		return nil, ErrNoDatabase
+	}
+	if _, err := s.sharer(ctx, s.host, typeName, key); err != nil {
+		return nil, err
+	}
+	c := s.def.Links.Columns
+	return s.links(ctx, s.host, s.ofRow(c.TargetType, c.TargetID, typeName, key), " ORDER BY "+quoted(c.CreatedAt)+" DESC, "+quoted(c.ID))
+}
+
+// ofRow is the condition of the links or invitations of one row.
+func (s *Store) ofRow(typeColumn, idColumn, typeName, key string) func(q *query, w sqlWords) string {
+	return func(q *query, w sqlWords) string {
+		return quoted(typeColumn) + " = " + q.arg(typeName) + " AND " + quoted(idColumn) + " = " + q.arg(access.UUIDText(key)) + w.uuid()
+	}
+}
+
+// oneOf is ofRow's condition with the id of one of them.
+func (s *Store) oneOf(idColumn string, row func(q *query, w sqlWords) string, id string) func(q *query, w sqlWords) string {
+	return func(q *query, w sqlWords) string {
+		return row(q, w) + " AND " + quoted(idColumn) + " = " + q.arg(access.UUIDText(id)) + w.uuid()
+	}
+}
+
+// RevokeLink ends the row's link id for a caller who may share the row, and
+// takes it out of the row's lists; one revoked before is answered as it is.
+// Whoever accepted an edit link stays, and so does the row's audience.
+func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link, error) {
+	if s == nil || s.def.Links == nil {
+		return Link{}, ErrNoDatabase
+	}
+	var link Link
+	err := s.host.Transaction(ctx, func(h Host) error {
+		if _, err := s.sharer(ctx, h, typeName, key); err != nil {
+			return err
+		}
+		c := s.def.Links.Columns
+		if access.UUIDText(id) == "" {
+			return h.NotFound("no such link")
+		}
+		one := s.oneOf(c.ID, s.ofRow(c.TargetType, c.TargetID, typeName, key), id)
+		// The row before its links, as CreateLink and AcceptLink take them.
+		if _, _, err := s.lockTarget(ctx, h, typeName, access.UUIDText(key)); err != nil {
+			return err
+		}
+		found, err := s.links(ctx, h, one, words(h).forUpdate())
+		if err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return h.NotFound("no such link")
+		}
+		if link = found[0]; link.RevokedAt != nil {
+			return nil
+		}
+		w, q := words(h), &query{}
+		if _, err := h.Exec(h.System(ctx), "UPDATE "+quoted(s.def.Links.Table)+" SET "+quoted(c.RevokedAt)+" = "+w.now()+" WHERE "+quoted(c.ID)+" = "+q.arg(link.ID)+w.uuid(), q.args...); err != nil {
+			return err
+		}
+		if found, err = s.links(ctx, h, one, ""); err != nil || len(found) == 0 {
+			return err
+		}
+		link = found[0]
+		at, err := s.levelOf(typeName, link.Level)
+		if err != nil || link.Level == levelEdit {
+			// A level the table dropped has no list to leave.
+			return nil
+		}
+		return h.Change(ctx, typeName, key, Change{Field: at.Field, Remove: []string{link.ID}})
+	})
+	return link, err
+}
+
+// AcceptLink puts ctx's caller, a guest or a member, in the list of the level
+// edit of the row token opens, a row of typeName: the one thing a link of that
+// level does. The link stands in for the right to share the row, for that one
+// write. One of an earlier level changes nothing.
+func (s *Store) AcceptLink(ctx context.Context, typeName, token string) (Link, error) {
+	if s == nil || s.def.Links == nil {
+		return Link{}, ErrNoDatabase
+	}
+	caller, err := s.person(ctx)
+	if err != nil {
+		return Link{}, err
+	}
+	var link Link
+	err = s.host.Transaction(ctx, func(h Host) error {
+		in := s.in(h)
+		if link, err = in.ResolveLink(ctx, token); err != nil {
+			return err
+		}
+		if link.TargetType != typeName {
+			return ErrLinkEnded
+		}
+		audience, there, err := s.lockTarget(ctx, h, typeName, link.TargetID)
+		if err != nil {
+			return err
+		}
+		if !there {
+			return ErrLinkEnded
+		}
+		if link.Level != levelEdit {
+			return nil
+		}
+		// Again, now that the row is held: a revoke that came first holds.
+		if link, err = in.ResolveLink(ctx, token); err != nil {
+			return err
+		}
+		owns, listed, err := s.names(ctx, h, typeName, link.TargetID, levelEdit, caller.Subject)
+		if err != nil || owns || listed && audience != audiencePrivate {
+			return err
+		}
+		at, err := s.levelOf(typeName, levelEdit)
+		if err != nil {
+			return err
+		}
+		return h.Change(h.Granted(ctx), typeName, link.TargetID, Change{Field: at.Field, Add: []string{access.UUIDText(caller.Subject)}, Named: audience == audiencePrivate})
+	})
+	return link, err
+}
+
+// names reports whether id owns the row, and whether the row's own list of
+// level holds it.
+func (s *Store) names(ctx context.Context, h Host, typeName, key, level, id string) (owns, listed bool, err error) {
+	at, err := s.levelOf(typeName, level)
+	if err != nil {
+		return false, false, err
+	}
+	target, w, q := s.def.Targets[typeName], words(h), &query{}
+	subject := q.arg(access.UUIDText(id))
+	holds := subject + "::uuid = ANY(" + quoted(at.Column) + ")"
+	if w.sqlite {
+		holds = "EXISTS (SELECT 1 FROM json_each(" + quoted(at.Column) + ") WHERE json_each.value = " + subject + ")"
+	}
+	rows, err := h.Query(h.System(ctx), "SELECT COALESCE("+quoted(target.Owner)+" = "+subject+w.uuid()+", FALSE) AS owns, COALESCE("+holds+", FALSE) AS listed FROM "+
+		quoted(target.Table)+" WHERE "+quoted(target.Key)+" = "+q.arg(key)+w.uuid(), q.args...)
+	if err != nil || len(rows) == 0 {
+		return false, false, err
+	}
+	return boolean(rows[0], "owns"), boolean(rows[0], "listed"), nil
+}
