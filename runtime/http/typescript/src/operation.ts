@@ -18,6 +18,8 @@ export interface OperationAuth {
   readonly required: boolean;
   /** @requirePermission: the principal must cover one of these (403 otherwise). */
   readonly permissions: readonly string[];
+  /** The build opened the operation to a share link with no other credential (#1360); any other answers one 401. A public one is open to it anyway. */
+  readonly links?: boolean;
 }
 
 /**

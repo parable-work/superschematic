@@ -686,6 +686,11 @@ type TypeScriptAPI struct {
 	// Teams wraps the router's authenticator in teamAuthenticator, which
 	// puts a caller's teams on its principal (#735).
 	Teams bool
+	// ShareLinks wraps the router's authenticator in shareLinkAuthenticator,
+	// which resolves the Share-Link header (#1360). LinksAlone is true where
+	// that is the whole of it: an API whose routes establish no end user.
+	ShareLinks bool
+	LinksAlone bool
 	// SingleflightAuthCacheMs configures optional short-TTL singleflight
 	// coalescing on teamAuthenticator (#927). 0 disables caching.
 	SingleflightAuthCacheMs int

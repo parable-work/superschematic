@@ -15,9 +15,10 @@ wherever a fetch handler does.
 /**
  * The request headers a site's browser may send an API: what the generated
  * SDKs send, the end user's token among them, the key of an @idempotent
- * operation (D140) and the client's name and version (D143).
+ * operation (D140), a share link's token (#1360) and the client's name and
+ * version (D143).
  */
-export const CORS_ALLOWED_HEADERS: readonly string[] = ['Accept', 'Authorization', 'Content-Type', 'Idempotency-Key', 'X-Client-Version'];
+export const CORS_ALLOWED_HEADERS: readonly string[] = ['Accept', 'Authorization', 'Content-Type', 'Idempotency-Key', 'Share-Link', 'X-Client-Version'];
 
 /**
  * The answer headers a site's script may read beyond those a browser always
