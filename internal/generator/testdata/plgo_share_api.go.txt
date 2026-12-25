@@ -16,13 +16,17 @@ import (
 
 	orm "example.com/schemas/orm/fixture-share-db"
 	types "example.com/schemas/types/go/fixture-share-api"
+	dbtypes "example.com/schemas/types/go/fixture-share-db"
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
 )
 
 // What a request to the generated server may see and do with a share link, an
@@ -452,6 +456,85 @@ func TestShareLinkRefusals(t *testing.T) {
 	}
 }
 
+// TestShareLinkReach asks for every route the server has with a link alone,
+// and with nobody: what neither may reach is 401, and what a link opens is
+// the list loader's TestPlBuildOpenToLinks holds, by its paths (#1360).
+func TestShareLinkReach(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	link, token := s.link("page", page, "comment")
+	open := map[string]bool{
+		"GET /api/notes": true, "GET /api/notes/{id}": true,
+		"POST /api/page/{id}/comments/get-message": true, "POST /api/page/{id}/comments/list-edits": true, "POST /api/page/{id}/comments/list-messages": true,
+		"POST /api/page/{id}/comments/list-pinned": true, "POST /api/page/{id}/comments/list-reactions": true, "POST /api/page/{id}/comments/post": true,
+		"POST /api/page/{id}/comments/react": true, "GET /api/page/{id}/comments/view": true,
+		"POST /api/page/{id}/tree/ancestors": true, "POST /api/page/{id}/tree/subtree": true,
+		"GET /api/page/{id}/backlinks": true, "GET /api/page/{id}/references": true,
+		"GET /api/pages": true, "GET /api/pages/{id}": true, "GET /api/pages/count": true, "GET /api/pages/export-pages": true,
+		// The public route, which nobody reaches too, and the tools.
+		"GET /api/site/pages/{id}": true, "POST /api/mcp": true,
+	}
+	routes := 0
+	if err := chi.Walk(s.http.Config.Handler.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		route = strings.TrimSuffix(route, "/")
+		if !strings.HasPrefix(route, "/api/") || method == "OPTIONS" || route == "/api/mcp" && method != "POST" {
+			return nil // The other methods of the tools' path are 405 for all.
+		}
+		if strings.HasPrefix(route, "/api/docs") || strings.HasPrefix(route, "/api/openapi") {
+			return nil // The API's own description, which anybody reads.
+		}
+		routes++
+		path := strings.TrimPrefix(route, "/api")
+		for strings.Contains(path, "{") {
+			from, to := strings.Index(path, "{"), strings.Index(path, "}")
+			value := page
+			if strings.Contains(strings.ToLower(path[from:to]), "link") {
+				value = link
+			}
+			path = path[:from] + value + path[to+1:]
+		}
+		name := method + " " + route
+		var body any
+		if method != "GET" {
+			body = obj{}
+		}
+		alone, nobody := s.do(as{link: token}, method, path, body), s.do(as{}, method, path, body)
+		if want := open[name]; (alone.status != 401) != want || alone.status >= 500 {
+			t.Errorf("%s by a link alone answers %d %.200s, and it is open: %v", name, alone.status, alone.body, want)
+		}
+		if public := name == "GET /api/site/pages/{id}"; (nobody.status != 401) != public {
+			t.Errorf("%s by nobody answers %d %.200s", name, nobody.status, nobody.body)
+		}
+		delete(open, name)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(open) > 0 || routes < 40 {
+		t.Errorf("%d routes, and none of %v", routes, open)
+	}
+}
+
+// TestShareMembersNamed holds a body that names the members' id, whom no row
+// may be shared with by a list, to a 400 at the member (#1360).
+func TestShareMembersNamed(t *testing.T) {
+	s := start(t)
+	for _, kind := range []struct {
+		path  string
+		lists []string
+	}{{"/pages", []string{"audienceNamed", "audienceComment", "audienceEdit"}}, {"/notes", []string{"audienceNamed", "audienceEdit"}}} {
+		for _, list := range kind.lists {
+			got := s.want(400, "", as{user: owner}, "POST", kind.path, obj{"title": "x", "audience": "named", list: []string{reader, share.MembersPrincipal}})
+			if !strings.Contains(string(got.body), `"`+list+`"`) {
+				t.Errorf("%s of %s: the refusal names no field: %s", list, kind.path, got.body)
+			}
+		}
+	}
+	if got := s.titles(as{user: owner}, "/pages"); len(got) != 0 {
+		t.Errorf("a refused create left %v", got)
+	}
+}
+
 func TestShareLinkOperations(t *testing.T) {
 	s := start(t)
 	path := func(page string) string { return "/page/" + page + "/links" }
@@ -624,6 +707,117 @@ func TestShareMentions(t *testing.T) {
 	}
 	s.want(403, "forbidden", as{user: reader}, "GET", path, nil)
 	s.want(404, "not_found", as{user: member}, "GET", path, nil)
+}
+
+// TestShareMentionWorker holds the worker of the mentions' queue to whom it
+// tells (#1348): those who read the page when it handles the message, once
+// each however often it does, and nobody else, then or later.
+func TestShareMentionWorker(t *testing.T) {
+	s := start(t)
+	deps, err := Wire(Deps{DB: s.db}, s.db.(*database), Wiring{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := TellMentionsQueue(deps, s.db.(*database), Wiring{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s.exec(fmt.Sprintf("INSERT INTO notice_route (tenant_id, id, name, event_kind, recipients) VALUES ('%s', '%s', 'mentions', 'page.mentioned', '[{\"payload\":\"subjects\"}]')", home, person(50)))
+	// left has an account and belonged to the tenant.
+	left := person(8)
+	s.exec("INSERT INTO person (id, email, name) VALUES ('" + left + "', 'p8@example.com', 'P8')")
+	s.exec(fmt.Sprintf("INSERT INTO member (id, tenant_id, user_id, guest, revoked_at) VALUES ('%s', '%s', '%s', false, CURRENT_TIMESTAMP)", person(51), home, left))
+	handle := func(what string, times int) {
+		t.Helper()
+		messages, err := queue.Claim(ctx, 10, time.Minute)
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("%s: %d messages, %v", what, len(messages), err)
+		}
+		for range times {
+			if err := messages[0].Handle(ctx); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		if err := queue.Complete(ctx, messages[0].ID, messages[0].Token); err != nil {
+			t.Fatal(err)
+		}
+		dispatch := deps.Notifier.WorkerQueue()
+		work, err := dispatch.Claim(ctx, 100, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, one := range work {
+			if err := one.Handle(ctx); err != nil {
+				t.Fatalf("%s: the notifier: %v", what, err)
+			}
+			if err := dispatch.Complete(ctx, one.ID, one.Token); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tenant, err := tenancy.RestoreForWorker(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTenant := tenancy.WithContext(ctx, tenant)
+	name := func(page string, people ...string) {
+		t.Helper()
+		ids := []dbtypes.IdentityUUID{}
+		for _, one := range append(people, page) {
+			id, err := dbtypes.ParseIdentityUUID(one)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		row, named := ids[len(people)], ids[:len(people)]
+		if _, err := s.db.GetPageRepository().UpdateOne(orm.AsSystem(inTenant), row, &orm.PageUpdate{AudienceNamed: &named}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func(what string, want map[string]int) {
+		t.Helper()
+		for _, id := range []string{owner, editor, reader, member, visitor, outsider, left} {
+			notices, err := deps.Notifier.Inbox(inTenant, notify.User(id), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(notices) != want[id] {
+				t.Errorf("%s: %s has %d notices, want %d", what, id, len(notices), want[id])
+			}
+			for _, notice := range notices {
+				if notice.EventKind != "page.mentioned" || notice.SubjectTable != "Page" || !same(notice.Payload["author"], owner) {
+					t.Errorf("%s: a notice is %+v", what, notice)
+				}
+			}
+		}
+	}
+	page := s.page("page", "everyone", obj{"audienceEdit": []string{editor}, "body": mentioning(owner, editor, reader, visitor, outsider, left)})
+	handle("the first write, its message handled twice", 2)
+	first := map[string]int{editor: 1, reader: 1}
+	told("the first write", first)
+
+	// Whoever may read it later is not told of what was written before.
+	name(page, visitor)
+	if messages, err := queue.Claim(ctx, 10, time.Minute); err != nil || len(messages) != 0 {
+		t.Fatalf("sharing the page told %d, %v", len(messages), err)
+	}
+	told("the page shared with the guest", first)
+
+	// A guest whom the page names is told as anyone; a person taken out again
+	// before the worker comes is not, and nor is one who may no longer read.
+	second := s.page("page", "named", obj{"audienceNamed": []string{visitor, member, reader}, "body": mentioning(visitor, member, reader)})
+	s.exec("UPDATE page_mentioned_people SET removed_at = CURRENT_TIMESTAMP WHERE person = '" + member + "' AND page_id = '" + uuid(second) + "'")
+	name(second, visitor, member)
+	handle("the second page", 1)
+	told("the second page", map[string]int{editor: 1, reader: 1, visitor: 1})
+
+	// A page gone when the worker comes tells nobody.
+	third := s.page("page", "everyone", obj{"body": mentioning(member)})
+	s.exec("UPDATE page SET deleted_at = CURRENT_TIMESTAMP WHERE id = '" + uuid(third) + "'")
+	handle("a page in the trash", 1)
+	told("a page in the trash", map[string]int{editor: 1, reader: 1, visitor: 1})
 }
 
 func TestShareLinkComments(t *testing.T) {

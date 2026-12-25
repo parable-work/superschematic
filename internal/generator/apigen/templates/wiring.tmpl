@@ -25,7 +25,7 @@
 package {{ toPackageName .SchemaName }}
 
 import (
-{{- if or .HasSearchWorkers .HasAudienceWorkers $w.Files }}
+{{- if or .HasSearchWorkers .HasAudienceWorkers .HasMentionWorkers $w.Files }}
 	"context"
 {{- end }}
 {{- if or $w.Builds .WiredWorkers $w.Files }}
@@ -38,7 +38,7 @@ import (
 {{- if and $w.Agents $w.Grants }}
 	"strings"
 {{- end }}
-{{- if or .HasSearchWorkers .HasAudienceWorkers }}
+{{- if or .HasSearchWorkers .HasAudienceWorkers .HasMentionWorkers }}
 	"time"
 {{- end }}
 {{ if or $w.Serves (and $w.Agents $w.Grants) }}
@@ -62,6 +62,9 @@ import (
 {{- end }}
 {{- if or $w.Grants $w.Teams $w.CrossTables $w.Agents }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
+{{- if .HasTenantMentionWorkers }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
 {{- if .WiredWorkers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/worker"
@@ -728,6 +731,71 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 	}
 	return deps.Inbound.RunQueue(deps.Agents.HandleRunRequest)
 }
+{{- else if eq .Runtime "mentions" }}
+
+// {{ .QueueFunc }} is the queue of the worker {{ .Name }}, {{ .Queue }}, a @mentions
+// declaration's (#1348): each message's people, those a write added to the
+// documents of a row, told of it by Deps.Notifier, which Wire builds, when
+// they may read the row.
+func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worker.Queue, error) {
+	if db == nil || deps.Notifier == nil {
+		return worker.Queue{}, errors.New("{{ $.SchemaName }}: the worker {{ .Name }} needs the ORM of {{ $.Deps.Database }} and Deps.Notifier, which Wire builds")
+	}
+{{- if $w.SQLite }}
+	// The database lists sqlite first, so the queue claims on its SQLite
+	// file (#717).
+	queue := orm.New{{ .Queue }}SQLiteQueue(db.SQL())
+{{- else }}
+	queue := db.{{ .Queue }}Queue()
+{{- end }}
+	return worker.Queue{
+		Name:  {{ printf "%q" .Queue }},
+		Lease: orm.{{ .Queue }}Lease,
+		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
+			claims, err := queue.Claim(ctx, n, lease)
+			if err != nil {
+				return nil, err
+			}
+			messages := make([]worker.Message, len(claims))
+			for i, claim := range claims {
+				message := notify.MentionsMessage{Table: claim.Message.RowTable, Key: claim.Message.RowKey}
+				for _, person := range claim.Message.People {
+					message.People = append(message.People, person.String())
+				}
+				if writer := claim.Message.Writer; writer != nil {
+					message.Writer = writer.String()
+				}
+				messages[i] = worker.Message{
+					ID:          claim.ID,
+					Token:       claim.Token,
+					Attempt:     claim.Attempt,
+					Traceparent: claim.Traceparent,
+					Handle: func(ctx context.Context) error {
+{{- if .TenantScoped }}
+						// A mention is told in the row's tenant.
+						tc, err := tenancy.RestoreForWorker(claim.TenantID)
+						if err != nil {
+							return err
+						}
+						ctx = tenancy.WithContext(ctx, tc)
+{{- end }}
+						return deps.Notifier.Mentioned(ctx, claim.ID, message, mentionReaders)
+					},
+				}
+			}
+			return messages, nil
+		},
+		Extend:   queue.Extend,
+		Complete: queue.Complete,
+		Fail:     queue.Fail,
+		Release:  queue.Release,
+		Prune:    queue.Prune,
+{{- if not $w.SQLite }}
+		Slot:     queue.Slot,
+{{- end }}
+		NextDue:  queue.NextDue,
+	}, nil
+}
 {{- else if eq .Runtime "audience" }}
 
 // {{ .QueueFunc }} is the queue of the worker {{ .Name }}, {{ .Queue }}, an @audience
@@ -846,4 +914,16 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 	}, nil
 }
 {{- end }}
+{{- end }}
+{{- if .HasMentionWorkers }}
+
+// mentionReaders are the people a mention's worker tells (notify.Notifier's
+// Mentioned): those the row still mentions who read it now.
+func mentionReaders(ctx context.Context, tx any, typeName, key string, people []string) ([]string, error) {
+	in, ok := tx.(orm.TxInterface)
+	if !ok {
+		return nil, fmt.Errorf("{{ .SchemaName }}: %T is no transaction of {{ .Deps.Database }}", tx)
+	}
+	return in.Sharing().Told(ctx, typeName, key, people)
+}
 {{- end }}

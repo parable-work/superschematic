@@ -252,8 +252,9 @@ func (s *Store) mentioned(ctx context.Context, h Host, typeName, key string) ([]
 	}
 	c, w, q := m.Columns, words(h), &query{}
 	where := quoted(c.Row) + " = " + q.arg(access.UUIDText(key)) + w.uuid() + " AND " + quoted(c.RemovedAt) + " IS NULL"
-	if c.Tenant != "" {
-		where += " AND " + quoted(c.Tenant) + " = " + q.arg(h.Tenant(ctx)) + w.uuid()
+	// A context past the tenants names none: the row's key says which.
+	if tenant := h.Tenant(ctx); c.Tenant != "" && tenant != "" {
+		where += " AND " + quoted(c.Tenant) + " = " + q.arg(tenant) + w.uuid()
 	}
 	rows, err := h.Query(h.System(ctx), "SELECT "+w.text(quoted(c.Person))+" AS person FROM "+quoted(m.Table)+" WHERE "+where+" ORDER BY "+quoted(c.MentionedAt)+", "+quoted(c.Person), q.args...)
 	if err != nil {
@@ -318,7 +319,8 @@ func (s *Store) Told(ctx context.Context, typeName, key string, people []string)
 
 // Unread are the people the row mentions now, not among before, who may not
 // read it: whom a write of its documents tells its writer of. A caller reads
-// before with Mentioned ahead of the write, in the write's transaction.
+// before with Mentioned ahead of the write, in the write's transaction. The
+// ids are as a server's answer writes them; nil when the write added nobody.
 func (s *Store) Unread(ctx context.Context, typeName, key string, before []string) ([]string, error) {
 	now, err := s.Mentioned(ctx, typeName, key)
 	if err != nil {
@@ -329,12 +331,16 @@ func (s *Store) Unread(ctx context.Context, typeName, key string, before []strin
 		if slices.Contains(before, id) {
 			continue
 		}
+		if out == nil {
+			// Somebody was added, whom the answer says read it all.
+			out = []string{}
+		}
 		_, reads, err := s.mayRead(ctx, s.host, typeName, key, id)
 		if err != nil {
 			return nil, err
 		}
 		if !reads {
-			out = append(out, id)
+			out = append(out, access.UUIDWire(id))
 		}
 	}
 	return out, nil

@@ -4787,6 +4787,14 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 			return sqliteRequireCreated(ctx, tx, {{ printf "%q" $r.TypeName }}, {{ $v }}.quoted, keys)
 		}
 		{{- end }}
+		{{- if .TellsMentions }}
+		// As the Postgres repository's (#1348).
+		shared, key := o.r.db.txOf(tx, 0, &txCommit{}).Sharing(), id.String()
+		before, err := shared.Mentioned(ctx, {{ printf "%q" $r.TypeName }}, key)
+		if err != nil {
+			return err
+		}
+		{{- end }}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), {{ printf "%q" $r.TypeName }}, {{ $r.WireKey "id" }}, {{ printf "%q" $use.ID }}, {{ printf "%q" .Name }}, {{ if eq .Params "json.RawMessage" }}given{{ else }}params{{ end }}, behaviorCaller(ctx), opts)
 		if err != nil {
 			return sqliteBehaviorError(err, {{ printf "%q" $r.TypeName }}, id)
@@ -4800,6 +4808,11 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 		{{- else }}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return fmt.Errorf("orm: the result of {{ $r.TypeName }}'s {{ $use.Member }} {{ .Name }}, %s: %w", raw, err)
+		}
+		{{- end }}
+		{{- if .TellsMentions }}
+		if out.MentionsUnread, err = shared.Unread(ctx, {{ printf "%q" $r.TypeName }}, key, before); err != nil {
+			return err
 		}
 		{{- end }}
 		return nil

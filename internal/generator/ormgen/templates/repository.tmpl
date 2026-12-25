@@ -8012,6 +8012,15 @@ func (o {{ $use.Value }}) {{ .GoName }}(ctx context.Context, id {{ $repo.Primary
 		}
 		opts.Created = (&{{ $repo.Name }}{tx: tx, txDB: o.r.database()}).requireCreatedKeys
 		{{- end }}
+		{{- if .TellsMentions }}
+		// The people the edit adds and who may not read the row are its
+		// writer's to hear of (#1348): read ahead of it and after it.
+		shared, key := o.r.database().txOf(tx, 0, &txCommit{}).Sharing(), id.String()
+		before, err := shared.Mentioned(ctx, {{ printf "%q" $repo.TypeName }}, key)
+		if err != nil {
+			return out, err
+		}
+		{{- end }}
 		raw, err := rules.RunOperation(ctx, rulesHost(tx), {{ printf "%q" $repo.TypeName }}, {{ $repo.WireKey "id" }}, {{ printf "%q" $use.ID }}, {{ printf "%q" .Name }}, {{ if eq .Params "json.RawMessage" }}given{{ else }}params{{ end }}, behaviorCaller(ctx), {{ if $creates }}opts{{ else }}o.r.operationOptions(ctx){{ end }})
 		if err != nil {
 			return out, behaviorNotFound(err, {{ printf "%q" $repo.TypeName }}, id)
@@ -8024,6 +8033,11 @@ func (o {{ $use.Value }}) {{ .GoName }}(ctx context.Context, id {{ $repo.Primary
 		{{- else }}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return out, fmt.Errorf("orm: the result of {{ $repo.TypeName }}'s {{ $use.Member }} {{ .Name }}, %s: %w", raw, err)
+		}
+		{{- end }}
+		{{- if .TellsMentions }}
+		if out.MentionsUnread, err = shared.Unread(ctx, {{ printf "%q" $repo.TypeName }}, key, before); err != nil {
+			return nil, err
 		}
 		{{- end }}
 		return out, nil
