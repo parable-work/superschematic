@@ -18,6 +18,7 @@ import {
   type DBChunkPayload,
   type DeletionStore,
   type ErasureOperationDescriptor,
+  type ErasureLateRows,
   type ErasureManifestChunk,
   type ErasureRequest,
   type ErasureRootRef,
@@ -167,6 +168,18 @@ class InMemoryDeletionStore implements DeletionStore {
     return updated;
   }
 
+  async awaitFenceWriters(): Promise<number> {
+    return 0;
+  }
+
+  async amendManifest(lease: WorkLease, stage: ErasureStage, chunks: readonly ErasureManifestChunk[], amended: { inventoryDigest: string; diagnostic: string }): Promise<ErasureRequest> {
+    const req = await this.transitionStage(lease, stage, stage, amended);
+    await this.writeManifestChunks(lease, chunks);
+    const updated: ErasureRequest = { ...req, approvedBy: undefined, approvedAt: undefined };
+    this.requests.set(req.id, updated);
+    return updated;
+  }
+
   async writeManifestChunks(lease: WorkLease, chunks: readonly ErasureManifestChunk[]): Promise<void> {
     const existing = this.chunks.get(lease.requestId) ?? [];
     for (const c of chunks) {
@@ -199,9 +212,10 @@ class InMemoryDeletionStore implements DeletionStore {
     if (!req || !req.inventoryDigest) throw erasureConflictError();
     if (req.inventoryDigest !== inventoryDigest) throw erasureDigestMismatchError();
     if (req.stage === 'approved') return req;
-    if (req.stage !== 'inventoried') throw erasureConflictError();
+    const again = ['fenced', 'purging', 'verifying'].includes(req.stage) && !req.approvedAt;
+    if (req.stage !== 'inventoried' && !again) throw erasureConflictError();
     const now = new Date();
-    const updated: ErasureRequest = { ...req, stage: 'approved', approvedBy, approvedAt: now, updatedAt: now };
+    const updated: ErasureRequest = { ...req, stage: again ? req.stage : 'approved', approvedBy, approvedAt: now, updatedAt: now };
     this.requests.set(req.id, updated);
     return updated;
   }
@@ -226,9 +240,9 @@ class InMemoryDeletionStore implements DeletionStore {
       .map(([k]) => k);
   }
 
-  async purgeDBChunk(payload: DBChunkPayload): Promise<void> {
+  async purgeDBChunk(_requestId: string, payload: DBChunkPayload): Promise<readonly ErasureLateRows[]> {
     const tbl = this.rows.get(payload.tableName);
-    if (!tbl) return;
+    if (!tbl) return [];
     for (const k of payload.keys) {
       if (payload.retain) {
         const existing = tbl.get(k);
@@ -237,10 +251,7 @@ class InMemoryDeletionStore implements DeletionStore {
         tbl.delete(k);
       }
     }
-  }
-
-  async countRemainingTableRows(table: ErasureTablePlan, rootId: string): Promise<number> {
-    return (await this.snapshotTableKeys(table, rootId)).length;
+    return [];
   }
 }
 

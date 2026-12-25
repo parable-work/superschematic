@@ -126,7 +126,8 @@ export abstract class ErasureWork {}
   - `requests`: request lifecycle (`id`, `rootType`, `rootId`, `stage`,
     `requestedBy`, `mediatingActor`, `inventoryDigest`, `approvedBy`,
     `approvedAt`, `leaseHolder`, `leaseGeneration`, `leaseExpiresAt`,
-    `diagnostic`, `createdAt`, `updatedAt`, `abortedAt`, `completedAt`) plus the
+    `diagnostic`, `fenceWriters`, `createdAt`, `updatedAt`, `abortedAt`,
+    `completedAt`) plus the
     partial unique index
     `UNIQUE (root_type, root_id) WHERE stage NOT IN ('aborted', 'deleted')`
     enforcing at most one active erasure per root.
@@ -165,7 +166,7 @@ OpenAPI and SDK types:
 | `submitErasure` | `POST /api/erasure/<root>` | Submit an idempotent erasure request (`requestId`, `rootId`, optional `mediatingActor`); answers `200` with its status |
 | `erasureStatus` | `GET /api/erasure/<root>/{request}` | Read current stage, digest, approval and timestamps |
 | `erasureInventory` | `GET /api/erasure/<root>/{request}/inventory` | Read chunk summary and `inventoryDigest` |
-| `approveErasure` | `POST /api/erasure/<root>/{request}/approve` | Approve an `inventoried` request bound to `inventoryDigest` |
+| `approveErasure` | `POST /api/erasure/<root>/{request}/approve` | Approve the inventory with this `inventoryDigest`, the first one or [a later one](#what-is-written-after-the-inventory) |
 | `abortErasure` | `POST /api/erasure/<root>/{request}/abort` | Abort while reversible (`submitted` through `fenced`) |
 | `drainErasure` | `POST /api/erasure/<root>/{request}/drain` | Advance as many stages as can proceed now and report the current status; call it again until the stage is `deleted` |
 
@@ -295,15 +296,19 @@ For Postgres, `sqlgen` and `sqlmigrate` emit:
   solely by the executor during `purging`), and otherwise returns `TRUE` when
   an active `erasure_request` row exists in stage `fenced`, `drained`,
   `purging` or `verifying`.
-- `BEFORE INSERT / UPDATE / DELETE` triggers on the `@erasureRoot` table, direct
-  children, and `serving_write_lease` that raise `ERRCODE = 'SSE01'` with
-  message `root_fenced` whenever `erasure_is_root_fenced(...)` is true.
+- `BEFORE INSERT / UPDATE / DELETE` triggers on the `@erasureRoot` table, every
+  table whose rows the erasure deletes, however many relations away from the
+  root, and `serving_write_lease`. They raise `ERRCODE = 'SSE01'` with message
+  `root_fenced` whenever `erasure_is_root_fenced(...)` is true. A
+  `retentionExempt` table has no trigger, so an access log still takes entries
+  about a fenced root.
   The record that a `@mentions` table's documents mention a person has no
   trigger for that person, so nobody else's page is refused while they are
   erased. The `verifying` stage finds a mention written meanwhile.
 
 For SQLite, `sqlgen` and `sqlmigrate` emit equivalent `BEFORE INSERT / UPDATE`
-triggers using `RAISE(ABORT, 'root_fenced')`, though no runtime has an erasure
+triggers using `RAISE(ABORT, 'root_fenced')` on the root and the tables that name
+it directly, though no runtime has an erasure
 store that sets a fence there ([Run the routes](#run-the-routes)).
 
 Across Go (`apperror`), TypeScript (`toErasureProblem`) and Rust (`ApiError`),
@@ -372,12 +377,17 @@ submitted -> inventoried -> approved -> fenced -> drained -> purging -> verifyin
    `"owner-automatic"`, the executor advances immediately to `approved`.
 3. **`approved`**: For `approval: "required"`, the approver must pass the exact
    `inventory_digest` observed in `erasureInventory`. Any mismatch is rejected
-   with `409 digest_mismatch`.
+   with `409 digest_mismatch`. What is written after the inventory needs
+   [an approval of its own](#what-is-written-after-the-inventory).
 4. **`fenced`**: Atomically activates the root fence. New writes, new grants
    and new `ServingWriteGuard` acquisitions fail immediately with `403
    root_fenced`.
 5. **`drained`**: Reaps expired rows from `serving_write_lease` and waits until
-   zero unexpired leases remain for `(rootType, rootId)`. Aborting is still
+   zero unexpired leases remain for `(rootType, rootId)`, and until every
+   transaction has ended that was writing one of the root's tables when the
+   fence went up, since its rows show only once it commits. `drainErasure`
+   answers at once while it waits. Then lists the root's objects and rows again
+   and compares them to the inventory. Aborting is still
    allowed up through `fenced` (which restores writes); once `drained` is
    reached, `abort` is refused with `409 erasure_irreversible`.
 6. **`purging`**: Processes each unpurged chunk idempotently in safe cross-store
@@ -390,16 +400,47 @@ submitted -> inventoried -> approved -> fenced -> drained -> purging -> verifyin
 
    Each chunk records `purged_at` once complete. If the executor crashes
    mid-`purging`, restarting resumes from the next chunk with `purged_at IS NULL`
-   without repeating completed chunks.
+   without repeating completed chunks. Before it deletes a table's rows it looks
+   for rows that name them and that the inventory does not list, so a foreign
+   key with `onDelete: "CASCADE"` erases nothing unapproved.
 7. **`verifying`**: Once `settleDelaySeconds` have passed since the purge ended,
    re-scans every store (bucket prefix, search index, memory store prefix,
    database tables) to verify zero remaining rows, objects, search entries or
-   keys. Any stragglers are purged, and the delay runs again before the next
-   scan. A drain does not wait for the delay: until it has passed,
+   keys. Objects and rows the inventory lists, and any search entries and memory
+   store keys, are purged again, counted in the request's `diagnostic`, and the
+   delay runs again before the next scan. A drain does not wait for the delay: until it has passed,
    `drainErasure` answers at once with the stage `verifying`, so call it again
    later to finish. Calling it early does not start the delay again.
 8. **`deleted`**: Marks `completed_at` and leaves a permanent tombstone record
    while sibling roots remain completely untouched.
+
+### What is written after the inventory
+
+An approval covers the objects and rows its inventory lists, and the erasure
+deletes no others. The root still takes writes between `inventoried` and
+`fenced`, so there can be more of them by then. The executor looks for them
+before `drained`, before it deletes the rows they name, and in `verifying`.
+When it finds any:
+
+1. It adds them to the inventory, which gets a new `inventoryDigest`, and takes
+   back the approval. Nothing it found is deleted. `erasureStatus` shows no
+   `approvedAt`, and a `diagnostic` that counts what was found, by store.
+2. The request stays in its stage, and the root stays fenced. `drainErasure`
+   answers with that stage and changes nothing.
+3. Read `erasureInventory` again and approve the new digest. The next
+   `drainErasure` goes on from there. In `fenced` you can abort instead, which
+   restores writes. After that the first approval's deletes have started, and
+   the erasure can only be finished.
+
+A root with `approval: "owner-automatic"` approves the new inventory itself.
+
+Rows of a `retentionExempt` table count too, since the erasure changes them. That
+table takes writes while the root is fenced, so one that is written often can
+need more than one new approval: approve and drain soon after reading the
+inventory.
+
+Search entries and memory store keys are the exception. The erasure deletes
+every one it finds for the root, listed or not.
 
 ## CLI commands
 

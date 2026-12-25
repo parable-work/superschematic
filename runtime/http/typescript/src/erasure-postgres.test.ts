@@ -17,7 +17,7 @@ CREATE TYPE erasure_stage AS ENUM ('submitted', 'inventoried', 'approved', 'fenc
 CREATE TABLE erasure_request (
   id UUID PRIMARY KEY, root_type TEXT NOT NULL, root_id UUID NOT NULL, stage erasure_stage NOT NULL,
   requested_by UUID, mediating_actor UUID, inventory_digest TEXT, approved_by UUID, approved_at TIMESTAMPTZ,
-  lease_holder TEXT, lease_generation BIGINT NOT NULL, lease_expires_at TIMESTAMPTZ, diagnostic TEXT,
+  lease_holder TEXT, lease_generation BIGINT NOT NULL, lease_expires_at TIMESTAMPTZ, diagnostic TEXT, fence_writers TEXT,
   created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, aborted_at TIMESTAMPTZ, completed_at TIMESTAMPTZ);
 CREATE UNIQUE INDEX one_active_erasure ON erasure_request (root_type, root_id) WHERE stage NOT IN ('aborted', 'deleted');
 CREATE TABLE erasure_manifest_chunk (
@@ -69,7 +69,7 @@ interface Fixture {
 /** Runs fn over a schema of its own, which goes with it. */
 async function onPostgres(fn: (fixture: Fixture) => Promise<void>): Promise<void> {
   const schema = `erasure_${crypto.randomUUID().replaceAll('-', '')}`;
-  const pool = await connectPostgres({ url: dsn }, { pool: { max: 2, options: `-c search_path=${schema}` } });
+  const pool = await connectPostgres({ url: dsn }, { pool: { max: 3, options: `-c search_path=${schema}` } });
   const transaction = async <T>(fn: (tx: { query: typeof pool.query }) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
     try {
@@ -170,4 +170,109 @@ test.skipIf(dsn === '')('a drain answers while the settle delay runs, and does n
       const drained = await executor.advanceAll(request);
       expect([after, drained.request.stage, drained.waitingSettle ?? false]).toEqual([after, stage, stage === 'verifying']);
     }
+  }));
+
+/** An erasure of the fixture's first workspace, its files in a set, taken to its first approval. */
+async function approved({ store, erased }: Fixture, approval: 'required' | 'owner-automatic' = 'required') {
+  const objects = new Set([`workspace/${erased}/listed`]);
+  const executor = new ErasureExecutor(store(), [{ ...workspace, approval }], {
+    objects: {
+      listObjects: async (_root, prefix) => [...objects].filter(key => key.startsWith(prefix)),
+      deleteObjects: async (_root, keys) => keys.forEach(key => objects.delete(key)),
+    },
+  });
+  const request = crypto.randomUUID();
+  await executor.submit(request, { rootType: 'Workspace', rootId: erased });
+  const { request: inventoried } = await executor.step(request);
+  const first = inventoried.inventoryDigest!;
+  /** Drains and expects a stop in stage for the approval of a new inventory, which lists key; approves it. */
+  const reapproves = async (stage: string, key: string): Promise<void> => {
+    const stopped = await executor.advanceAll(request);
+    expect(stopped).toMatchObject({ waitingApproval: true, request: { stage } });
+    expect(stopped.request.approvedAt).toBeUndefined();
+    await expect(executor.approve(request, first)).rejects.toMatchObject({ code: 'digest_mismatch' });
+    const { chunks, inventoryDigest } = await executor.inventory(request);
+    expect(JSON.stringify(chunks)).toContain(key);
+    expect((await executor.advanceAll(request)).request.inventoryDigest).toBe(inventoryDigest!);
+    expect(await executor.approve(request, inventoryDigest!)).toMatchObject({ stage, approvedAt: expect.any(Date) });
+  };
+  const deletes = async (): Promise<void> => {
+    expect((await executor.advanceAll(request)).request.stage).toBe('deleted');
+    expect([...objects]).toEqual([]);
+  };
+  return { executor, request, objects, first, approve: () => executor.approve(request, first), reapproves, deletes };
+}
+
+test.skipIf(dsn === '')('rows and objects written after the inventory need an approval of their own', () =>
+  onPostgres(async fixture => {
+    const { pool, count, erased } = fixture;
+    const { objects, approve, reapproves, deletes } = await approved(fixture);
+    const [task, receipt] = [crypto.randomUUID(), crypto.randomUUID()];
+    await pool.query(`INSERT INTO task VALUES ('${task}', '${erased}'); INSERT INTO receipt VALUES ('${receipt}', '${erased}', 'Late')`);
+    objects.add(`workspace/${erased}/late`);
+    await approve();
+    await reapproves('fenced', task);
+    expect([await count(`task WHERE workspace_id = '${erased}'`), objects.size]).toEqual([2, 2]);
+    await deletes();
+    expect(await count(`receipt WHERE id = '${receipt}' AND workspace_id IS NULL AND payer IS NULL`)).toBe(1);
+    expect(await count('task')).toBe(1);
+  }));
+
+test.skipIf(dsn === '')('a root its owner approves takes late rows under a new digest', () =>
+  onPostgres(async fixture => {
+    const { executor, request, first, deletes } = await approved(fixture, 'owner-automatic');
+    await fixture.pool.query(`INSERT INTO task VALUES ('${crypto.randomUUID()}', '${fixture.erased}')`);
+    await deletes();
+    expect((await executor.status(request)).inventoryDigest).not.toBe(first);
+  }));
+
+for (const level of ['READ COMMITTED', 'REPEATABLE READ']) {
+  test.skipIf(dsn === '')(`a drain waits for a ${level} transaction that wrote before the fence`, () =>
+    onPostgres(async fixture => {
+      const { pool, erased } = fixture;
+      const { executor, request, approve, reapproves, deletes } = await approved(fixture);
+      const task = crypto.randomUUID();
+      const writer = await pool.connect();
+      try {
+        await writer.query(`BEGIN ISOLATION LEVEL ${level}`);
+        await writer.query(`INSERT INTO task VALUES ('${task}', '${erased}')`);
+        await approve();
+        for (let i = 0; i < 2; i++) {
+          expect(await executor.advanceAll(request)).toMatchObject({ waitingDrain: true, openWriters: 1, request: { stage: 'fenced' } });
+        }
+        await writer.query('COMMIT');
+      } finally {
+        writer.release();
+      }
+      await reapproves('fenced', task);
+      await deletes();
+    }));
+}
+
+test.skipIf(dsn === '')('a purge does not cascade to a row nobody approved', () =>
+  onPostgres(async fixture => {
+    const { pool, count, erased } = fixture;
+    await pool.query('ALTER TABLE task DROP CONSTRAINT task_workspace_id_fkey, ADD FOREIGN KEY (workspace_id) REFERENCES workspace(id) ON DELETE CASCADE');
+    const { executor, request, approve, reapproves, deletes } = await approved(fixture);
+    await approve();
+    for (const stage of ['fenced', 'drained']) expect((await executor.step(request)).request.stage).toBe(stage as never);
+    const task = crypto.randomUUID();
+    await pool.query(`INSERT INTO task VALUES ('${task}', '${erased}')`);
+    await reapproves('purging', task);
+    expect(await count(`task WHERE task_id = '${task}'`)).toBe(1);
+    await deletes();
+    expect(await count('task')).toBe(1);
+  }));
+
+test.skipIf(dsn === '')('verifying asks for an approval of an object uploaded late', () =>
+  onPostgres(async fixture => {
+    const { erased } = fixture;
+    const { executor, request, objects, approve, reapproves, deletes } = await approved(fixture);
+    await approve();
+    for (const stage of ['fenced', 'drained', 'verifying']) expect((await executor.step(request)).request.stage).toBe(stage as never);
+    objects.add(`workspace/${erased}/late`).add(`workspace/${erased}/listed`);
+    await reapproves('verifying', `workspace/${erased}/late`);
+    expect([...objects]).toEqual([`workspace/${erased}/late`]);
+    expect((await executor.advanceAll(request)).waitingSettle ?? false).toBe(false);
+    await deletes();
   }));

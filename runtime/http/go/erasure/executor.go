@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -77,6 +78,12 @@ type StepResult struct {
 	WaitingDrain  bool
 	ActiveLeases  int64
 	WaitingSettle bool
+	// OpenWriters are the transactions a drain waits for: open since before
+	// the fence, and writing a table of the root's.
+	OpenWriters int64
+	// WaitingApproval reports that what was written after the inventory was
+	// frozen needs an approval of its own.
+	WaitingApproval bool
 }
 
 // Executor drives the durable, crash-resumable staged cross-store erasure
@@ -160,6 +167,8 @@ func (e *Executor) Inventory(ctx context.Context, requestID string) (Inventory, 
 }
 
 // Approve approves an inventoried request strictly bound to inventoryDigest.
+// It also approves a request that stopped in fenced, purging or verifying
+// over what was written after its inventory was frozen.
 func (e *Executor) Approve(ctx context.Context, requestID, inventoryDigest string, approvedBy *string) (Request, error) {
 	return e.store.ApproveRequest(ctx, requestID, inventoryDigest, approvedBy)
 }
@@ -196,6 +205,10 @@ func (e *Executor) Step(ctx context.Context, requestID string) (StepResult, erro
 		return StepResult{}, err
 	}
 
+	if amendable(req.Stage) && req.ApprovedAt == nil {
+		return e.reapprove(ctx, req, cfg)
+	}
+
 	switch req.Stage {
 	case StageSubmitted:
 		return e.stepInventory(ctx, lease, req, cfg)
@@ -216,7 +229,7 @@ func (e *Executor) Step(ctx context.Context, requestID string) (StepResult, erro
 		}
 		return StepResult{Request: fenced, Advanced: true}, nil
 	case StageFenced:
-		return e.stepDrain(ctx, lease, req)
+		return e.stepDrain(ctx, lease, req, cfg)
 	case StageDrained:
 		purging, err := e.store.TransitionStage(ctx, lease, StageDrained, StagePurging, nil, nil)
 		if err != nil {
@@ -243,7 +256,7 @@ func (e *Executor) AdvanceAll(ctx context.Context, requestID string) (StepResult
 			return res, err
 		}
 		last = res
-		if !res.Advanced || res.WaitingDrain || res.WaitingSettle {
+		if !res.Advanced || res.WaitingDrain || res.WaitingSettle || res.WaitingApproval {
 			return last, nil
 		}
 		if res.Request.Stage == StageDeleted || res.Request.Stage == StageAborted || res.Request.Stage == StageInventoried {
@@ -332,23 +345,8 @@ func (e *Executor) stepInventory(ctx context.Context, lease WorkLease, req Reque
 		}
 		sort.Strings(pks)
 		pks = dedupeSorted(pks)
-		clearCol := ""
-		if table.Retain && len(table.Path) > 0 {
-			clearCol = table.Path[0].Column
-		}
 		for _, batch := range ChunkSlice(pks, chunkSize) {
-			payload := DBChunkPayload{
-				TypeName:      table.TypeName,
-				TableName:     table.TableName,
-				PKColumn:      table.PKColumn,
-				Keys:          batch,
-				Retain:        table.Retain,
-				ClearColumn:   clearCol,
-				AnonymizeCols: table.AnonymizeCols,
-				DetachCols:    table.DetachCols,
-				Versioned:     table.Versioned,
-				HistoryTable:  table.HistoryTable,
-			}
+			payload := dbPayload(table, batch)
 			raw, err := json.Marshal(payload)
 			if err != nil {
 				return StepResult{}, err
@@ -390,7 +388,7 @@ func (e *Executor) stepInventory(ctx context.Context, lease WorkLease, req Reque
 	return StepResult{Request: updated, Advanced: true}, nil
 }
 
-func (e *Executor) stepDrain(ctx context.Context, lease WorkLease, req Request) (StepResult, error) {
+func (e *Executor) stepDrain(ctx context.Context, lease WorkLease, req Request, cfg RootConfig) (StepResult, error) {
 	root := RootRef{RootType: req.RootType, RootID: req.RootID}
 	active, err := e.store.ReapExpiredServingLeases(ctx, root)
 	if err != nil {
@@ -405,6 +403,54 @@ func (e *Executor) stepDrain(ctx context.Context, lease WorkLease, req Request) 
 		}
 		return StepResult{Request: fresh, Advanced: false, WaitingDrain: true, ActiveLeases: active}, nil
 	}
+	tables := make([]string, 0, len(cfg.Tables))
+	for _, table := range cfg.Tables {
+		tables = append(tables, table.TableName)
+	}
+	writers, err := e.store.AwaitFenceWriters(ctx, lease, tables)
+	if err != nil {
+		return StepResult{}, err
+	}
+	if writers > 0 {
+		diag := fmt.Sprintf("waiting for %d transaction(s) that were writing when the root was fenced", writers)
+		_ = e.store.RecordDiagnostic(ctx, lease, diag)
+		fresh, err := e.store.GetRequest(ctx, req.ID)
+		if err != nil {
+			return StepResult{}, err
+		}
+		return StepResult{Request: fresh, Advanced: false, WaitingDrain: true, OpenWriters: writers}, nil
+	}
+
+	// Nothing of the root's is being written any more. What came between the
+	// inventory and the fence is not in the manifest the digest covers.
+	chunks, err := e.store.ListManifestChunks(ctx, req.ID)
+	if err != nil {
+		return StepResult{}, err
+	}
+	listed, err := listedItems(chunks)
+	if err != nil {
+		return StepResult{}, err
+	}
+	var late lateItems
+	if e.objects != nil {
+		keys, err := e.objects.ListObjects(ctx, root, bucketPrefixFor(cfg, req.RootID))
+		if err != nil {
+			return StepResult{}, fmt.Errorf("erasure: list the bucket again: %w", err)
+		}
+		_, late.objects = listed.objects(keys)
+	}
+	for _, table := range cfg.Tables {
+		keys, err := e.store.SnapshotTableKeys(ctx, table, req.RootID)
+		if err != nil {
+			return StepResult{}, fmt.Errorf("erasure: list db table %s again: %w", table.TableName, err)
+		}
+		if _, keys = listed.rows(table, keys); len(keys) > 0 {
+			late.rows = append(late.rows, LateRows{Table: table, Keys: keys})
+		}
+	}
+	if !late.empty() {
+		return e.amend(ctx, lease, req, cfg, chunks, late)
+	}
 	drained, err := e.store.TransitionStage(ctx, lease, StageFenced, StageDrained, nil, nil)
 	if err != nil {
 		return StepResult{}, err
@@ -413,14 +459,55 @@ func (e *Executor) stepDrain(ctx context.Context, lease WorkLease, req Request) 
 }
 
 func (e *Executor) stepPurge(ctx context.Context, lease WorkLease, req Request, cfg RootConfig) (StepResult, error) {
-	root := RootRef{RootType: req.RootType, RootID: req.RootID}
-	chunks, err := e.store.ListManifestChunks(ctx, req.ID)
+	if stopped, err := e.purgeManifest(ctx, lease, req, cfg); err != nil || stopped != nil {
+		if stopped == nil {
+			stopped = &StepResult{}
+		}
+		return *stopped, err
+	}
+	verifying, err := e.store.TransitionStage(ctx, lease, StagePurging, StageVerifying, nil, nil)
 	if err != nil {
 		return StepResult{}, err
 	}
-	// Sort strictly in purge order: bucket -> search -> memoryStore -> db, then chunkSeq.
-	sort.Slice(chunks, func(i, j int) bool {
+	return StepResult{Request: verifying, Advanced: true}, nil
+}
+
+// purgeManifest purges every chunk of the approved manifest not purged yet.
+// It returns a result when it stopped over rows the manifest does not list.
+func (e *Executor) purgeManifest(ctx context.Context, lease WorkLease, req Request, cfg RootConfig) (*StepResult, error) {
+	root := RootRef{RootType: req.RootType, RootID: req.RootID}
+	chunks, err := e.store.ListManifestChunks(ctx, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Sort strictly in purge order: bucket -> search -> memoryStore -> db,
+	// the rows leaf to root. An amended manifest lists late rows after the
+	// root's own chunk, so a row's place is its table's.
+	type place struct {
+		table  string
+		retain bool
+	}
+	rank := make(map[place]int, len(cfg.Tables))
+	for i, table := range cfg.Tables {
+		if at := (place{table.TableName, table.Retain}); rank[at] == 0 {
+			rank[at] = i
+		}
+	}
+	order := make(map[string]int, len(chunks))
+	for _, ch := range chunks {
+		if ch.StoreKind == StoreDB {
+			var p DBChunkPayload
+			if err := json.Unmarshal(ch.Payload, &p); err != nil {
+				return nil, err
+			}
+			order[ch.ID] = rank[place{p.TableName, p.Retain}]
+		}
+	}
+	sort.SliceStable(chunks, func(i, j int) bool {
 		if oi, oj := StoreOrder(chunks[i].StoreKind), StoreOrder(chunks[j].StoreKind); oi != oj {
+			return oi < oj
+		}
+		if oi, oj := order[chunks[i].ID], order[chunks[j].ID]; oi != oj {
 			return oi < oj
 		}
 		return chunks[i].ChunkSeq < chunks[j].ChunkSeq
@@ -432,18 +519,18 @@ func (e *Executor) stepPurge(ctx context.Context, lease WorkLease, req Request, 
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return StepResult{}, err
+			return nil, err
 		}
 		switch ch.StoreKind {
 		case StoreBucket:
 			if e.objects != nil {
 				var p KeysChunkPayload
 				if err := json.Unmarshal(ch.Payload, &p); err != nil {
-					return StepResult{}, err
+					return nil, err
 				}
 				if len(p.Keys) > 0 {
 					if err := e.objects.DeleteObjects(ctx, root, p.Keys); err != nil {
-						return StepResult{}, fmt.Errorf("erasure: purge bucket chunk %d: %w", ch.ChunkSeq, err)
+						return nil, fmt.Errorf("erasure: purge bucket chunk %d: %w", ch.ChunkSeq, err)
 					}
 				}
 			}
@@ -451,11 +538,11 @@ func (e *Executor) stepPurge(ctx context.Context, lease WorkLease, req Request, 
 			if e.search != nil {
 				var p KeysChunkPayload
 				if err := json.Unmarshal(ch.Payload, &p); err != nil {
-					return StepResult{}, err
+					return nil, err
 				}
 				if len(p.Keys) > 0 {
 					if err := e.search.DeleteSearchDocs(ctx, root, p.Keys); err != nil {
-						return StepResult{}, fmt.Errorf("erasure: purge search chunk %d: %w", ch.ChunkSeq, err)
+						return nil, fmt.Errorf("erasure: purge search chunk %d: %w", ch.ChunkSeq, err)
 					}
 				}
 			}
@@ -463,43 +550,64 @@ func (e *Executor) stepPurge(ctx context.Context, lease WorkLease, req Request, 
 			if e.memory != nil {
 				var p KeysChunkPayload
 				if err := json.Unmarshal(ch.Payload, &p); err != nil {
-					return StepResult{}, err
+					return nil, err
 				}
 				if len(p.Keys) > 0 {
 					if err := e.memory.DeleteKeys(ctx, root, p.Keys); err != nil {
-						return StepResult{}, fmt.Errorf("erasure: purge memoryStore chunk %d: %w", ch.ChunkSeq, err)
+						return nil, fmt.Errorf("erasure: purge memoryStore chunk %d: %w", ch.ChunkSeq, err)
 					}
 				}
 			}
 		case StoreDB:
 			var p DBChunkPayload
 			if err := json.Unmarshal(ch.Payload, &p); err != nil {
-				return StepResult{}, err
+				return nil, err
 			}
 			if len(p.Keys) > 0 {
-				if err := e.store.PurgeDBChunk(ctx, p, cfg.ReferenceTables); err != nil {
-					return StepResult{}, fmt.Errorf("erasure: purge db chunk %d (%s): %w", ch.ChunkSeq, p.TableName, err)
+				late, err := e.store.PurgeDBChunk(ctx, req.ID, p, cfg.ReferenceTables, childrenOf(cfg, p.TableName))
+				if err != nil {
+					return nil, fmt.Errorf("erasure: purge db chunk %d (%s): %w", ch.ChunkSeq, p.TableName, err)
+				}
+				if len(late) > 0 {
+					res, err := e.amend(ctx, lease, req, cfg, chunks, lateItems{rows: late})
+					return &res, err
 				}
 			}
 		}
 		if err := e.store.MarkChunkPurged(ctx, lease, ch.ID); err != nil {
-			return StepResult{}, err
+			return nil, err
 		}
 		if e.afterChunk != nil {
 			if err := e.afterChunk(ch); err != nil {
-				return StepResult{}, err
+				return nil, err
 			}
 		}
 	}
 
-	verifying, err := e.store.TransitionStage(ctx, lease, StagePurging, StageVerifying, nil, nil)
-	if err != nil {
-		return StepResult{}, err
-	}
-	return StepResult{Request: verifying, Advanced: true}, nil
+	return nil, nil
 }
 
 func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request, cfg RootConfig) (StepResult, error) {
+	chunks, err := e.store.ListManifestChunks(ctx, req.ID)
+	if err != nil {
+		return StepResult{}, err
+	}
+	if slices.ContainsFunc(chunks, func(ch ManifestChunk) bool { return ch.PurgedAt == nil }) {
+		// What the last verification found, approved since.
+		if stopped, err := e.purgeManifest(ctx, lease, req, cfg); err != nil || stopped != nil {
+			if stopped == nil {
+				stopped = &StepResult{}
+			}
+			return *stopped, err
+		}
+		if err := e.store.RecordDiagnostic(ctx, lease, "purged what was approved since; scheduled re-verification"); err != nil {
+			return StepResult{}, err
+		}
+		if req, err = e.store.GetRequest(ctx, req.ID); err != nil {
+			return StepResult{}, err
+		}
+	}
+
 	// The request was last updated when the purge ended, or when a
 	// verification last purged stragglers: a lease claim leaves that time.
 	settled := req.UpdatedAt.Add(time.Duration(cfg.SettleDelaySeconds) * time.Second)
@@ -508,7 +616,12 @@ func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request,
 	}
 
 	root := RootRef{RootType: req.RootType, RootID: req.RootID}
+	listed, err := listedItems(chunks)
+	if err != nil {
+		return StepResult{}, err
+	}
 	var stragglers []string
+	var late lateItems
 
 	// 1. Re-verify Bucket has zero remaining objects for root.
 	if e.objects != nil {
@@ -517,6 +630,7 @@ func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request,
 		if err != nil {
 			return StepResult{}, err
 		}
+		rem, late.objects = listed.objects(rem)
 		if len(rem) > 0 {
 			stragglers = append(stragglers, fmt.Sprintf("bucket:%d", len(rem)))
 			if err := e.objects.DeleteObjects(ctx, root, rem); err != nil {
@@ -525,7 +639,9 @@ func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request,
 		}
 	}
 
-	// 2. Re-verify Search index has zero remaining entries for root.
+	// 2. Re-verify Search index has zero remaining entries for root. These
+	// and the memory store's keys are copies, or short-lived: any that is
+	// left goes, listed or not, and the diagnostic counts them.
 	if e.search != nil {
 		var searchable []string
 		for _, t := range cfg.Tables {
@@ -567,33 +683,27 @@ func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request,
 		if table.Retain {
 			continue
 		}
-		cnt, err := e.store.CountRemainingTableRows(ctx, table, req.RootID)
+		keys, err := e.store.SnapshotTableKeys(ctx, table, req.RootID)
 		if err != nil {
 			return StepResult{}, err
 		}
-		if cnt > 0 {
-			stragglers = append(stragglers, fmt.Sprintf("db.%s:%d", table.TableName, cnt))
-			pks, err := e.store.SnapshotTableKeys(ctx, table, req.RootID)
+		again, unlisted := listed.rows(table, keys)
+		if len(unlisted) > 0 {
+			late.rows = append(late.rows, LateRows{Table: table, Keys: unlisted})
+		}
+		if len(again) > 0 {
+			stragglers = append(stragglers, fmt.Sprintf("db.%s:%d", table.TableName, len(again)))
+			below, err := e.store.PurgeDBChunk(ctx, req.ID, dbPayload(table, again), cfg.ReferenceTables, childrenOf(cfg, table.TableName))
 			if err != nil {
 				return StepResult{}, err
 			}
-			if len(pks) > 0 {
-				payload := DBChunkPayload{
-					TypeName:     table.TypeName,
-					TableName:    table.TableName,
-					PKColumn:     table.PKColumn,
-					Keys:         pks,
-					DetachCols:   table.DetachCols,
-					Versioned:    table.Versioned,
-					HistoryTable: table.HistoryTable,
-				}
-				if err := e.store.PurgeDBChunk(ctx, payload, cfg.ReferenceTables); err != nil {
-					return StepResult{}, err
-				}
-			}
+			late.rows = append(late.rows, below...)
 		}
 	}
 
+	if !late.empty() {
+		return e.amend(ctx, lease, req, cfg, chunks, late)
+	}
 	if len(stragglers) > 0 {
 		diag := "verification found stragglers (" + strings.Join(stragglers, ", ") + "); purged and scheduled re-verification"
 		_ = e.store.RecordDiagnostic(ctx, lease, diag)
@@ -609,6 +719,26 @@ func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request,
 		return StepResult{}, err
 	}
 	return StepResult{Request: deleted, Advanced: true}, nil
+}
+
+// dbPayload is the manifest payload of rows of table.
+func dbPayload(table TablePlan, keys []string) DBChunkPayload {
+	clearCol := ""
+	if table.Retain && len(table.Path) > 0 {
+		clearCol = table.Path[0].Column
+	}
+	return DBChunkPayload{
+		TypeName:      table.TypeName,
+		TableName:     table.TableName,
+		PKColumn:      table.PKColumn,
+		Keys:          keys,
+		Retain:        table.Retain,
+		ClearColumn:   clearCol,
+		AnonymizeCols: table.AnonymizeCols,
+		DetachCols:    table.DetachCols,
+		Versioned:     table.Versioned,
+		HistoryTable:  table.HistoryTable,
+	}
 }
 
 func bucketPrefixFor(cfg RootConfig, rootID string) string {

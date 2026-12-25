@@ -2,13 +2,15 @@
 //! the database `SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL` names (the test
 //! skips without it).
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use superschematic_http_runtime::erasure::postgres::{ErasureTables, PostgresErasureStore};
 use superschematic_http_runtime::erasure::{
     acquire_serving_write, DeletionStore, ErasureApproval, ErasureError, ErasureExecutor,
-    ErasureStage, GuardOptions, LeaseStore, RootConfig, RootRef, TableHop, TablePlan,
+    ErasureStage, GuardOptions, LeaseStore, ObjectPurger, RootConfig, RootRef, TableHop, TablePlan,
 };
 use superschematic_http_runtime::postgres::{deadpool_postgres, tokio_postgres, Pool};
 
@@ -301,5 +303,236 @@ async fn a_drain_answers_while_the_settle_delay_runs() {
     pause(1_600).await;
     let deleted = executor.advance_all(&request).await.unwrap();
     assert_eq!(deleted.request.stage, ErasureStage::Deleted);
+    fixture.close().await;
+}
+
+/// A root's files, as a set of their keys.
+#[derive(Default)]
+struct Objects(Mutex<BTreeSet<String>>);
+
+impl Objects {
+    fn put(&self, key: &str) {
+        self.0.lock().unwrap().insert(key.to_owned());
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.0.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+#[async_trait]
+impl ObjectPurger for Objects {
+    async fn list_objects(&self, _: &RootRef, prefix: &str) -> Result<Vec<String>, ErasureError> {
+        let mut keys = self.keys();
+        keys.retain(|key| key.starts_with(prefix));
+        Ok(keys)
+    }
+
+    async fn delete_objects(&self, _: &RootRef, keys: &[String]) -> Result<(), ErasureError> {
+        self.0.lock().unwrap().retain(|key| !keys.contains(key));
+        Ok(())
+    }
+}
+
+/// An erasure of the fixture's workspace, with its inventory frozen.
+struct Late {
+    executor: ErasureExecutor<PostgresErasureStore>,
+    objects: Arc<Objects>,
+    request: String,
+    first: String,
+}
+
+impl Late {
+    async fn new(fixture: &Fixture, approval: ErasureApproval) -> Self {
+        let mut config = detached_workspace();
+        config.approval = approval;
+        let objects = Arc::new(Objects::default());
+        objects.put(&format!("workspace/{}/listed", fixture.erased));
+        let executor = ErasureExecutor::new(fixture.store.clone(), vec![config])
+            .with_object_purger(objects.clone());
+        let request = id();
+        let root = fixture.root();
+        executor.submit(&request, &root, None, None).await.unwrap();
+        let inventoried = executor.step(&request).await.unwrap().request;
+        Self {
+            executor,
+            objects,
+            request,
+            first: inventoried.inventory_digest.unwrap(),
+        }
+    }
+
+    async fn approve(&self) {
+        let approved = self.executor.approve(&self.request, &self.first, None);
+        approved.await.unwrap();
+    }
+
+    async fn steps(&self, stages: &[ErasureStage]) {
+        for stage in stages {
+            let stepped = self.executor.step(&self.request).await.unwrap();
+            assert_eq!(stepped.request.stage, *stage);
+        }
+    }
+
+    /// Drains and expects a stop in `stage` for the approval of a new
+    /// inventory, which lists `key`; approves it.
+    async fn reapproves(&self, stage: ErasureStage, key: &str) {
+        let stopped = self.executor.advance_all(&self.request).await.unwrap();
+        assert_eq!(stopped.request.stage, stage, "{stopped:?}");
+        assert!(stopped.waiting_approval);
+        assert!(stopped.request.approved_at_ms.is_none());
+        let old = self.executor.approve(&self.request, &self.first, None);
+        assert!(matches!(old.await, Err(ErasureError::DigestMismatch(_))));
+        let inventory = self.executor.inventory(&self.request).await.unwrap();
+        assert!(serde_json::to_string(&inventory.chunks)
+            .unwrap()
+            .contains(key));
+        let again = self.executor.advance_all(&self.request).await.unwrap();
+        assert_eq!(again.request.inventory_digest, inventory.inventory_digest);
+        let digest = inventory.inventory_digest.unwrap();
+        let approved = self.executor.approve(&self.request, &digest, None);
+        let approved = approved.await.unwrap();
+        assert_eq!(approved.stage, stage);
+        assert!(approved.approved_at_ms.is_some());
+    }
+
+    async fn deletes(&self) {
+        let last = self.executor.advance_all(&self.request).await.unwrap();
+        assert_eq!(last.request.stage, ErasureStage::Deleted, "{last:?}");
+        assert_eq!(self.objects.keys(), Vec::<String>::new());
+    }
+}
+
+/// Rows and objects written between the inventory and the fence need an
+/// approval of their own.
+#[tokio::test]
+async fn late_rows_and_objects_need_an_approval_of_their_own() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let late = Late::new(&fixture, ErasureApproval::Required).await;
+    let (erased, task, receipt) = (&fixture.erased, id(), id());
+    fixture
+        .execute(format!(
+            "INSERT INTO task VALUES ('{task}', '{erased}');
+             INSERT INTO receipt VALUES ('{receipt}', '{erased}', 'Late');"
+        ))
+        .await
+        .unwrap();
+    late.objects.put(&format!("workspace/{erased}/late"));
+    late.approve().await;
+    late.reapproves(ErasureStage::Fenced, &task).await;
+    let left = format!("task WHERE workspace_id = '{erased}'");
+    assert_eq!(count(&fixture.pool, &left).await, 2);
+    assert_eq!(late.objects.keys().len(), 2);
+    late.deletes().await;
+    let kept = format!("receipt WHERE id = '{receipt}' AND workspace_id IS NULL AND payer IS NULL");
+    assert_eq!(count(&fixture.pool, &kept).await, 1);
+    assert_eq!(count(&fixture.pool, "task").await, 1);
+    fixture.close().await;
+}
+
+/// A root its owner approves takes late rows under a new digest.
+#[tokio::test]
+async fn an_owner_automatic_root_approves_late_rows_itself() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let late = Late::new(&fixture, ErasureApproval::OwnerAutomatic).await;
+    let (erased, task) = (&fixture.erased, id());
+    fixture
+        .execute(format!("INSERT INTO task VALUES ('{task}', '{erased}')"))
+        .await
+        .unwrap();
+    late.deletes().await;
+    let request = late.executor.status(&late.request).await.unwrap();
+    assert_ne!(request.inventory_digest, Some(late.first));
+    fixture.close().await;
+}
+
+/// A drain waits for a transaction that wrote before the fence and is still
+/// open, at either isolation level.
+#[tokio::test]
+async fn a_drain_waits_for_open_writers() {
+    for level in ["READ COMMITTED", "REPEATABLE READ"] {
+        let Some(fixture) = Fixture::new().await else {
+            return;
+        };
+        let late = Late::new(&fixture, ErasureApproval::Required).await;
+        let (erased, task) = (&fixture.erased, id());
+        let writer = fixture.pool.get().await.unwrap();
+        writer
+            .batch_execute(&format!(
+                "BEGIN ISOLATION LEVEL {level}; INSERT INTO task VALUES ('{task}', '{erased}')"
+            ))
+            .await
+            .unwrap();
+        late.approve().await;
+        for _ in 0..2 {
+            let waiting = late.executor.advance_all(&late.request).await.unwrap();
+            assert_eq!(waiting.request.stage, ErasureStage::Fenced);
+            assert_eq!((waiting.waiting_drain, waiting.open_writers), (true, 1));
+        }
+        writer.batch_execute("COMMIT").await.unwrap();
+        late.reapproves(ErasureStage::Fenced, &task).await;
+        late.deletes().await;
+        drop(writer);
+        fixture.close().await;
+    }
+}
+
+/// A purge does not cascade to a row nobody approved.
+#[tokio::test]
+async fn a_purge_keeps_a_row_nobody_approved() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    fixture
+        .execute(
+            "ALTER TABLE task DROP CONSTRAINT task_workspace_id_fkey, \
+             ADD FOREIGN KEY (workspace_id) REFERENCES workspace(id) ON DELETE CASCADE"
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    let late = Late::new(&fixture, ErasureApproval::Required).await;
+    late.approve().await;
+    late.steps(&[ErasureStage::Fenced, ErasureStage::Drained])
+        .await;
+    let (erased, task) = (&fixture.erased, id());
+    fixture
+        .execute(format!("INSERT INTO task VALUES ('{task}', '{erased}')"))
+        .await
+        .unwrap();
+    late.reapproves(ErasureStage::Purging, &task).await;
+    let left = format!("task WHERE task_id = '{task}'");
+    assert_eq!(count(&fixture.pool, &left).await, 1);
+    late.deletes().await;
+    assert_eq!(count(&fixture.pool, "task").await, 1);
+    fixture.close().await;
+}
+
+/// Verifying asks for an approval of an object uploaded late, and deletes
+/// again one the approved inventory lists.
+#[tokio::test]
+async fn verifying_asks_for_an_object_uploaded_late() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let late = Late::new(&fixture, ErasureApproval::Required).await;
+    late.approve().await;
+    late.steps(&[
+        ErasureStage::Fenced,
+        ErasureStage::Drained,
+        ErasureStage::Verifying,
+    ])
+    .await;
+    let key = format!("workspace/{}/late", fixture.erased);
+    late.objects.put(&key);
+    late.objects
+        .put(&format!("workspace/{}/listed", fixture.erased));
+    late.reapproves(ErasureStage::Verifying, &key).await;
+    assert_eq!(late.objects.keys(), [key]);
+    late.deletes().await;
     fixture.close().await;
 }

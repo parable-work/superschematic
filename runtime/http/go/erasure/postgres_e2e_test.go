@@ -114,6 +114,7 @@ CREATE TABLE erasure_request (
 	lease_generation BIGINT NOT NULL DEFAULT 0,
 	lease_expires_at TIMESTAMPTZ,
 	diagnostic TEXT,
+	fence_writers TEXT,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	aborted_at TIMESTAMPTZ,

@@ -19,6 +19,7 @@ import {
   servingLeaseLostError,
   type DBChunkPayload,
   type DeletionStore,
+  type ErasureLateRows,
   type ErasureManifestChunk,
   type ErasureRequest,
   type ErasureRootRef,
@@ -263,12 +264,56 @@ export class PostgresErasureStore implements DeletionStore {
     await this.run(async tx => {
       const { rows } = await tx.query(`SELECT lease_generation FROM ${this.requests} WHERE id = $1::uuid`, [lease.requestId]);
       if (Number(rows[0]?.lease_generation) !== lease.generation) throw workLeaseLost();
-      for (const chunk of chunks) {
-        await tx.query(
-          `INSERT INTO ${this.manifests} (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::jsonb, $6, $7::timestamptz) ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING`,
-          [chunk.id, lease.requestId, chunk.storeKind, chunk.chunkSeq, JSON.stringify(chunk.payload), chunk.chunkDigest, chunk.createdAt.toISOString()]
-        );
-      }
+      await this.insertChunks(tx, lease, chunks, ' ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING');
+    });
+  }
+
+  private async insertChunks(tx: ErasureTransaction, lease: WorkLease, chunks: readonly ErasureManifestChunk[], onConflict = ''): Promise<void> {
+    for (const chunk of chunks) {
+      await tx.query(
+        `INSERT INTO ${this.manifests} (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::jsonb, $6, $7::timestamptz)${onConflict}`,
+        [chunk.id, lease.requestId, chunk.storeKind, chunk.chunkSeq, JSON.stringify(chunk.payload), chunk.chunkDigest, chunk.createdAt.toISOString()]
+      );
+    }
+  }
+
+  amendManifest(
+    lease: WorkLease,
+    stage: ErasureStage,
+    chunks: readonly ErasureManifestChunk[],
+    amended: { readonly inventoryDigest: string; readonly diagnostic: string }
+  ): Promise<ErasureRequest> {
+    return this.run(async tx => {
+      // The update comes first: it holds the request's row, so no executor
+      // purges under the approval this takes back.
+      const { rows } = await tx.query(
+        `UPDATE ${this.requests} SET inventory_digest = $1, approved_by = NULL, approved_at = NULL, diagnostic = $2, updated_at = $3::timestamptz WHERE id = $4::uuid AND stage = $5 AND lease_generation = $6 RETURNING ${REQUEST_COLUMNS}`,
+        [amended.inventoryDigest, amended.diagnostic, this.now().toISOString(), lease.requestId, stage, lease.generation]
+      );
+      const [row] = rows;
+      if (row === undefined) throw workLeaseLost();
+      await this.insertChunks(tx, lease, chunks);
+      return requestOf(row);
+    });
+  }
+
+  awaitFenceWriters(lease: WorkLease, tables: readonly string[]): Promise<number> {
+    return this.run(async tx => {
+      const { rows: requests } = await tx.query(`SELECT fence_writers FROM ${this.requests} WHERE id = $1::uuid AND lease_generation = $2`, [lease.requestId, lease.generation]);
+      if (requests[0] === undefined) throw workLeaseLost();
+      const recorded = text(requests[0].fence_writers)?.split(' ').filter(writer => writer !== '');
+      if (recorded?.length === 0) return 0;
+      // A transaction holds the lock its first write of a table takes until
+      // it ends, and takes it before the snapshot its fence check reads:
+      // every write that passed the fence and has not committed is among
+      // these.
+      const { rows } = await tx.query(
+        `SELECT DISTINCT virtualtransaction AS writer FROM pg_locks WHERE locktype = 'relation' AND granted AND mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock') AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation IN (SELECT to_regclass(name) FROM unnest($1::text[]) AS name)`,
+        [tables.map(ident)]
+      );
+      const writers = rows.map(row => String(row.writer)).filter(writer => recorded === undefined || recorded.includes(writer));
+      await tx.query(`UPDATE ${this.requests} SET fence_writers = $1 WHERE id = $2::uuid AND lease_generation = $3`, [writers.join(' '), lease.requestId, lease.generation]);
+      return writers.length;
     });
   }
 
@@ -311,8 +356,10 @@ export class PostgresErasureStore implements DeletionStore {
     if (!request.inventoryDigest) throw erasureConflictError('the request has no inventory to approve');
     if (request.inventoryDigest !== inventoryDigest) throw erasureDigestMismatchError();
     if (request.stage === 'approved') return request;
+    // A request that stopped after the fence, over an amended manifest, goes
+    // on in the stage it stopped in.
     const [row] = await this.rows(
-      `UPDATE ${this.requests} SET stage = 'approved', approved_by = $1::uuid, approved_at = $2::timestamptz, updated_at = $2::timestamptz WHERE id = $3::uuid AND stage = 'inventoried' AND inventory_digest = $4 RETURNING ${REQUEST_COLUMNS}`,
+      `UPDATE ${this.requests} SET stage = CASE stage WHEN 'inventoried' THEN 'approved' ELSE stage END, diagnostic = CASE stage WHEN 'inventoried' THEN diagnostic END, approved_by = $1::uuid, approved_at = $2::timestamptz, updated_at = $2::timestamptz WHERE id = $3::uuid AND stage IN ('inventoried', 'fenced', 'purging', 'verifying') AND approved_at IS NULL AND inventory_digest = $4 RETURNING ${REQUEST_COLUMNS}`,
       [approvedBy ?? null, this.now().toISOString(), requestId, inventoryDigest]
     );
     if (row === undefined) throw erasureConflictError(`a request in the stage ${request.stage} is not approved`);
@@ -341,24 +388,25 @@ export class PostgresErasureStore implements DeletionStore {
     return rows.map(row => String(row.key));
   }
 
-  async countRemainingTableRows(table: ErasureTablePlan, rootId: string): Promise<number> {
-    const [row] = await this.rows(rowsOfRoot(table, 'count(*) AS remaining'), [rootId]);
-    return Number(row?.remaining ?? 0);
-  }
-
-  async purgeDBChunk(payload: DBChunkPayload, referenceTables: readonly string[]): Promise<void> {
-    if (payload.keys.length === 0) return;
+  async purgeDBChunk(requestId: string, payload: DBChunkPayload, referenceTables: readonly string[], children: readonly ErasureTablePlan[]): Promise<readonly ErasureLateRows[]> {
+    if (payload.keys.length === 0) return [];
     const table = ident(payload.tableName);
     const key = `${ident(payload.pkColumn)}::text`;
     const keys = [...payload.keys];
-    await this.run(async tx => {
+    return this.run(async tx => {
       // The fence the root is under stops every write but the executor's.
       await tx.query("SELECT set_config('app.erasure_bypass', 'on', true)", []);
+      if (!payload.retain) {
+        // A row written since the listing still names one of these: found
+        // under their locks, which a new child's foreign key waits for.
+        const late = await this.lateChildren(tx, requestId, payload, children);
+        if (late.length > 0) return late;
+      }
       const cleared = payload.retain ? [...(payload.clearColumn ? [payload.clearColumn] : []), ...(payload.anonymizeCols ?? [])] : (payload.detachCols ?? []);
       if (cleared.length > 0) {
         await tx.query(`UPDATE ${table} SET ${cleared.map(column => `${ident(column)} = NULL`).join(', ')} WHERE ${key} = ANY($1::text[])`, [keys]);
       }
-      if (payload.retain) return;
+      if (payload.retain) return [];
       for (const reference of referenceTables) {
         await tx.query(`DELETE FROM ${ident(reference)} WHERE target_table = $1 AND target_key = ANY($2::text[])`, [payload.typeName, keys]);
       }
@@ -367,6 +415,30 @@ export class PostgresErasureStore implements DeletionStore {
       if (payload.versioned) {
         await tx.query(`DELETE FROM ${ident(payload.historyTable || `${payload.tableName}_history`)} WHERE ${key} = ANY($1::text[])`, [keys]);
       }
+      return [];
     });
+  }
+
+  /**
+   * Locks payload's rows and answers the rows of children that name one of
+   * them and that the request's manifest does not list. What it lists is gone
+   * by now, or the purge detaches it.
+   */
+  private async lateChildren(tx: ErasureTransaction, requestId: string, payload: DBChunkPayload, children: readonly ErasureTablePlan[]): Promise<ErasureLateRows[]> {
+    const late: ErasureLateRows[] = [];
+    const parent = ident(payload.tableName);
+    const parentKey = ident(payload.pkColumn);
+    if (children.length > 0) await tx.query(`SELECT 1 FROM ${parent} WHERE ${parentKey}::text = ANY($1::text[]) FOR UPDATE`, [[...payload.keys]]);
+    for (const table of children) {
+      const hop = table.path?.[0];
+      if (hop === undefined) continue;
+      const key = `c.${ident(table.pkColumn ?? 'id')}::text`;
+      const { rows } = await tx.query(
+        `SELECT ${key} AS key FROM ${ident(table.tableName)} c JOIN ${parent} p ON c.${ident(hop.column)} = p.${ident(hop.parentPkColumn ?? 'id')} WHERE p.${parentKey}::text = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM ${this.manifests} m WHERE m.request_id = $2::uuid AND m.store_kind = 'db' AND m.payload->>'tableName' = $3 AND m.payload->'keys' @> to_jsonb(${key})) ORDER BY 1`,
+        [[...payload.keys], requestId, table.tableName]
+      );
+      if (rows.length > 0) late.push({ table, keys: rows.map(row => String(row.key)) });
+    }
+    return late;
   }
 }
