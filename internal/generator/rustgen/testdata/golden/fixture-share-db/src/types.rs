@@ -1106,6 +1106,285 @@ impl<'de> Deserialize<'de> for Member {
     }
 }
 
+fn default_note_audience() -> String {
+    "everyone".to_string()
+}
+
+fn default_note_agent_access() -> String {
+    "followRole".to_string()
+}
+
+fn default_note_effective_agents() -> String {
+    "followRole".to_string()
+}
+
+fn default_note_audience_everyone() -> String {
+    "read".to_string()
+}
+
+/// A note, which a link opens and an address may be invited to, and which is
+/// never public: everyone is every signed-in caller who is no guest, and a
+/// guest or a link sees the notes that name them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub id: Option<IdentityUUID>,
+    pub title: String,
+    pub created_by: IdentityUUID,
+    /// Who may see the row: everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees, and those its lists name) (#1360).
+    pub audience: String,
+    /// The principals a named row is visible to beside its owner, by their ids.
+    pub audience_named: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: String,
+    /// The principals the row is visible to, by their ids: the audience resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360).
+    pub effective_audience: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: String,
+    /// What every principal may do with a row whose audience is everyone: read, edit (#1324).
+    pub audience_everyone: String,
+    /// The principals a row that is named, or everyone, lets edit it beside its owner, by their ids (#1324).
+    pub audience_edit: Option<Vec<IdentityUUID>>,
+    /// The principals who may edit the row, by their ids: the level resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360).
+    pub effective_edit: Option<Vec<IdentityUUID>>,
+}
+
+impl Serialize for Note {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 6_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        if self.audience_edit.is_some() {
+            len += 1;
+        }
+        if self.effective_edit.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("Note", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.serialize_field("audience", &self.audience)?;
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        state.serialize_field("agentAccess", &self.agent_access)?;
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        state.serialize_field("effectiveAgents", &self.effective_agents)?;
+        state.serialize_field("audienceEveryone", &self.audience_everyone)?;
+        if let Some(ref value) = self.audience_edit {
+            state.serialize_field("audienceEdit", value)?;
+        }
+        if let Some(ref value) = self.effective_edit {
+            state.serialize_field("effectiveEdit", value)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Note {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "createdBy", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents", "audienceEveryone", "audienceEdit", "effectiveEdit"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "createdBy" => Ok(Field::F2),
+                    "audience" => Ok(Field::F3),
+                    "audienceNamed" => Ok(Field::F4),
+                    "agentAccess" => Ok(Field::F5),
+                    "effectiveAudience" => Ok(Field::F6),
+                    "effectiveAgents" => Ok(Field::F7),
+                    "audienceEveryone" => Ok(Field::F8),
+                    "audienceEdit" => Ok(Field::F9),
+                    "effectiveEdit" => Ok(Field::F10),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = Note;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct Note")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<Option<IdentityUUID>> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_7: Option<String> = None;
+                let mut f_8: Option<String> = None;
+                let mut f_9: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_10: Option<Option<Vec<IdentityUUID>>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audience"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceNamed"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("agentAccess"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAudience"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAgents"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceEveryone"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceEdit"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveEdit"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.unwrap_or_default();
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                let f_3 = f_3.unwrap_or_else(default_note_audience);
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.unwrap_or_else(default_note_agent_access);
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.unwrap_or_else(default_note_effective_agents);
+                let f_8 = f_8.unwrap_or_else(default_note_audience_everyone);
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.unwrap_or_default();
+                Ok(Note {
+                    id: f_0,
+                    title: f_1,
+                    created_by: f_2,
+                    audience: f_3,
+                    audience_named: f_4,
+                    agent_access: f_5,
+                    effective_audience: f_6,
+                    effective_agents: f_7,
+                    audience_everyone: f_8,
+                    audience_edit: f_9,
+                    effective_edit: f_10,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Note", FIELDS, StructVisitor)
+    }
+}
+
 fn default_notice_recipient_kind() -> String {
     "user".to_string()
 }

@@ -349,10 +349,11 @@ type accessTable struct {
 	// permission that lets another caller share it, "" for none.
 	levels                 []audienceLevel
 	owner, sharePermission string
-	// public is a table whose rows may be public: a null effective is then
-	// the public, and share.MembersPrincipal among its ids is everyone.
-	// links is one whose rows a share link may open (#1360).
-	public, links bool
+	// members is a table where share.MembersPrincipal among effective's ids
+	// is everyone: one with public or links (#1360). public is one whose
+	// rows may be public, a null effective, and links one whose rows a
+	// share link may open.
+	members, public, links bool
 }
 
 // accessTables are the database's tables, by type.
@@ -370,6 +371,20 @@ var accessTables = map[string]accessTable{
 	"Invitation": {
 		key:     `invitation.id`,
 		keyKind: "uuid",
+	},
+	"Note": {
+		effective: `note.effective_audience`,
+		agents:    `note.effective_agents`,
+		members:   true,
+		links:     true,
+		levels: []audienceLevel{
+			{"read", `note.effective_audience`},
+			{"edit", `note.effective_edit`},
+		},
+		owner:           `note.created_by`,
+		sharePermission: "pages.share",
+		key:             `note.id`,
+		keyKind:         "uuid",
 	},
 	"Notice": {
 		key:     `notice.id`,
@@ -416,6 +431,7 @@ var accessTables = map[string]accessTable{
 	"Page": {
 		effective: `page.effective_audience`,
 		agents:    `page.effective_agents`,
+		members:   true,
 		public:    true,
 		links:     true,
 		levels: []audienceLevel{

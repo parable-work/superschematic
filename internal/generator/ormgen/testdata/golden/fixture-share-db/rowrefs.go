@@ -34,7 +34,7 @@ reads a table's rows through the table's repository.
 */
 
 // rowFeatures are the definitions References and Attachments run on.
-var rowFeatures = rowrefs.MustParse(`{"holders":{"Page":{"table":"page_references","row":"page_id","uuid":true,"tenantScoped":true,"tables":["Page"],"maxPerRow":1000}},"targets":{"Board":{"table":"board","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","tenantScoped":true},"Delivery":{"table":"delivery","key":"id","uuid":true,"tenantScoped":true},"Invitation":{"table":"invitation","key":"id","uuid":true,"tenantScoped":true},"Member":{"table":"member","key":"id","uuid":true},"Notice":{"table":"notice","key":"id","uuid":true,"tenantScoped":true},"NoticeRoute":{"table":"notice_route","key":"id","uuid":true,"tenantScoped":true},"OAuthClient":{"table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"table":"oauth_token","key":"id","uuid":true},"Page":{"table":"page","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","public":true,"tenantScoped":true},"Person":{"table":"person","key":"id","uuid":true},"Session":{"table":"\"session\"","key":"id","uuid":true},"ShareLink":{"table":"share_link","key":"id","uuid":true,"tenantScoped":true},"UserApiKey":{"table":"user_api_key","key":"id","uuid":true},"UserCredential":{"table":"user_credential","key":"id","uuid":true},"Workspace":{"table":"workspace","key":"id","uuid":true}},"comments":{"Page":{"table":"page_comments_messages","row":"page_id","uuid":true,"tenantScoped":true,"blocks":"blocks","state":"state","id":"message"}}}`, ``)
+var rowFeatures = rowrefs.MustParse(`{"holders":{"Page":{"table":"page_references","row":"page_id","uuid":true,"tenantScoped":true,"tables":["Page"],"maxPerRow":1000}},"targets":{"Board":{"table":"board","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","tenantScoped":true},"Delivery":{"table":"delivery","key":"id","uuid":true,"tenantScoped":true},"Invitation":{"table":"invitation","key":"id","uuid":true,"tenantScoped":true},"Member":{"table":"member","key":"id","uuid":true},"Note":{"table":"note","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","members":true,"tenantScoped":true},"Notice":{"table":"notice","key":"id","uuid":true,"tenantScoped":true},"NoticeRoute":{"table":"notice_route","key":"id","uuid":true,"tenantScoped":true},"OAuthClient":{"table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"table":"oauth_token","key":"id","uuid":true},"Page":{"table":"page","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","members":true,"public":true,"tenantScoped":true},"Person":{"table":"person","key":"id","uuid":true},"Session":{"table":"\"session\"","key":"id","uuid":true},"ShareLink":{"table":"share_link","key":"id","uuid":true,"tenantScoped":true},"UserApiKey":{"table":"user_api_key","key":"id","uuid":true},"UserCredential":{"table":"user_credential","key":"id","uuid":true},"Workspace":{"table":"workspace","key":"id","uuid":true}},"comments":{"Page":{"table":"page_comments_messages","row":"page_id","uuid":true,"tenantScoped":true,"blocks":"blocks","state":"state","id":"message"}}}`, ``)
 
 // References is the references of the database's rows (D154).
 func (db *Database) References() *rowrefs.References {
@@ -181,6 +181,7 @@ type rowFeatureReaders interface {
 	GetDeliveryReadOnlyRepository() ReadOnlyDeliveryRepositoryInterface
 	GetInvitationReadOnlyRepository() ReadOnlyInvitationRepositoryInterface
 	GetMemberReadOnlyRepository() ReadOnlyMemberRepositoryInterface
+	GetNoteReadOnlyRepository() ReadOnlyNoteRepositoryInterface
 	GetNoticeReadOnlyRepository() ReadOnlyNoticeRepositoryInterface
 	GetNoticeRouteReadOnlyRepository() ReadOnlyNoticeRouteRepositoryInterface
 	GetOAuthClientReadOnlyRepository() ReadOnlyOAuthClientRepositoryInterface
@@ -260,6 +261,22 @@ func visibleRows(ctx context.Context, readers rowFeatureReaders, typeName string
 			}
 		}
 		found, err := readers.GetMemberReadOnlyRepository().GetManyByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for id := range found {
+			out[wire[id]] = true
+		}
+	case "Note":
+		wire := make(map[types.IdentityUUID]string, len(keys))
+		ids := make([]types.IdentityUUID, 0, len(keys))
+		for _, key := range keys {
+			if id, ok := rowKey[types.IdentityUUID](key, false); ok {
+				wire[id] = key
+				ids = append(ids, id)
+			}
+		}
+		found, err := readers.GetNoteReadOnlyRepository().GetManyByIDs(ctx, ids)
 		if err != nil {
 			return nil, err
 		}

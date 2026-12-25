@@ -553,6 +553,163 @@ export const invitationTable: TableDefinition = {
 };
 
 /**
+ * A row of Note, the note table: A note, which a link opens and an address may be invited to, and which is
+ * never public: everyone is every signed-in caller who is no guest, and a
+ * guest or a link sees the notes that name them.
+ */
+export interface NoteRow {
+  id: T.IdentityUUID;
+  title: string;
+  createdBy: T.IdentityUUID;
+  audience: string;
+  audienceNamed: T.IdentityUUID[] | null;
+  agentAccess: string;
+  effectiveAudience: T.IdentityUUID[] | null;
+  effectiveAgents: string;
+  audienceEveryone: string;
+  audienceEdit: T.IdentityUUID[] | null;
+  effectiveEdit: T.IdentityUUID[] | null;
+}
+
+/** What a create of a row of Note sets; a member left unset takes its column's default, or the schema's. */
+export interface NoteCreate {
+  id?: T.IdentityUUID | null;
+  title: string;
+  audience?: string | null;
+  audienceNamed?: T.IdentityUUID[] | null;
+  agentAccess?: string | null;
+  effectiveAudience?: T.IdentityUUID[] | null;
+  effectiveAgents?: string | null;
+  audienceEveryone?: string | null;
+  audienceEdit?: T.IdentityUUID[] | null;
+  effectiveEdit?: T.IdentityUUID[] | null;
+}
+
+/** What an update of a row of Note sets: each member set, null setting a column that may be null to NULL. */
+export interface NoteUpdate {
+  title?: string;
+  audience?: string;
+  audienceNamed?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
+  agentAccess?: string;
+  effectiveAudience?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
+  effectiveAgents?: string;
+  audienceEveryone?: string;
+  audienceEdit?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
+  effectiveEdit?: readonly T.IdentityUUID[] | IdListUpdate<T.IdentityUUID> | null;
+}
+
+/** The rows of Note a read or a write finds: each member set is one condition, all of them ANDed. */
+export interface NoteFilter {
+  id?: UuidFilter<T.IdentityUUID>;
+  title?: StringFilter<string>;
+  createdBy?: UuidFilter<T.IdentityUUID>;
+  audience?: StringFilter<string>;
+  audienceNamed?: ListFilter<T.IdentityUUID> & NullFilter;
+  agentAccess?: StringFilter<string>;
+  effectiveAudience?: ListFilter<T.IdentityUUID> & NullFilter;
+  effectiveAgents?: StringFilter<string>;
+  audienceEveryone?: StringFilter<string>;
+  audienceEdit?: ListFilter<T.IdentityUUID> & NullFilter;
+  effectiveEdit?: ListFilter<T.IdentityUUID> & NullFilter;
+  /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
+  allOf?: readonly NoteFilter[];
+  /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
+  anyOf?: readonly NoteFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: NoteFilter;
+}
+
+/** The members findOne and findMany order rows of Note by. */
+export type NoteOrderField = "id" | "title" | "createdBy" | "audience" | "audienceNamed" | "agentAccess" | "effectiveAudience" | "effectiveAgents" | "audienceEveryone" | "audienceEdit" | "effectiveEdit";
+
+/** The members findPage orders rows of Note by (D60, amended); ties break by id. */
+export type NoteSortField = "id" | "title" | "audience" | "agentAccess" | "effectiveAgents" | "audienceEveryone";
+
+/** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
+export type NoteUniqueKey = readonly ["id"];
+
+/** The position of a row of Note in a findPage order: its id. */
+export interface NotePageKey {
+  readonly id: T.IdentityUUID;
+}
+
+/** The relations a read of Note includes (D90): each one's rows, their own relations, and how many a row has. */
+export interface NoteRelations {
+}
+
+/** The repository of Note. */
+export type NoteRepository = Repository<
+  NoteRow,
+  NoteCreate,
+  NoteUpdate,
+  NoteFilter,
+  NoteOrderField,
+  NoteSortField,
+  NoteUniqueKey,
+  T.IdentityUUID,
+  NotePageKey,
+  NoteRelations
+>;
+
+/** The note table, as the runtime reads and writes it. */
+export const noteTable: TableDefinition = {
+  name: "Note",
+  table: "note",
+  key: "id",
+  columns: [
+    { name: "id", column: "id", field: "id", qualified: "note.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "title", column: "title", field: "title", qualified: "note.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "createdBy", column: "created_by", field: "createdBy", qualified: "note.created_by", uuid: true, required: true, audit: "createdBy", filter: ["eq", "ne", "in", "notIn", "isNull"] },
+    { name: "audience", column: "audience", field: "audience", qualified: "note.audience", required: true, default: "everyone", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "audienceNamed", column: "audience_named", field: "audienceNamed", qualified: "note.audience_named", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "agentAccess", column: "agent_access", field: "agentAccess", qualified: "note.agent_access", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "effectiveAudience", column: "effective_audience", field: "effectiveAudience", qualified: "note.effective_audience", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "effectiveAgents", column: "effective_agents", field: "effectiveAgents", qualified: "note.effective_agents", required: true, default: "followRole", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "audienceEveryone", column: "audience_everyone", field: "audienceEveryone", qualified: "note.audience_everyone", required: true, default: "read", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "audienceEdit", column: "audience_edit", field: "audienceEdit", qualified: "note.audience_edit", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+    { name: "effectiveEdit", column: "effective_edit", field: "effectiveEdit", qualified: "note.effective_edit", list: true, uuid: true, filter: ["contains", "overlaps", "eq", "isNull"] },
+  ],
+  statements: {
+    columns: "\"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+    qualifiedColumns: "\"note\".\"id\", \"note\".\"title\", \"note\".\"created_by\", \"note\".\"audience\", \"note\".\"audience_named\", \"note\".\"agent_access\", \"note\".\"effective_audience\", \"note\".\"effective_agents\", \"note\".\"audience_everyone\", \"note\".\"audience_edit\", \"note\".\"effective_edit\"",
+    selectColumn: "\"note\".\"%s\"",
+    getOne: "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE id = $1",
+    getOneFields: "SELECT %s FROM note WHERE id = $1",
+    getMany: "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE id IN (%s)",
+    live: "",
+    liveWhere: "",
+    liveCondition: "",
+    findOne: "SELECT %s FROM note%s%s LIMIT 1",
+    findMany: "SELECT %s FROM note%s%s%s",
+    count: "SELECT COUNT(*) FROM note%s",
+    page: "SELECT %s FROM note%s%s LIMIT %d",
+    pageAfterKey: "note.id %s %s",
+    pageAfter: "(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note",
+    pageOrder: " ORDER BY %s %s",
+    pageOrderNulls: " ORDER BY %s %s NULLS LAST",
+    pageTiebreak: ", note.id %s",
+    pageKeyExists: "SELECT EXISTS (SELECT 1 FROM note WHERE note.id = $1)",
+    insert: "INSERT INTO note (%s) VALUES (%s) RETURNING %s",
+    insertMany: "INSERT INTO note (%s) VALUES %s RETURNING %s",
+    update: "UPDATE note SET %s WHERE id = $%d",
+    returning: " RETURNING \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+    updateMany: "UPDATE note SET %s%s",
+    updatedAt: "updated_at = statement_timestamp()",
+    updatedBy: "updated_by = $%d",
+    upsert: "INSERT INTO note (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\", (xmax = 0) AS _inserted",
+    softDelete: "",
+    softDeleteMany: "",
+    delete: "DELETE FROM note WHERE id = $1",
+    deleteMany: "DELETE FROM note%s",
+  },
+  audience: { effective: "note.effective_audience", agents: "note.effective_agents", members: true, links: true, levels: [{ level: "read", effective: "note.effective_audience" }, { level: "edit", effective: "note.effective_edit" }], sharing: { owner: "note.created_by", permission: "pages.share", fields: ["audience", "audienceEveryone", "audienceNamed", "audienceEdit"] } },
+  uniqueKeys: {
+    "id": { conflict: "(id)", keep: "id = note.id", rows: "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE (id) IN (%s)" },
+  },
+};
+
+/**
  * A row of Notice, the notice table: What the notifier keeps, which the build fills (D153).
  */
 export interface NoticeRow {
@@ -1963,8 +2120,8 @@ export const pageTable: TableDefinition = {
   ],
   softDelete: true,
   hasVersion: true,
-  audience: { effective: "page.effective_audience", agents: "page.effective_agents", public: true, links: true, parent: { column: "parentId", type: "Page" }, levels: [{ level: "read", effective: "page.effective_audience" }, { level: "comment", effective: "page.effective_comment" }, { level: "edit", effective: "page.effective_edit" }], sharing: { owner: "page.created_by", permission: "pages.share", fields: ["audience", "audienceEveryone", "audienceNamed", "audienceComment", "audienceEdit"] } },
-  searchable: {"index":"search_index","document":"(setweight(to_tsvector('simple'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.files, '')), 'D'))","queue":"SearchIndexing","table":"page","key":"id","keyType":"uuid","uuid":true,"title":"title","body":["(SELECT string_agg(line.t, E'\\n' ORDER BY line.n) FROM (SELECT block.n, CASE block.v-\u003e\u003e'type' WHEN 'image' THEN block.v-\u003e'attrs'-\u003e\u003e'alt' WHEN 'file' THEN block.v-\u003e'attrs'-\u003e\u003e'name' ELSE (SELECT string_agg(CASE run.v-\u003e\u003e'type' WHEN 'text' THEN run.v-\u003e\u003e'text' WHEN 'hardBreak' THEN E'\\n' END, '' ORDER BY run.n) FROM jsonb_path_query(block.v, '$.content[*]') WITH ORDINALITY AS run(v, n)) END AS t FROM jsonb_path_query(page.body, 'strict $.** ? (@.type == \"paragraph\" || @.type == \"heading\" || @.type == \"codeBlock\" || @.type == \"image\" || @.type == \"file\")') WITH ORDINALITY AS block(v, n)) AS line WHERE line.t \u003c\u003e '')"],"deletedAt":"deleted_at","audience":{"effective":"effective_audience","agents":"effective_agents","public":true,"links":true},"comments":{"table":"page_comments_messages","row":"page_id","body":"body","state":"state","order":"message"}},
+  audience: { effective: "page.effective_audience", agents: "page.effective_agents", members: true, public: true, links: true, parent: { column: "parentId", type: "Page" }, levels: [{ level: "read", effective: "page.effective_audience" }, { level: "comment", effective: "page.effective_comment" }, { level: "edit", effective: "page.effective_edit" }], sharing: { owner: "page.created_by", permission: "pages.share", fields: ["audience", "audienceEveryone", "audienceNamed", "audienceComment", "audienceEdit"] } },
+  searchable: {"index":"search_index","document":"(setweight(to_tsvector('simple'::regconfig, COALESCE(si.title, '')), 'A') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.body, '')), 'B') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.comments, '')), 'C') || setweight(to_tsvector('simple'::regconfig, COALESCE(si.files, '')), 'D'))","queue":"SearchIndexing","table":"page","key":"id","keyType":"uuid","uuid":true,"title":"title","body":["(SELECT string_agg(line.t, E'\\n' ORDER BY line.n) FROM (SELECT block.n, CASE block.v-\u003e\u003e'type' WHEN 'image' THEN block.v-\u003e'attrs'-\u003e\u003e'alt' WHEN 'file' THEN block.v-\u003e'attrs'-\u003e\u003e'name' ELSE (SELECT string_agg(CASE run.v-\u003e\u003e'type' WHEN 'text' THEN run.v-\u003e\u003e'text' WHEN 'hardBreak' THEN E'\\n' END, '' ORDER BY run.n) FROM jsonb_path_query(block.v, '$.content[*]') WITH ORDINALITY AS run(v, n)) END AS t FROM jsonb_path_query(page.body, 'strict $.** ? (@.type == \"paragraph\" || @.type == \"heading\" || @.type == \"codeBlock\" || @.type == \"image\" || @.type == \"file\")') WITH ORDINALITY AS block(v, n)) AS line WHERE line.t \u003c\u003e '')"],"deletedAt":"deleted_at","audience":{"effective":"effective_audience","agents":"effective_agents","members":true,"public":true,"links":true},"comments":{"table":"page_comments_messages","row":"page_id","body":"body","state":"state","order":"message"}},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = page.id", rows: "SELECT \"id\", \"title\", \"body\", \"aside\", \"parent_id\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"deleted_at\", \"deleted_by\", \"tree_deleted_with\", \"rank\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_comment\", \"effective_comment\", \"audience_edit\", \"effective_edit\", \"_version\" FROM page WHERE (id) IN (%s)" },
   },
@@ -2724,6 +2881,7 @@ export interface FixtureSharePlainDbRepositories {
   readonly board: BoardRepository;
   readonly delivery: DeliveryRepository;
   readonly invitation: InvitationRepository;
+  readonly note: NoteRepository;
   readonly notice: NoticeRepository;
   readonly noticeRoute: NoticeRouteRepository;
   readonly oAuthClient: OAuthClientRepository;
@@ -3744,6 +3902,7 @@ export const fixtureSharePlainDbOrm: OrmDefinition = {
     board: boardTable,
     delivery: deliveryTable,
     invitation: invitationTable,
+    note: noteTable,
     notice: noticeTable,
     noticeRoute: noticeRouteTable,
     oAuthClient: oAuthClientTable,
@@ -3758,8 +3917,8 @@ export const fixtureSharePlainDbOrm: OrmDefinition = {
     userCredential: userCredentialTable,
   },
   rules: fixtureSharePlainDbRules,
-  references: {"holders":{"Page":{"member":"page","table":"page_references","row":"page_id","uuid":true,"tables":["Page"],"maxPerRow":1000}},"targets":{"Board":{"member":"board","table":"board","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience"},"Delivery":{"member":"delivery","table":"delivery","key":"id","uuid":true},"Invitation":{"member":"invitation","table":"invitation","key":"id","uuid":true},"Notice":{"member":"notice","table":"notice","key":"id","uuid":true},"NoticeRoute":{"member":"noticeRoute","table":"notice_route","key":"id","uuid":true},"OAuthClient":{"member":"oAuthClient","table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"member":"oAuthCode","table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"member":"oAuthGrant","table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"member":"oAuthToken","table":"oauth_token","key":"id","uuid":true},"Page":{"member":"page","table":"page","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","public":true},"Person":{"member":"person","table":"person","key":"id","uuid":true},"Session":{"member":"session","table":"\"session\"","key":"id","uuid":true},"ShareLink":{"member":"shareLink","table":"share_link","key":"id","uuid":true},"UserApiKey":{"member":"userApiKey","table":"user_api_key","key":"id","uuid":true},"UserCredential":{"member":"userCredential","table":"user_credential","key":"id","uuid":true}},"comments":{"Page":{"member":"page","table":"page_comments_messages","row":"page_id","uuid":true,"blocks":"blocks","state":"state","id":"message"}}},
-  share: {"version":1,"links":{"type":"ShareLink","table":"share_link","columns":{"id":"id","targetType":"target_type","targetId":"target_id","level":"level","endsAt":"ends_at","revokedAt":"revoked_at","tokenHash":"token_hash","createdBy":"created_by","createdAt":"created_at"},"targets":["Page"]},"invitations":{"type":"Invitation","table":"invitation","columns":{"id":"id","email":"email","targetType":"target_type","targetId":"target_id","level":"level","invitedBy":"invited_by","createdAt":"created_at","endsAt":"ends_at","acceptedAt":"accepted_at","acceptedBy":"accepted_by","revokedAt":"revoked_at"},"targets":["Page"]},"targets":{"Page":{"table":"page","key":"id","uuid":true,"version":"_version","deletedAt":"deleted_at","updatedAt":"updated_at","audience":"audience","everyone":"audience_everyone","owner":"created_by","public":true,"links":true,"inherits":true,"permission":"pages.share","levels":[{"level":"read","field":"audienceNamed","column":"audience_named","resolved":"effective_audience"},{"level":"comment","field":"audienceComment","column":"audience_comment","resolved":"effective_comment"},{"level":"edit","field":"audienceEdit","column":"audience_edit","resolved":"effective_edit"}]}},"mentions":{"Page":{"table":"page_mentioned_people","columns":{"row":"page_id","person":"person","mentionedAt":"mentioned_at","removedAt":"removed_at"},"people":"Person","queue":"PageMentions"}}},
+  references: {"holders":{"Page":{"member":"page","table":"page_references","row":"page_id","uuid":true,"tables":["Page"],"maxPerRow":1000}},"targets":{"Board":{"member":"board","table":"board","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience"},"Delivery":{"member":"delivery","table":"delivery","key":"id","uuid":true},"Invitation":{"member":"invitation","table":"invitation","key":"id","uuid":true},"Note":{"member":"note","table":"note","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","members":true},"Notice":{"member":"notice","table":"notice","key":"id","uuid":true},"NoticeRoute":{"member":"noticeRoute","table":"notice_route","key":"id","uuid":true},"OAuthClient":{"member":"oAuthClient","table":"oauth_client","key":"id","uuid":true},"OAuthCode":{"member":"oAuthCode","table":"oauth_code","key":"id","uuid":true},"OAuthGrant":{"member":"oAuthGrant","table":"oauth_grant","key":"id","uuid":true},"OAuthToken":{"member":"oAuthToken","table":"oauth_token","key":"id","uuid":true},"Page":{"member":"page","table":"page","key":"id","uuid":true,"owner":"created_by","restricted":"effective_audience","members":true,"public":true},"Person":{"member":"person","table":"person","key":"id","uuid":true},"Session":{"member":"session","table":"\"session\"","key":"id","uuid":true},"ShareLink":{"member":"shareLink","table":"share_link","key":"id","uuid":true},"UserApiKey":{"member":"userApiKey","table":"user_api_key","key":"id","uuid":true},"UserCredential":{"member":"userCredential","table":"user_credential","key":"id","uuid":true}},"comments":{"Page":{"member":"page","table":"page_comments_messages","row":"page_id","uuid":true,"blocks":"blocks","state":"state","id":"message"}}},
+  share: {"version":1,"links":{"type":"ShareLink","table":"share_link","columns":{"id":"id","targetType":"target_type","targetId":"target_id","level":"level","endsAt":"ends_at","revokedAt":"revoked_at","tokenHash":"token_hash","createdBy":"created_by","createdAt":"created_at"},"targets":["Note","Page"]},"invitations":{"type":"Invitation","table":"invitation","columns":{"id":"id","email":"email","targetType":"target_type","targetId":"target_id","level":"level","invitedBy":"invited_by","createdAt":"created_at","endsAt":"ends_at","acceptedAt":"accepted_at","acceptedBy":"accepted_by","revokedAt":"revoked_at"},"targets":["Note","Page"]},"targets":{"Note":{"table":"note","key":"id","uuid":true,"audience":"audience","everyone":"audience_everyone","owner":"created_by","members":true,"links":true,"permission":"pages.share","levels":[{"level":"read","field":"audienceNamed","column":"audience_named","resolved":"effective_audience"},{"level":"edit","field":"audienceEdit","column":"audience_edit","resolved":"effective_edit"}]},"Page":{"table":"page","key":"id","uuid":true,"version":"_version","deletedAt":"deleted_at","updatedAt":"updated_at","audience":"audience","everyone":"audience_everyone","owner":"created_by","members":true,"public":true,"links":true,"inherits":true,"permission":"pages.share","levels":[{"level":"read","field":"audienceNamed","column":"audience_named","resolved":"effective_audience"},{"level":"comment","field":"audienceComment","column":"audience_comment","resolved":"effective_comment"},{"level":"edit","field":"audienceEdit","column":"audience_edit","resolved":"effective_edit"}]}},"mentions":{"Page":{"table":"page_mentioned_people","columns":{"row":"page_id","person":"person","mentionedAt":"mentioned_at","removedAt":"removed_at"},"people":"Person","queue":"PageMentions"}}},
 };
 
 /**

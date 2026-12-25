@@ -1502,6 +1502,416 @@ pub fn parse_member_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Re
     parse_member(value, unknown_fields)
 }
 
+/// The fields `Note` declares, by their wire names.
+pub const NOTE_FIELDS: &[&str] = &["id", "title", "createdBy", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents", "audienceEveryone", "audienceEdit", "effectiveEdit"];
+
+/// Validates a JSON value as `Note`. A null value passes; the errors
+/// are empty when the value is valid.
+pub fn validate_note(value: &Value) -> ValidationErrors {
+    let mut errors = ValidationErrors::new();
+    if value.is_null() {
+        return errors;
+    }
+    {
+        let field = value.get("id");
+        if !rt::is_absent(field) {
+            errors.set_result("id", scalars::validate_identity_uuid(field));
+        }
+    }
+    {
+        let field = value.get("title");
+        if rt::is_absent(field) {
+            errors.push("title", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "title", field);
+    }
+    {
+        let field = value.get("createdBy");
+        errors.set_result("createdBy", scalars::validate_identity_uuid_required(field));
+    }
+    {
+        let field = value.get("audience");
+        if rt::is_absent(field) {
+            errors.push("audience", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "audience", field);
+    }
+    {
+        let field = value.get("audienceNamed");
+        rt::expect_list(&mut errors, "audienceNamed", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                errors.set_result(rt::index_path("audienceNamed", index), scalars::validate_identity_uuid(Some(item)));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "audienceNamed", items);
+        }
+    }
+    {
+        let field = value.get("agentAccess");
+        if rt::is_absent(field) {
+            errors.push("agentAccess", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "agentAccess", field);
+    }
+    {
+        let field = value.get("effectiveAudience");
+        rt::expect_list(&mut errors, "effectiveAudience", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                errors.set_result(rt::index_path("effectiveAudience", index), scalars::validate_identity_uuid(Some(item)));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "effectiveAudience", items);
+        }
+    }
+    {
+        let field = value.get("effectiveAgents");
+        if rt::is_absent(field) {
+            errors.push("effectiveAgents", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "effectiveAgents", field);
+    }
+    {
+        let field = value.get("audienceEveryone");
+        if rt::is_absent(field) {
+            errors.push("audienceEveryone", ValidationError::required());
+        }
+        rt::expect_string(&mut errors, "audienceEveryone", field);
+    }
+    {
+        let field = value.get("audienceEdit");
+        rt::expect_list(&mut errors, "audienceEdit", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                errors.set_result(rt::index_path("audienceEdit", index), scalars::validate_identity_uuid(Some(item)));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "audienceEdit", items);
+        }
+    }
+    {
+        let field = value.get("effectiveEdit");
+        rt::expect_list(&mut errors, "effectiveEdit", field);
+        if let Some(items) = rt::as_array(field) {
+            for (index, item) in items.iter().enumerate() {
+                errors.set_result(rt::index_path("effectiveEdit", index), scalars::validate_identity_uuid(Some(item)));
+            }
+        }
+        if let Some(items) = rt::as_array(field) {
+            rt::require_elements(&mut errors, "effectiveEdit", items);
+        }
+    }
+    errors
+}
+
+/// Validates a `Note` object that must be present: its errors are one
+/// `object` error.
+pub fn validate_note_required(value: Option<&Value>) -> rt::ScalarResult {
+    rt::require_object(value, validate_note)
+}
+
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_note(value: &mut Value) {
+    let _ = value;
+}
+
+/// Prepares a JSON value as `Note`: fills its `@default` values,
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_note` decodes.
+pub fn prepare_note(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
+    let Value::Object(mut object) = value else {
+        return Err(rt::ParseError::NotAnObject);
+    };
+    rt::fill_default(&mut object, "audience", "\"everyone\"", true);
+    rt::fill_default(&mut object, "agentAccess", "\"followRole\"", true);
+    rt::fill_default(&mut object, "effectiveAgents", "\"followRole\"", true);
+    rt::fill_default(&mut object, "audienceEveryone", "\"read\"", true);
+    rt::check_unknown_fields(&object, NOTE_FIELDS, unknown_fields)?;
+    let value = Value::Object(object);
+    let errors = validate_note(&value);
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    Ok(value)
+}
+
+/// Parses a JSON value as `Note`: `prepare_note`, then decodes it.
+pub fn parse_note(value: Value, unknown_fields: rt::UnknownFields) -> Result<crate::types::Note, rt::ParseError> {
+    let value = prepare_note(value, unknown_fields)?;
+    serde_json::from_value(value).map_err(rt::ParseError::Decode)
+}
+
+mod stream_note {
+    use super::*;
+
+    #[derive(Default)]
+    pub(super) struct Raw {
+        pub(super) f_0: rt::stream::StringVal,
+        pub(super) f_1: rt::stream::StringVal,
+        pub(super) f_2: rt::stream::StringVal,
+        pub(super) f_3: rt::stream::StringVal,
+        pub(super) f_4: rt::stream::ListVal<rt::stream::StringVal>,
+        pub(super) f_5: rt::stream::StringVal,
+        pub(super) f_6: rt::stream::ListVal<rt::stream::StringVal>,
+        pub(super) f_7: rt::stream::StringVal,
+        pub(super) f_8: rt::stream::StringVal,
+        pub(super) f_9: rt::stream::ListVal<rt::stream::StringVal>,
+        pub(super) f_10: rt::stream::ListVal<rt::stream::StringVal>,
+        pub(super) unknown: Vec<String>,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Slot {
+        pub(super) track_unknown: bool,
+    }
+    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
+        type Value = rt::stream::ObjectVal<Raw>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            struct V(Slot);
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = rt::stream::ObjectVal<Raw>;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a JSON value")
+                }
+                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
+                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
+                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    rt::stream::drain_seq(seq)?;
+                    Ok(rt::stream::ObjectVal::WrongType)
+                }
+                #[allow(clippy::too_many_lines)]
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut raw = Raw::default();
+                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
+                        match key.as_str() {
+                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "title" => raw.f_1 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "createdBy" => raw.f_2 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "audience" => raw.f_3 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "audienceNamed" => raw.f_4 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
+                            "agentAccess" => raw.f_5 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "effectiveAudience" => raw.f_6 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
+                            "effectiveAgents" => raw.f_7 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "audienceEveryone" => raw.f_8 = map.next_value_seed(rt::stream::StringSlot)?,
+                            "audienceEdit" => raw.f_9 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
+                            "effectiveEdit" => raw.f_10 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
+                            _ => {
+                                if self.0.track_unknown {
+                                    rt::stream::record_unknown(&mut raw.unknown, key);
+                                }
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(rt::stream::ObjectVal::Object(raw))
+                }
+            }
+            deserializer.deserialize_any(V(self))
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
+        let mut errors = ValidationErrors::new();
+        match &raw.f_0 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
+            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
+        }
+        match &raw.f_1 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("title", ValidationError::required()),
+            rt::stream::StringVal::WrongType => errors.add("title", "type", "expected a string"),
+            _ => {}
+        }
+        match &raw.f_2 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("createdBy", vec![ValidationError::required()]),
+            rt::stream::StringVal::WrongType => errors.set("createdBy", vec![ValidationError::new("type", "expected string value")]),
+            rt::stream::StringVal::Value(text) if text.is_empty() => errors.set("createdBy", vec![ValidationError::required()]),
+            rt::stream::StringVal::Value(text) => errors.set_result("createdBy", scalars::validate_identity_uuid_str(text)),
+        }
+        match &raw.f_3 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("audience", ValidationError::required()),
+            rt::stream::StringVal::WrongType => errors.add("audience", "type", "expected a string"),
+            _ => {}
+        }
+        match &raw.f_4 {
+            rt::stream::ListVal::WrongType => errors.add("audienceNamed", "type", "expected an array"),
+            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
+            rt::stream::ListVal::Items(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let path = rt::index_path("audienceNamed", index);
+                    match item {
+                        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+                        rt::stream::StringVal::WrongType => errors.set(path, vec![ValidationError::new("type", "expected string value")]),
+                        rt::stream::StringVal::Value(text) => errors.set_result(path, scalars::validate_identity_uuid_str(text)),
+                    }
+                }
+                for (index, item) in items.iter().enumerate() {
+                    if item.is_null() {
+                        errors.set(rt::index_path("audienceNamed", index), vec![ValidationError::required()]);
+                    }
+                }
+            }
+        }
+        match &raw.f_5 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("agentAccess", ValidationError::required()),
+            rt::stream::StringVal::WrongType => errors.add("agentAccess", "type", "expected a string"),
+            _ => {}
+        }
+        match &raw.f_6 {
+            rt::stream::ListVal::WrongType => errors.add("effectiveAudience", "type", "expected an array"),
+            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
+            rt::stream::ListVal::Items(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let path = rt::index_path("effectiveAudience", index);
+                    match item {
+                        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+                        rt::stream::StringVal::WrongType => errors.set(path, vec![ValidationError::new("type", "expected string value")]),
+                        rt::stream::StringVal::Value(text) => errors.set_result(path, scalars::validate_identity_uuid_str(text)),
+                    }
+                }
+                for (index, item) in items.iter().enumerate() {
+                    if item.is_null() {
+                        errors.set(rt::index_path("effectiveAudience", index), vec![ValidationError::required()]);
+                    }
+                }
+            }
+        }
+        match &raw.f_7 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("effectiveAgents", ValidationError::required()),
+            rt::stream::StringVal::WrongType => errors.add("effectiveAgents", "type", "expected a string"),
+            _ => {}
+        }
+        match &raw.f_8 {
+            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("audienceEveryone", ValidationError::required()),
+            rt::stream::StringVal::WrongType => errors.add("audienceEveryone", "type", "expected a string"),
+            _ => {}
+        }
+        match &raw.f_9 {
+            rt::stream::ListVal::WrongType => errors.add("audienceEdit", "type", "expected an array"),
+            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
+            rt::stream::ListVal::Items(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let path = rt::index_path("audienceEdit", index);
+                    match item {
+                        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+                        rt::stream::StringVal::WrongType => errors.set(path, vec![ValidationError::new("type", "expected string value")]),
+                        rt::stream::StringVal::Value(text) => errors.set_result(path, scalars::validate_identity_uuid_str(text)),
+                    }
+                }
+                for (index, item) in items.iter().enumerate() {
+                    if item.is_null() {
+                        errors.set(rt::index_path("audienceEdit", index), vec![ValidationError::required()]);
+                    }
+                }
+            }
+        }
+        match &raw.f_10 {
+            rt::stream::ListVal::WrongType => errors.add("effectiveEdit", "type", "expected an array"),
+            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
+            rt::stream::ListVal::Items(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let path = rt::index_path("effectiveEdit", index);
+                    match item {
+                        rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
+                        rt::stream::StringVal::WrongType => errors.set(path, vec![ValidationError::new("type", "expected string value")]),
+                        rt::stream::StringVal::Value(text) => errors.set_result(path, scalars::validate_identity_uuid_str(text)),
+                    }
+                }
+                for (index, item) in items.iter().enumerate() {
+                    if item.is_null() {
+                        errors.set(rt::index_path("effectiveEdit", index), vec![ValidationError::required()]);
+                    }
+                }
+            }
+        }
+        errors
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn extract(mut raw: Raw, fill_defaults: bool) -> Result<crate::types::Note, rt::ParseError> {
+        if fill_defaults && raw.f_3.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"everyone\"")) {
+                raw.f_3 = def_val;
+            }
+        }
+        if fill_defaults && raw.f_5.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_5 = def_val;
+            }
+        }
+        if fill_defaults && raw.f_7.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+                raw.f_7 = def_val;
+            }
+        }
+        if fill_defaults && raw.f_8.is_absent() {
+            if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"read\"")) {
+                raw.f_8 = def_val;
+            }
+        }
+        Ok(crate::types::Note {
+            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
+            title: match raw.f_1 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("title"))) },
+            created_by: match raw.f_2 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::Uuid>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdBy"))) },
+            audience: match raw.f_3 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("audience"))) },
+            audience_named: match raw.f_4 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::Uuid>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("audienceNamed"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
+            agent_access: match raw.f_5 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("agentAccess"))) },
+            effective_audience: match raw.f_6 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::Uuid>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("effectiveAudience"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
+            effective_agents: match raw.f_7 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("effectiveAgents"))) },
+            audience_everyone: match raw.f_8 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("audienceEveryone"))) },
+            audience_edit: match raw.f_9 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::Uuid>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("audienceEdit"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
+            effective_edit: match raw.f_10 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::Uuid>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("effectiveEdit"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
+        })
+    }
+}
+
+/// Parses raw JSON bytes as `Note` in a single streaming pass without
+/// building an intermediate `serde_json::Value` DOM.
+pub fn parse_note_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Note, rt::ParseError> {
+    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
+    let mut raw = rt::stream::parse_object_seed(bytes, stream_note::Slot { track_unknown })?;
+    if raw.f_3.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"everyone\"")) {
+            raw.f_3 = def_val;
+        }
+    }
+    if raw.f_5.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+            raw.f_5 = def_val;
+        }
+    }
+    if raw.f_7.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"followRole\"")) {
+            raw.f_7 = def_val;
+        }
+    }
+    if raw.f_8.is_absent_or_null() {
+        if let Ok(def_val) = serde::de::DeserializeSeed::deserialize(rt::stream::StringSlot, &mut serde_json::Deserializer::from_str("\"read\"")) {
+            raw.f_8 = def_val;
+        }
+    }
+    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
+        let mut unknown = raw.unknown;
+        rt::stream::finalize_unknown(&mut unknown);
+        return Err(rt::ParseError::UnknownFields(unknown));
+    }
+    let errors = stream_note::check_raw(&raw);
+    if !errors.is_empty() {
+        return Err(rt::ParseError::Invalid(errors));
+    }
+    stream_note::extract(raw, false)
+}
+
 /// The fields `Notice` declares, by their wire names.
 pub const NOTICE_FIELDS: &[&str] = &["id", "recipient", "recipientKind", "reference", "eventId", "eventKind", "urgency", "subjectTable", "subjectKey", "title", "body", "payload", "route", "state", "escalation", "createdAt", "readAt", "acknowledgedAt", "acknowledgedVia", "digestedAt"];
 

@@ -140,6 +140,31 @@ export const identityDescriptor = {
       "revokedAt": "revoked_at"
     },
     "targets": {
+      "Note": {
+        "table": "note",
+        "key": "id",
+        "uuid": true,
+        "audience": "audience",
+        "everyone": "audience_everyone",
+        "owner": "created_by",
+        "members": true,
+        "links": true,
+        "permission": "pages.share",
+        "levels": [
+          {
+            "level": "read",
+            "field": "audienceNamed",
+            "column": "audience_named",
+            "resolved": "effective_audience"
+          },
+          {
+            "level": "edit",
+            "field": "audienceEdit",
+            "column": "audience_edit",
+            "resolved": "effective_edit"
+          }
+        ]
+      },
       "Page": {
         "table": "page",
         "key": "id",
@@ -150,6 +175,7 @@ export const identityDescriptor = {
         "audience": "audience",
         "everyone": "audience_everyone",
         "owner": "created_by",
+        "members": true,
         "public": true,
         "links": true,
         "inherits": true,

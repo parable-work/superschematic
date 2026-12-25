@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "f739dff1c1bee4f1b71189d322e6a1839e4b6e68d0a3f003393ca719c9f6d905",
-  "hash": "d21d01f97ad63ee1025948ed287ab53f08b045fa8e77e39106fe87bc25ef932f",
+  "from": "f99e6dc9c7b3717c0d132c31ce350d9654d3eed898f25cef2411e5b38936d708",
+  "hash": "e933b04d7f165d167fe90ff50519138afcdbeda26e07eebd888176dcd89aba28",
   "service": "shop-db",
   "steps": [
     {
@@ -32,7 +32,7 @@
         {
           "class": "data-dependent",
           "id": "data-dependent:trigger/order_line/trg_order_line_audience_update",
-          "reason": "Turning on public hides the rows of OrderLine that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: SELECT id FROM order_line WHERE effective_audience IS NULL. Turning on links opens the rows of OrderLine that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: SELECT id FROM order_line WHERE audience = 'inherit' AND (json_array_length(COALESCE(audience_named, '[]')) \u003e 0 OR json_array_length(COALESCE(audience_comment, '[]')) \u003e 0 OR json_array_length(COALESCE(audience_edit, '[]')) \u003e 0).",
+          "reason": "Turning on public hides the rows of OrderLine that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, and for whom it names, until it is made public. The rows: SELECT id FROM order_line WHERE effective_audience IS NULL. Turning on links opens the rows of OrderLine that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: SELECT id FROM order_line WHERE audience = 'inherit' AND (json_array_length(COALESCE(audience_named, '[]')) \u003e 0 OR json_array_length(COALESCE(audience_comment, '[]')) \u003e 0 OR json_array_length(COALESCE(audience_edit, '[]')) \u003e 0).",
           "subject": "trigger/order_line/trg_order_line_audience_update"
         }
       ],
@@ -86,7 +86,7 @@
         {
           "class": "data-dependent",
           "id": "data-dependent:trigger/product/trg_product_audience_update",
-          "reason": "Turning on public hides the rows of Product that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: SELECT id FROM product WHERE effective_audience IS NULL.",
+          "reason": "Turning on public hides the rows of Product that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, and for whom it names, until it is made public. The rows: SELECT id FROM product WHERE effective_audience IS NULL.",
           "subject": "trigger/product/trg_product_audience_update"
         }
       ],

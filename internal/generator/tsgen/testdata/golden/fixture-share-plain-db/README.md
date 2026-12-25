@@ -22,7 +22,7 @@ bun run build
 
 ```typescript
 // Type-only import (zero runtime) - use for smallest bundle
-import type { ContactEmail, CryptoSHA256, FileMediaType, FileSizeBytes, GenericFloat64, GenericInt64, GenericJSON, IdentityUUID, TemporalDateTime, TemporalLocalDateTime, TemporalRecurrenceRule, TemporalTime, TemporalTimeZone, TextMarkdown, Board, Delivery, Invitation, Notice, NoticeRoute, NoticeWork, OAuthClient, OAuthCode, OAuthGrant, OAuthToken, Page, PageCard, PageCommentsConversations, PageCommentsDeliveries, PageCommentsDrafts, PageCommentsEdits, PageCommentsFollows, PageCommentsMessages, PageCommentsReactions, PageCommentsReads, PageDeadline, PageMentionedPeople, PageMentions, PageRankEnds, PageReferences, Person, SearchIndex, SearchIndexing, Session, ShareLink, UserApiKey, UserCredential,  } from '@schemas/fixture-share-plain-db-types/types';
+import type { ContactEmail, CryptoSHA256, FileMediaType, FileSizeBytes, GenericFloat64, GenericInt64, GenericJSON, IdentityUUID, TemporalDateTime, TemporalLocalDateTime, TemporalRecurrenceRule, TemporalTime, TemporalTimeZone, TextMarkdown, Board, Delivery, Invitation, Note, Notice, NoticeRoute, NoticeWork, OAuthClient, OAuthCode, OAuthGrant, OAuthToken, Page, PageCard, PageCommentsConversations, PageCommentsDeliveries, PageCommentsDrafts, PageCommentsEdits, PageCommentsFollows, PageCommentsMessages, PageCommentsReactions, PageCommentsReads, PageDeadline, PageMentionedPeople, PageMentions, PageRankEnds, PageReferences, Person, SearchIndex, SearchIndexing, Session, ShareLink, UserApiKey, UserCredential,  } from '@schemas/fixture-share-plain-db-types/types';
 
 // Or from main entry (re-exports everything, including scalar validation)
 import { ValidationErrors, ValidationResult } from '@schemas/fixture-share-plain-db-types';
@@ -158,7 +158,7 @@ Validation errors follow a standardized format (see `validation_errors.md`):
 
 
 
-### Types (32)
+### Types (33)
 
 
 - **Board** - A list that its owner may open to everyone, with no levels, no links and
@@ -167,6 +167,10 @@ no public rows: what a guest and a link meet beside the pages.
 - **Delivery**
 
 - **Invitation**
+
+- **Note** - A note, which a link opens and an address may be invited to, and which is
+never public: everyone is every signed-in caller who is no guest, and a
+guest or a link sees the notes that name them.
 
 - **Notice** - What the notifier keeps, which the build fills (D153).
 

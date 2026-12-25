@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "5999cde7ce0bf80a3a37c96a21820589f195467a3ab7898f24dabec0b8a46325",
-  "hash": "59365acb86fd871f098c41f9a2cd7b48524fa0684ad10853f8f39e36742ef5f9",
+  "hash": "9b4394ec6c8db0db235517493f54b846b10b3ac5383ef61aad4eb7d26bd9c8c2",
   "service": "shop-db",
   "steps": [
     {
@@ -21,7 +21,7 @@
         {
           "class": "data-dependent",
           "id": "data-dependent:function/order_line_audience",
-          "reason": "Turning on public hides the rows of OrderLine that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: SELECT id FROM order_line WHERE effective_audience IS NULL. Turning on links opens the rows of OrderLine that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: SELECT id FROM order_line WHERE audience = 'inherit' AND (cardinality(audience_named) \u003e 0 OR cardinality(audience_comment) \u003e 0 OR cardinality(audience_edit) \u003e 0).",
+          "reason": "Turning on public hides the rows of OrderLine that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, and for whom it names, until it is made public. The rows: SELECT id FROM order_line WHERE effective_audience IS NULL. Turning on links opens the rows of OrderLine that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: SELECT id FROM order_line WHERE audience = 'inherit' AND (cardinality(audience_named) \u003e 0 OR cardinality(audience_comment) \u003e 0 OR cardinality(audience_edit) \u003e 0).",
           "subject": "function/order_line_audience"
         }
       ],
@@ -53,7 +53,7 @@
         {
           "class": "data-dependent",
           "id": "data-dependent:function/product_audience",
-          "reason": "Turning on public hides the rows of Product that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, until it is made public. The rows: SELECT id FROM product WHERE effective_audience IS NULL.",
+          "reason": "Turning on public hides the rows of Product that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, and for whom it names, until it is made public. The rows: SELECT id FROM product WHERE effective_audience IS NULL.",
           "subject": "function/product_audience"
         }
       ],

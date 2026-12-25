@@ -383,6 +383,91 @@
       }
     },
     {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Note.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Note.title",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "origin": "Note.createdBy",
+          "type": "TEXT"
+        },
+        {
+          "default": "'everyone'",
+          "name": "audience",
+          "origin": "Note.audience",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "audience_named",
+          "nullable": true,
+          "origin": "Note.audienceNamed",
+          "type": "TEXT"
+        },
+        {
+          "default": "'followRole'",
+          "name": "agent_access",
+          "origin": "Note.agentAccess",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "effective_audience",
+          "nullable": true,
+          "origin": "Note.effectiveAudience",
+          "type": "TEXT"
+        },
+        {
+          "default": "'followRole'",
+          "name": "effective_agents",
+          "origin": "Note.effectiveAgents",
+          "type": "TEXT"
+        },
+        {
+          "default": "'read'",
+          "name": "audience_everyone",
+          "origin": "Note.audienceEveryone",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "audience_edit",
+          "nullable": true,
+          "origin": "Note.audienceEdit",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "effective_edit",
+          "nullable": true,
+          "origin": "Note.effectiveEdit",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "note",
+      "origin": "Note",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "note_pkey"
+      }
+    },
+    {
       "checks": [
         {
           "column": "escalation",
@@ -3403,6 +3488,12 @@
   ],
   "triggers": [
     {
+      "audience": {
+        "key": "id",
+        "lists": [
+          "audience_named"
+        ]
+      },
       "definition": "CREATE TRIGGER \"trg_board_audience_insert\" AFTER INSERT ON \"board\" FOR EACH ROW\nBEGIN\n  -- The @audience of Board (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'board.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'board.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"board\" SET \"effective_audience\" = CASE \"board\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"board\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"board\".\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"board\".\"created_by\" AS value WHERE \"board\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"board\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"board\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"board\".\"created_by\") END END,\n    \"effective_agents\" = \"board\".\"agent_access\"\n    WHERE \"board\".\"id\" = NEW.\"id\";\nEND",
       "name": "trg_board_audience_insert",
       "origin": "Board",
@@ -3410,6 +3501,12 @@
       "table": "board"
     },
     {
+      "audience": {
+        "key": "id",
+        "lists": [
+          "audience_named"
+        ]
+      },
       "backfill": "UPDATE \"board\" SET \"audience\" = \"audience\"",
       "backfillNote": "Backfilling trg_board_audience_update resolves the audience of every row of board.",
       "definition": "CREATE TRIGGER \"trg_board_audience_update\" AFTER UPDATE ON \"board\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"created_by\" IS NULL THEN '[]' ELSE json_array(NEW.\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"created_by\" IS NULL THEN '[]' ELSE json_array(NEW.\"created_by\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Board (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'board.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'board.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"board\" SET \"effective_audience\" = CASE \"board\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"board\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"board\".\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"board\".\"created_by\" AS value WHERE \"board\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"board\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"board\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"board\".\"created_by\") END END,\n    \"effective_agents\" = \"board\".\"agent_access\"\n    WHERE \"board\".\"id\" = NEW.\"id\";\nEND",
@@ -3417,6 +3514,38 @@
       "origin": "Board",
       "refuses": true,
       "table": "board"
+    },
+    {
+      "audience": {
+        "key": "id",
+        "links": true,
+        "lists": [
+          "audience_named",
+          "audience_edit"
+        ]
+      },
+      "definition": "CREATE TRIGGER \"trg_note_audience_insert\" AFTER INSERT ON \"note\" FOR EACH ROW\nBEGIN\n  -- The @audience of Note (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'note.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'note.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  SELECT RAISE(ABORT, 'note.audience_everyone is none of read, edit') WHERE NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'edit');\n  SELECT RAISE(ABORT, 'note names 00000000-0000-8000-8000-000000000e01 in a list or as its owner, which stands for every signed-in caller; set audience to everyone') WHERE EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member)) WHERE lower(value) = '00000000-0000-8000-8000-000000000e01');\n  UPDATE \"note\" SET \"effective_audience\" = CASE \"note\".\"audience\" WHEN 'everyone' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT '00000000-0000-8000-8000-000000000e01' AS value UNION ALL SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN 'private' THEN CASE WHEN \"note\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"note\".\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"note\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"note\".\"created_by\") END END,\n    \"effective_edit\" = CASE WHEN \"note\".\"audience\" = 'everyone' AND \"note\".\"audience_everyone\" IN ('edit') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT '00000000-0000-8000-8000-000000000e01' AS value UNION ALL SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"note\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"note\".\"audience\" = 'inherit' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"note\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"note\".\"created_by\") END END,\n    \"effective_agents\" = \"note\".\"agent_access\"\n    WHERE \"note\".\"id\" = NEW.\"id\";\nEND",
+      "name": "trg_note_audience_insert",
+      "origin": "Note",
+      "refuses": true,
+      "table": "note"
+    },
+    {
+      "audience": {
+        "key": "id",
+        "links": true,
+        "lists": [
+          "audience_named",
+          "audience_edit"
+        ]
+      },
+      "backfill": "UPDATE \"note\" SET \"audience\" = \"audience\"",
+      "backfillNote": "Backfilling trg_note_audience_update resolves the audience of every row of note.",
+      "definition": "CREATE TRIGGER \"trg_note_audience_update\" AFTER UPDATE ON \"note\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'edit')\n  OR EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member)) WHERE lower(value) = '00000000-0000-8000-8000-000000000e01')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT '00000000-0000-8000-8000-000000000e01' AS value UNION ALL SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN 'private' THEN CASE WHEN NEW.\"created_by\" IS NULL THEN '[]' ELSE json_array(NEW.\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"created_by\" IS NULL THEN '[]' ELSE json_array(NEW.\"created_by\") END END\n  OR NEW.\"effective_edit\" IS NOT CASE WHEN NEW.\"audience\" = 'everyone' AND NEW.\"audience_everyone\" IN ('edit') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT '00000000-0000-8000-8000-000000000e01' AS value UNION ALL SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN NEW.\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN NEW.\"audience\" = 'inherit' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"created_by\" IS NULL THEN '[]' ELSE json_array(NEW.\"created_by\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Note (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'note.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'note.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  SELECT RAISE(ABORT, 'note.audience_everyone is none of read, edit') WHERE NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'edit');\n  SELECT RAISE(ABORT, 'note names 00000000-0000-8000-8000-000000000e01 in a list or as its owner, which stands for every signed-in caller; set audience to everyone') WHERE EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"created_by\" AS value WHERE NEW.\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member)) WHERE lower(value) = '00000000-0000-8000-8000-000000000e01');\n  UPDATE \"note\" SET \"effective_audience\" = CASE \"note\".\"audience\" WHEN 'everyone' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT '00000000-0000-8000-8000-000000000e01' AS value UNION ALL SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN 'private' THEN CASE WHEN \"note\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"note\".\"created_by\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"note\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"note\".\"created_by\") END END,\n    \"effective_edit\" = CASE WHEN \"note\".\"audience\" = 'everyone' AND \"note\".\"audience_everyone\" IN ('edit') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT '00000000-0000-8000-8000-000000000e01' AS value UNION ALL SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"note\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"note\".\"audience\" = 'inherit' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"created_by\" AS value WHERE \"note\".\"created_by\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"note\".\"created_by\" IS NULL THEN '[]' ELSE json_array(\"note\".\"created_by\") END END,\n    \"effective_agents\" = \"note\".\"agent_access\"\n    WHERE \"note\".\"id\" = NEW.\"id\";\nEND",
+      "name": "trg_note_audience_update",
+      "origin": "Note",
+      "refuses": true,
+      "table": "note"
     },
     {
       "definition": "CREATE TRIGGER \"trg_page_audience_cascade\" AFTER UPDATE ON \"page\" FOR EACH ROW\nWHEN NEW.\"effective_audience\" IS NOT OLD.\"effective_audience\" OR NEW.\"effective_comment\" IS NOT OLD.\"effective_comment\" OR NEW.\"effective_edit\" IS NOT OLD.\"effective_edit\" OR NEW.\"effective_agents\" IS NOT OLD.\"effective_agents\"\nBEGIN\n  -- The children that inherit the audience of Page (D156, D182), resolved\n  -- again when its own resolved audience changes.\n  UPDATE \"page\" SET \"effective_audience\" = audience_below.e0, \"effective_comment\" = audience_below.e1, \"effective_edit\" = audience_below.e2, \"effective_agents\" = audience_below.g\n    FROM (WITH RECURSIVE audience_tree(k, g, e0, e1, e2) AS (SELECT audience_child.\"id\", CASE WHEN CASE audience_root.\"effective_agents\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE audience_child.\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN audience_root.\"effective_agents\" ELSE audience_child.\"agent_access\" END, CASE WHEN audience_root.\"effective_audience\" IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(audience_root.\"effective_audience\") UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_edit\", '[]')) WHERE value IS NOT NULL ORDER BY value) AS audience_member) END, CASE WHEN audience_root.\"effective_comment\" IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(audience_root.\"effective_comment\") UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_edit\", '[]')) WHERE value IS NOT NULL ORDER BY value) AS audience_member) END, CASE WHEN audience_root.\"effective_edit\" IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(audience_root.\"effective_edit\") UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_edit\", '[]')) WHERE value IS NOT NULL ORDER BY value) AS audience_member) END FROM \"page\" AS audience_child JOIN \"page\" AS audience_root ON audience_root.\"id\" = NEW.\"id\" WHERE audience_child.\"parent_id\" = NEW.\"id\" AND audience_child.\"audience\" = 'inherit' UNION SELECT audience_child.\"id\", CASE WHEN CASE audience_tree.g WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE audience_child.\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN audience_tree.g ELSE audience_child.\"agent_access\" END, CASE WHEN audience_tree.e0 IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(audience_tree.e0) UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_edit\", '[]')) WHERE value IS NOT NULL ORDER BY value) AS audience_member) END, CASE WHEN audience_tree.e1 IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(audience_tree.e1) UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_edit\", '[]')) WHERE value IS NOT NULL ORDER BY value) AS audience_member) END, CASE WHEN audience_tree.e2 IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(audience_tree.e2) UNION SELECT value FROM json_each(COALESCE(audience_child.\"audience_edit\", '[]')) WHERE value IS NOT NULL ORDER BY value) AS audience_member) END FROM \"page\" AS audience_child JOIN audience_tree ON audience_child.\"parent_id\" = audience_tree.k WHERE audience_child.\"audience\" = 'inherit') SELECT * FROM audience_tree) AS audience_below WHERE \"page\".\"id\" = audience_below.k;\nEND",

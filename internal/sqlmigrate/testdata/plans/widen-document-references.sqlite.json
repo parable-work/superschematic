@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "bcbd69b84ed6c0cef0631d69528c85a51736c64a0a5e6ec8bad580d9f4bb3303",
-  "hash": "e9e360c370e40220e8d04b2e7532b89d95df69c2c079f75250b4494535b2ef4f",
+  "from": "103de0b84c6210169d789f9498e00f86426b3dc6381e194d9021d343ef50e75f",
+  "hash": "c8ab827777a89ebcb26331b14500c8d22e258fd936f39c8cbaaf9d54930a8c26",
   "service": "fixture-rich-derive-db",
   "steps": [
     {
@@ -47,7 +47,7 @@
       "transactional": true
     }
   ],
-  "to": "0c07cd2201d4a766a21e8ee3fbe52f29118147458980858b29f0f2c6f5a9c894",
+  "to": "537d9bf3aa75ad477178821f5d4e733badc5fbd359619a264f6281c7f0a7d162",
   "toModel": null,
   "version": 1
 }

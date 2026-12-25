@@ -136,6 +136,53 @@ export interface Invitation {
 }
 
 /**
+ * Note - A note, which a link opens and an address may be invited to, and which is
+ * never public: everyone is every signed-in caller who is no guest, and a
+ * guest or a link sees the notes that name them.
+ */
+export interface Note {
+  id?: IdentityUUID | null;
+  title: string;
+  createdBy: IdentityUUID;
+  /** Who may see the row: everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees, and those its lists name) (#1360). */
+  audience: string;
+  /** The principals a named row is visible to beside its owner, by their ids. */
+  audienceNamed?: IdentityUUID[] | null;
+  /** What an agent run may do with the row: followRole, readOnly or none. */
+  agentAccess: string;
+  /** The principals the row is visible to, by their ids: the audience resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360). */
+  effectiveAudience?: IdentityUUID[] | null;
+  /** What an agent run may do with the row, resolved through its parent, which a trigger keeps. */
+  effectiveAgents: string;
+  /** What every principal may do with a row whose audience is everyone: read, edit (#1324). */
+  audienceEveryone: string;
+  /** The principals a row that is named, or everyone, lets edit it beside its owner, by their ids (#1324). */
+  audienceEdit?: IdentityUUID[] | null;
+  /** The principals who may edit the row, by their ids: the level resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360). */
+  effectiveEdit?: IdentityUUID[] | null;
+}
+
+/**
+ * NoteDefaults holds @default values declared in the schema. Defaults
+ * are typed as Partial<Note> so they can be merged into incoming
+ * payloads or used to bootstrap a new instance.
+ */
+export const NoteDefaults: Partial<Note> = {
+  audience: "everyone",
+  agentAccess: "followRole",
+  effectiveAgents: "followRole",
+  audienceEveryone: "read",
+};
+
+/**
+ * makeNote returns a Note initialised with @default values from
+ * the schema. Caller-provided overrides win over the declared defaults.
+ */
+export function makeNote(overrides?: Partial<Note>): Note {
+  return { ...NoteDefaults, ...(overrides || {}) } as Note;
+}
+
+/**
  * Notice - What the notifier keeps, which the build fills (D153).
  */
 export interface Notice {

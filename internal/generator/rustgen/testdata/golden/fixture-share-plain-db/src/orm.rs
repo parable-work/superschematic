@@ -1896,6 +1896,650 @@ impl Serialize for InvitationFilter {
     }
 }
 
+/// A row of `Note`.
+///
+/// A note, which a link opens and an address may be invited to, and which is
+/// never public: everyone is every signed-in caller who is no guest, and a
+/// guest or a link sees the notes that name them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteRow {
+    pub id: IdentityUUID,
+    pub title: String,
+    pub created_by: IdentityUUID,
+    /// Who may see the row: everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees, and those its lists name) (#1360).
+    pub audience: String,
+    /// The principals a named row is visible to beside its owner, by their ids.
+    pub audience_named: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: String,
+    /// The principals the row is visible to, by their ids: the audience resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360).
+    pub effective_audience: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: String,
+    /// What every principal may do with a row whose audience is everyone: read, edit (#1324).
+    pub audience_everyone: String,
+    /// The principals a row that is named, or everyone, lets edit it beside its owner, by their ids (#1324).
+    pub audience_edit: Option<Vec<IdentityUUID>>,
+    /// The principals who may edit the row, by their ids: the level resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360).
+    pub effective_edit: Option<Vec<IdentityUUID>>,
+}
+
+impl Serialize for NoteRow {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("NoteRow", 11)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("title", &self.title)?;
+        state.serialize_field("createdBy", &self.created_by)?;
+        state.serialize_field("audience", &self.audience)?;
+        state.serialize_field("audienceNamed", &self.audience_named)?;
+        state.serialize_field("agentAccess", &self.agent_access)?;
+        state.serialize_field("effectiveAudience", &self.effective_audience)?;
+        state.serialize_field("effectiveAgents", &self.effective_agents)?;
+        state.serialize_field("audienceEveryone", &self.audience_everyone)?;
+        state.serialize_field("audienceEdit", &self.audience_edit)?;
+        state.serialize_field("effectiveEdit", &self.effective_edit)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for NoteRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["id", "title", "createdBy", "audience", "audienceNamed", "agentAccess", "effectiveAudience", "effectiveAgents", "audienceEveryone", "audienceEdit", "effectiveEdit"];
+
+        #[allow(clippy::enum_variant_names)]
+        enum Field {
+            F0,
+            F1,
+            F2,
+            F3,
+            F4,
+            F5,
+            F6,
+            F7,
+            F8,
+            F9,
+            F10,
+            Ignore,
+        }
+
+        struct FieldVisitor;
+        impl<'de> serde::de::Visitor<'de> for FieldVisitor {
+            type Value = Field;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("field identifier")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "id" => Ok(Field::F0),
+                    "title" => Ok(Field::F1),
+                    "createdBy" => Ok(Field::F2),
+                    "audience" => Ok(Field::F3),
+                    "audienceNamed" => Ok(Field::F4),
+                    "agentAccess" => Ok(Field::F5),
+                    "effectiveAudience" => Ok(Field::F6),
+                    "effectiveAgents" => Ok(Field::F7),
+                    "audienceEveryone" => Ok(Field::F8),
+                    "audienceEdit" => Ok(Field::F9),
+                    "effectiveEdit" => Ok(Field::F10),
+                    _ => Ok(Field::Ignore),
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+            where
+                D2: serde::Deserializer<'de>,
+            {
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        struct StructVisitor;
+        impl<'de> serde::de::Visitor<'de> for StructVisitor {
+            type Value = NoteRow;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("struct NoteRow")
+            }
+
+            #[allow(clippy::too_many_lines)]
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut f_0: Option<IdentityUUID> = None;
+                let mut f_1: Option<String> = None;
+                let mut f_2: Option<IdentityUUID> = None;
+                let mut f_3: Option<String> = None;
+                let mut f_4: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_5: Option<String> = None;
+                let mut f_6: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_7: Option<String> = None;
+                let mut f_8: Option<String> = None;
+                let mut f_9: Option<Option<Vec<IdentityUUID>>> = None;
+                let mut f_10: Option<Option<Vec<IdentityUUID>>> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::F0 => {
+                            if f_0.is_some() {
+                                return Err(serde::de::Error::duplicate_field("id"));
+                            }
+                            f_0 = Some(map.next_value()?);
+                        }
+                        Field::F1 => {
+                            if f_1.is_some() {
+                                return Err(serde::de::Error::duplicate_field("title"));
+                            }
+                            f_1 = Some(map.next_value()?);
+                        }
+                        Field::F2 => {
+                            if f_2.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdBy"));
+                            }
+                            f_2 = Some(map.next_value()?);
+                        }
+                        Field::F3 => {
+                            if f_3.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audience"));
+                            }
+                            f_3 = Some(map.next_value()?);
+                        }
+                        Field::F4 => {
+                            if f_4.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceNamed"));
+                            }
+                            f_4 = Some(map.next_value()?);
+                        }
+                        Field::F5 => {
+                            if f_5.is_some() {
+                                return Err(serde::de::Error::duplicate_field("agentAccess"));
+                            }
+                            f_5 = Some(map.next_value()?);
+                        }
+                        Field::F6 => {
+                            if f_6.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAudience"));
+                            }
+                            f_6 = Some(map.next_value()?);
+                        }
+                        Field::F7 => {
+                            if f_7.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveAgents"));
+                            }
+                            f_7 = Some(map.next_value()?);
+                        }
+                        Field::F8 => {
+                            if f_8.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceEveryone"));
+                            }
+                            f_8 = Some(map.next_value()?);
+                        }
+                        Field::F9 => {
+                            if f_9.is_some() {
+                                return Err(serde::de::Error::duplicate_field("audienceEdit"));
+                            }
+                            f_9 = Some(map.next_value()?);
+                        }
+                        Field::F10 => {
+                            if f_10.is_some() {
+                                return Err(serde::de::Error::duplicate_field("effectiveEdit"));
+                            }
+                            f_10 = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let f_0 = f_0.ok_or_else(|| serde::de::Error::missing_field("id"))?;
+                let f_1 = f_1.ok_or_else(|| serde::de::Error::missing_field("title"))?;
+                let f_2 = f_2.ok_or_else(|| serde::de::Error::missing_field("createdBy"))?;
+                let f_3 = f_3.ok_or_else(|| serde::de::Error::missing_field("audience"))?;
+                let f_4 = f_4.unwrap_or_default();
+                let f_5 = f_5.ok_or_else(|| serde::de::Error::missing_field("agentAccess"))?;
+                let f_6 = f_6.unwrap_or_default();
+                let f_7 = f_7.ok_or_else(|| serde::de::Error::missing_field("effectiveAgents"))?;
+                let f_8 = f_8.ok_or_else(|| serde::de::Error::missing_field("audienceEveryone"))?;
+                let f_9 = f_9.unwrap_or_default();
+                let f_10 = f_10.unwrap_or_default();
+                Ok(NoteRow {
+                    id: f_0,
+                    title: f_1,
+                    created_by: f_2,
+                    audience: f_3,
+                    audience_named: f_4,
+                    agent_access: f_5,
+                    effective_audience: f_6,
+                    effective_agents: f_7,
+                    audience_everyone: f_8,
+                    audience_edit: f_9,
+                    effective_edit: f_10,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("NoteRow", FIELDS, StructVisitor)
+    }
+}
+
+/// What a create of a row of `Note` sets; a member left unset takes its
+/// column's default, or the schema's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteCreate {
+    pub id: Option<IdentityUUID>,
+    pub title: String,
+    /// Who may see the row: everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees, and those its lists name) (#1360).
+    pub audience: Option<String>,
+    /// The principals a named row is visible to beside its owner, by their ids.
+    pub audience_named: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: Option<String>,
+    /// The principals the row is visible to, by their ids: the audience resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360).
+    pub effective_audience: Option<Vec<IdentityUUID>>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: Option<String>,
+    /// What every principal may do with a row whose audience is everyone: read, edit (#1324).
+    pub audience_everyone: Option<String>,
+    /// The principals a row that is named, or everyone, lets edit it beside its owner, by their ids (#1324).
+    pub audience_edit: Option<Vec<IdentityUUID>>,
+    /// The principals who may edit the row, by their ids: the level resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360).
+    pub effective_edit: Option<Vec<IdentityUUID>>,
+}
+
+impl Serialize for NoteCreate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 1_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.audience.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.agent_access.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        if self.effective_agents.is_some() {
+            len += 1;
+        }
+        if self.audience_everyone.is_some() {
+            len += 1;
+        }
+        if self.audience_edit.is_some() {
+            len += 1;
+        }
+        if self.effective_edit.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteCreate", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        state.serialize_field("title", &self.title)?;
+        if let Some(ref value) = self.audience {
+            state.serialize_field("audience", value)?;
+        }
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        if let Some(ref value) = self.agent_access {
+            state.serialize_field("agentAccess", value)?;
+        }
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        if let Some(ref value) = self.effective_agents {
+            state.serialize_field("effectiveAgents", value)?;
+        }
+        if let Some(ref value) = self.audience_everyone {
+            state.serialize_field("audienceEveryone", value)?;
+        }
+        if let Some(ref value) = self.audience_edit {
+            state.serialize_field("audienceEdit", value)?;
+        }
+        if let Some(ref value) = self.effective_edit {
+            state.serialize_field("effectiveEdit", value)?;
+        }
+        state.end()
+    }
+}
+
+/// What an update of a row of `Note` sets: each member that is `Some`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NoteUpdate {
+    pub title: Option<String>,
+    /// Who may see the row: everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees, and those its lists name) (#1360).
+    pub audience: Option<String>,
+    /// The principals a named row is visible to beside its owner, by their ids. `Some(None)` sets the column NULL.
+    pub audience_named: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `audience_named` if not already present, preserving order (#814). Cannot be set alongside `audience_named`.
+    pub audience_named_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `audience_named` if present (#814). Cannot be set alongside `audience_named`.
+    pub audience_named_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `audience_named` when adding new entries via `audience_named_add` (#814).
+    pub audience_named_max: Option<usize>,
+    /// What an agent run may do with the row: followRole, readOnly or none.
+    pub agent_access: Option<String>,
+    /// The principals the row is visible to, by their ids: the audience resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360). `Some(None)` sets the column NULL.
+    pub effective_audience: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `effective_audience` if not already present, preserving order (#814). Cannot be set alongside `effective_audience`.
+    pub effective_audience_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `effective_audience` if present (#814). Cannot be set alongside `effective_audience`.
+    pub effective_audience_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `effective_audience` when adding new entries via `effective_audience_add` (#814).
+    pub effective_audience_max: Option<usize>,
+    /// What an agent run may do with the row, resolved through its parent, which a trigger keeps.
+    pub effective_agents: Option<String>,
+    /// What every principal may do with a row whose audience is everyone: read, edit (#1324).
+    pub audience_everyone: Option<String>,
+    /// The principals a row that is named, or everyone, lets edit it beside its owner, by their ids (#1324). `Some(None)` sets the column NULL.
+    pub audience_edit: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `audience_edit` if not already present, preserving order (#814). Cannot be set alongside `audience_edit`.
+    pub audience_edit_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `audience_edit` if present (#814). Cannot be set alongside `audience_edit`.
+    pub audience_edit_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `audience_edit` when adding new entries via `audience_edit_add` (#814).
+    pub audience_edit_max: Option<usize>,
+    /// The principals who may edit the row, by their ids: the level resolved, which a trigger keeps. 00000000-0000-8000-8000-000000000e01 is every signed-in caller who is no guest (#1360). `Some(None)` sets the column NULL.
+    pub effective_edit: Option<Option<Vec<IdentityUUID>>>,
+    /// Entries to append to `effective_edit` if not already present, preserving order (#814). Cannot be set alongside `effective_edit`.
+    pub effective_edit_add: Option<Vec<IdentityUUID>>,
+    /// Entries to remove from `effective_edit` if present (#814). Cannot be set alongside `effective_edit`.
+    pub effective_edit_remove: Option<Vec<IdentityUUID>>,
+    /// Maximum resulting length of `effective_edit` when adding new entries via `effective_edit_add` (#814).
+    pub effective_edit_max: Option<usize>,
+}
+
+impl Serialize for NoteUpdate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        struct ListDelta<'a, T> {
+            add: Option<&'a [T]>,
+            remove: Option<&'a [T]>,
+            max: Option<usize>,
+        }
+        impl<T: Serialize> Serialize for ListDelta<'_, T> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct as _;
+                let mut len = 0_usize;
+                if self.add.is_some() {
+                    len += 1;
+                }
+                if self.remove.is_some() {
+                    len += 1;
+                }
+                if self.max.is_some() {
+                    len += 1;
+                }
+                let mut state = serializer.serialize_struct("ListDelta", len)?;
+                if let Some(add) = self.add {
+                    state.serialize_field("add", add)?;
+                }
+                if let Some(remove) = self.remove {
+                    state.serialize_field("remove", remove)?;
+                }
+                if let Some(max) = self.max {
+                    state.serialize_field("max", &max)?;
+                }
+                state.end()
+            }
+        }
+        if self.audience_named.is_some() && (self.audience_named_add.is_some() || self.audience_named_remove.is_some() || self.audience_named_max.is_some()) {
+            return Err(serde::ser::Error::custom("NoteUpdate: cannot set both audience_named and audience_named_add/audience_named_remove/audience_named_max"));
+        }
+        if self.audience_named_max.is_some() && self.audience_named_add.is_none() && self.audience_named_remove.is_none() {
+            return Err(serde::ser::Error::custom("NoteUpdate: audience_named_max requires audience_named_add or audience_named_remove"));
+        }
+        if self.effective_audience.is_some() && (self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() || self.effective_audience_max.is_some()) {
+            return Err(serde::ser::Error::custom("NoteUpdate: cannot set both effective_audience and effective_audience_add/effective_audience_remove/effective_audience_max"));
+        }
+        if self.effective_audience_max.is_some() && self.effective_audience_add.is_none() && self.effective_audience_remove.is_none() {
+            return Err(serde::ser::Error::custom("NoteUpdate: effective_audience_max requires effective_audience_add or effective_audience_remove"));
+        }
+        if self.audience_edit.is_some() && (self.audience_edit_add.is_some() || self.audience_edit_remove.is_some() || self.audience_edit_max.is_some()) {
+            return Err(serde::ser::Error::custom("NoteUpdate: cannot set both audience_edit and audience_edit_add/audience_edit_remove/audience_edit_max"));
+        }
+        if self.audience_edit_max.is_some() && self.audience_edit_add.is_none() && self.audience_edit_remove.is_none() {
+            return Err(serde::ser::Error::custom("NoteUpdate: audience_edit_max requires audience_edit_add or audience_edit_remove"));
+        }
+        if self.effective_edit.is_some() && (self.effective_edit_add.is_some() || self.effective_edit_remove.is_some() || self.effective_edit_max.is_some()) {
+            return Err(serde::ser::Error::custom("NoteUpdate: cannot set both effective_edit and effective_edit_add/effective_edit_remove/effective_edit_max"));
+        }
+        if self.effective_edit_max.is_some() && self.effective_edit_add.is_none() && self.effective_edit_remove.is_none() {
+            return Err(serde::ser::Error::custom("NoteUpdate: effective_edit_max requires effective_edit_add or effective_edit_remove"));
+        }
+        let mut len = 0_usize;
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.audience.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() || self.audience_named_add.is_some() || self.audience_named_remove.is_some() {
+            len += 1;
+        }
+        if self.agent_access.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() || self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() {
+            len += 1;
+        }
+        if self.effective_agents.is_some() {
+            len += 1;
+        }
+        if self.audience_everyone.is_some() {
+            len += 1;
+        }
+        if self.audience_edit.is_some() || self.audience_edit_add.is_some() || self.audience_edit_remove.is_some() {
+            len += 1;
+        }
+        if self.effective_edit.is_some() || self.effective_edit_add.is_some() || self.effective_edit_remove.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteUpdate", len)?;
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.audience {
+            state.serialize_field("audience", value)?;
+        }
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        } else if self.audience_named_add.is_some() || self.audience_named_remove.is_some() {
+            let delta = ListDelta {
+                add: self.audience_named_add.as_deref(),
+                remove: self.audience_named_remove.as_deref(),
+                max: self.audience_named_max,
+            };
+            state.serialize_field("audienceNamed", &delta)?;
+        }
+        if let Some(ref value) = self.agent_access {
+            state.serialize_field("agentAccess", value)?;
+        }
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        } else if self.effective_audience_add.is_some() || self.effective_audience_remove.is_some() {
+            let delta = ListDelta {
+                add: self.effective_audience_add.as_deref(),
+                remove: self.effective_audience_remove.as_deref(),
+                max: self.effective_audience_max,
+            };
+            state.serialize_field("effectiveAudience", &delta)?;
+        }
+        if let Some(ref value) = self.effective_agents {
+            state.serialize_field("effectiveAgents", value)?;
+        }
+        if let Some(ref value) = self.audience_everyone {
+            state.serialize_field("audienceEveryone", value)?;
+        }
+        if let Some(ref value) = self.audience_edit {
+            state.serialize_field("audienceEdit", value)?;
+        } else if self.audience_edit_add.is_some() || self.audience_edit_remove.is_some() {
+            let delta = ListDelta {
+                add: self.audience_edit_add.as_deref(),
+                remove: self.audience_edit_remove.as_deref(),
+                max: self.audience_edit_max,
+            };
+            state.serialize_field("audienceEdit", &delta)?;
+        }
+        if let Some(ref value) = self.effective_edit {
+            state.serialize_field("effectiveEdit", value)?;
+        } else if self.effective_edit_add.is_some() || self.effective_edit_remove.is_some() {
+            let delta = ListDelta {
+                add: self.effective_edit_add.as_deref(),
+                remove: self.effective_edit_remove.as_deref(),
+                max: self.effective_edit_max,
+            };
+            state.serialize_field("effectiveEdit", &delta)?;
+        }
+        state.end()
+    }
+}
+
+/// The rows of `Note` a read or a write finds: each member set is one
+/// condition, all of them ANDed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NoteFilter {
+    pub id: Option<orm::Equals<IdentityUUID>>,
+    pub title: Option<orm::Text<String>>,
+    pub created_by: Option<orm::Equals<IdentityUUID>>,
+    pub audience: Option<orm::Text<String>>,
+    pub audience_named: Option<orm::List<IdentityUUID>>,
+    pub agent_access: Option<orm::Text<String>>,
+    pub effective_audience: Option<orm::List<IdentityUUID>>,
+    pub effective_agents: Option<orm::Text<String>>,
+    pub audience_everyone: Option<orm::Text<String>>,
+    pub audience_edit: Option<orm::List<IdentityUUID>>,
+    pub effective_edit: Option<orm::List<IdentityUUID>>,
+    /// The rows every one of the filters finds, beside the other members (D99).
+    pub all_of: Vec<NoteFilter>,
+    /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
+    pub any_of: Vec<NoteFilter>,
+    /// The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row.
+    pub not: Option<Box<NoteFilter>>,
+}
+
+impl Serialize for NoteFilter {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let mut len = 0_usize;
+        if self.id.is_some() {
+            len += 1;
+        }
+        if self.title.is_some() {
+            len += 1;
+        }
+        if self.created_by.is_some() {
+            len += 1;
+        }
+        if self.audience.is_some() {
+            len += 1;
+        }
+        if self.audience_named.is_some() {
+            len += 1;
+        }
+        if self.agent_access.is_some() {
+            len += 1;
+        }
+        if self.effective_audience.is_some() {
+            len += 1;
+        }
+        if self.effective_agents.is_some() {
+            len += 1;
+        }
+        if self.audience_everyone.is_some() {
+            len += 1;
+        }
+        if self.audience_edit.is_some() {
+            len += 1;
+        }
+        if self.effective_edit.is_some() {
+            len += 1;
+        }
+        if !self.all_of.is_empty() {
+            len += 1;
+        }
+        if !self.any_of.is_empty() {
+            len += 1;
+        }
+        if self.not.is_some() {
+            len += 1;
+        }
+        let mut state = serializer.serialize_struct("NoteFilter", len)?;
+        if let Some(ref value) = self.id {
+            state.serialize_field("id", value)?;
+        }
+        if let Some(ref value) = self.title {
+            state.serialize_field("title", value)?;
+        }
+        if let Some(ref value) = self.created_by {
+            state.serialize_field("createdBy", value)?;
+        }
+        if let Some(ref value) = self.audience {
+            state.serialize_field("audience", value)?;
+        }
+        if let Some(ref value) = self.audience_named {
+            state.serialize_field("audienceNamed", value)?;
+        }
+        if let Some(ref value) = self.agent_access {
+            state.serialize_field("agentAccess", value)?;
+        }
+        if let Some(ref value) = self.effective_audience {
+            state.serialize_field("effectiveAudience", value)?;
+        }
+        if let Some(ref value) = self.effective_agents {
+            state.serialize_field("effectiveAgents", value)?;
+        }
+        if let Some(ref value) = self.audience_everyone {
+            state.serialize_field("audienceEveryone", value)?;
+        }
+        if let Some(ref value) = self.audience_edit {
+            state.serialize_field("audienceEdit", value)?;
+        }
+        if let Some(ref value) = self.effective_edit {
+            state.serialize_field("effectiveEdit", value)?;
+        }
+        if !self.all_of.is_empty() {
+            state.serialize_field("allOf", &self.all_of)?;
+        }
+        if !self.any_of.is_empty() {
+            state.serialize_field("anyOf", &self.any_of)?;
+        }
+        if let Some(ref value) = self.not {
+            state.serialize_field("not", value)?;
+        }
+        state.end()
+    }
+}
+
 /// A row of `Notice`.
 ///
 /// What the notifier keeps, which the build fills (D153).
@@ -15641,6 +16285,253 @@ pub const POSTGRES: &str = r#"{
       }
     },
     {
+      "name": "Note",
+      "table": "note",
+      "key": "id",
+      "columns": [
+        {
+          "name": "id",
+          "column": "id",
+          "field": "id",
+          "qualified": "note.id",
+          "uuid": true,
+          "key": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "title",
+          "column": "title",
+          "field": "title",
+          "qualified": "note.title",
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "createdBy",
+          "column": "created_by",
+          "field": "createdBy",
+          "qualified": "note.created_by",
+          "uuid": true,
+          "required": true,
+          "audit": "createdBy",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "audience",
+          "column": "audience",
+          "field": "audience",
+          "qualified": "note.audience",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceNamed",
+          "column": "audience_named",
+          "field": "audienceNamed",
+          "qualified": "note.audience_named",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "agentAccess",
+          "column": "agent_access",
+          "field": "agentAccess",
+          "qualified": "note.agent_access",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "effectiveAudience",
+          "column": "effective_audience",
+          "field": "effectiveAudience",
+          "qualified": "note.effective_audience",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "effectiveAgents",
+          "column": "effective_agents",
+          "field": "effectiveAgents",
+          "qualified": "note.effective_agents",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceEveryone",
+          "column": "audience_everyone",
+          "field": "audienceEveryone",
+          "qualified": "note.audience_everyone",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceEdit",
+          "column": "audience_edit",
+          "field": "audienceEdit",
+          "qualified": "note.audience_edit",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "effectiveEdit",
+          "column": "effective_edit",
+          "field": "effectiveEdit",
+          "qualified": "note.effective_edit",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        }
+      ],
+      "statements": {
+        "columns": "\"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+        "qualifiedColumns": "\"note\".\"id\", \"note\".\"title\", \"note\".\"created_by\", \"note\".\"audience\", \"note\".\"audience_named\", \"note\".\"agent_access\", \"note\".\"effective_audience\", \"note\".\"effective_agents\", \"note\".\"audience_everyone\", \"note\".\"audience_edit\", \"note\".\"effective_edit\"",
+        "getOne": "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE id = $1",
+        "live": "",
+        "liveWhere": "",
+        "liveCondition": "",
+        "findOne": "SELECT %s FROM note%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM note%s%s%s",
+        "count": "SELECT COUNT(*) FROM note%s",
+        "page": "SELECT %s FROM note%s%s LIMIT %d",
+        "pageAfterKey": "note.id %s %s",
+        "pageAfter": "(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note",
+        "pageOrder": " ORDER BY %s %s",
+        "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
+        "pageTiebreak": ", note.id %s",
+        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM note WHERE note.id = $1)",
+        "insert": "INSERT INTO note (%s) VALUES (%s) RETURNING %s",
+        "insertMany": "INSERT INTO note (%s) VALUES %s RETURNING %s",
+        "update": "UPDATE note SET %s WHERE id = $%d",
+        "versionFence": " AND _version = $%d",
+        "returning": " RETURNING \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+        "updateMany": "UPDATE note SET %s%s",
+        "updatedAt": "updated_at = statement_timestamp()",
+        "updatedBy": "updated_by = $%d",
+        "upsert": "INSERT INTO note (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\", (xmax = 0) AS _inserted",
+        "softDelete": "",
+        "softDeleteIfVersion": "",
+        "delete": "DELETE FROM note WHERE id = $1",
+        "deleteIfVersion": "DELETE FROM note WHERE id = $1 AND _version = $2",
+        "version": "SELECT _version FROM note WHERE id = $1"
+      },
+      "uniqueKeys": {
+        "id": {
+          "conflict": "(id)",
+          "keep": "id = note.id",
+          "rows": "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE (id) IN (%s)"
+        }
+      },
+      "audience": {
+        "effective": "note.effective_audience",
+        "agents": "note.effective_agents",
+        "members": true,
+        "links": true,
+        "levels": [
+          {
+            "level": "read",
+            "effective": "note.effective_audience"
+          },
+          {
+            "level": "edit",
+            "effective": "note.effective_edit"
+          }
+        ],
+        "sharing": {
+          "owner": "note.created_by",
+          "permission": "pages.share",
+          "members": [
+            "audience",
+            "audienceEveryone",
+            "audienceNamed",
+            "audienceEdit"
+          ]
+        }
+      }
+    },
+    {
       "name": "Notice",
       "table": "notice",
       "key": "id",
@@ -17839,6 +18730,7 @@ pub const POSTGRES: &str = r#"{
       "audience": {
         "effective": "page.effective_audience",
         "agents": "page.effective_agents",
+        "members": true,
         "public": true,
         "links": true,
         "parent": {
@@ -17887,6 +18779,7 @@ pub const POSTGRES: &str = r#"{
         "audience": {
           "effective": "effective_audience",
           "agents": "effective_agents",
+          "members": true,
           "public": true,
           "links": true
         },
@@ -18932,6 +19825,14 @@ pub const POSTGRES: &str = r#"{
         "key": "id",
         "uuid": true
       },
+      "Note": {
+        "table": "note",
+        "key": "id",
+        "uuid": true,
+        "owner": "created_by",
+        "restricted": "effective_audience",
+        "members": true
+      },
       "Notice": {
         "table": "notice",
         "key": "id",
@@ -18968,6 +19869,7 @@ pub const POSTGRES: &str = r#"{
         "uuid": true,
         "owner": "created_by",
         "restricted": "effective_audience",
+        "members": true,
         "public": true
       },
       "Person": {
@@ -19024,6 +19926,7 @@ pub const POSTGRES: &str = r#"{
         "createdAt": "created_at"
       },
       "targets": [
+        "Note",
         "Page"
       ]
     },
@@ -19044,10 +19947,36 @@ pub const POSTGRES: &str = r#"{
         "revokedAt": "revoked_at"
       },
       "targets": [
+        "Note",
         "Page"
       ]
     },
     "targets": {
+      "Note": {
+        "table": "note",
+        "key": "id",
+        "uuid": true,
+        "audience": "audience",
+        "everyone": "audience_everyone",
+        "owner": "created_by",
+        "members": true,
+        "links": true,
+        "permission": "pages.share",
+        "levels": [
+          {
+            "level": "read",
+            "field": "audienceNamed",
+            "column": "audience_named",
+            "resolved": "effective_audience"
+          },
+          {
+            "level": "edit",
+            "field": "audienceEdit",
+            "column": "audience_edit",
+            "resolved": "effective_edit"
+          }
+        ]
+      },
       "Page": {
         "table": "page",
         "key": "id",
@@ -19058,6 +19987,7 @@ pub const POSTGRES: &str = r#"{
         "audience": "audience",
         "everyone": "audience_everyone",
         "owner": "created_by",
+        "members": true,
         "public": true,
         "links": true,
         "inherits": true,
@@ -19140,6 +20070,10 @@ pub mod postgres {
     /// The repository of `Invitation` on a Postgres client.
     pub type InvitationRepository<'a, C> =
         orm::postgres::Typed<'a, C, InvitationRow, InvitationCreate, InvitationUpdate, InvitationFilter, IdentityUUID>;
+
+    /// The repository of `Note` on a Postgres client.
+    pub type NoteRepository<'a, C> =
+        orm::postgres::Typed<'a, C, NoteRow, NoteCreate, NoteUpdate, NoteFilter, IdentityUUID>;
 
     /// The repository of `Notice` on a Postgres client.
     pub type NoticeRepository<'a, C> =
@@ -19629,6 +20563,11 @@ pub mod postgres {
         /// The repository of `Invitation`.
         pub fn invitation(&self) -> Result<InvitationRepository<'_, C>, orm::Error> {
             self.0.typed("Invitation")
+        }
+
+        /// The repository of `Note`.
+        pub fn note(&self) -> Result<NoteRepository<'_, C>, orm::Error> {
+            self.0.typed("Note")
         }
 
         /// The repository of `Notice`.
@@ -20584,6 +21523,253 @@ pub const SQLITE: &str = r#"{
           "conflict": "(target_type, target_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL",
           "keep": "target_type = invitation.target_type",
           "rows": "SELECT \"id\", \"email\", \"target_type\", \"target_id\", \"level\", \"invited_by\", \"created_at\", \"ends_at\", \"accepted_at\", \"accepted_by\", \"revoked_at\" FROM invitation WHERE (target_type, target_id, email) IN (VALUES %s) AND (accepted_at IS NULL AND revoked_at IS NULL)"
+        }
+      }
+    },
+    {
+      "name": "Note",
+      "table": "note",
+      "key": "id",
+      "columns": [
+        {
+          "name": "id",
+          "column": "id",
+          "field": "id",
+          "qualified": "note.id",
+          "uuid": true,
+          "key": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "title",
+          "column": "title",
+          "field": "title",
+          "qualified": "note.title",
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "createdBy",
+          "column": "created_by",
+          "field": "createdBy",
+          "qualified": "note.created_by",
+          "uuid": true,
+          "required": true,
+          "audit": "createdBy",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "audience",
+          "column": "audience",
+          "field": "audience",
+          "qualified": "note.audience",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceNamed",
+          "column": "audience_named",
+          "field": "audienceNamed",
+          "qualified": "note.audience_named",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "agentAccess",
+          "column": "agent_access",
+          "field": "agentAccess",
+          "qualified": "note.agent_access",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "effectiveAudience",
+          "column": "effective_audience",
+          "field": "effectiveAudience",
+          "qualified": "note.effective_audience",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "effectiveAgents",
+          "column": "effective_agents",
+          "field": "effectiveAgents",
+          "qualified": "note.effective_agents",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceEveryone",
+          "column": "audience_everyone",
+          "field": "audienceEveryone",
+          "qualified": "note.audience_everyone",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "audienceEdit",
+          "column": "audience_edit",
+          "field": "audienceEdit",
+          "qualified": "note.audience_edit",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        },
+        {
+          "name": "effectiveEdit",
+          "column": "effective_edit",
+          "field": "effectiveEdit",
+          "qualified": "note.effective_edit",
+          "list": true,
+          "uuid": true,
+          "filter": [
+            "contains",
+            "overlaps",
+            "eq",
+            "isNull"
+          ]
+        }
+      ],
+      "statements": {
+        "columns": "\"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+        "qualifiedColumns": "\"note\".\"id\", \"note\".\"title\", \"note\".\"created_by\", \"note\".\"audience\", \"note\".\"audience_named\", \"note\".\"agent_access\", \"note\".\"effective_audience\", \"note\".\"effective_agents\", \"note\".\"audience_everyone\", \"note\".\"audience_edit\", \"note\".\"effective_edit\"",
+        "getOne": "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE id = ?1",
+        "live": "",
+        "liveWhere": "",
+        "liveCondition": "",
+        "findOne": "SELECT %s FROM note%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM note%s%s%s",
+        "count": "SELECT COUNT(*) FROM note%s",
+        "page": "SELECT %s FROM note%s%s LIMIT %d",
+        "pageAfterKey": "note.id %s %s",
+        "pageAfter": "(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note",
+        "pageOrder": " ORDER BY %s %s",
+        "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
+        "pageTiebreak": ", note.id %s",
+        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM note WHERE note.id = ?1)",
+        "insert": "INSERT INTO note (%s) VALUES (%s) RETURNING %s",
+        "insertMany": "INSERT INTO note (%s) VALUES %s RETURNING %s",
+        "update": "UPDATE note SET %s WHERE id = ?%d",
+        "versionFence": " AND _version = ?%d",
+        "returning": " RETURNING \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+        "updateMany": "UPDATE note SET %s%s",
+        "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
+        "updatedBy": "updated_by = ?%d",
+        "upsert": "INSERT INTO note (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\"",
+        "softDelete": "",
+        "softDeleteIfVersion": "",
+        "delete": "DELETE FROM note WHERE id = ?1",
+        "deleteIfVersion": "DELETE FROM note WHERE id = ?1 AND _version = ?2",
+        "version": "SELECT _version FROM note WHERE id = ?1"
+      },
+      "uniqueKeys": {
+        "id": {
+          "conflict": "(id)",
+          "keep": "id = note.id",
+          "rows": "SELECT \"id\", \"title\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"audience_everyone\", \"audience_edit\", \"effective_edit\" FROM note WHERE (id) IN (VALUES %s)"
+        }
+      },
+      "audience": {
+        "effective": "note.effective_audience",
+        "agents": "note.effective_agents",
+        "members": true,
+        "links": true,
+        "levels": [
+          {
+            "level": "read",
+            "effective": "note.effective_audience"
+          },
+          {
+            "level": "edit",
+            "effective": "note.effective_edit"
+          }
+        ],
+        "sharing": {
+          "owner": "note.created_by",
+          "permission": "pages.share",
+          "members": [
+            "audience",
+            "audienceEveryone",
+            "audienceNamed",
+            "audienceEdit"
+          ]
         }
       }
     },
@@ -22786,6 +23972,7 @@ pub const SQLITE: &str = r#"{
       "audience": {
         "effective": "page.effective_audience",
         "agents": "page.effective_agents",
+        "members": true,
         "public": true,
         "links": true,
         "parent": {
@@ -22834,6 +24021,7 @@ pub const SQLITE: &str = r#"{
         "audience": {
           "effective": "effective_audience",
           "agents": "effective_agents",
+          "members": true,
           "public": true,
           "links": true
         },
@@ -23880,6 +25068,14 @@ pub const SQLITE: &str = r#"{
         "key": "id",
         "uuid": true
       },
+      "Note": {
+        "table": "note",
+        "key": "id",
+        "uuid": true,
+        "owner": "created_by",
+        "restricted": "effective_audience",
+        "members": true
+      },
       "Notice": {
         "table": "notice",
         "key": "id",
@@ -23916,6 +25112,7 @@ pub const SQLITE: &str = r#"{
         "uuid": true,
         "owner": "created_by",
         "restricted": "effective_audience",
+        "members": true,
         "public": true
       },
       "Person": {
@@ -23972,6 +25169,7 @@ pub const SQLITE: &str = r#"{
         "createdAt": "created_at"
       },
       "targets": [
+        "Note",
         "Page"
       ]
     },
@@ -23992,10 +25190,36 @@ pub const SQLITE: &str = r#"{
         "revokedAt": "revoked_at"
       },
       "targets": [
+        "Note",
         "Page"
       ]
     },
     "targets": {
+      "Note": {
+        "table": "note",
+        "key": "id",
+        "uuid": true,
+        "audience": "audience",
+        "everyone": "audience_everyone",
+        "owner": "created_by",
+        "members": true,
+        "links": true,
+        "permission": "pages.share",
+        "levels": [
+          {
+            "level": "read",
+            "field": "audienceNamed",
+            "column": "audience_named",
+            "resolved": "effective_audience"
+          },
+          {
+            "level": "edit",
+            "field": "audienceEdit",
+            "column": "audience_edit",
+            "resolved": "effective_edit"
+          }
+        ]
+      },
       "Page": {
         "table": "page",
         "key": "id",
@@ -24006,6 +25230,7 @@ pub const SQLITE: &str = r#"{
         "audience": "audience",
         "everyone": "audience_everyone",
         "owner": "created_by",
+        "members": true,
         "public": true,
         "links": true,
         "inherits": true,
@@ -24086,6 +25311,10 @@ pub mod sqlite {
     /// The repository of `Invitation` on a SQLite connection.
     pub type InvitationRepository<'a> =
         orm::sqlite::Typed<'a, InvitationRow, InvitationCreate, InvitationUpdate, InvitationFilter, IdentityUUID>;
+
+    /// The repository of `Note` on a SQLite connection.
+    pub type NoteRepository<'a> =
+        orm::sqlite::Typed<'a, NoteRow, NoteCreate, NoteUpdate, NoteFilter, IdentityUUID>;
 
     /// The repository of `Notice` on a SQLite connection.
     pub type NoticeRepository<'a> =
@@ -24519,6 +25748,11 @@ pub mod sqlite {
         /// The repository of `Invitation`.
         pub fn invitation(&self) -> Result<InvitationRepository<'_>, orm::Error> {
             self.0.typed("Invitation")
+        }
+
+        /// The repository of `Note`.
+        pub fn note(&self) -> Result<NoteRepository<'_>, orm::Error> {
+            self.0.typed("Note")
         }
 
         /// The repository of `Notice`.

@@ -66,6 +66,24 @@ CREATE TABLE invitation (
 
 COMMENT ON TABLE invitation IS 'Generated from schema type: Invitation';
 
+CREATE TABLE note (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_by UUID NOT NULL,
+  audience TEXT DEFAULT 'everyone' NOT NULL,
+  audience_named UUID[],
+  agent_access TEXT DEFAULT 'followRole' NOT NULL,
+  effective_audience UUID[],
+  effective_agents TEXT DEFAULT 'followRole' NOT NULL,
+  audience_everyone TEXT DEFAULT 'read' NOT NULL,
+  audience_edit UUID[],
+  effective_edit UUID[]
+);
+
+COMMENT ON TABLE note IS 'A note, which a link opens and an address may be invited to, and which is
+never public: everyone is every signed-in caller who is no guest, and a
+guest or a link sees the notes that name them.';
+
 CREATE TABLE notice (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   recipient UUID NOT NULL,
@@ -687,6 +705,10 @@ CREATE INDEX idx_invitation_target ON invitation USING BTREE (target_type, targe
 
 CREATE INDEX idx_invitation_email ON invitation USING BTREE (email);
 
+CREATE INDEX idx_note_effective_audience ON note USING GIN (effective_audience);
+
+CREATE INDEX idx_note_effective_edit ON note USING GIN (effective_edit);
+
 CREATE UNIQUE INDEX uq_notice_reference ON notice USING BTREE (recipient, reference);
 
 CREATE UNIQUE INDEX uq_notice_event ON notice USING BTREE (event_id, recipient);
@@ -857,6 +879,63 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_board_audience
   BEFORE INSERT OR UPDATE ON board
   FOR EACH ROW EXECUTE FUNCTION board_audience();
+
+CREATE OR REPLACE FUNCTION note_audience() RETURNS trigger AS $$
+DECLARE
+  parent_audience UUID[];
+  parent_edit UUID[];
+  parent_agents TEXT;
+  has_parent BOOLEAN := FALSE;
+  own UUID[];
+BEGIN
+  -- The @audience of Note (D156): the row's audience resolved into
+  -- effective_audience and effective_agents, whatever writes the row.
+  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN
+    RAISE EXCEPTION 'note.audience is none of everyone, private, named: %', NEW.audience
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'note_audience';
+  END IF;
+  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN
+    RAISE EXCEPTION 'note.agent_access is none of followRole, readOnly, none: %', NEW.agent_access
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'note_audience';
+  END IF;
+  IF NEW.audience_everyone IS NULL OR NEW.audience_everyone NOT IN ('read', 'edit') THEN
+    RAISE EXCEPTION 'note.audience_everyone is none of read, edit: %', NEW.audience_everyone
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'note_audience';
+  END IF;
+  own := array_remove(ARRAY[NEW.created_by]::UUID[], NULL);
+  -- The principal that stands for every signed-in caller is in no list (#1360).
+  IF '00000000-0000-8000-8000-000000000e01'::UUID = ANY (own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) THEN
+    RAISE EXCEPTION 'note names 00000000-0000-8000-8000-000000000e01 in a list or as its owner, which stands for every signed-in caller; set audience to everyone'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'note_audience';
+  END IF;
+  NEW.effective_audience := CASE NEW.audience
+    WHEN 'everyone' THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)
+    WHEN 'private' THEN own
+    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)
+    -- inherit: the parent's, or the owner's with no parent, and the row's
+    -- own lists beside them (#1360).
+    ELSE CASE WHEN has_parent THEN CASE WHEN parent_audience IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_audience || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END ELSE own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL) END
+  END;
+  -- edit: whoever holds it, or a later level.
+  NEW.effective_edit := CASE
+    WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('edit') THEN ARRAY['00000000-0000-8000-8000-000000000e01'::UUID] || own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)
+    WHEN NEW.audience IN ('everyone', 'named') THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)
+    WHEN NEW.audience = 'inherit' AND has_parent THEN CASE WHEN parent_edit IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(parent_edit || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)) AS member ORDER BY member) END
+    WHEN NEW.audience = 'inherit' THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)
+    ELSE own
+  END;
+  NEW.effective_agents := NEW.agent_access;
+  -- An inherited agent access is the least open of the two.
+  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) > array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN
+    NEW.effective_agents := parent_agents;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_note_audience
+  BEFORE INSERT OR UPDATE ON note
+  FOR EACH ROW EXECUTE FUNCTION note_audience();
 
 CREATE OR REPLACE FUNCTION page_audience() RETURNS trigger AS $$
 DECLARE

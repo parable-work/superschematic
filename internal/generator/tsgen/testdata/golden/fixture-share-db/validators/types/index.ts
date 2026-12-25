@@ -3,6 +3,7 @@ export * from './board';
 export * from './delivery';
 export * from './invitation';
 export * from './member';
+export * from './note';
 export * from './notice';
 export * from './noticeroute';
 export * from './noticework';
