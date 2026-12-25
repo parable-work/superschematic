@@ -238,9 +238,10 @@ function sharing(target: Target, row: Values, field?: string, id?: string): Valu
 /**
  * Revokes what was given to a row while it was closed or before: every link
  * of it, and every open invitation but the one to keep's address. Opening a
- * private row runs it after the row's update, in its transaction: an edit
- * link from before is in no list, and would work again once the owner shares
- * the row with one other person.
+ * private row runs it in its transaction: an edit link from before is in no
+ * list, and would work again once the owner shares the row with one other
+ * person. It runs before the row's update, since D1 commits each as it runs:
+ * a request that ends between the two leaves the row closed.
  */
 async function revokeBefore(tx: ShareOrm, all: ShareOrm, type: string, key: string, keep?: string): Promise<void> {
   const share = definitionOf(tx).share;
@@ -298,8 +299,8 @@ export async function shareLinkOperation(orm: object, operation: ShareLinkOperat
         const id = crypto.randomUUID();
         // A link of the level edit is in no list: a person accepts it, and is.
         const change = level === 'edit' ? sharing(target, row) : sharing(target, row, listOf(target, level), id);
-        if (change) await target.rows.updateOne(key, change);
         if (row[target.audience] === 'private') await revokeBefore(tx, all, operation.type, key);
+        if (change) await target.rows.updateOne(key, change);
         const token = newToken();
         const link = (await links.createOne({ id, targetType: operation.type, targetId: key, level, endsAt, tokenHash: shareLinkTokenHash(token) })) as Values;
         return { link: viewOf(link, LINK_VIEW), token };
@@ -401,8 +402,8 @@ export async function invitationOperation(orm: object, operation: InvitationOper
         const invitedBy = tx.actingUser;
         if (invitedBy === undefined) throw unauthorized();
         const change = sharing(target, row);
-        if (change) await target.rows.updateOne(key, change);
         if (row[target.audience] === 'private') await revokeBefore(tx, all, operation.type, key, email);
+        if (change) await target.rows.updateOne(key, change);
         const open = { targetType: { eq: operation.type }, targetId: { eq: key }, email: { eq: email }, acceptedAt: { isNull: true }, revokedAt: { isNull: true } };
         const again = async (): Promise<Values | undefined> => {
           const found = (await invitations.findOne(open)) as Values | null;
