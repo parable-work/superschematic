@@ -15,9 +15,11 @@ use std::time::Duration;
 use api::runtime::stackconfig::{Cors, Database as DatabaseConfig};
 use api::runtime::tenancy::{TenancyMode, TenantError, TenantHostLookup, TenantResolutionConfig};
 use api::runtime::worker::{Drain, Options};
-use api::runtime::{bearer_token, ApiError, Authenticator, Principal, Shutdown};
+use api::runtime::access::grant_token_hash;
+use api::runtime::subscribe::SubscriptionHub;
+use api::runtime::{bearer_token, ApiError, Authenticator, Principal, RouterOptions, Shutdown};
 use api::wiring::{Wire, Wired, WiringDeps};
-use api::{build_router, Handlers};
+use api::{build_router_with, Handlers};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::Router;
@@ -101,6 +103,11 @@ struct World {
     store: Arc<Store>,
     router: Router,
     wired: Wired,
+    hub: SubscriptionHub,
+}
+
+fn token(n: usize) -> String {
+    format!("link_{n:0>43}")
 }
 
 fn paragraph(of: &[usize]) -> Value {
@@ -150,8 +157,10 @@ impl World {
         let wired = Wired::new(&WiringDeps { db: store.db.clone(), config }, Arc::new(Defaults)).unwrap();
         let handlers = wired.handlers(Handlers { authenticator: Arc::new(Callers) }).unwrap();
         let tenancy = TenantResolutionConfig::new(TenancyMode::Host).with_host_lookup(Arc::new(Hosts));
-        let router = build_router(store.implementations(handlers, tenancy));
-        Self { store, router, wired }
+        let hub = SubscriptionHub::new();
+        let options = RouterOptions { subscriptions: hub.clone(), ..RouterOptions::default() };
+        let router = build_router_with(store.implementations(handlers, tenancy), options);
+        Self { store, router, wired, hub }
     }
 
     async fn ask(&self, who: usize, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -190,6 +199,48 @@ impl World {
             ))
             .await;
         key
+    }
+
+    /// Makes the link `n`, of the level read, to a page that lists it.
+    async fn link(&self, n: usize, page: &str) {
+        let link = id("b", n);
+        let of = [id("0", 1), page.to_owned(), grant_token_hash(&token(n)), id("a", OWNER)];
+        self.store
+            .exec(&format!(
+                "INSERT INTO share_link (id, tenant_id, target_type, target_id, level, token_hash, created_by) \
+                 VALUES ('{link}', '{}', 'Page', '{}', 'read', '{}', '{}'); \
+                 UPDATE page SET audience_named = {} WHERE id = '{page}'",
+                of[0],
+                of[1],
+                of[2],
+                of[3],
+                Store::list(std::slice::from_ref(&link))
+            ))
+            .await;
+    }
+
+    /// The answer to a request that carries a link, and a caller's number
+    /// beside it.
+    async fn with_link(&self, n: usize, who: Option<usize>, request: http::request::Builder, body: Body) -> http::Response<Body> {
+        let mut request = request.header("host", "one.test").header("share-link", token(n));
+        if let Some(who) = who {
+            request = request.header("authorization", format!("Bearer {who}"));
+        }
+        self.router.clone().oneshot(request.body(body).unwrap()).await.unwrap()
+    }
+
+    /// What the MCP endpoint answers a method called with a link alone.
+    async fn tool_call(&self, n: usize, method: &str, params: Value) -> Value {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/mcp")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let response = self.with_link(n, None, request, Body::from(message.to_string())).await;
+        let text = String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let start = text.find('{').unwrap_or_else(|| panic!("{method}: {text}"));
+        serde_json::Deserializer::from_str(&text[start..]).into_iter().next().unwrap().unwrap()
     }
 
     async fn page(&self, n: usize) -> String {
@@ -401,3 +452,80 @@ async fn whoever_edits_the_page_lists_whom_it_mentions() {
     })
     .await;
 }
+
+/// Reads a stream until `text` comes, and answers what came before it too.
+async fn until(body: &mut Body, text: &str) -> String {
+    let mut read = String::new();
+    while !read.contains(text) {
+        let frame = tokio::time::timeout(Duration::from_secs(20), body.frame()).await.unwrap_or_else(|_| panic!("no {text} in {read}"));
+        let Some(frame) = frame else { panic!("the stream ended with no {text}: {read}") };
+        if let Ok(data) = frame.unwrap().into_data() {
+            read.push_str(std::str::from_utf8(&data).unwrap());
+        }
+    }
+    read
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_links_stream_ends_with_the_link() {
+    over(|world| async move {
+        // The bearer of a link alone, and a member who holds one.
+        for (n, who) in [(1, None), (2, Some(STRANGER))] {
+            let page = world.row("page", n, "named", &[]).await;
+            world.link(n, &page).await;
+            let request = Request::builder().uri(format!("/api/pages/{page}")).header("accept", "text/event-stream");
+            let response = world.with_link(n, who, request, Body::empty()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut body = response.into_body();
+            until(&mut body, "a row").await;
+
+            world.store.exec(&format!("UPDATE page SET title = 'renamed' WHERE id = '{page}'")).await;
+            world.hub.notify_table("page", page.clone());
+            until(&mut body, "renamed").await;
+
+            world.store.exec(&format!("UPDATE share_link SET revoked_at = CURRENT_TIMESTAMP WHERE id = '{}'", id("b", n))).await;
+            world.store.exec(&format!("UPDATE page SET title = 'secret' WHERE id = '{page}'")).await;
+            world.hub.notify_table("page", page.clone());
+            let last = until(&mut body, "link_ended").await;
+            assert!(!last.contains("secret"), "{last}");
+            while let Some(frame) = tokio::time::timeout(Duration::from_secs(20), body.frame()).await.expect("the stream ends") {
+                let data = frame.unwrap().into_data().unwrap_or_default();
+                assert!(!String::from_utf8(data.to_vec()).unwrap().contains("secret"));
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_alone_is_offered_the_tools_it_may_call() {
+    over(|world| async move {
+        let page = world.row("page", 1, "named", &[]).await;
+        let other = world.row("page", 2, "everyone", &[]).await;
+        world.edited(&page, &[]).await;
+        world.link(1, &page).await;
+        let listed = world.tool_call(1, "tools/list", json!({})).await;
+        let mut tools: Vec<String> =
+            listed["result"]["tools"].as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
+        tools.sort();
+        assert_eq!(tools, OPEN_TOOLS, "{listed}");
+
+        let get = |key: &str| json!({ "name": "get_page", "arguments": { "id": key } });
+        let read = world.tool_call(1, "tools/call", get(&page)).await;
+        assert!(read.to_string().contains("a row"), "{read}");
+        let hidden = world.tool_call(1, "tools/call", get(&other)).await;
+        assert!(!hidden.to_string().contains("a row"), "{hidden}");
+        for tool in ["page_collaborative_edit_document", "page_mentions", "memo_collaborative_edit_document"] {
+            let mut arguments = edit(&[STRANGER]);
+            arguments["id"] = json!(page);
+            let refused = world.tool_call(1, "tools/call", json!({ "name": tool, "arguments": arguments })).await;
+            assert!(refused.get("error").is_some() || refused["result"]["isError"] == json!(true), "{tool}: {refused}");
+        }
+        assert_eq!(world.told(&page).await, people(&[]));
+    })
+    .await;
+}
+
+/// The tools of the operations a link alone reaches.
+const OPEN_TOOLS: [&str; 5] =
+    ["get_page", "page_collaborative_draft", "page_collaborative_list_history", "page_collaborative_read_document", "page_collaborative_read_draft"];

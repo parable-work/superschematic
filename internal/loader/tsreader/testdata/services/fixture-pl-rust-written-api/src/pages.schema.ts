@@ -1,5 +1,5 @@
 import { Identity } from "superscalar";
-import { Authenticated, HttpMethod, auth, behaviorOperations, behaviorWorker, rest, rowFeatureOperations, source, tableOperation, worker } from "@superschematic/api";
+import { Authenticated, HttpMethod, auth, behaviorOperations, behaviorWorker, rest, rowFeatureOperations, source, subscribable, tableOperation, worker } from "@superschematic/api";
 import { Memo, MemoMentions, NoticeWork, Page, PageMentions } from "@schemas/fixture-pl-rust-written-db";
 
 @source(Page)
@@ -8,9 +8,12 @@ export abstract class PageView {
   title: string;
 }
 
+// A page, and the page again at each change: a link's stream ends with the
+// link.
 export class Pages extends Authenticated {
   @rest(HttpMethod.GET, "pages/{id}")
   @tableOperation()
+  @subscribable()
   getPage(id: Identity.UUID): PageView {
     throw new Error("schema declaration only");
   }
