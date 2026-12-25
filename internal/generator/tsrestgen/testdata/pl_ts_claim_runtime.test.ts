@@ -158,7 +158,7 @@ for (const [kind, open] of Object.entries(kinds)) {
       };
       const confirmed = (id: string, address: string, trust = 'verified') =>
         at.sql(`INSERT INTO channel_identity (kind, address, principal_kind, principal, trust, created_at, login_owned) VALUES ('email', '${address}', 'user', '${id}', '${trust}', '${PAST}', TRUE)`);
-      const page = async (tenant = ONE, audience = 'private'): Promise<string> => {
+      const page = async (tenant = ONE, audience = 'named'): Promise<string> => {
         const id = raw(next++);
         await at.sql(`INSERT INTO page (${tenants ? 'tenant_id, ' : ''}id, title, created_by, audience) VALUES (${tenants ? `'${tenant}', ` : ''}'${id}', 'A page', '${OWNER}', '${audience}')`);
         return id;
@@ -223,7 +223,7 @@ for (const [kind, open] of Object.entries(kinds)) {
           expect(await refusal(signIn('nothing-waits@example.test', false, ONE))).toBe(refused);
         } else expect((await signIn('unproven@example.test', false)).guest).toBeUndefined();
         expect(await accepted(waiting)).toEqual([]);
-        expect((await pageOf(target)).audience).toBe('private');
+        expect(await pageOf(target)).toMatchObject({ read: [], comment: [], edit: [] });
       });
 
       test('1: a verified address that is not the login claims nothing', async () => {
@@ -300,12 +300,34 @@ for (const [kind, open] of Object.entries(kinds)) {
         const good = await invite(email, await page(), { ends: FUTURE });
         await service.issueSession(wire(id));
         for (const each of open) expect(await accepted(each)).toEqual([]);
-        for (const each of [trashed, revoked, ended, wrongLevel, wrongType]) expect(await pageOf(each)).toMatchObject({ audience: 'private', read: [], edit: [] });
+        for (const each of [trashed, revoked, ended, wrongLevel, wrongType]) expect(await pageOf(each)).toMatchObject({ audience: 'named', read: [], edit: [] });
         expect(await accepted(good)).toEqual([id]);
         // Out of the trash, its invitation is there still.
         await at.sql(`UPDATE page SET deleted_at = NULL WHERE id = '${trashed}'`);
         await service.issueSession(wire(id));
         expect(await accepted(open[1]!)).toEqual([id]);
+      });
+
+      test('a private page is closed to an invitation from before, which waits until the page is shared again', async () => {
+        const [email, before] = ['closed-page@example.test', await user('named-before@example.test')];
+        const target = await page();
+        await at.sql(`UPDATE page SET audience_named = ${kind === 'postgres' ? `ARRAY['${before}']::uuid[]` : `'["${before}"]'`} WHERE id = '${target}'`);
+        expect((await pageOf(target)).sees).toContain(before);
+        const waiting = await invite(email, target, { level: 'edit' });
+        await at.sql(`UPDATE page SET audience = 'private' WHERE id = '${target}'`);
+        const closed = await pageOf(target);
+        expect(closed.sees).toEqual([OWNER]);
+        const id = await user(email);
+        await confirmed(id, email);
+        await service.issueSession(wire(id));
+        expect(await accepted(waiting)).toEqual([]);
+        // Neither the invited nor whom the list still names: the row is as it was.
+        expect(await pageOf(target)).toEqual(closed);
+        if (tenants) expect(await membership(id, ONE)).toEqual([]);
+        await at.sql(`UPDATE page SET audience = 'named', audience_named = NULL WHERE id = '${target}'`);
+        await service.issueSession(wire(id));
+        expect(await accepted(waiting)).toEqual([id]);
+        expect((await pageOf(target)).sees.sort()).toEqual([OWNER, id].sort());
       });
 
       test('one who is disabled or waits for approval claims nothing, whoever vouches', async () => {
@@ -404,7 +426,7 @@ for (const [kind, open] of Object.entries(kinds)) {
         const [ended, stands] = [await invite(email, target), await invite(email, await page(TWO), { tenant: TWO })];
         const { token } = await service.issueSession(wire(id));
         expect([await accepted(ended), await accepted(stands)]).toEqual([[], [id]]);
-        expect((await pageOf(target)).audience).toBe('private');
+        expect(await pageOf(target)).toMatchObject({ read: [], comment: [], edit: [] });
         expect(await refusal(asked(token, ONE))).toMatch(/^403 forbidden/u);
         expect(await membership(id, TWO)).toEqual([false]);
         expect((await asked(token, TWO)).guest).toBeUndefined();

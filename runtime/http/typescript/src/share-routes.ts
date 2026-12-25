@@ -216,9 +216,18 @@ async function sharedRow(target: Target, key: string): Promise<Values> {
   return row as Values;
 }
 
-/** The update that adds id to the row's list of level, and names a private row's people, whom a list is read for only then. */
-function admitting(target: Target, row: Values, field: string, id: string): Values {
-  return { [field]: { add: [id] }, ...(row[target.audience] === 'private' ? { [target.audience]: 'named' } : {}) };
+/**
+ * The update that shares row with id in the list field, or with nobody yet:
+ * undefined when it would change nothing. A private row is closed, and its
+ * lists may still name whom it was taken from, so sharing it again names its
+ * people anew: every level's list is emptied, and nobody comes back.
+ */
+function sharing(target: Target, row: Values, field?: string, id?: string): Values | undefined {
+  if (row[target.audience] === 'private') {
+    const lists = Object.fromEntries(target.def.levels.map(each => [each.field, each.field === field ? [id] : []]));
+    return { ...lists, [target.audience]: 'named' };
+  }
+  return field === undefined ? undefined : { [field]: { add: [id] } };
 }
 
 /** Every row of repository of the target's row, newest first. */
@@ -266,7 +275,8 @@ export async function shareLinkOperation(orm: object, operation: ShareLinkOperat
         const endsAt = endOf(body, now);
         const id = crypto.randomUUID();
         // A link of the level edit is in no list: a person accepts it, and is.
-        if (level !== 'edit') await target.rows.updateOne(key, admitting(target, row, listOf(target, level), id));
+        const change = level === 'edit' ? sharing(target, row) : sharing(target, row, listOf(target, level), id);
+        if (change) await target.rows.updateOne(key, change);
         const token = newToken();
         const link = (await links.createOne({ id, targetType: operation.type, targetId: key, level, endsAt, tokenHash: shareLinkTokenHash(token) })) as Values;
         return { link: viewOf(link, LINK_VIEW), token };
@@ -296,7 +306,8 @@ function listOf(target: Target, level: string): string {
  * of the level edit adds them to the row's list of it, and the link is the
  * right to that one write, so the caller's own to share the row is not
  * asked. Every token that opens no row of the table is 403 link_ended, one
- * whose row is gone among them. Accepting again, and accepting a link of
+ * whose row is gone or private among them: accepting never changes whom a
+ * row is for. Accepting again, and accepting a link of
  * another level, which the header alone gives, changes nothing.
  */
 async function acceptLink(orm: object, operation: ShareLinkOperation, ctx: RequestContext, request: ShareRequest): Promise<unknown> {
@@ -307,7 +318,8 @@ async function acceptLink(orm: object, operation: ShareLinkOperation, ctx: Reque
     if (link === undefined || link.targetType !== operation.type) throw linkEnded();
     const target = targetOf(tx, all, operation.type);
     const row = (await target.all.findOne({ [target.all.def.key]: { eq: link.targetId } })) as Values | null;
-    if (!row) throw linkEnded();
+    // A private row is closed to every link, its owner's own too.
+    if (!row || row[target.audience] === 'private') throw linkEnded();
     if (link.level === 'edit') {
       // The list holds people. A run's id would be let in for the run alone,
       // and whom it acts for did not choose this.
@@ -316,7 +328,11 @@ async function acceptLink(orm: object, operation: ShareLinkOperation, ctx: Reque
       const field = listOf(target, 'edit');
       const held = Array.isArray(row[field]) ? (row[field] as unknown[]) : [];
       const has = idKey(row[target.owner]) === idKey(principal.subject) || held.some(id => idKey(id) === idKey(principal.subject));
-      if (!has) await target.all.updateOne(link.targetId, admitting(target, row, field, principal.subject));
+      if (!has) {
+        const updated = (await target.all.updateOne(link.targetId, { [field]: { add: [principal.subject] } })) as Values;
+        // Made private since it was read: the transaction takes the id back out.
+        if (updated[target.audience] === 'private') throw linkEnded();
+      }
     }
     return { targetType: link.targetType, targetId: link.targetId, level: link.level };
   });
@@ -337,7 +353,7 @@ export async function invitationOperation(orm: object, operation: InvitationOper
   const key = keyOf(operation, request);
   return inShareTransaction(orm, operation.type, ctx, async (tx, all) => {
     const target = targetOf(tx, all, operation.type);
-    await sharedRow(target, key);
+    const row = await sharedRow(target, key);
     const share = definitionOf(tx).share;
     if (!share?.invitations) throw new Error("invitation operation: the database's share descriptor names no @invitations table; rebuild the database's types");
     const invitations = repositoryOf(all, share.invitations.type);
@@ -352,6 +368,8 @@ export async function invitationOperation(orm: object, operation: InvitationOper
         const endsAt = endOf(body, new Date());
         const invitedBy = tx.actingUser;
         if (invitedBy === undefined) throw unauthorized();
+        const change = sharing(target, row);
+        if (change) await target.rows.updateOne(key, change);
         const open = { targetType: { eq: operation.type }, targetId: { eq: key }, email: { eq: email }, acceptedAt: { isNull: true }, revokedAt: { isNull: true } };
         const again = async (): Promise<Values | undefined> => {
           const found = (await invitations.findOne(open)) as Values | null;

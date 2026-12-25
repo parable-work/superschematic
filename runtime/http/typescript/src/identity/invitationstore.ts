@@ -47,8 +47,8 @@ export interface InvitationStore {
   /**
    * Claims one for the user, in one transaction of the invitation's own
    * tenant, and whether it did. One that is no longer open, whose address
-   * is not address, whose row is gone, or whose tenant ended the user's
-   * membership is left as it is.
+   * is not address, whose row is gone or private, or whose tenant ended the
+   * user's membership is left as it is, and stays open.
    */
   claim(invitation: OpenInvitation, userId: string, address: string, at: Date): Promise<boolean>;
 }
@@ -241,19 +241,18 @@ export class SqlInvitationStore implements InvitationStore {
       memberParams = [invitation.tenant, user];
     }
     const column = quote(list);
-    const audience = quote(target.audience);
     // Whoever the list names already stays there once, and their row as it is.
     const named = postgres
       ? `COALESCE(CAST(? AS UUID) = ANY(${column}), FALSE)`
       : `EXISTS (SELECT 1 FROM json_each(COALESCE(${column}, '[]')) WHERE value = ?)`;
     const added = postgres ? `array_append(COALESCE(${column}, '{}'), CAST(? AS UUID))` : `json_insert(COALESCE(${column}, '[]'), '$[#]', ?)`;
-    const sets = [`${column} = CASE WHEN ${named} THEN ${column} ELSE ${added} END`, `${audience} = CASE WHEN ${audience} = 'private' THEN 'named' ELSE ${audience} END`];
+    const sets = [`${column} = ${added}`];
     if (target.version) sets.push(`${quote(target.version)} = ${quote(target.version)} + 1`);
     if (target.updatedAt) sets.push(`${quote(target.updatedAt)} = ${postgres ? 'statement_timestamp()' : "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"}`);
     out.push({
       kind: 'exec',
-      sql: `UPDATE ${quote(target.table)} SET ${sets.join(', ')} WHERE ${this.isTarget('', target)} AND (${audience} = 'private' OR NOT ${named}) AND ${open}${member}`,
-      params: [user, user, ...aliveParams, user, ...openParams, ...memberParams],
+      sql: `UPDATE ${quote(target.table)} SET ${sets.join(', ')} WHERE ${this.isTarget('', target)} AND NOT ${named} AND ${open}${member}`,
+      params: [user, ...aliveParams, user, ...openParams, ...memberParams],
     });
     const self = this.isThis('', invitation);
     out.push({
@@ -288,10 +287,14 @@ export class SqlInvitationStore implements InvitationStore {
     return [invitation.id, email, ...this.openParams(at), ...(invitation.tenant === undefined ? [] : [invitation.tenant])];
   }
 
-  /** The invitation's row, unless it is in the trash; targetParams binds it. */
+  /**
+   * The invitation's row, unless it is in the trash or private; targetParams
+   * binds it. A private row is closed: its lists may still name whom it was
+   * taken from, and a claim, which is no act of the row's, opens it to nobody.
+   */
   private isTarget(alias: string, target: ShareTargetDefinition): string {
     const at = alias === '' ? '' : `${alias}.`;
-    return `${at}${quote(target.key)} = ?${target.tenant ? ` AND ${at}${quote(target.tenant)} = ?` : ''}${target.deletedAt ? ` AND ${at}${quote(target.deletedAt)} IS NULL` : ''}`;
+    return `${at}${quote(target.key)} = ?${target.tenant ? ` AND ${at}${quote(target.tenant)} = ?` : ''}${target.deletedAt ? ` AND ${at}${quote(target.deletedAt)} IS NULL` : ''} AND ${at}${quote(target.audience)} <> 'private'`;
   }
 
   private targetParams(target: ShareTargetDefinition, targetId: string, invitation: OpenInvitation): SqlParam[] {

@@ -470,7 +470,7 @@ describe(`the share operations on ${dialect}`, () => {
       const page = await newPage(audience, { audience, ...(audience === 'inherit' ? { parentId: parent.id } : {}) });
       const became = audience === 'private' ? 'named' : audience;
       const edit = await linkTo(`page/${page.id}`, 'edit');
-      expect((await held(page.id)).audience).toBe(audience);
+      expect((await held(page.id)).audience).toBe(became);
       expect((await held(page.id)).audienceEdit ?? []).toEqual([]);
       const { link, token } = await linkTo(`page/${page.id}`, 'comment');
       let row = await held(page.id);
@@ -496,7 +496,7 @@ describe(`the share operations on ${dialect}`, () => {
     const fails = orm.as({ subject: OWNER, kind: 'user', permissions: [] });
     const before = await inOne(() => orm.asSystem().shareLink.findMany({}, { limit: 1000 }).then((found: any) => found.rows.length));
     // A list that is full refuses the update the link's create makes first.
-    const { shareLinkOperation } = await import('@superschematic/http-runtime');
+    const { invitationOperation, shareLinkOperation } = await import('@superschematic/http-runtime');
     const operation = { type: 'Page', key: 'id', levels: ['read'], operation: 'create' as const };
     const guarded = new Proxy(fails, {
       get: (target, member) =>
@@ -504,8 +504,13 @@ describe(`the share operations on ${dialect}`, () => {
           ? () => ({ withBehaviorCaller: () => ({ transaction: (fn: any) => orm.as({ subject: OWNER, kind: 'user', permissions: [] }).transaction(async (tx: any) => { tx.page.updateOne = async () => { throw Object.assign(new Error('vetoed'), { name: 'VersionConflictError' }); }; return fn(tx); }) }) })
           : Reflect.get(target, member),
     });
-    await expect(inOne(() => shareLinkOperation(guarded, operation, { principal: { subject: OWNER, kind: 'user', permissions: [] } } as any, { path: { id: page.id }, input: { level: 'read' } }))).rejects.toThrow('vetoed');
+    const ctx = { principal: { subject: OWNER, kind: 'user', permissions: [] } } as any;
+    for (const level of ['read', 'edit']) {
+      await expect(inOne(() => shareLinkOperation(guarded, { ...operation, levels: ['read', 'edit'] }, ctx, { path: { id: page.id }, input: { level } }))).rejects.toThrow('vetoed');
+    }
+    await expect(inOne(() => invitationOperation(guarded, { ...operation, operation: 'invite' }, ctx, { path: { id: page.id }, input: { level: 'read', email: 'vetoed@example.test' } }))).rejects.toThrow('vetoed');
     expect(await inOne(() => orm.asSystem().shareLink.findMany({}, { limit: 1000 }).then((found: any) => found.rows.length))).toBe(before);
+    expect(await inOne(() => orm.asSystem().invitation.findOne({ email: { eq: 'vetoed@example.test' } }))).toBe(null);
     expect((await held(page.id)).audience).toBe('private');
   });
 
@@ -540,6 +545,49 @@ describe(`the share operations on ${dialect}`, () => {
     expect(await said('GET', `pages/${page.id}`, { as: COMMENTER })).toBe('404 not_found');
   });
 
+  test('a private page is closed: nothing from before opens it, and sharing it again lets nobody back in', async () => {
+    // How the owner shares it again: with a link of each level, or by inviting.
+    for (const how of ['read', 'comment', 'edit', 'invite']) {
+      const page = await newPage(`Closed ${how}`, { audience: 'named', audienceNamed: [READER], audienceComment: [COMMENTER], audienceEdit: [EDITOR] });
+      const path = `page/${page.id}`;
+      const before = await linkTo(path, 'edit');
+      const reading = await linkTo(path, 'read');
+      const accept = (as: string, token: string) => said('POST', 'page/links/accept', { as }, { token });
+      const reads = (who: Asks) => said('GET', `pages/${page.id}`, who);
+      const old = { READER, COMMENTER, EDITOR };
+      for (const as of Object.values(old)) expect(await reads({ as })).toBe('200');
+      const { _version: opened } = await held(page.id);
+      await ok('PATCH', `pages/${page.id}`, owner, { audience: 'private' });
+      const closed = await held(page.id);
+      for (const as of [STRANGER, READER, `guest=${GUEST}`, OWNER]) {
+        expect(await accept(as, before.token)).toBe('403 link_ended');
+        expect(await accept(as, reading.token)).toBe('403 link_ended');
+      }
+      expect(await held(page.id)).toEqual(closed);
+      for (const as of [STRANGER, ...Object.values(old)]) expect(await reads({ as })).toBe('404 not_found');
+      expect(await reads({ link: reading.token })).toBe('404 not_found');
+
+      const made = how === 'invite' ? undefined : await linkTo(path, how);
+      if (how === 'invite') await ok('POST', `${path}/invitations`, owner, { email: 'later@example.test', level: 'edit' });
+      const row = await held(page.id);
+      const lists = { read: row.audienceNamed, comment: row.audienceComment, edit: row.audienceEdit };
+      expect([row.audience, row.updatedBy, lists]).toEqual(['named', OWNER, { read: [], comment: [], edit: [], ...(made && how !== 'edit' ? { [how]: [made.link.id] } : {}) }]);
+      // One update of the row. SQLite's trigger counts one twice when it changes who reads the row.
+      expect(row._version - closed._version).toBeGreaterThanOrEqual(1);
+      expect(row._version - closed._version).toBeLessThanOrEqual(closed._version - opened);
+      if (made && how !== 'edit') expect(await reads({ link: made.token })).toBe('200');
+      for (const as of [STRANGER, ...Object.values(old)]) expect(await reads({ as })).toBe('404 not_found');
+      expect(await reads({ link: reading.token })).toBe('404 not_found');
+    }
+    // A link revoked on a private page leaves its list, and the page private.
+    const page = await newPage('Revoked while private', { audience: 'named', audienceNamed: [READER] });
+    const { link } = await linkTo(`page/${page.id}`, 'read');
+    await ok('PATCH', `pages/${page.id}`, owner, { audience: 'private' });
+    await ok('POST', `page/${page.id}/links/${link.id}/revoke`, owner);
+    const row = await held(page.id);
+    expect([row.audience, row.audienceNamed]).toEqual(['private', [READER]]);
+  });
+
   test('an invitation answers alike whoever has the address, updates the open one, and is revoked', async () => {
     const page = await newPage('Invited');
     const path = `page/${page.id}/invitations`;
@@ -551,8 +599,9 @@ describe(`the share operations on ${dialect}`, () => {
     const again = await ok('POST', path, owner, { email: 'reader@example.test', level: 'edit', endsAt: '2099-01-01T00:00:00Z' });
     expect([again.id, again.level]).toEqual([known.id, 'edit']);
     expect((await ok('GET', path, owner)).map((row: any) => row.id).sort()).toEqual([known.id, unknown.id].sort());
-    // It writes no list, and opens nothing until it is claimed.
-    expect((await held(page.id)).audience).toBe('private');
+    // It names nobody, and opens nothing until it is claimed.
+    const row = await held(page.id);
+    expect([row.audience, row.audienceNamed, row.audienceComment, row.audienceEdit]).toEqual(['named', [], [], []]);
     expect(await said('GET', `pages/${page.id}`, { as: READER })).toBe('404 not_found');
     const revoked = await ok('POST', `${path}/${known.id}/revoke`, owner);
     expect(revoked.revokedAt).toBeDefined();
