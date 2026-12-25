@@ -105,10 +105,49 @@ func TestRenderExternalStackReferenceAndServiceExports(t *testing.T) {
 	}
 	if !strings.Contains(string(consYAML), "ext-stack-pods:") ||
 		!strings.Contains(string(consYAML), "type: pulumi:pulumi:StackReference") ||
-		!strings.Contains(string(consYAML), "name: pods-stack/production") {
+		!strings.Contains(string(consYAML), "name: organization/pods-stack/production") {
 		t.Fatalf("expected StackReference ext-stack-pods in Pulumi.yaml:\n%s", string(consYAML))
 	}
 	if !strings.Contains(string(consYAML), `${ext-stack-pods.outputs["exports.service.pods-api.address"]}`) {
 		t.Fatalf("expected StackReference output interpolation in Pulumi.yaml:\n%s", string(consYAML))
+	}
+}
+
+func TestRenderComponentResourceExportsURN(t *testing.T) {
+	env := &ir.ResolvedEnvironment{
+		Version:     ir.ResolvedEnvironmentVersion,
+		Stack:       "gateway-stack",
+		Environment: "Staging",
+		Resources: &ir.ResourceGraph{
+			Resources: []*ir.Resource{
+				{
+					ID:    "api.httproute",
+					Type:  "kubernetes:yaml/v2:ConfigGroup",
+					Phase: ir.PhaseExposure,
+					Properties: map[string]any{
+						"objs": []any{map[string]any{
+							"apiVersion": "gateway.networking.k8s.io/v1",
+							"kind":       "HTTPRoute",
+						}},
+					},
+				},
+			},
+		},
+	}
+	dir := t.TempDir()
+	prov := &pulumi.Provisioner{}
+	if err := prov.Render(env, dir); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, pulumi.ProgramFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "api.httproute.urn: ${api-httproute.urn}") {
+		t.Fatalf("expected ConfigGroup component resource to export .urn:\n%s", text)
+	}
+	if strings.Contains(text, "${api-httproute.id}") {
+		t.Fatalf("ConfigGroup component resource must not export .id:\n%s", text)
 	}
 }

@@ -10,6 +10,35 @@ import (
 	k8sschemas "github.com/parable-work/superschematic/extensions/kubernetes/schemas"
 )
 
+const k8sProviderSchema = `{
+  "type": "object",
+  "properties": {
+    "context": {"type": "string", "minLength": 1},
+    "enableServerSideApply": {"type": "boolean"},
+    "namespace": {"type": "string"},
+    "upsertExistingObjects": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}`
+
+const k8sNamespaceSchema = `{
+  "type": "object",
+  "required": ["metadata"],
+  "properties": {
+    "metadata": {"type": "object"}
+  },
+  "additionalProperties": true
+}`
+
+const k8sConfigGroupSchema = `{
+  "type": "object",
+  "required": ["objs"],
+  "properties": {
+    "objs": {"type": "array", "items": {"type": "object"}}
+  },
+  "additionalProperties": true
+}`
+
 const k8sObjectWithSpecSchema = `{
   "type": "object",
   "required": ["metadata", "spec"],
@@ -61,6 +90,9 @@ func resourceTypeSchemas() (map[string]json.RawMessage, error) {
 	}
 
 	extra := map[string]string{
+		TypeK8sProvider:        k8sProviderSchema,
+		TypeNamespace:          k8sNamespaceSchema,
+		TypeConfigGroup:        k8sConfigGroupSchema,
 		TypeHPA:                k8sObjectWithSpecSchema,
 		TypePDB:                k8sObjectWithSpecSchema,
 		TypeRole:               k8sRoleSchema,

@@ -34,6 +34,15 @@ func checkPublicOnlyIfExposed(env *ir.ResolvedEnvironment) []string {
 		if res.Type == TypeHTTPRoute {
 			out = append(out, fmt.Sprintf("%s: Gateway HTTPRoute created for a deployable that is not exposed", res.ID))
 		}
+		if res.Type == TypeConfigGroup {
+			if objs, ok := res.Properties["objs"].([]any); ok {
+				for _, raw := range objs {
+					if obj, ok := raw.(map[string]any); ok && obj["kind"] == "HTTPRoute" {
+						out = append(out, fmt.Sprintf("%s: Gateway HTTPRoute created for a deployable that is not exposed", res.ID))
+					}
+				}
+			}
+		}
 	}
 	return out
 }
