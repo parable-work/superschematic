@@ -1,6 +1,6 @@
 import { Contact, Identity } from "superscalar";
 import { Default, Nullable } from "@superschematic/schema";
-import { AutoGenerate, Collaborative, RichText, User, audience, key, mentions, notifier, queue, shareLinks, unique } from "@superschematic/db";
+import { AutoGenerate, Collaborative, Relation, RichText, User, audience, key, mentions, notifier, queue, shareLinks, unique } from "@superschematic/db";
 
 // A person who signs in, a guest or not.
 export abstract class Person implements User<{ login: "email"; name: "name"; guest: "guest" }> {
@@ -35,8 +35,9 @@ export abstract class NoticeWork {}
 @queue()
 export abstract class PageMentions {}
 
-// A page its editors write together, which tells the people it mentions.
-@audience<Page>({ default: "private", levels: ["read", "comment", "edit"], public: true, links: ShareLink })
+// A page its editors write together, under another or at the top, which
+// tells the people it mentions.
+@audience<Page>({ inheritFrom: "parent", default: "private", levels: ["read", "comment", "edit"], public: true, links: ShareLink })
 @mentions<Page>({ people: Person, queue: PageMentions })
 export abstract class Page implements Collaborative<Page, { fields: ["title", "body"] }> {
   @key
@@ -45,6 +46,8 @@ export abstract class Page implements Collaborative<Page, { fields: ["title", "b
   title: string;
 
   body?: RichText;
+
+  parent: Nullable<Relation<Page, { onDelete: "SET NULL" }>>;
 
   createdBy: Identity.UUID;
 
