@@ -131,13 +131,15 @@ export class SharePanel {
         return make('li', guest ? `${name} (guest)` : name, choice(`What ${name} may do`, options, holds ?? '', level => this.let(id, (level || undefined) as Level | undefined)));
       });
 
+    // The arrow keys step through a choice, so this one waits for its button: on the way they may pass “You alone” or “Anyone”.
+    const audience = choice('Who this page is for', this.offered(page), chosen(page));
     const level = choice('What the link lets people do', { read: 'Read', comment: 'Read and comment', edit: 'Edit, once they sign in' }, 'read');
     const links = this.open().map(link =>
       make('li', `${{ read: 'Reads', comment: 'Comments', edit: 'Edits' }[link.level]}, made ${new Date(link.createdAt).toLocaleString()}`, button('End', `End the link made ${new Date(link.createdAt).toLocaleString()}`, () => this.end(link.id)))
     );
     place.replaceChildren(
       make('h2', 'Who this page is for'),
-      choice('Who this page is for', this.offered(page), chosen(page), choice => this.choose(choice)),
+      make('div', audience, button('Change', 'Change who this page is for', () => this.choose(audience.value))),
       make('ul', ...rows),
       make('h2', 'Links'),
       make('div', level, button('Make a link', 'Make a link', () => this.link(level.value as Level))),

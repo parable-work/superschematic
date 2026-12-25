@@ -153,7 +153,8 @@ a {
   min-height: 20rem;
   outline: none;
 }
-.mention::before {
+.mention::before,
+[data-type='mention']::before {
   content: '@';
 }
 .page-card {

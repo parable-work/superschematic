@@ -517,7 +517,11 @@ async function sharePanel(wiki: Wiki, id: string) {
       select.dispatchEvent(new Event('change'));
     });
   const press = (label: string) => done(() => labelled(label).click());
-  return { panel, place, said, labelled, pick, press };
+  const share = (audience: string) => {
+    labelled<HTMLSelectElement>('Who this page is for').value = audience;
+    return press('Change who this page is for');
+  };
+  return { panel, place, said, labelled, pick, press, share };
 }
 
 test('a page is its writer\'s alone until they share it', async () => {
@@ -539,7 +543,7 @@ test('a page is its writer\'s alone until they share it', async () => {
   expect((await bob.pagesIn(null)).some(one => one.id === id)).toBe(true);
   expect((await bob.search('marzipan')).map(hit => hit.key)).toEqual([id]);
   expect((await bob.backlinks(shown)).map(one => one.id)).toEqual([id]);
-  // He may read it, and neither write it nor see whom else it is for.
+  // Bob may read it, and neither write it nor see whom else it is for.
   expect(await refused(bob.sdk.pages.updatePage(id, { title: 'Mine' }))).toBe('forbidden');
   expect(await refused(bob.sdk.pages.getAudience(id))).toBe('not_found');
 });
@@ -549,7 +553,7 @@ test('a page inside a private one is shared by itself', async () => {
   const inside = await annsPage('Bands', 'One to five.', folder);
   await ann.sdk.pages.sharePage(inside, { audienceNamed: [bobId] as never });
   expect(await reads(bob, folder)).toBe(false);
-  // It stands at the top of Bob's tree, whose pages above it are not his to see.
+  // It stands at the top of Bob's tree, since the page above it is not for Bob.
   expect((await bob.pagesIn(null)).map(one => one.id)).toContain(inside);
   expect(await bob.above(inside)).toEqual([]);
   // Whoever is let into the folder is let into the page.
@@ -602,7 +606,7 @@ test('a link to edit asks for a sign-in, and is accepted once', async () => {
   page.editor.commands.insertContent({ type: 'text', text: ' coffee.' });
   await until('the row holding it', async () => JSON.stringify((await ann.sdk.pages.getPage(id)).body).includes('coffee.'));
   page.close();
-  // He is on the page's own list now, so the link's end takes nothing from him.
+  // Bob is on the page's own list now, so the link's end takes nothing from Bob.
   const [made] = await ann.sdk.pageSharing.list(id);
   await ann.sdk.pageSharing.revoke(id, made!.id);
   expect(await reads(bob, id)).toBe(true);
@@ -662,7 +666,7 @@ test('the writer hears that a person they mention cannot read the page', async (
 
 test('the panel shares a page', async () => {
   const id = await annsPage('Party');
-  const { place, said, labelled, pick, press } = await sharePanel(ann, id);
+  const { place, said, labelled, pick, press, share } = await sharePanel(ann, id);
   const audience = () => labelled<HTMLSelectElement>('Who this page is for');
   expect(audience().value).toBe('named');
   // A page at the top is in no other whose people it could be for.
@@ -673,7 +677,7 @@ test('the panel shares a page', async () => {
   expect(await reads(bob, id)).toBe(true);
   await pick('What Bob may do', '');
   expect(await reads(bob, id)).toBe(false);
-  await pick('Who this page is for', 'edit');
+  await share('edit');
   await bob.sdk.pages.updatePage(id, { title: 'Garden party' });
 
   // The link is shown once, with its token where a browser sends it to no server.
@@ -690,11 +694,11 @@ test('the panel shares a page', async () => {
 
 test('a page made private is closed to its people and its links', async () => {
   const id = await annsPage('Surprise');
-  const { place, labelled, pick, press } = await sharePanel(ann, id);
+  const { place, labelled, pick, press, share } = await sharePanel(ann, id);
   await pick('What Bob may do', 'edit');
   await press('Make a link');
   const token = labelled<HTMLInputElement>('The new link').value.split('#link=')[1]!;
-  await pick('Who this page is for', 'private');
+  await share('private');
   expect(await reads(bob, id)).toBe(false);
   expect(await refused(openLink(server.url, token))).toBe('link_ended');
   expect(labelled('End the link')).toBeUndefined();
