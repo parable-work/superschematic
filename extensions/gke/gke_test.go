@@ -523,7 +523,7 @@ func TestGKECronJobNativeSidecarAndSettings(t *testing.T) {
 				{
 					// Job-only API: disable the empty server Deployment.
 					Of:     ir.DeployableRef{Service: &maint},
-					Values: map[string]any{"enabled": false},
+					Values: map[string]any{"disabled": true},
 				},
 				{
 					Of: ir.DeployableRef{Service: &maint, Job: "IngestionLedgerSweep"},
@@ -545,7 +545,7 @@ func TestGKECronJobNativeSidecarAndSettings(t *testing.T) {
 				{
 					Of: ir.DeployableRef{Service: &maint, Job: "IngestionCoverageSweep"},
 					Values: map[string]any{
-						"enabled": false,
+						"disabled": true,
 					},
 				},
 			},
@@ -644,7 +644,7 @@ func TestGKEDisabledWorkloadSuppressesResourcesAndConnectors(t *testing.T) {
 				"namespace": "acme-apps",
 			},
 			Settings: []*ir.DeployableSettings{
-				{Of: ir.DeployableRef{Service: &apiA}, Values: map[string]any{"enabled": false}},
+				{Of: ir.DeployableRef{Service: &apiA}, Values: map[string]any{"disabled": true}},
 			},
 		}},
 	}

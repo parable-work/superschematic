@@ -162,8 +162,8 @@ func (p gkePod) template() map[string]any {
 }
 
 func isEnabled(d ir.ResolvedDeployable) bool {
-	if enabled, ok := d.Settings["enabled"].(bool); ok {
-		return enabled
+	if disabled, ok := d.Settings["disabled"].(bool); ok && disabled {
+		return false
 	}
 	return true
 }
