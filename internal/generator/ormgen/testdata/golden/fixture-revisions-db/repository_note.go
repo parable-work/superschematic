@@ -45,10 +45,16 @@ func (input *NoteCreate) row() *types.Note {
 // NoteRevisionsListRevisionsParams are the parameters of revisions's
 // listRevisions.
 type NoteRevisionsListRevisionsParams struct {
-	// Cursor is the next of the previous page.
+	// Cursor is the next of the previous page, listed in the same order.
 	Cursor *string `json:"cursor,omitempty"`
+	// Data is whether each item holds the revision's data; true when absent.
+	Data *bool `json:"data,omitempty"`
 	// Limit is at most this many revisions; 50 when absent.
 	Limit *int64 `json:"limit,omitempty"`
+	// Named is only the revisions with a name.
+	Named *bool `json:"named,omitempty"`
+	// Newest is newest first; oldest first when absent.
+	Newest *bool `json:"newest,omitempty"`
 }
 
 // NoteRevisionsListRevisionsResult is what revisions's listRevisions returns.
@@ -61,16 +67,32 @@ type NoteRevisionsListRevisionsResult struct {
 // NoteRevisionsListRevisionsResultItemsItem types an item of
 // NoteRevisionsListRevisionsResultItems.
 type NoteRevisionsListRevisionsResultItemsItem struct {
-	// CreatedAt is when, in epoch milliseconds.
+	// CreatedAt is when it was made, in epoch milliseconds.
 	CreatedAt int64 `json:"createdAt"`
-	// CreatedBy is the subject of the caller whose change it records.
+	// CreatedBy is the subject of the caller whose change it records, the first
+	// of them when it holds several.
 	CreatedBy string `json:"createdBy"`
-	// Data is the instance's own fields as the change left them.
-	Data json.RawMessage `json:"data"`
+	// Data is the instance's own fields as the change left them; absent with
+	// data: false.
+	Data json.RawMessage `json:"data,omitempty"`
+	// Editors is the subjects of the callers whose changes it holds, in the
+	// order each joined; absent when it holds one change.
+	Editors []string `json:"editors,omitempty"`
+	// Name is its name, when a person gave it one.
+	Name *string `json:"name,omitempty"`
+	// NamedAt is when it was named, in epoch milliseconds.
+	NamedAt *int64 `json:"namedAt,omitempty"`
+	// NamedBy is the subject of the caller who named it.
+	NamedBy *string `json:"namedBy,omitempty"`
 	// Proposal is the proposal whose approval made it.
 	Proposal *int64 `json:"proposal,omitempty"`
+	// RestoredFrom is the revision a restore made it from.
+	RestoredFrom *int64 `json:"restoredFrom,omitempty"`
 	// Revision is its number: 1, 2, 3, ...
 	Revision int64 `json:"revision"`
+	// UpdatedAt is when the last change folded into it was made, in epoch
+	// milliseconds; absent when it holds one change.
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
 }
 
 // NoteRevisionsGetRevisionParams are the parameters of revisions's
@@ -82,15 +104,91 @@ type NoteRevisionsGetRevisionParams struct {
 
 // NoteRevisionsGetRevisionResult is what revisions's getRevision returns.
 type NoteRevisionsGetRevisionResult struct {
-	// CreatedAt is when, in epoch milliseconds.
+	// CreatedAt is when it was made, in epoch milliseconds.
 	CreatedAt int64 `json:"createdAt"`
-	// CreatedBy is the subject of the caller whose change it records.
+	// CreatedBy is the subject of the caller whose change it records, the first
+	// of them when it holds several.
 	CreatedBy string `json:"createdBy"`
 	// Data is the instance's own fields as the change left them.
 	Data json.RawMessage `json:"data"`
+	// Editors is the subjects of the callers whose changes it holds, in the
+	// order each joined; absent when it holds one change.
+	Editors []string `json:"editors,omitempty"`
+	// Name is its name, when a person gave it one.
+	Name *string `json:"name,omitempty"`
+	// NamedAt is when it was named, in epoch milliseconds.
+	NamedAt *int64 `json:"namedAt,omitempty"`
+	// NamedBy is the subject of the caller who named it.
+	NamedBy *string `json:"namedBy,omitempty"`
 	// Proposal is the proposal whose approval made it.
 	Proposal *int64 `json:"proposal,omitempty"`
+	// RestoredFrom is the revision a restore made it from.
+	RestoredFrom *int64 `json:"restoredFrom,omitempty"`
 	// Revision is its number: 1, 2, 3, ...
+	Revision int64 `json:"revision"`
+	// UpdatedAt is when the last change folded into it was made, in epoch
+	// milliseconds; absent when it holds one change.
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
+}
+
+// NoteRevisionsNameRevisionParams are the parameters of revisions's
+// nameRevision.
+type NoteRevisionsNameRevisionParams struct {
+	// Name is the name, 1 to 200 characters without the spaces around it, or
+	// null to take it away. Two revisions may have one name.
+	Name rules.Optional[string] `json:"name,omitzero"`
+	// Revision is the revision's number.
+	Revision int64 `json:"revision"`
+}
+
+// NoteRevisionsNameRevisionResult is what revisions's nameRevision returns.
+type NoteRevisionsNameRevisionResult struct {
+	// CreatedAt is when it was made, in epoch milliseconds.
+	CreatedAt int64 `json:"createdAt"`
+	// CreatedBy is the subject of the caller whose change it records, the first
+	// of them when it holds several.
+	CreatedBy string `json:"createdBy"`
+	// Editors is the subjects of the callers whose changes it holds, in the
+	// order each joined; absent when it holds one change.
+	Editors []string `json:"editors,omitempty"`
+	// Name is its name, when a person gave it one.
+	Name *string `json:"name,omitempty"`
+	// NamedAt is when it was named, in epoch milliseconds.
+	NamedAt *int64 `json:"namedAt,omitempty"`
+	// NamedBy is the subject of the caller who named it.
+	NamedBy *string `json:"namedBy,omitempty"`
+	// Proposal is the proposal whose approval made it.
+	Proposal *int64 `json:"proposal,omitempty"`
+	// RestoredFrom is the revision a restore made it from.
+	RestoredFrom *int64 `json:"restoredFrom,omitempty"`
+	// Revision is its number: 1, 2, 3, ...
+	Revision int64 `json:"revision"`
+	// UpdatedAt is when the last change folded into it was made, in epoch
+	// milliseconds; absent when it holds one change.
+	UpdatedAt *int64 `json:"updatedAt,omitempty"`
+}
+
+// NoteRevisionsRestoreRevisionParams are the parameters of revisions's
+// restoreRevision.
+type NoteRevisionsRestoreRevisionParams struct {
+	// Fields is the own fields to restore, as a revision's data names them. When
+	// absent, the fields the table's Collaborative names, or on a table with
+	// none every field a restore may write.
+	Fields []string `json:"fields,omitempty"`
+	// Revision is the number of the revision to restore.
+	Revision int64 `json:"revision"`
+}
+
+// NoteRevisionsRestoreRevisionResult is what revisions's restoreRevision
+// returns.
+type NoteRevisionsRestoreRevisionResult struct {
+	// Fields is the own fields it changed.
+	Fields []string `json:"fields"`
+	// Restored is whether the instance changed; false when it already held the
+	// revision's values.
+	Restored bool `json:"restored"`
+	// Revision is the instance's latest revision: the one the restore made, when
+	// it made one.
 	Revision int64 `json:"revision"`
 }
 
@@ -257,13 +355,22 @@ type NoteRevisionsListProposalsResultItemsItemEvidenceItem struct {
 // (D103), each run through the behaviors' core on the row whose key it takes,
 // in a transaction.
 type NoteRevisionsOperations interface {
-	// ListRevisions lists the instance's revisions, oldest first, one page at a
-	// time.
+	// ListRevisions lists the instance's revisions, oldest first or with newest
+	// the newest first, one page at a time.
 	ListRevisions(ctx context.Context, id types.IdentityUUID, params NoteRevisionsListRevisionsParams) (*NoteRevisionsListRevisionsResult, error)
 	// GetRevision reads one of the instance's revisions by its number: the own
 	// fields as that change left them. A number the instance has not reached is
-	// not_found.
+	// not_found, and so is a revision deleted since.
 	GetRevision(ctx context.Context, id types.IdentityUUID, params NoteRevisionsGetRevisionParams) (*NoteRevisionsGetRevisionResult, error)
+	// NameRevision names one of the instance's revisions, or takes its name
+	// away. A named revision takes no more changes and is never deleted while it
+	// has its name.
+	NameRevision(ctx context.Context, id types.IdentityUUID, params NoteRevisionsNameRevisionParams) (*NoteRevisionsNameRevisionResult, error)
+	// RestoreRevision puts back the own fields one of the instance's revisions
+	// holds, as an update whose checks run, and records a revision of its own.
+	// Who may read the instance and where it sits stay as they are. A field the
+	// revision has no value of is cleared where it may be.
+	RestoreRevision(ctx context.Context, id types.IdentityUUID, params NoteRevisionsRestoreRevisionParams) (*NoteRevisionsRestoreRevisionResult, error)
 	// Propose proposes a change to the instance's own fields as a JSON merge
 	// patch, for a reviewer to approve or reject. The patch must change the
 	// instance and leave it valid; nothing changes until a reviewer approves it.
@@ -328,6 +435,44 @@ func (o noteRevisionsOperations) GetRevision(ctx context.Context, id types.Ident
 		out = &NoteRevisionsGetRevisionResult{}
 		if err := json.Unmarshal(raw, out); err != nil {
 			return nil, fmt.Errorf("orm: the result of Note's revisions getRevision, %s: %w", raw, err)
+		}
+		return out, nil
+	})
+}
+
+// NameRevision runs revisions's nameRevision on the row id names, in a
+// transaction, and returns its result. It returns ErrNotFound when no live
+// row holds id, and any other refusal of the core's as the *rules.Refusal it
+// is.
+func (o noteRevisionsOperations) NameRevision(ctx context.Context, id types.IdentityUUID, params NoteRevisionsNameRevisionParams) (*NoteRevisionsNameRevisionResult, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (*NoteRevisionsNameRevisionResult, error) {
+		var out *NoteRevisionsNameRevisionResult
+		raw, err := rules.RunOperation(ctx, rulesHost(tx), "Note", id.String(), "Revisions", "nameRevision", params, behaviorCaller(ctx), o.r.operationOptions(ctx))
+		if err != nil {
+			return out, behaviorNotFound(err, "Note", id)
+		}
+		out = &NoteRevisionsNameRevisionResult{}
+		if err := json.Unmarshal(raw, out); err != nil {
+			return nil, fmt.Errorf("orm: the result of Note's revisions nameRevision, %s: %w", raw, err)
+		}
+		return out, nil
+	})
+}
+
+// RestoreRevision runs revisions's restoreRevision on the row id names, in a
+// transaction, and returns its result. It returns ErrNotFound when no live
+// row holds id, and any other refusal of the core's as the *rules.Refusal it
+// is.
+func (o noteRevisionsOperations) RestoreRevision(ctx context.Context, id types.IdentityUUID, params NoteRevisionsRestoreRevisionParams) (*NoteRevisionsRestoreRevisionResult, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (*NoteRevisionsRestoreRevisionResult, error) {
+		var out *NoteRevisionsRestoreRevisionResult
+		raw, err := rules.RunOperation(ctx, rulesHost(tx), "Note", id.String(), "Revisions", "restoreRevision", params, behaviorCaller(ctx), o.r.operationOptions(ctx))
+		if err != nil {
+			return out, behaviorNotFound(err, "Note", id)
+		}
+		out = &NoteRevisionsRestoreRevisionResult{}
+		if err := json.Unmarshal(raw, out); err != nil {
+			return nil, fmt.Errorf("orm: the result of Note's revisions restoreRevision, %s: %w", raw, err)
 		}
 		return out, nil
 	})

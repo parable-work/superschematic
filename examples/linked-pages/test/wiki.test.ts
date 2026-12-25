@@ -13,6 +13,7 @@ import { addCard, commentOn, linkTo, openPage, resolveThread, type OpenPage } fr
 import { refusal } from '../web/src/refusals.ts';
 import { showTrash } from '../web/src/trash.ts';
 import { PageTree } from '../web/src/tree.ts';
+import { Versions, renderVersion } from '../web/src/versions.ts';
 import { Wiki } from '../web/src/wiki.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'linked-pages-'));
@@ -275,6 +276,85 @@ test('two people moving pages at once close no cycle', async () => {
   }
 });
 
+/** The versions panel of a page, and what it asked and said. */
+function panel(wiki: Wiki, id: string, names: (string | null)[] = []) {
+  const place = document.createElement('ul');
+  const said: string[] = [];
+  const looked: number[] = [];
+  const versions = new Versions({ wiki, id, place, onOpen: version => void looked.push(version.number), say: words => void said.push(words), askName: () => names.shift() ?? null });
+  const rows = () => [...place.querySelectorAll('small')].map(row => row.textContent);
+  return { versions, place, said, looked, rows };
+}
+const numbers = async (id: string) => (await ann.versions(id)).items.map(version => version.number);
+
+test('what people write in one sitting is one version', async () => {
+  const id = await newPage('Minutes', 'Present:');
+  const [anns, bobs] = await Promise.all([open(ann, id), open(bob, id)]);
+  select(anns, 'Present:', 'after');
+  for (const letter of ' Ann') anns.editor.commands.insertContent({ type: 'text', text: letter });
+  await until('Bob reading it', () => text(bobs) === 'Present: Ann');
+  select(bobs, 'Ann', 'after');
+  for (const letter of ', Bob') bobs.editor.commands.insertContent({ type: 'text', text: letter });
+  await until('the row holding it', async () => JSON.stringify((await ann.sdk.pages.getPage(id)).body).includes('Ann, Bob'));
+  anns.close();
+  bobs.close();
+
+  const { items, next } = await ann.versions(id);
+  expect(items.map(version => [version.number, version.by])).toEqual([[1, ['Ann', 'Bob']]]);
+  expect(next).toBeNull();
+  const { versions, rows } = panel(ann, id);
+  await versions.refresh();
+  expect(rows()).toEqual(['Ann, Bob']);
+});
+
+test('a version is named, looked at and restored', async () => {
+  const other = await newPage('Sources', 'Books.');
+  const id = await newPage('Essay', 'The first draft.');
+  const { versions, place, said, looked } = panel(ann, id, ['  Sent to Bob  ']);
+  await versions.refresh();
+  place.querySelector<HTMLElement>('[aria-label="Name version 1"]')!.click();
+  await until('the name', () => place.textContent!.includes('Sent to Bob'));
+
+  // A named version takes no more changes, so the next one makes another.
+  const page = await open(bob, id);
+  select(page, 'first draft', 'over');
+  page.editor.commands.insertContent({ type: 'text', text: 'second <b>draft</b>' });
+  select(page, '</b>.', 'after');
+  linkTo(page, other);
+  await until('the version', async () => (await numbers(id)).join() === '2,1');
+  await versions.refresh();
+  place.querySelector<HTMLElement>('[aria-label="Look at version 1"]')!.click();
+  expect(looked).toEqual([1]);
+  expect(await renderVersion(ann, id, 1)).toEqual({ title: 'Essay', body: '<p>The first draft.</p>' });
+  const { body } = await renderVersion(ann, id, 2);
+  expect(body).toContain('second &#60;b&#62;draft&#60;/b&#62;.');
+  expect(body).toContain(`href="#${other}"`);
+  expect(body).toContain('Sources');
+
+  // Bob has the page open, and sees the words come back.
+  await versions.restore((await ann.versions(id)).items[1]!);
+  await until('the first draft back', () => text(page) === 'The first draft.');
+  page.close();
+  expect((await ann.versions(id)).items.map(version => [version.number, version.name, version.restoredFrom])).toEqual([[3, undefined, 1], [2, undefined, undefined], [1, 'Sent to Bob', undefined]]);
+  await versions.restore((await ann.versions(id)).items[2]!);
+  expect(said).toEqual([expect.stringMatching(/^The text is as it was on /), 'The text is already like that.']);
+  expect(await numbers(id)).toEqual([3, 2, 1]);
+});
+
+test('older versions come a page at a time', async () => {
+  const id = await newPage('Log', 'Day 0.');
+  for (let day = 1; day <= 31; day++) {
+    await ann.sdk.page.revisions.nameRevision(id, { revision: day, name: `Day ${day}` });
+    await ann.sdk.pages.updatePage(id, { title: `Log ${day}` });
+  }
+  const { versions, place, rows } = panel(ann, id);
+  await versions.refresh();
+  expect(rows()).toHaveLength(30);
+  place.querySelector<HTMLElement>('[aria-label="Older versions"]')!.click();
+  await until('the rest', () => rows().length === 32);
+  expect(place.querySelector('[aria-label="Older versions"]')).toBeNull();
+});
+
 test('a page is deleted with those inside it, and restored with them', async () => {
   const ids = await outline({ Trip: { Flights: {}, Hotels: { Booking: {} }, Museums: {} }, Tools: {} });
   await ann.sdk.pages.deletePage(ids['Museums']!);
@@ -381,9 +461,11 @@ test('the trash is emptied after 30 days', async () => {
   const before = Date.now();
   await ann.sdk.pages.deletePage(attic!);
   // The worker empties it when the message of its deadline is due, so the
-  // test brings that forward.
+  // test brings that forward. The versions' own deadlines are 90 days off.
   const db = new Database(file);
-  const [due] = db.query<{ due_at: string }, []>(`SELECT due_at FROM page_deadline_queue ORDER BY due_at DESC`).all();
+  const [due] = db
+    .query<{ due_at: string }, [string]>(`SELECT due_at FROM page_deadline_queue WHERE due_at < ? ORDER BY due_at DESC`)
+    .all(new Date(before + 31 * 86_400_000).toISOString());
   const days = (new Date(due!.due_at).getTime() - before) / 86_400_000;
   expect(days).toBeCloseTo(30, 2);
   expect(await inTrash('Attic')).toBe(true);

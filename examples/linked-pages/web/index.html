@@ -30,12 +30,21 @@
         <button id="delete">Delete</button>
       </div>
       <div id="body"></div>
+      <article id="version" hidden>
+        <p id="version-of" role="status"></p>
+        <button id="restore">Restore this version</button>
+        <button id="back">Back to the page</button>
+        <h1 id="version-title"></h1>
+        <div id="version-body"></div>
+      </article>
     </main>
     <aside hidden>
       <h2>Linked from</h2>
       <ul id="backlinks"></ul>
       <h2>Comments</h2>
       <ul id="comments"></ul>
+      <h2>Versions</h2>
+      <ul id="versions" aria-label="Versions"></ul>
     </aside>
     <section hidden>
       <h1>Trash</h1>

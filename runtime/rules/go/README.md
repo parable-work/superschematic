@@ -92,7 +92,10 @@ commands with.
   `hasRows` from the table, `spec` from the layout, and `subRows` from the
   use's sub-table in the layout (`Use.Tables`), in key order, with a
   clause for each test of the read's condition that maps onto a column
-  (#588, `condition.go`; the core applies the rest), and `count` (#587)
+  (#588, `condition.go`; the core applies the rest), one page of it
+  (#1360) by `ORDER BY` the key's code points, either way round, past
+  `After`, with a `LIMIT` when every test of the condition maps and with no
+  column `Without` names, and `count` (#587)
   as `SELECT COUNT(*)` with the same clauses, a test that does not map
   refused as `internal`, each
   recording the locks held when it was made; it takes each lock once. It
@@ -121,7 +124,8 @@ commands with.
   still the row it found at its version, or none (#1360), a `count` read
   still the number counted, and a `subRows` read
   held to its row's version, or, for a use that writes beside its rows
-  (Comments'), to the exact sub-table rows and values read. A page of a
+  (Comments'), to the exact sub-table rows and values read, a page of one
+  over the rows of the page alone (#1360). A page of a
   table with no version column (D152) is refused as `internal`, and so is
   a `subRows` read under a lock whose row the run did not read under it.
 - It answers a `row` read with `Deleted`, and the `above` and `below` walks,

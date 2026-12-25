@@ -140,6 +140,8 @@ You can also create or update the row with a document. The core checks it and re
 - A value without block ids leaves the row without them until the next commit. `readDocument` always has them.
 - To empty a document, write `content: []`. A row's fields change by a merge patch, so leaving `content` out leaves the old blocks.
 
+The row's text, list and map fields can be written the same way. Open editors get a `draftUpdate` for any write of a collaborative field, whether an update, a restored revision or another behavior's operation made it. The draft's text, lists and maps then say what the row says: one that differs is replaced whole, with its uncommitted edits, and one that does not stays as it is.
+
 ### Blocks that leave
 
 A block that somebody deletes stays in the draft, hidden and empty. If another person was typing in it at that moment, their words show as a paragraph instead of being lost. When the history is cut (`shallowAfterCommits`), the server deletes up to 32 hidden blocks that had left before the cut before that one. Open editors get that as a `draftUpdate` signal with the same `seq` as the commit's own. Undoing the deletion after that makes a new block, with a new id.
@@ -209,6 +211,7 @@ When the merged draft is valid and `autoCommit` is `true` (the default), the mer
 
 - **`updatedBy` and `lastEditor`**: `lastEditor` records the subject of the last editor in the batch; `contributors` tracks all editors who contributed to the commit; `updatedBy` is stamped on commit.
 - **`@versioned` and optional `history`**: Uncommitted draft updates never modify the collaborative columns on the row. For a lightweight bounded log of collaborative commits (including `contributors` and `lastEditor`), enable `history: { enabled: true, maxEntries: 100 }`.
+- **A history people use**: To let people name and restore versions, compose [`Revisions`](/superschematic/guides/database-tables/#naming-and-restoring-a-revision) on the same table with `fold`, and leave `history` off. Each commit then goes into the current revision until `quietMinutes` pass without one, and `editors` names who committed. `restoreRevision` edits the draft by the difference, so blocks keep their ids and open editors stay open.
 
 ## TypeScript SDK client (`loro-crdt`)
 

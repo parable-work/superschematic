@@ -21,9 +21,16 @@ export abstract class Note implements Revisions<Note, {}> {
 
 const reviewed: RevisionsOn = { review: { permission: "policies.review" } };
 const plain: RevisionsOn = {};
+// A history a person can use (#1360).
+const folded: RevisionsOn = { fold: { quietMinutes: 5 }, keep: { days: 90 } };
 
-// review names its permission, and a config names no member but review.
+// review names its permission, fold its minutes and keep its days, and a
+// config names no other member.
 // @ts-expect-error review names the permission approve and reject need
 type NoPermission = Revisions<Policy, { review: {} }>;
-// @ts-expect-error a config names no member but review
-const unknownMember: RevisionsOn = { review: { permission: "p" }, keep: 10 };
+// @ts-expect-error fold names how long a pause ends a revision
+type NoMinutes = Revisions<Policy, { fold: {} }>;
+// @ts-expect-error keep names its days
+const bareKeep: RevisionsOn = { keep: 10 };
+// @ts-expect-error a config names no member but fold, keep and review
+const unknownMember: RevisionsOn = { review: { permission: "p" }, most: 10 };

@@ -158,7 +158,9 @@ brief:
    answered from the layout's columns in key order (`COLLATE "C"` on
    Postgres), with a clause for each test of its condition (#588) that
    maps onto a column (`condition.rs`; a test that does not is left for
-   the core to apply). A `count` read (#587) is `SELECT COUNT(*)` with
+   the core to apply), and a page of them (#1360) past a key, in either
+   order, at a `LIMIT` when every test maps, and without the columns it
+   leaves out. A `count` read (#587) is `SELECT COUNT(*)` with
    the same clauses, a test that does not map refused as `internal`, and
    on SQLite one made under a lock is checked in the unit by the same
    count; on SQLite one made while the command holds a lock is held to
@@ -167,7 +169,8 @@ brief:
    is `internal`), and for a use whose behavior writes beside its rows (or
    writes through an operation of the namespace) is fenced directly on the
    sub-table's exact row count and raw column values, of the rows that meet
-   the read's condition when it has one. A `linked` read is
+   the read's condition when it has one, and of a page as long as its
+   limit, the rows up to its last (#1360). A `linked` read is
    answered from the layout's own column of the field, the key column
    first, live rows alone, after a key when given, in key order, `LIMIT
    limit + 1`, `more` set when the extra row comes back; a type the layout

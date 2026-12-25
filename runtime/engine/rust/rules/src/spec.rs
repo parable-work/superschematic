@@ -143,6 +143,19 @@ pub struct FieldSpec {
     /// it holds the command's caller there (#1360).
     #[serde(default, skip_serializing_if = "is_false")]
     pub owner: bool,
+    /// Whether restoring an earlier version of a row leaves the field as it
+    /// is, and refuses to be asked for it (Revisions' restoreRevision,
+    /// #1360): the key, a field a write stamps or the database computes, one
+    /// of the audience's, its owner, the relation an audience comes from and
+    /// a tree's parent, so a restore changes neither who may read the row
+    /// nor where it sits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unrestored: bool,
+    /// Whether the field takes no null: a restore of a version that holds no
+    /// value of it leaves the row's (#1360). A host gives it where it gives
+    /// `unrestored`, for a type that composes Revisions.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
 }
 
 /// A to-one relation an own field holds the key of, as the core's spec
@@ -172,6 +185,8 @@ impl FieldSpec {
             schema: None,
             uncopied: false,
             owner: false,
+            unrestored: false,
+            required: false,
         }
     }
 
@@ -184,6 +199,18 @@ impl FieldSpec {
     /// The field, which names who the row belongs to (#1360).
     pub fn owner(mut self) -> Self {
         self.owner = true;
+        self
+    }
+
+    /// The field, which a restore of an earlier version leaves (#1360).
+    pub fn unrestored(mut self) -> Self {
+        self.unrestored = true;
+        self
+    }
+
+    /// The field, which takes no null (#1360).
+    pub fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 

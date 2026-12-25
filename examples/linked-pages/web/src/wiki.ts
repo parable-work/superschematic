@@ -1,5 +1,6 @@
 // The wiki as one person sees it: the generated SDK with their token, the
-// titles of the pages, the pages inside one, the trash, and the search.
+// titles of the pages, the pages inside one, the versions of one, the trash,
+// and the search.
 import { WikiApiSDK } from '@schemas/wiki-api-sdk';
 import { parseIdentityUUID } from 'superscalar/scalars';
 import { people, type Person } from '../../server/people.ts';
@@ -17,6 +18,18 @@ export interface DeletedPage {
   readonly title: string;
   readonly at: Date;
   readonly by: string;
+}
+
+/** A page as it was after one person's or several people's writing. */
+export interface Version {
+  readonly number: number;
+  /** When the last change in it was made. */
+  readonly at: Date;
+  /** Who wrote in it, the first writer first. */
+  readonly by: readonly string[];
+  readonly name?: string;
+  /** The version it brought back. */
+  readonly restoredFrom?: number;
 }
 
 export interface Hit {
@@ -77,6 +90,21 @@ export class Wiki {
       pages.push({ id, title, at: new Date(String(deletedAt)), by });
     }
     return pages;
+  }
+
+  /** A page's versions without their text, the last first, and what asks for those before them. */
+  async versions(id: string, cursor?: string): Promise<{ items: Version[]; next: string | null }> {
+    const { items, next } = await this.sdk.page.revisions.listRevisions(id, { newest: true, data: false, limit: 30, ...(cursor ? { cursor } : {}) });
+    return {
+      items: items.map(({ revision, createdAt, createdBy, updatedAt, editors, name, restoredFrom }) => ({
+        number: revision,
+        at: new Date(updatedAt ?? createdAt),
+        by: (editors ?? [createdBy]).map(id => people.find(one => one.id === id)?.name ?? 'someone'),
+        ...(name ? { name } : {}),
+        ...(restoredFrom ? { restoredFrom } : {}),
+      })),
+      next: next ?? null,
+    };
   }
 
   /** A page's title, for a link that holds the page's id alone. */

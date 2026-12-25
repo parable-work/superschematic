@@ -7,7 +7,7 @@ import {
   addNestedErrors,
 } from 'superscalar/validation';
 import type { ScalarValidationResult, ValidationResult } from 'superscalar/validation';
-import { expectString } from '../primitives';
+import { expectBoolean, expectString } from '../primitives';
 import { load as loadYaml } from 'js-yaml';
 import { ParseError } from '../errors';
 import type { NoteRevisionsRevisions, JSDate, Note } from '../../types';
@@ -87,6 +87,40 @@ export function validateNoteRevisionsRevisions(value: NoteRevisionsRevisions | n
     }
   }
 
+  if (value.updatedAt !== null && value.updatedAt !== undefined) {
+    const [valid, fieldErrors] = validateTemporalDateTime(value.updatedAt);
+    if (!valid && fieldErrors) {
+      setFieldErrors(errors, "updatedAt", fieldErrors);
+    }
+  }
+
+  if (value.editors !== null && value.editors !== undefined) {
+    const [valid, fieldErrors] = validateGenericJSON(value.editors);
+    if (!valid && fieldErrors) {
+      setFieldErrors(errors, "editors", fieldErrors);
+    }
+  }
+
+  expectString(errors, "name", value.name);
+
+  expectString(errors, "namedBy", value.namedBy);
+
+  if (value.namedAt !== null && value.namedAt !== undefined) {
+    const [valid, fieldErrors] = validateTemporalDateTime(value.namedAt);
+    if (!valid && fieldErrors) {
+      setFieldErrors(errors, "namedAt", fieldErrors);
+    }
+  }
+
+  expectBoolean(errors, "closed", value.closed);
+
+  if (value.restoredFrom !== null && value.restoredFrom !== undefined) {
+    const [valid, fieldErrors] = validateGenericInt64(value.restoredFrom);
+    if (!valid && fieldErrors) {
+      setFieldErrors(errors, "restoredFrom", fieldErrors);
+    }
+  }
+
   return Object.keys(errors).length > 0 ? errors : true;
 }
 
@@ -110,6 +144,13 @@ const NoteRevisionsRevisionsKnownFields = new Set<string>([
   'createdBy',
   'createdAt',
   'proposal',
+  'updatedAt',
+  'editors',
+  'name',
+  'namedBy',
+  'namedAt',
+  'closed',
+  'restoredFrom',
 ]);
 
 type NoteRevisionsRevisionsTextParser = (value: string) => unknown;
@@ -227,6 +268,14 @@ export function parseNoteRevisionsRevisionsFromJSON(input: unknown): NoteRevisio
     createdAt: obj.createdAt != null
       ? (parseTemporalDateTimeFromLib(obj.createdAt as string) as JSDate)
       : (obj.createdAt as unknown as JSDate | null),
+
+    updatedAt: obj.updatedAt != null
+      ? (parseTemporalDateTimeFromLib(obj.updatedAt as string) as JSDate)
+      : (obj.updatedAt as unknown as JSDate | null),
+
+    namedAt: obj.namedAt != null
+      ? (parseTemporalDateTimeFromLib(obj.namedAt as string) as JSDate)
+      : (obj.namedAt as unknown as JSDate | null),
 
   };
 }

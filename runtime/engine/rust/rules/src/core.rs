@@ -25,7 +25,7 @@ use crate::command::Command;
 use crate::context::listed;
 use crate::erased::{Erased, Typed};
 use crate::permissions::{DottedPermissions, PermissionMatcher};
-use crate::reads::{Answer, Answers, LockKey, ReadRequest, Row, SubRow};
+use crate::reads::{Answer, Answers, LockKey, ReadRequest, Row, SubRow, SubRowsPage};
 use crate::refusal::Refusal;
 use crate::run::{parse_use, Parsed, Run, CONFIG_OF_ANOTHER_TYPE};
 use crate::spec::TypeSpec;
@@ -153,14 +153,34 @@ impl Core {
         condition: Option<&crate::reads::Condition>,
         rows: &[SubRow],
     ) -> u64 {
-        let key = spec
-            .and_then(|spec| spec.use_of(use_id))
-            .and_then(|(_, entry)| self.declaration(&entry.behavior))
-            .and_then(|declaration| declaration.find_table(table))
-            .and_then(|table| table.key.as_deref());
+        let key = self.sub_table_key(spec, use_id, table);
         rows.iter()
             .filter(|row| condition.is_none_or(|condition| condition.holds(key, row)))
             .count() as u64
+    }
+
+    /// The page of a use's sub-table rows a read asks for
+    /// ([`ReadRequest::SubRows`], #1360), for a host that holds the rows
+    /// rather than a query over them, as [`Core::count_sub_rows`] counts
+    /// them for one. The core makes the page of what it is answered too, so
+    /// this spares a host the rows it would send for nothing.
+    pub fn page_sub_rows(
+        &self,
+        spec: Option<&TypeSpec>,
+        use_id: &str,
+        table: &str,
+        page: &SubRowsPage,
+        rows: Vec<SubRow>,
+    ) -> Vec<SubRow> {
+        page.of(self.sub_table_key(spec, use_id, table), rows)
+    }
+
+    // sub_table_key is the declared key field of a use's sub-table.
+    fn sub_table_key(&self, spec: Option<&TypeSpec>, use_id: &str, table: &str) -> Option<&str> {
+        spec.and_then(|spec| spec.use_of(use_id))
+            .and_then(|(_, entry)| self.declaration(&entry.behavior))
+            .and_then(|declaration| declaration.find_table(table))
+            .and_then(|table| table.key.as_deref())
     }
 
     pub(crate) fn find(&self, name: &str) -> Option<&Registered> {

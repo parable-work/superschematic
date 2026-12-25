@@ -17,5 +17,12 @@ export function maskSecretsNoteRevisionsRevisions(value: NoteRevisionsRevisions)
     createdBy: value.createdBy !== undefined ? value.createdBy : null,
     createdAt: value.createdAt,
     proposal: value.proposal,
+    updatedAt: value.updatedAt,
+    editors: value.editors,
+    name: value.name !== undefined ? value.name : null,
+    namedBy: value.namedBy !== undefined ? value.namedBy : null,
+    namedAt: value.namedAt,
+    closed: value.closed !== undefined ? value.closed : null,
+    restoredFrom: value.restoredFrom,
   };
 }

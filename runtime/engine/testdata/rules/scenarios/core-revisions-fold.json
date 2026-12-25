@@ -1,0 +1,1738 @@
+{
+ "name": "core-revisions-fold",
+ "description": "Revisions a person can use, #1360: changes that follow each other folded into one revision, with who made them, until a pause of quietMinutes, a name, a proposal made against it, an approval or a restore; a revision named, named the same again, which writes nothing, and its name taken away; a list from either end, whose cursors do not serve the other, of the named ones alone and without data; a restore of all a revision holds, of one field, of what the row holds already, which writes nothing, and of a field the type does not have; evidence refused while another row's next change may write over it; and keep, whose deadline deletes the revisions without a name whose days since the next one replaced them are over, never the latest, a named one, or one a proposal of the row was made against or cites. Cases written by hand in the recorded format, since no engine implements them. The fields a restore leaves as they are, which this format has no word for, are in rules-behaviors/tests/revisions.rs. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "source": "written by hand (#1360): runtime/engine/testdata/rules/scenarios/core-revisions-fold.json",
+ "shared": {},
+ "scenarios": [
+  {
+   "name": "Revisions > with fold, changes that follow each other make one revision with each who made them, until a pause, a name, a proposal, an approval or a restore ends it; a revision named and its name taken away; a list from the newest; a restore of a whole revision and of one field; and evidence another row still writes",
+   "behaviors": [
+    "Revisions"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "bob": {
+     "subject": "bob",
+     "permissions": [
+      "pages.review"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page",
+       "types": {
+        "Page": {
+         "name": "Page",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "body",
+           "typeRef": {
+            "name": "Generic.JSON"
+           }
+          },
+          {
+           "name": "icon",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Revisions",
+           "config": {
+            "fold": {
+             "quietMinutes": 5
+            },
+            "review": {
+             "permission": "pages.review"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": null,
+      "instanceType": "Page"
+     },
+     "now": 1772323200000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Page"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": 1,
+      "published": true
+     },
+     "now": 1772323200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "A"
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "A"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 1,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "Ab"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Ab"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 1,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323200120
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "Abc"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Abc"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 1,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323200240
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {}
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 1,
+        "data": {
+         "title": "Abc"
+        },
+        "createdBy": "alice",
+        "createdAt": 1772323200000,
+        "updatedAt": 1772323200240,
+        "editors": [
+         "alice"
+        ]
+       }
+      ],
+      "next": null
+     },
+     "now": 1772323200300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "bob",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "body": {
+        "a": 1,
+        "b": {
+         "c": 2
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Abc",
+       "body": {
+        "a": 1,
+        "b": {
+         "c": 2
+        }
+       }
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 1,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 1,
+        "createdBy": "alice",
+        "createdAt": 1772323200000,
+        "updatedAt": 1772323260000,
+        "editors": [
+         "alice",
+         "bob"
+        ]
+       }
+      ],
+      "next": null
+     },
+     "now": 1772323260001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "Two"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Two",
+       "body": {
+        "a": 1,
+        "b": {
+         "c": 2
+        }
+       }
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 2,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "bob",
+     "args": [
+      "Page",
+      "p1",
+      "nameRevision",
+      {
+       "revision": 2,
+       "name": " Sent "
+      }
+     ],
+     "expect": {
+      "revision": 2,
+      "createdBy": "alice",
+      "createdAt": 1772323560000,
+      "name": "Sent",
+      "namedBy": "bob",
+      "namedAt": 1772323560001
+     },
+     "now": 1772323560001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "bob",
+     "args": [
+      "Page",
+      "p1",
+      "nameRevision",
+      {
+       "revision": 2,
+       "name": "Sent"
+      }
+     ],
+     "expect": {
+      "revision": 2,
+      "createdBy": "alice",
+      "createdAt": 1772323560000,
+      "name": "Sent",
+      "namedBy": "bob",
+      "namedAt": 1772323560001
+     },
+     "now": 1772323560002
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "Three",
+       "icon": "star",
+       "body": {
+        "a": 2,
+        "b": {
+         "c": 3,
+         "d": 3
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Three",
+       "body": {
+        "a": 2,
+        "b": {
+         "c": 3,
+         "d": 3
+        }
+       },
+       "icon": "star"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 3,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323620000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "named": true,
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772323560000,
+        "name": "Sent",
+        "namedBy": "bob",
+        "namedAt": 1772323560001
+       }
+      ],
+      "next": null
+     },
+     "now": 1772323620001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "newest": true,
+       "limit": 2,
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 3,
+        "createdBy": "alice",
+        "createdAt": 1772323620000
+       },
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772323560000,
+        "name": "Sent",
+        "namedBy": "bob",
+        "namedAt": 1772323560001
+       }
+      ],
+      "next": "YmVmb3JlOjI"
+     },
+     "now": 1772323620002
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "cursor": "YmVmb3JlOjI",
+       "data": false
+      }
+     ],
+     "error": {
+      "class": "OperationParamsError",
+      "code": "invalid_argument",
+      "message": "operation listRevisions of behavior Revisions: /cursor: is not a cursor this operation returned",
+      "details": {
+       "issues": [
+        {
+         "path": "/cursor",
+         "message": "is not a cursor this operation returned"
+        }
+       ]
+      }
+     },
+     "now": 1772323620003
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "cursor": "YmVmb3JlOjI",
+       "newest": true,
+       "limit": 2,
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 1,
+        "createdBy": "alice",
+        "createdAt": 1772323200000,
+        "updatedAt": 1772323260000,
+        "editors": [
+         "alice",
+         "bob"
+        ]
+       }
+      ],
+      "next": null
+     },
+     "now": 1772323620004
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "propose",
+      {
+       "patch": {
+        "title": "Four"
+       }
+      }
+     ],
+     "expect": {
+      "id": 1,
+      "patch": {
+       "title": "Four"
+      },
+      "base": 3,
+      "state": "pending",
+      "createdBy": "alice",
+      "createdAt": 1772323680000
+     },
+     "now": 1772323680000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "icon": "moon"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Three",
+       "body": {
+        "a": 2,
+        "b": {
+         "c": 3,
+         "d": 3
+        }
+       },
+       "icon": "moon"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 4,
+        "pendingProposals": 1
+       }
+      }
+     },
+     "now": 1772323680001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "bob",
+     "args": [
+      "Page",
+      "p1",
+      "approve",
+      {
+       "proposal": 1
+      }
+     ],
+     "expect": {
+      "id": 1,
+      "patch": {
+       "title": "Four"
+      },
+      "base": 3,
+      "state": "approved",
+      "createdBy": "alice",
+      "createdAt": 1772323680000,
+      "reviewedBy": "bob",
+      "reviewedAt": 1772323680002,
+      "revision": 5
+     },
+     "now": 1772323680002
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "bob",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "icon": "sun"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Four",
+       "body": {
+        "a": 2,
+        "b": {
+         "c": 3,
+         "d": 3
+        }
+       },
+       "icon": "sun"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 6,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323680003
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "restoreRevision",
+      {
+       "revision": 2
+      }
+     ],
+     "expect": {
+      "restored": true,
+      "revision": 7,
+      "fields": [
+       "title",
+       "body",
+       "icon"
+      ]
+     },
+     "now": 1772323740000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Two",
+       "body": {
+        "a": 1,
+        "b": {
+         "c": 2
+        }
+       }
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 7,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323740001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "restoreRevision",
+      {
+       "revision": 2
+      }
+     ],
+     "expect": {
+      "restored": false,
+      "revision": 7,
+      "fields": []
+     },
+     "now": 1772323740002
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "getRevision",
+      {
+       "revision": 7
+      }
+     ],
+     "expect": {
+      "revision": 7,
+      "data": {
+       "title": "Two",
+       "body": {
+        "a": 1,
+        "b": {
+         "c": 2
+        }
+       }
+      },
+      "createdBy": "alice",
+      "createdAt": 1772323740000,
+      "restoredFrom": 2
+     },
+     "now": 1772323740003
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "restoreRevision",
+      {
+       "revision": 6,
+       "fields": [
+        "icon"
+       ]
+      }
+     ],
+     "expect": {
+      "restored": true,
+      "revision": 8,
+      "fields": [
+       "icon"
+      ]
+     },
+     "now": 1772323740004
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "restoreRevision",
+      {
+       "revision": 6,
+       "fields": [
+        "size"
+       ]
+      }
+     ],
+     "error": {
+      "class": "OperationParamsError",
+      "code": "invalid_argument",
+      "message": "operation restoreRevision of behavior Revisions: /fields/0: size is not a field of Page",
+      "details": {
+       "issues": [
+        {
+         "path": "/fields/0",
+         "message": "size is not a field of Page"
+        }
+       ]
+      }
+     },
+     "now": 1772323740005
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "Nine"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Nine",
+       "body": {
+        "a": 1,
+        "b": {
+         "c": 2
+        }
+       },
+       "icon": "sun"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 9,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323740006
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "nameRevision",
+      {
+       "revision": 2,
+       "name": null
+      }
+     ],
+     "expect": {
+      "revision": 2,
+      "createdBy": "alice",
+      "createdAt": 1772323560000
+     },
+     "now": 1772323740007
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "nameRevision",
+      {
+       "revision": 10,
+       "name": "x"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "not_found",
+      "message": "Page p1 has revisions 1 to 9, not revision 10"
+     },
+     "now": 1772323740008
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "Other"
+      },
+      {
+       "id": "p2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p2",
+      "data": {
+       "title": "Other"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 1,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323800000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "propose",
+      {
+       "patch": {
+        "title": "Ten"
+       },
+       "evidence": [
+        {
+         "schema": "Page",
+         "id": "p2",
+         "revision": 1
+        }
+       ]
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Revisions vetoes propose of Page p1: revision 1 of Page p2 is still being written: name it, or cite it once it is done",
+      "details": {
+       "behavior": "Revisions",
+       "action": "propose",
+       "reason": "revision 1 of Page p2 is still being written: name it, or cite it once it is done",
+       "vetoCode": "revision_open",
+       "vetoDetails": {
+        "schema": "Page",
+        "id": "p2",
+        "revision": 1
+       }
+      }
+     },
+     "now": 1772323800001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "propose",
+      {
+       "patch": {
+        "title": "Ten"
+       },
+       "evidence": [
+        {
+         "schema": "Page",
+         "id": "p2",
+         "revision": 1
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "id": 2,
+      "patch": {
+       "title": "Ten"
+      },
+      "evidence": [
+       {
+        "schema": "Page",
+        "id": "p2",
+        "revision": 1
+       }
+      ],
+      "base": 9,
+      "state": "pending",
+      "createdBy": "alice",
+      "createdAt": 1772324100000
+     },
+     "now": 1772324100000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1"
+     ],
+     "expect": true,
+     "now": 1772324160000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1"
+     ],
+     "expect": null,
+     "now": 1772324160001
+    }
+   ]
+  },
+  {
+   "name": "Revisions > with keep, a revision without a name goes when its days since the next one replaced it are over, and the latest, a named one and one a proposal of the row was made against or cites stay",
+   "behaviors": [
+    "Revisions"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "bob": {
+     "subject": "bob",
+     "permissions": [
+      "pages.review"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page",
+       "types": {
+        "Page": {
+         "name": "Page",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "body",
+           "typeRef": {
+            "name": "Generic.JSON"
+           }
+          },
+          {
+           "name": "icon",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Revisions",
+           "config": {
+            "keep": {
+             "days": 1
+            },
+            "review": {
+             "permission": "pages.review"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": null,
+      "instanceType": "Page"
+     },
+     "now": 1772323200000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Page"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": 1,
+      "published": true
+     },
+     "now": 1772323200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "1"
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "1"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 1,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772323200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "2"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 2,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772326800000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "3"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "3"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 3,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772330400000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "4"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "4"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 4,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772334000000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "5"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "5"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 5,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772337600000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "6"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "6"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 6,
+        "pendingProposals": 0
+       }
+      }
+     },
+     "now": 1772341200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "nameRevision",
+      {
+       "revision": 2,
+       "name": "Kept"
+      }
+     ],
+     "expect": {
+      "revision": 2,
+      "createdBy": "alice",
+      "createdAt": 1772326800000,
+      "name": "Kept",
+      "namedBy": "alice",
+      "namedAt": 1772344800000
+     },
+     "now": 1772344800000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "propose",
+      {
+       "patch": {
+        "title": "7"
+       },
+       "evidence": [
+        {
+         "schema": "Page",
+         "id": "p1",
+         "revision": 4
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "id": 1,
+      "patch": {
+       "title": "7"
+      },
+      "evidence": [
+       {
+        "schema": "Page",
+        "id": "p1",
+        "revision": 4
+       }
+      ],
+      "base": 6,
+      "state": "pending",
+      "createdBy": "alice",
+      "createdAt": 1772344800001
+     },
+     "now": 1772344800001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      {
+       "title": "8"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "8"
+      },
+      "behaviors": {
+       "Revisions": {
+        "revision": 7,
+        "pendingProposals": 1
+       }
+      }
+     },
+     "now": 1772348400000
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "expect": {
+      "failed": 0
+     },
+     "now": 1772409600000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 1,
+        "createdBy": "alice",
+        "createdAt": 1772323200000
+       },
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772326800000,
+        "name": "Kept",
+        "namedBy": "alice",
+        "namedAt": 1772344800000
+       },
+       {
+        "revision": 3,
+        "createdBy": "alice",
+        "createdAt": 1772330400000
+       },
+       {
+        "revision": 4,
+        "createdBy": "alice",
+        "createdAt": 1772334000000
+       },
+       {
+        "revision": 5,
+        "createdBy": "alice",
+        "createdAt": 1772337600000
+       },
+       {
+        "revision": 6,
+        "createdBy": "alice",
+        "createdAt": 1772341200000
+       },
+       {
+        "revision": 7,
+        "createdBy": "alice",
+        "createdAt": 1772348400000
+       }
+      ],
+      "next": null
+     },
+     "now": 1772409600001
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "expect": {
+      "failed": 0
+     },
+     "now": 1772413200000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772326800000,
+        "name": "Kept",
+        "namedBy": "alice",
+        "namedAt": 1772344800000
+       },
+       {
+        "revision": 3,
+        "createdBy": "alice",
+        "createdAt": 1772330400000
+       },
+       {
+        "revision": 4,
+        "createdBy": "alice",
+        "createdAt": 1772334000000
+       },
+       {
+        "revision": 5,
+        "createdBy": "alice",
+        "createdAt": 1772337600000
+       },
+       {
+        "revision": 6,
+        "createdBy": "alice",
+        "createdAt": 1772341200000
+       },
+       {
+        "revision": 7,
+        "createdBy": "alice",
+        "createdAt": 1772348400000
+       }
+      ],
+      "next": null
+     },
+     "now": 1772413200001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "getRevision",
+      {
+       "revision": 1
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "not_found",
+      "message": "Page p1 no longer keeps revision 1"
+     },
+     "now": 1772413200002
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "expect": {
+      "failed": 0
+     },
+     "now": 1772420400000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772326800000,
+        "name": "Kept",
+        "namedBy": "alice",
+        "namedAt": 1772344800000
+       },
+       {
+        "revision": 4,
+        "createdBy": "alice",
+        "createdAt": 1772334000000
+       },
+       {
+        "revision": 5,
+        "createdBy": "alice",
+        "createdAt": 1772337600000
+       },
+       {
+        "revision": 6,
+        "createdBy": "alice",
+        "createdAt": 1772341200000
+       },
+       {
+        "revision": 7,
+        "createdBy": "alice",
+        "createdAt": 1772348400000
+       }
+      ],
+      "next": null
+     },
+     "now": 1772420400001
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "expect": {
+      "failed": 0
+     },
+     "now": 1773100800000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 2,
+        "createdBy": "alice",
+        "createdAt": 1772326800000,
+        "name": "Kept",
+        "namedBy": "alice",
+        "namedAt": 1772344800000
+       },
+       {
+        "revision": 4,
+        "createdBy": "alice",
+        "createdAt": 1772334000000
+       },
+       {
+        "revision": 6,
+        "createdBy": "alice",
+        "createdAt": 1772341200000
+       },
+       {
+        "revision": 7,
+        "createdBy": "alice",
+        "createdAt": 1772348400000
+       }
+      ],
+      "next": null
+     },
+     "now": 1773100800001
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "propose",
+      {
+       "patch": {
+        "title": "9"
+       },
+       "evidence": [
+        {
+         "schema": "Page",
+         "id": "p1",
+         "revision": 5
+        }
+       ]
+      }
+     ],
+     "error": {
+      "class": "OperationParamsError",
+      "code": "invalid_argument",
+      "message": "operation propose of behavior Revisions: /evidence/0/revision: Page p1 no longer keeps revision 5",
+      "details": {
+       "issues": [
+        {
+         "path": "/evidence/0/revision",
+         "message": "Page p1 no longer keeps revision 5"
+        }
+       ]
+      }
+     },
+     "now": 1773100800002
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "nameRevision",
+      {
+       "revision": 2,
+       "name": null
+      }
+     ],
+     "expect": {
+      "revision": 2,
+      "createdBy": "alice",
+      "createdAt": 1772326800000
+     },
+     "now": 1773100800003
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "expect": {
+      "failed": 0
+     },
+     "now": 1773100800004
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "listRevisions",
+      {
+       "data": false
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "revision": 4,
+        "createdBy": "alice",
+        "createdAt": 1772334000000
+       },
+       {
+        "revision": 6,
+        "createdBy": "alice",
+        "createdAt": 1772341200000
+       },
+       {
+        "revision": 7,
+        "createdBy": "alice",
+        "createdAt": 1772348400000
+       }
+      ],
+      "next": null
+     },
+     "now": 1773100800005
+    }
+   ]
+  }
+ ]
+}

@@ -4243,6 +4243,38 @@
               "config": {
                 "additionalProperties": false,
                 "properties": {
+                  "fold": {
+                    "additionalProperties": false,
+                    "description": "Folds changes that follow each other into one revision, so a page typed in for ten minutes keeps one and not one a pause. A change goes into the latest revision while less than quietMinutes went by since the last change to it and less than an hour since its first, unless it is closed: named, the base of a proposal, or made by an approval or a restore. Each change makes a revision of its own when absent.",
+                    "properties": {
+                      "quietMinutes": {
+                        "description": "How many minutes without a change end a revision.",
+                        "maximum": 60,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "quietMinutes"
+                    ],
+                    "type": "object"
+                  },
+                  "keep": {
+                    "additionalProperties": false,
+                    "description": "Deletes a revision without a name this long after the next one replaced it, so what a row held until a change stays this long after the change. The latest one stays, and so does one a proposal of the row was made against, made or cites. Every revision stays when absent.",
+                    "properties": {
+                      "days": {
+                        "description": "How many days a revision without a name stays.",
+                        "maximum": 3650,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "days"
+                    ],
+                    "type": "object"
+                  },
                   "review": {
                     "additionalProperties": false,
                     "description": "Turns on the review step: propose, approve, reject and listProposals.",

@@ -46,7 +46,9 @@
 //     document's writes and a Collaborative commit, and the document's words
 //     are indexed and not its JSON's (#1348);
 //   - a thousand rows below one are deleted, restored and purged, each in
-//     one command and one batch, over a core written here (#1360).
+//     one command and one batch, over a core written here (#1360);
+//   - a page of a row's sub-table is read in order, and checked again in the
+//     batch when it was read under a lock (#1360).
 import { DurableObject } from 'cloudflare:workers';
 import { SecretValue } from '../../../../dist/index.js';
 import {
@@ -54,6 +56,7 @@ import {
   NotFoundError,
   WebFieldKeyring,
   createNotifier,
+  execute,
   indexSearch,
   readCalendar,
   runDeadline,
@@ -219,8 +222,87 @@ export default {
     await notices(database('notices'), rules);
     await searchTextTrigram(database('search-text-trigram'));
     await rowsAlong(database('rows-along'));
+    await subRowPages(database('sub-row-pages'));
   },
 };
+
+/**
+ * A page of a sub-table on D1 (#1360): the latest entries of a row's log,
+ * without their text, read under a lock and so checked again in the batch.
+ * A write of an entry past the page leaves the command as it ran, and a new
+ * entry, which the page would hold, runs it again.
+ */
+async function subRowPages(db: SqlDatabase): Promise<void> {
+  await db.exec(`CREATE TABLE memo (id TEXT NOT NULL PRIMARY KEY, _version INTEGER DEFAULT 1 NOT NULL);
+CREATE TABLE memo_log_entries (memo_id TEXT NOT NULL REFERENCES memo (id) ON DELETE CASCADE, seq TEXT NOT NULL, text TEXT, done INTEGER, UNIQUE (memo_id, seq));
+INSERT INTO memo (id) VALUES ('m1');
+WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+INSERT INTO memo_log_entries (memo_id, seq, text, done) SELECT 'm1', printf('%04d', i), 'entry ' || i, i % 2 FROM n;`);
+  const latest: CoreReadRequest = { kind: 'subRows', type: 'Memo', key: 'm1', useId: 'Log', table: 'entries', where: { done: { eq: true } }, after: '0298', descending: true, limit: 2, without: ['text'] };
+  const core: RulesCore = {
+    declarations: () => [{ name: 'Log', operations: [{ beside: true }] }],
+    run(_spec, _command, answers = {}) {
+      if ((answers.locks ?? []).length === 0) return { lock: ['Memo/m1'] };
+      const read = answers.reads?.[0];
+      if (read === undefined) return { read: [latest] };
+      return { done: { changed: { rows: [], subRows: [], events: [], deadlines: [], result: read.answer } } };
+    },
+  };
+  const look = (between: string) => {
+    let batches = 0;
+    const racing: SqlDatabase = {
+      ...db,
+      prepare: sql => db.prepare(sql),
+      batch: async statements => {
+        if (batches++ === 0) await db.exec(between);
+        return db.batch(statements);
+      },
+    };
+    const host: RulesHost = {
+      core,
+      layout: {
+        types: {
+          Memo: {
+            type: 'Memo',
+            table: 'memo',
+            key: { field: 'id', column: 'id', type: 'string' },
+            version: '_version',
+            own: [],
+            uses: [
+              {
+                id: 'Log',
+                behavior: 'Log',
+                fields: [],
+                operations: [{ name: 'look', writes: true }],
+                tables: [
+                  {
+                    name: 'entries',
+                    table: 'memo_log_entries',
+                    row: 'memo_id',
+                    key: { name: 'seq', field: 'seq', column: 'seq', type: 'string' },
+                    fields: [
+                      { name: 'text', field: 'text', column: 'text', type: 'string' },
+                      { name: 'done', field: 'done', column: 'done', type: 'boolean' },
+                    ],
+                  },
+                ],
+              },
+            ],
+            spec: { name: 'Memo', uses: [] },
+          },
+        },
+      },
+      store: sqliteRulesStore(racing),
+    };
+    return execute(host, 'Memo', { caller: { subject: ALICE, permissions: [] }, now: 1000, action: { kind: 'operation', key: 'm1', useId: 'Log', operation: 'look', params: {} } });
+  };
+  const keys = (result: unknown) => JSON.stringify(result);
+  const entry = (key: string) => ({ key, values: { done: true } });
+  const past = await look("UPDATE memo_log_entries SET done = 0 WHERE seq IN ('0001', '0293', '0299')");
+  check(past.attempts === 1 && keys(past.result) === keys({ subRows: [entry('0297'), entry('0295')] }), `a page of a sub-table is not moved by a row past it: ${past.attempts} ${keys(past.result)}`);
+  const within = await look("UPDATE memo_log_entries SET done = 1 WHERE seq = '0296'");
+  check(within.attempts === 2 && keys(within.result) === keys({ subRows: [entry('0297'), entry('0296')] }), `a row that comes into a page runs the command again: ${within.attempts} ${keys(within.result)}`);
+}
 
 /**
  * A row and the thousand below it on D1 (#1360): the walk is one recursive

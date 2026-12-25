@@ -5588,9 +5588,19 @@ A create keeps revision 1 of the row's own fields, and each change of
 them the next, in a sub-table of the use (`policy_revisions_revisions`).
 The owned column `revisions_revision` holds the latest number. A
 revision holds the own fields the layout gives the core, not the audit
-stamps. `revisions.listRevisions` reads them a page at a time, oldest
-first, and `revisions.getRevision` one by its number. An update that
-changes nothing keeps no revision.
+stamps. An update that changes nothing keeps no revision.
+
+`revisions.listRevisions` reads them a page at a time, 50 unless `limit`
+says otherwise:
+
+- Oldest first, or newest first with `newest: true`. A cursor serves the
+  order it came from alone.
+- Without the row's fields with `data: false`. Use it for a list of
+  versions, then read the one a person opens.
+- The ones with a name alone with `named: true`.
+
+`revisions.getRevision` reads one by its number. A page reads its own rows
+and no others, so a long history costs no more than a short one.
 
 With `review`, `revisions.propose` keeps a merge patch of the own fields
 as a pending proposal (`policy_revisions_proposals`), after holding it to
@@ -5605,8 +5615,8 @@ when asked. A read of the row through the core computes
 `pendingProposals`, how many of its proposals are pending, which
 `revisions.view` answers (`orm.policy.revisions.view(id)`, the route
 `GET policy/{id}/revisions/view`, #587). A delete of the row deletes its
-revisions and its proposals. Revisions can be added to a table with rows, whose history starts at
-their next change, and cannot be removed from one.
+revisions and its proposals. Revisions can be added to a table with rows,
+whose history starts at their next change, and cannot be removed from one.
 
 ```ts
 await orm.policy.revisions.propose(id, { patch: { body: "Economy only." }, note: "Costs." });
@@ -5620,6 +5630,87 @@ held where a request's types and the database hold it, so a patch that
 breaks it is kept and fails at its approval. A `@versioned` table keeps a
 history of its own on Postgres: Revisions adds the review step, and keeps
 its log on SQLite and D1 too.
+
+#### Folding changes into one revision
+
+An editor that saves as a person types makes a revision for each pause.
+`fold` keeps one for the changes that follow each other (#1360):
+
+```ts
+export abstract class Page implements Revisions<Page, {
+  fold: { quietMinutes: 5 };
+  keep: { days: 90 };
+}> {
+```
+
+A change goes into the latest revision while less than `quietMinutes` (1
+to 60) went by since the last change, and less than an hour since the
+first. The revision keeps its number. Its `data` becomes the row's own
+fields, `updatedAt` the time of the change, and `editors` everyone who
+changed it, in the order they came.
+
+Some revisions take no more changes, and the next one starts a new
+revision:
+
+- one with a name;
+- one a proposal was made against;
+- one an approval or a restore made.
+
+Without `fold`, each change keeps a revision of its own and none changes
+afterwards.
+
+A proposal's `evidence` can cite a revision of another row. While the next
+change of that row could still go into it, `propose` refuses with
+`revision_open` (409). Name the revision, or cite it once it is done.
+
+#### Naming and restoring a revision
+
+`revisions.nameRevision` gives a revision a name of up to 200 characters,
+with who named it and when. A `name` of `null` takes it away.
+
+`revisions.restoreRevision` puts the row's fields back to what a revision
+holds, all of them or the ones in `fields`:
+
+```ts
+await orm.page.revisions.nameRevision(id, { revision: 12, name: "Sent to the board" });
+const { restored, revision } = await orm.page.revisions.restoreRevision(id, { revision: 12 });
+```
+
+- A restore is an update. It meets the table's rules and every behavior's
+  guard, and it keeps a new revision with `restoredFrom`. The revisions
+  between the two stay, so a restore can be undone by another.
+- It answers `restored: false`, and writes nothing, when the row already
+  holds those values.
+- It never changes who may read the row or where it sits. The audience's
+  fields, a Tree's parent, a `@fenced` counter and a field that Formulas
+  computes stay as they are. Naming one in `fields` is refused with
+  `not_restorable` (409).
+- A field the revision does not hold becomes empty. One that takes no null
+  keeps its value.
+- On a [`Collaborative`](/superschematic/guides/collaborative/) table, a
+  restore edits the draft by the difference. Blocks keep their ids, and a
+  person typing in a block the restore does not touch keeps their words.
+
+On a table with [audience levels](/superschematic/guides/api-routes/#a-tables-audience), both
+operations need the `edit` level.
+
+#### Deleting old revisions
+
+`keep` deletes a revision without a name `days` (1 to 3650) after the next
+revision replaced it. How old the revision is does not count. With
+`days: 90`, a page nobody changed for a year and then edits keeps what it
+said that year for 90 more days. The latest revision stays. So does one
+that a proposal of the row was made against, made or cites. A proposal of another row does not hold
+one: name a revision that has to stay.
+
+`keep` arms a deadline, so the table needs a
+[`@behaviorWorker`](/superschematic/guides/api-routes/#a-tables-deadlines-timers-and-its-worker). A table without
+`keep` needs none. A run deletes at most 200 revisions of a row and goes on
+in the next run.
+
+`fold` and `keep` can be added, changed and removed on a table with rows.
+When you add `keep`, a row's old revisions stay until the row's next
+revision, which starts its first deadline.
 
 ### A row's names
 

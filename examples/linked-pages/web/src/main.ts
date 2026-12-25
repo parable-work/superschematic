@@ -1,5 +1,6 @@
 // The wiki's page: the tree of pages, the one that is open with its editor,
-// the pages that link to it and the comments on its words, and the trash.
+// the pages that link to it, the comments on its words and its versions, and
+// the trash.
 // ?as=bob is Bob.
 import '@superschematic/richtext/style.css';
 import 'prosemirror-view/style/prosemirror.css';
@@ -9,7 +10,8 @@ import { addCard, commentOn, linkTo, openPage, resolveThread, type OpenPage } fr
 import { refusal } from './refusals.ts';
 import { showTrash } from './trash.ts';
 import { PageTree } from './tree.ts';
-import { Wiki } from './wiki.ts';
+import { Versions, renderVersion } from './versions.ts';
+import { Wiki, type Version } from './wiki.ts';
 
 const person = people.find(one => one.name.toLowerCase() === new URLSearchParams(location.search).get('as')) ?? people[0]!;
 const wiki = new Wiki(location.origin, person);
@@ -17,6 +19,7 @@ const at = <T extends HTMLElement>(id: string) => document.getElementById(id) as
 
 let open: OpenPage | undefined;
 let openId: string | undefined;
+let versions: Versions | undefined;
 
 const say = (words: string) => void (at('said').textContent = words);
 const ask = (question: string) => confirm(question);
@@ -85,7 +88,11 @@ async function show(id: string): Promise<void> {
       id,
       place: at('body'),
       onOpen: other => void show(other),
-      onChange: () => void (open?.id === id && comments()),
+      onChange: () => {
+        if (open?.id !== id) return;
+        void comments();
+        written();
+      },
       onGone: () => void (open?.id === id && gone()),
     });
     if (turn !== shows) return next.close();
@@ -100,14 +107,16 @@ async function show(id: string): Promise<void> {
   }
   openId = id;
   history.replaceState(null, '', `#${id}`);
+  versions = new Versions({ wiki, id, place: at('versions'), onOpen: version => void look(version), say, askName: now => prompt('Name this version', now) });
+  lookAway();
   view('page');
-  await Promise.all([around(), links(), comments(true)]);
+  await Promise.all([around(), links(), comments(true), versions.refresh()]);
 }
 
 /** Closes the open page. */
 function leave(): void {
   open?.close();
-  open = openId = tree.current = undefined;
+  open = openId = versions = tree.current = undefined;
   history.replaceState(null, '', location.pathname + location.search);
   view();
 }
@@ -131,6 +140,35 @@ async function trash(): Promise<void> {
 async function links(): Promise<void> {
   const from = await wiki.backlinks(openId!);
   at('backlinks').replaceChildren(...from.map(page => element('li', pageLink(page.id, page.title))));
+}
+
+let writing: ReturnType<typeof setTimeout> | undefined;
+
+/** Reads the versions again once people stop writing for a moment. */
+function written(): void {
+  clearTimeout(writing);
+  writing = setTimeout(() => void versions?.refresh(), 1500);
+}
+
+/** Shows the page as a version has it, in place of the editor. */
+async function look(version: Version): Promise<void> {
+  const id = openId!;
+  const { title, body } = await renderVersion(wiki, id, version.number);
+  if (id !== openId) return;
+  at('version-of').textContent = `${version.name ?? 'The page'} as it was on ${version.at.toLocaleString()}. Written by ${version.by.join(', ')}.`;
+  at('version-title').textContent = title;
+  // renderRichText escapes every value, so this is the page's own HTML and nothing a person wrote as such.
+  at('version-body').innerHTML = body;
+  at('restore').onclick = async () => {
+    await versions?.restore(version);
+    lookAway();
+  };
+  for (const [part, hidden] of [['version', false], ['title', true], ['tools', true], ['body', true]] as const) at(part).hidden = hidden;
+}
+
+/** Shows the page as it is, to write in. */
+function lookAway(): void {
+  for (const [part, hidden] of [['version', true], ['title', false], ['tools', false], ['body', false]] as const) at(part).hidden = hidden;
 }
 
 let threads: readonly { id: number; author: string; body: string; resolved?: unknown }[] = [];
@@ -164,6 +202,7 @@ at('trash').onclick = () => void trash();
 at('add').onclick = () => void tree.add(openId!);
 at('copy').onclick = () => void tree.duplicate(openId!, false);
 at('copy-all').onclick = () => void tree.duplicate(openId!, true);
+at('back').onclick = lookAway;
 at('delete').onclick = () => void tree.remove(openId!);
 // What other people did meanwhile.
 window.onfocus = () => void tree.refresh();

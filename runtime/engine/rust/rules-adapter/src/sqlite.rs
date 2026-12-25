@@ -1757,4 +1757,187 @@ mod tests {
             r#"rules: a count of Item's sub-table notes tests body lt "x", which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)"#
         );
     }
+
+    /// A page of a sub-table read under a lock (#1360) is held to the rows
+    /// it read, with the values it read: a row past the page that is made,
+    /// changed or taken leaves the command as it ran, as does a value the
+    /// page left out; a row of the page that changes or goes, one made
+    /// within it, and one made at the end of a page that was not full run
+    /// it again.
+    #[test]
+    fn sqlite_holds_a_page_of_sub_rows_read_under_a_lock_to_its_own_rows() {
+        use superschematic_rules::{
+            Behavior, Condition, ConfigError, ConfigTarget, Core, Cx, Declaration, Hook,
+            SubRowsPage, TableDecl,
+        };
+
+        struct Paged;
+        impl Behavior for Paged {
+            type Config = Value;
+
+            fn declaration(&self) -> Declaration {
+                Declaration::new("Paged")
+                    .sub_table(TableDecl::new("notes", "name", ["body", "mark"]))
+                    .beside_operation("page")
+            }
+
+            fn parse_config(
+                &self,
+                raw: &Value,
+                _target: &ConfigTarget<'_>,
+            ) -> Result<Value, ConfigError> {
+                Ok(raw.clone())
+            }
+
+            fn operation(&self, cx: &Cx<'_, Value>, _name: &str, params: &Value) -> Hook<Value> {
+                cx.lock("Paged/fence")?;
+                let mut page = SubRowsPage {
+                    after: params["after"].as_str().map(str::to_owned),
+                    descending: params["descending"] == json!(true),
+                    limit: Some(params["limit"].as_u64().unwrap_or(2) as usize),
+                    ..SubRowsPage::new()
+                }
+                .without(["mark"]);
+                if params["written"] == json!(true) {
+                    page = page.meeting(Condition::new().test("body", "isNull", json!(false)));
+                }
+                let rows = cx.sub_rows_page("notes", &page)?;
+                Ok(json!(rows
+                    .iter()
+                    .map(|row| row.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join("")))
+            }
+        }
+
+        let core = Core::new().with(Paged);
+        let layout = crate::Layout::from_json(
+            r#"{"types": {"Item": {
+                "type": "Item", "table": "item", "version": "_version",
+                "key": {"field": "id", "column": "id", "type": "string"},
+                "uses": [{
+                    "id": "Paged", "behavior": "Paged", "member": "paged", "fields": [],
+                    "operations": [{"name": "page", "writes": true}],
+                    "tables": [{
+                        "name": "notes", "table": "notes", "row": "item_id",
+                        "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                        "fields": [
+                            {"name": "body", "field": "body", "column": "body", "type": "string"},
+                            {"name": "mark", "field": "mark", "column": "mark", "type": "string"}
+                        ]
+                    }]
+                }],
+                "spec": {"name": "Item", "uses": [{"behavior": "Paged", "config": {}}]}
+            }}}"#,
+        )
+        .expect("layout parses");
+        let host = Host::new(&core, &layout);
+        let last = json!({"descending": true});
+        let first = json!({"written": true});
+        let end = json!({"after": "d", "limit": 5});
+        for (page, write, ran) in [
+            // The last two of a, c, d, e, f: f and e.
+            (
+                &last,
+                "INSERT INTO notes (item_id, name) VALUES ('i1', 'b')",
+                (1, "fe"),
+            ),
+            (
+                &last,
+                "UPDATE notes SET body = 'new' WHERE name = 'd'",
+                (1, "fe"),
+            ),
+            (&last, "DELETE FROM notes WHERE name = 'a'", (1, "fe")),
+            (
+                &last,
+                "UPDATE notes SET mark = 'new' WHERE name = 'e'",
+                (1, "fe"),
+            ),
+            (
+                &last,
+                "UPDATE notes SET body = 'new' WHERE name = 'e'",
+                (2, "fe"),
+            ),
+            (&last, "DELETE FROM notes WHERE name = 'e'", (2, "fd")),
+            (
+                &last,
+                "INSERT INTO notes (item_id, name) VALUES ('i1', 'g')",
+                (2, "gf"),
+            ),
+            // The first two with a body: a and d.
+            (
+                &first,
+                "UPDATE notes SET body = 'new' WHERE name = 'f'",
+                (1, "ad"),
+            ),
+            (
+                &first,
+                "INSERT INTO notes (item_id, name) VALUES ('i1', 'b')",
+                (1, "ad"),
+            ),
+            (
+                &first,
+                "UPDATE notes SET body = 'new' WHERE name = 'c'",
+                (2, "ac"),
+            ),
+            // Every one after d, fewer than the limit: e and f.
+            (
+                &end,
+                "INSERT INTO notes (item_id, name) VALUES ('i1', 'g')",
+                (2, "efg"),
+            ),
+            (
+                &end,
+                "UPDATE notes SET body = 'new' WHERE name = 'd'",
+                (1, "ef"),
+            ),
+            // None: one made there is seen.
+            (
+                &json!({"after": "f"}),
+                "INSERT INTO notes (item_id, name) VALUES ('i1', 'g')",
+                (2, "g"),
+            ),
+            (
+                &json!({"after": "f"}),
+                "DELETE FROM notes WHERE name = 'f'",
+                (1, ""),
+            ),
+        ] {
+            let conn = Connection::open_in_memory().expect("SQLite opens");
+            conn.execute_batch(
+                r#"
+                CREATE TABLE item (id TEXT PRIMARY KEY, _version INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE notes (item_id TEXT NOT NULL, name TEXT NOT NULL, body TEXT, mark TEXT, PRIMARY KEY (item_id, name));
+                INSERT INTO item (id) VALUES ('i1');
+                INSERT INTO notes (item_id, name, body) VALUES
+                    ('i1', 'a', 'one'), ('i1', 'c', NULL), ('i1', 'd', 'three'),
+                    ('i1', 'e', 'four'), ('i1', 'f', 'five');
+                "#,
+            )
+            .expect("seed");
+            let moving = Moving::new(&conn, write, Vec::new(), 1);
+            let done = finish(run::execute(
+                &host,
+                &moving,
+                "Item",
+                Command::new(
+                    alice(),
+                    10_000,
+                    Action::Operation {
+                        key: "i1".into(),
+                        use_id: "Paged".into(),
+                        operation: "page".into(),
+                        params: page.clone(),
+                    },
+                ),
+                &ExecuteOptions::default(),
+            ))
+            .expect("page runs");
+            assert_eq!(
+                (done.attempts, done.result),
+                (ran.0, json!(ran.1)),
+                "{page} and {write}"
+            );
+        }
+    }
 }

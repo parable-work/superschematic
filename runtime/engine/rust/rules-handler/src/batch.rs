@@ -509,6 +509,7 @@ fn touches(read: &StoreRead, write: &StoreWrite) -> bool {
             id,
             use_id,
             table,
+            ..
         } => {
             dropped.is_some_and(|(written, row)| written == type_name && same_row(row, id))
                 || match write {
@@ -665,12 +666,7 @@ mod tests {
             by: None,
             owned: Default::default(),
         };
-        let kept = StoreRead::SubRows {
-            type_name: "Task".into(),
-            id: "t1".into(),
-            use_id: "Comments".into(),
-            table: "messages".into(),
-        };
+        let kept = StoreRead::sub_rows("Task", "t1", "Comments", "messages");
         assert!(touches(&kept, &delete));
         assert!(!touches(&kept, &insert));
         let armed = StoreRead::Armed {

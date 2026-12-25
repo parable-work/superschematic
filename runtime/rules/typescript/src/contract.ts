@@ -38,6 +38,10 @@ export interface FieldSpec {
   readonly uncopied?: boolean;
   /** Whether the field names the row's owner, of its own and not a stamp (@audience's owner): in a copy of a row it holds the command's caller (#1360). */
   readonly owner?: boolean;
+  /** Whether a restore of an earlier version of the row leaves the field as it is (Revisions' restoreRevision, #1360). */
+  readonly unrestored?: boolean;
+  /** Whether the field takes no null, given where unrestored is, for a type that composes Revisions (#1360). */
+  readonly required?: boolean;
 }
 
 /** A to-one relation an own field holds the key of (superschematic_rules::RelationSpec): the relation field's name and the type it points at. */
@@ -176,9 +180,22 @@ export type ReadRequest =
   /**
    * The rows of one sub-table of one use on one row (Answer subRows), each by its key, in key order by code point: those
    * that meet where alone when given (#588), by field each test's operand in the ORM's filter grammar (eq, ne, gt, gte,
-   * lt, lte, in, isNull), of which a host may answer more, since the core keeps those that meet it.
+   * lt, lte, in, isNull), of which a host may answer more, since the core keeps those that meet it. One page of them
+   * (#1360) with any of after, the rows past that key in the order asked; descending, the key order turned round; limit,
+   * at most that many rows; and without, the declared fields the host neither reads nor answers.
    */
-  | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
+  | {
+      readonly kind: 'subRows';
+      readonly type: string;
+      readonly key: string;
+      readonly useId: string;
+      readonly table: string;
+      readonly where?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+      readonly after?: string;
+      readonly descending?: boolean;
+      readonly limit?: number;
+      readonly without?: readonly string[];
+    }
   /**
    * How many rows of one sub-table of one use on one row meet where, or how many it holds without one (Answer count,
    * #587): what a rule that needs the number and none of the values reads (Stock's ledger, for its next sequence). The
@@ -391,6 +408,8 @@ export type RowWrite =
       readonly key: string;
       readonly expectedVersion: number;
       readonly own: Readonly<Record<string, unknown>>;
+      /** The fields whose value is the field's own after the write and no patch of it (#1360), absent for none: a store that sets a column's value needs nothing of it. */
+      readonly whole?: readonly string[];
       readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
     }
   /** A delete: owned holds the owned fields a soft delete writes with its stamp (#1360), absent when empty, which a hard delete ignores. */
@@ -402,6 +421,8 @@ export type RowWrite =
       readonly key: string;
       readonly expectedVersion: number;
       readonly own: Readonly<Record<string, unknown>>;
+      /** The fields whose value is the field's own after the write and no patch of it (#1360), absent for none: a store that sets a column's value needs nothing of it. */
+      readonly whole?: readonly string[];
       readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
     }
   /** A soft-deleted row deleted for good (#1360), with its sub-table rows and its deadlines. */

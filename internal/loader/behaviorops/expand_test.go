@@ -237,12 +237,14 @@ func TestPerOperationPermissionsOnRevisions(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"revisionsListRevisions": nil,
-		"revisionsGetRevision":   nil,
-		"revisionsPropose":       nil,
-		"revisionsApprove":       {"policies.review"},
-		"revisionsReject":        {"policies.review"},
-		"revisionsListProposals": nil,
+		"revisionsListRevisions":   nil,
+		"revisionsGetRevision":     nil,
+		"revisionsNameRevision":    nil,
+		"revisionsRestoreRevision": nil,
+		"revisionsPropose":         nil,
+		"revisionsApprove":         {"policies.review"},
+		"revisionsReject":          {"policies.review"},
+		"revisionsListProposals":   nil,
 	}
 	for name, wantPerms := range want {
 		if _, ok := got[name]; !ok {

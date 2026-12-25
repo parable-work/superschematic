@@ -63,6 +63,8 @@ fn field_spec() -> FieldSpec {
         schema: Some(json!({"type": "string"})),
         uncopied: true,
         owner: true,
+        unrestored: true,
+        required: true,
     }
 }
 
@@ -236,6 +238,10 @@ fn read_requests() -> Vec<ReadRequest> {
                 "signedAt".to_owned(),
                 object(json!({"gt": 1000})),
             )]))),
+            after: Some("s1".to_owned()),
+            descending: true,
+            limit: Some(50),
+            without: vec!["note".to_owned()],
         },
         ReadRequest::Count {
             type_name: "Order".to_owned(),
@@ -440,6 +446,7 @@ fn row_writes() -> Vec<RowWrite> {
             key: "o1".to_owned(),
             expected_version: 1,
             own: object(json!({"title": "Chair"})),
+            whole: vec!["title".to_owned()],
             owned: owned(),
         },
         RowWrite::Delete {
@@ -453,6 +460,7 @@ fn row_writes() -> Vec<RowWrite> {
             key: "o1".to_owned(),
             expected_version: 3,
             own: object(json!({"title": "Chair"})),
+            whole: vec!["title".to_owned()],
             owned: owned(),
         },
         RowWrite::Purge {

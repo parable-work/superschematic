@@ -619,12 +619,18 @@ impl Bridge<'_> {
             ReadRequest::Spec { type_name } => {
                 Some(Answer::Spec(self.spec_of(own, type_name).cloned()))
             }
+            // The store is asked for the page the core asks for (#1360), and
+            // the core makes the page of whatever more it answers.
             ReadRequest::SubRows {
                 type_name,
                 key,
                 use_id,
                 table,
-                ..
+                condition,
+                after,
+                descending,
+                limit,
+                without,
             } => {
                 self.check_readable(own, caller, type_name)?;
                 match self.hidden(own, type_name, key, answers, &mut ask) {
@@ -637,6 +643,11 @@ impl Bridge<'_> {
                     id: key.clone(),
                     use_id: use_id.clone(),
                     table: table.clone(),
+                    condition: condition.clone(),
+                    after: after.clone(),
+                    descending: *descending,
+                    limit: *limit,
+                    without: without.clone(),
                 };
                 match answers.get(&read) {
                     Some(StoreAnswer::SubRows(rows)) => Some(Answer::SubRows(rows.clone())),
@@ -662,12 +673,7 @@ impl Bridge<'_> {
                     Some(true) => return Ok(Some(Answer::Count(0))),
                     None => return Ok(None),
                 }
-                let read = StoreRead::SubRows {
-                    type_name: type_name.clone(),
-                    id: key.clone(),
-                    use_id: use_id.clone(),
-                    table: table.clone(),
-                };
+                let read = StoreRead::sub_rows(type_name, key, use_id, table);
                 match answers.get(&read) {
                     Some(StoreAnswer::SubRows(rows)) => {
                         Some(Answer::Count(self.core.count_sub_rows(
@@ -907,12 +913,12 @@ impl Bridge<'_> {
                         for row in kept {
                             let mut entry = KeyedRow::new(row.id.clone(), core_row(row));
                             for table in tables {
-                                let sub_read = StoreRead::SubRows {
-                                    type_name: type_name.clone(),
-                                    id: row.id.clone(),
-                                    use_id: table.use_id.clone(),
-                                    table: table.table.clone(),
-                                };
+                                let sub_read = StoreRead::sub_rows(
+                                    type_name,
+                                    &row.id,
+                                    &table.use_id,
+                                    &table.table,
+                                );
                                 match answers.get(&sub_read) {
                                     Some(StoreAnswer::SubRows(sub_rows)) => {
                                         entry
@@ -1357,12 +1363,13 @@ impl Bridge<'_> {
                         });
                         continue;
                     };
+                    let patch = write.patch_over(&before.data);
                     let data = match self.own.filter(|_| !own.is_empty()) {
-                        Some(hold) => match hold(&type_name, Some(&before.data), own) {
+                        Some(hold) => match hold(&type_name, Some(&before.data), &patch) {
                             Ok(data) => data,
                             Err(refusal) => return Ran::Refused(refusal),
                         },
-                        None => merge_patch(&before.data, own),
+                        None => merge_patch(&before.data, &patch),
                     };
                     let owned = set_owned(&before.owned, owned);
                     let after = StoredRow {
@@ -1424,12 +1431,13 @@ impl Bridge<'_> {
                     // A row the store keeps no more moves the command, by
                     // the fence.
                     let before = found.map(unstamped).unwrap_or_default();
+                    let patch = write.patch_over(&before.data);
                     let data = match self.own.filter(|_| !own.is_empty()) {
-                        Some(hold) => match hold(&type_name, Some(&before.data), own) {
+                        Some(hold) => match hold(&type_name, Some(&before.data), &patch) {
                             Ok(data) => data,
                             Err(refusal) => return Ran::Refused(refusal),
                         },
-                        None => merge_patch(&before.data, own),
+                        None => merge_patch(&before.data, &patch),
                     };
                     let after = StoredRow {
                         id: id.clone(),

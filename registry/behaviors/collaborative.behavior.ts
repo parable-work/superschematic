@@ -485,7 +485,7 @@ export abstract class Collaborative<C extends CollaborativeConfig> {
   /**
    * Delivered to open streams on the row after an update of its draft
    * commits, whoever made it (applyUpdate, editDocument, annotate, a write of
-   * the row's own RichText field), carrying the sequence number, author,
+   * the row's own collaborative fields), carrying the sequence number, author,
    * inline update (when small), and pending validation state.
    * @signal operation
    */

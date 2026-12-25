@@ -679,6 +679,16 @@
               "level": "read"
             },
             {
+              "name": "nameRevision",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true,
+              "level": "edit"
+            },
+            {
               "name": "propose",
               "writes": true,
               "level": "comment"
@@ -734,6 +744,50 @@
                   "name": "proposal",
                   "field": "proposal",
                   "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
                   "type": "Generic.Int64"
                 }
               ]
@@ -852,11 +906,13 @@
             "relation": {
               "name": "folder",
               "type": "Folder"
-            }
+            },
+            "unrestored": true
           },
           {
             "name": "title",
-            "type": "string"
+            "type": "string",
+            "required": true
           },
           {
             "name": "body",
@@ -864,43 +920,53 @@
           },
           {
             "name": "audience",
-            "type": "string"
+            "type": "string",
+            "unrestored": true
           },
           {
             "name": "audienceNamed",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "unrestored": true
           },
           {
             "name": "agentAccess",
-            "type": "string"
+            "type": "string",
+            "unrestored": true
           },
           {
             "name": "effectiveAudience",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "unrestored": true
           },
           {
             "name": "effectiveAgents",
-            "type": "string"
+            "type": "string",
+            "unrestored": true
           },
           {
             "name": "audienceEveryone",
-            "type": "string"
+            "type": "string",
+            "unrestored": true
           },
           {
             "name": "audienceComment",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "unrestored": true
           },
           {
             "name": "effectiveComment",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "unrestored": true
           },
           {
             "name": "audienceEdit",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "unrestored": true
           },
           {
             "name": "effectiveEdit",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "unrestored": true
           }
         ]
       }
