@@ -1,7 +1,15 @@
 import { Identity } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { Authenticated, HttpMethod, auth, behaviorOperations, rest, source, tableOperation } from "@superschematic/api";
-import { Page } from "@schemas/fixture-pl-ts-written-db";
+import { Authenticated, HttpMethod, auth, behaviorOperations, rest, shareLinkOperations, source, tableOperation, worker } from "@superschematic/api";
+import { envVars, providers } from "@superschematic/schema-config";
+import { NoticeWork, Page, PageMentions } from "@schemas/fixture-pl-ts-written-db";
+
+// The notifier's channel.
+@envVars
+@providers({ CHANNEL: "channel" })
+export abstract class WrittenConfig {
+  CHANNEL: Nullable<string>;
+}
 
 @source(Page)
 export abstract class PageView {
@@ -34,3 +42,15 @@ export class Pages extends Authenticated {
 @behaviorOperations(Page)
 @auth
 export abstract class PageActions {}
+
+@shareLinkOperations(Page)
+@auth
+export abstract class PageLinks {}
+
+// Whom a page mentions, and the notices of it, which the generated workers
+// hand the notifier.
+@worker({ queue: PageMentions })
+export abstract class TellMentioned {}
+
+@worker({ queue: NoticeWork })
+export abstract class SendNotices {}

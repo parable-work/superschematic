@@ -1,0 +1,22 @@
+# fixture-pl-ts-written-api and its two workers on the local target: a server
+# that resolves share links (#1360), and workers that tell the people a page
+# mentions (#1348).
+kind: Stack
+types:
+  Written:
+    name: Written
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-pl-ts-written-api, kind: API }
+      expose:
+        - service: { name: fixture-pl-ts-written-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local
+      settings:
+        - of: { service: { name: fixture-pl-ts-written-api, kind: API } }
+          env:
+            CHANNEL: { value: ts-tasks-channel }

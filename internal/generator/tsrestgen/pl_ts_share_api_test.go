@@ -59,19 +59,30 @@ func plTsShareFixture(t *testing.T) apiFixture {
 	}}
 }
 
+// plTsDatabase is the dialect of a database the runtime tests open, and what
+// tells them to open it: d1 is SQLite over a binding that runs no
+// transaction, as a Worker's does.
+func plTsDatabase(database string) (dialect string, env []string) {
+	if database == "d1" {
+		return "sqlite", []string{"SQLITE_BINDING=d1"}
+	}
+	return database, nil
+}
+
 // TestPlTsShareAPI serves plTsShareAPI's generated router under bun over the
-// generated repositories, on both dialects, in two tenants: what a link
+// generated repositories, on both dialects and D1, in two tenants: what a link
 // alone reaches, what each link and credential is answered with, and who may
 // share a page, invite to it and list whom it mentions (#1360, #1348).
 func TestPlTsShareAPI(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
+	for _, database := range []string{"sqlite", "d1", "postgres"} {
+		t.Run(database, func(t *testing.T) {
+			dialect, env := plTsDatabase(database)
 			plTsDialect(t, dialect)
 			fixture := plTsShareFixture(t)
 			fixture.sqlite = dialect == "sqlite"
 			tree := materializeAPI(t, fixture)
 			tree.typeCheck(t)
-			plTsRun(t, tree, "pl_ts_share_api_runtime.test.ts", 10, plTsCreateSQL(t, fixture, tree, plTsShareDB, dialect)...)
+			plTsRun(t, tree, "pl_ts_share_api_runtime.test.ts", 10, append(plTsCreateSQL(t, fixture, tree, plTsShareDB, dialect), env...)...)
 		})
 	}
 }
@@ -109,17 +120,18 @@ func plTsWrittenFixture(t *testing.T) apiFixture {
 	}}
 }
 
-// TestPlTsWrittenPages serves the drafts of pages under bun on both dialects:
+// TestPlTsWrittenPages serves the drafts of pages under bun on both dialects and D1:
 // what a link alone and a guest reach of them (#1360), and whom an edit
 // mentions that may not read the page, which its writer is told (#1348).
 func TestPlTsWrittenPages(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
+	for _, database := range []string{"sqlite", "d1", "postgres"} {
+		t.Run(database, func(t *testing.T) {
+			dialect, env := plTsDatabase(database)
 			plTsDialect(t, dialect)
 			fixture := plTsWrittenFixture(t)
 			fixture.sqlite = dialect == "sqlite"
 			tree := materializeAPI(t, fixture)
-			plTsRun(t, tree, "pl_ts_written_runtime.test.ts", 5, plTsCreateSQL(t, fixture, tree, "fixture-pl-ts-written-db", dialect)...)
+			plTsRun(t, tree, "pl_ts_written_runtime.test.ts", 5, append(plTsCreateSQL(t, fixture, tree, "fixture-pl-ts-written-db", dialect), env...)...)
 		})
 	}
 }

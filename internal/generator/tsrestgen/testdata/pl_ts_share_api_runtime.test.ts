@@ -156,7 +156,10 @@ beforeAll(async () => {
     file.exec(seed);
     file.close();
     const { openSqlite } = await import('@superschematic/http-runtime/sqlite');
-    const db = openSqlite(sqliteFile!);
+    const opened = openSqlite(sqliteFile!);
+    // A D1 binding: the same statements, and no BEGIN for a transaction.
+    const d1 = { prepare: (sql: string) => opened.prepare(sql), batch: (statements: any) => opened.batch(statements), exec: (sql: string) => opened.exec(sql), close: () => opened.close() };
+    const db: any = process.env.SQLITE_BINDING === 'd1' ? d1 : opened;
     sqlite = db;
     orm = (await import('@schemas/fixture-share-db-types/orm/sqlite')).createOrm(db);
   } else {
