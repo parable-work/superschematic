@@ -624,6 +624,7 @@ describe('@searchable post-write wakes (#604)', () => {
       repository: () => ({
         getManyByIds: async ids => new Map(ids.map(id => [id, { id }])),
       }),
+      requireWrite: async () => {},
       transaction: async fn => fn(host),
       actingUser: () => 'u1',
       sees: () => 'all',

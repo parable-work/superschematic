@@ -151,6 +151,10 @@ pub trait RowHost {
     /// Whether the row of the table type `table` whose key, in its wire
     /// form, is `key` is live and the reader sees it.
     fn sees(&self, table: &str, key: &str) -> impl Future<Output = Result<bool, Error>>;
+    /// Refuses a write of the row of the table type `table` whose key, in
+    /// its wire form, is `key`, a row the reader sees, when the reader may
+    /// not write it, as an update of the row is refused.
+    fn require_write(&self, table: &str, key: &str) -> impl Future<Output = Result<(), Error>>;
     /// Told that the ready files of the table type `table` changed.
     fn files_changed(&self, _table: &str) {}
     /// The acting user the writes record.
@@ -418,6 +422,15 @@ impl<H: RowHost> Host<H> {
         )))
     }
 
+    /// [`Self::must_see`], and the refusal of an update of the row unless
+    /// the reader may write it: a row's references and its files are the
+    /// row's own, so a change of them is a write of the row.
+    async fn must_write(&self, row: &RowRef, uuid: bool) -> Result<(), Error> {
+        self.must_see(row, uuid).await?;
+        let key = wire_key(uuid, &db_key(uuid, &row.key)?);
+        self.inner.require_write(&row.table, &key).await
+    }
+
     /// The acting user the writes record, hyphenated, or null.
     fn user(&self) -> Value {
         self.inner
@@ -550,7 +563,7 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         self.host.transaction("references().add")?;
         let h = &self.host;
         let columns = self.columns();
-        h.must_see(from, holder.uuid).await?;
+        h.must_write(from, holder.uuid).await?;
         h.must_see(to, target.uuid).await?;
         h.lock(&format!("references:{}:{from_key}", holder.table))
             .await?;
@@ -661,7 +674,7 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         let target = self.target(&to.table)?;
         let from_key = db_key(holder.uuid, &from.key)?;
         let to_key = db_key(target.uuid, &to.key)?;
-        self.host.must_see(from, holder.uuid).await?;
+        self.host.must_write(from, holder.uuid).await?;
         let tenant_id = self
             .host
             .require_tenant(&from.table, holder.tenant_scoped, false)?;
@@ -1235,6 +1248,21 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         Ok((holder, found))
     }
 
+    /// [`Self::read`] for a change of the file, which needs its reader to
+    /// be able to write its row.
+    async fn read_to_write(
+        &self,
+        file: &FileRef,
+        lock_row: &str,
+    ) -> Result<(&'d AttachmentsHolder, Attachment), Error> {
+        let (holder, found) = self.read(file, lock_row).await?;
+        self.host
+            .inner
+            .require_write(&file.table, &found.key)
+            .await?;
+        Ok((holder, found))
+    }
+
     /// Holds one more file of `size` to the row's bounds, under the row's
     /// lock: the declaration's media types and bounds.
     async fn admit(
@@ -1363,7 +1391,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         let now = SystemTime::now();
         let expires_at = now + Duration::from_secs(seconds);
         let row_key = db_key(holder.uuid, &to.key)?;
-        self.host.must_see(to, holder.uuid).await?;
+        self.host.must_write(to, holder.uuid).await?;
         self.admit(holder, to, &input.media_type, input.size)
             .await?;
         if content_addressed {
@@ -1564,7 +1592,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         &self,
         file: &FileRef,
     ) -> Result<(&'d AttachmentsHolder, Attachment), Error> {
-        let (holder, found) = self.read(file, "").await?;
+        let (holder, found) = self.read_to_write(file, "").await?;
         if found.state != FileState::Pending {
             return Err(refused(
                 "not_pending",
@@ -2029,7 +2057,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                 "a caption is a string of at most 2000 characters, or null",
             ));
         }
-        let (holder, found) = self.read(file, "").await?;
+        let (holder, found) = self.read_to_write(file, "").await?;
         let tenant_id = self
             .host
             .require_tenant(&file.table, holder.tenant_scoped, false)?;
@@ -2060,7 +2088,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
 
     /// Removes a file from its row, which releases its object.
     pub async fn detach(&self, file: &FileRef) -> Result<(), Error> {
-        let (holder, found) = self.read(file, "").await?;
+        let (holder, found) = self.read_to_write(file, "").await?;
         let tenant_id = self
             .host
             .require_tenant(&file.table, holder.tenant_scoped, false)?;
@@ -2092,7 +2120,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         let to = self.holder(&input.to.table)?;
         self.host.transaction("attachments().file")?;
         let sql = self.host.sql();
-        let (from, found) = self.read(&input.file, sql.for_share()).await?;
+        let (from, found) = self.read_to_write(&input.file, sql.for_share()).await?;
         if found.state == FileState::Processing {
             return Err(refused_status(
                 "attachment_processing",
@@ -2108,7 +2136,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                 Value::Null,
             ));
         }
-        self.host.must_see(&input.to, to.uuid).await?;
+        self.host.must_write(&input.to, to.uuid).await?;
         self.admit(to, &input.to, &found.media_type, found.size)
             .await?;
         self.host

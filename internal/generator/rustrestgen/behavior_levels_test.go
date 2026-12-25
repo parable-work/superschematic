@@ -58,6 +58,7 @@ func TestTheBehaviorOperationsOfATableWithLevelsAskTheirLevel(t *testing.T) {
 	deps.Database = audienceLevelsFixture.db
 	deps.DatabaseTypesCrate = "schemas-fixture-audience-levels-db-types"
 	deps.DatabaseTypesPath = "../../types/rust/" + audienceLevelsFixture.db
+	deps.Buckets = []DepsBucket{rowFeaturesBucket}
 	rustfmt, fmtErr := exec.LookPath("rustfmt")
 	for _, sqlite := range []bool{false, true} {
 		for _, hasTenancy := range []bool{false, true} {

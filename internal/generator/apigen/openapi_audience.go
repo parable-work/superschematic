@@ -9,9 +9,10 @@ import (
 
 // addAudienceErrorResponses adds to responses the 403 an operation answers
 // a caller who reads a row and lacks the level it needs on it (#1324): an
-// operation that writes a table whose @audience lists levels, or a
-// behavior's operation on a row of one that needs more than read. The
-// problem's code is forbidden, and its details name the level.
+// operation that writes a table whose @audience lists levels, a behavior's
+// operation on a row of one that needs more than read, or a change of the
+// references or the files of a row of one. The problem's code is forbidden,
+// and its details name the level.
 func addAudienceErrorResponses(responses map[string]interface{}, endpoint EndpointInfo, schema *ir.Schema, dependencies map[string]*ir.Schema) {
 	var table *ir.TypeDef
 	switch {
@@ -23,6 +24,9 @@ func addAudienceErrorResponses(responses map[string]interface{}, endpoint Endpoi
 		table = databaseType(op.Database, op.Type, schema, dependencies)
 	case endpoint.TableOperation() != nil && !strings.EqualFold(endpoint.Method, "GET"):
 		op := endpoint.TableOperation()
+		table = databaseType(op.Database, op.Type, schema, dependencies)
+	case endpoint.RowFeatureOperation() != nil && !strings.EqualFold(endpoint.Method, "GET"):
+		op := endpoint.RowFeatureOperation()
 		table = databaseType(op.Database, op.Type, schema, dependencies)
 	}
 	if table == nil || table.Audience == nil || len(table.Audience.Levels) == 0 {

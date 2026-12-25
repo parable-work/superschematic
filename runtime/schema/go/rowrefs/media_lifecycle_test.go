@@ -254,6 +254,8 @@ func (h *mediaAttachHost) Transaction(ctx context.Context, fn func(Host) error) 
 	return fn(h)
 }
 
+func (h *mediaAttachHost) RequireWrite(context.Context, string, string) error { return nil }
+
 func (h *mediaAttachHost) Visible(_ context.Context, table string, keys []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, k := range keys {

@@ -126,6 +126,7 @@ async function sqliteAttachmentHost(visibleRows: ReadonlySet<string>) {
         },
       };
     },
+    requireWrite: async () => {},
     async transaction(fn) {
       return fn(host);
     },

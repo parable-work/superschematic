@@ -16,6 +16,7 @@ mod store;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use api::runtime::bucket::{Bucket, InMemoryBucket, PutOptions};
 use api::runtime::orm::{Error, Values};
 use api::runtime::{bearer_token, covers, ActingFor, ApiError, Authenticator, Principal, PrincipalKind};
 use api::{build_router, Handlers};
@@ -124,6 +125,7 @@ impl Answer {
 
 struct App {
     router: Router,
+    bucket: Arc<InMemoryBucket>,
     store: Store,
 }
 
@@ -226,6 +228,77 @@ fn needs(result: Result<Value, Error>) -> &'static str {
     }
 }
 
+/// The SHA-256 of no bytes, which every file here holds.
+const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// References and files are a row's own: a caller who reads it reads them,
+/// and one who may write it changes them.
+async fn references_and_files(app: &App, folder: &str) {
+    let (owner, reader, commenter, editor, stranger) = (uuid(0xa1), uuid(0xa2), uuid(0xa3), uuid(0xa4), uuid(0xa5));
+    let document = app.document(&owner, folder, "With files").await;
+    let other = app.document(&owner, folder, "Referred to").await;
+    let own = key(&app.post("documents", &reader, json!({"title": "Its own", "audience": "private"})).await);
+    let to = |key: &str| json!({"table": "Document", "key": key});
+    let begin = json!({"name": "notes.txt", "mediaType": "text/plain", "size": 0, "sha256": EMPTY});
+    // A file begun on a row, its bytes in the bucket as its upload leaves
+    // them.
+    let upload = |row: String, as_: String| {
+        let begin = begin.clone();
+        async move {
+            let begun = app.post(&format!("document/{row}/files"), &as_, begin).await;
+            let name = begun["attachment"]["objectKey"].as_str().unwrap();
+            app.bucket.put(name, "".into(), PutOptions::default()).await.unwrap();
+            format!("document/{row}/files/{}", key(&begun["attachment"]))
+        }
+    };
+    let at = format!("document/{document}");
+    let (references, files) = (format!("{at}/references"), format!("{at}/files"));
+    let file = upload(document.clone(), editor.clone()).await;
+    app.ok(Method::POST, &format!("{file}/complete"), &editor, None).await;
+    let pending = upload(document.clone(), editor.clone()).await;
+    app.post(&references, &editor, json!({"to": to(&other)})).await;
+    let writes = [
+        (Method::POST, references.clone(), Some(json!({"to": to(&other), "role": "about"}))),
+        (Method::POST, format!("{references}/remove"), Some(json!({"to": to(&other)}))),
+        (Method::POST, files.clone(), Some(begin.clone())),
+        (Method::POST, format!("{pending}/complete"), None),
+        (Method::PATCH, format!("{file}/caption"), Some(json!({"caption": "Mine"}))),
+        (Method::POST, format!("{file}/file"), Some(json!({"to": to(&own)}))),
+        (Method::POST, format!("{file}/file"), Some(json!({"to": to(&own), "move": true}))),
+        (Method::DELETE, file.clone(), None),
+    ];
+    for as_ in [&reader, &commenter] {
+        for held in [&references, &files] {
+            assert_eq!(app.ok(Method::GET, held, as_, None).await.as_array().unwrap().len(), 1, "{held}");
+        }
+        app.ok(Method::GET, &file, as_, None).await;
+        for (method, path, body) in &writes {
+            assert_eq!(app.refused(method.clone(), path, as_, body.clone()).await, lacks("edit"), "{method} {path} {body:?}");
+        }
+    }
+    for (method, path, body) in &writes {
+        assert_eq!(app.refused(method.clone(), path, &stranger, body.clone()).await, absent(), "{method} {path} {body:?}");
+    }
+    // A row its caller may write points at one it reads, and files nothing
+    // onto it.
+    app.post(&format!("document/{own}/references"), &reader, json!({"to": to(&document)})).await;
+    let mine = upload(own.clone(), reader.clone()).await;
+    app.ok(Method::POST, &format!("{mine}/complete"), &reader, None).await;
+    app.post_lacks("edit", &format!("{mine}/file"), &reader, json!({"to": to(&document)})).await;
+    // An agent run writes no more than the row lets one.
+    app.system(Act::Update("Document", document.clone(), values(json!({"agentAccess": "readOnly"})))).await;
+    let caption = format!("{file}/caption");
+    app.patch_lacks("edit", &caption, &format!("agent={}/{editor}", uuid(0xb1)), json!({"caption": "Mine"})).await;
+    assert_eq!(app.ok(Method::GET, &references, &editor, None).await.as_array().unwrap().len(), 1);
+    let held = app.ok(Method::GET, &files, &editor, None).await;
+    assert_eq!((held.as_array().unwrap().len(), &held[0]["caption"]), (1, &Value::Null));
+    assert_eq!(app.patch(&caption, &editor, json!({"caption": "Theirs"})).await["caption"], "Theirs");
+    app.ok(Method::POST, &format!("{pending}/complete"), &editor, None).await;
+    app.post(&format!("{file}/file"), &editor, json!({"to": to(&other)})).await;
+    app.post(&format!("{references}/remove"), &editor, json!({"to": to(&other)})).await;
+    app.ok(Method::DELETE, &file, &editor, None).await;
+}
+
 fn case(name: &str) {
     println!("case: {name}");
 }
@@ -308,9 +381,12 @@ async fn parity(app: &App) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn levels() {
     let store = Store::open().await;
-    let router = |root: bool| build_router(store.implementations(Handlers { authenticator: Arc::new(Callers { root }) }));
+    let bucket = Arc::new(InMemoryBucket::new("reference-files"));
+    let router = |root: bool| {
+        build_router(store.implementations(Handlers { authenticator: Arc::new(Callers { root }) }, bucket.clone()))
+    };
     let (router, own) = (router(false), router(true));
-    let app = App { router, store };
+    let app = App { router, bucket: bucket.clone(), store };
     let (owner, reader, commenter, editor, stranger, run) =
         (uuid(0xa1), uuid(0xa2), uuid(0xa3), uuid(0xa4), uuid(0xa5), uuid(0xb1));
     // A key no row holds.
@@ -508,6 +584,9 @@ async fn levels() {
     app.post_lacks("comment", &act(&document, "comments/post"), &for_editor, json!({"body": "Again"})).await;
     case("an agent run holds the level of whom it acts for, and reads alone where the row says so");
 
+    references_and_files(&app, &folder).await;
+    case("a reader reads the row's references and files, and an editor changes them");
+
     let sheet = json!({"owner": owner, "title": "Sheet", "audience": "named", "audienceNamed": [reader], "audienceEdit": [editor]});
     let sheet = key(&app.store.run(Who::User(&owner), Act::Create("Sheet", values(sheet))).await.unwrap());
     let update = |change: Value| Act::Update("Sheet", sheet.clone(), values(change));
@@ -542,7 +621,7 @@ async fn levels() {
 
     // Under an authenticator whose rule is the project's own, that rule
     // says who holds the permission to share.
-    let app = App { router: own, store: app.store };
+    let app = App { router: own, bucket, store: app.store };
     let document = app.document(&owner, &folder, "Matched").await;
     let propose = act(&document, "revisions/propose");
     let wide = json!({"patch": {"audience": "everyone"}});

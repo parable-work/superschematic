@@ -126,7 +126,9 @@ pub(super) fn needs(refusal: &Refusal) -> Option<&str> {
 pub fn answers_as_a_compiled_server(open: Open<'_>, binaries: &Binaries) {
     let table: Value = serde_json::from_str(PARITY).expect("the table");
     let clock = Clock::now();
-    let mut runtime = host(open, binaries, &clock);
+    // The fixture's documents keep files.
+    let mut runtime =
+        host(open, binaries, &clock).with_bucket(super::bucket::MemoryBucket::shared());
     runtime
         .publish(&Publish::of(vec![fixture(
             binaries,

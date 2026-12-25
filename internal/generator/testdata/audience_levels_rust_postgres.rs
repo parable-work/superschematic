@@ -1,12 +1,14 @@
 //! The store of tests/levels.rs on Postgres: a schema of the test's own at
 //! LEVELS_TEST_DATABASE_URL, holding fixture-audience-levels-db's tables.
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use api::database_types::orm::postgres::Repositories;
 use api::runtime::orm::postgres::{deadpool_postgres, tokio_postgres};
 use api::runtime::orm::{AccessCaller, Caller, Error, FindOptions, WriteOptions};
 use api::runtime::postgres::Pool;
+use api::runtime::bucket::InMemoryBucket;
 use api::runtime::Principal;
 use api::{Handlers, Implementations};
 use serde_json::{json, Value};
@@ -46,8 +48,8 @@ impl Store {
         client.batch_execute(&format!("DROP SCHEMA {} CASCADE", self.schema)).await.unwrap();
     }
 
-    pub fn implementations(&self, handlers: Handlers) -> Implementations {
-        Implementations::new(handlers, self.pool.clone())
+    pub fn implementations(&self, handlers: Handlers, bucket: Arc<InMemoryBucket>) -> Implementations {
+        Implementations::new(handlers, self.pool.clone(), bucket)
     }
 
     /// Runs `act` in a transaction as `who`, which commits when it answers

@@ -33,6 +33,7 @@ var audienceLevelsGoCases = []string{
 	"a create under a row, and a move there, needs its caller to be able to write that row",
 	"a proposal asks for what its fields would ask of an update",
 	"an agent run holds the level of whom it acts for, and reads alone where the row says so",
+	"a reader reads the row's references and files, and an editor changes them",
 	"a table with read and edit alone asks edit for a comment, and keeps its owner to its owner",
 	"a row whose later level is not resolved stays with those who read it",
 	"the repositories hold a create and an update of many rows to the rows they go under",
@@ -378,6 +379,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
@@ -538,6 +540,22 @@ func needs(t *testing.T, err error) string {
 	return refused.Needs
 }
 
+// empty is the SHA-256 of no bytes, which every file here holds.
+const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// files is a bucket that holds an empty object of every name.
+type files struct{}
+
+func (files) SignedURL(_ context.Context, name, _ string, _ time.Duration, _ string) (string, error) {
+	return "https://files.example.com/" + name, nil
+}
+
+func (files) Open(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(nil)), nil
+}
+
+func (files) Delete(context.Context, string) error { return nil }
+
 func p[T any](value T) *T { return &value }
 
 func ids(list ...dbtypes.IdentityUUID) *[]dbtypes.IdentityUUID { return &list }
@@ -546,7 +564,7 @@ func TestLevels(t *testing.T) {
 	db, unresolve := openDatabase(t)
 	router := chi.NewRouter()
 	router.Use(callers)
-	if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: zap.NewNop()}); err != nil {
+	if err := api.RegisterRoutes(router, api.Config{DB: db, Attachments: files{}, Logger: zap.NewNop()}); err != nil {
 		t.Fatal(err)
 	}
 	listening := httptest.NewServer(router)
@@ -766,6 +784,78 @@ func TestLevels(t *testing.T) {
 		s.ok(t, "GET", at(document), forEditor, nil)
 		s.lacks(t, "edit", "PATCH", at(document), forEditor, object{"title": "Again"})
 		s.lacks(t, "comment", "POST", act(document, "comments/post"), forEditor, object{"body": "Again"})
+	})
+
+	t.Run("a reader reads the row's references and files, and an editor changes them", func(t *testing.T) {
+		document, other := newDocument(t, "With files"), newDocument(t, "Referred to")
+		own := s.ok(t, "POST", "documents", reader, object{"title": "Its own", "audience": "private"})
+		row := func(document object) string { return "document/" + document["id"].(string) }
+		to := func(document object) object { return object{"table": "Document", "key": document["id"]} }
+		begin := object{"name": "notes.txt", "mediaType": "text/plain", "size": 0, "sha256": empty}
+		upload := func(document object, as string) string {
+			t.Helper()
+			return s.ok(t, "POST", row(document)+"/files", as, begin)["attachment"].(object)["id"].(string)
+		}
+		listed := func(path, as string) []any {
+			t.Helper()
+			got := s.call(t, "GET", path, as, nil)
+			list, _ := got.body["data"].([]any)
+			if got.status != http.StatusOK || len(list) != 1 {
+				t.Errorf("GET %s as %s: %d %v, want one", path, as, got.status, got.body)
+			}
+			return list
+		}
+		file := upload(document, editor)
+		held := row(document) + "/files/" + file
+		s.ok(t, "POST", held+"/complete", editor, nil)
+		pending := row(document) + "/files/" + upload(document, editor)
+		s.ok(t, "POST", row(document)+"/references", editor, object{"to": to(other)})
+		writes := []struct {
+			method, path string
+			body         any
+		}{
+			{"POST", row(document) + "/references", object{"to": to(other), "role": "about"}},
+			{"POST", row(document) + "/references/remove", object{"to": to(other)}},
+			{"POST", row(document) + "/files", begin},
+			{"POST", pending + "/complete", nil},
+			{"PATCH", held + "/caption", object{"caption": "Mine"}},
+			{"POST", held + "/file", object{"to": to(own)}},
+			{"POST", held + "/file", object{"to": to(own), "move": true}},
+			{"DELETE", held, nil},
+		}
+		for _, as := range []string{reader, commenter} {
+			listed(row(document)+"/references", as)
+			listed(row(document)+"/files", as)
+			s.ok(t, "GET", held, as, nil)
+			for _, write := range writes {
+				s.lacks(t, "edit", write.method, write.path, as, write.body)
+			}
+		}
+		for _, write := range writes {
+			s.absent(t, write.method, write.path, stranger, write.body)
+		}
+		// A row its caller may write points at one it reads, and files
+		// nothing onto it.
+		s.ok(t, "POST", row(own)+"/references", reader, object{"to": to(document)})
+		mine := row(own) + "/files/" + upload(own, reader)
+		s.ok(t, "POST", mine+"/complete", reader, nil)
+		s.lacks(t, "edit", "POST", mine+"/file", reader, object{"to": to(document)})
+		// An agent run writes no more than the row lets one.
+		setDocument(t, document, &orm.DocumentUpdate{AgentAccess: p("readOnly")})
+		s.lacks(t, "edit", "PATCH", held+"/caption", "agent="+runID+"/"+editor, object{"caption": "Mine"})
+		listed(row(document)+"/references", editor)
+		if list := listed(row(document)+"/files", editor); len(list) == 1 {
+			if caption := list[0].(object)["caption"]; caption != nil && caption != "" {
+				t.Errorf("the file's caption is %v, want none", caption)
+			}
+		}
+		is(t, "an editor's caption", s.ok(t, "PATCH", held+"/caption", editor, object{"caption": "Theirs"})["caption"], "Theirs")
+		s.ok(t, "POST", pending+"/complete", editor, nil)
+		s.ok(t, "POST", held+"/file", editor, object{"to": to(other)})
+		s.ok(t, "POST", row(document)+"/references/remove", editor, object{"to": to(other)})
+		if got := s.call(t, "DELETE", held, editor, nil); got.status != http.StatusOK {
+			t.Errorf("an editor's removal: %d %v", got.status, got.body)
+		}
 	})
 
 	t.Run("a table with read and edit alone asks edit for a comment, and keeps its owner to its owner", func(t *testing.T) {

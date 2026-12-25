@@ -59,6 +59,8 @@ func (h *tenantRecordingHost) Transaction(_ context.Context, fn func(Host) error
 	return fn(h)
 }
 
+func (h *tenantRecordingHost) RequireWrite(context.Context, string, string) error { return nil }
+
 func (h *tenantRecordingHost) Visible(_ context.Context, _ string, keys []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {

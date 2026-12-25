@@ -82,6 +82,8 @@ func (h *wakeTestHost) Transaction(_ context.Context, fn func(Host) error) error
 	return fn(h)
 }
 
+func (h *wakeTestHost) RequireWrite(context.Context, string, string) error { return nil }
+
 func (h *wakeTestHost) Visible(_ context.Context, _ string, keys []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {

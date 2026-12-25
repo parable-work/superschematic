@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { Hono } from 'hono';
 import type { Principal, RequestContext } from '@superschematic/http-runtime';
+import type { Bucket } from '@superschematic/http-runtime/bucket';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { createOrm } from '@schemas/fixture-audience-levels-db-types/orm';
 import { parseIdentityUUID } from 'superscalar/scalars';
@@ -99,6 +100,22 @@ const said = ({ status, body }: Answer) => JSON.stringify({ status, ...body, req
 const lacks = (needs: string) => ({ status: 403, code: 'forbidden', needs });
 const absent = { status: 404, code: 'not_found' };
 
+/** The SHA-256 of no bytes, which every file here holds. */
+const EMPTY = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/** A bucket that holds an empty object of every name. */
+const attachmentsBucket: Bucket = {
+  name: 'reference-files',
+  put: async () => {
+    throw new Error('no case puts an object');
+  },
+  head: async name => ({ name, size: 0 }),
+  get: async name => ({ object: { name, size: 0 }, body: new Blob([]).stream() }) as never,
+  delete: async () => {},
+  list: async () => ({ objects: [] }) as never,
+  signedUrl: async name => `https://files.example.com/${name}`,
+};
+
 const titles = async (as: string): Promise<string[]> => (await ok('GET', 'documents?limit=100', as)).items.map((row: any) => row.title).sort();
 
 /** The folder every case shares, whose documents inherit what it holds: a reader, a commenter and an editor. */
@@ -130,7 +147,7 @@ beforeAll(async () => {
     orm = createOrm(pool);
   }
   app = new Hono();
-  app.route('/', buildRouter({}, { authenticate: callers, orm }));
+  app.route('/', buildRouter({}, { authenticate: callers, orm, attachmentsBucket }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
   folder = await ok('POST', 'folders', OWNER, { name: 'Shared', audience: 'named', audienceNamed: [READER], audienceComment: [COMMENTER], audienceEdit: [EDITOR] });
@@ -313,6 +330,55 @@ describe('the levels of fixture-audience-levels-api', () => {
     await ok('GET', `documents/${document.id}`, forEditor);
     expect(await refused('PATCH', `documents/${document.id}`, forEditor, { title: 'Again' })).toEqual(lacks('edit'));
     expect(await refused('POST', act(document, 'comments/post'), forEditor, { body: 'Again' })).toEqual(lacks('comment'));
+  });
+
+  test("a reader reads the row's references and files, and an editor changes them", async () => {
+    const document = await newDocument('With files');
+    const other = await newDocument('Referred to');
+    const own = await ok('POST', 'documents', READER, { title: 'Its own', audience: 'private' });
+    const at = `document/${document.id}`;
+    const to = (row: any) => ({ table: 'Document', key: row.id });
+    const begin = { name: 'notes.txt', mediaType: 'text/plain', size: 0, sha256: EMPTY };
+    const upload = async (row: any, as: string) => (await ok('POST', `document/${row.id}/files`, as, begin)).attachment.id;
+    const file = await upload(document, EDITOR);
+    await ok('POST', `${at}/files/${file}/complete`, EDITOR);
+    const pending = await upload(document, EDITOR);
+    await ok('POST', `${at}/references`, EDITOR, { to: to(other) });
+    const writes: [string, string, unknown?][] = [
+      ['POST', `${at}/references`, { to: to(other), role: 'about' }],
+      ['POST', `${at}/references/remove`, { to: to(other) }],
+      ['POST', `${at}/files`, begin],
+      ['POST', `${at}/files/${pending}/complete`],
+      ['PATCH', `${at}/files/${file}/caption`, { caption: 'Mine' }],
+      ['POST', `${at}/files/${file}/file`, { to: to(own) }],
+      ['POST', `${at}/files/${file}/file`, { to: to(own), move: true }],
+      ['DELETE', `${at}/files/${file}`],
+    ];
+    for (const as of [READER, COMMENTER]) {
+      expect(await ok('GET', `${at}/references`, as)).toHaveLength(1);
+      expect(await ok('GET', `${at}/files`, as)).toHaveLength(1);
+      expect((await ok('GET', `${at}/files/${file}`, as)).attachment.id).toBe(file);
+      for (const [method, path, body] of writes) {
+        expect([method, path, await refused(method, path, as, body)]).toEqual([method, path, lacks('edit')]);
+      }
+    }
+    for (const [method, path, body] of writes) expect([method, path, await refused(method, path, STRANGER, body)]).toEqual([method, path, absent]);
+    // A row its caller may write points at one it reads, and files nothing
+    // onto it.
+    await ok('POST', `document/${own.id}/references`, READER, { to: to(document) });
+    const mine = await upload(own, READER);
+    await ok('POST', `document/${own.id}/files/${mine}/complete`, READER);
+    expect(await refused('POST', `document/${own.id}/files/${mine}/file`, READER, { to: to(document) })).toEqual(lacks('edit'));
+    // An agent run writes no more than the row lets one.
+    await orm.asSystem().document.updateOne(document.id, { agentAccess: 'readOnly' } as never);
+    expect(await refused('PATCH', `${at}/files/${file}/caption`, `agent=${RUN}/${EDITOR}`, { caption: 'Mine' })).toEqual(lacks('edit'));
+    expect(await ok('GET', `${at}/references`, EDITOR)).toHaveLength(1);
+    expect((await ok('GET', `${at}/files`, EDITOR)).map((held: any) => held.caption ?? null)).toEqual([null]);
+    expect((await ok('PATCH', `${at}/files/${file}/caption`, EDITOR, { caption: 'Theirs' })).caption).toBe('Theirs');
+    await ok('POST', `${at}/files/${pending}/complete`, EDITOR);
+    await ok('POST', `${at}/files/${file}/file`, EDITOR, { to: to(other) });
+    await ok('POST', `${at}/references/remove`, EDITOR, { to: to(other) });
+    await ok('DELETE', `${at}/files/${file}`, EDITOR);
   });
 
   test('a table with read and edit alone asks edit for a comment, and keeps its owner to its owner', async () => {

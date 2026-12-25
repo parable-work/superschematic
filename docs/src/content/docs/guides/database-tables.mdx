@@ -1999,6 +1999,25 @@ the same statement deleted, which its worker finds gone. Go's and
 Rust's repositories on SQLite read and write both sub-tables
 ([Go on SQLite](#go-on-sqlite); Rust's below, #611).
 
+A row's references and files are part of the row, so a change of them
+needs what an update of the row needs, on every server and in every
+language's repositories
+([Who may read a row](#who-may-read-a-row)):
+
+| What a caller does | What it needs |
+| --- | --- |
+| lists a row's references, backlinks or files, reads or downloads a file | read on the row |
+| adds or removes a reference | write on the row that holds it, and to add one, read on its target |
+| begins or completes an upload, captions a file, removes one | write on the row |
+| files a file onto another row, a copy or a move | write on the row it is of and on the row it goes to |
+
+On a table whose `@audience` lists `levels`, write is the last of them. A
+caller who reads the row and lacks it is refused as an update of the row
+is: `AccessRefusedError` in TypeScript, `Error::AccessRefused` in Rust and
+`*AccessRefusedError` in Go, each naming the level. A row the caller does
+not read is not there. The system actor, and work outside any operation,
+write every row.
+
 [Runtime mode](/superschematic/guides/runtime-mode/#references-and-files)
 serves both over the types it publishes, as routes and requests, with the
 files in the bucket its host passes in.

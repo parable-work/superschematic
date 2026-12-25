@@ -11,17 +11,22 @@
 //! repositories, which apply the caller's audience and grants as any read
 //! of theirs does (D156): a reference to a row the caller cannot read is
 //! left out entirely, and `referenced_by` answers only the owner of a
-//! private row how many rows it cannot see point at it. A target's delete
-//! clears the references to it, a trigger's work, whatever deletes it.
+//! private row how many rows it cannot see point at it. `add` and `remove`
+//! write the row that holds the reference, so their caller needs what an
+//! update of that row needs. A target's delete clears the references to
+//! it, a trigger's work, whatever deletes it.
 //!
 //! An attachment is a row of an `@attachments` table's sub-table: a file
 //! in a bucket. A browser uploads it straight to the bucket through a URL
 //! `begin` signs; `complete` reads the object back, hashing it as it
 //! streams, and holds it to the size and SHA-256 `begin` declared. `file`
-//! copies or moves a file onto another row, the same object. A file's
-//! delete enqueues its object's release, and `release`, which the released
-//! queue's worker calls, deletes the object once no file of any table
-//! names it. A file processor (D159) moves `pending` and `processed`.
+//! copies or moves a file onto another row, the same object. A change of a
+//! file writes its row, so `begin`, `complete`, `caption`, `detach` and
+//! `file` need what an update of that row needs, and `file` of the row it
+//! files onto too. A file's delete enqueues its object's release, and
+//! `release`, which the released queue's worker calls, deletes the object
+//! once no file of any table names it. A file processor (D159) moves
+//! `pending` and `processed`.
 //!
 //! A write that takes a lock and more than one statement (`add`, `begin`,
 //! `file`, `release`) runs in the caller's transaction, as a write through

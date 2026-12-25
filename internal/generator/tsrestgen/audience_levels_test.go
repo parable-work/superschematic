@@ -38,6 +38,7 @@ var audienceLevelsCases = []string{
 	"a proposal asks for what its fields would ask of an update",
 	"a project's own permission matcher says who holds the permission to share",
 	"an agent run holds the level of whom it acts for, and reads alone where the row says so",
+	"a reader reads the row's references and files, and an editor changes them",
 	"a table with read and edit alone asks edit for a comment, and keeps its owner to its owner",
 }
 
@@ -69,6 +70,7 @@ func audienceLevelsFixture(t *testing.T) apiFixture {
 		Dialect:              "postgres",
 		ORM:                  "FixtureAudienceLevelsDbOrm",
 		DatabaseTypesPackage: "@schemas/fixture-audience-levels-db-types",
+		Buckets:              []DepsBucket{{Service: "fixture-references-files", Field: "fixtureReferencesFiles"}},
 	}}
 }
 

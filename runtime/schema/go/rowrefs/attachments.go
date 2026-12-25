@@ -538,6 +538,19 @@ func (a *Attachments) read(ctx context.Context, h Host, file FileRef, lockRow st
 	return holder, found, nil
 }
 
+// readToWrite is read for a change of the file, which needs its reader to
+// be able to write its row.
+func (a *Attachments) readToWrite(ctx context.Context, h Host, file FileRef, lockRow string) (AttachmentsHolder, Attachment, error) {
+	holder, found, err := a.read(ctx, h, file, lockRow)
+	if err != nil {
+		return holder, Attachment{}, err
+	}
+	if err := h.RequireWrite(ctx, file.Table, found.Key); err != nil {
+		return holder, Attachment{}, err
+	}
+	return holder, found, nil
+}
+
 // admit holds one more file of size to row's bounds, under the row's
 // lock: the declaration's media types and bounds.
 func (a *Attachments) admit(ctx context.Context, h Host, holder AttachmentsHolder, row RowRef, kind string, size int64) error {
@@ -653,7 +666,7 @@ func (a *Attachments) beginUnwrapped(ctx context.Context, in BeginInput, bucket 
 		if err != nil {
 			return err
 		}
-		if err := mustSee(ctx, h, in.To); err != nil {
+		if err := mustWrite(ctx, h, in.To); err != nil {
 			return err
 		}
 		if err := a.admit(ctx, h, holder, in.To, in.MediaType, in.Size); err != nil {
@@ -824,7 +837,7 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 }
 
 func (a *Attachments) completeUnwrapped(ctx context.Context, ref FileRef, bucket Bucket, opts CompleteOptions) (Attachment, error) {
-	holder, file, err := a.read(ctx, a.host, ref, "")
+	holder, file, err := a.readToWrite(ctx, a.host, ref, "")
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -1325,7 +1338,7 @@ func (a *Attachments) Caption(ctx context.Context, ref FileRef, caption *string)
 	if caption != nil && utf8.RuneCountInString(*caption) > 2000 {
 		return Attachment{}, refuse(CodeInvalid, nil, "a caption is a string of at most 2000 characters, or null")
 	}
-	holder, file, err := a.read(ctx, a.host, ref, "")
+	holder, file, err := a.readToWrite(ctx, a.host, ref, "")
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -1360,7 +1373,7 @@ func (a *Attachments) Detach(ctx context.Context, ref FileRef) error {
 	if err := refuseLink(ctx, a.host); err != nil {
 		return err
 	}
-	holder, file, err := a.read(ctx, a.host, ref, "")
+	holder, file, err := a.readToWrite(ctx, a.host, ref, "")
 	if err != nil {
 		return err
 	}
@@ -1408,7 +1421,7 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 	var fromQueue string
 	err = a.host.Transaction(ctx, func(h Host) error {
 		w := wordsOf(h)
-		from, file, err := a.read(ctx, h, in.FileRef, w.forShare())
+		from, file, err := a.readToWrite(ctx, h, in.FileRef, w.forShare())
 		if err != nil {
 			return err
 		}
@@ -1419,7 +1432,7 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		if file.State != StateReady {
 			return refuse(CodeNotReady, nil, "file %s is still being uploaded", in.ID)
 		}
-		if err := mustSee(ctx, h, in.To); err != nil {
+		if err := mustWrite(ctx, h, in.To); err != nil {
 			return err
 		}
 		if err := a.admit(ctx, h, to, in.To, file.MediaType, file.Size); err != nil {

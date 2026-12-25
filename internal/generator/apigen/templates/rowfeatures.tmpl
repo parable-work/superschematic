@@ -183,7 +183,11 @@ func rowFeatureResult[T any](value any, err error) (T, error) {
 }
 
 // rowFeatureProblem is the problem err is: the 404 of a row or a file
-// that is not there for the caller, the 422 of a refusal of the
+// that is not there for the caller,
+{{- if .AudienceLevels }} the 403 of a change of a row's
+// references or files by a caller who reads the row and does not hold the
+// level a change of it needs (levelRefusal),
+{{- end }} the 422 of a refusal of the
 // declaration's rules with its code and details, and err itself for any
 // other.
 func rowFeatureProblem(err error) error {
@@ -202,6 +206,11 @@ func rowFeatureProblem(err error) error {
 		}
 		return problem
 	}
+{{- if .AudienceLevels }}
+	if refusal := levelRefusal(err); refusal != nil {
+		return refusal
+	}
+{{- end }}
 	if errors.Is(err, orm.ErrNotFound) {
 		message := strings.TrimPrefix(err.Error(), orm.ErrNotFound.Error()+": ")
 		return &runtimeapperror.AppError{Code: runtimeapperror.ErrCodeNotFound, ErrorCode: "not_found", Message: message, Err: err}

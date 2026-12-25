@@ -34,7 +34,10 @@
 //! details (`table_not_allowed`, `too_many`, `invalid`, `media_type`,
 //! `too_large`, `row_full`, `not_pending`, `expired`, `not_uploaded`,
 //! `mismatch`, `not_ready` and the rest), and a row or a file that is not
-//! there for the caller the 404.
+//! there for the caller the 404. A change of a row's references or files
+//! needs what an update of the row needs, and a filing of the row it files
+//! onto too: the 403 of a caller who reads the row and lacks that level
+//! names it (#1324).
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

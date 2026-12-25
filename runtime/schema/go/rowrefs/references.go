@@ -216,7 +216,7 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 		if err != nil {
 			return err
 		}
-		if err := mustSee(ctx, h, in.From); err != nil {
+		if err := mustWrite(ctx, h, in.From); err != nil {
 			return err
 		}
 		if err := mustSee(ctx, h, in.To); err != nil {
@@ -310,7 +310,7 @@ func (r *References) Remove(ctx context.Context, in RemoveInput) (int64, error) 
 		if err != nil {
 			return err
 		}
-		if err := mustSee(ctx, h, in.From); err != nil {
+		if err := mustWrite(ctx, h, in.From); err != nil {
 			return err
 		}
 		args := []any{fromKey, in.To.Table, toKey}

@@ -160,6 +160,13 @@ impl<C: CoreClient> RowHost for PgHost<'_, '_, C> {
         Ok(self.repositories.table(table)?.count(Some(&filter)).await? > 0)
     }
 
+    async fn require_write(&self, table: &str, key: &str) -> Result<(), Error> {
+        self.repositories
+            .table(table)?
+            .reach(&Value::from(key), true)
+            .await
+    }
+
     fn files_changed(&self, table: &str) {
         wake_files_search(self.repositories.definition(), table);
     }

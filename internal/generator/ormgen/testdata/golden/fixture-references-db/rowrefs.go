@@ -5,6 +5,7 @@ package orm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -25,14 +26,19 @@ across every table, through a reference or a ref block of a message of a
 table's Comments. Every read keeps to the caller of its context: a
 reference to a row the caller cannot read is left out, a target it cannot
 read is not there, and only the owner of a row whose audience is not
-everyone is told how many rows it cannot see point at it.
+everyone is told how many rows it cannot see point at it. Add and Remove
+write the row that holds the reference, so a caller needs what an update
+of that row needs.
 
 Attachments is the files of the database's rows, in a bucket: Begin signs
 the URL a browser uploads a file straight to the bucket through, Complete
 holds the bytes to what Begin declared, File files a file onto another
 row with no second upload, and Release, which the released queue's worker
 calls, deletes an object once no file names it. A file processor (D159)
-works through Pending and records what it made with Processed.
+works through Pending and records what it made with Processed. A change
+of a file writes its row, so Begin, Complete, Caption, Detach and File
+need what an update of that row needs, and File of the row it files onto
+too.
 
 Each runs its statements through the database, or the transaction it is
 a member of, whose savepoint a write of several statements takes, and
@@ -174,6 +180,42 @@ func (h rowFeaturesHost) Visible(ctx context.Context, typeName string, keys []st
 	return visibleRows(ctx, h.db, typeName, keys)
 }
 
+func (h rowFeaturesHost) RequireWrite(ctx context.Context, typeName, key string) error {
+	switch typeName {
+	case "Note":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Note
+		if h.tx != nil {
+			repository = h.tx.Note
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	case "Ticket":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		repository := h.db.Ticket
+		if h.tx != nil {
+			repository = h.tx.Ticket
+		}
+		return unwritableRow(repository.requireReach(ctx, id.ToUUID(), true), typeName, key)
+	}
+	return fmt.Errorf("orm: no repository of %s", typeName)
+}
+
+// unwritableRow is err, a repository's refusal of a write of the row of
+// typeName that key names, saying which row where it is not there for the
+// caller.
+func unwritableRow(err error, typeName, key string) error {
+	if errors.Is(err, ErrNotFound) {
+		return rowFeaturesHost{}.NotFound(fmt.Sprintf("%s %s is not there", typeName, key))
+	}
+	return err
+}
+
 // rowFeatureReaders are the repositories the references and attachments
 // read rows through: a database's or a transaction's, on either dialect.
 type rowFeatureReaders interface {
@@ -302,6 +344,40 @@ func (h sqliteRowFeaturesHost) Visible(ctx context.Context, typeName string, key
 		return visibleRows(ctx, h.tx, typeName, keys)
 	}
 	return visibleRows(ctx, h.db, typeName, keys)
+}
+
+func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key string) error {
+	switch typeName {
+	case "Note":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := noteSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Note
+		if h.tx != nil {
+			repository = h.tx.Note
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	case "Ticket":
+		id, ok := rowKey[types.IdentityUUID](key, false)
+		if !ok {
+			return unwritableRow(ErrNotFound, typeName, key)
+		}
+		held, err := ticketSQLite.keyArg(id)
+		if err != nil {
+			return err
+		}
+		repository := h.db.Ticket
+		if h.tx != nil {
+			repository = h.tx.Ticket
+		}
+		return unwritableRow(repository.requireReach(ctx, held, true), typeName, key)
+	}
+	return fmt.Errorf("orm: no repository of %s", typeName)
 }
 
 func (sqliteRowFeaturesHost) ActingUser(ctx context.Context) (string, bool) {
