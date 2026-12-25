@@ -10,6 +10,7 @@ import { quoteIdentifier as quote } from '../sql-text.js';
 import { NoTenantError, currentTenant, isSystemBypass, normalizeTenantHost } from '../tenancy.js';
 import { isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from '../uuid.js';
 import {
+  answersMembership,
   IdentityStoreError,
   type ApiKeyRecord,
   type IdentityStore,
@@ -2693,6 +2694,8 @@ export class SqlIdentityStore implements IdentityStore {
     });
   }
 }
+
+answersMembership(SqlIdentityStore.prototype.isTenantMember);
 
 /**
  * A login's address as the email channel identity a store writes for it

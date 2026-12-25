@@ -476,8 +476,24 @@ export interface IdentityStore {
   resolveTenantByKey?(key: string): Promise<string | null>;
 }
 
-/** userId's active membership of tenantId, from a store that may know no guests (#1360). */
+/** The isTenantMember that tenantMembership alone answers: the runtime's own stores'. */
+const answeredByMembership = new WeakSet<object>();
+
+/** Marks check as asking nothing that the store's tenantMembership does not. */
+export function answersMembership(check: NonNullable<IdentityStore['isTenantMember']>): void {
+  answeredByMembership.add(check);
+}
+
+/**
+ * userId's active membership of tenantId, from a store that may know no
+ * guests (#1360). isTenantMember still decides who is a member where a
+ * project has its own, over the runtime's store too: it may refuse one the
+ * table holds, or admit one it does not, who is no guest. tenantMembership
+ * then says only whether a member is a guest.
+ */
 export async function membershipOf(store: IdentityStore, tenantId: string, userId: string): Promise<TenantMembership | null> {
-  if (store.tenantMembership) return store.tenantMembership(tenantId, userId);
-  return (await store.isTenantMember!(tenantId, userId)) ? { guest: false } : null;
+  const check = store.isTenantMember;
+  if (store.tenantMembership && (!check || answeredByMembership.has(check))) return store.tenantMembership(tenantId, userId);
+  if (!(await check!.call(store, tenantId, userId))) return null;
+  return (await store.tenantMembership?.(tenantId, userId)) ?? { guest: false };
 }
