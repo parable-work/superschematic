@@ -76,8 +76,8 @@ In a schema with a @tenant table a role is granted in a tenant, so
 --tenant is required: the key of the tenant's row, as the database holds
 it. The row must exist. bootstrap then runs once per tenant. Users and
 roles are every tenant's, so each run takes a --login and a --role no
-earlier one made. It adds no @tenantMembers row: in a schema with that
-table, add the administrator's before they sign in to the tenant.
+earlier one made. In a schema with a @tenantMembers table bootstrap also
+makes the administrator a member of the tenant.
 
 The tables are those of the DB service at <db-service-dir>, whose schema
 has the User and UserRole traits. It loads as build loads it, and its

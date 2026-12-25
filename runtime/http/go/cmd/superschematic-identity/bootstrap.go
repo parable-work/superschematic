@@ -42,7 +42,8 @@ type bootstrapInputs struct {
 
 // bootstrap creates a database's first administrator: the role, the user
 // with the password standard input holds, or none under --no-password, and
-// the grant, in one transaction (Store.Bootstrap).
+// the grant, in one transaction (Store.Bootstrap), with their membership of
+// --tenant where the schema keeps any.
 func bootstrap(ctx context.Context, args []string, o options) error {
 	in, err := parseBootstrap(args, o)
 	if err != nil {
@@ -92,6 +93,9 @@ func bootstrap(ctx context.Context, args []string, o options) error {
 	where := ""
 	if !in.tenant.IsZero() {
 		where = " in tenant " + in.tenant.TenantID()
+		if store.HasTenantMembers() {
+			where += " and is a member of it"
+		}
 	}
 	_, err = fmt.Fprintf(o.stdout, "created user %s (%s)%s, who holds role %s%s%s\n", user.Login, user.ID, named, role.Name, where, without)
 	return err
