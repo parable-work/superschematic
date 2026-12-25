@@ -182,6 +182,10 @@ On a `@versioned` table this adds a version of each row.
 
 The trigger reads the whole document. For one of 200, 1000 and 3000 blocks a write takes about 1, 4 and 14 ms longer on Postgres, and about 1.5, 6 and 19 ms on SQLite.
 
+## Mentions of people
+
+A `mention` names a row, and `@mentions` on the table says which table's rows are people (#1348). Each person a write newly mentions is told, if they may read the row, and the writer hears who may not. [Tell the people a page mentions](/superschematic/guides/sharing/#tell-the-people-a-page-mentions) says how.
+
 ## Edit together
 
 A table's [`Collaborative`](/superschematic/guides/collaborative/) may name a `RichText` field among its `fields`.

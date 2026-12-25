@@ -95,6 +95,40 @@ type BehaviorInfo struct {
 	// handler takes it out of the input's JSON and hands it to the core
 	// with the command, as the adapter's run_operation_with takes it.
 	Preconditions bool
+
+	// TellsMentions is an operation that writes the documents of a table
+	// with @mentions (#1348): its answer has, beside what the behavior
+	// declares, whom it added to the people they mention who may not read
+	// the row (mentionsUnread), read in its transaction.
+	TellsMentions bool
+}
+
+// tellsMentions reports whether op, on the table td, writes documents that
+// tell the people they mention (#1348).
+func tellsMentions(td *ir.TypeDef, op *BehaviorInfo) bool {
+	return td != nil && td.Mentions != nil && op.Behavior == "Collaborative" && (op.Operation == "applyUpdate" || op.Operation == "editDocument")
+}
+
+func databaseType(databases map[string]*ir.Schema, op *BehaviorInfo) *ir.TypeDef {
+	if db := databases[op.Database]; db != nil {
+		return db.Types[op.Type]
+	}
+	return nil
+}
+
+// MentionOperations are the mounted operations whose answers tell whom they
+// mentioned (#1348), each once.
+func (o *APIOutput) MentionOperations() []BehaviorInfo {
+	var out []BehaviorInfo
+	for _, endpoint := range o.Endpoints {
+		b := endpoint.Behavior
+		if b != nil && b.TellsMentions && !slices.ContainsFunc(out, func(s BehaviorInfo) bool {
+			return s.Type == b.Type && s.Use == b.Use && s.Operation == b.Operation
+		}) {
+			out = append(out, *b)
+		}
+	}
+	return out
 }
 
 // PreconditionsMember is the member of a behavior operation's input that

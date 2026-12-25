@@ -25,8 +25,8 @@ use super::directory::DirectorySettings;
 use super::errors::{forbidden, pending_approval, store_failure, DISABLED_MESSAGE};
 use super::service::Clock;
 use super::store::{
-    ExternalSubject, ExternalUserRecord, LoginIdentityTrust, NewUser, NewUserGrants, Store,
-    StoreError, User,
+    login_address, ExternalSubject, ExternalUserRecord, LoginIdentityTrust, NewUser, NewUserGrants,
+    Store, StoreError, User,
 };
 use super::token::Transport;
 
@@ -82,6 +82,13 @@ pub struct ExternalUser {
     pub id: String,
     pub login: String,
     pub name: String,
+    /// The user's login, when it is the address the token's issuer says it
+    /// verified (#1360): what an invitation may be claimed by.
+    pub verified_login: Option<String>,
+    /// Whether this is their first request, or their first since
+    /// [`EXTERNAL_TOUCH_INTERVAL_SECONDS`]: the sign-in of a session the
+    /// issuer keeps.
+    pub signing_in: bool,
 }
 
 /// How often a subject's `lastSeenAt` is written, and how often claims the
@@ -138,6 +145,16 @@ impl Seen {
     }
 }
 
+fn held(user: User) -> ExternalUser {
+    ExternalUser {
+        id: user.id,
+        login: user.login,
+        name: user.name,
+        verified_login: None,
+        signing_in: false,
+    }
+}
+
 /// Finds, creates and updates the users an external issuer signs in.
 pub struct ExternalUsers {
     store: Arc<dyn Store>,
@@ -188,9 +205,9 @@ impl ExternalUsers {
             return Err(forbidden(CLIENT_TOKEN));
         }
         let now = (self.clock)();
-        let record = match self.find(&caller.external).await? {
-            Some(record) => record,
-            None => self.sign_up(caller, now).await?,
+        let (record, signed_up) = match self.find(&caller.external).await? {
+            Some(record) => (record, false),
+            None => (self.sign_up(caller, now).await?, true),
         };
         let user = record.user;
         if user.disabled {
@@ -199,24 +216,45 @@ impl ExternalUsers {
         if user.pending {
             return Err(pending_approval());
         }
-        if record.last_seen_at.is_none_or(|seen| {
+        let stale = record.last_seen_at.is_none_or(|seen| {
             now.duration_since(seen)
                 .is_ok_and(|since| since >= TOUCH_INTERVAL)
-        }) {
+        });
+        if stale {
             let stale_before = now.checked_sub(TOUCH_INTERVAL).unwrap_or(UNIX_EPOCH);
             self.store
                 .touch_external_identity(&caller.external, now, stale_before)
                 .await
                 .map_err(store_failure)?;
         }
-        if self.directory {
-            return Ok(ExternalUser {
-                id: user.id,
-                login: user.login,
-                name: user.name,
-            });
+        let mut held = if self.directory {
+            held(user)
+        } else {
+            self.update(user, caller, now).await?
+        };
+        held.signing_in = stale || signed_up;
+        held.verified_login = caller
+            .email
+            .as_deref()
+            .filter(|_| caller.email_verified)
+            .and_then(login_address)
+            .filter(|address| login_address(&held.login).as_ref() == Some(address));
+        Ok(held)
+    }
+
+    /// Whether the user a first sign-in creates is a guest (#1360): one
+    /// whose verified address an invitation waits for, where the `User`
+    /// trait marks guests. With tenants, the membership the claim writes
+    /// says so.
+    async fn invited(&self, caller: &ExternalCaller, now: SystemTime) -> Result<bool, StoreError> {
+        let Some(email) = caller.email.as_deref().filter(|_| caller.email_verified) else {
+            return Ok(false);
+        };
+        if self.store.has_tenant_members() || !self.store.has_invitations() {
+            return Ok(false);
         }
-        self.update(user, caller, now).await
+        let open = self.store.open_invitations(email, None, now).await?;
+        Ok(!open.is_empty())
     }
 
     async fn find(
@@ -296,6 +334,7 @@ impl ExternalUsers {
         let grants = NewUserGrants {
             identity_trust: self.identity_trust,
             external: Some(caller.external.clone()),
+            guest: self.invited(caller, now).await?,
             ..NewUserGrants::default()
         };
         match self
@@ -320,11 +359,7 @@ impl ExternalUsers {
         caller: &ExternalCaller,
         now: SystemTime,
     ) -> Result<ExternalUser, ApiError> {
-        let mut held = ExternalUser {
-            id: user.id,
-            login: user.login,
-            name: user.name,
-        };
+        let mut held = held(user);
         let issued_at = caller.issued_at.unwrap_or_default();
         let login = caller
             .email

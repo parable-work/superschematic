@@ -459,7 +459,9 @@ type TypeScriptWorker struct {
 	// (dispatchAgentMessage, D183), the notifier's dispatch queue
 	// (notifyMessage, D153), a @searchable declaration's queue
 	// (indexSearchMessage, D155), which takes the runtime options too
-	// (HandlerOptions). The entrypoint calls no createWorkers then. Empty
+	// (HandlerOptions), a @mentions declaration's queue
+	// (tellMentionedMessage, #1348), which takes the message's id
+	// (HandlerID). The entrypoint calls no createWorkers then. Empty
 	// for a worker the implementation handles. Transcripts is set for the
 	// dispatcher's requests queue, whose prune also deletes the
 	// transcripts past their retention (agents.prune). Upkeep is set for
@@ -468,6 +470,7 @@ type TypeScriptWorker struct {
 	// their retention (notifierUpkeepOf, #702).
 	Handler        string
 	HandlerOptions bool
+	HandlerID      bool
 	Transcripts    bool
 	Upkeep         bool
 
@@ -686,6 +689,11 @@ type TypeScriptAPI struct {
 	// Teams wraps the router's authenticator in teamAuthenticator, which
 	// puts a caller's teams on its principal (#735).
 	Teams bool
+	// ShareLinks wraps the router's authenticator in shareLinkAuthenticator,
+	// which resolves the Share-Link header (#1360). LinksAlone is true where
+	// that is the whole of it: an API whose routes establish no end user.
+	ShareLinks bool
+	LinksAlone bool
 	// SingleflightAuthCacheMs configures optional short-TTL singleflight
 	// coalescing on teamAuthenticator (#927). 0 disables caching.
 	SingleflightAuthCacheMs int

@@ -247,6 +247,29 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	} else if err := os.Remove(rowFeaturesFile); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove rowrefs.go: %w", err)
 	}
+	// share.go holds what a database keeps of its share links, invitations
+	// and mentions (#1360); a database without them has none, so a file an
+	// earlier build wrote goes.
+	shareFile := filepath.Join(outputDir, "share.go")
+	if output.Share != "" {
+		if err := generateFile(generator, "share.tmpl", shareFile, output); err != nil {
+			return fmt.Errorf("failed to write share.go: %w", err)
+		}
+	} else if err := os.Remove(shareFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove share.go: %w", err)
+	}
+	// sharing.go makes and ends what share.go holds, and reads another
+	// person as they would call (#1360); a database whose rows open to
+	// nobody but the signed-in has none, so a file an earlier build wrote
+	// goes.
+	sharingFile := filepath.Join(outputDir, "sharing.go")
+	if output.Sharing != nil {
+		if err := generateFile(generator, "sharing.tmpl", sharingFile, output); err != nil {
+			return fmt.Errorf("failed to write sharing.go: %w", err)
+		}
+	} else if err := os.Remove(sharingFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove sharing.go: %w", err)
+	}
 	// crosstable.go holds a database's calendar sources and search index
 	// (D152, D155, D187); a database without them has none, so a file an
 	// earlier build wrote goes.
@@ -555,7 +578,9 @@ func templateFuncs() template.FuncMap {
 		"trimIDSuffix": func(s string) string {
 			return strings.TrimSuffix(s, "ID")
 		},
-		"goRawString": goRawString,
+		"goRawString":    goRawString,
+		"sharedOn":       sharedOn,
+		"sharingMembers": sharingMembers,
 		// goLiteral is any text as a Go string literal that holds it as it
 		// is (goutil.RawString), and goFormat text inside the format of an
 		// fmt call (#1223).

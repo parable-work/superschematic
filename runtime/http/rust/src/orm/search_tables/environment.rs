@@ -204,8 +204,8 @@ mod pg {
         apply_tenant_local, begin_in_tenant, commit, failure, query_rows, Repositories, Tables,
     };
     use super::super::super::{
-        audience_conditions, AccessCaller, Audience, Bound, Definition, Dialect, Error,
-        FindOptions, OrderBy, Session, Values, ACCESS_GRANTS, ACCESS_ROLES,
+        AccessCaller, Bound, Definition, Dialect, Error, FindOptions, OrderBy, Session, Values,
+        ACCESS_GRANTS, ACCESS_ROLES,
     };
     use super::super::pg::{index_as_system, PgRows};
     use super::super::ranking::{bound, param, rank_index, scope_forms, RankInput, RankedIndex};
@@ -213,8 +213,9 @@ mod pg {
     use super::super::shared::query_pairs;
     use super::super::shared::{source_is_tenant_scoped, text_of};
     use super::super::{
-        index_search, postgres_query, search_plan, search_sources_of, whole_for, Indexed,
-        SearchIndexing, SearchOptions, SearchableDefinition, MAX_LIMIT, MAX_OFFSET,
+        index_conditions, index_kind, index_search, postgres_query, search_plan, search_sources_of,
+        whole_for, Indexed, SearchIndexing, SearchOptions, SearchableDefinition, MAX_LIMIT,
+        MAX_OFFSET,
     };
     use super::*;
     use crate::access::reaches_of;
@@ -1280,18 +1281,46 @@ mod pg {
             );
             conditions.push(format!("si.reach && {p}::text[]"));
         }
-        let copied = Audience {
-            effective: "si.audience".to_owned(),
-            agents: "si.agents".to_owned(),
-            ..Audience::default()
+        // Each database's tables say what everyone is of their rows (#1360),
+        // so a condition names the database beside the table.
+        let kinds: BTreeSet<_> = selected
+            .values()
+            .flat_map(|tables| tables.values())
+            .map(|d| index_kind(&caller, d))
+            .collect();
+        // One kind needs one condition, whatever the databases.
+        let named = if kinds.len() == 1 && !caller.is_link() {
+            selected.iter().take(1).collect::<Vec<_>>()
+        } else {
+            selected.iter().collect()
         };
-        conditions.extend(audience_conditions(
-            index.definition,
-            &copied,
-            &caller,
-            &mut args,
-            false,
-        )?);
+        let mut kept = Vec::with_capacity(named.len());
+        for (database, tables) in named {
+            let audience = index_conditions(
+                index.definition,
+                &caller,
+                tables.iter().map(|(table, d)| (*table, *d)),
+                &mut args,
+                |tables, args| {
+                    let names = tables.iter().map(|table| Value::from(*table)).collect();
+                    let p = param(args, Value::Array(names));
+                    format!("si.source_table = ANY({p}::text[])")
+                },
+            )?;
+            kept.push((*database, audience));
+        }
+        if let [(_, audience)] = kept.as_slice() {
+            conditions.extend(audience.iter().cloned());
+        } else {
+            let mut branches = Vec::with_capacity(kept.len());
+            for (database, audience) in kept {
+                let p = param(&mut args, Value::String(database.to_owned()));
+                let mut all = vec![format!("si.database = {p}")];
+                all.extend(audience);
+                branches.push(format!("({})", all.join(" AND ")));
+            }
+            conditions.push(format!("({})", branches.join(" OR ")));
+        }
         if let Some(scope) = &request.scope {
             let p = param(&mut args, Value::Array(scope_forms(scope)));
             conditions.push(format!("si.scope = ANY({p}::text[])"));
@@ -1490,7 +1519,9 @@ mod pg {
         if parts.method != Method::GET {
             return Err(ApiError::method_not_allowed("search is a GET"));
         }
-        let Some(principal) = routes.authenticator.authenticate(&parts).await? else {
+        let Some(principal) =
+            crate::auth::person_of_request(routes.authenticator.as_ref(), &parts).await?
+        else {
             return Err(ApiError::unauthorized("Authentication required"));
         };
         let request = environment_request_of(&parts)?;

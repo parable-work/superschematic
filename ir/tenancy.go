@@ -48,7 +48,15 @@ type TenantDef struct {
 // TenantMembersDef is the @tenantMembers declaration of a DB class (#923): the
 // membership table mapping users to tenants, whose fields the loader fills
 // ([TenantMemberFields]). A schema declares at most one.
-type TenantMembersDef struct{}
+//
+// In TypeScript: @tenantMembers({ guests? })
+type TenantMembersDef struct {
+	// Guests adds the field TenantMemberGuestField, a required boolean that
+	// is false unless a write sets it: the runtime marks the caller of such
+	// a membership a guest, who sees what names them and what is public,
+	// and nothing that is shared with everyone (#1360).
+	Guests bool `json:"guests,omitempty" yaml:"guests,omitempty"`
+}
 
 // The fields of a @tenantMembers table, which the loader adds.
 const (
@@ -60,10 +68,13 @@ const (
 	TenantMemberCreatedAtField = "createdAt"
 	// TenantMemberRevokedAtField is when the membership was revoked (nullable).
 	TenantMemberRevokedAtField = "revokedAt"
+	// TenantMemberGuestField says the member is a guest (#1360), on a table
+	// whose declaration has Guests.
+	TenantMemberGuestField = "guest"
 )
 
 // TenantMemberFields lists the fields of a @tenantMembers table beside its key,
-// in order.
+// in order; one with Guests has TenantMemberGuestField after them.
 var TenantMemberFields = []string{
 	TenantMemberTenantField,
 	TenantMemberUserField,

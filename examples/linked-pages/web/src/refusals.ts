@@ -8,7 +8,11 @@ const sentences: Record<string, string> = {
   too_many: 'That is too many pages at once. Try with fewer of them.',
   out_of_reach: 'Some of those pages are not yours to change.',
   parent_deleted: 'The page it would go in is in the trash.',
-  not_found: 'That page is gone. Someone else may have deleted it.',
+  not_found: 'That page is gone, or is not for you. Someone may have deleted it or taken it back.',
+  forbidden: 'You may read this page, and not do that.',
+  link_ended: 'This link has ended. Ask whoever gave it to you for another.',
+  sign_in_required: 'This link lets you edit a page. Sign in to use it.',
+  unauthorized: 'Sign in to do that.',
 };
 
 export function refusal(error: unknown): string {

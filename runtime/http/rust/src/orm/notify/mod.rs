@@ -14,7 +14,9 @@
 //! writes to its table's event queue in the command's transaction, reaches
 //! the notifier from the behavior worker's Workers method
 //! ([`Notifier::from_behavior_event`]), and a cleared reference (D154) from
-//! its queue's worker ([`Notifier::cleared`]).
+//! its queue's worker ([`Notifier::cleared`]). The people a write added to
+//! those a row's documents mention (#1348) reach it from the `@mentions`
+//! queue's worker ([`Notifier::mentioned`]).
 //!
 //! Routing. The worker routes an event in one transaction: each enabled
 //! route of its kind (or `*`) and table whose filter, in the repositories'
@@ -67,6 +69,8 @@
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod interpreter;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod mentions;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod notifier;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod push_devices;
@@ -77,6 +81,8 @@ mod routes;
 #[cfg(all(feature = "identity", any(feature = "postgres", feature = "sqlite")))]
 mod verify;
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use mentions::MentionsQueue;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use notifier::{
     AddIdentity, ChannelHealthOf, Clock, Expand, NoticeWork, Notifier, NotifierError,

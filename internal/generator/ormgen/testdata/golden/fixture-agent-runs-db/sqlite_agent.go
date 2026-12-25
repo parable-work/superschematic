@@ -1553,6 +1553,11 @@ func (r *AgentSQLiteRepository) accessWhere(ctx context.Context, filter *AgentFi
 // requireReach returns ErrNotFound unless the row whose key binds as key
 // is one the operation's caller sees, or with write may write (D156).
 func (r *AgentSQLiteRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+			return err
+		}
+	}
 	return sqliteRequireReach(ctx, r.q(), "Agent", agentSQLite.quoted, key, write)
 }
 
@@ -1784,6 +1789,9 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *AgentSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Agent, error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return nil, err
+	}
 	records, err := agentSQLite.query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Agent rows: %w", err)
@@ -1908,6 +1916,9 @@ func (r *AgentSQLiteRepository) stampCreate(ctx context.Context, input *types.Ag
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156)
 func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agent) (*types.Agent, error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return nil, err
+	}
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
@@ -1942,6 +1953,9 @@ func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agen
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 1213
 // rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
 func (r *AgentSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.Agent) ([]*types.Agent, error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return nil, err
+	}
 	out := make([]*types.Agent, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
@@ -2405,6 +2419,9 @@ func (r *AgentSQLiteRepository) updateOne(ctx context.Context, id types.Identity
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *AgentSQLiteRepository) UpdateMany(ctx context.Context, filter *AgentFilter, update *AgentUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return 0, err
+	}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -2460,6 +2477,9 @@ func (r *AgentSQLiteRepository) deleteOne(ctx context.Context, id types.Identity
 // DeleteMany deletes the live rows filter finds, and
 // answers how many.
 func (r *AgentSQLiteRepository) DeleteMany(ctx context.Context, filter *AgentFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return 0, err
+	}
 	by, err := r.deletedBy(ctx)
 	if err != nil {
 		return 0, err
@@ -2479,6 +2499,9 @@ func (r *AgentSQLiteRepository) UpsertOne(ctx context.Context, input *types.Agen
 
 // UpsertOneResult is UpsertOne, and what it did with its row (D89).
 func (r *AgentSQLiteRepository) UpsertOneResult(ctx context.Context, input *types.Agent, on AgentUniqueKey, update *AgentUpdate, opts *UpsertOptions) (UpsertResult[*types.Agent], error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return UpsertResult[*types.Agent]{}, err
+	}
 	if err := refuseHeldUpsert(ctx, "UpsertOne", "Agent"); err != nil {
 		return UpsertResult[*types.Agent]{}, err
 	}
@@ -2532,6 +2555,9 @@ func (r *AgentSQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 // field updates nothing, and reads each row a key holds back. Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *AgentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.Agent, on AgentUniqueKey, update AgentFields, opts *UpsertOptions) ([]UpsertResult[*types.Agent], error) {
+	if err := refuseLinkWrite(ctx, "Agent"); err != nil {
+		return nil, err
+	}
 	if err := refuseHeldUpsert(ctx, "UpsertMany", "Agent"); err != nil {
 		return nil, err
 	}

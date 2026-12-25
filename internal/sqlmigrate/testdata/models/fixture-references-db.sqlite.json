@@ -1740,6 +1740,12 @@
       "table": "note_attachments"
     },
     {
+      "audience": {
+        "key": "id",
+        "lists": [
+          "audience_named"
+        ]
+      },
       "definition": "CREATE TRIGGER \"trg_note_audience_insert\" AFTER INSERT ON \"note\" FOR EACH ROW\nBEGIN\n  -- The @audience of Note (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'note.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'note.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"note\" SET \"effective_audience\" = CASE \"note\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"note\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"note\".\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"owner\" AS value WHERE \"note\".\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"note\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"note\".\"owner\") END END,\n    \"effective_agents\" = \"note\".\"agent_access\"\n    WHERE \"note\".\"id\" = NEW.\"id\";\nEND",
       "name": "trg_note_audience_insert",
       "origin": "Note",
@@ -1747,6 +1753,12 @@
       "table": "note"
     },
     {
+      "audience": {
+        "key": "id",
+        "lists": [
+          "audience_named"
+        ]
+      },
       "backfill": "UPDATE \"note\" SET \"audience\" = \"audience\"",
       "backfillNote": "Backfilling trg_note_audience_update resolves the audience of every row of note.",
       "definition": "CREATE TRIGGER \"trg_note_audience_update\" AFTER UPDATE ON \"note\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"owner\" IS NULL THEN '[]' ELSE json_array(NEW.\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"owner\" AS value WHERE NEW.\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"owner\" IS NULL THEN '[]' ELSE json_array(NEW.\"owner\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Note (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'note.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'note.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"note\" SET \"effective_audience\" = CASE \"note\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"note\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"note\".\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"note\".\"owner\" AS value WHERE \"note\".\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"note\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"note\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"note\".\"owner\") END END,\n    \"effective_agents\" = \"note\".\"agent_access\"\n    WHERE \"note\".\"id\" = NEW.\"id\";\nEND",

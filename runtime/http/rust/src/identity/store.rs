@@ -304,6 +304,32 @@ pub struct NewUserGrants {
     /// same transaction. A subject that has a user is
     /// [`StoreError::ExternalIdentityTaken`], and no user is created.
     pub external: Option<ExternalSubject>,
+    /// Makes the user a guest (#1360), where the `User` trait names the
+    /// field that says so.
+    pub guest: bool,
+}
+
+/// What a user is in a tenant, or in a database with none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TenantStanding {
+    /// Whether they have an active membership, where the store keeps any.
+    pub member: bool,
+    /// Whether they are a guest (#1360).
+    pub guest: bool,
+}
+
+/// The most invitations one sign-in claims (#1360), oldest first. The next
+/// one claims the rest.
+pub const CLAIM_LIMIT: usize = 200;
+
+/// An open invitation as a claim finds it (#1360): which it is, and in which
+/// tenant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenInvitation {
+    /// The invitation's key as the database holds it.
+    pub id: String,
+    /// Its tenant; none for a table of no tenant.
+    pub tenant: Option<String>,
 }
 
 /// Who an external issuer says a caller is (#1323): its `iss` and `sub`.
@@ -739,6 +765,70 @@ pub trait Store: Send + Sync + 'static {
     /// `tenant_id`. Returns `Ok(true)` when the store has no membership table.
     async fn is_tenant_member(&self, _tenant_id: &str, _user_id: &str) -> Result<bool, StoreError> {
         Ok(true)
+    }
+
+    /// What `user_id` is in `tenant_id`, or in no tenant: whether they are
+    /// a member of it, as [`Store::is_tenant_member`] answers, and whether
+    /// they are a guest (#1360), by their own row or by their membership.
+    /// The service reads it on every request and keeps it past none. In no
+    /// tenant, where the memberships mark guests, everyone is taken for one,
+    /// since nothing says who is. A store with no word for guests has none.
+    async fn standing(
+        &self,
+        tenant_id: Option<&str>,
+        user_id: &str,
+    ) -> Result<TenantStanding, StoreError> {
+        let member = match tenant_id {
+            Some(tenant) if self.has_tenant_members() => {
+                self.is_tenant_member(tenant, user_id).await?
+            }
+            _ => true,
+        };
+        Ok(TenantStanding {
+            member,
+            guest: false,
+        })
+    }
+
+    /// Whether the store has an `@invitations` table, whose invitations a
+    /// sign-in claims (#1360).
+    fn has_invitations(&self) -> bool {
+        false
+    }
+
+    /// The address of the user's login while they have confirmed it: a live
+    /// email channel identity of theirs with the trust `verified` holds the
+    /// login they have now (#815). `entered` confirms nothing. A tenant's
+    /// identities confirm in that tenant alone, the task's.
+    async fn confirmed_address(&self, _user_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+
+    /// The open invitations of `address`, oldest first, at most
+    /// [`CLAIM_LIMIT`]: of `tenant_id` alone, or with none of every tenant,
+    /// where it reads which each is and whose, and nothing else.
+    async fn open_invitations(
+        &self,
+        _address: &str,
+        _tenant_id: Option<&str>,
+        _at: SystemTime,
+    ) -> Result<Vec<OpenInvitation>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    /// Claims one invitation for the user, in one transaction of its own
+    /// tenant, and whether it did (#1360). One that is no longer open, or
+    /// whose address is not `address`, whose row is gone or in the trash, or
+    /// whose tenant ended the user's membership is left as it is, and so is
+    /// every one for a user who is disabled or waits for approval.
+    async fn claim_invitation(
+        &self,
+        _invitation: &OpenInvitation,
+        _user_id: &str,
+        _address: &str,
+        _at: SystemTime,
+    ) -> Result<bool, StoreError> {
+        Ok(false)
     }
 
     /// Returns the roles `user_id` holds in `tenant_id`, ordered by name.

@@ -1738,6 +1738,8 @@ may not make is the 404 of a row that is not there. A job, a worker and
 an operation is refused. With `levels` a row says who may read it, who may
 comment on it and who may edit it
 ([Read, comment, edit](/superschematic/guides/api-routes/#read-comment-edit)).
+A row may also be public, open to whoever has a link, or shared with an
+address that has no account yet ([Sharing](/superschematic/guides/sharing/), #1360).
 The TypeScript, Go and Rust repositories apply
 the audience on Postgres and on SQLite, a behavior's operation on a row
 among their reads and writes (D201; Rust's on SQLite since #1077), and

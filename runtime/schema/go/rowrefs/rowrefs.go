@@ -37,11 +37,9 @@ package rowrefs
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"time"
 
@@ -95,11 +93,16 @@ type ReferencesHolder struct {
 // column, whether its key is a UUID, and an @audience table's owner and
 // resolved audience columns.
 type ReferenceTarget struct {
-	Table        string `json:"table"`
-	Key          string `json:"key"`
-	UUID         bool   `json:"uuid,omitempty"`
-	Owner        string `json:"owner,omitempty"`
-	Restricted   string `json:"restricted,omitempty"`
+	Table      string `json:"table"`
+	Key        string `json:"key"`
+	UUID       bool   `json:"uuid,omitempty"`
+	Owner      string `json:"owner,omitempty"`
+	Restricted string `json:"restricted,omitempty"`
+	// Members is a table where share.MembersPrincipal in Restricted is
+	// everyone, and Public one whose rows may be public, a null Restricted
+	// (#1360).
+	Members      bool   `json:"members,omitempty"`
+	Public       bool   `json:"public,omitempty"`
 	TenantScoped bool   `json:"tenantScoped,omitempty"`
 	TenantColumn string `json:"tenantColumn,omitempty"`
 }
@@ -313,7 +316,10 @@ const (
 	CodeMediaTypeMismatch    = "media_type_mismatch"
 	CodeImageTooLarge        = "image_too_large"
 	CodeAttachmentProcessing = "attachment_processing"
-	CodeNotReady             = "not_ready"
+	// CodeLinkAlone is a write by a share link alone, which reads and
+	// writes nothing (#1360).
+	CodeLinkAlone = "link_alone"
+	CodeNotReady  = "not_ready"
 )
 
 func refuse(code string, details map[string]any, format string, args ...any) error {
@@ -384,6 +390,16 @@ func visible(ctx context.Context, h Host, typeName string, keys []string) (map[s
 	return seen, nil
 }
 
+// refuseLink refuses a write by a share link alone, whatever row it is of
+// (#1360): it opens a row to be read, so a project's own operation behind
+// @linkAccess() files, points and removes nothing for it.
+func refuseLink(ctx context.Context, h Host) error {
+	if caller, ok := h.Caller(ctx); ok && caller.Kind == access.KindLink {
+		return refuse(CodeLinkAlone, nil, "a share link alone writes no reference and no file")
+	}
+	return nil
+}
+
 // mustSee fails with not found unless the reader sees row.
 func mustSee(ctx context.Context, h Host, row RowRef) error {
 	seen, err := visible(ctx, h, row.Table, []string{row.Key})
@@ -398,81 +414,20 @@ func mustSee(ctx context.Context, h Host, row RowRef) error {
 
 // ---- keys ----
 
-const base62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
 // uuidBytes parses a UUID in either form: hyphenated (36 characters) or
 // base62 (1 to 22).
-func uuidBytes(text string) ([16]byte, bool) {
-	var out [16]byte
-	if len(text) == 36 && text[8] == '-' && text[13] == '-' && text[18] == '-' && text[23] == '-' {
-		b, err := hex.DecodeString(strings.ReplaceAll(text, "-", ""))
-		if err != nil || len(b) != 16 {
-			return out, false
-		}
-		copy(out[:], b)
-		return out, true
-	}
-	if len(text) < 1 || len(text) > 22 {
-		return out, false
-	}
-	n := new(big.Int)
-	base := big.NewInt(62)
-	for _, c := range text {
-		i := strings.IndexRune(base62Alphabet, c)
-		if i < 0 {
-			return out, false
-		}
-		n.Mul(n, base).Add(n, big.NewInt(int64(i)))
-	}
-	b := n.Bytes()
-	if len(b) > 16 {
-		return out, false
-	}
-	copy(out[16-len(b):], b)
-	return out, true
-}
-
-func hyphenated(b [16]byte) string {
-	h := hex.EncodeToString(b[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
-
-func base62(b [16]byte) string {
-	n := new(big.Int).SetBytes(b[:])
-	if n.Sign() == 0 {
-		return "0"
-	}
-	var out []byte
-	base := big.NewInt(62)
-	mod := new(big.Int)
-	for n.Sign() > 0 {
-		n.DivMod(n, base, mod)
-		out = append(out, base62Alphabet[mod.Int64()])
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return string(out)
-}
+func uuidBytes(text string) ([16]byte, bool) { return access.ParseUUID(text) }
 
 // UUIDToDB is a UUID's hyphenated text, from either form; "" for text
 // that is no UUID.
 func UUIDToDB(text string) string {
-	b, ok := uuidBytes(text)
-	if !ok {
-		return ""
-	}
-	return hyphenated(b)
+	return access.UUIDText(text)
 }
 
 // UUIDFromDB is a UUID's base62 wire form, from either form; text itself
 // for text that is no UUID.
 func UUIDFromDB(text string) string {
-	b, ok := uuidBytes(text)
-	if !ok {
-		return text
-	}
-	return base62(b)
+	return access.UUIDWire(text)
 }
 
 // dbKey is a row's key as its table's column reads it.
@@ -516,7 +471,7 @@ func newUUID() string {
 	_, _ = rand.Read(b[:])
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
-	return hyphenated(b)
+	return access.FormatUUID(b)
 }
 
 // ---- row values ----

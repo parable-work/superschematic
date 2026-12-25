@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -66,38 +65,6 @@ var ftsTexts = []string{"title", "body", "comments", "files"}
 // re-rank and are stored on Postgres alone (D186).
 var ErrSQLiteEmbeddings = errors.New("embeddings re-rank and are stored on Postgres alone; a search on SQLite and D1 ranks by its words (D186)")
 
-// sqliteAudienceConditions are audienceConditions on SQLite: the index
-// row's copied audience, a JSON array, held to the caller's ids through
-// json_each.
-func sqliteAudienceConditions(effective, agents string, formats *SearchIndexAudience, caller access.Principal, args *[]any) []string {
-	contains, placeholder := sqliteAudienceContains, sqliteAudiencePlaceholder
-	if formats != nil {
-		contains, placeholder = formats.Contains, formats.Placeholder
-	}
-	subjects := []string{caller.Subject}
-	if caller.Kind == access.KindAgent && caller.ActingFor != nil {
-		subjects = append(subjects, caller.ActingFor.Subject)
-	}
-	var placeholders []string
-	for _, subject := range subjects {
-		id := rowrefs.UUIDToDB(subject)
-		if subject == "" || id == "" {
-			continue
-		}
-		*args = append(*args, id)
-		placeholders = append(placeholders, fmt.Sprintf(placeholder, len(*args)))
-	}
-	part := effective + " IS NULL"
-	if len(placeholders) > 0 {
-		part = "(" + effective + " IS NULL OR " + fmt.Sprintf(contains, effective, strings.Join(placeholders, ", ")) + ")"
-	}
-	parts := []string{part}
-	if caller.Kind == access.KindAgent {
-		parts = append(parts, agents+" <> 'none'")
-	}
-	return []string{strings.Join(parts, " AND ")}
-}
-
 // searchOnSQLite is SearchTables on SQLite (D186): the rows whose FTS5
 // words match the plan's expression (#740), of those caller may read, ranked by bm25, one page
 // of them and how many there are, each with where the words matched first
@@ -151,7 +118,7 @@ func searchOnSQLite(ctx context.Context, h Host, caller Caller, plan SearchPlan,
 		}
 		conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
 	}
-	conditions = append(conditions, sqliteAudienceConditions("si.audience", "si.agents", first.IndexAudience, caller.Principal, &args)...)
+	conditions = append(conditions, audienceConditions("si.audience", "si.agents", indexedTables("", sources, all), caller.Principal, sqliteAudience(first.IndexAudience, &args))...)
 	if scope != nil {
 		var forms []string
 		for _, value := range scope {

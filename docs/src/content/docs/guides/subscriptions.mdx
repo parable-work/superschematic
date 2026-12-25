@@ -349,6 +349,12 @@ open until its longest life. An `EventSource` and the generated SDKs read
 no event from a comment. The Go and Rust servers have no idle timeout and
 send no comment.
 
+A stream opened with a
+[share link](/superschematic/guides/sharing/#open-a-page-with-a-link)
+reads the link again at each run, and ends with the code `link_ended` once it is revoked or
+over. A browser's WebSocket sends no `Share-Link` header, so a link with nobody
+signed in follows a row over the event stream.
+
 On `SIGTERM` the server sends `closed("server_draining")` to each stream,
 spread over `drainJitterMs`, so the callers do not all reconnect at once.
 

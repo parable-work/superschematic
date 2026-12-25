@@ -74,7 +74,7 @@ type SQLStoreOption func(*SQLStore)
 
 // names are the quoted table and column names the statements use.
 type names struct {
-	user, userKey, userLogin, userName                                    string
+	user, userKey, userLogin, userName, userGuest                         string
 	session, sessionID, sessionUser, tokenHash                            string
 	createdAt, expiresAt, lastSeenAt, revokedAt                           string
 	credential, credentialUser, passwordHash, passwordChangedAt, disabled string
@@ -102,7 +102,7 @@ type names struct {
 	identityLoginOwned, identityTenant                                    string
 	tenantTable, tenantKey, tenantHost                                    string
 	memberTable, memberID, memberTenant, memberUser                       string
-	memberCreatedAt, memberRevokedAt                                      string
+	memberCreatedAt, memberRevokedAt, memberGuest                         string
 }
 
 // NewSQLStore builds a store over db from the identity descriptor's JSON.
@@ -152,6 +152,9 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		createdAt: quote(se.Columns.CreatedAt), expiresAt: quote(se.Columns.ExpiresAt), lastSeenAt: quote(se.Columns.LastSeenAt), revokedAt: quote(se.Columns.RevokedAt),
 		credential: quote(c.Table), credentialUser: quote(c.Columns.User), passwordHash: quote(c.Columns.PasswordHash),
 		passwordChangedAt: quote(c.Columns.PasswordChangedAt), disabled: quote(c.Columns.DisabledAt), pending: quote(c.Columns.PendingAt),
+	}
+	if u.Columns.Guest != "" {
+		s.t.userGuest = quote(u.Columns.Guest)
 	}
 	if r, g := d.Role, d.RoleGrant; r != nil {
 		s.t.role, s.t.roleKey, s.t.roleName, s.t.rolePermissions = quote(r.Table), quote(r.Columns.Key), quote(r.Columns.Name), quote(r.Columns.Permissions)
@@ -222,6 +225,9 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 			s.t.memberUser = quote(m.Columns.User)
 			s.t.memberCreatedAt = quote(m.Columns.CreatedAt)
 			s.t.memberRevokedAt = quote(m.Columns.RevokedAt)
+			if m.Columns.Guest != "" {
+				s.t.memberGuest = quote(m.Columns.Guest)
+			}
 		}
 	}
 	return s, nil
@@ -501,11 +507,12 @@ func (s *SQLStore) exists(ctx context.Context, q querier, table, column, key str
 	return true, nil
 }
 
-// userSelect selects a user's key, login, name, disabledAt, pendingAt and
-// password hash, the credential joined when there is one.
+// userSelect selects a user's key, login, name, whether they are a guest,
+// disabledAt, pendingAt and password hash, the credential joined when there
+// is one.
 func (s *SQLStore) userSelect() string {
 	t := s.t
-	return "SELECT u." + t.userKey + ", u." + t.userLogin + ", u." + t.userName + ", c." + t.disabled + ", c." + t.pending + ", c." + t.passwordHash +
+	return "SELECT u." + t.userKey + ", u." + t.userLogin + ", u." + t.userName + ", " + guestColumn("u", t.userGuest) + ", c." + t.disabled + ", c." + t.pending + ", c." + t.passwordHash +
 		" FROM " + t.user + " u LEFT JOIN " + t.credential + " c ON c." + t.credentialUser + " = u." + t.userKey
 }
 
@@ -513,13 +520,14 @@ type scanner interface{ Scan(dest ...any) error }
 
 func (s *SQLStore) scanUser(row scanner) (LoginRecord, error) {
 	var key, login, name string
+	var guest bool
 	var disabled, pending timeScan
 	var hash sql.NullString
-	if err := row.Scan(&key, &login, &name, &disabled, &pending, &hash); err != nil {
+	if err := row.Scan(&key, &login, &name, &guest, &disabled, &pending, &hash); err != nil {
 		return LoginRecord{}, err
 	}
 	return LoginRecord{
-		User:         User{ID: s.userKey.toWire(key), Login: login, Name: name, Disabled: disabled.valid, Pending: pending.valid},
+		User:         User{ID: s.userKey.toWire(key), Login: login, Name: name, Guest: guest, Disabled: disabled.valid, Pending: pending.valid},
 		PasswordHash: hash.String,
 	}, nil
 }
@@ -1172,13 +1180,14 @@ func (s *SQLStore) CreateSession(ctx context.Context, ns NewSession) (Session, e
 func (s *SQLStore) FindSession(ctx context.Context, tokenHash string) (SessionRecord, error) {
 	t := s.t
 	query := "SELECT s." + t.sessionID + ", s." + t.sessionUser + ", s." + t.createdAt + ", s." + t.expiresAt + ", s." + t.lastSeenAt + ", s." + t.revokedAt +
-		", u." + t.userLogin + ", u." + t.userName + ", c." + t.disabled + ", c." + t.pending +
+		", u." + t.userLogin + ", u." + t.userName + ", " + guestColumn("u", t.userGuest) + ", c." + t.disabled + ", c." + t.pending +
 		" FROM " + t.session + " s JOIN " + t.user + " u ON u." + t.userKey + " = s." + t.sessionUser +
 		" LEFT JOIN " + t.credential + " c ON c." + t.credentialUser + " = s." + t.sessionUser +
 		" WHERE s." + t.tokenHash + " = ?"
 	var id, user, login, name string
+	var guest bool
 	var created, expires, lastSeen, revoked, disabled, pending timeScan
-	err := s.db.QueryRowContext(ctx, s.bind(query), tokenHash).Scan(&id, &user, &created, &expires, &lastSeen, &revoked, &login, &name, &disabled, &pending)
+	err := s.db.QueryRowContext(ctx, s.bind(query), tokenHash).Scan(&id, &user, &created, &expires, &lastSeen, &revoked, &login, &name, &guest, &disabled, &pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionRecord{}, ErrNotFound
 	}
@@ -1191,7 +1200,7 @@ func (s *SQLStore) FindSession(ctx context.Context, tokenHash string) (SessionRe
 			ID: s.sessionKey.toWire(id), UserID: userID, CreatedAt: created.t, ExpiresAt: expires.t,
 			LastSeenAt: lastSeen.ptr(), RevokedAt: revoked.ptr(),
 		},
-		User: User{ID: userID, Login: login, Name: name, Disabled: disabled.valid, Pending: pending.valid},
+		User: User{ID: userID, Login: login, Name: name, Guest: guest, Disabled: disabled.valid, Pending: pending.valid},
 	}, nil
 }
 
@@ -1487,14 +1496,15 @@ func (s *SQLStore) FindAPIKey(ctx context.Context, tokenHash string) (APIKeyReco
 		return APIKeyRecord{}, ErrNotFound
 	}
 	t := s.t
-	query := "SELECT " + s.apiKeyColumns() + ", u." + t.userLogin + ", u." + t.userName + ", c." + t.disabled + ", c." + t.pending +
+	query := "SELECT " + s.apiKeyColumns() + ", u." + t.userLogin + ", u." + t.userName + ", " + guestColumn("u", t.userGuest) + ", c." + t.disabled + ", c." + t.pending +
 		" FROM " + t.apiKey + " k JOIN " + t.user + " u ON u." + t.userKey + " = k." + t.apiKeyUser +
 		" LEFT JOIN " + t.credential + " c ON c." + t.credentialUser + " = k." + t.apiKeyUser +
 		" WHERE k." + t.apiKeyTokenHash + " = ?"
 	var a apiKeyScan
 	var login, name string
+	var guest bool
 	var disabled, pending timeScan
-	err := s.db.QueryRowContext(ctx, s.bind(query), tokenHash).Scan(append(a.dest(), &login, &name, &disabled, &pending)...)
+	err := s.db.QueryRowContext(ctx, s.bind(query), tokenHash).Scan(append(a.dest(), &login, &name, &guest, &disabled, &pending)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIKeyRecord{}, ErrNotFound
 	}
@@ -1507,7 +1517,7 @@ func (s *SQLStore) FindAPIKey(ctx context.Context, tokenHash string) (APIKeyReco
 	}
 	return APIKeyRecord{
 		APIKey: key,
-		User:   User{ID: key.UserID, Login: login, Name: name, Disabled: disabled.valid, Pending: pending.valid},
+		User:   User{ID: key.UserID, Login: login, Name: name, Guest: guest, Disabled: disabled.valid, Pending: pending.valid},
 	}, nil
 }
 
@@ -1655,7 +1665,7 @@ func (s *SQLStore) FindOAuthToken(ctx context.Context, tokenHash string) (OAuthT
 		", tok." + t.oauthTokenCreatedAt + ", tok." + t.oauthTokenExpiresAt + ", tok." + t.oauthTokenUsedAt + ", tok." + t.oauthTokenRevokedAt +
 		", g." + t.oauthGrantID + ", g." + t.oauthGrantUser + ", g." + t.oauthGrantClient + ", " + s.listRead("g", t.oauthGrantPermissions) +
 		", g." + t.oauthGrantResource + ", g." + t.oauthGrantCreatedAt + ", g." + t.oauthGrantExpiresAt + ", g." + t.oauthGrantLastUsedAt + ", g." + t.oauthGrantRevokedAt +
-		", u." + t.userLogin + ", u." + t.userName + ", c." + t.disabled + ", c." + t.pending +
+		", u." + t.userLogin + ", u." + t.userName + ", " + guestColumn("u", t.userGuest) + ", c." + t.disabled + ", c." + t.pending +
 		" FROM " + t.oauthToken + " tok JOIN " + t.oauthGrant + " g ON g." + t.oauthGrantID + " = tok." + t.oauthTokenGrant +
 		" JOIN " + t.user + " u ON u." + t.userKey + " = g." + t.oauthGrantUser +
 		" LEFT JOIN " + t.credential + " c ON c." + t.credentialUser + " = g." + t.oauthGrantUser +
@@ -1666,11 +1676,12 @@ func (s *SQLStore) FindOAuthToken(ctx context.Context, tokenHash string) (OAuthT
 	var grantPermissions sql.NullString
 	var grantCreated, grantExpires, grantLastUsed, grantRevoked timeScan
 	var login, name string
+	var guest bool
 	var disabled, pending timeScan
 	err := s.db.QueryRowContext(ctx, s.bind(query), tokenHash).Scan(
 		&tokID, &tokGrant, &tokKind, &tokCreated, &tokExpires, &tokUsed, &tokRevoked,
 		&grantID, &grantUser, &grantClient, &grantPermissions, &grantResource, &grantCreated, &grantExpires, &grantLastUsed, &grantRevoked,
-		&login, &name, &disabled, &pending,
+		&login, &name, &guest, &disabled, &pending,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OAuthTokenRecord{}, ErrNotFound
@@ -1702,7 +1713,7 @@ func (s *SQLStore) FindOAuthToken(ctx context.Context, tokenHash string) (OAuthT
 			CreatedAt: tokCreated.t, ExpiresAt: tokExpires.t, UsedAt: tokUsed.ptr(), RevokedAt: tokRevoked.ptr(),
 		},
 		Grant: grant,
-		User:  User{ID: wireUserID, Login: login, Name: name, Disabled: disabled.valid, Pending: pending.valid},
+		User:  User{ID: wireUserID, Login: login, Name: name, Guest: guest, Disabled: disabled.valid, Pending: pending.valid},
 	}, nil
 }
 

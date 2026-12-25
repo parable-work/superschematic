@@ -26,6 +26,10 @@
 //! - the resolving of each @audience declaration's queue, which brings a
 //!   changed parent's children to its audience (D156, #734);
 {{- end }}
+{{- if $w.Mentions }}
+//! - the telling of each @mentions declaration's queue, which hands the
+//!   notifier the people a write mentioned who may read the row (#1348);
+{{- end }}
 {{- if .WiringAuthenticates }}
 //! - the grants' authenticator or the access log around the
 //!   implementation's (D156, D181);
@@ -504,9 +508,8 @@ impl Wired {
     /// Builds the parts over `deps`, each handed to `wire`.
 {{- end }}
     pub fn new(deps: &WiringDeps, wire: Arc<dyn Wire>) -> Result<Self, BoxError> {
-        let tables = {{ databaseTypesModule }}::orm::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}::tables(deps.db.clone()){{ if .TableFieldKeys }}
-            .with_keys(crate::tables::field_keys(&deps.config)?){{ else if .RowFeatureFieldKeys }}
-            .with_keys(crate::rowfeatures::field_keys(&deps.config)?){{ else if .McpSubscriptionKeys }}
+        let tables = {{ databaseTypesModule }}::orm::{{ if $w.SQLite }}sqlite{{ else }}postgres{{ end }}::tables(deps.db.clone()){{ if .FieldKeysModule }}
+            .with_keys(crate::{{ .FieldKeysModule }}::field_keys(&deps.config)?){{ else if .McpSubscriptionKeys }}
             .with_keys(Arc::new(crate::runtime::orm::FieldKeyring::parse(&deps.config.{{ .FieldKeysField }})?)){{ end }};
 {{- if $w.Agents }}
         let requests = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ $w.RequestsConst }})?;
@@ -709,6 +712,14 @@ impl Wired {
             wired,
             ModerationAuthenticatorOptions::default(),
         ));
+{{- end }}
+{{- if $w.Links }}
+        // A request's share link is read on every call, outside whatever
+        // keeps a caller for the next (#1360).
+        let wired: Arc<dyn Authenticator> = Arc::new(
+            crate::runtime::share::ShareLinkAuthenticator::new(self.tables.clone())?
+                .with_inner(wired),
+        );
 {{- end }}
 {{- if $w.AccessLog }}
         let wired: Arc<dyn Authenticator> = match access_log_of(&self.tables)? {
@@ -1039,6 +1050,25 @@ impl Wired {
     ) -> Result<(), QueueError> {
         let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
 {{- template "mcp-webhook-worker" $w }}
+    }
+{{- else if eq .Runtime "mentions" }}
+
+    /// Runs the worker {{ .Name }} of the queue {{ .Queue }}: the notifier tells
+    /// each person a write added to those a row's documents mention, who may
+    /// read the row now, once (`Notifier::mentioned`, #1348).
+    pub async fn {{ .RunFunc }}(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
+        let notifier = self.notifier.clone();
+        let handle = move |message| {
+            let notifier = notifier.clone();
+            async move { notifier.mentioned(message).await.map_err(BoxError::from) }
+        };
+        let queue = self.notifier.mentions_queue(definition)?;
+        run_worker(queue, handle, options, shutdown).await
     }
 {{- else if and (eq .Runtime "audience") (not $w.SQLite) }}
 

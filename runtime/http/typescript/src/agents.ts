@@ -155,6 +155,7 @@ import {
   type ModelTurn,
   type ModelUsage,
 } from './providers/model.js';
+import { withStanding } from './people.js';
 import type { Providers } from './providers/registry.js';
 import { readCapped } from './read-capped.js';
 import {
@@ -4274,7 +4275,8 @@ export function createAgents(options: AgentsOptions): Agents {
     // Hard Plane 1 -> Plane 2 wall: a product-plane run never carries platform.* permissions.
     const permissions = plane === 'product' ? stripPlatformPermissions(rawPermissions) : rawPermissions;
     const effectiveTrust = await runTrustOf(run);
-    return {
+    // A run that acts for a guest is one (#1360), as they are at this call.
+    return withStanding(orm, {
       subject: base.subject,
       kind: 'agent',
       permissions,
@@ -4289,7 +4291,7 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(effectiveTrust ? { trust: effectiveTrust } : {}),
         ...(lineage ? { parentRunId: lineage.parentRunId, rootRunId: lineage.rootRunId, depth: lineage.depth } : {}),
       },
-    };
+    });
   };
 
   const authenticator = (inner?: Authenticator): Authenticator =>

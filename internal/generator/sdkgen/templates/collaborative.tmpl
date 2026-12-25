@@ -58,6 +58,8 @@ export interface CollaborativeApplyUpdateResult<TValues = Record<string, unknown
   readonly contributors: readonly string[];
   readonly lastEditor?: string;
   readonly compacted: boolean;
+  /** The people the edit mentions who may not read the row, on a table with @mentions (#1348): absent when it mentions nobody new. */
+  readonly mentionsUnread?: readonly string[];
 }
 
 /** Result of commit. */

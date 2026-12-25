@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
 )
 
 func TestGetCallerIsTheWholePrincipalOrAUserOrNoOne(t *testing.T) {
@@ -88,5 +90,26 @@ func TestGrantAuthenticatorRunsATokenAsItsHolderAndLeavesTheRestToInner(t *testi
 	}
 	if code := call(""); code != http.StatusUnauthorized {
 		t.Fatalf("no token: %d, want 401", code)
+	}
+}
+
+// TestMembersIDIsNobodys: a caller that claims the members' id in any part
+// is put as nobody (#1360), whichever way an auth step puts it.
+func TestMembersIDIsNobodys(t *testing.T) {
+	const someone = "00000000-0000-4000-8000-0000000000a1"
+	for _, caller := range []Caller{
+		{Subject: share.MembersPrincipal, Kind: access.KindUser},
+		{Subject: strings.ToUpper(share.MembersPrincipal), Kind: access.KindUser},
+		{Subject: someone, Kind: access.KindUser, Teams: []string{share.MembersPrincipal}},
+		{Subject: someone, Kind: access.KindUser, Links: []string{share.MembersPrincipal}},
+		{Subject: someone, Kind: access.KindAgent, ActingFor: &access.ActingFor{Subject: share.MembersPrincipal}},
+	} {
+		ctx := ContextWithCaller(context.Background(), caller)
+		if got := GetCaller(ctx); !got.Anonymous() || HasPrincipalID(ctx) {
+			t.Errorf("%+v is put as %+v", caller, got)
+		}
+	}
+	if ctx := ContextWithPrincipalID(context.Background(), share.MembersPrincipal); HasPrincipalID(ctx) {
+		t.Error("the members' id is a principal's ID")
 	}
 }

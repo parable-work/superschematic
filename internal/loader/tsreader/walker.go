@@ -932,6 +932,9 @@ func (w *walker) walkClass(node *astNode) {
 		routes = accessGrantsOperationsDecorator(decorators)
 	}
 	if routes == nil {
+		routes = shareOperationsDecorator(decorators)
+	}
+	if routes == nil {
 		routes = erasureOperationsDecorator(decorators)
 	}
 	if routes == nil {
@@ -1634,6 +1637,8 @@ var externalFieldDecorators = map[string]bool{
 	"audience":     true,
 	"accessGrants": true,
 	"accessLog":    true,
+	"shareLinks":   true,
+	"invitations":  true,
 	"team":         true,
 	"teamMembers":  true,
 	// The tenant and its memberships (#1123): tenancy.ExpandExternal
@@ -2060,6 +2065,13 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	if set.IsAccessGrantsOperations() {
 		w.checkAccessGrantsOperationsClass(node, set, bases)
 		// No operations, as the data forms write it; the loader adds it.
+		set.Operations = []*ir.FieldDef{}
+		w.schema.OperationSets = append(w.schema.OperationSets, set)
+		return
+	}
+	if set.IsShareLinkOperations() || set.IsInvitationOperations() {
+		w.checkShareOperationsClass(node, set, bases)
+		// No operations, as the data forms write it; the loader adds them.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)
 		return

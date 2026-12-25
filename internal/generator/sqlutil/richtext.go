@@ -99,6 +99,9 @@ type DocumentRefs struct {
 	Columns []string
 	Targets []DocumentTarget
 	Blocks  []DocumentBlock
+	// MentionsOnly reads the mentions alone, and neither a link to a row
+	// nor a block that holds one: whom a document mentions (@mentions).
+	MentionsOnly bool
 }
 
 // DocumentTarget is a table a document's reference may point at.
@@ -121,7 +124,11 @@ type DocumentBlock struct {
 // type of the node or mark, where its key is, and the table a block's
 // attribute names, NULL for one that says so itself. attr writes where.
 func (r DocumentRefs) kinds(attr func(name string) string) string {
-	rows := []string{"('mention', " + attr("key") + ", NULL)", "('rowLink', " + attr("key") + ", NULL)"}
+	rows := []string{"('mention', " + attr("key") + ", NULL)"}
+	if r.MentionsOnly {
+		return rows[0]
+	}
+	rows = append(rows, "('rowLink', "+attr("key")+", NULL)")
 	for _, b := range r.Blocks {
 		rows = append(rows, "("+QuoteLiteral(b.Block)+", "+attr(b.Attr)+", "+QuoteLiteral(b.Table)+")")
 	}
@@ -130,6 +137,9 @@ func (r DocumentRefs) kinds(attr func(name string) string) string {
 
 // types are the types kinds holds, each once.
 func (r DocumentRefs) types() []string {
+	if r.MentionsOnly {
+		return []string{"mention"}
+	}
 	out := []string{"mention", "rowLink"}
 	for _, b := range r.Blocks {
 		if !slices.Contains(out, b.Block) {

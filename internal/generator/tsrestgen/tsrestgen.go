@@ -164,10 +164,14 @@ type EndpointInfo struct {
 	PublicRoute               bool
 	PublicAllowTenantGlobalDB bool
 	RequiresAuth              bool
-	RequiredPerms             []string
-	PermsLiteral              string
-	ManualRouteRegistration   bool
-	BodyLimitBytes            *int
+	// OpenToLinks marks a route a share link with no other credential
+	// reaches (#1360): its spec says auth.links, and the runtime answers
+	// such a caller 401 on every other that is not public.
+	OpenToLinks             bool
+	RequiredPerms           []string
+	PermsLiteral            string
+	ManualRouteRegistration bool
+	BodyLimitBytes          *int
 	// RateLimitPerMinute and TimeoutSeconds are @rateLimit and @timeout
 	// (set-level defaults with operation overrides, resolved by apigen);
 	// the adapter applies them with the Go runtime's semantics.
@@ -236,6 +240,11 @@ type EndpointInfo struct {
 	// accessGrantsOperation over RouterOptions.orm, and the implementation
 	// has no method for it.
 	AccessGrants *AccessGrantsRoute
+	// Share is the operation of a table's share links or invitations the
+	// endpoint runs (#1360), nil for every other: the router mounts it with
+	// the runtime's handler over RouterOptions.orm, and the implementation
+	// has no method for it.
+	Share *ShareRoute
 	// Erasure is the cross-store erasure operation the endpoint runs (#926),
 	// nil for every other.
 	Erasure *ErasureRoute
@@ -1245,10 +1254,10 @@ func (o *APIOutput) TableHandlers() []string {
 // RouterOptions.orm, the repositories of the API's database: a table's
 // behavior operations (D103), the table operations (D106) and a version
 // graph's operations (D138), which read the root and the graph's refs
-// through them, a table's references and files (#723), and the active
-// grants (#735).
+// through them, a table's references and files (#723), the active grants
+// (#735), and a table's share links and invitations (#1360).
 func (o *APIOutput) RouterNeedsORM() bool {
-	return o.HasBehaviors() || o.HasTableOperations() || o.HasGraphs() || o.HasRowFeatures() || o.HasAccessGrants()
+	return o.HasBehaviors() || o.HasTableOperations() || o.HasGraphs() || o.HasRowFeatures() || o.HasAccessGrants() || o.HasShareLinks() || o.HasInvitations()
 }
 
 // ORMOperations names what the router runs through RouterOptions.orm, with
@@ -1269,6 +1278,14 @@ func (o *APIOutput) ORMOperations() (what, decisions string) {
 	}
 	if o.HasAccessGrants() {
 		names, ids = append(names, "the active grants"), append(ids, "#735")
+	}
+	switch links, invitations := o.HasShareLinks(), o.HasInvitations(); {
+	case links && invitations:
+		names, ids = append(names, "the share links and invitations"), append(ids, "#1360")
+	case links:
+		names, ids = append(names, "the share links"), append(ids, "#1360")
+	case invitations:
+		names, ids = append(names, "the invitations"), append(ids, "#1360")
 	}
 	switch len(names) {
 	case 0:
@@ -1490,6 +1507,12 @@ func (o *APIOutput) RuntimeImport() string {
 	if o.HasRowFeatures() {
 		values = append(values, "rowFeatureOperation")
 	}
+	if o.HasShareLinks() {
+		values = append(values, "shareLinkOperation")
+	}
+	if o.HasInvitations() {
+		values = append(values, "invitationOperation")
+	}
 	values = append(values, o.TableHandlers()...)
 	if o.HasTriage() {
 		values = append(values, "triageOperation")
@@ -1503,6 +1526,12 @@ func (o *APIOutput) RuntimeImport() string {
 	var types []string
 	if o.HasAccessGrants() {
 		types = append(types, "AccessGrantsOperation")
+	}
+	if o.HasShareLinks() {
+		types = append(types, "ShareLinkOperation")
+	}
+	if o.HasInvitations() {
+		types = append(types, "InvitationOperation")
 	}
 	if o.HasErasure() {
 		types = append(types, "ErasureExecutor", "ErasureOperationDescriptor")
@@ -1766,6 +1795,18 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		// RouterOptions.orm.
 		if ep.Operation != nil && ep.Operation.AccessGrantsOperation != nil {
 			endpoint, err := b.accessGrantsEndpoint(ep, ep.Operation.AccessGrantsOperation)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			output.Endpoints = append(output.Endpoints, endpoint)
+			continue
+		}
+		// A table's share links and invitations run through the database's
+		// repositories (#1360), with the runtime's handlers and no
+		// implementation method, as the active grants do.
+		if ep.Operation != nil && (ep.Operation.ShareLinkOperation != nil || ep.Operation.InvitationOperation != nil) {
+			endpoint, err := b.shareEndpoint(ep)
 			if err != nil {
 				return nil, err
 			}
@@ -2624,6 +2665,7 @@ func (b *builder) identityEndpoint(ep apigen.EndpointInfo) EndpointInfo {
 		Title:             ep.Title,
 		PublicRoute:       ep.PublicRoute,
 		RequiresAuth:      ep.RequiresAuth,
+		OpenToLinks:       opensToLinks(ep.Operation),
 		RequiredPerms:     append([]string(nil), ep.RequiredPerms...),
 		PermsLiteral:      tsStringList(ep.RequiredPerms),
 		IdentityOperation: ep.IdentityOperation,
@@ -2671,6 +2713,7 @@ func (b *builder) endpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 		PublicRoute:               ep.PublicRoute,
 		PublicAllowTenantGlobalDB: ep.Operation != nil && ep.Operation.PublicAllowTenantGlobalDB,
 		RequiresAuth:              ep.RequiresAuth,
+		OpenToLinks:               opensToLinks(ep.Operation),
 		RequiredPerms:             append([]string(nil), ep.RequiredPerms...),
 		PermsLiteral:              tsStringList(ep.RequiredPerms),
 		ManualRouteRegistration:   ep.ManualRouteRegistration,

@@ -1,6 +1,6 @@
 ---
 title: Build linked, collaborative pages
-description: A small wiki from schema to editor. Pages people write together, a tree of them with a trash, versions to go back to, links that become backlinks, comments on words, a block of your own, and search.
+description: A small wiki from schema to editor. Pages people write together, a tree of them with a trash, versions to go back to, links that become backlinks, comments on words, a block of your own, sharing, and search.
 sidebar:
   order: 5.76
 ---
@@ -11,7 +11,7 @@ This guide builds a small wiki. Two people write one page at once. A page
 links to other pages, and lists the pages that link to it. People comment on
 the words of a page, and a search finds pages by their text. A sidebar shows
 the pages as a tree, and a deleted page waits in a trash. Each page keeps its
-earlier versions.
+earlier versions. Its writer says who may read it, comment on it and write it.
 
 The code is [`examples/linked-pages`](https://github.com/parable-work/superschematic/tree/main/examples/linked-pages).
 Every snippet here is read from it. From a checkout that `make setup` has
@@ -24,13 +24,17 @@ bun server/server.ts
 ```
 
 Open `http://127.0.0.1:4180/?as=ann` in one window and
-`http://127.0.0.1:4180/?as=bob` in another.
+`http://127.0.0.1:4180/?as=bob` in another. A page is its writer's alone at
+first. Press "Share" as Ann and let Bob edit it. A third person, `?as=cara`, is
+a guest.
 
 ## Declare a page
 
 <Snippet example="linked-pages" file="schemas/services/wiki-db/src/wiki.schema.ts" />
 
-One class says what a page is and what people do with it:
+One class says what a page is and what people do with it. The classes it
+imports are the people, the links and the notifier's
+([Share a page with a link, a guest or everyone](/superschematic/guides/sharing/#declare-it)):
 
 - `body` is a [`RichText`](/superschematic/guides/rich-text/) field: a
   document of paragraphs, headings, lists and links to rows, which every
@@ -43,6 +47,9 @@ One class says what a page is and what people do with it:
 - [`@references`](/superschematic/guides/database-tables/#references-and-backlinks)
   keeps the pages that a page points at. The build reads them out of the
   body: words linked to a page, mentions of one and cards of one.
+- [`@audience`](/superschematic/guides/sharing/) says whom each page is for,
+  and who of them may comment on it or edit it.
+- `@mentions` tells the people a page mentions, if they may read it.
 - `Comments` gives each page a conversation.
 - [`Revisions`](/superschematic/guides/database-tables/#a-rows-number-and-its-history) keeps
   the page's versions. With `fold`, what people write with no pause of 10
@@ -59,15 +66,18 @@ One class says what a page is and what people do with it:
 
 ## Declare the API
 
-The API has no code of its own. The build serves every operation:
+The build serves every operation but one, `openedLink`, which tells a visitor
+which page their link opens:
 
 <Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// A page's own operations" to="export abstract class PageTimers {}" />
 
 `Pages` lists, reads, makes and renames pages, deletes them, lists the
 deleted ones and restores them. `PageActions` serves what the page's
 behaviors do: the draft, its stream, the comments, the versions, and the
-moves and copies of the tree. `PageLinks` serves the pages that a page links to and those
-that link to it. `PageTimers` is the worker that empties the trash and
+moves and copies of the tree. `PageLinks` serves the pages that a page links
+to, those that link to it, and the people it mentions. `PageSharing` serves the
+links that open a page to somebody else, and `Site` a public page for anyone.
+`PageTimers` is the worker that empties the trash and
 deletes old versions.
 
 `superschematic build-all schemas/services` writes the tables, the
@@ -77,15 +87,16 @@ repositories, the router and a TypeScript SDK.
 
 The server opens a SQLite file and mounts the generated router on it:
 
-<Snippet example="linked-pages" file="server/server.ts" from="// The streams of the drafts" to="buildRouter({}, { authenticate, orm, subscriptions })" />
+<Snippet example="linked-pages" file="server/server.ts" from="// The streams of the drafts" to="buildRouter({ pages }, { authenticate, orm, subscriptions })" />
 
 Three things run beside the router:
 
 - The hub tells the open streams of a page's draft that someone wrote in it.
 - The worker takes the pages whose text changed and indexes them. It also
   runs `pageTimersQueues`, which deletes a page for good when its time in
-  the trash is over, and a version when its 90 days are.
-- The search route answers `GET /api/search`.
+  the trash is over, and a version when its 90 days are. The queue of mentions
+  and the notifier's own tell the people a page mentions.
+- The search route answers `GET /api/search`, and the inbox `GET /api/inbox`.
 
 This server is short so that you can read it.
 [A stack](/superschematic/guides/stacks/) writes one for you, with its
@@ -123,6 +134,9 @@ order people gave the pages, because `Page` has a `rank`. A second list, of
 the pages inside any of those, tells which of them get an arrow:
 
 <Snippet example="linked-pages" file="web/src/wiki.ts" from="/** The pages inside a page" to="return ancestors.map" />
+
+A person may read a page inside one they may not read. It has no place in their
+tree under that one, so the sidebar shows it at the top.
 
 `ancestors` gives the pages above a page. They stand over its title, and the
 sidebar opens them when someone follows a link.
@@ -171,9 +185,10 @@ closes when someone names it, so its name keeps to the text they saw.
 
 `getRevision` gives one with its text. Nobody writes in it, so
 `renderRichText` draws it with no editor. It holds the ids of the pages it
-links to, and shows the titles they have today:
+links to, and shows the titles they have today. A title is "a page that is not
+here for you" when this person may not read the page:
 
-<Snippet example="linked-pages" file="web/src/versions.ts" symbol="renderVersion" />
+<Snippet example="linked-pages" file="web/src/versions.ts" symbol={['renderBody', 'renderVersion']} />
 
 `restoreRevision` puts the text back as an edit of the draft. Whoever has the
 page open sees the words change, and undo and comments go on working. It
@@ -224,9 +239,22 @@ of the document. It stays on its words while people write around it.
 `commentRanges(editor.state.doc)` lists the marked words in the editor, which the sidebar
 puts beside the messages.
 
-`annotate` needs the level `comment` and not `edit`. The wiki lets everyone
-do both. Give `Page` an [`@audience`](/superschematic/guides/api-routes/#per-record-access)
-with levels, and a reader may comment on a page they cannot change.
+`annotate` needs the level `comment` and not `edit`, so somebody may comment on
+a page they cannot change
+([Read, comment, edit](/superschematic/guides/api-routes/#read-comment-edit)).
+
+## Share a page
+
+A new page at the top is its writer's alone. The Share panel lets them name
+people, open the page to everyone who signs in or to anyone, and make a link for
+somebody with no account. The lists, the search, the tree and the backlinks
+then show each person the pages that are for them, with no code of the wiki's.
+
+When somebody mentions a person who may not read the page, that person hears
+nothing and the writer is told. They can share the page from there.
+
+[Share a page with a link, a guest or everyone](/superschematic/guides/sharing/)
+walks through it.
 
 ## Search
 
@@ -234,7 +262,8 @@ with levels, and a reader may comment on a page they cannot change.
 
 A hit has the page's title and a snippet in parts, each match marked. The
 page puts the parts in as text, so nothing in a document reaches it as HTML.
-The worker indexes a page a moment after an edit.
+The worker indexes a page a moment after an edit. The search finds the pages
+this person may read.
 
 ## Test it without a browser
 
@@ -246,7 +275,7 @@ and talks to the real server:
 ## Before it is an app
 
 - `server/people.ts` names a person by a token anyone can read. Put your
-  own sign-in in `callerOf`.
+  own sign-in in `callerOf`, and say there who is a guest.
 - The server makes the tables of a new file. Once there is data to keep,
   [plan migrations](/superschematic/reference/migrations/).
 - A cursor's name comes from the other person's browser. Do not take it as

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the wiki (scripts/build.sh), type-check it, and run its test: two
-# people in the web page's own editor, over the generated SDK, against the
-# server on a free port.
+# Build the wiki (scripts/build.sh), type-check it, and run its test: its
+# people in the web page's own editor and panels, over the generated SDK,
+# against the server on a free port.
 #
 #   examples/linked-pages/scripts/check.sh
 #

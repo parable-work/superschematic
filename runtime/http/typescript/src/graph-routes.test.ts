@@ -372,6 +372,15 @@ describe('the caller of a write', () => {
     }
     expect(calls).toEqual([]);
   });
+
+  test('a share link alone writes no graph, whatever its subject (#1360)', async () => {
+    const { orm } = database();
+    const { graph, calls } = facade();
+    const ctx = context(ANN);
+    const link = { ...ctx, principal: { ...ctx.principal!, kind: 'link' as const, links: [ANN] } };
+    expect(await refused(graphRelease(orm, graph, operation('release'), link, request({}, { commit: 'c1', version: 0 })))).toMatchObject({ status: 403, code: 'forbidden' });
+    expect(calls).toEqual([]);
+  });
 });
 
 describe('branch', () => {

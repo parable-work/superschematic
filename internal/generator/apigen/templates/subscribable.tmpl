@@ -106,6 +106,7 @@ func subscribable{{ .HandlerName }}Route(cfg Config) *subscribableRoute {
 {{- else if and $.HasOptionalAuthMiddleware .RequiresAuth }}
 		optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- .LinkGate }}
 {{- if .RequiredPerms }}
 {{- if .IdentityOperation }}
 		cfg.Identity.RequirePermissions({{ range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
@@ -122,6 +123,7 @@ func subscribable{{ .HandlerName }}Route(cfg Config) *subscribableRoute {
 {{- else if and $.HasOptionalAuthMiddleware .RequiresAuth }}
 			optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- .LinkGate }}
 {{- if .RequiredPerms }}
 {{- if .IdentityOperation }}
 			cfg.Identity.RequirePermissions({{ range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
@@ -141,6 +143,7 @@ func subscribable{{ .HandlerName }}Route(cfg Config) *subscribableRoute {
 {{- else if and $.HasOptionalAuthMiddleware .RequiresAuth }}
 		optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- .LinkGate }}
 {{- if .RequiredPerms }}
 {{- if .IdentityOperation }}
 		cfg.Identity.RequirePermissions({{ range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
@@ -149,6 +152,7 @@ func subscribable{{ .HandlerName }}Route(cfg Config) *subscribableRoute {
 {{- end }}
 {{- end }}
 {{- end }}
+{{- .PublicLinkStep }}
 {{- if .TableRequiresCaller }}
 		func(next gohttp.Handler) gohttp.Handler { return requireTableCaller(next.ServeHTTP) },
 {{- end }}

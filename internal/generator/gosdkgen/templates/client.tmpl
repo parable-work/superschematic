@@ -150,6 +150,13 @@ func NewHTTPClient(config SDKConfig) (*HTTPClient, error) {
 		return nil, err
 	}
 
+	{{- if .HasShareLinks}}
+	if config.ShareLink != "" && !shareLinkPattern.MatchString(config.ShareLink) {
+		// The message leaves the token out, which whoever reads could use.
+		return nil, errors.New("SDKConfig: ShareLink is no share link's token, which starts with link_ and holds letters, digits, '_' and '-'")
+	}
+	{{- end}}
+
 	return &HTTPClient{
 		httpClient:    httpClient,
 		streamClient:  &http.Client{Transport: httpClient.Transport},
@@ -288,6 +295,9 @@ func keepAliveTimeout(header http.Header) (time.Duration, bool) {
 var (
 	clientNamePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	clientVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$`)
+{{- if .HasShareLinks}}
+	shareLinkPattern     = regexp.MustCompile(`^link_[A-Za-z0-9_-]+$`)
+{{- end}}
 )
 
 // clientVersionHeader is the X-Client-Version header of a client (D143),
@@ -548,6 +558,11 @@ func (c *HTTPClient) send(
 		if c.clientVersion != "" {
 			req.Header.Set("X-Client-Version", c.clientVersion)
 		}
+		{{- if .HasShareLinks}}
+		if c.config.ShareLink != "" {
+			req.Header.Set("Share-Link", c.config.ShareLink)
+		}
+		{{- end}}
 		if key, ok := runtime.CallIdempotencyKey(ctx); ok {
 			// A call to an @idempotent operation: each send carries the
 			// call's one key (D140).

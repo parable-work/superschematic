@@ -5,6 +5,7 @@ import type { Logger } from './logger.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { HttpProblem } from './problem.js';
 import { clientIpOf } from './ratelimit.js';
+import { LINK_ENDED, SIGN_IN_REQUIRED } from './share.js';
 import { currentTenant, withTenant, type TenantContext } from './tenancy.js';
 import {
   DEFAULT_MAX_BACKFILL_ROWS,
@@ -20,6 +21,7 @@ import {
   matchesWatch,
   rerunIntervalMsOf,
   subscriptionWatchParams,
+  subscriberKey,
   toSubscriptionErrorEvent,
   type DeltaItemRecord,
   type OperationSubscribable,
@@ -142,6 +144,15 @@ interface ActiveSub {
   rerunTimer: ReturnType<typeof setTimeout> | undefined;
   unsubscribeNotice: (() => void) | undefined;
   releaseSlot: () => void;
+}
+
+/** The codes a socket's caller check closes it with, all of them with the close code 4401. */
+const AUTH_CLOSE_CODES: ReadonlySet<string> = new Set(['unauthorized', 'forbidden', LINK_ENDED, SIGN_IN_REQUIRED]);
+
+/** The code a socket closes with for a failure of its caller's check: a share link's own (#1360), else the status's. */
+function authCloseCode(event: { readonly status: number; readonly code: string }): string {
+  if (event.code === LINK_ENDED || event.code === SIGN_IN_REQUIRED) return event.code;
+  return event.status === 401 ? 'unauthorized' : event.status === 403 ? 'forbidden' : event.code;
 }
 
 function resolveOperationsMap(
@@ -383,7 +394,7 @@ export class MultiplexSubscriptionSession {
     this.#closed = true;
     this.#teardownTimers();
     try {
-      this.#socket.close(code === 'unauthorized' || code === 'forbidden' ? 4401 : 1000, code);
+      this.#socket.close(AUTH_CLOSE_CODES.has(code) ? 4401 : 1000, code);
     } catch {
       // Socket already closed.
     }
@@ -479,7 +490,7 @@ export class MultiplexSubscriptionSession {
       return !this.#closed;
     } catch (error) {
       const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError, this.#logger);
-      const code = ev.status === 401 ? 'unauthorized' : ev.status === 403 ? 'forbidden' : ev.code;
+      const code = authCloseCode(ev);
       this.closeAll(code, ev.status, ev.message);
       return false;
     }
@@ -540,7 +551,7 @@ export class MultiplexSubscriptionSession {
     } catch (error) {
       const ev = await toSubscriptionErrorEvent(error, subCtx, this.#onError, this.#logger);
       if (ev.status === 401 || ev.status === 403) {
-        const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
+        const code = authCloseCode(ev);
         this.#sendFrame({ type: 'closed', subId, code, status: ev.status, message: ev.message }, true);
         this.closeAll(code, ev.status, ev.message);
         return;
@@ -551,11 +562,7 @@ export class MultiplexSubscriptionSession {
 
     if (this.#closed) return;
 
-    const callerKey =
-      subCtx.principal?.subject ??
-      (subCtx.serviceCaller
-        ? `service:${subCtx.serviceCaller.deployable}`
-        : subCtx.clientIp ?? subCtx.remoteAddress ?? 'anonymous');
+    const callerKey = subscriberKey(subCtx);
 
     let releaseSlot: () => void;
     try {
@@ -793,7 +800,7 @@ export class MultiplexSubscriptionSession {
         const ev = await toSubscriptionErrorEvent(error, sub.ctx, this.#onError, this.#logger);
         if (ev.status === 401 || ev.status === 403) {
           // Auth expiry closes ALL subscriptions on the socket cleanly (#927).
-          const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
+          const code = authCloseCode(ev);
           this.closeAll(code, ev.status, ev.message);
           return;
         }

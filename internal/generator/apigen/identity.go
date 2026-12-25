@@ -42,7 +42,7 @@ import (
 // (UnservedTableOperations); one the loader did not fill is an error that
 // names it.
 func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
-	identity, behavior, table, graph, rowFeature, grants, triage, erasureOps, moderation, imports := false, false, false, false, false, false, false, false, false, false
+	identity, behavior, table, graph, rowFeature, grants, shares, triage, erasureOps, moderation, imports := false, false, false, false, false, false, false, false, false, false, false
 	for _, endpoint := range output.Endpoints {
 		identity = identity || endpoint.IdentityOperation != ""
 		behavior = behavior || endpoint.BehaviorOperation() != nil
@@ -50,12 +50,13 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		graph = graph || endpoint.GraphOperation() != nil
 		rowFeature = rowFeature || endpoint.RowFeatureOperation() != nil
 		grants = grants || endpoint.AccessGrantsOperation() != nil
+		shares = shares || endpoint.ShareOperation() != nil
 		triage = triage || endpoint.TriageOperation() != nil
 		erasureOps = erasureOps || endpoint.ErasureOperation() != nil
 		moderation = moderation || endpoint.ModerationOperation() != nil
 		imports = imports || endpoint.ImportOperation() != nil
 	}
-	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps && !moderation && !imports {
+	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !shares && !triage && !erasureOps && !moderation && !imports {
 		filterCopies, err := planFilterCopies(output)
 		if err != nil {
 			return nil, err
@@ -78,6 +79,13 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	// serves them (#735).
 	if grants {
 		if err := output.checkAccessGrants(); err != nil {
+			return nil, err
+		}
+	}
+	// The operations of links and invitations go to ShareEndpoints, and
+	// shares.go serves them (#1360).
+	if shares {
+		if err := output.checkShares(); err != nil {
 			return nil, err
 		}
 	}
@@ -123,6 +131,7 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.GraphEndpoints = nil
 	view.RowFeatureEndpoints = nil
 	view.AccessGrantEndpoints = nil
+	view.ShareEndpoints = nil
 	view.TriageEndpoints = nil
 	view.ErasureEndpoints = nil
 	view.ModerationEndpoints = nil
@@ -144,6 +153,8 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			view.RowFeatureEndpoints = append(view.RowFeatureEndpoints, endpoint)
 		case endpoint.AccessGrantsOperation() != nil:
 			view.AccessGrantEndpoints = append(view.AccessGrantEndpoints, endpoint)
+		case endpoint.ShareOperation() != nil:
+			view.ShareEndpoints = append(view.ShareEndpoints, endpoint)
 		case endpoint.TriageOperation() != nil:
 			view.TriageEndpoints = append(view.TriageEndpoints, endpoint)
 		case endpoint.ErasureOperation() != nil:
@@ -200,6 +211,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	}
 	// And the active grants' (#735).
 	for _, endpoint := range view.AccessGrantEndpoints {
+		view.summarizeRoute(endpoint)
+	}
+	// And the operations' of links and invitations (#1360).
+	for _, endpoint := range view.ShareEndpoints {
 		view.summarizeRoute(endpoint)
 	}
 	// And the triage operations' (#746).

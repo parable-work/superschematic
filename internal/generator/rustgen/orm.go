@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -334,9 +335,50 @@ type ormDefinition struct {
 	// (D154), in each dialect (#611).
 	References  *rustRowReferences `json:"references,omitempty"`
 	Attachments *rustAttachments   `json:"attachments,omitempty"`
+	// Share is the database's share descriptor (#1360), nil for one with
+	// no share links, no invitations and no @mentions.
+	Share *sharedesc.Descriptor `json:"share,omitempty"`
+	// People says which tables tell what a person is (#1360), who may be
+	// another than the caller: nil where nobody is a guest, no row is
+	// shared with everyone by an id and nobody is mentioned, and in a
+	// database with no users.
+	People *ormPeople `json:"people,omitempty"`
 	// EnvironmentSearch is the environment's search index held by a search
 	// database (#740); Postgres alone, omitted on SQLite.
 	EnvironmentSearch *rustEnvironmentSearch `json:"environmentSearch,omitempty"`
+}
+
+// ormPeople are the types that hold a database's people: the User table
+// with the field that marks a guest, the table that says who is disabled,
+// and the @tenantMembers table with its own field of guests.
+type ormPeople struct {
+	Type        string `json:"type"`
+	Guest       string `json:"guest,omitempty"`
+	Credential  string `json:"credential"`
+	Members     string `json:"members,omitempty"`
+	MemberGuest string `json:"memberGuest,omitempty"`
+}
+
+// peopleOf is schema's people, nil where no read asks what one of them is.
+func peopleOf(schema *ir.Schema, shares bool) *ormPeople {
+	user := schema.UserTable()
+	everyone := slices.ContainsFunc(schema.AudienceTables(), func(td *ir.TypeDef) bool { return td.Audience.Members() })
+	members := schema.TenantMembersTable()
+	if user == nil {
+		return nil
+	}
+	guests := user.User.Guest != "" || members != nil && members.TenantMembers.Guests
+	if !shares && !everyone && !guests {
+		return nil
+	}
+	people := &ormPeople{Type: user.Name, Guest: user.User.Guest, Credential: ir.IdentityCredentialTable}
+	if members != nil {
+		people.Members = members.Name
+		if members.TenantMembers.Guests {
+			people.MemberGuest = ir.TenantMemberGuestField
+		}
+	}
+	return people
 }
 
 type ormActor struct {
@@ -541,6 +583,11 @@ type ormAudience struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
 	Probe     string `json:"probe,omitempty"`
+	// Members, Public and Links are the table's (sqlutil.AudienceModel,
+	// #1360).
+	Members bool `json:"members,omitempty"`
+	Public  bool `json:"public,omitempty"`
+	Links   bool `json:"links,omitempty"`
 	// Resolve is the statement that resolves a batch of the table's rows
 	// that inherit from one parent, on a table whose @audience names a
 	// queue (#734): orm::resolve_audience runs it.
@@ -584,7 +631,7 @@ func ormAudienceOf(a *sqlutil.AudienceModel) *ormAudience {
 	if a == nil {
 		return nil
 	}
-	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
+	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Members: a.Members, Public: a.Public, Links: a.Links, Resolve: a.Resolve}
 	if a.Parent != nil {
 		audience.Parent = &ormAudienceParent{Member: a.Parent.Member, Type: a.Parent.Type}
 	}
@@ -1249,6 +1296,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	for _, t := range info.Tables {
 		repository[t.Type] = true
 	}
+	if postgres.Share, err = sharedesc.Of(schema); err != nil {
+		return nil, err
+	}
+	postgres.People = peopleOf(schema, postgres.Share != nil)
+	sqlite.Share, sqlite.People = postgres.Share, postgres.People
 	if postgres.References, postgres.Attachments, err = rowFeaturesOf(schema, tables, repository); err != nil {
 		return nil, err
 	}

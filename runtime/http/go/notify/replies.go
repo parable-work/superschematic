@@ -372,7 +372,10 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 		return ReplyOutcome{}, err
 	}
 	permissions := NarrowedPermissions(held, limit)
-	principal := access.Principal{Subject: r.recipient.ID, Kind: r.recipient.principalKind()}
+	principal, err := access.ActsAs(ctx, n.host, access.Principal{Subject: r.recipient.ID, Kind: r.recipient.principalKind()})
+	if err != nil {
+		return ReplyOutcome{}, err
+	}
 
 	if r.read.Acknowledges() {
 		if notice.closed() {
@@ -483,7 +486,10 @@ func (n *Notifier) runUndo(ctx context.Context, r *replying, notice Notice, done
 		return ReplyOutcome{}, err
 	}
 	permissions := NarrowedPermissions(held, limit)
-	principal := access.Principal{Subject: r.recipient.ID, Kind: r.recipient.principalKind()}
+	principal, err := access.ActsAs(ctx, n.host, access.Principal{Subject: r.recipient.ID, Kind: r.recipient.principalKind()})
+	if err != nil {
+		return ReplyOutcome{}, err
+	}
 	verb := done.str("verb")
 	var action ReplyAction
 	hasAction := false

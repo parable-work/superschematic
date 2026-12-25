@@ -80,6 +80,15 @@ func (h notifierHost) Query(ctx context.Context, sql string, args ...any) ([]not
 		return h.sqliteQuery(ctx, sql, args...)
 	}
 {{- end }}
+{{- if .HasTenancy }}
+	if h.tx == nil {
+		// In a transaction, which names the tenant row-level security holds
+		// the statement to.
+		return inTransaction(ctx, h.db, nil, func(tx pgx.Tx) ([]notifications.Row, error) {
+			return notifierHost{db: h.db, tx: h.db.txOf(tx, 0, &txCommit{})}.Query(ctx, sql, args...)
+		})
+	}
+{{- end }}
 	var rows pgx.Rows
 	var err error
 	if h.tx != nil {
@@ -117,8 +126,16 @@ func (h notifierHost) Exec(ctx context.Context, sql string, args ...any) (int64,
 		tag, err := h.tx.Exec(ctx, sql, args...)
 		return tag.RowsAffected(), err
 	}
+{{- if .HasTenancy }}
+	// As Query.
+	return inTransaction(ctx, h.db, nil, func(tx pgx.Tx) (int64, error) {
+		tag, err := tx.Exec(ctx, sql, args...)
+		return tag.RowsAffected(), err
+	})
+{{- else }}
 	tag, err := h.db.pool.Exec(ctx, sql, args...)
 	return tag.RowsAffected(), err
+{{- end }}
 }
 
 func (h notifierHost) Transaction(ctx context.Context, fn func(notifications.Host) error) error {

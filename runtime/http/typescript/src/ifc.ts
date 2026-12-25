@@ -6,6 +6,8 @@ Cloudflare Workers (workerd). Verified byte-for-byte against runtime/http/testda
 alongside the Rust core (superschematic-ifc), WASM (@superschematic/rules), and Go bindings.
 */
 
+import { isMembersPrincipal } from './share.js';
+
 /** Current persisted FlowState snapshot version. */
 export const IFC_SNAPSHOT_VERSION = 1 as const;
 
@@ -699,13 +701,14 @@ export async function resolveRowLabel(
   let readers: ReaderSet = ReaderSets.everyone();
   if ('effectiveAudience' in row && row.effectiveAudience !== undefined) {
     const list = parsePrincipalList(row.effectiveAudience);
-    if (list !== null) {
+    // A list that names the members is everyone's, as a null is (#1360).
+    if (list !== null && !list.some(isMembersPrincipal)) {
       const expanded = await expandAudiencePrincipals(options.orm, list, options.expandTeams);
       readers = ReaderSets.only(expanded);
     }
   } else if (typeof row.audience === 'string') {
     const aud = row.audience;
-    if (aud === 'everyone') {
+    if (aud === 'everyone' || aud === 'public') {
       readers = ReaderSets.everyone();
     } else if (aud === 'private') {
       const ownerKey = options.ownerField ?? ('ownerId' in row ? 'ownerId' : 'createdBy');

@@ -96,7 +96,9 @@ The caller must be able to write the new parent. A move among the rows
 of one parent asks only for the row.
 
 At the top, a row that inherits its audience is its owner's alone. Someone
-else who moves it there can no longer read it.
+else who moves it there can no longer read it. With
+[`links`](/superschematic/guides/sharing/#say-whom-a-page-is-for) the people its own lists name read it
+there too.
 
 An update that changes the parent field is a move too. It puts the row
 last.
@@ -198,7 +200,8 @@ afresh: a Workflow in its initial state, a Numbering with a new number.
 A copy leaves out:
 
 - the key, and what a write stamps, `createdBy` among them;
-- the row's audience, so the copy is shared as a new row is;
+- the row's audience, so the copy is shared as a new row is, and its share
+  links and invitations;
 - unique fields, and the fields of a unique index over several that are
   no relation;
 - fields a [Formulas](/superschematic/guides/formulas/) use computes,

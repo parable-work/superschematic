@@ -53,6 +53,17 @@ export interface SDKConfig {
    * it no such header is sent.
    */
   client?: ClientIdentity;
+{{- if .HasShareLinks}}
+
+  /**
+   * The token of a share link (#1360), sent on every call as the Share-Link
+   * header. Without a credential the calls reach what the link opens and no
+   * more; beside one, what the link opens too. A link that ended is answered
+   * 403 with the code link_ended. Keep the token out of logs and URLs a
+   * server sees: whoever has it has the link.
+   */
+  shareLink?: string;
+{{- end}}
 
   /** Encryption configuration (used for encrypted endpoints) */
   encryption?: EncryptionConfig;

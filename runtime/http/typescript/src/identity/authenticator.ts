@@ -6,7 +6,7 @@ import { isHyphenatedUUID, uuidFromDb } from '../uuid.js';
 import { requestHost } from './crossorigin.js';
 import { effectivePermissions } from './permissions.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
-import { IdentityStoreError, isStoreError, type IdentityStore, type StoredUser } from './store.js';
+import { IdentityStoreError, isStoreError, membershipOf, type IdentityStore, type StoredUser } from './store.js';
 import { extractCredential } from './token.js';
 
 /*
@@ -54,6 +54,7 @@ export function principalOf(p: IdentityPrincipal): Principal {
     // When the session signed in, which an Approvals requirement's
     // recent-sign-in proof reads (D200); an API key proves none.
     ...(p.signedInAt !== undefined ? { assurance: { signedInAt: p.signedInAt } } : {}),
+    ...(p.guest ? { guest: true } : {}),
   };
   identityPrincipals.set(principal, p);
   return principal;
@@ -64,6 +65,12 @@ export function identityPrincipalOf(principal: Principal | null | undefined): Id
   return principal ? identityPrincipals.get(unwrapPrincipal(principal)) : undefined;
 }
 
+/** What was recorded of a caller who is looked up later: whom, and with which permissions. */
+interface Recorded {
+  readonly subject: string | null;
+  readonly permissions?: readonly string[];
+}
+
 /**
  * The user a subject names as the identity store holds it now, as a
  * principal with the roles the user holds now (in the active tenant, for a
@@ -71,9 +78,10 @@ export function identityPrincipalOf(principal: Principal | null | undefined): Id
  * disabled, or waiting for approval, is refused. The permissions of a user
  * an external issuer signs in (#1323) are their token's, which the store
  * does not hold, so such a user passes the checks as null too, which keeps
- * what was recorded of them.
+ * what was recorded of them. One who is a guest now (#1360) is answered as
+ * one, with the permissions recorded.
  */
-function userNow(service: { readonly store: IdentityStore }, check?: (userId: string, subject: string) => Promise<void>): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
+function userNow(service: { readonly store: IdentityStore }, member?: (userId: string, subject: string) => Promise<boolean>): (caller: string, recorded?: Recorded) => Promise<Principal | null> {
   return async (caller, recorded) => {
     let subject: unknown = recorded ? recorded.subject : caller;
     if (!recorded) {
@@ -88,8 +96,11 @@ function userNow(service: { readonly store: IdentityStore }, check?: (userId: st
     const user = await service.store.getUser(subject);
     if (user.disabled) throw new Error(`user ${subject} is disabled`);
     if (user.pending) throw new Error(`user ${subject} waits for approval`);
-    await check?.(user.id, subject);
-    if (service.store.hasExternalIdentities?.()) return null;
+    const guest = (await (member ? member(user.id, subject) : guestHere(service.store, user.id))) || user.guest === true;
+    if (service.store.hasExternalIdentities?.()) {
+      // What was recorded holds, but for a member who is a guest by now.
+      return guest && recorded?.permissions ? { subject: user.id, permissions: [...recorded.permissions], guest: true } : null;
+    }
     return principalOf({
       id: user.id,
       login: user.login,
@@ -99,8 +110,16 @@ function userNow(service: { readonly store: IdentityStore }, check?: (userId: st
       sessionId: '',
       apiKeyId: '',
       transport: 'bearer',
+      ...(guest ? { guest: true } : {}),
     });
   };
+}
+
+/** Whether the user is a guest of the active tenant (#1360): one who is no member of it, where nobody refuses them, sees no more than a guest. */
+async function guestHere(store: IdentityStore, userId: string): Promise<boolean> {
+  const tenant = currentTenant();
+  if (!tenant || !store.hasTenantMembers?.()) return false;
+  return (await membershipOf(store, tenant.tenantId, userId))?.guest !== false;
 }
 
 /**
@@ -118,17 +137,18 @@ function userNow(service: { readonly store: IdentityStore }, check?: (userId: st
  * a member of it (@tenantMembers), is refused as a request of that user
  * at the tenant's host is, and the task fails without running.
  */
-export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
+export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string, recorded?: Recorded) => Promise<Principal | null> {
   const { store } = service;
   return userNow(service, async (userId, subject) => {
     const tenant = currentTenant();
-    if (!tenant) return;
+    if (!tenant) return false;
     if (store.hasTenants?.() && (await store.resolveTenantByKey?.(tenant.tenantId)) === null) {
       throw new Error(`tenant ${tenant.tenantId}, which the task was made in, is gone`);
     }
-    if (store.hasTenantMembers?.() && !(await store.isTenantMember!(tenant.tenantId, userId))) {
-      throw new Error(`user ${subject} is no longer a member of tenant ${tenant.tenantId}, which the task was made in`);
-    }
+    if (!store.hasTenantMembers?.()) return false;
+    const membership = await membershipOf(store, tenant.tenantId, userId);
+    if (!membership) throw new Error(`user ${subject} is no longer a member of tenant ${tenant.tenantId}, which the task was made in`);
+    return membership.guest;
   });
 }
 

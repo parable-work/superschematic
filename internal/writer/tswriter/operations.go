@@ -53,6 +53,14 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitAccessGrantsOperationsSet(set, owner)
 		return
 	}
+	if set.IsShareLinkOperations() {
+		e.emitShareOperationsSet(set, owner, "shareLinkOperations", set.ShareLinkOperations.Type, set.ShareLinkOperations.Path)
+		return
+	}
+	if set.IsInvitationOperations() {
+		e.emitShareOperationsSet(set, owner, "invitationOperations", set.InvitationOperations.Type, set.InvitationOperations.Path)
+		return
+	}
 	if set.IsErasureOperations() {
 		e.emitErasureOperationsSet(set, owner)
 		return
@@ -70,7 +78,7 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		return
 	}
 	if set.Auth || len(set.Permissions) > 0 || set.Public {
-		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations or @accessGrantsOperations set", owner)
+		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations, @accessGrantsOperations, @shareLinkOperations or @invitationOperations set", owner)
 	}
 
 	auth := false
@@ -665,6 +673,9 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 	if op.RequireOwnership {
 		fmt.Fprintf(&e.body, "  @%s\n", e.use("requireOwnership"))
 	}
+	if op.LinkAccess {
+		fmt.Fprintf(&e.body, "  @%s()\n", e.use("linkAccess"))
+	}
 	e.emitServiceCallersDecorator("  ", op.ServiceCallers)
 	if op.ManualRouteRegistration {
 		fmt.Fprintf(&e.body, "  @%s\n", e.use("manualRouteRegistration"))
@@ -888,6 +899,7 @@ func (e *emitter) checkOperationField(op *ir.FieldDef, owner string) {
 	rest.RestPath = ""
 	rest.Permissions = nil
 	rest.RequireOwnership = false
+	rest.LinkAccess = false
 	rest.ServiceCallers = nil
 	rest.ManualRouteRegistration = false
 	rest.Page = nil
@@ -1274,6 +1286,52 @@ func (e *emitter) emitAccessGrantsOperationsSet(set *ir.OperationSet, owner stri
 	}
 	if set.Public {
 		fmt.Fprintf(&e.body, "@%s\n", e.use("publicRoute"))
+	}
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+// emitShareOperationsSet renders a table's share links or its invitations as
+// routes (#1360): the decorator with the table, which the document's imports
+// name, and its path, and the set's clause, service clause and middleware,
+// on an abstract class with no members. Its operations are the loader's,
+// which the writer leaves out (withoutExpansion), so the reader expands it
+// again.
+func (e *emitter) emitShareOperationsSet(set *ir.OperationSet, owner, decorator, table, path string) {
+	if len(set.Operations) > 0 {
+		e.failf("%s: a @%s class has no members; write the set the loader has not filled", owner, decorator)
+	}
+	if set.Encrypted {
+		e.failf("%s: a @%s class is not Encrypted", owner, decorator)
+	}
+	if set.Public {
+		e.failf("%s: a @%s class is no @publicRoute", owner, decorator)
+	}
+	imported := false
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, table) {
+			e.importSymbol(imp.Package, table)
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		e.failf("%s: the table %s is not covered by the document's imports", owner, table)
+	}
+	args := e.ident(table, "table")
+	if path != "" {
+		args += ", { path: " + strconv.Quote(path) + " }"
+	}
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use(decorator), args)
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s([%s])\n", e.use("requirePermission"), quotedList(set.Permissions))
 	}
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
 	e.emitMiddlewareDecorators("", set.Middleware)

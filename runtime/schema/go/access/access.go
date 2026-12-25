@@ -28,8 +28,9 @@ import (
 
 // Kind is what a principal is (D156): a user, signed in by a session or
 // an API key; a party, a row of an app table that holds a grant; an agent
-// run; or a runtime provider calling as itself (D159). The empty kind
-// reads as a user, every auth step's before D156.
+// run; a runtime provider calling as itself (D159); or a share link with no
+// other credential beside it (#1360), whom everyone who holds the link is.
+// The empty kind reads as a user, every auth step's before D156.
 type Kind string
 
 // The kinds of principal.
@@ -38,6 +39,7 @@ const (
 	KindParty     Kind = "party"
 	KindAgent     Kind = "agent"
 	KindExtension Kind = "extension"
+	KindLink      Kind = "link"
 )
 
 // ActingFor is whom a principal acts for (D156): the user whose reply an
@@ -98,6 +100,15 @@ type Principal struct {
 	// reads on every call: an audience that names one admits the
 	// principal. Nil for a principal in no team.
 	Teams []string
+	// Guest is a caller who came by an invitation and is no member (#1360),
+	// or an agent run that acts for one: it reads only the rows that name
+	// it, a team of its or a link it brought, and the public ones.
+	Guest bool
+	// Links are the ids of the share links this request brought and the
+	// server resolved (#1360), of level read or comment: an audience that
+	// names one admits the principal. Never a client's word, and never kept
+	// past the request.
+	Links []string
 	// Credential is the credential the call came with; nil for a session.
 	Credential *Credential
 }

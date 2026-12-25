@@ -1937,6 +1937,7 @@ async fn an_import_acts_as_the_user_the_store_holds_now() {
         .unwrap();
     let person = IdentityPerson(Arc::clone(&store) as Arc<dyn Store>);
     let caller = |subject: &str, key: Option<&str>| Caller {
+        guest: false,
         subject: subject.to_owned(),
         permissions: strings(&["contacts.write"]),
         api_key_id: key.map(str::to_owned),

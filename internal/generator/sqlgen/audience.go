@@ -29,6 +29,14 @@ import (
 //     and on a named row the owner and the lists of the level and the later
 //     ones; private is the owner alone at each, and inherit the parent's
 //     column of the same level.
+//     On a table with public or links (#1360) everyone is
+//     ir.MembersPrincipal beside the owner and the lists, up to the level
+//     audienceEveryone gives, so the principals a row names are there to
+//     find though everyone may see it; a list or an owner that names that
+//     principal is refused. With public: true a row may be public, which is
+//     null for read, the one null left, and as everyone above it. With links
+//     a row that inherits adds its own lists to its parent's at each level,
+//     a null staying null, and one with no parent to the owner.
 //   - AudienceCascade, on a table another inherits from, after each update
 //     that changes the row's resolved columns, updates each child row that
 //     inherits, so its own Audience trigger resolves it again from the
@@ -67,6 +75,11 @@ type AudienceTrigger struct {
 	// columns are Named and Effective.
 	Everyone string
 	Levels   []AudienceLevel
+
+	// Public is whether a row may be public (#1360), so that a null means
+	// anyone. Links is whether a row that inherits adds its own lists to its
+	// parent's. With either, everyone is ir.MembersPrincipal (members).
+	Public, Links bool
 
 	// Parent is the table inheritFrom names, with its key's quoted column,
 	// and ParentColumn the row's foreign key to it; empty for a table that
@@ -156,6 +169,8 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 			FunctionName: table.Name + audienceSuffix,
 			TriggerName:  "trg_" + table.Name + audienceSuffix,
 			TenantScoped: table.TenantScoped,
+			Public:       td.Audience.Public,
+			Links:        td.Audience.Links != "",
 		}
 		var err error
 		for _, c := range []struct {
@@ -305,13 +320,21 @@ func (t AudienceTrigger) BackfillSQL() string {
 }
 
 // LevelsKey says what the resolved lists of a table with levels (#1324)
-// hold: its levels, its owner and its parent, written as one predicate. A
+// hold: its levels, its owner and its parent, and whether its rows may be
+// public and add to what they inherit (#1360), written as one predicate. A
 // plan that changes it resolves every row again. Empty without levels.
 func (t AudienceTrigger) LevelsKey() string {
 	if len(t.Levels) == 0 {
 		return ""
 	}
-	return "audience_levels = " + sqlutil.QuoteLiteral(strings.Join(t.levelNames(), ",")+" of "+t.Owner+" in "+t.Parent+"."+t.ParentColumn)
+	key := strings.Join(t.levelNames(), ",") + " of " + t.Owner + " in " + t.Parent + "." + t.ParentColumn
+	if t.Public {
+		key += " public"
+	}
+	if t.Links {
+		key += " links"
+	}
+	return "audience_levels = " + sqlutil.QuoteLiteral(key)
 }
 
 // FunctionSQL renders the Postgres trigger function of the table's
@@ -321,10 +344,7 @@ func (t AudienceTrigger) LevelsKey() string {
 func (t AudienceTrigger) FunctionSQL() string {
 	var b strings.Builder
 	using := fmt.Sprintf("USING ERRCODE = 'check_violation', CONSTRAINT = %s;", sqlutil.QuoteLiteral(t.FunctionName))
-	audiences := []string{ir.AudienceEveryone, ir.AudiencePrivate, ir.AudienceNamed}
-	if t.Parent != "" {
-		audiences = append(audiences, ir.AudienceInherit)
-	}
+	audiences := t.values()
 	b.WriteString("DECLARE\n  parent_audience UUID[];\n")
 	for _, level := range t.Levels {
 		fmt.Fprintf(&b, "  parent_%s UUID[];\n", level.Name)
@@ -340,6 +360,10 @@ func (t AudienceTrigger) FunctionSQL() string {
 			t.Everyone, t.Everyone, literals(t.levelNames()), raiseFormat(t.Table), raiseFormat(sqlutil.Unquote(t.Everyone)), raiseFormat(strings.Join(t.levelNames(), ", ")), t.Everyone, using)
 	}
 	fmt.Fprintf(&b, "  own := array_remove(ARRAY[NEW.%s]::UUID[], NULL);\n", t.Owner)
+	if t.members() {
+		fmt.Fprintf(&b, "  -- The principal that stands for every signed-in caller is in no list (#1360).\n  IF %s = ANY (%s) THEN\n    RAISE EXCEPTION '%s'\n      %s\n  END IF;\n",
+			membersLiteral, t.namedFrom(0), raiseFormat(t.membersRefused()), using)
+	}
 	if t.Parent != "" {
 		fmt.Fprintf(&b, "  IF NEW.%s = 'inherit' AND NEW.%s IS NOT NULL THEN\n", t.Audience, t.ParentColumn)
 		parentWhere := fmt.Sprintf("p.%s = NEW.%s", t.ParentKey, t.ParentColumn)
@@ -355,17 +379,48 @@ func (t AudienceTrigger) FunctionSQL() string {
 			t.Effective, columns.String(), t.EffectiveAgents, into.String(), t.Parent, parentWhere)
 	}
 	fmt.Fprintf(&b, "  NEW.%s := CASE NEW.%s\n", t.Effective, t.Audience)
-	fmt.Fprintf(&b, "    WHEN 'everyone' THEN NULL\n")
+	if t.Public {
+		b.WriteString("    -- Null is anyone, signed in or not (#1360).\n    WHEN 'public' THEN NULL\n")
+	}
+	if t.members() {
+		fmt.Fprintf(&b, "    WHEN 'everyone' THEN %s\n", t.membersFrom(0))
+	} else {
+		fmt.Fprintf(&b, "    WHEN 'everyone' THEN NULL\n")
+	}
 	fmt.Fprintf(&b, "    WHEN 'private' THEN own\n")
 	fmt.Fprintf(&b, "    WHEN 'named' THEN %s\n", t.namedFrom(0))
-	b.WriteString("    -- inherit: the parent's, or the owner's alone with no parent.\n")
-	b.WriteString("    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n")
+	if t.Links {
+		b.WriteString("    -- inherit: the parent's, or the owner's with no parent, and the row's\n    -- own lists beside them (#1360).\n")
+		fmt.Fprintf(&b, "    ELSE CASE WHEN has_parent THEN %s ELSE %s END\n  END;\n", t.inheritedWith("parent_audience", 0), t.namedFrom(0))
+	} else {
+		b.WriteString("    -- inherit: the parent's, or the owner's alone with no parent.\n")
+		b.WriteString("    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n")
+	}
 	for i, level := range t.Levels {
 		// Everyone holds the levels up to the one audienceEveryone gives.
 		fmt.Fprintf(&b, "  -- %s: whoever holds it, or a later level.\n  NEW.%s := CASE\n", level.Name, level.Effective)
-		fmt.Fprintf(&b, "    WHEN NEW.%s = 'everyone' AND NEW.%s IN (%s) THEN NULL\n", t.Audience, t.Everyone, literals(t.levelNames()[i+1:]))
-		fmt.Fprintf(&b, "    WHEN NEW.%s IN ('everyone', 'named') THEN %s\n", t.Audience, t.namedFrom(i+1))
-		fmt.Fprintf(&b, "    WHEN NEW.%s = 'inherit' AND has_parent THEN parent_%s\n    ELSE own\n  END;\n", t.Audience, level.Name)
+		open, everyone := []string{ir.AudienceEveryone}, "NULL"
+		if t.members() {
+			everyone = t.membersFrom(i + 1)
+		}
+		if t.Public {
+			open = append(open, ir.AudiencePublic)
+		}
+		listed, inherited := append(slices.Clone(open), ir.AudienceNamed), "parent_"+level.Name
+		if t.Links {
+			inherited = t.inheritedWith(inherited, i+1)
+		}
+		if t.Public {
+			fmt.Fprintf(&b, "    WHEN NEW.%s IN (%s) AND NEW.%s IN (%s) THEN %s\n", t.Audience, literals(open), t.Everyone, literals(t.levelNames()[i+1:]), everyone)
+		} else {
+			fmt.Fprintf(&b, "    WHEN NEW.%s = 'everyone' AND NEW.%s IN (%s) THEN %s\n", t.Audience, t.Everyone, literals(t.levelNames()[i+1:]), everyone)
+		}
+		fmt.Fprintf(&b, "    WHEN NEW.%s IN (%s) THEN %s\n", t.Audience, literals(listed), t.namedFrom(i+1))
+		fmt.Fprintf(&b, "    WHEN NEW.%s = 'inherit' AND has_parent THEN %s\n", t.Audience, inherited)
+		if t.Links {
+			fmt.Fprintf(&b, "    WHEN NEW.%s = 'inherit' THEN %s\n", t.Audience, t.namedFrom(i+1))
+		}
+		b.WriteString("    ELSE own\n  END;\n")
 	}
 	fmt.Fprintf(&b, "  NEW.%s := NEW.%s;\n", t.EffectiveAgents, t.Agents)
 	b.WriteString("  -- An inherited agent access is the least open of the two.\n")
@@ -375,6 +430,47 @@ func (t AudienceTrigger) FunctionSQL() string {
 	body := b.String()
 	tag := dollarQuote(body)
 	return fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS %s\n%s%s LANGUAGE plpgsql", sqlutil.QuoteIdentifier(t.FunctionName), tag, body, tag)
+}
+
+// members is whether everyone is ir.MembersPrincipal on the table, as
+// ir.AudienceDef.Members says (#1360).
+func (t AudienceTrigger) members() bool { return t.Public || t.Links }
+
+// membersLiteral is ir.MembersPrincipal as Postgres writes it.
+const membersLiteral = "'" + ir.MembersPrincipal + "'::UUID"
+
+// values are the audiences a row of the table may have.
+func (t AudienceTrigger) values() []string {
+	audiences := []string{ir.AudienceEveryone, ir.AudiencePrivate, ir.AudienceNamed}
+	if t.Parent != "" {
+		audiences = append(audiences, ir.AudienceInherit)
+	}
+	if t.Public {
+		audiences = append(audiences, ir.AudiencePublic)
+	}
+	return audiences
+}
+
+// membersRefused is what the trigger says of a row whose lists or owner
+// name ir.MembersPrincipal.
+func (t AudienceTrigger) membersRefused() string {
+	return fmt.Sprintf("%s names %s in a list or as its owner, which stands for every signed-in caller; set %s to everyone",
+		t.Table, ir.MembersPrincipal, sqlutil.Unquote(t.Audience))
+}
+
+// membersFrom is every signed-in caller, the owner and the principals NEW
+// names at the i-th level or a later one (#1360).
+func (t AudienceTrigger) membersFrom(i int) string {
+	return "ARRAY[" + membersLiteral + "] || " + t.namedFrom(i)
+}
+
+// inheritedWith is a parent's resolved column, the variable parent, and
+// the principals NEW names at the i-th level or a later one (#1360): null
+// for a parent's null, since everyone holds it already. Each is there once,
+// in order, so rows that inherit from one another settle.
+func (t AudienceTrigger) inheritedWith(parent string, i int) string {
+	return fmt.Sprintf("CASE WHEN %s IS NOT NULL THEN ARRAY(SELECT DISTINCT member FROM unnest(%s%s) AS member ORDER BY member) END",
+		parent, parent, t.listsFrom(i))
 }
 
 // levelNames are the table's levels, in order, read first.
@@ -399,8 +495,13 @@ func (t AudienceTrigger) namedLists() []string {
 // namedFrom is the owner and the principals NEW names at the i-th level
 // or a later one, a level's holders on a named row.
 func (t AudienceTrigger) namedFrom(i int) string {
+	return "own" + t.listsFrom(i)
+}
+
+// listsFrom appends the principals NEW names at the i-th level or a later
+// one to an array.
+func (t AudienceTrigger) listsFrom(i int) string {
 	var b strings.Builder
-	b.WriteString("own")
 	for _, list := range t.namedLists()[i:] {
 		fmt.Fprintf(&b, " || array_remove(COALESCE(NEW.%s, '{}'::UUID[]), NULL)", list)
 	}

@@ -222,7 +222,10 @@ type Options[T any] struct {
 	Matcher session.Matcher
 	// Teams reads the teams a person is in, and Restrictions what holds
 	// them back; nil for a database that keeps none.
-	Teams        access.TeamAuthority
+	Teams access.TeamAuthority
+	// People says whether the person is a guest (#1360), nil for a database
+	// without guests.
+	People       access.PersonAuthority
 	Restrictions moderation.RestrictionReader
 }
 
@@ -559,6 +562,14 @@ func (i *imports[T]) person(ctx context.Context, p *importerPlan, caller Caller)
 	if i.Teams != nil {
 		if principal.Teams, err = i.Teams.Teams(ctx, []string{caller.Subject}); err != nil {
 			return nil, fmt.Errorf("importer: the teams of a person: %w", err)
+		}
+	}
+	if i.People != nil {
+		if principal, err = i.People.ActsAs(ctx, principal); err != nil {
+			return nil, fmt.Errorf("importer: whether a person is a guest: %w", err)
+		}
+		if principal.Subject == "" {
+			return nil, &Stop{"person_disabled", "The person who started the import may no longer sign in"}
 		}
 	}
 	ctx = session.ContextWithRoles(session.ContextWithCaller(ctx, principal), roles)

@@ -36,7 +36,7 @@ func TestHandlerLeavesTheIdentityRuntimeItsTrustedOrigins(t *testing.T) {
 	}{
 		{"the site's preflight", "OPTIONS", "/api/auth/login", site, "POST", http.StatusNoContent, map[string]string{
 			"Access-Control-Allow-Origin": site, "Access-Control-Allow-Credentials": "true",
-			"Access-Control-Allow-Methods": "GET, POST", "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, X-Client-Version",
+			"Access-Control-Allow-Methods": "GET, POST", "Access-Control-Allow-Headers": "Accept, Authorization, Content-Type, Idempotency-Key, Share-Link, X-Client-Version",
 		}},
 		{"the trusted origin's preflight", "OPTIONS", "/api/auth/login", trusted, "POST", http.StatusNoContent, map[string]string{
 			"Access-Control-Allow-Origin": trusted, "Access-Control-Allow-Credentials": "true",

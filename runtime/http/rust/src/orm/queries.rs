@@ -292,6 +292,7 @@ pub(crate) fn prepare_unpaged(
     params: &Values,
     session: &Session<'_>,
 ) -> Result<PreparedQuery, Error> {
+    refuse_unmarked(query, session)?;
     let (mut args, mut meta) = bind_params(definition.dialect, query, params);
     let access = session.access.as_ref();
     let sql = if let Some(order) = &query.order_by {
@@ -334,6 +335,7 @@ pub(crate) fn prepare_paged(
         Some(0) | None => definition.default_limit as usize,
         Some(n) => n as usize,
     };
+    refuse_unmarked(query, session)?;
     let (mut args, mut meta) = bind_params(definition.dialect, query, params);
 
     let (first, after_sql, key): (&str, &str, Vec<String>) = if let Some(order) = &query.order_by {
@@ -408,6 +410,23 @@ pub(crate) fn prepare_paged(
         prepared: PreparedQuery { sql, args, meta },
         limit,
         key,
+    })
+}
+
+/// Refuses a query that marks no table with `:audience` for a share link
+/// with nobody signed in (#1360): a link reads the rows of the tables that
+/// take links alone, and nothing in such a query holds it to them.
+fn refuse_unmarked(query: &Query, session: &Session<'_>) -> Result<(), Error> {
+    let link = session.access.as_ref().is_some_and(AccessCaller::is_link);
+    if !link || !query.audience.is_empty() {
+        return Ok(());
+    }
+    Err(Error::AccessRefused {
+        message: format!(
+            "query {} marks no table with :audience, so a share link does not run it",
+            query.name
+        ),
+        needs: None,
     })
 }
 
@@ -1440,6 +1459,8 @@ mod tests {
             teams: None,
             assurance: None,
             claims: serde_json::Map::new(),
+            guest: false,
+            links: None,
         };
         let alice_repos = crate::orm::sqlite::Repositories::new(&conn, &def)
             .unwrap()

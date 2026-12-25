@@ -2,7 +2,7 @@ import { Hono, type Context, type Env, type MiddlewareHandler } from 'hono';
 import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { authorize, hasAnyPermission, type Authenticator, type PermissionMatcher, type Principal } from './auth.js';
+import { authorize, carriesShareLink, hasAnyPermission, type Authenticator, type PermissionMatcher, type Principal } from './auth.js';
 import { enforceAttachedModeration } from './moderation.js';
 import { callEntry, type AccessLog } from './access.js';
 import { currentBridgedPrincipal, withBridgedPrincipal, withCaller } from './caller.js';
@@ -14,6 +14,7 @@ import {
   setConformanceAuthVerdict,
   setConformanceRoute,
   type ConformanceSink,
+  type ConformanceActorKind,
 } from './conformance.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
 import type { OperationSpec, RequestContext, ResponseHeaders } from './operation.js';
@@ -641,9 +642,9 @@ async function admit(ctx: RequestContext, limitPerMinute: number, options: Route
  * refused 400, a store failure 503, and one past the limit 429 with
  * Retry-After.
  */
-async function admitPrincipal(ctx: RequestContext, limitPerMinute: number, store: PrincipalRateLimitStore): Promise<void> {
+async function admitPrincipal(ctx: RequestContext, limitPerMinute: number, store: PrincipalRateLimitStore, options: RouterRuntimeOptions): Promise<void> {
   const credential = ctx.principal?.credential;
-  const principal = credential?.kind === 'apiKey' && credential.id ? `key:${credential.id}` : ctx.principal?.subject;
+  const principal = credential?.kind === 'apiKey' && credential.id ? `key:${credential.id}` : callerCountKey(ctx, options);
   if (!principal) {
     throw new HttpProblem(400, 'This operation is limited per principal and the request names none', { code: 'rate_limit_principal_missing' });
   }
@@ -799,12 +800,37 @@ async function callerOf(ctx: RequestContext, options: RouterRuntimeOptions): Pro
   return options.authenticate ? options.authenticate(ctx) : null;
 }
 
+/** The kind a conformance record gives a principal: a share link alone is a party's, somebody of outside who came with a credential (#1360). */
+function conformanceKindOf(principal: Principal): ConformanceActorKind {
+  return principal.kind === 'link' ? 'party' : (principal.kind ?? 'user');
+}
+
+/**
+ * Whether the end-user step establishes a caller for the request: on a route
+ * that requires one, and on any route for a request with a share link
+ * (#1360), which a public route holds to its end and opens rows by.
+ */
+function needsCaller(ctx: RequestContext, options: RouterRuntimeOptions): boolean {
+  const { auth } = ctx.operation;
+  return (!auth.public && auth.required) || carriesShareLink(options.authenticate, ctx.headers);
+}
+
+/**
+ * How a limit counts the request's caller: by its subject, and for a share
+ * link alone by the client's address too (#1360), since everyone who holds
+ * the link is one subject.
+ */
+function callerCountKey(ctx: RequestContext, options: RouterRuntimeOptions): string | undefined {
+  const principal = ctx.principal;
+  return principal?.kind === 'link' ? `link:${principal.subject}:${(options.rateLimit?.keyOf ?? remoteAddressKey)(ctx)}` : principal?.subject;
+}
+
 /** The end-user step. */
 async function establishCaller(ctx: RequestContext, options: RouterRuntimeOptions): Promise<void> {
   const { auth } = ctx.operation;
   const route = `${ctx.operation.method} ${ctx.operation.path}`;
   setConformanceRoute(route, ctx.operation.name);
-  if (auth.public || !auth.required) {
+  if (!needsCaller(ctx, options)) {
     setConformanceAuthVerdict('allow');
     return;
   }
@@ -814,7 +840,7 @@ async function establishCaller(ctx: RequestContext, options: RouterRuntimeOption
     ctx.principal = bridged ?? (await callerOf(ctx, options));
     enforceAttachedModeration(ctx.principal, ctx.method, ctx.path);
     if (ctx.principal) {
-      setConformanceActor(ctx.principal.subject, ctx.principal.kind ?? 'user', ctx.principal.actingFor?.subject);
+      setConformanceActor(ctx.principal.subject, conformanceKindOf(ctx.principal), ctx.principal.actingFor?.subject);
     } else {
       setConformanceActor(undefined, 'anonymous');
     }
@@ -883,6 +909,19 @@ function refusedValue(error: unknown): HttpProblem | undefined {
   });
 }
 
+/**
+ * The 403 of a write the repositories refuse its caller, for an operation the
+ * implementation writes: a share link alone writes no row whatever runs
+ * behind @linkAccess() (#1360), and neither does a caller who only reads the
+ * row. Its words stay in the server, since they name the row; needs is what
+ * the caller lacks.
+ */
+function refusedAccess(error: unknown): HttpProblem | undefined {
+  if (!(error instanceof Error) || error.name !== 'AccessRefusedError') return undefined;
+  const { needs } = error as Error & { needs?: unknown };
+  return forbidden(undefined, { cause: error, ...(typeof needs === 'string' ? { details: { needs } } : {}) });
+}
+
 async function failureResponse(error: unknown, ctx: RequestContext, options: RouterRuntimeOptions): Promise<Response> {
   // Answered already, by this function, for a row of a batch (#819).
   if (error instanceof AnsweredFailure) return error.response;
@@ -903,7 +942,7 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, ctx.requestId);
   }
-  const refused = refusedValue(error);
+  const refused = refusedValue(error) ?? refusedAccess(error);
   if (refused) return problemResponse(refused, ctx.requestId);
   logInternalError(options.logger, failureSiteOf(ctx), error);
   return problemResponse(internal(undefined, { cause: error }), ctx.requestId);
@@ -1121,7 +1160,8 @@ async function runRoute<E extends Env>(
       })
     );
   }
-  if (!spec.auth.public && spec.auth.required) {
+  const requiresCaller = !spec.auth.public && spec.auth.required;
+  if (requiresCaller || carriesShareLink(options.authenticate, c.req.raw.headers)) {
     // An authenticator that reads Authorization itself gets the header as
     // the client sent it. In-process bridged dispatches (createRouterMcpBridge)
     // carry an already-verified Principal via AsyncLocalStorage and skip Bearer
@@ -1141,7 +1181,7 @@ async function runRoute<E extends Env>(
   }
   const principalStore = options.principalRateLimitStore;
   if (rateLimitPerMinute && perPrincipal && principalStore) {
-    middleware.push(refusing(ctx => admitPrincipal(ctx, rateLimitPerMinute, principalStore)));
+    middleware.push(refusing(ctx => admitPrincipal(ctx, rateLimitPerMinute, principalStore, options)));
   }
   const idempotent = spec.idempotent;
   const idempotencyStore = options.idempotencyStore;
@@ -1299,7 +1339,7 @@ export function subscriptionCallerCheck(options: RouterRuntimeOptions = {}): (ct
     if (options.authenticateService || spec.service) {
       standsIn = await establishServiceCaller(ctx, options);
     }
-    if (standsIn || spec.auth.public || !spec.auth.required) return;
+    if (standsIn || !needsCaller(ctx, options)) return;
     if (!options.authenticate?.readsAuthorization) {
       const header = ctx.headers.get('authorization')?.trim() ?? '';
       ctx.bearerToken = BEARER_SCHEME.test(header) ? header.slice('bearer'.length).trim() || undefined : undefined;
@@ -1373,7 +1413,7 @@ export function mountOperation<E extends Env>(
         if (options.authenticateService || spec.service) {
           standsIn = await establishServiceCaller(ctx, options);
         }
-        if (!standsIn && !spec.auth.public && spec.auth.required) {
+        if (!standsIn && needsCaller(ctx, options)) {
           await establishCaller(ctx, options);
         }
       };

@@ -472,6 +472,27 @@ read through `process.getBuiltinModule` on Node.js and Bun; elsewhere pass
 fetch takes none, so there it refuses the fetch, and a deployment passes
 `fetchKeys`.
 
+## Share links and guests
+
+A database with a `@shareLinks()` table has requests that carry a link's
+token in the `Share-Link` header (#1360).
+
+- `shareLinkAuthenticator({ inner, orm })` wraps the router's
+  `authenticate` and reads the link behind it. A link that is unknown, ended
+  or revoked is 403 `link_ended`, for a signed-in caller too. A signed-in
+  caller keeps who they are and gains the link. A request with no credential
+  becomes a caller of kind `link`, which reaches the public routes and those
+  the build marked open to links; a link to edit answers it 401
+  `sign_in_required`. A generated router does this itself.
+- `Principal.guest` marks a person who sees only the rows that name them. An
+  `Authenticator` may set it. The identity runtime reads it from the user and
+  from the tenant's membership at each request.
+- `claimInvitations(store, userId, address)`, of
+  `@superschematic/http-runtime/identity`, gives a user the rows an address
+  was invited to. The identity service calls it where an address is
+  confirmed. A project with an authenticator of its own calls it itself, and
+  vouches that the user holds the address.
+
 ## A schema and a caller for each request
 
 A host may serve many Postgres schemas of one database from one process,

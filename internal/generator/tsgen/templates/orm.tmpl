@@ -422,7 +422,7 @@ export const {{.Const}}: TableDefinition = {
   search: {{jsonString .Search}},
 {{- end}}
 {{- if .Audience}}
-  audience: { effective: {{jsonString .Audience.Effective}}, agents: {{jsonString .Audience.Agents}}{{if .Audience.Resolve}}, resolve: {{jsonString .Audience.Resolve}}{{end}}{{with .Audience.Parent}}, parent: { column: {{jsonString .Member}}, type: {{jsonString .Type}} }{{end}}{{with .Audience.Levels}}, levels: [{{range $i, $l := .}}{{if $i}}, {{end}}{ level: {{jsonString $l.Name}}, effective: {{jsonString $l.Effective}} }{{end}}]{{end}}{{with .Audience.Sharing}}, sharing: { owner: {{jsonString .Owner}}{{if .Permission}}, permission: {{jsonString .Permission}}{{end}}, fields: [{{range $i, $m := .Members}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}] }{{end}} },
+  audience: { effective: {{jsonString .Audience.Effective}}, agents: {{jsonString .Audience.Agents}}{{if .Audience.Members}}, members: true{{end}}{{if .Audience.Public}}, public: true{{end}}{{if .Audience.Links}}, links: true{{end}}{{if .Audience.Resolve}}, resolve: {{jsonString .Audience.Resolve}}{{end}}{{with .Audience.Parent}}, parent: { column: {{jsonString .Member}}, type: {{jsonString .Type}} }{{end}}{{with .Audience.Levels}}, levels: [{{range $i, $l := .}}{{if $i}}, {{end}}{ level: {{jsonString $l.Name}}, effective: {{jsonString $l.Effective}} }{{end}}]{{end}}{{with .Audience.Sharing}}, sharing: { owner: {{jsonString .Owner}}{{if .Permission}}, permission: {{jsonString .Permission}}{{end}}, fields: [{{range $i, $m := .Members}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}] }{{end}} },
 {{- end}}
 {{- if .Calendar}}
   calendar: [
@@ -581,7 +581,7 @@ export const {{.Const}}: TableDefinition = {
   searchProbe: {{jsonString .SearchProbe}},
 {{- end}}
 {{- if .Audience}}
-  audience: { effective: {{jsonString .Audience.Effective}}, agents: {{jsonString .Audience.Agents}}, probe: {{jsonString .Audience.Probe}} },
+  audience: { effective: {{jsonString .Audience.Effective}}, agents: {{jsonString .Audience.Agents}}{{if .Audience.Members}}, members: true{{end}}{{if .Audience.Public}}, public: true{{end}}{{if .Audience.Links}}, links: true{{end}}, probe: {{jsonString .Audience.Probe}} },
 {{- end}}
 {{- if .TenantScoped}}
   tenantScoped: true,
@@ -676,7 +676,7 @@ export const {{.QueriesConst}}: Readonly<Record<string, QueryDefinition>> = {
 {{- with .Audience}}
     audience: [
 {{- range .}}
-      { effective: {{jsonString .Effective}}, agents: {{jsonString .Agents}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}} },
+      { effective: {{jsonString .Effective}}, agents: {{jsonString .Agents}}{{if .Members}}, members: true{{end}}{{if .Public}}, public: true{{end}}{{if .Links}}, links: true{{end}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}} },
 {{- end}}
     ],
 {{- end}}
@@ -787,6 +787,12 @@ export const {{.Const}}: OrmDefinition = {
 {{- end}}
 {{- if .Attachments}}
   attachments: {{.Attachments}},
+{{- end}}
+{{- if .Share}}
+  share: {{.Share}},
+{{- end}}
+{{- if .People}}
+  people: {{.People}},
 {{- end}}
 };
 

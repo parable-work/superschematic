@@ -34,6 +34,15 @@ type SDKConfig struct {
 	// client answers a version under its minimum with a
 	// *ClientTooOldError. Nil sends no such header.
 	Client *ClientIdentity
+{{- if .HasShareLinks}}
+	// ShareLink is the token of a share link (#1360), which every call then
+	// sends as the Share-Link header, streams and sockets among them.
+	// Without a credential the calls reach what the link opens and no more;
+	// beside one, what the link opens too. A link that ended is answered 403
+	// with the code link_ended. Whoever has the token has the link: keep it
+	// out of logs. Empty sends no such header.
+	ShareLink string
+{{- end}}
 	Encryption          *EncryptionConfig
 	RequestInterceptor  RequestInterceptor
 	ResponseInterceptor ResponseInterceptor

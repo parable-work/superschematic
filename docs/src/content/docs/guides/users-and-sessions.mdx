@@ -757,6 +757,10 @@ provider whose manifest declares `"channelKind": "email"` (an SMS-only or
 untyped channel provider is refused;
 [Features that need a provider](/superschematic/guides/runtime-providers/#features-that-need-a-provider)).
 
+A confirmed address also claims the
+[invitations](/superschematic/guides/sharing/#when-an-invitation-is-claimed) that wait for it: `confirmEmail`
+does, and so does each later sign-in.
+
 To change a user's login, call `changeLogin(userId, newLogin)` in
 TypeScript, `ChangeLogin(ctx, userID, newLogin)` in Go or
 `change_login(user_id, new_login)` in Rust on the identity service. It

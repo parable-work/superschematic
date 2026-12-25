@@ -101,11 +101,11 @@ func accessDecorators() []DecoratorSpec {
 }
 
 // audienceOf reads @audience<T>({ owner, inheritFrom, default, agents,
-// queue, levels, sharePermission, operationLevels }) on the class named
+// queue, levels, sharePermission, operationLevels, public, links }) on the class named
 // typeName. No argument is every option's
 // default.
 func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
-	const shape = "@audience<T>({ owner?, inheritFrom?, default?, agents?, queue?, levels?, sharePermission?, operationLevels? })"
+	const shape = "@audience<T>({ owner?, inheritFrom?, default?, agents?, queue?, levels?, sharePermission?, operationLevels?, public?, links? })"
 	audience := &ir.AudienceDef{}
 	if len(args) == 0 {
 		return audience, nil
@@ -124,6 +124,22 @@ func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
 				return nil, ArgErrorf(0, "@audience on %s: queue is the @queue class a parent's change of audience enqueues its children's resolving on: %v", typeName, err)
 			}
 			audience.Queue = queue
+			continue
+		}
+		if key == "public" {
+			public, ok := obj[key].(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@audience on %s: public is true for a table whose rows may be public; got %v", typeName, obj[key])
+			}
+			audience.Public = public
+			continue
+		}
+		if key == "links" {
+			links, err := classOrName(obj[key])
+			if err != nil {
+				return nil, ArgErrorf(0, "@audience on %s: links is the @shareLinks class whose links open the table's rows: %v", typeName, err)
+			}
+			audience.Links = links
 			continue
 		}
 		if key == "levels" {
@@ -173,7 +189,7 @@ func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
 		case "sharePermission":
 			audience.SharePermission = value
 		default:
-			return nil, ArgErrorf(0, "@audience on %s has no option %q; it takes owner, inheritFrom, default, agents, queue, levels, sharePermission and operationLevels", typeName, key)
+			return nil, ArgErrorf(0, "@audience on %s has no option %q; it takes owner, inheritFrom, default, agents, queue, levels, sharePermission, operationLevels, public and links", typeName, key)
 		}
 	}
 	return audience, nil

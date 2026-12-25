@@ -177,8 +177,11 @@ func rowFeatureProblem(err error) error {
 	var refused *rowrefs.Error
 	if errors.As(err, &refused) {
 		code := runtimeapperror.ErrCodeUnprocessable
-		if refused.Code == rowrefs.CodeAttachmentProcessing {
+		switch refused.Code {
+		case rowrefs.CodeAttachmentProcessing:
 			code = runtimeapperror.ErrCodeConflict
+		case rowrefs.CodeLinkAlone:
+			code = runtimeapperror.ErrCodeForbidden
 		}
 		problem := &runtimeapperror.AppError{Code: code, ErrorCode: refused.Code, Message: refused.Message, Err: err}
 		if len(refused.Details) > 0 {

@@ -11,11 +11,11 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{
-    audience_conditions, invalid, AudienceNeed, Bound, Column, CoreColumns, CoreCreate,
-    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
-    DeadlineClaim, Definition, Dialect, Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp,
-    Marks, OrderBy, PageOptions, Session, Table, UniqueKey, UpsertStatus, Upserted, Values,
-    WriteOptions,
+    audience_conditions, invalid, AccessCaller, AudienceNeed, Bound, Caller, Column, CoreColumns,
+    CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation,
+    CoreUpdate, DeadlineClaim, Definition, Dialect, Error, Fence, FieldCell, FieldKeys,
+    FindOptions, ListOp, Marks, OrderBy, PageOptions, Session, Table, UniqueKey, UpsertStatus,
+    Upserted, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -690,13 +690,97 @@ impl<'a> Plan<'a> {
     }
 
     /// Whether the reads of `table` keep to a caller now (D156): an
-    /// `@audience` table's, or any table's for a caller with grants, when
-    /// the repositories were opened for a caller.
+    /// `@audience` table's, or any table's for a caller with grants or a
+    /// share link with nobody signed in (#1360), when the repositories were
+    /// opened for a caller.
     pub(crate) fn kept(&self, table: &Table) -> bool {
         self.session
             .access
             .as_ref()
-            .is_some_and(|sees| table.audience.is_some() || sees.grants.is_some())
+            .is_some_and(|sees| table.audience.is_some() || sees.grants.is_some() || sees.is_link())
+    }
+
+    /// Whether the repositories were opened for a share link with nobody
+    /// signed in (#1360), which writes no row whatever the lists say.
+    pub(crate) fn for_link(&self) -> bool {
+        self.session
+            .access
+            .as_ref()
+            .is_some_and(AccessCaller::is_link)
+            || self.session.caller.as_ref().is_some_and(Caller::is_link)
+    }
+
+    /// Refuses a write of the table that names the reserved id of every
+    /// member ([`crate::share::MEMBERS_PRINCIPAL`], #1360) in a column of
+    /// ids, among them a row's audience lists and its owner, or as the
+    /// acting user its audit columns take: on a table where that id is
+    /// everyone, whoever could write it could share a row with every
+    /// member. The database refuses it too.
+    pub(crate) fn refuse_members(&self, write: &Values) -> Result<(), Error> {
+        if !self
+            .table
+            .audience
+            .as_ref()
+            .is_some_and(|audience| audience.members)
+        {
+            return Ok(());
+        }
+        let named = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(crate::share::is_members_principal)
+        };
+        let listed = |value: Option<&Value>| match value {
+            Some(Value::Array(ids)) => ids.iter().any(named),
+            Some(value) => named(value),
+            None => false,
+        };
+        let member = self
+            .table
+            .columns
+            .iter()
+            .filter(|column| column.uuid)
+            .find(|column| match write.get(&column.name) {
+                Some(Value::Object(delta)) => {
+                    listed(delta.get("add")) || listed(delta.get("remove"))
+                }
+                value => listed(value),
+            })
+            .map(|column| column.name.as_str());
+        if let Some(member) = member {
+            return Err(invalid(format!(
+                "{}.{member}: {} stands for every member and is no id to write",
+                self.table.name,
+                crate::share::MEMBERS_PRINCIPAL
+            )));
+        }
+        if self
+            .session
+            .user
+            .as_deref()
+            .is_some_and(crate::share::is_members_principal)
+        {
+            return Err(invalid(format!(
+                "{}: the acting user is the id that stands for every member",
+                self.table.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether `table` has no row for the repositories' caller whatever its
+    /// rows say (#1360): a share link with nobody signed in reaches only
+    /// tables whose audience has `links`, as a caller with grants reaches
+    /// no table that no grant leads to.
+    fn closed_to_link(&self, table: &Table) -> bool {
+        self.session
+            .access
+            .as_ref()
+            .is_some_and(AccessCaller::is_link)
+            && !table
+                .audience
+                .as_ref()
+                .is_some_and(|audience| audience.links)
     }
 
     /// The filter's conditions, each value appended to `args`, as the Go
@@ -752,7 +836,8 @@ impl<'a> Plan<'a> {
     /// one of its grants reaches, its target and the rows its role's paths
     /// lead to it from. None for repositories opened for no caller, and on a
     /// table no audience holds for a caller with no grants. A table no grant
-    /// reaches has no row for a caller with grants.
+    /// reaches has no row for a caller with grants, and a table without
+    /// `links` none for a share link with nobody signed in (#1360).
     fn access_conditions(
         &self,
         table: &Table,
@@ -763,6 +848,9 @@ impl<'a> Plan<'a> {
             return Ok(Vec::new());
         };
         let c = &self.definition.clauses;
+        if self.closed_to_link(table) {
+            return Ok(vec![c.never.clone()]);
+        }
         let mut out = Vec::new();
         if let Some(audience) = &table.audience {
             out.extend(audience_conditions(
@@ -957,7 +1045,8 @@ impl<'a> Plan<'a> {
     /// audience admits the caller to `need`. The caller's grants say
     /// nothing here: what they reach is asked of the row written. None when
     /// no audience holds `target`'s rows, or the repositories were opened
-    /// for no caller.
+    /// for no caller. A share link with nobody signed in writes nothing, so
+    /// its writes are refused before they ask this.
     pub(crate) fn parent_reach(
         &self,
         target: &Table,
@@ -1036,9 +1125,15 @@ impl<'a> Plan<'a> {
                 fill(&c.changed, &[&column.qualified, &held])?
             ));
         }
-        let mut held = same.join(&c.and);
+        // With no member asked, only an owner has it.
+        let mut held = if same.is_empty() {
+            c.never.clone()
+        } else {
+            same.join(&c.and)
+        };
+        // A link its request carries makes nobody the owner (#1360).
         let ids = match (owner, &self.session.access) {
-            (Some(_), Some(sees)) => sees.audience_ids(),
+            (Some(_), Some(sees)) => sees.own_ids(),
             _ => Vec::new(),
         };
         if let (Some(owner), false) = (owner, ids.is_empty()) {
@@ -1554,6 +1649,18 @@ impl<'a> Plan<'a> {
             let Some(Value::Object(probe)) = filter.get(&reference.filter) else {
                 continue;
             };
+            // The probe asks of rows no condition holds to the caller, and a
+            // share link with nobody signed in is told of none (#1360).
+            if access
+                && self
+                    .session
+                    .access
+                    .as_ref()
+                    .is_some_and(AccessCaller::is_link)
+            {
+                conditions.push(c.never.clone());
+                continue;
+            }
             let mut text = reference.probe.clone();
             if probe.get("includeDeleted").and_then(Value::as_bool) != Some(true) {
                 text.push_str(&reference.live);

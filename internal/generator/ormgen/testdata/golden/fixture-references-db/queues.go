@@ -114,6 +114,9 @@ type queueStatements struct {
 // delay is due that long after the database's clock: it writes due_at
 // first, as the statements' dueIn of the delay's seconds.
 func (t queueTable) insert(ctx context.Context, tx TxInterface, columns []string, values []any, delay time.Duration) error {
+	if err := refuseLinkWrite(ctx, "queue "+t.name); err != nil {
+		return err
+	}
 	if delay < 0 {
 		return fmt.Errorf("enqueue on %s: the delay is %s; it is zero or more", t.name, delay)
 	}

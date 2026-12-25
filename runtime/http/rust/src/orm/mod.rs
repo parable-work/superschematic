@@ -56,7 +56,7 @@ pub mod postgres;
 pub mod queries;
 pub mod routes;
 pub mod rowfeatures;
-mod run;
+pub(crate) mod run;
 pub mod search_tables;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
@@ -175,6 +175,15 @@ pub struct Definition {
     /// none for a database with none.
     #[serde(default)]
     pub attachments: Option<rowfeatures::AttachmentsDefinition>,
+    /// The share links, the invitations and the people mentioned of the
+    /// database (#1360): none for a database with none of them.
+    #[serde(default)]
+    pub share: Option<crate::share::ShareDefinition>,
+    /// The tables that say what a person is (#1360), who may be another
+    /// than the caller: none for a database with no guests, no share links,
+    /// no public rows and no mentions.
+    #[serde(default)]
+    pub people: Option<crate::share::PeopleDefinition>,
     /// The environment's search index a search database holds (#740), on
     /// Postgres alone; none for any other database.
     #[serde(default)]
@@ -771,6 +780,16 @@ pub struct Audience {
     /// A projection's probe of its source's rows.
     #[serde(default)]
     pub probe: Option<String>,
+    /// Whether [`crate::share::MEMBERS_PRINCIPAL`] among `effective`'s ids is
+    /// everyone, as on a table with `public` or `links` (#1360).
+    #[serde(default)]
+    pub members: bool,
+    /// Whether the table's rows may be public, a null `effective` (#1360).
+    #[serde(default)]
+    pub public: bool,
+    /// Whether a share link may open a row of the table (#1360).
+    #[serde(default)]
+    pub links: bool,
     /// The statement that resolves again a batch of the table's rows that
     /// inherit from one parent, on a table whose `@audience` names a queue
     /// (#734): [`resolve_audience`] runs it.
@@ -914,6 +933,15 @@ impl AudienceNeed {
         matches!(
             self,
             AudienceNeed::Read | AudienceNeed::Level(AudienceLevel::Read)
+        )
+    }
+
+    /// Whether it changes the row itself, which neither seeing the row nor
+    /// commenting on it lets a caller do.
+    fn edits(self) -> bool {
+        matches!(
+            self,
+            AudienceNeed::Write | AudienceNeed::Level(AudienceLevel::Edit)
         )
     }
 }
@@ -2148,8 +2176,8 @@ pub struct Caller {
     /// A service standing in for an end user (D37), which holds no
     /// permission.
     pub stands_in: bool,
-    /// What the caller is (D156): `user`, `party`, `agent` or
-    /// `extension`; `None` for a user.
+    /// What the caller is (D156): `user`, `party`, `agent`, `extension` or
+    /// `link` (#1360); `None` for a user.
     pub kind: Option<String>,
     /// The subject the caller acts for (D77, D156).
     pub acting_for: Option<String>,
@@ -2163,6 +2191,10 @@ pub struct Caller {
     /// inbound message's, which Comments records as a message's via;
     /// `None` for a call over the API.
     pub channel: Option<String>,
+    /// Whether the caller is a guest (#1360).
+    pub guest: bool,
+    /// The share links its request resolved (#1360), by their ids.
+    pub links: Vec<String>,
 }
 
 impl Caller {
@@ -2197,7 +2229,14 @@ impl Caller {
             agent: principal.agent().map(str::to_owned),
             assurance: principal.assurance.clone(),
             channel: None,
+            guest: principal.guest,
+            links: principal.links.clone().unwrap_or_default(),
         }
+    }
+
+    /// Whether the caller is a share link with nobody signed in (#1360).
+    pub fn is_link(&self) -> bool {
+        self.kind.as_deref() == Some(crate::auth::PrincipalKind::Link.as_str())
     }
 
     /// A calling service standing in for an end user (D37), which holds no
@@ -2705,6 +2744,12 @@ pub struct AccessCaller {
     /// The teams the caller belongs to, by their ids (#735): an audience
     /// that names one admits it.
     pub teams: Option<Vec<String>>,
+    /// Whether the caller is a guest (#1360): no member, so what is
+    /// everyone's is not its.
+    pub guest: bool,
+    /// The share links its request resolved (#1360), by their ids: an
+    /// audience that names one admits it.
+    pub links: Option<Vec<String>>,
 }
 
 impl AccessCaller {
@@ -2725,25 +2770,76 @@ impl AccessCaller {
             acting_for: principal.acting_for.clone(),
             grants: principal.grants.clone(),
             teams: principal.teams.clone(),
+            guest: principal.guest,
+            links: principal.links.clone(),
         }
     }
 
-    /// The ids an audience admits the caller by (D156): its subject, for
-    /// an agent run whom it acts for, and the teams it belongs to (#735),
-    /// each a UUID, hyphenated; a subject that is no UUID admits by none.
-    pub fn audience_ids(&self) -> Vec<String> {
+    /// Whether the caller is a share link with nobody signed in (#1360).
+    /// It reads only tables with `links`, and writes no row.
+    pub fn is_link(&self) -> bool {
+        self.kind == PrincipalKind::Link
+    }
+
+    /// Whether the caller is a member (#1360): somebody signed in, no guest
+    /// and no link, whatever its subject is. On a table whose definition
+    /// says `members`, such a caller has
+    /// [`crate::share::MEMBERS_PRINCIPAL`] among its ids.
+    pub fn has_members(&self) -> bool {
+        !self.guest
+            && !self.is_link()
+            && self.subject.as_deref().is_some_and(|subject| {
+                !subject.is_empty() && !crate::share::is_members_principal(subject)
+            })
+    }
+
+    /// The ids the caller has as itself (D156): its subject, for an agent
+    /// run whom it acts for, and the teams it belongs to (#735), each a
+    /// UUID, hyphenated; a subject that is no UUID is none. A share link
+    /// with nobody signed in is nobody's own (#1360): everyone who holds it
+    /// is one caller. [`crate::share::MEMBERS_PRINCIPAL`] is never one,
+    /// wherever a principal came from.
+    pub fn own_ids(&self) -> Vec<String> {
+        if self.is_link() {
+            return Vec::new();
+        }
         let acting_for = match self.kind {
             PrincipalKind::Agent => self.acting_for.as_ref().map(|a| a.subject.as_str()),
             _ => None,
         };
-        [self.subject.as_deref(), acting_for]
-            .into_iter()
-            .flatten()
-            .chain(self.teams.iter().flatten().map(String::as_str))
-            .filter_map(parse_uuid)
-            .map(|uuid| uuid.hyphenated().to_string())
-            .collect()
+        uuids(
+            [self.subject.as_deref(), acting_for]
+                .into_iter()
+                .flatten()
+                .chain(self.teams.iter().flatten().map(String::as_str)),
+        )
+        .collect()
     }
+
+    /// The ids an audience admits the caller by (D156): its own
+    /// ([`AccessCaller::own_ids`]) and the share links its request resolved
+    /// (#1360), each once. A guest's agent run has no link: it is no request
+    /// of whoever holds one.
+    pub fn audience_ids(&self) -> Vec<String> {
+        let mut ids = self.own_ids();
+        if self.kind == PrincipalKind::Agent && self.guest {
+            return ids;
+        }
+        for link in uuids(self.links.iter().flatten().map(String::as_str)) {
+            if !ids.contains(&link) {
+                ids.push(link);
+            }
+        }
+        ids
+    }
+}
+
+/// Each of `ids` that is a UUID, hyphenated, but the reserved id of every
+/// member.
+fn uuids<'i>(ids: impl Iterator<Item = &'i str> + 'i) -> impl Iterator<Item = String> + 'i {
+    ids.filter_map(parse_uuid)
+        .map(|uuid| uuid.hyphenated().to_string())
+        .filter(|id| id != crate::share::MEMBERS_PRINCIPAL)
 }
 
 /// The conditions that keep a read, or with `write` a write, of an
@@ -2759,6 +2855,16 @@ impl AccessCaller {
 /// `false` asks the first, and `true` the last. A caller with no id, an anonymous one or one
 /// whose subject is no UUID, sees the rows everyone may. A projection's
 /// probe holds the view to its source's rows that do.
+///
+/// Whom an audience of everyone admits is the table's to say (#1360). On a
+/// table with public rows or share links (`members`), everyone is
+/// [`crate::share::MEMBERS_PRINCIPAL`] among the ids of a caller who is a
+/// member ([`AccessCaller::has_members`]), and a null list is a public row
+/// where the read is asked of a table with `public`; anywhere else it is a
+/// row whose adoption is in progress, which members alone keep. On any other
+/// table a null list is everyone but a guest and a share link. A share link
+/// with nobody signed in has no row of a table without `links`. A caller no
+/// part admits is held to `FALSE`, never to no condition.
 /// On Postgres an audience is a `UUID[]` compared by array overlap; on
 /// SQLite it is a JSON array of the ids' hyphenated text, which a trigger
 /// keeps and `json_each` reads (D182, #611), sqlutil's
@@ -2780,10 +2886,32 @@ pub fn audience_conditions(
             lists.push(&level.effective);
         }
     }
-    let ids = caller.audience_ids();
+    if caller.is_link() && !audience.links {
+        return Ok(vec![definition.clauses.never.clone()]);
+    }
+    let members = caller.has_members();
+    let mut ids = caller.audience_ids();
+    if audience.members && members {
+        ids.push(crate::share::MEMBERS_PRINCIPAL.to_owned());
+    }
+    // Whether a null list admits the caller, of the read's list, the first,
+    // or of a later level's.
+    let open = |read: bool| {
+        if !audience.members {
+            return !caller.guest && !caller.is_link();
+        }
+        members || (read && audience.public)
+    };
+    let never = &definition.clauses.never;
     let mut parts = Vec::new();
     if ids.is_empty() {
-        parts.extend(lists.iter().map(|list| format!("{list} IS NULL")));
+        parts.extend(lists.iter().enumerate().map(|(at, list)| {
+            if open(at == 0) {
+                format!("{list} IS NULL")
+            } else {
+                never.clone()
+            }
+        }));
     } else {
         let mut placeholders = Vec::with_capacity(ids.len());
         for id in ids {
@@ -2797,13 +2925,18 @@ pub fn audience_conditions(
             placeholders.push(plan::fill(&definition.clauses.placeholder, &[&args.len()])?);
         }
         let ids = placeholders.join(", ");
-        parts.extend(lists.iter().map(|list| match definition.dialect {
-            Dialect::Postgres => {
-                format!("({list} IS NULL OR {list} && ARRAY[{ids}]::uuid[])")
+        parts.extend(lists.iter().enumerate().map(|(at, list)| {
+            let held = match definition.dialect {
+                Dialect::Postgres => format!("{list} && ARRAY[{ids}]::uuid[]"),
+                Dialect::Sqlite => format!(
+                    "EXISTS (SELECT 1 FROM json_each({list}) WHERE json_each.value IN ({ids}))"
+                ),
+            };
+            if open(at == 0) {
+                format!("({list} IS NULL OR {held})")
+            } else {
+                held
             }
-            Dialect::Sqlite => format!(
-                "({list} IS NULL OR EXISTS (SELECT 1 FROM json_each({list}) WHERE json_each.value IN ({ids})))"
-            ),
         }));
     }
     if caller.kind == PrincipalKind::Agent {
@@ -3351,5 +3484,170 @@ mod tests {
         let base62 = crate::uuid62::uuid_to_base62(uuid::Uuid::parse_str(hyphenated).unwrap());
         assert_eq!(audit_user(&base62).as_deref(), Some(hyphenated));
         assert_eq!(audit_user("sam@example.com"), None);
+    }
+
+    // Section 4 of the share contract (#1360): every caller, by what a row's
+    // list holds, by what the table's audience takes, for the read and for a
+    // later level.
+    #[cfg(feature = "sqlite")]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn a_list_admits_whom_its_table_says() {
+        use crate::share::MEMBERS_PRINCIPAL;
+
+        const ANN: &str = "11111111-1111-4111-8111-111111111111";
+        const TEAM: &str = "33333333-3333-4333-8333-333333333333";
+        const LINK: &str = "55555555-5555-4555-8555-555555555555";
+        const RUN: &str = "66666666-6666-4666-8666-666666666666";
+
+        let ann = || Principal::new(ANN, Vec::<String>::new());
+        let with_link = |mut principal: Principal| {
+            principal.links = Some(vec![LINK.to_owned()]);
+            principal
+        };
+        let run = |guest: bool| {
+            let mut run = with_link(
+                Principal::new(RUN, Vec::<String>::new())
+                    .of_kind(PrincipalKind::Agent)
+                    .acting_for(ActingFor::user(ANN)),
+            );
+            run.guest = guest;
+            run
+        };
+        // A caller, the ids a list may admit it by, whether it is a member,
+        // and whether it is nobody, whom a list left empty still admits.
+        type Asks<'a> = (&'a str, Option<Principal>, Vec<&'a str>, bool, bool);
+        let callers: Vec<Asks> = vec![
+            ("nobody", None, vec![], false, true),
+            (
+                "a link",
+                Some(Principal::share_link(LINK)),
+                vec![LINK],
+                false,
+                false,
+            ),
+            (
+                "a guest",
+                Some(with_link(ann().as_guest())),
+                vec![ANN, LINK],
+                false,
+                false,
+            ),
+            (
+                "a guest's run",
+                Some(run(true)),
+                vec![RUN, ANN],
+                false,
+                false,
+            ),
+            (
+                "a member",
+                Some(with_link(ann())),
+                vec![ANN, LINK],
+                true,
+                true,
+            ),
+            (
+                "a member's run",
+                Some(run(false)),
+                vec![RUN, ANN, LINK],
+                true,
+                true,
+            ),
+            (
+                "a service",
+                Some(Principal::new("service:billing", Vec::<String>::new())),
+                vec![],
+                true,
+                true,
+            ),
+        ];
+        let connection = rusqlite::Connection::open_in_memory().expect("a database");
+        let definition = definition("sqlite", "?");
+        for (name, principal, ids, member, open) in callers {
+            let caller = AccessCaller::of(principal.as_ref());
+            let link = principal.as_ref().is_some_and(Principal::is_link);
+            for (members, public, links) in [
+                (false, false, false),
+                (true, true, false),
+                (true, false, true),
+                (true, true, true),
+            ] {
+                let mut audience = levels_audience(&["read", "edit"]);
+                (audience.members, audience.public, audience.links) = (members, public, links);
+                let holds = |list: Option<&[&str]>, read: bool| match list {
+                    _ if link && !links => false,
+                    None if !members => open,
+                    None => member || (read && public),
+                    Some(list) => list.iter().any(|id| {
+                        ids.contains(id) || (members && member && *id == MEMBERS_PRINCIPAL)
+                    }),
+                };
+                let lists: [Option<&[&str]>; 8] = [
+                    None,
+                    Some(&[]),
+                    Some(&[MEMBERS_PRINCIPAL]),
+                    Some(&[ANN]),
+                    Some(&[RUN]),
+                    Some(&[LINK]),
+                    Some(&[TEAM]),
+                    Some(&[TEAM, LINK]),
+                ];
+                for read in lists {
+                    for edit in lists {
+                        for need in [AudienceNeed::Read, AudienceNeed::Write] {
+                            let mut args = Vec::new();
+                            let sql = audience_conditions(
+                                &definition,
+                                &audience,
+                                &caller,
+                                &mut args,
+                                need,
+                            )
+                            .expect("the conditions");
+                            assert!(!sql.is_empty(), "{name}: a condition is never left out");
+                            let text = |list: Option<&[&str]>| {
+                                list.map(|ids| serde_json::json!(ids).to_string())
+                            };
+                            let found: bool = connection
+                                .query_row(
+                                    &format!(
+                                        "WITH doc(effective_audience, effective_edit, effective_agents) AS (SELECT {}, {}, 'followRole') SELECT count(*) > 0 FROM doc WHERE {}",
+                                        text(read).map_or("NULL".to_owned(), |t| format!("'{t}'")),
+                                        text(edit).map_or("NULL".to_owned(), |t| format!("'{t}'")),
+                                        sql.join(" AND ").replace("FALSE", "0")
+                                    ),
+                                    rusqlite::params_from_iter(
+                                        args.iter().map(|arg| arg.value.as_str().unwrap_or_default()),
+                                    ),
+                                    |row| row.get(0),
+                                )
+                                .expect("the condition runs");
+                            let wants = holds(read, true)
+                                && (need == AudienceNeed::Read || holds(edit, false));
+                            assert_eq!(
+                                found, wants,
+                                "{name}, members {members}, public {public}, links {links}, read {read:?}, edit {edit:?}, {need:?}: {sql:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MEMBERS is no caller's own, wherever a principal had it from (#1360).
+    #[test]
+    fn the_id_of_every_member_is_nobodys_own() {
+        let members = crate::share::MEMBERS_PRINCIPAL;
+        let mut principal = Principal::new(members, Vec::<String>::new());
+        principal.teams = Some(vec![members.to_owned()]);
+        principal.links = Some(vec![members.to_owned()]);
+        let caller = AccessCaller::of(Some(&principal));
+        assert!(caller.audience_ids().is_empty() && !caller.has_members());
+        assert_eq!(
+            principal.checked().expect_err("it is refused").status,
+            http::StatusCode::UNAUTHORIZED
+        );
     }
 }

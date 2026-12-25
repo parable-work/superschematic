@@ -255,7 +255,7 @@ TypeScript runtimes' (D51):
   for: a preflight from an origin the policy lists is answered 204 with
   `Access-Control-Allow-Origin`, `-Credentials`, `-Methods`, `-Headers`
   (`Accept, Authorization, Content-Type, Idempotency-Key,
-  X-Client-Version`) and `-Max-Age: 600`, and any other request reaches
+  Share-Link, X-Client-Version`) and `-Max-Age: 600`, and any other request reaches
   the router, whose answer gets the policy's headers where it set none
   (`Allow-Origin`, `Allow-Credentials` and `Expose-Headers:
   Idempotent-Replay, Retry-After` for a listed origin, `Vary` always). A preflight from an origin the site's policy does

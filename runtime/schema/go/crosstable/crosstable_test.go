@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
 )
 
 // TestSearchWords: a query's words are its runs of characters that are
@@ -118,20 +119,50 @@ func TestInstants(t *testing.T) {
 
 // TestAudienceConditions: a user sees an index row whose audience is
 // everyone or holds them; an agent run what whom it acts for sees, and
-// not a row closed to runs; a caller with no UUID what everyone sees.
+// not a row closed to runs; a caller with no UUID what everyone sees; and
+// what a null and the members' id mean is the row's own table's to say
+// (#1360).
 func TestAudienceConditions(t *testing.T) {
-	var args []any
-	user := audienceConditions("si.audience", "si.agents", access.Principal{Subject: "00000000-0000-4000-8000-0000000000a1"}, &args)
-	if user[0] != "(si.audience IS NULL OR si.audience && ARRAY[$1::uuid]::uuid[])" || len(args) != 1 {
-		t.Errorf("a user's: %q %v", user, args)
+	const (
+		a1, link, members = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000f1", share.MembersPrincipal
+		plain             = "(si.audience IS NULL OR si.audience && ARRAY[$1::uuid]::uuid[])"
+	)
+	all := map[string]Searchable{
+		"Open":  {},
+		"Old":   {Audience: &SearchAudience{}},
+		"Page":  {Audience: &SearchAudience{Members: true, Public: true, Links: true}},
+		"Note":  {Audience: &SearchAudience{Members: true, Links: true}},
+		"Paper": {Audience: &SearchAudience{Members: true, Public: true}},
 	}
-	args = []any{"q"}
-	agent := audienceConditions("si.audience", "si.agents", access.Principal{Subject: "3cKSm7Pv2EM8Wl4z4XvMh1", Kind: access.KindAgent, ActingFor: &access.ActingFor{Subject: "00000000-0000-4000-8000-0000000000a1"}}, &args)
-	if agent[0] != "(si.audience IS NULL OR si.audience && ARRAY[$2::uuid, $3::uuid]::uuid[]) AND si.agents <> 'none'" || len(args) != 3 {
-		t.Errorf("an agent run's: %q %v", agent, args)
-	}
-	args = nil
-	if anonymous := audienceConditions("si.audience", "si.agents", access.Principal{}, &args); anonymous[0] != "si.audience IS NULL" || len(args) != 0 {
-		t.Errorf("an anonymous caller's: %q", anonymous)
+	user := access.Principal{Subject: a1, Kind: access.KindUser}
+	guest := user
+	guest.Guest = true
+	agent := access.Principal{Subject: "00000000-0000-4000-8000-0000000000b1", Kind: access.KindAgent, ActingFor: &access.ActingFor{Subject: a1}}
+	alone := access.Principal{Subject: link, Kind: access.KindLink, Links: []string{link}}
+	for _, c := range []struct {
+		name   string
+		caller access.Principal
+		tables []string
+		want   string
+		args   []any
+	}{
+		{"a user, over tables with no members", user, []string{"Old", "Open"}, plain, []any{a1}},
+		{"a user, over one", user, []string{"Old"}, plain, []any{a1}},
+		{"an agent run", agent, []string{"Old"}, "(si.audience IS NULL OR si.audience && ARRAY[$1::uuid, $2::uuid]::uuid[]) AND si.agents <> 'none'", []any{agent.Subject, a1}},
+		{"nobody", access.Principal{}, []string{"Old"}, "si.audience IS NULL", nil},
+		{"nobody, over links alone", access.Principal{}, []string{"Note"}, "FALSE", nil},
+		{"nobody, over public rows", access.Principal{}, []string{"Page", "Note"}, "((si.source_table = ANY($1::text[]) AND si.audience IS NULL))", []any{[]string{"Page"}}},
+		{"a user, over public rows", user, []string{"Page"}, "(si.audience IS NULL OR si.audience && ARRAY[$1::uuid, $2::uuid]::uuid[])", []any{a1, members}},
+		{"a guest, over a table with no members", guest, []string{"Old"}, "si.audience && ARRAY[$1::uuid]::uuid[]", []any{a1}},
+		{"a guest, over a table with no audience", guest, []string{"Open"}, plain, []any{a1}},
+		{"a guest, over public rows", guest, []string{"Page"}, plain, []any{a1}},
+		{"a link alone", alone, []string{"Note", "Old", "Open", "Paper"}, "((si.source_table = ANY($1::text[]) AND si.audience && ARRAY[$2::uuid]::uuid[]))", []any{[]string{"Note"}, link}},
+		{"a link alone, where no table has links", alone, []string{"Old", "Open", "Paper"}, "FALSE", nil},
+	} {
+		var args []any
+		got := audienceConditions("si.audience", "si.agents", indexedTables("", c.tables, all), c.caller, postgresAudience(&args))
+		if len(got) != 1 || got[0] != c.want || !reflect.DeepEqual(args, c.args) {
+			t.Errorf("%s: %q %v, want %q %v", c.name, got, args, c.want, c.args)
+		}
 	}
 }

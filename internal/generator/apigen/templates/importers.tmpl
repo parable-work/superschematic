@@ -166,6 +166,9 @@ func NewImports(deps Deps, db {{ $db }}, implementations Implementations) (impor
 {{- if $teams }}
 		Teams: db,
 {{- end }}
+{{- if .HasGuests }}
+		People: db.Sharing(),
+{{- end }}
 {{- if $restrictions }}
 		Restrictions: moderation.NewORMRestrictions(db, {{ printf "%q" $restrictions }}),
 {{- end }}

@@ -95,8 +95,14 @@ func TestTenancyDecorators(t *testing.T) {
 	if err := apply("tenantMembers", TargetType, Node{Type: m}); err != nil || m.TenantMembers == nil {
 		t.Fatalf("@tenantMembers() = %v, def = %+v", err, m.TenantMembers)
 	}
-	if err := apply("tenantMembers", TargetType, Node{Type: &ir.TypeDef{Name: "M"}}, map[string]any{}); err == nil {
-		t.Error("@tenantMembers accepted argument")
+	guests := &ir.TypeDef{Name: "WorkspaceMember"}
+	if err := apply("tenantMembers", TargetType, Node{Type: guests}, map[string]any{"guests": true}); err != nil || !guests.TenantMembers.Guests {
+		t.Errorf("@tenantMembers({ guests: true }) = %v, def = %+v", err, guests.TenantMembers)
+	}
+	for _, arg := range []any{"guests", map[string]any{"guests": "yes"}, map[string]any{"guest": true}} {
+		if err := apply("tenantMembers", TargetType, Node{Type: &ir.TypeDef{Name: "M"}}, arg); err == nil {
+			t.Errorf("@tenantMembers accepted %v", arg)
+		}
 	}
 
 	sc := &ir.TypeDef{Name: "Project"}

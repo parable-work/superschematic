@@ -863,7 +863,8 @@ func (r *databaseReader) foreignKey(t *InspectedTable, peer *Table, fk Inspected
 // (trg_<table>_<column>_...). It returns nil for any other trigger, which
 // the model has no form of. The definition is the statement sqlite_schema
 // keeps, and it says whether the trigger refuses a write
-// (sqliteTriggerRefuses).
+// (sqliteTriggerRefuses), and so is whether an audience's trigger knows
+// public rows and lists beside what a row inherits (sqliteAudienceOpening).
 func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 	peerTable := r.peerName(t.Table)
 	for _, st := range r.schema.Triggers {
@@ -913,6 +914,7 @@ func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 			CleanupTable:         st.CleanupTable,
 			Refuses:              refuses,
 			StateGuard:           stateGuard,
+			Audience:             sqliteAudienceOpening(st.Audience, definition),
 		}
 	}
 	return nil

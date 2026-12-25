@@ -228,7 +228,8 @@ func BehaviorUseMember(use ir.BehaviorRef) string {
 // DeclaredEventKind is an event kind a DB schema declares (D153, D104,
 // #808): an @event on a table, a behavior use's <member>.<kind> (both its
 // declaration's events and table events its config turns on, UseEvents),
-// reference.cleared on a @references table (D154), or channel.down on a
+// reference.cleared on a @references table (D154), <table>.mentioned on a
+// @mentions one (#1348), or channel.down on a
 // schema that uses the notifier. Table is the type name of the table that
 // raises it, or empty for an event of no record (channel.down).
 type DeclaredEventKind struct {
@@ -239,7 +240,8 @@ type DeclaredEventKind struct {
 // EventKinds returns the event kinds schema declares, sorted by kind then
 // table, each (kind, table) once (#808). It unifies @event declarations
 // (ir.Schema.EventTables) and each table's behavior uses' <member>.<kind>
-// (UseEvents), plus reference.cleared on @references tables and
+// (UseEvents), plus reference.cleared on @references tables,
+// <table>.mentioned on @mentions ones and
 // channel.down when the schema uses the notifier.
 func (r *Registry) EventKinds(schema *ir.Schema) []DeclaredEventKind {
 	if schema == nil {
@@ -285,6 +287,9 @@ func (r *Registry) EventKinds(schema *ir.Schema) []DeclaredEventKind {
 		}
 		if td.RowReferences != nil {
 			add("reference.cleared", td.Name)
+		}
+		if td.Mentions != nil {
+			add(ir.MentionEventKind(td.Name), td.Name)
 		}
 	}
 	if schema.UsesNotifications() {

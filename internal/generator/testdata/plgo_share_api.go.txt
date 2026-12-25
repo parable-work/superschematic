@@ -1,0 +1,1128 @@
+package fixtureshareapi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	orm "example.com/schemas/orm/fixture-share-db"
+	types "example.com/schemas/types/go/fixture-share-api"
+	dbtypes "example.com/schemas/types/go/fixture-share-db"
+	"github.com/go-chi/chi/v5"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/parable-work/superschematic/runtime/http/go/notify"
+	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
+)
+
+// What a request to the generated server may see and do with a share link, an
+// invitation, a guest's account or nobody's (#1360, #1348), over a real
+// database. The rows are made through the API itself, and the SQL here only
+// ages them or reads what no route answers.
+
+const (
+	home  = "10000000-0000-4000-8000-000000000001"
+	other = "10000000-0000-4000-8000-000000000002"
+)
+
+func person(n int) string { return fmt.Sprintf("20000000-0000-4000-8000-%012d", n) }
+
+var (
+	owner, editor, reader, member = person(1), person(2), person(3), person(4)
+	visitor, outsider, admin      = person(5), person(6), person(7)
+	robot                         = person(99)
+)
+
+// same reports whether the answer's id, in its wire form, is the UUID id.
+func same(got any, id string) bool {
+	text, _ := got.(string)
+	return access.UUIDText(text) == access.UUIDText(id)
+}
+
+// uuid is an answer's id as the SQL here writes it.
+func uuid(id string) string { return access.UUIDText(id) }
+
+type pages struct{ db orm.DatabaseInterface }
+
+func (p pages) CountPages(ctx context.Context) (*types.PageCount, error) {
+	repo := p.db.GetPageRepository()
+	rows, total, err := repo.FindMany(ctx, nil, &orm.PageFindOptions{Fields: orm.PageFields{Id: true}})
+	if err != nil {
+		return nil, err
+	}
+	if session.GetCaller(ctx).Kind != access.KindLink {
+		return &types.PageCount{Count: types.GenericInt64(total)}, nil
+	}
+	// Code of the project's own behind @linkAccess(): the repositories hold a
+	// link alone to reading, whatever the rows' lists say (#1360).
+	title := "a link's"
+	for _, row := range rows {
+		_, updated := repo.UpdateOne(ctx, *row.Id, &orm.PageUpdate{Title: &title})
+		_, created := repo.CreateOne(ctx, &orm.PageCreate{Title: title})
+		_, restored := repo.Restore(ctx, *row.Id, nil)
+		for what, err := range map[string]error{
+			"update": updated, "create": created, "restore": restored,
+			"delete": repo.DeleteOne(ctx, *row.Id), "hard delete": repo.HardDeleteOne(ctx, *row.Id),
+		} {
+			if refused := (*orm.AccessRefusedError)(nil); !errors.As(err, &refused) {
+				return nil, fmt.Errorf("a link alone met %v at the %s of a page", err, what)
+			}
+		}
+	}
+	return &types.PageCount{Count: types.GenericInt64(total)}, nil
+}
+
+func (p pages) RecentPages(ctx context.Context) (*types.PageCount, error) { return p.CountPages(ctx) }
+
+type server struct {
+	t    *testing.T
+	http *httptest.Server
+	db   orm.DatabaseInterface
+	exec func(sql string)
+	logs *observer.ObservedLogs
+}
+
+// bearer is the project's auth step: Authorization names the user, or "agent "
+// and the user an agent's run is for, and a request with a link may come with
+// none. It knows of no guests, whom the server marks.
+func bearer(db orm.DatabaseInterface) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, agent := strings.CutPrefix(r.Header.Get("Authorization"), "agent ")
+			if id == "" && session.NobodyAdmitted(r.Context()) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			who, err := db.Sharing().Person(r.Context(), id)
+			if err != nil {
+				t := err.Error()
+				http.Error(w, t, http.StatusInternalServerError)
+				return
+			}
+			if !who.Active {
+				status := http.StatusUnauthorized
+				if id == outsider {
+					status = http.StatusForbidden
+				}
+				RespondError(w, r, status, "no such caller")
+				return
+			}
+			caller := session.Caller{Subject: id, Kind: access.KindUser}
+			if agent {
+				caller = session.Caller{Subject: robot, Kind: access.KindAgent, ActingFor: &access.ActingFor{Kind: access.KindUser, Subject: id}}
+			}
+			ctx := session.ContextWithCaller(r.Context(), caller)
+			permissions := []string{}
+			if id == editor {
+				permissions = append(permissions, "pages.share")
+			}
+			if id == admin {
+				permissions = append(permissions, "pages.admin")
+			}
+			next.ServeHTTP(w, r.WithContext(session.ContextWithRoles(ctx, []session.Role{{Name: "user", Permissions: permissions}})))
+		})
+	}
+}
+
+func start(t *testing.T) *server {
+	t.Helper()
+	db, exec := openShare(t)
+	core, logs := observer.New(zap.DebugLevel)
+	r := chi.NewRouter()
+	// As a stack's server puts its logger on each request.
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(requestctx.ContextWithLogger(r.Context(), zap.New(core))))
+		})
+	})
+	if err := RegisterRoutes(r, Config{DB: db, Logger: zap.New(core), AuthMiddleware: bearer(db), Implementations: Implementations{Pages: pages{db}}}); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{t: t, http: httptest.NewServer(r), db: db, exec: exec, logs: logs}
+	t.Cleanup(s.http.Close)
+	exec(fmt.Sprintf("INSERT INTO workspace (id, host) VALUES ('%s', 'home.test'), ('%s', 'other.test')", home, other))
+	for i, id := range []string{owner, editor, reader, member, visitor, outsider, admin} {
+		exec(fmt.Sprintf("INSERT INTO person (id, email, name) VALUES ('%s', 'p%d@example.com', 'P%d')", id, i+1, i+1))
+		if id != outsider {
+			exec(fmt.Sprintf("INSERT INTO member (id, tenant_id, user_id, guest) VALUES ('%s', '%s', '%s', %v)", strings.Replace(id, "2", "3", 1), home, id, id == visitor))
+		}
+	}
+	return s
+}
+
+// as is who a request comes from.
+type as struct{ user, link, host string }
+
+type answer struct {
+	status int
+	body   []byte
+	header http.Header
+}
+
+func (a answer) data(t *testing.T) any {
+	t.Helper()
+	var out struct {
+		Data any `json:"data"`
+	}
+	if err := json.Unmarshal(a.body, &out); err != nil {
+		t.Fatalf("%v: %s", err, a.body)
+	}
+	return out.Data
+}
+
+func (a answer) row(t *testing.T) map[string]any {
+	t.Helper()
+	row, ok := a.data(t).(map[string]any)
+	if !ok {
+		t.Fatalf("no object: %d %s", a.status, a.body)
+	}
+	return row
+}
+
+func (a answer) code() string {
+	var problem struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(a.body, &problem)
+	return problem.Code
+}
+
+func (s *server) request(who as, method, path string, body any) *http.Request {
+	s.t.Helper()
+	var in bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&in).Encode(body); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	r, err := http.NewRequest(method, s.http.URL+"/api"+path, &in)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	r.Host = "home.test"
+	if who.host != "" {
+		r.Host = who.host
+	}
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if who.user != "" {
+		r.Header.Set("Authorization", who.user)
+	}
+	if who.link != "" {
+		r.Header.Set("Share-Link", who.link)
+	}
+	return r
+}
+
+func (s *server) do(who as, method, path string, body any) answer {
+	s.t.Helper()
+	res, err := s.http.Client().Do(s.request(who, method, path, body))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out bytes.Buffer
+	if _, err := out.ReadFrom(res.Body); err != nil {
+		s.t.Fatal(err)
+	}
+	return answer{status: res.StatusCode, body: out.Bytes(), header: res.Header}
+}
+
+// want does the request and holds it to a status, and to a code unless it is
+// "".
+func (s *server) want(status int, code string, who as, method, path string, body any) answer {
+	s.t.Helper()
+	got := s.do(who, method, path, body)
+	if got.status != status || code != "" && got.code() != code {
+		logged := ""
+		if got.status == 500 {
+			for _, entry := range s.logs.All() {
+				if entry.Level >= zap.ErrorLevel {
+					logged = fmt.Sprint(entry.Message, entry.ContextMap()["error"])
+				}
+			}
+		}
+		s.t.Fatalf("%s %s by %+v answers %d %q, want %d %q: %s %s", method, path, who, got.status, got.code(), status, code, got.body, logged)
+	}
+	return got
+}
+
+type obj = map[string]any
+
+func (s *server) page(title, audience string, more obj) string {
+	s.t.Helper()
+	in := obj{"title": title, "audience": audience}
+	for k, v := range more {
+		in[k] = v
+	}
+	return s.want(200, "", as{user: owner}, "POST", "/pages", in).row(s.t)["id"].(string)
+}
+
+func (s *server) link(kind, id, level string) (string, string) {
+	s.t.Helper()
+	made := s.want(200, "", as{user: owner}, "POST", "/"+kind+"/"+id+"/links", obj{"level": level}).row(s.t)
+	link, token := made["link"].(map[string]any), made["token"].(string)
+	if link["level"] != level || !same(link["targetId"], id) || !same(link["createdBy"], owner) {
+		s.t.Fatalf("the link is %v", link)
+	}
+	if !strings.HasPrefix(token, "link_") || len(token) != 48 {
+		s.t.Fatalf("the token is %q", token)
+	}
+	return link["id"].(string), token
+}
+
+func (s *server) titles(who as, path string) []string {
+	s.t.Helper()
+	got := s.want(200, "", who, "GET", path, nil)
+	page, _ := got.data(s.t).(map[string]any)
+	rows, ok := page["items"].([]any)
+	if !ok {
+		s.t.Fatalf("%s is no list: %s", path, got.body)
+	}
+	out := []string{}
+	for _, row := range rows {
+		out = append(out, row.(map[string]any)["title"].(string))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// exported are the titles of the export of the pages.
+func (s *server) exported(who as) []string {
+	s.t.Helper()
+	res := s.want(200, "", who, "GET", "/pages/export-pages", nil)
+	out := []string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(res.body)), "\n") {
+		var row struct{ Title string }
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			s.t.Fatalf("%v: %s", err, res.body)
+		}
+		if row.Title != "" {
+			out = append(out, row.Title)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestShareReads(t *testing.T) {
+	s := start(t)
+	public := s.page("public", "public", nil)
+	everyone := s.page("everyone", "everyone", nil)
+	private := s.page("private", "private", nil)
+	linked := s.page("linked", "private", nil)
+	under := s.page("under", "inherit", obj{"parentId": linked})
+	s.page("named", "named", obj{"audienceNamed": []string{reader, visitor}})
+	_, token := s.link("page", linked, "read")
+	s.want(200, "", as{user: owner}, "POST", "/notes", obj{"title": "note", "audience": "everyone"})
+	for _, test := range []struct {
+		name  string
+		who   as
+		pages []string
+		notes []string
+	}{
+		{"the owner", as{user: owner}, []string{"everyone", "linked", "named", "private", "public", "under"}, []string{"note"}},
+		{"a member", as{user: member}, []string{"everyone", "public"}, []string{"note"}},
+		{"a member with the link", as{user: member, link: token}, []string{"everyone", "linked", "public", "under"}, []string{"note"}},
+		{"a named member", as{user: reader}, []string{"everyone", "named", "public"}, []string{"note"}},
+		{"a guest", as{user: visitor}, []string{"named", "public"}, []string{}},
+		{"a guest with the link", as{user: visitor, link: token}, []string{"linked", "named", "public", "under"}, []string{}},
+		{"the link alone", as{link: token}, []string{"linked", "public", "under"}, []string{}},
+		{"a member's agent", as{user: "agent " + member}, []string{"everyone", "public"}, []string{"note"}},
+		{"a guest's agent", as{user: "agent " + visitor}, []string{"named", "public"}, []string{}},
+	} {
+		if got := s.titles(test.who, "/pages"); !slices.Equal(got, test.pages) {
+			t.Errorf("%s lists %v, want %v", test.name, got, test.pages)
+		}
+		if got := s.exported(test.who); !slices.Equal(got, test.pages) {
+			t.Errorf("%s exports %v, want %v", test.name, got, test.pages)
+		}
+		if got := s.titles(test.who, "/notes"); !slices.Equal(got, test.notes) {
+			t.Errorf("%s lists the notes %v, want %v", test.name, got, test.notes)
+		}
+		if got := s.want(200, "", test.who, "GET", "/pages/count", nil).row(t)["count"]; fmt.Sprint(got) != fmt.Sprint(len(test.pages)) {
+			t.Errorf("%s counts %v pages, want %d", test.name, got, len(test.pages))
+		}
+		for id, title := range map[string]string{public: "public", everyone: "everyone", private: "private", linked: "linked", under: "under"} {
+			want := 404
+			if slices.Contains(test.pages, title) {
+				want = 200
+			}
+			if got := s.do(test.who, "GET", "/pages/"+id, nil); got.status != want {
+				t.Errorf("%s reads %s: %d, want %d", test.name, title, got.status, want)
+			}
+		}
+	}
+	// A route with no caller: nobody reads the public page alone, and a link
+	// opens its own there too.
+	for _, test := range []struct {
+		who    as
+		page   string
+		status int
+	}{
+		{as{}, public, 200}, {as{}, everyone, 404}, {as{}, linked, 404}, {as{user: owner}, linked, 404},
+		{as{link: token}, linked, 200}, {as{link: token}, private, 404}, {as{user: member, link: token}, everyone, 200},
+		{as{user: visitor, link: token}, everyone, 404}, {as{user: "nobody", link: token}, public, 401},
+	} {
+		s.want(test.status, "", test.who, "GET", "/site/pages/"+test.page, nil)
+	}
+}
+
+func TestShareLinkRefusals(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	id, token := s.link("page", page, "read")
+	_, editing := s.link("page", page, "edit")
+	alone := as{link: token}
+
+	// What a link alone does not reach is 401, as it is for nobody.
+	for _, route := range []string{
+		"GET /boards", "GET /pages/recent", "GET /trash/pages", "GET /admin/pages/" + page, "POST /pages", "PATCH /pages/" + page, "DELETE /pages/" + page,
+		"POST /page/links/accept", "GET /page/" + page + "/links", "POST /page/" + page + "/links", "POST /page/" + page + "/links/" + id + "/revoke",
+		"GET /page/" + page + "/invitations", "POST /page/" + page + "/invitations", "GET /page/" + page + "/mentions",
+		"POST /page/" + page + "/comments/edit", "POST /page/" + page + "/comments/pin", "POST /page/" + page + "/comments/mark-read",
+		"POST /page/" + page + "/comments/follow", "POST /page/" + page + "/comments/unreact", "POST /page/" + page + "/tree/copy", "POST /page/" + page + "/tree/move-to",
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		for _, who := range []as{alone, {}} {
+			if got := s.do(who, method, path, obj{"title": "x"}); got.status != 401 {
+				t.Errorf("%s by %+v answers %d: %s", route, who, got.status, got.body)
+			}
+		}
+	}
+
+	s.want(401, "sign_in_required", as{link: editing}, "GET", "/pages/"+page, nil)
+	s.want(401, "sign_in_required", as{link: editing}, "GET", "/site/pages/"+page, nil)
+	s.want(404, "", as{user: member, link: editing}, "GET", "/pages/"+page, nil)
+	s.want(401, "", as{user: "nobody", link: token}, "GET", "/pages/"+page, nil)
+	s.want(403, "", as{user: outsider, link: token}, "GET", "/pages/"+page, nil)
+	s.want(401, "", as{}, "GET", "/pages/"+page, nil)
+
+	// Every token that opens nothing is one answer.
+	s.want(200, "", alone, "GET", "/pages/"+page, nil)
+	ended := func(name string, who as) {
+		t.Helper()
+		for _, path := range []string{"/pages/" + page, "/site/pages/" + page, "/pages/recent"} {
+			first := s.want(403, "link_ended", as{link: "link_" + strings.Repeat("A", 43)}, "GET", "/pages/"+page, nil)
+			got := s.do(who, "GET", path, nil)
+			if path == "/pages/recent" || got.status == 403 {
+				if got.status != 403 || got.code() != "link_ended" || len(got.body) != len(first.body) {
+					t.Errorf("%s: %s answers %d %s, and an unknown token %s", name, path, got.status, got.body, first.body)
+				}
+				continue
+			}
+			t.Errorf("%s: %s answers %d %s", name, path, got.status, got.body)
+		}
+	}
+	ended("malformed", as{link: "nonsense"})
+	ended("another tenant's", as{link: token, host: "other.test"})
+	// Of a table that opens to links no more, as a declaration taken out
+	// leaves it.
+	s.exec("UPDATE share_link SET target_type = 'Board' WHERE id = '" + uuid(id) + "'")
+	ended("of a table with no links", alone)
+	ended("of a table with no links, beside a member", as{user: member, link: token})
+	s.exec("UPDATE share_link SET target_type = 'Page' WHERE id = '" + uuid(id) + "'")
+	s.want(200, "", alone, "GET", "/pages/"+page, nil)
+	_, short := s.link("page", page, "read")
+	s.exec("UPDATE share_link SET ends_at = '2020-01-01T00:00:00Z' WHERE token_hash = (SELECT token_hash FROM share_link WHERE target_id = '" + uuid(page) + "' ORDER BY created_at DESC, id LIMIT 1) AND level = 'read'")
+	s.want(200, "", as{user: owner}, "GET", "/page/"+page+"/links", nil)
+	if first, second := s.do(as{link: short}, "GET", "/pages/"+page, nil).status, s.do(alone, "GET", "/pages/"+page, nil).status; first+second != 603 {
+		t.Errorf("one of two links ended, and they answer %d and %d", first, second)
+	}
+	s.exec("UPDATE share_link SET ends_at = NULL WHERE id = '" + uuid(id) + "'")
+	s.want(200, "", as{user: owner}, "POST", "/page/"+page+"/links/"+id+"/revoke", nil)
+	ended("revoked", alone)
+	ended("revoked, beside a member", as{user: member, link: token})
+
+	if s.logs.Len() < 20 {
+		t.Fatalf("the server logged %d lines, and each request writes one", s.logs.Len())
+	}
+	for _, entry := range s.logs.All() {
+		line := entry.Message
+		for _, field := range entry.Context {
+			line += fmt.Sprintf(" %s=%s%v", field.Key, field.String, field.Interface)
+		}
+		if strings.Contains(line, "link_"+token[5:]) || strings.Contains(line, token[5:]) || strings.Contains(line, editing[5:]) {
+			t.Fatalf("a token is in the log: %s", line)
+		}
+	}
+}
+
+// TestShareLinkReach asks for every route the server has with a link alone,
+// and with nobody: what neither may reach is 401, and what a link opens is
+// the list loader's TestPlBuildOpenToLinks holds, by its paths (#1360).
+func TestShareLinkReach(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	link, token := s.link("page", page, "comment")
+	open := map[string]bool{
+		"GET /api/notes": true, "GET /api/notes/{id}": true,
+		"POST /api/page/{id}/comments/get-message": true, "POST /api/page/{id}/comments/list-edits": true, "POST /api/page/{id}/comments/list-messages": true,
+		"POST /api/page/{id}/comments/list-pinned": true, "POST /api/page/{id}/comments/list-reactions": true, "POST /api/page/{id}/comments/post": true,
+		"POST /api/page/{id}/comments/react": true, "GET /api/page/{id}/comments/view": true,
+		"POST /api/page/{id}/tree/ancestors": true, "POST /api/page/{id}/tree/subtree": true,
+		"GET /api/page/{id}/backlinks": true, "GET /api/page/{id}/references": true,
+		"GET /api/pages": true, "GET /api/pages/{id}": true, "GET /api/pages/count": true, "GET /api/pages/export-pages": true,
+		// The public route, which nobody reaches too, and the tools.
+		"GET /api/site/pages/{id}": true, "POST /api/mcp": true,
+	}
+	routes := 0
+	if err := chi.Walk(s.http.Config.Handler.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		route = strings.TrimSuffix(route, "/")
+		if !strings.HasPrefix(route, "/api/") || method == "OPTIONS" || route == "/api/mcp" && method != "POST" {
+			return nil // The other methods of the tools' path are 405 for all.
+		}
+		if strings.HasPrefix(route, "/api/docs") || strings.HasPrefix(route, "/api/openapi") {
+			return nil // The API's own description, which anybody reads.
+		}
+		routes++
+		path := strings.TrimPrefix(route, "/api")
+		for strings.Contains(path, "{") {
+			from, to := strings.Index(path, "{"), strings.Index(path, "}")
+			value := page
+			if strings.Contains(strings.ToLower(path[from:to]), "link") {
+				value = link
+			}
+			path = path[:from] + value + path[to+1:]
+		}
+		name := method + " " + route
+		var body any
+		if method != "GET" {
+			body = obj{}
+		}
+		alone, nobody := s.do(as{link: token}, method, path, body), s.do(as{}, method, path, body)
+		if want := open[name]; (alone.status != 401) != want || alone.status >= 500 {
+			t.Errorf("%s by a link alone answers %d %.200s, and it is open: %v", name, alone.status, alone.body, want)
+		}
+		if public := name == "GET /api/site/pages/{id}"; (nobody.status != 401) != public {
+			t.Errorf("%s by nobody answers %d %.200s", name, nobody.status, nobody.body)
+		}
+		delete(open, name)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(open) > 0 || routes < 40 {
+		t.Errorf("%d routes, and none of %v", routes, open)
+	}
+}
+
+// TestShareMembersNamed holds a body that names the members' id, whom no row
+// may be shared with by a list, to a 400 at the member (#1360).
+func TestShareMembersNamed(t *testing.T) {
+	s := start(t)
+	for _, kind := range []struct {
+		path  string
+		lists []string
+	}{{"/pages", []string{"audienceNamed", "audienceComment", "audienceEdit"}}, {"/notes", []string{"audienceNamed", "audienceEdit"}}} {
+		for _, list := range kind.lists {
+			got := s.want(400, "", as{user: owner}, "POST", kind.path, obj{"title": "x", "audience": "named", list: []string{reader, share.MembersPrincipal}})
+			if !strings.Contains(string(got.body), `"`+list+`"`) {
+				t.Errorf("%s of %s: the refusal names no field: %s", list, kind.path, got.body)
+			}
+		}
+	}
+	if got := s.titles(as{user: owner}, "/pages"); len(got) != 0 {
+		t.Errorf("a refused create left %v", got)
+	}
+}
+
+func TestShareLinkOperations(t *testing.T) {
+	s := start(t)
+	path := func(page string) string { return "/page/" + page + "/links" }
+	audience := func(page string) string {
+		t.Helper()
+		return s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t)["audience"].(string)
+	}
+	edit := []string{editor}
+	page := s.page("page", "private", obj{"audienceEdit": edit})
+	// A private row's list is nobody's: the editor sees it once it is named.
+	s.want(404, "not_found", as{user: editor}, "POST", path(page), obj{"level": "read"})
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "named"})
+	s.want(200, "", as{user: editor}, "POST", path(page), obj{"level": "comment"})
+	s.want(404, "not_found", as{user: member}, "POST", path(page), obj{"level": "read"})
+	s.want(404, "not_found", as{user: owner}, "POST", path(person(99)), obj{"level": "read"})
+	s.want(404, "not_found", as{user: member}, "GET", path(page), nil)
+	seen := s.page("seen", "public", obj{"audienceEdit": []string{member}})
+	for _, who := range []string{reader, visitor, member} {
+		s.want(403, "forbidden", as{user: who}, "POST", path(seen), obj{"level": "read"})
+		s.want(403, "forbidden", as{user: who}, "GET", path(seen), nil)
+		s.want(403, "forbidden", as{user: who}, "POST", "/page/"+seen+"/invitations", obj{"level": "read", "email": "x@example.com"})
+	}
+	for _, bad := range []obj{{"level": "own"}, {"level": "read", "endsAt": "2020-01-01T00:00:00Z"}, {}} {
+		if got := s.want(400, "", as{user: owner}, "POST", path(page), bad); !strings.Contains(string(got.body), "level") && !strings.Contains(string(got.body), "endsAt") {
+			t.Errorf("%v names no field: %s", bad, got.body)
+		}
+	}
+	s.want(400, "", as{user: owner}, "POST", "/note/not-an-id/links", obj{"level": "read"})
+
+	for _, test := range []struct{ audience, level, want string }{
+		{"private", "read", "named"}, {"private", "comment", "named"}, {"private", "edit", "named"},
+		{"everyone", "read", "everyone"}, {"public", "comment", "public"}, {"inherit", "read", "inherit"}, {"named", "read", "named"},
+	} {
+		id := s.page(test.audience+" "+test.level, test.audience, nil)
+		link, token := s.link("page", id, test.level)
+		if got := audience(id); got != test.want {
+			t.Errorf("a %s link made a %s page %s, want %s", test.level, test.audience, got, test.want)
+		}
+		if test.level != "edit" {
+			s.want(200, "", as{link: token}, "GET", "/pages/"+id, nil)
+			s.want(200, "", as{user: visitor, link: token}, "GET", "/pages/"+id, nil)
+		}
+		// Of another row, or another table: not there.
+		s.want(404, "not_found", as{user: owner}, "POST", path(page)+"/"+link+"/revoke", nil)
+		s.want(404, "", as{user: owner}, "POST", "/note/"+id+"/links/"+link+"/revoke", nil)
+		first := s.want(200, "", as{user: owner}, "POST", path(id)+"/"+link+"/revoke", nil).row(t)
+		again := s.want(200, "", as{user: owner}, "POST", path(id)+"/"+link+"/revoke", nil).row(t)
+		if first["revokedAt"] == nil || first["revokedAt"] != again["revokedAt"] {
+			t.Errorf("revoked twice, the link is %v, then %v", first, again)
+		}
+		if got := audience(id); got != test.want {
+			t.Errorf("a revoked link made the page %s", got)
+		}
+		s.want(403, "link_ended", as{link: token}, "GET", "/pages/"+id, nil)
+		listed := s.want(200, "", as{user: owner}, "GET", path(id), nil)
+		if rows := listed.data(t).([]any); len(rows) != 1 || rows[0].(map[string]any)["id"] != link {
+			t.Errorf("the links are %v", rows)
+		}
+		if strings.Contains(string(listed.body), token) || strings.Contains(string(listed.body), "oken") || strings.Contains(string(listed.body), "ash") {
+			t.Errorf("a list holds a token or its hash: %s", listed.body)
+		}
+	}
+	// A link or an invitation whose private row refuses to open is not left
+	// behind.
+	refused := s.page("refused", "private", nil)
+	if os.Getenv("PLGO_DIALECT") == "sqlite" {
+		s.exec("CREATE TRIGGER plgo_refused BEFORE UPDATE ON page WHEN OLD.title = 'refused' BEGIN SELECT RAISE(ABORT, 'refused'); END")
+	} else {
+		s.exec("CREATE FUNCTION plgo_refused() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql")
+		s.exec("CREATE TRIGGER plgo_refused BEFORE UPDATE ON page FOR EACH ROW WHEN (OLD.title = 'refused') EXECUTE FUNCTION plgo_refused()")
+	}
+	invited := "/page/" + refused + "/invitations"
+	for _, one := range []struct {
+		path string
+		body obj
+	}{{path(refused), obj{"level": "read"}}, {path(refused), obj{"level": "edit"}}, {invited, obj{"email": "x@example.com", "level": "read"}}} {
+		if got := s.do(as{user: owner}, "POST", one.path, one.body); got.status < 400 || strings.Contains(string(got.body), "link_") {
+			t.Errorf("%v of a row that refuses it: %d %s", one, got.status, got.body)
+		}
+		if rows := s.want(200, "", as{user: owner}, "GET", one.path, nil).data(t).([]any); len(rows) != 0 {
+			t.Errorf("a refused %v is left behind: %v", one, rows)
+		}
+	}
+	// A private row closes its links until its audience changes again.
+	id := s.page("closed", "named", nil)
+	_, token := s.link("page", id, "read")
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+id, obj{"audience": "private"})
+	s.want(404, "", as{link: token}, "GET", "/pages/"+id, nil)
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+id, obj{"audience": "named"})
+	s.want(200, "", as{link: token}, "GET", "/pages/"+id, nil)
+}
+
+func TestShareLinkAccept(t *testing.T) {
+	s := start(t)
+	accept := func(status int, code string, who as, kind, token string) answer {
+		t.Helper()
+		return s.want(status, code, who, "POST", "/"+kind+"/links/accept", obj{"token": token})
+	}
+	page := s.page("page", "private", nil)
+	edit, token := s.link("page", page, "edit")
+	_, reading := s.link("page", page, "read")
+	accept(401, "", as{}, "page", token)
+	accept(401, "", as{link: reading}, "page", token)
+	accept(403, "link_ended", as{user: visitor}, "page", "link_"+strings.Repeat("A", 43))
+	accept(403, "link_ended", as{user: visitor}, "page", "nonsense")
+	accept(403, "link_ended", as{user: visitor}, "note", token)
+	accept(403, "", as{user: outsider}, "page", token)
+	// An agent's run is no person, whomever it acts for and whatever it sends.
+	for _, one := range []string{token, reading, "nonsense"} {
+		for _, id := range []string{visitor, owner} {
+			accept(403, "forbidden", as{user: "agent " + id}, "page", one)
+		}
+	}
+	if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); strings.Contains(fmt.Sprint(row["audienceEdit"]), robot[24:]) {
+		t.Errorf("an agent's run is in the list: %v", row["audienceEdit"])
+	}
+	if got := accept(200, "", as{user: visitor}, "page", reading).row(t); got["level"] != "read" || got["targetId"] != page {
+		t.Errorf("a read link accepted answers %v", got)
+	}
+	s.want(404, "", as{user: visitor}, "GET", "/pages/"+page, nil)
+	// A private row is closed: a link of any level of it has ended for
+	// everyone but its owner.
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "private"})
+	for _, one := range []string{token, reading} {
+		accept(403, "link_ended", as{user: visitor}, "page", one)
+		accept(200, "", as{user: owner}, "page", one)
+	}
+	if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); row["audience"] != "private" {
+		t.Errorf("a link accepted made the private page %v", row["audience"])
+	}
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "named"})
+	accept(200, "", as{user: visitor}, "page", token)
+	accept(200, "", as{user: visitor}, "page", token)
+	accept(200, "", as{user: owner}, "page", token)
+	row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t)
+	if row["audience"] != "named" {
+		t.Errorf("the accepted page is %v", row["audience"])
+	}
+	s.want(200, "", as{user: visitor}, "PATCH", "/pages/"+page, obj{"title": "the visitor's"})
+	s.want(403, "forbidden", as{user: visitor}, "POST", "/page/"+page+"/links", obj{"level": "read"})
+	s.want(200, "", as{user: owner}, "POST", "/page/"+page+"/links/"+edit+"/revoke", nil)
+	accept(403, "link_ended", as{user: reader}, "page", token)
+	s.want(200, "", as{user: visitor}, "GET", "/pages/"+page, nil)
+	s.want(404, "", as{user: reader}, "GET", "/pages/"+page, nil)
+	gone, late := "", ""
+	gone = s.page("gone", "private", nil)
+	_, late = s.link("page", gone, "edit")
+	s.want(200, "", as{user: owner}, "DELETE", "/pages/"+gone, nil)
+	accept(403, "link_ended", as{user: reader}, "page", late)
+}
+
+// TestSharePrivate holds a private row closed to all that was given of it
+// before, and one that opens again to the one it opens for (#1360): nobody
+// its lists still name comes back by it.
+func TestSharePrivate(t *testing.T) {
+	s := start(t)
+	version := func(page string) int {
+		t.Helper()
+		id, err := dbtypes.ParseIdentityUUID(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tenant, err := tenancy.RestoreForWorker(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := s.db.GetPageRepository().GetOne(orm.AsSystem(tenancy.WithContext(context.Background(), tenant)), id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(row.Version)
+	}
+	for _, how := range []string{"read", "comment", "edit", "invite"} {
+		// Shared with the reader and the editor by every list, then closed.
+		page := s.page(how, "named", obj{"audienceNamed": []string{reader}, "audienceComment": []string{reader}, "audienceEdit": []string{editor}})
+		path := "/page/" + page
+		_, before := s.link("page", page, "edit")
+		_, reading := s.link("page", page, "read")
+		// The guest's invitation, and that of somebody who is invited again.
+		invited := func(email, level string) string {
+			t.Helper()
+			return s.want(200, "", as{user: owner}, "POST", path+"/invitations", obj{"email": email, "level": level}).row(t)["id"].(string)
+		}
+		waits, again := invited("p5@example.com", "edit"), invited("x@example.com", "read")
+		// A link and an invitation of another row, which end with nothing here.
+		elsewhere := s.page("elsewhere", "named", nil)
+		_, there := s.link("page", elsewhere, "read")
+		s.want(200, "", as{user: owner}, "POST", "/page/"+elsewhere+"/invitations", obj{"email": "p5@example.com", "level": "read"})
+		s.want(200, "", as{user: reader}, "GET", "/pages/"+page, nil)
+		s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "private"})
+		closed := func(when string, who ...as) {
+			t.Helper()
+			for _, one := range who {
+				if got := s.do(one, "GET", "/pages/"+page, nil); got.status != 404 {
+					t.Errorf("%s, %s: %+v reads the page: %d", how, when, one, got.status)
+				}
+			}
+		}
+		closed("private", as{user: reader}, as{user: editor}, as{user: visitor}, as{link: reading})
+		s.want(403, "link_ended", as{user: visitor}, "POST", "/page/links/accept", obj{"token": before})
+		closed("an edit link of before accepted", as{user: reader}, as{user: editor}, as{user: visitor}, as{link: reading})
+
+		// Refused, it opens nothing and leaves nothing.
+		s.want(404, "not_found", as{user: editor}, "POST", path+"/links", obj{"level": "read"})
+		s.want(404, "not_found", as{user: editor}, "POST", path+"/invitations", obj{"email": "y@example.com", "level": "read"})
+		// live are the ids of the row's links or invitations nobody revoked.
+		live := func(what string) []string {
+			t.Helper()
+			out := []string{}
+			for _, row := range s.want(200, "", as{user: owner}, "GET", path+"/"+what, nil).data(t).([]any) {
+				if one := row.(map[string]any); one["revokedAt"] == nil {
+					out = append(out, one["id"].(string))
+				}
+			}
+			slices.Sort(out)
+			return out
+		}
+		if links, invitations := live("links"), live("invitations"); len(links) != 2 || len(invitations) != 2 {
+			t.Errorf("%s: a private row's links are %v and its invitations %v", how, links, invitations)
+		}
+
+		was := version(page)
+		if how == "invite" {
+			if now := invited("x@example.com", "comment"); now != again {
+				t.Errorf("inviting again wrote %s, not %s", now, again)
+			}
+			if links, invitations := live("links"), live("invitations"); len(links) != 0 || fmt.Sprint(invitations) != fmt.Sprint([]string{again}) {
+				t.Errorf("an invitation opened the row and left the links %v and the invitations %v, not %s alone", links, invitations, again)
+			}
+		} else {
+			link, token := s.link("page", page, how)
+			if links, invitations := live("links"), live("invitations"); fmt.Sprint(links) != fmt.Sprint([]string{link}) || len(invitations) != 0 {
+				t.Errorf("a link opened the row and left the links %v, not %s alone, and the invitations %v, %s among them", links, link, invitations, waits)
+			}
+			if how == "edit" {
+				s.want(200, "", as{user: member}, "POST", "/page/links/accept", obj{"token": token})
+				s.want(200, "", as{user: member}, "GET", "/pages/"+page, nil)
+			}
+		}
+		if how == "read" || how == "comment" {
+			link, token := s.link("page", page, how)
+			s.want(200, "", as{link: token}, "GET", "/pages/"+page, nil)
+			// On a private row too, a link revoked leaves the audience.
+			s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "private"})
+			s.want(200, "", as{user: owner}, "POST", path+"/links/"+link+"/revoke", nil)
+			if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); row["audience"] != "private" {
+				t.Errorf("a link revoked made the private page %v", row["audience"])
+			}
+			s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "named"})
+			s.want(403, "link_ended", as{link: token}, "GET", "/pages/"+page, nil)
+			// The owner's own update ends nothing: the other link is there.
+			if links := live("links"); len(links) != 1 {
+				t.Errorf("%s: the owner's update of the audience left the links %v", how, links)
+			}
+		}
+		if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); row["audience"] != "named" {
+			t.Errorf("%s made the private page %v", how, row["audience"])
+		}
+		if now := version(page); now <= was {
+			t.Errorf("%s left the page at version %d", how, now)
+		}
+		closed("open again", as{user: reader}, as{user: editor}, as{user: visitor})
+		// Nothing given before works again, though the row is shared with
+		// somebody else.
+		s.want(403, "link_ended", as{link: reading}, "GET", "/pages/"+page, nil)
+		s.want(403, "link_ended", as{user: visitor}, "POST", "/page/links/accept", obj{"token": before})
+		closed("an edit link of before accepted again", as{user: visitor})
+		s.want(200, "", as{link: there}, "GET", "/pages/"+elsewhere, nil)
+		if rows := s.want(200, "", as{user: owner}, "GET", "/page/"+elsewhere+"/invitations", nil).data(t).([]any); len(rows) != 1 || rows[0].(map[string]any)["revokedAt"] != nil {
+			t.Errorf("the invitations of another row are %v", rows)
+		}
+	}
+	// What is not private keeps its lists.
+	for _, audience := range []string{"named", "everyone", "public"} {
+		page := s.page(audience, audience, obj{"audienceEdit": []string{editor}})
+		s.link("page", page, "read")
+		s.want(200, "", as{user: owner}, "POST", "/page/"+page+"/invitations", obj{"email": "x@example.com", "level": "read"})
+		s.want(200, "", as{user: editor}, "PATCH", "/pages/"+page, obj{"title": "the editor's"})
+	}
+}
+
+func TestShareInvitations(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	path := "/page/" + page + "/invitations"
+	invite := func(who string, in obj) obj { return s.want(200, "", as{user: who}, "POST", path, in).row(t) }
+	first := invite(owner, obj{"email": "  New@Example.com ", "level": "read"})
+	if first["email"] != "new@example.com" || !same(first["invitedBy"], owner) || first["targetType"] != "Page" || first["targetId"] != page {
+		t.Errorf("the invitation is %v", first)
+	}
+	again := invite(owner, obj{"email": "NEW@example.com", "level": "edit", "endsAt": "2999-01-01T00:00:00Z"})
+	if again["id"] != first["id"] || again["level"] != "edit" || again["endsAt"] == nil {
+		t.Errorf("inviting again answers %v after %v", again, first)
+	}
+	// An address with an account is answered as one without.
+	known := invite(owner, obj{"email": "p4@example.com", "level": "read"})
+	if len(known) != len(first) || known["acceptedAt"] != nil {
+		t.Errorf("a known address answers %v, an unknown one %v", known, first)
+	}
+	s.want(404, "", as{user: member}, "GET", "/pages/"+page, nil)
+	for _, bad := range []obj{{"email": "nobody", "level": "read"}, {"email": "a@example.com", "level": "own"}, {"email": "a@example.com", "level": "read", "endsAt": "2020-01-01T00:00:00Z"}} {
+		s.want(400, "", as{user: owner}, "POST", path, bad)
+	}
+	if rows := s.want(200, "", as{user: owner}, "GET", path, nil).data(t).([]any); len(rows) != 2 || rows[0].(map[string]any)["id"] != known["id"] {
+		t.Errorf("the invitations are %v", rows)
+	}
+	revoke := path + "/" + first["id"].(string) + "/revoke"
+	s.want(404, "", as{user: member}, "POST", revoke, nil)
+	other := s.page("other", "private", nil)
+	s.want(404, "not_found", as{user: owner}, "POST", "/page/"+other+"/invitations/"+first["id"].(string)+"/revoke", nil)
+	if got := s.want(200, "", as{user: owner}, "POST", revoke, nil).row(t); got["revokedAt"] == nil {
+		t.Errorf("revoked: %v", got)
+	}
+	s.want(200, "", as{user: owner}, "POST", revoke, nil)
+	if third := invite(owner, obj{"email": "new@example.com", "level": "read"}); third["id"] == first["id"] {
+		t.Errorf("a revoked invitation opened again: %v", third)
+	}
+	s.exec("UPDATE invitation SET accepted_at = CURRENT_TIMESTAMP, accepted_by = '" + member + "' WHERE id = '" + uuid(known["id"].(string)) + "'")
+	s.want(409, "conflict", as{user: owner}, "POST", path+"/"+known["id"].(string)+"/revoke", nil)
+}
+
+func mentioning(people ...string) obj {
+	content := []obj{}
+	for _, id := range people {
+		content = append(content, obj{"type": "mention", "attrs": obj{"table": "Person", "key": id}})
+	}
+	return obj{"type": "doc", "content": []obj{{"type": "paragraph", "content": content}}}
+}
+
+func TestShareMentions(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "named", obj{"audienceNamed": []string{reader}, "audienceEdit": []string{editor}, "body": mentioning(reader, member, outsider, visitor)})
+	path := "/page/" + page + "/mentions"
+	got := map[string]any{}
+	for _, row := range s.want(200, "", as{user: editor}, "GET", path, nil).data(t).([]any) {
+		got[uuid(row.(map[string]any)["id"].(string))] = row.(map[string]any)["reads"]
+	}
+	if want := map[string]any{reader: true, member: false, outsider: false, visitor: false}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the page mentions %v, want %v", got, want)
+	}
+	s.want(403, "forbidden", as{user: reader}, "GET", path, nil)
+	s.want(404, "not_found", as{user: member}, "GET", path, nil)
+}
+
+// TestShareMentionWorker holds the worker of the mentions' queue to whom it
+// tells (#1348): those who read the page when it handles the message, once
+// each however often it does, and nobody else, then or later.
+func TestShareMentionWorker(t *testing.T) {
+	s := start(t)
+	deps, err := Wire(Deps{DB: s.db}, s.db.(*database), Wiring{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := TellMentionsQueue(deps, s.db.(*database), Wiring{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s.exec(fmt.Sprintf("INSERT INTO notice_route (tenant_id, id, name, event_kind, recipients) VALUES ('%s', '%s', 'mentions', 'page.mentioned', '[{\"payload\":\"subjects\"}]')", home, person(50)))
+	// left has an account and belonged to the tenant.
+	left := person(8)
+	s.exec("INSERT INTO person (id, email, name) VALUES ('" + left + "', 'p8@example.com', 'P8')")
+	s.exec(fmt.Sprintf("INSERT INTO member (id, tenant_id, user_id, guest, revoked_at) VALUES ('%s', '%s', '%s', false, CURRENT_TIMESTAMP)", person(51), home, left))
+	handle := func(what string, times int) {
+		t.Helper()
+		messages, err := queue.Claim(ctx, 10, time.Minute)
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("%s: %d messages, %v", what, len(messages), err)
+		}
+		for range times {
+			if err := messages[0].Handle(ctx); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		if err := queue.Complete(ctx, messages[0].ID, messages[0].Token); err != nil {
+			t.Fatal(err)
+		}
+		dispatch := deps.Notifier.WorkerQueue()
+		work, err := dispatch.Claim(ctx, 100, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, one := range work {
+			if err := one.Handle(ctx); err != nil {
+				t.Fatalf("%s: the notifier: %v", what, err)
+			}
+			if err := dispatch.Complete(ctx, one.ID, one.Token); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tenant, err := tenancy.RestoreForWorker(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTenant := tenancy.WithContext(ctx, tenant)
+	name := func(page string, people ...string) {
+		t.Helper()
+		ids := []dbtypes.IdentityUUID{}
+		for _, one := range append(people, page) {
+			id, err := dbtypes.ParseIdentityUUID(one)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		row, named := ids[len(people)], ids[:len(people)]
+		if _, err := s.db.GetPageRepository().UpdateOne(orm.AsSystem(inTenant), row, &orm.PageUpdate{AudienceNamed: &named}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func(what string, want map[string]int) {
+		t.Helper()
+		for _, id := range []string{owner, editor, reader, member, visitor, outsider, left} {
+			notices, err := deps.Notifier.Inbox(inTenant, notify.User(id), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(notices) != want[id] {
+				t.Errorf("%s: %s has %d notices, want %d", what, id, len(notices), want[id])
+			}
+			for _, notice := range notices {
+				if notice.EventKind != "page.mentioned" || notice.SubjectTable != "Page" || !same(notice.Payload["author"], owner) {
+					t.Errorf("%s: a notice is %+v", what, notice)
+				}
+			}
+		}
+	}
+	page := s.page("page", "everyone", obj{"audienceEdit": []string{editor}, "body": mentioning(owner, editor, reader, visitor, outsider, left)})
+	handle("the first write, its message handled twice", 2)
+	first := map[string]int{editor: 1, reader: 1}
+	told("the first write", first)
+
+	// Whoever may read it later is not told of what was written before.
+	name(page, visitor)
+	if messages, err := queue.Claim(ctx, 10, time.Minute); err != nil || len(messages) != 0 {
+		t.Fatalf("sharing the page told %d, %v", len(messages), err)
+	}
+	told("the page shared with the guest", first)
+
+	// A guest whom the page names is told as anyone; a person taken out again
+	// before the worker comes is not, and nor is one who may no longer read.
+	second := s.page("page", "named", obj{"audienceNamed": []string{visitor, member, reader}, "body": mentioning(visitor, member, reader)})
+	s.exec("UPDATE page_mentioned_people SET removed_at = CURRENT_TIMESTAMP WHERE person = '" + member + "' AND page_id = '" + uuid(second) + "'")
+	name(second, visitor, member)
+	handle("the second page", 1)
+	told("the second page", map[string]int{editor: 1, reader: 1, visitor: 1})
+
+	// A page gone when the worker comes tells nobody.
+	third := s.page("page", "everyone", obj{"body": mentioning(member)})
+	s.exec("UPDATE page SET deleted_at = CURRENT_TIMESTAMP WHERE id = '" + uuid(third) + "'")
+	handle("a page in the trash", 1)
+	told("a page in the trash", map[string]int{editor: 1, reader: 1, visitor: 1})
+}
+
+func TestShareLinkComments(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	readID, read := s.link("page", page, "read")
+	commentID, comment := s.link("page", page, "comment")
+	post := "/page/" + page + "/comments/post"
+	if got := s.do(as{link: read}, "POST", post, obj{"body": "no"}); got.status != 403 {
+		t.Errorf("a read link posts: %d %s", got.status, got.body)
+	}
+	made := s.want(200, "", as{link: comment}, "POST", post, obj{"body": "from a link"})
+	if !strings.Contains(string(made.body), uuid(commentID)) || strings.Contains(string(made.body), uuid(readID)) {
+		t.Errorf("the message is not the link's: %s", made.body)
+	}
+	s.want(200, "", as{link: read}, "POST", "/page/"+page+"/comments/list-messages", obj{})
+	s.want(200, "", as{user: member, link: comment}, "POST", post, obj{"body": "from a member"})
+	s.want(200, "", as{user: visitor, link: comment}, "POST", post, obj{"body": "from a guest"})
+	if got := s.do(as{user: member}, "POST", post, obj{"body": "no"}); got.status < 400 {
+		t.Errorf("a member without the link posts: %d", got.status)
+	}
+	if got := s.do(as{link: comment}, "POST", "/page/"+page+"/tree/subtree", obj{}); got.status != 200 {
+		t.Errorf("a link reads the subtree: %d %s", got.status, got.body)
+	}
+}
+
+// A stream resolves its link again at each run, and ends once it ended.
+func TestShareLinkStream(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	id, token := s.link("page", page, "read")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, path := range []string{"/pages/" + page, "/site/pages/" + page} {
+		if path != "/pages/"+page {
+			id, token = s.link("page", page, "read")
+		}
+		r := s.request(as{link: token}, "GET", path, nil).WithContext(ctx)
+		r.Header.Set("Accept", "text/event-stream")
+		res, err := s.http.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, seen := bufio.NewScanner(res.Body), ""
+		for lines.Scan() {
+			seen += lines.Text() + "\n"
+			if strings.Contains(lines.Text(), `"title"`) && !strings.Contains(seen, "revoking") {
+				seen += "revoking\n"
+				s.want(200, "", as{user: owner}, "POST", "/page/"+page+"/links/"+id+"/revoke", nil)
+			}
+			if strings.Contains(seen, "link_ended") {
+				break
+			}
+		}
+		_ = res.Body.Close()
+		if !strings.Contains(seen, "revoking") || !strings.Contains(seen, "link_ended") {
+			t.Errorf("the stream of %s: %d\n%s", path, res.StatusCode, seen)
+		}
+	}
+}
+
+// The MCP endpoint offers a link alone the tools whose routes take one.
+func TestShareLinkTools(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	_, token := s.link("page", page, "read")
+	call := func(who as, method string, params obj) answer {
+		t.Helper()
+		r := s.request(who, "POST", "/mcp", obj{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		res, err := s.http.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out bytes.Buffer
+		_, _ = out.ReadFrom(res.Body)
+		return answer{status: res.StatusCode, body: out.Bytes()}
+	}
+	if got := call(as{}, "tools/list", obj{}); got.status != 401 {
+		t.Errorf("nobody lists the tools: %d", got.status)
+	}
+	if got := call(as{link: "link_" + strings.Repeat("A", 43)}, "tools/list", obj{}); got.status != 403 || got.code() != "link_ended" {
+		t.Errorf("an unknown token lists the tools: %d %s", got.status, got.body)
+	}
+	tools := func(who as) []string {
+		var out struct {
+			Result struct {
+				Tools []struct{ Name string } `json:"tools"`
+			} `json:"result"`
+		}
+		got := call(who, "tools/list", obj{})
+		body := got.body
+		if _, after, found := strings.Cut(string(body), "data: "); found {
+			body = []byte(after)
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("%v: %s", err, got.body)
+		}
+		names := []string{}
+		for _, tool := range out.Result.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+	alone, signedIn := tools(as{link: token}), tools(as{user: owner})
+	for _, name := range []string{"page_list_links", "page_list_invitations", "page_mentions"} {
+		if slices.Contains(alone, name) || !slices.Contains(signedIn, name) {
+			t.Errorf("%s: a link alone lists %v, a user %v", name, alone, signedIn)
+		}
+	}
+	open := ""
+	for _, name := range alone {
+		if strings.Contains(name, "get_page") {
+			open = name
+		}
+		if strings.Contains(name, "create") || strings.Contains(name, "update") || strings.Contains(name, "delete") || strings.Contains(name, "recent") || strings.Contains(name, "boards") {
+			t.Errorf("a link alone is offered %s", name)
+		}
+	}
+	if open == "" {
+		t.Fatalf("a link alone is offered no read of a page: %v, of %v", alone, signedIn)
+	}
+	if got := call(as{link: token}, "tools/call", obj{"name": open, "arguments": obj{"id": page}}); !strings.Contains(string(got.body), page) || strings.Contains(string(got.body), `"isError":true`) {
+		t.Errorf("a link alone calls %s: %s", open, got.body)
+	}
+	if got := call(as{link: token}, "tools/call", obj{"name": "page_list_links", "arguments": obj{"id": page}}); !strings.Contains(string(got.body), "no tool") {
+		t.Errorf("a link alone calls page_list_links: %s", got.body)
+	}
+}

@@ -461,8 +461,15 @@ impl SubscriptionCaller {
         fallback_client_key: &str,
     ) -> Self {
         if let Some(p) = principal {
+            // Everyone who holds a share link has its id as their subject,
+            // so their streams are counted by their address too (#1360).
+            let id = if p.is_link() {
+                format!("link:{}:{fallback_client_key}", p.subject)
+            } else {
+                p.subject.clone()
+            };
             return Self {
-                id: p.subject.clone(),
+                id,
                 permissions: p.permissions.clone(),
                 principal: Some(p.clone()),
                 service_caller: service_caller.cloned(),
@@ -1151,7 +1158,9 @@ pub fn matches_watch(
     if caller_filters.peek().is_none() {
         return true;
     }
-    let Some(principal) = caller.principal.as_ref().filter(|p| !p.subject.is_empty()) else {
+    // A share link is nobody a row could name (#1360).
+    let principal = caller.principal.as_ref();
+    let Some(principal) = principal.filter(|p| !p.subject.is_empty() && !p.is_link()) else {
         return false;
     };
     if let Some(override_perm) = watch.override_permission {
@@ -2341,6 +2350,8 @@ mod tests {
         for nobody in [
             SubscriptionCaller::from_request(None, None, ""),
             SubscriptionCaller::from_request(None, None, "203.0.113.9"),
+            // Nor a share link with nobody signed in (#1360).
+            SubscriptionCaller::from_request(Some(&Principal::share_link("u-1")), None, "::1"),
             SubscriptionCaller {
                 id: "u-1".to_owned(),
                 ..Default::default()

@@ -76,6 +76,8 @@ export interface McpTaskCaller {
   readonly actingFor?: ActingFor;
   readonly grants?: readonly GrantReach[];
   readonly teams?: readonly string[];
+  /** Whether the creator was a guest (#1360); a share link of its request is not recorded. */
+  readonly guest?: boolean;
 }
 
 /** What a task records of principal and the calling service's deployable. */
@@ -89,6 +91,7 @@ export function mcpTaskCallerSnapshot(principal: Principal | null, deployable: s
     ...(principal.actingFor !== undefined ? { actingFor: principal.actingFor } : {}),
     ...(principal.grants !== undefined ? { grants: principal.grants } : {}),
     ...(principal.teams !== undefined ? { teams: principal.teams } : {}),
+    ...(principal.guest ? { guest: true } : {}),
   };
 }
 

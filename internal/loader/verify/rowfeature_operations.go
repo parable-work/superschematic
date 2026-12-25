@@ -282,7 +282,7 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 		}
 	}
 	if offered == 0 {
-		r.errorf("", "%s: @rowFeatureOperations names %s, which keeps no references (@references), holds no files (@attachments) and is no table a reference may point at: mark it @references or @attachments (D154)", set.Name, typeName)
+		r.errorf("", "%s: @rowFeatureOperations names %s, which keeps no references (@references), holds no files (@attachments), tells nobody of a mention (@mentions) and is no table a reference may point at: mark it @references or @attachments (D154)", set.Name, typeName)
 		return false
 	}
 	ok := true
@@ -292,6 +292,7 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 				ir.RowFeatureReferences:  "which keeps no references: mark it @references",
 				ir.RowFeatureBacklinks:   "which no reference may point at: a target is a plain table of one key, of a database one of whose tables is marked @references or keeps a conversation (Comments)",
 				ir.RowFeatureAttachments: "which holds no files: mark it @attachments",
+				ir.RowFeatureMentions:    "whose documents mention nobody: mark it @mentions",
 			}[ir.RowFeatureOf(op)]
 			r.errorf("", "%s: @rowFeatureOperations lists %s, and %s is a table %s (D154)", set.Name, op, typeName, why)
 			ok = false
