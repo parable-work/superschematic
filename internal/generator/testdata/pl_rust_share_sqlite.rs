@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use api::runtime::identity::{Client, Rusqlite};
 use api::runtime::orm::search_tables::sqlite::{reindex_search, search_tables};
 use api::runtime::orm::search_tables::{SearchOptions, SearchRequest};
 use api::runtime::orm::sqlite::{rusqlite, Database, Repositories, Tables};
@@ -23,13 +24,18 @@ pub struct Store {
 
 impl Store {
     pub async fn open() -> Self {
+        Self::holding(include_str!("../../create.sql")).await
+    }
+
+    /// A file that holds the tables of `ddl`.
+    pub async fn holding(ddl: &str) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let name = format!("pl-rust-share-{nanos}-{}", STORES.fetch_add(1, Ordering::Relaxed));
         let dir = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shares.sqlite");
         rusqlite::Connection::open(&path)
-            .and_then(|connection| connection.execute_batch(include_str!("../../create.sql")))
+            .and_then(|connection| connection.execute_batch(ddl))
             .unwrap();
         Self { db: Arc::new(Database::open(&path).unwrap()), dir }
     }
@@ -37,6 +43,11 @@ impl Store {
     /// Removes the test's file.
     pub async fn close(&self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+
+    /// What an identity store runs its statements through.
+    pub fn identities(&self) -> Arc<dyn Client> {
+        Arc::new(Rusqlite::open(self.dir.join("shares.sqlite")).unwrap())
     }
 
     fn connection(&self) -> rusqlite::Connection {

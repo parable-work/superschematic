@@ -10,21 +10,31 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
+	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 const (
 	plRustShareAPI = "fixture-share-api"
 	plRustShareDB  = "fixture-share-db"
+	// The same pages with no tenants, where a user's own row marks a guest.
+	plRustSharePlainDB = "fixture-share-plain-db"
 )
 
 // plRustShareManifest is batchOpRustManifest with what keeps the server's
-// log, which the test searches for tokens.
+// log, which the test searches for tokens, and the runtime with its identity
+// stores, which this API does not ask for.
 var plRustShareManifest = strings.Replace(batchOpRustManifest, "\n\n# Its own workspace",
-	"\ntracing-subscriber = { version = \"0.3.23\", default-features = false, features = [\"fmt\"] }\n\n# Its own workspace", 1)
+	"\ntracing-subscriber = { version = \"0.3.23\", default-features = false, features = [\"fmt\"] }\n"+
+		"superschematic-http-runtime = { path = %q, features = [\"identity-postgres\", \"identity-sqlite\"] }\n\n# Its own workspace", 1)
 
 //go:embed testdata/pl_rust_share.rs
 var plRustShareTest string
+
+//go:embed testdata/pl_rust_share_signins.rs
+var plRustShareSignIns string
 
 //go:embed testdata/pl_rust_share_postgres.rs
 var plRustSharePostgres string
@@ -51,6 +61,34 @@ func TestPlRustShareEndToEndOnSQLite(t *testing.T) {
 	plRustRunShare(t, "sqlite", plRustShareSQLite)
 }
 
+// plRustDescriptor reads the identity descriptor the build wrote.
+func plRustDescriptor(t *testing.T, outputRoot, database string) string {
+	t.Helper()
+	descriptor, err := os.ReadFile(filepath.Join(outputRoot, "types", "go", database, "identity", database+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(descriptor)
+}
+
+// plRustCreateSQL reads the DDL the build wrote for a dialect, its
+// extensions in the public schema.
+func plRustCreateSQL(t *testing.T, outputRoot, database, dialect string) string {
+	t.Helper()
+	path := filepath.Join(SQLDir(outputRoot, database), SQLiteSubdir, "create.sql")
+	if dialect == "postgres" {
+		path = filepath.Join(SQLDir(outputRoot, database), "create.sql")
+		written := filepath.Join(t.TempDir(), "create.sql")
+		pgtest.WriteCreateSQL(t, path, written)
+		path = written
+	}
+	ddl, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(ddl)
+}
+
 func plRustRunShare(t *testing.T, dialect, store string, env ...string) {
 	t.Helper()
 	if testing.Short() {
@@ -62,23 +100,31 @@ func plRustRunShare(t *testing.T, dialect, store string, env ...string) {
 	}
 	const crate = "server/shares"
 	outputRoot := buildServed(t, plRustShareDB, plRustShareAPI, dialect, APILanguageRust, crate+"/create.sql")
-	if kept := os.Getenv("PL_RUST_KEEP"); kept != "" {
-		if err := os.CopyFS(filepath.Join(kept, dialect), os.DirFS(outputRoot)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	plain := testpaths.TempDir(t)
+	buildFixtures(t, plain, []string{plRustSharePlainDB}, func(_ map[string]*ir.Schema, configs map[string]*schemaconfig.SchemaConfig) {
+		configs[plRustSharePlainDB].Outputs["sql"] = map[string]any{"dialects": []any{"postgres", "sqlite"}}
+	})
 	apiDir, crateDir := APIDir(outputRoot, plRustShareAPI), filepath.Join(outputRoot, filepath.FromSlash(crate))
 	lock, err := os.ReadFile(filepath.Join(testpaths.Local(t).HTTPRuntimeRust, "Cargo.lock"))
 	if err != nil {
 		t.Fatalf("the HTTP runtime's lockfile: %v", err)
 	}
 	ptRoutesWrite(t, crateDir, map[string]string{
-		"Cargo.toml":         fmt.Sprintf(plRustShareManifest, naming.Default().RustAPICrate(plRustShareAPI), filepath.ToSlash(apiDir)),
+		"Cargo.toml":         fmt.Sprintf(plRustShareManifest, naming.Default().RustAPICrate(plRustShareAPI), filepath.ToSlash(apiDir), filepath.ToSlash(testpaths.Local(t).HTTPRuntimeRust)),
 		"Cargo.lock":         string(lock),
 		"src/lib.rs":         "//! The generated Rust server of " + plRustShareAPI + ": see tests/.\n",
 		"tests/shares.rs":    plRustShareTest,
+		"tests/signins.rs":   plRustShareSignIns,
+		"identity.json":      plRustDescriptor(t, outputRoot, plRustShareDB),
+		"plain.json":         plRustDescriptor(t, plain, plRustSharePlainDB),
+		"plain.sql":          plRustCreateSQL(t, plain, plRustSharePlainDB, dialect),
 		"tests/store/mod.rs": store,
 	})
+	if kept := os.Getenv("PL_RUST_KEEP"); kept != "" {
+		if err := os.CopyFS(filepath.Join(kept, dialect), os.DirFS(outputRoot)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	target := os.Getenv("CARGO_TARGET_DIR")
 	if target == "" {
 		target = filepath.Join(outputRoot, "target")

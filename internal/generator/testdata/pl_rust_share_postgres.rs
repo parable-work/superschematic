@@ -4,8 +4,10 @@
 //! by row-level security as they are in production.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use api::runtime::identity::{Client, PostgresPool};
 use api::runtime::orm::postgres::{deadpool_postgres, tokio_postgres, Repositories, Tables};
 use api::runtime::orm::search_tables::{reindex_search, search_tables, SearchOptions, SearchRequest};
 use api::runtime::orm::{AccessCaller, Definition};
@@ -31,6 +33,11 @@ async fn connect(config: &tokio_postgres::Config) -> tokio_postgres::Client {
 
 impl Store {
     pub async fn open() -> Self {
+        Self::holding(include_str!("../../create.sql")).await
+    }
+
+    /// A schema that holds the tables of `ddl`.
+    pub async fn holding(ddl: &str) -> Self {
         let url = std::env::var("PL_RUST_DATABASE_URL").expect("PL_RUST_DATABASE_URL names the database");
         let mut config: tokio_postgres::Config = url.parse().unwrap();
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -42,7 +49,7 @@ impl Store {
             .unwrap();
         config.options(format!("-c search_path={schema},public"));
         let owner = connect(&config).await;
-        owner.batch_execute(include_str!("../../create.sql")).await.unwrap();
+        owner.batch_execute(ddl).await.unwrap();
         owner
             .batch_execute(&format!(
                 "GRANT USAGE ON SCHEMA {schema} TO {schema}; \
@@ -67,6 +74,12 @@ impl Store {
             .batch_execute(&format!("DROP SCHEMA {0} CASCADE; DROP ROLE {0}", self.schema))
             .await
             .unwrap();
+    }
+
+    /// What an identity store runs its statements through: the server's own
+    /// pool, and its role.
+    pub fn identities(&self) -> Arc<dyn Client> {
+        Arc::new(PostgresPool::new(self.db.clone()))
     }
 
     /// Runs statements as the tables' owner, past every policy.

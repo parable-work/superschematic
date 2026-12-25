@@ -3,6 +3,8 @@
 //! TestPlRustShareEndToEnd and TestPlRustShareEndToEndOnSQLite over the
 //! database the store module opens.
 
+// Each test file uses a part of it.
+#[allow(dead_code)]
 mod store;
 
 use std::collections::BTreeSet;
