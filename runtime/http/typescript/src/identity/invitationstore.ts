@@ -162,28 +162,39 @@ export class SqlInvitationStore implements InvitationStore {
     }, true);
   }
 
-  /** Reads and locks the invitation and its row; undefined when there is nothing to claim. */
+  /**
+   * Reads and locks the invitation's row and then the invitation; undefined
+   * when there is nothing to claim. The row comes first, as for everybody who
+   * writes a row's invitations: whoever opens a private row holds it while
+   * they revoke them, and would wait for a claim that waits for the row.
+   */
   private *find(invitation: OpenInvitation, user: string, email: string, at: Date): SqlWork<Found | undefined> {
     const { c, d } = this;
     const lock = this.runner.dialect === 'postgres' ? ' FOR UPDATE' : '';
     if (!(yield* this.mayClaim(user))) return undefined;
-    const [row] = yield* rows(
-      `SELECT i.${c.targetType} AS "target_type", i.${c.targetId} AS "target_id", i.${c.level} AS "level" FROM ${this.table} i WHERE ${this.isThis('i', invitation)}${lock}`,
-      this.thisParams(invitation, email, at)
-    );
-    if (!row) return undefined;
-    const targetType = textOf(row.target_type);
+    const read = (locked: string) =>
+      rows(
+        `SELECT i.${c.targetType} AS "target_type", i.${c.targetId} AS "target_id", i.${c.level} AS "level" FROM ${this.table} i WHERE ${this.isThis('i', invitation)}${locked}`,
+        this.thisParams(invitation, email, at)
+      );
+    const [before] = yield* read('');
+    if (!before) return undefined;
+    const targetType = textOf(before.target_type);
     const target = Object.hasOwn(d.invitation.targets, targetType) ? d.invitation.targets[targetType] : undefined;
-    const level = textOf(row.level);
-    const list = target?.levels.find(each => each.level === level)?.column;
     // A tenant's row under an invitation of none could be any tenant's.
-    if (target === undefined || list === undefined || (target.tenant !== undefined && invitation.tenant === undefined)) return undefined;
-    const targetId = textOf(row.target_id);
+    if (target === undefined || (target.tenant !== undefined && invitation.tenant === undefined)) return undefined;
+    const targetId = textOf(before.target_id);
     if (target.uuid && !isHyphenatedUUID(targetId)) return undefined;
-    const alive = yield* rows(
-      `SELECT 1 AS "one" FROM ${quote(target.table)} t WHERE ${this.isTarget('t', target)}${lock}`,
-      this.targetParams(target, targetId, invitation)
-    );
+    const params = this.targetParams(target, targetId, invitation);
+    // By its key, whatever its audience is: a private row may be opened by whoever holds it.
+    if (lock !== '') yield* rows(`SELECT 1 AS "one" FROM ${quote(target.table)} t WHERE ${this.isRow('t', target)}${lock}`, params);
+    // Read again, now that nobody else writes it.
+    const [row] = yield* read(lock);
+    if (!row || textOf(row.target_type) !== targetType || textOf(row.target_id) !== targetId) return undefined;
+    const level = textOf(row.level);
+    const list = target.levels.find(each => each.level === level)?.column;
+    if (list === undefined) return undefined;
+    const alive = yield* rows(`SELECT 1 AS "one" FROM ${quote(target.table)} t WHERE ${this.isTarget('t', target)}`, params);
     return alive.length === 0 ? undefined : { target, targetType, targetId, level, list };
   }
 
@@ -294,7 +305,13 @@ export class SqlInvitationStore implements InvitationStore {
    */
   private isTarget(alias: string, target: ShareTargetDefinition): string {
     const at = alias === '' ? '' : `${alias}.`;
-    return `${at}${quote(target.key)} = ?${target.tenant ? ` AND ${at}${quote(target.tenant)} = ?` : ''}${target.deletedAt ? ` AND ${at}${quote(target.deletedAt)} IS NULL` : ''} AND ${at}${quote(target.audience)} <> 'private'`;
+    return `${this.isRow(alias, target)}${target.deletedAt ? ` AND ${at}${quote(target.deletedAt)} IS NULL` : ''} AND ${at}${quote(target.audience)} <> 'private'`;
+  }
+
+  /** The invitation's row, whatever became of it; targetParams binds it. */
+  private isRow(alias: string, target: ShareTargetDefinition): string {
+    const at = alias === '' ? '' : `${alias}.`;
+    return `${at}${quote(target.key)} = ?${target.tenant ? ` AND ${at}${quote(target.tenant)} = ?` : ''}`;
   }
 
   private targetParams(target: ShareTargetDefinition, targetId: string, invitation: OpenInvitation): SqlParam[] {
