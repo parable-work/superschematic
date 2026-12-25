@@ -178,11 +178,14 @@ describe('a read', () => {
     expect(calls).toEqual([['findOne', { teamId: { eq: 't2' }, id: { eq: 'i1' } }]]);
   });
 
-  test('a principal whose subject is no id acts as no one, and its behaviors still run as it', async () => {
+  // The repositories take it as the caller it is, so a guest or a link is not
+  // read as nobody (#1360); as() records no acting user for a subject that is
+  // no id.
+  test('a principal whose subject is no id reads as itself, and its behaviors run as it', async () => {
     const { orm, state } = fake('issue', issueColumns, { findOne: () => row });
     const service = { principal: { subject: 'billing-worker', permissions: ['issues.read'] }, serviceCaller: null } as unknown as RequestContext;
     expect(await tableRead(orm, read, service, request({ id: 'i1' }))).toEqual(view);
-    expect(state.actors).toEqual([null]);
+    expect(state.actors).toEqual([service.principal]);
     expect(state.callers).toEqual([{ subject: 'billing-worker', permissions: ['issues.read'] }]);
   });
 

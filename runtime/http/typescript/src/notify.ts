@@ -14,6 +14,7 @@ import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
 import { revealed } from './secret.js';
 import { sha256Hex } from './sha256.js';
+import { isActiveMember, withStanding } from './people.js';
 import { teamsOf } from './teams.js';
 import { idKey, uuidValue } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
@@ -881,7 +882,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
    */
   const raiseIn = async (tx: any, input: RaiseInput, undeclared = false): Promise<string> => {
     const event = await raisedEvent(tx, input, undeclared);
-    await enqueue(tx, options.dispatch, { step: 'route', event });
+    // The notifier's own message, whoever the event's caller is: a comment a share link posts tells its readers too (#1360).
+    await enqueue(sys(tx), options.dispatch, { step: 'route', event });
     return sameId(event.id);
   };
   const raise = (tx: any, input: RaiseInput): Promise<string> => raiseIn(tx, input);
@@ -963,13 +965,13 @@ export function createNotifier(options: NotifierOptions): Notifier {
         teams = [];
       }
     }
-    return {
+    return withStanding(orm, {
       subject: recipient.id,
       kind: recipient.kind,
       permissions: [],
       ...(grants ? { grants } : {}),
       ...(teams ? { teams } : {}),
-    };
+    });
   };
 
   /** Whether principal reads the record (table, key) through its table's repository. */
@@ -989,6 +991,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
   /** Whether recipient reads the event's record, through its table's repository as the recipient. */
   const reads = async (tx: any, recipient: RecipientRef, event: RaisedEvent): Promise<boolean> => {
     if (event.table === undefined || event.key === undefined) return true;
+    // Whoever has left the tenant is told nothing, whatever list still names them (#1360).
+    if (recipient.kind === 'user' && !(await isActiveMember(orm, recipient.id))) return false;
     return readsAs(tx, await readerOf(recipient), event.table, event.key);
   };
 
@@ -1598,6 +1602,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     const row = await repo(sys(orm), parts.subscriptions).findOne({ id: { eq: id } });
     if (!row || !row.enabled) return;
     const recipient: RecipientRef = { kind: 'user', id: String(row.principal) };
+    if (!(await isActiveMember(orm, recipient.id))) return;
     const def = definitionOf(String(row.subjectTable));
     let lines: string[] = [];
     if (def) {
@@ -1938,7 +1943,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     // acknowledges and runs nothing else.
     const cap = identity.trust === 'entered' ? [] : trust.permissions;
     const held = await permissionsOf(recipient);
-    const principal: Principal = { subject: recipient.id, kind: recipient.kind === 'agent' ? 'agent' : recipient.kind, permissions: narrowedPermissions(held, cap) };
+    const principal = await withStanding(orm, { subject: recipient.id, kind: recipient.kind, permissions: narrowedPermissions(held, cap) });
 
     if (read.ack) {
       if (notice.state === 'acknowledged' || notice.state === 'done') return refuse('refused', `${notice.reference} is acknowledged already.`, { notice: notice.id });
@@ -1985,7 +1990,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     const undo = done.undo as { data?: unknown; previous?: string } | null;
     const held = await permissionsOf(recipient);
     const trust = await trustOf(input.channel);
-    const principal: Principal = { subject: recipient.id, kind: recipient.kind === 'agent' ? 'agent' : recipient.kind, permissions: narrowedPermissions(held, trust.permissions) };
+    const principal = await withStanding(orm, { subject: recipient.id, kind: recipient.kind, permissions: narrowedPermissions(held, trust.permissions) });
     const verb = String(done.verb);
     const action = verb === 'ack' ? undefined : actionOf(notice.eventKind, verb);
     if (!undo || (verb !== 'ack' && !action?.undo)) {

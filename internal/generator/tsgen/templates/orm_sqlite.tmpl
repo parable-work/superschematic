@@ -425,6 +425,9 @@ export const {{.Const}}: OrmDefinition = {
 {{- if .Share}}
   share: {{.Share}},
 {{- end}}
+{{- if .People}}
+  people: {{.People}},
+{{- end}}
 };
 
 /**

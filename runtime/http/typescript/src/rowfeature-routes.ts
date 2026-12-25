@@ -142,9 +142,8 @@ export async function rowFeatureOperation(
   // The repositories as the route's principal, explicitly, so the reads
   // keep to the caller and the writes record them whichever copy of the
   // runtime the repositories were opened with, as a table operation's do
-  // (orm.as): a principal whose subject is no UUID reads as no one.
-  const acting = ctx.principal && uuidValue(ctx.principal.subject) !== undefined ? ctx.principal : null;
-  const repositories = (orm as { as(principal: unknown): RowFeatureOrm }).as(acting);
+  // (orm.as): a principal whose subject is no UUID stamps no write.
+  const repositories = (orm as { as(principal: unknown): RowFeatureOrm }).as(ctx.principal ?? null);
   const row: RowRefShape = { table: operation.type, key: keyOf(operation, request) };
   const body = bodyOf(request);
   const references = () => {

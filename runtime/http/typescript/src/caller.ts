@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ActingFor, GrantReach, Principal, PrincipalKind } from './auth.js';
+import { refuseMembersPrincipal } from './share.js';
 
 /*
 The caller of the operation being run (D87). A generated router runs each
@@ -34,6 +35,8 @@ export interface Caller {
   readonly actingFor?: ActingFor;
   readonly grants?: readonly GrantReach[];
   readonly teams?: readonly string[];
+  readonly guest?: boolean;
+  readonly links?: readonly string[];
 }
 
 /**
@@ -48,6 +51,24 @@ export interface AccessCaller {
   readonly grants?: readonly GrantReach[];
   /** The teams the caller belongs to, by their ids (#735): an audience that names one admits it. */
   readonly teams?: readonly string[];
+  /** Whether the caller is a guest, or an agent run that acts for one (#1360): a row open to everyone leaves it out. */
+  readonly guest?: boolean;
+  /**
+   * Whether nothing says if the caller is a guest: an ORM opened with a
+   * user's id alone. It is held as a guest wherever there may be one (#1360).
+   */
+  readonly unmarked?: boolean;
+  /** The share links resolved for the request (#1360), by their ids: an audience that names one admits the caller. */
+  readonly links?: readonly string[];
+}
+
+/**
+ * Whether caller is one of the members everyone means on a table that has
+ * public rows or links (#1360): signed in, no guest and no link alone. An id
+ * alone, which nothing says the standing of, is not.
+ */
+export function isMember(caller: AccessCaller): boolean {
+  return caller.subject !== undefined && caller.subject !== '' && caller.kind !== 'link' && !caller.guest && !caller.unmarked;
 }
 
 const callers = new AsyncLocalStorage<AccessCaller>();
@@ -56,15 +77,18 @@ const bridgedPrincipals = new AsyncLocalStorage<Principal | undefined>();
 /** The anonymous caller: an operation with no principal. */
 const ANONYMOUS: AccessCaller = Object.freeze({ kind: 'user' });
 
-/** The access caller of a principal, or the anonymous one for none. */
+/** The access caller of a principal, or the anonymous one for none. Throws ReservedPrincipalError for one that claims the members' id. */
 export function accessCallerOf(caller: Caller | null | undefined): AccessCaller {
   if (!caller) return ANONYMOUS;
+  refuseMembersPrincipal(caller);
   return {
     subject: caller.subject,
     kind: caller.kind ?? 'user',
     ...(caller.actingFor ? { actingFor: caller.actingFor } : {}),
     ...(caller.grants ? { grants: caller.grants } : {}),
     ...(caller.teams && caller.teams.length > 0 ? { teams: caller.teams } : {}),
+    ...(caller.guest ? { guest: true } : {}),
+    ...(caller.links && caller.links.length > 0 ? { links: caller.links } : {}),
   };
 }
 

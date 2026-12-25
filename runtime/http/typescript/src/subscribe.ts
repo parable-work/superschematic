@@ -733,7 +733,8 @@ export function matchesWatch(
     if (watch.overridePermission && principal && permissionMatcher(principal.permissions, [watch.overridePermission])) {
       return true;
     }
-    if (!principal) return false;
+    // A share link alone is nobody a row's columns name (#1360).
+    if (!principal || principal.kind === 'link') return false;
     let allPresent = true;
     for (const filter of callerFilters) {
       if (!notice.by || !Object.prototype.hasOwnProperty.call(notice.by, filter.column)) {
@@ -922,6 +923,18 @@ function shapeResult(result: unknown, spec: OperationSpec): unknown {
 }
 
 /**
+ * Whom a subscription's slot is counted for: the principal, the calling
+ * service, or the client's address. A share link alone is counted by the
+ * address too (#1360), since everyone who holds the link is one subject.
+ */
+export function subscriberKey(ctx: RequestContext): string {
+  const address = ctx.clientIp ?? ctx.remoteAddress ?? 'anonymous';
+  const { principal } = ctx;
+  if (principal?.kind === 'link') return `link:${principal.subject}:${address}`;
+  return principal?.subject ?? (ctx.serviceCaller ? `service:${ctx.serviceCaller.deployable}` : address);
+}
+
+/**
  * The terminal event a stream's failure sends: an HttpProblem's status and
  * code, a NoTenantError's 403 as a route answers it, what onError maps the
  * failure to, or 500 internal_error, which is logged through logger with
@@ -1026,9 +1039,7 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
   const maxQueueBytes = Math.max(256, params.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES);
   const subId = params.subId ?? spec.name ?? 'sub-1';
 
-  const callerKey =
-    ctx.principal?.subject ??
-    (ctx.serviceCaller ? `service:${ctx.serviceCaller.deployable}` : ctx.clientIp ?? ctx.remoteAddress ?? 'anonymous');
+  const callerKey = subscriberKey(ctx);
 
   const releaseSlot = hub.acquireSlot(callerKey, subscribable.maxStreamsPerCaller);
 
