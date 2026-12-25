@@ -38,7 +38,7 @@ pub fn team_subjects(principal: &Principal) -> Vec<uuid::Uuid> {
     };
     // A share link is a member of nothing, and neither is the id of every
     // member (#1360).
-    let subject = Some(principal.subject.as_str()).filter(|_| !principal.is_link());
+    let subject = (!principal.is_link()).then_some(principal.subject.as_str());
     [subject, acting_for]
         .into_iter()
         .flatten()

@@ -2967,6 +2967,31 @@ impl Notifier {
         Ok(())
     }
 
+    /// The titles of the rows a subscription's saved query answers. It runs
+    /// as its recipient: a row they cannot read is not in their brief.
+    async fn brief_lines(&self, row: &Values, recipient: &RecipientRef) -> Result<Vec<String>> {
+        let Some(def) = self.definition_of(text(row, "subjectTable")) else {
+            return Ok(Vec::new());
+        };
+        let reader = self.reader_of(recipient).await?;
+        let filter = row.get("filter").cloned().map(obj).unwrap_or_default();
+        let rows = in_task_tenant!(self.store(), |db, _tenant| self
+            .as_reader(db, &reader)?
+            .table(&def.name)?
+            .find_many(Some(&filter), &many(50))
+            .await?
+            .rows);
+        let field = text(row, "titleField").unwrap_or(&def.key).to_owned();
+        Ok(rows
+            .iter()
+            .map(|r| match r.get(&field) {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) if !v.is_null() => v.to_string(),
+                _ => string(r, &def.key),
+            })
+            .collect())
+    }
+
     async fn brief(&self, id: &str) -> Result<()> {
         let Some(subscriptions) = self.inner.parts.subscriptions.clone() else {
             return Ok(());
@@ -2991,28 +3016,7 @@ impl Notifier {
         {
             return Ok(());
         }
-        let mut lines: Vec<String> = Vec::new();
-        if let Some(def) = self.definition_of(text(&row, "subjectTable")) {
-            // The saved query runs as its recipient: a row they cannot read
-            // is not in their brief.
-            let reader = self.reader_of(&recipient).await?;
-            let filter = row.get("filter").cloned().map(obj).unwrap_or_default();
-            let rows = in_task_tenant!(self.store(), |db, _tenant| self
-                .as_reader(db, &reader)?
-                .table(&def.name)?
-                .find_many(Some(&filter), &many(50))
-                .await?
-                .rows);
-            let field = text(&row, "titleField").unwrap_or(&def.key).to_owned();
-            lines = rows
-                .iter()
-                .map(|r| match r.get(&field) {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(v) if !v.is_null() => v.to_string(),
-                    _ => string(r, &def.key),
-                })
-                .collect();
-        }
+        let lines = self.brief_lines(&row, &recipient).await?;
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         for channel in Self::outward(&strings(row.get("channels")).unwrap_or_default()) {

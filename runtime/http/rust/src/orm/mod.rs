@@ -3516,7 +3516,8 @@ mod tests {
         };
         // A caller, the ids a list may admit it by, whether it is a member,
         // and whether it is nobody, whom a list left empty still admits.
-        let callers: Vec<(&str, Option<Principal>, Vec<&str>, bool, bool)> = vec![
+        type Asks<'a> = (&'a str, Option<Principal>, Vec<&'a str>, bool, bool);
+        let callers: Vec<Asks> = vec![
             ("nobody", None, vec![], false, true),
             (
                 "a link",

@@ -126,18 +126,13 @@ func plRustRunShare(t *testing.T, dialect, store string, env ...string) {
 		"plain.sql":          plRustCreateSQL(t, plain, plRustSharePlainDB, dialect),
 		"tests/store/mod.rs": store,
 	})
-	plRustRunCrate(t, cargo, dialect, outputRoot, apiDir, crateDir, env...)
+	plRustRunCrate(t, cargo, outputRoot, apiDir, crateDir, env...)
 }
 
 // plRustRunCrate lints the generated crate at apiDir and the crate of tests
 // at crateDir, both below outputRoot, and runs the tests.
-func plRustRunCrate(t *testing.T, cargo, dialect, outputRoot, apiDir, crateDir string, env ...string) {
+func plRustRunCrate(t *testing.T, cargo, outputRoot, apiDir, crateDir string, env ...string) {
 	t.Helper()
-	if kept := os.Getenv("PL_RUST_KEEP"); kept != "" {
-		if err := os.CopyFS(filepath.Join(kept, filepath.Base(crateDir)+"-"+dialect), os.DirFS(outputRoot)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	target := os.Getenv("CARGO_TARGET_DIR")
 	if target == "" {
 		target = filepath.Join(outputRoot, "target")
@@ -201,5 +196,5 @@ func plRustRunWritten(t *testing.T, dialect, store string, env ...string) {
 		"tests/written.rs":   plRustWrittenTest,
 		"tests/store/mod.rs": store,
 	})
-	plRustRunCrate(t, cargo, dialect, outputRoot, apiDir, crateDir, env...)
+	plRustRunCrate(t, cargo, outputRoot, apiDir, crateDir, env...)
 }
