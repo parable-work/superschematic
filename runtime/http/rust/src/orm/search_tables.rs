@@ -69,6 +69,10 @@ use crate::BoxError;
 pub struct SearchAudience {
     pub effective: String,
     pub agents: String,
+    /// Whether [`crate::share::MEMBERS_PRINCIPAL`] among `effective`'s ids is
+    /// everyone (#1360).
+    #[serde(default)]
+    pub members: bool,
     /// Whether the table's rows may be public, a null `effective` (#1360).
     #[serde(default)]
     pub public: bool,

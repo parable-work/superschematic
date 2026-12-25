@@ -67,8 +67,10 @@ type referenceTargetDef struct {
 	UUID       bool   `json:"uuid,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 	Restricted string `json:"restricted,omitempty"`
-	// Public is a target whose @audience says public: true, where a null
-	// Restricted is the public (#1360).
+	// Members is a target where ir.MembersPrincipal in Restricted is
+	// everyone, and Public one where a null Restricted is the public
+	// (sqlutil.AudienceModel, #1360).
+	Members      bool `json:"members,omitempty"`
 	Public       bool `json:"public,omitempty"`
 	TenantScoped bool `json:"tenantScoped,omitempty"`
 }
@@ -226,7 +228,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 						return nil, err
 					}
 				}
-				target.Public = a.Public
+				target.Members, target.Public = a.Members(), a.Public
 				if target.Restricted, err = column(name, ir.EffectiveAudienceField); err != nil {
 					return nil, err
 				}

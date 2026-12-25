@@ -1,7 +1,7 @@
 import { Generic, Identity } from "superscalar";
 import { Nullable, RichText } from "@superschematic/schema";
 import { Authenticated, FilterBy, HttpMethod, auth, behaviorOperations, behaviorWorker, invitationOperations, linkAccess, paginated, publicRoute, requirePermission, rest, rowFeatureOperations, shareLinkOperations, source, tableOperation } from "@superschematic/api";
-import { Board, Page } from "@schemas/fixture-share-db";
+import { Board, Note, Page } from "@schemas/fixture-share-db";
 
 // A page as its readers see it.
 @source(Page)
@@ -149,3 +149,49 @@ export class Boards extends Authenticated {
     throw new Error("schema declaration only");
   }
 }
+
+// A note, of a table links open and none of whose rows is public.
+@source(Note)
+export abstract class NoteView {
+  id: Identity.UUID;
+  title: string;
+  audience: string;
+}
+
+// What a caller sets to make a note, and whom it shares it with.
+@source(Note)
+export abstract class CreateNoteInput {
+  title: string;
+  audience: Nullable<string>;
+  audienceNamed: Nullable<Identity.UUID[]>;
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+export class Notes extends Authenticated {
+  @rest(HttpMethod.GET, "notes")
+  @paginated({ defaultLimit: 100 })
+  @tableOperation()
+  listNotes(): NoteView[] {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "notes/{id}")
+  @tableOperation()
+  getNote(id: Identity.UUID): NoteView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "notes")
+  @tableOperation()
+  createNote(input: CreateNoteInput): NoteView {
+    throw new Error("schema declaration only");
+  }
+}
+
+@shareLinkOperations(Note)
+@auth
+export abstract class NoteLinks {}
+
+@invitationOperations(Note)
+@auth
+export abstract class NoteInvitations {}

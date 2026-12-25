@@ -66,9 +66,9 @@ type AccessModel struct {
 	// the permission that shares its rows.
 	Levels, Parents, SharePermission bool
 
-	// Public reports whether a table's rows may be public, and Links
-	// whether a share link may open one (#1360).
-	Public, Links bool
+	// Members reports whether a table's rows may be public or be opened by
+	// a share link, so that everyone is share.MembersPrincipal on it (#1360).
+	Members bool
 
 	// Teams and SQLiteTeams are the statement that reads the teams ids are
 	// members of, through every nesting, over the @teamMembers table (#735,
@@ -101,8 +101,9 @@ type AccessTable struct {
 
 	// Public and Links are what the table's @audience takes (#1360): a
 	// null resolved column is then the public, and a share link may open a
-	// row.
-	Public, Links bool
+	// row. Members is a table with either, where share.MembersPrincipal
+	// among a resolved column's ids is everyone.
+	Members, Public, Links bool
 
 	// Levels are the levels a table's @audience lists (#1324), in order,
 	// each with its resolved column, and Sharing who may change whom a row
@@ -202,8 +203,8 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 		if table.Audience != nil {
 			at.Effective, at.Agents = table.Audience.Effective, table.Audience.Agents
 			at.Levels, at.Sharing = table.Audience.Levels, table.Audience.Sharing
-			at.Public, at.Links = table.Audience.Public, table.Audience.Links
-			model.Public, model.Links = model.Public || at.Public, model.Links || at.Links
+			at.Members, at.Public, at.Links = table.Audience.Members, table.Audience.Public, table.Audience.Links
+			model.Members = model.Members || at.Members
 			model.Levels = model.Levels || len(at.Levels) > 0
 			model.Parents = model.Parents || table.Audience.Parent != nil
 			model.SharePermission = model.SharePermission || at.Sharing != nil && at.Sharing.Permission != ""
@@ -236,7 +237,7 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 		}
 		if p.Audience != nil {
 			at.Effective, at.Agents, at.Probe = p.Audience.Effective, p.Audience.Agents, p.Audience.Probe
-			at.Public, at.Links = p.Audience.Public, p.Audience.Links
+			at.Members, at.Public, at.Links = p.Audience.Members, p.Audience.Public, p.Audience.Links
 		}
 		model.Tables = append(model.Tables, at)
 	}

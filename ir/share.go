@@ -17,8 +17,8 @@ import (
 // [MentionQueueFields]).
 
 // MembersPrincipal is the reserved principal id that stands, in a resolved
-// audience of a table with public: true, for every signed-in caller who is
-// no guest (#1360). A caller who is one of them has it among its ids; a
+// audience of a table with public or links (AudienceDef.Members), for every
+// signed-in caller who is no guest (#1360). A caller who is one of them has it among its ids; a
 // guest, a link alone and a request with no caller do not. No row names it
 // in a list or as its owner: the audience trigger refuses it, since a list
 // that held it would share the row with everyone.

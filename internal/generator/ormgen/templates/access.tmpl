@@ -407,11 +407,12 @@ type accessTable struct {
 	levels                 []audienceLevel
 	owner, sharePermission string
 	{{- end }}
-	{{- if or .Access.Public .Access.Links }}
-	// public is a table whose rows may be public: a null effective is then
-	// the public, and share.MembersPrincipal among its ids is everyone.
-	// links is one whose rows a share link may open (#1360).
-	public, links bool
+	{{- if .Access.Members }}
+	// members is a table where share.MembersPrincipal among effective's ids
+	// is everyone: one with public or links (#1360). public is one whose
+	// rows may be public, a null effective, and links one whose rows a
+	// share link may open.
+	members, public, links bool
 	{{- end }}
 }
 
@@ -424,6 +425,9 @@ var accessTables = map[string]accessTable{
 		agents:    {{ goRawString .Agents }},
 		{{- if .Probe }}
 		probe:     {{ goRawString .Probe }},
+		{{- end }}
+		{{- if .Members }}
+		members: true,
 		{{- end }}
 		{{- if .Public }}
 		public: true,

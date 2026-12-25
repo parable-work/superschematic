@@ -213,7 +213,9 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
 			levels[a.Table] = key
 		}
-		trigger.Audience = modelAudience(a)
+		if a.Public || a.Links {
+			trigger.Audience = modelAudience(a)
+		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
 	for _, c := range out.AudienceCascades {

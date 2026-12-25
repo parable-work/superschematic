@@ -86,7 +86,10 @@ export interface AudienceOptions<T> {
    * level each. A row whose audience is inherit then adds the principals its
    * own lists name to the ones its parent's audience holds, so a page inside
    * a shared one can be shared further. With levels, and the same on the
-   * table a row inherits from. Turning it on opens each such row to the
+   * table a row inherits from. everyone then means every signed-in caller
+   * who is no guest, as with public: a guest or a link opens the rows whose
+   * lists name them. Turning it on hides the rows whose audience is everyone
+   * from requests with no caller, and opens each row that inherits to the
    * principals its lists already name.
    */
   readonly links?: SchemaClass;

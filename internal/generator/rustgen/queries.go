@@ -230,6 +230,7 @@ func ormQueryOf(q sqlutil.QueryModel, sqlite bool) ormQuery {
 			Effective: m.Effective,
 			Agents:    m.Agents,
 			Probe:     m.Probe,
+			Members:   m.Members,
 			Public:    m.Public,
 			Links:     m.Links,
 		})

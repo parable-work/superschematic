@@ -122,11 +122,16 @@ func addAudience(td *ir.TypeDef) bool {
 			Default:  &followRole,
 		},
 	}
-	if a.Public {
+	switch {
+	case a.Public:
 		// NULL is the public here, and everyone is the reserved id of the
 		// members (#1360).
 		fields[0].Comment = "Who may see the row: public (anyone, signed in or not), everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees) (#1360)."
 		fields[3].Comment = "The principals the row is visible to, by their ids, or null for the public: the audience resolved, which a trigger keeps. " + ir.MembersPrincipal + " is every signed-in caller who is no guest (#1360)."
+	case a.Members():
+		// Here a trigger writes no null, and everyone is the reserved id.
+		fields[0].Comment = "Who may see the row: everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees, and those its lists name) (#1360)."
+		fields[3].Comment = "The principals the row is visible to, by their ids: the audience resolved, which a trigger keeps. " + ir.MembersPrincipal + " is every signed-in caller who is no guest (#1360)."
 	}
 	fields = append(fields, levelFields(a)...)
 	added := false
@@ -173,9 +178,10 @@ func levelFields(a *ir.AudienceDef) []*ir.FieldDef {
 }
 
 // resolvedComment says what the resolved list of level holds. No row of a
-// table with Public lets everyone, the signed-out among them, past read.
+// table with Public or Links lets everyone, the signed-out among them, past
+// read.
 func resolvedComment(a *ir.AudienceDef, level string) string {
-	if a.Public {
+	if a.Members() {
 		return "The principals who may " + level + " the row, by their ids: the level resolved, which a trigger keeps. " + ir.MembersPrincipal + " is every signed-in caller who is no guest (#1360)."
 	}
 	return "The principals who may " + level + " the row, by their ids, or null for everyone: the level resolved, which a trigger keeps."

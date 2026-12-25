@@ -120,3 +120,16 @@ export abstract class Board {
 
   createdBy: Identity.UUID;
 }
+
+// A note, which a link opens and an address may be invited to, and which is
+// never public: everyone is every signed-in caller who is no guest, and a
+// guest or a link sees the notes that name them.
+@audience<Note>({ default: "everyone", levels: ["read", "edit"], sharePermission: "pages.share", links: ShareLink })
+export abstract class Note {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  title: string;
+
+  createdBy: Identity.UUID;
+}

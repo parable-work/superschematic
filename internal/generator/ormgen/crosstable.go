@@ -306,10 +306,11 @@ type searchableDef struct {
 type searchAudienceDef struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
-	// Public is the table's @audience's, and Links whether it names the
-	// share links (#1360).
-	Public bool `json:"public,omitempty"`
-	Links  bool `json:"links,omitempty"`
+	// Members, Public and Links are the table's (sqlutil.AudienceModel,
+	// #1360).
+	Members bool `json:"members,omitempty"`
+	Public  bool `json:"public,omitempty"`
+	Links   bool `json:"links,omitempty"`
 }
 
 type searchCommentsDef struct {
@@ -372,7 +373,7 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 		out.DeletedAt = c.Quoted
 	}
 	if td.Audience != nil {
-		a := &searchAudienceDef{Public: td.Audience.Public, Links: td.Audience.Links != ""}
+		a := &searchAudienceDef{Members: td.Audience.Members(), Public: td.Audience.Public, Links: td.Audience.Links != ""}
 		if a.Effective, err = quoted(td.Name, ir.EffectiveAudienceField); err != nil {
 			return out, err
 		}

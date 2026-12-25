@@ -558,23 +558,22 @@ func sqliteTriggerRefuses(sql string) bool {
 }
 
 // sqliteAudienceOpening is what an audience's trigger, as the file holds
-// it, makes of its table's rows (#1360), so a plan of the file tells whose
-// access it changes: told by the value public and by the lists a row adds
-// to its parent's, which the trigger writes in no other case. written is
-// the new model's, whose columns it takes. Another trigger has neither.
+// it, makes of its table's rows (#1360), so a plan of the file places it as
+// one and tells whose access it changes: told by the value public, by the
+// lists a row adds to its parent's, and by the principal of the members,
+// which the trigger of a table with neither option writes nowhere. written
+// is the new model's, whose columns it takes. Nil for another trigger.
 func sqliteAudienceOpening(written *AudienceOpening, definition string) *AudienceOpening {
-	if !strings.Contains(definition, sqlutil.QuoteLiteral(ir.AudienceNamed)) || !strings.Contains(definition, "audience_member") {
+	if written == nil || !strings.Contains(definition, sqlutil.QuoteLiteral(ir.AudienceNamed)) || !strings.Contains(definition, "audience_member") {
 		return nil
 	}
 	held := AudienceOpening{
 		Public: strings.Contains(definition, sqlutil.QuoteLiteral(ir.AudiencePublic)),
 		Links:  strings.Contains(definition, " UNION SELECT value FROM json_each("),
 	}
-	if !held.Public && !held.Links {
-		return nil
+	if !held.Public && strings.Contains(definition, sqlutil.QuoteLiteral(ir.MembersPrincipal)) {
+		held.Links = true // a table that inherits from none has no lists to add
 	}
-	if written != nil {
-		held.Inherits, held.Key, held.Lists = written.Inherits, written.Key, written.Lists
-	}
+	held.Inherits, held.Key, held.Lists = written.Inherits, written.Key, written.Lists
 	return &held
 }

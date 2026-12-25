@@ -178,6 +178,12 @@ func checkShareTable(set *ir.OperationSet, decorator, typeName string, db *ir.Sc
 		r.errorf("", "%s: %s names %s, and %s declares no @invitations class to keep them in: mark an empty class @invitations()", set.Name, decorator, typeName, db.Name)
 		return false
 	}
+	if !td.Audience.Members() {
+		// There a row that is everyone's keeps no list, and a guest is not
+		// among everyone, so whom the invitation names would see nothing.
+		r.errorf("", "%s: %s names %s, whose rows that are for everyone keep no list of whom they name, so a guest invited to one would see nothing: give its @audience links, or public: true (#1360)", set.Name, decorator, typeName)
+		return false
+	}
 	if td.Audience.InheritFrom != "" && td.Audience.Links == "" {
 		// Without links a row that inherits ignores its own lists, so an
 		// invitation to it would open nothing and say it did.

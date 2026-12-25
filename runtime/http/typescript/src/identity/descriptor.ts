@@ -356,6 +356,7 @@ const SHAPE: Record<string, Shape> = {
         version: 'optionalName',
         deletedAt: 'optionalName',
         updatedAt: 'optionalName',
+        members: 'optionalFlag',
         public: 'optionalFlag',
         links: 'optionalFlag',
         inherits: 'optionalFlag',

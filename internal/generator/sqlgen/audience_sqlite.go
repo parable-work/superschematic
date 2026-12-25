@@ -169,10 +169,14 @@ func (a sqliteAudience) levelNames() []string {
 // hold it or a later one.
 func (a sqliteAudience) resolvedLevel(row string, i int) string {
 	var b strings.Builder
-	if a.public {
+	switch {
+	case a.public:
 		fmt.Fprintf(&b, "CASE WHEN %s.%s IN ('everyone', 'public') AND %s.%s IN (%s) THEN %s WHEN %s.%s IN ('everyone', 'public', 'named') THEN %s",
 			row, a.audience, row, a.everyone, literals(a.levelNames()[i+1:]), a.membersOf(row, i+1), row, a.audience, a.namedOf(row, i+1))
-	} else {
+	case a.links:
+		fmt.Fprintf(&b, "CASE WHEN %s.%s = 'everyone' AND %s.%s IN (%s) THEN %s WHEN %s.%s IN ('everyone', 'named') THEN %s",
+			row, a.audience, row, a.everyone, literals(a.levelNames()[i+1:]), a.membersOf(row, i+1), row, a.audience, a.namedOf(row, i+1))
+	default:
 		fmt.Fprintf(&b, "CASE WHEN %s.%s = 'everyone' AND %s.%s IN (%s) THEN NULL WHEN %s.%s IN ('everyone', 'named') THEN %s",
 			row, a.audience, row, a.everyone, literals(a.levelNames()[i+1:]), row, a.audience, a.namedOf(row, i+1))
 	}
@@ -220,14 +224,17 @@ func (a sqliteAudience) hasParent(row string) string {
 	return fmt.Sprintf("%s.%s IS NOT NULL AND EXISTS (SELECT 1 FROM %s AS audience_parent WHERE %s)", row, a.parentColumn, a.parent, where)
 }
 
-// resolved is row's effective audience: NULL for everyone, or for a public
-// row alone on a table that has them (#1360), else a JSON array of the ids
+// resolved is row's effective audience: NULL for everyone, or on a table
+// with public or links for a public row alone (#1360), else a JSON array of the ids
 // it is visible to.
 func (a sqliteAudience) resolved(row string) string {
 	var b strings.Builder
 	everyone := "NULL"
+	if a.public || a.links {
+		everyone = a.membersOf(row, 0)
+	}
 	if a.public {
-		everyone = a.membersOf(row, 0) + " WHEN 'public' THEN NULL"
+		everyone += " WHEN 'public' THEN NULL"
 	}
 	fmt.Fprintf(&b, "CASE %s.%s WHEN 'everyone' THEN %s WHEN 'private' THEN %s WHEN 'named' THEN %s", row, a.audience, everyone, a.own(row), a.namedOf(row, 0))
 	if a.parent != "" {

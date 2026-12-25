@@ -545,9 +545,11 @@ type ormAudience struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
 	Probe     string `json:"probe,omitempty"`
-	// Public and Links are what the table's @audience takes (#1360).
-	Public bool `json:"public,omitempty"`
-	Links  bool `json:"links,omitempty"`
+	// Members, Public and Links are the table's (sqlutil.AudienceModel,
+	// #1360).
+	Members bool `json:"members,omitempty"`
+	Public  bool `json:"public,omitempty"`
+	Links   bool `json:"links,omitempty"`
 	// Resolve is the statement that resolves a batch of the table's rows
 	// that inherit from one parent, on a table whose @audience names a
 	// queue (#734): orm::resolve_audience runs it.
@@ -591,7 +593,7 @@ func ormAudienceOf(a *sqlutil.AudienceModel) *ormAudience {
 	if a == nil {
 		return nil
 	}
-	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Public: a.Public, Links: a.Links, Resolve: a.Resolve}
+	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Members: a.Members, Public: a.Public, Links: a.Links, Resolve: a.Resolve}
 	if a.Parent != nil {
 		audience.Parent = &ormAudienceParent{Member: a.Parent.Member, Type: a.Parent.Type}
 	}

@@ -81,16 +81,35 @@ type AudienceDef struct {
 
 	// Public lets a row's audience be AudiencePublic, which anyone may
 	// read, signed in or not, and makes everyone mean every signed-in
-	// caller who is no guest (#1360). The table then has levels, and one it
-	// inherits from or that inherits from it says the same.
+	// caller who is no guest (Members, #1360). The table then has levels,
+	// and one it inherits from or that inherits from it says the same.
 	Public bool `json:"public,omitempty" yaml:"public,omitempty"`
 
 	// Links is the schema's @shareLinks class, by its name: a row may be
 	// opened by a link, and one that inherits its audience adds the
-	// principals its own lists name to its parent's (#1360). The table then
-	// has levels, and one it inherits from or that inherits from it names
-	// the same.
+	// principals its own lists name to its parent's (#1360). It too makes
+	// everyone mean every signed-in caller who is no guest (Members). The
+	// table then has levels, and one it inherits from or that inherits from
+	// it names the same.
 	Links string `json:"links,omitempty" yaml:"links,omitempty"`
+}
+
+// Members reports whether everyone, on this table, is every signed-in
+// caller who is no guest and no link alone (#1360): one with Public or
+// Links, whose rows somebody outside may be named by or handed a link to.
+// Its resolved columns then hold MembersPrincipal for everyone, and a
+// caller who is a member reads with that id among their own. On any other
+// table everyone is a null resolved column.
+func (a *AudienceDef) Members() bool {
+	return a.Public || a.Links != ""
+}
+
+// Invites reports whether an address may be invited to any row of the table
+// (#1360): one with levels to invite at, whose lists count beside everyone,
+// which takes Members, and beside an audience a row inherits, which takes
+// Links. On another table a guest would be named and see nothing.
+func (a *AudienceDef) Invites() bool {
+	return len(a.Levels) > 0 && a.Members() && (a.InheritFrom == "" || a.Links != "")
 }
 
 // Values are the audiences a row of the table may have, in order: those of

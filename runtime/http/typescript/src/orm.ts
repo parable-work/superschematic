@@ -714,10 +714,9 @@ export interface AudienceDefinition {
   readonly effective: string;
   readonly agents: string;
   readonly probe?: string;
-  /**
-   * Whether the table's rows may be public (#1360): a null effective is then
-   * the public, and MEMBERS_PRINCIPAL among its ids is everyone.
-   */
+  /** Whether MEMBERS_PRINCIPAL among effective's ids is everyone, as on a table with public or links (#1360). */
+  readonly members?: boolean;
+  /** Whether the table's rows may be public, a null effective (#1360). */
   readonly public?: boolean;
   /** Whether a share link may open a row of the table (#1360). */
   readonly links?: boolean;

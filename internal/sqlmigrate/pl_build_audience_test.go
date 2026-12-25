@@ -2,11 +2,13 @@ package sqlmigrate
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/loader/access"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -21,7 +23,7 @@ type plBuildRow struct {
 var plBuildLevels = []string{"read", "comment", "edit"}
 
 // plBuildCaller is a kind of caller: the ids of its audience, and whether a
-// null of a table without public rows is for it.
+// null of a table with neither public rows nor links is for it.
 type plBuildCaller struct {
 	kind string
 	ids  []string
@@ -38,10 +40,14 @@ type plBuildWorld struct {
 	order         []string
 }
 
+// members is whether everyone, on the world's tables, is the principal of
+// the members, which is what ir.AudienceDef.Members says of them.
+func (w *plBuildWorld) members() bool { return w.public || w.links }
+
 // may is whether caller holds the level-th level of the row id.
 func (w *plBuildWorld) may(caller plBuildCaller, id string, level int) bool {
 	r := w.rows[id]
-	if !w.public && w.everyones(id, level) {
+	if !w.members() && w.everyones(id, level) {
 		return caller.signedIn || caller.nobody
 	}
 	owns := slices.Contains(caller.ids, r.owner)
@@ -68,8 +74,8 @@ func (w *plBuildWorld) may(caller plBuildCaller, id string, level int) bool {
 	return w.may(caller, r.parent, level) || w.links && listed
 }
 
-// everyones is whether a row of a table without public rows is everyone's
-// at a level. Such a row keeps no list, so a guest or a link it names is
+// everyones is whether a row of a table with neither public rows nor links
+// is everyone's at a level. Such a row keeps no list, so a guest or a link it names is
 // not told from any other, and reads it no more than they do; whoever
 // signs in, or asks with no caller, does.
 func (w *plBuildWorld) everyones(id string, level int) bool {
@@ -88,7 +94,7 @@ func (w *plBuildWorld) reads(caller plBuildCaller, resolved string) bool {
 		return w.public || caller.signedIn || caller.nobody
 	}
 	ids := caller.ids
-	if caller.signedIn && w.public {
+	if caller.signedIn && w.members() {
 		ids = append(slices.Clone(ids), ir.MembersPrincipal)
 	}
 	return slices.ContainsFunc(strings.Split(resolved, ","), func(id string) bool { return slices.Contains(ids, id) })
@@ -101,7 +107,8 @@ func (w *plBuildWorld) add(r *plBuildRow) {
 
 // callers are every kind of caller of the row id: its owner, each principal
 // it and those it inherits from name at each level, a signed-in stranger, a
-// guest, a guest and a link a list names, a link alone and nobody.
+// guest and a link alone that nothing names, a guest and a link alone each
+// list names, and nobody.
 func (w *plBuildWorld) callers(id string) []plBuildCaller {
 	callers := []plBuildCaller{
 		{kind: "a signed-in stranger", ids: []string{plBuildID("a", 1)}, signedIn: true},
@@ -115,7 +122,8 @@ func (w *plBuildWorld) callers(id string) []plBuildCaller {
 			for _, principal := range list {
 				callers = append(callers,
 					plBuildCaller{kind: "whom " + at.id + " names at " + plBuildLevels[i], ids: []string{principal}, signedIn: true},
-					plBuildCaller{kind: "a guest or a link " + at.id + " names at " + plBuildLevels[i], ids: []string{principal}})
+					plBuildCaller{kind: "a guest " + at.id + " names at " + plBuildLevels[i], ids: []string{plBuildID("a", 2), principal}},
+					plBuildCaller{kind: "a link alone to " + at.id + " at " + plBuildLevels[i], ids: []string{principal}})
 			}
 		}
 	}
@@ -255,7 +263,7 @@ func (w *plBuildWorld) check(t *testing.T, when, answer string) {
 			t.Fatalf("%s: no row %s", when, id)
 		}
 		for level, name := range plBuildLevels {
-			if row[level] == "NULL" && w.public && level > 0 {
+			if row[level] == "NULL" && w.members() && (level > 0 || !w.public) {
 				t.Errorf("%s: %s of %s is null, which only read of a public row is", when, name, id)
 			}
 			for _, caller := range w.callers(id) {
@@ -278,8 +286,8 @@ func (w *plBuildWorld) check(t *testing.T, when, answer string) {
 }
 
 // plBuildLevelsModel is fixture-audience-levels-db with public and links on
-// or off for its folders and documents.
-func plBuildLevelsModel(t *testing.T, dialect Dialect, public, links bool) *Model {
+// or off for its folders and documents, and with changes made to it.
+func plBuildLevelsModel(t *testing.T, dialect Dialect, public, links bool, changes ...func(schema *ir.Schema)) *Model {
 	t.Helper()
 	schema, err := loader.LoadService("../loader/tsreader/testdata/services/fixture-audience-levels-db")
 	if err != nil {
@@ -292,6 +300,9 @@ func plBuildLevelsModel(t *testing.T, dialect Dialect, public, links bool) *Mode
 			audience.Links = "ShareLink"
 		}
 		schema.Types[name].Audience = &audience
+	}
+	for _, change := range changes {
+		change(schema)
 	}
 	model, err := BuildModel(schema, sqlgen.Options{SchemaName: schema.Name}, dialect)
 	if err != nil {
@@ -501,9 +512,14 @@ func TestPlBuildAudienceAdoption(t *testing.T) {
 					t.Fatal(err)
 				}
 				reasons, queries := plBuildHazards(plan)
+				option := "public"
+				if !tc.public {
+					option = "links"
+				}
 				for want, on := range map[string]bool{
-					"Turning on public hides the rows of Folder that are for everyone from requests with no caller":                        tc.public,
-					"Turning on public hides the rows of Document that are for everyone":                                                   tc.public,
+					"Turning on " + option + " hides the rows of Folder that are for everyone from requests with no caller": true,
+					"Turning on " + option + " hides the rows of Document that are for everyone":                            true,
+					"until it is made public": tc.public,
 					"Turning on links opens the rows of Folder that inherit their audience to the principals their own lists already name": tc.links,
 					"Turning on links opens the rows of Document that inherit":                                                             tc.links,
 				} {
@@ -511,8 +527,8 @@ func TestPlBuildAudienceAdoption(t *testing.T) {
 						t.Errorf("the plan says %q: %v, want %v", want, !on, on)
 					}
 				}
-				if on := strings.Contains(reasons[HazardCompat], "Servers built from the previous version show the rows of Folder"); on != tc.public {
-					t.Errorf("the compat hazard: %v, want %v", on, tc.public)
+				if !strings.Contains(reasons[HazardCompat], "Servers built from the previous version show the rows of Folder") {
+					t.Errorf("the plan has no compat hazard: %q", reasons[HazardCompat])
 				}
 				var statements []string
 				for _, step := range plan.Steps {
@@ -566,65 +582,246 @@ func TestPlBuildAudienceAdoption(t *testing.T) {
 	}
 }
 
-// TestPlBuildAudienceAdoptionOfNone: a table that gets an @audience and
-// public rows at once has its triggers in expand, so no row is written
-// between the phases with nothing resolved, which would make it public.
-func TestPlBuildAudienceAdoptionOfNone(t *testing.T) {
-	to := plBuildLevelsModel(t, SQLite, true, true)
-	from := plBuildLevelsModel(t, SQLite, true, true)
-	from.Triggers = slices.DeleteFunc(from.Triggers, func(tr *Trigger) bool { return strings.Contains(tr.Name, "_audience") })
-	plan, err := Diff(from, to, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	created := 0
-	for _, step := range plan.Steps {
-		// A sheet has neither option, and its trigger waits for contract.
-		if strings.Contains(step.Subject, "_audience") && !strings.Contains(step.Subject, "sheet") {
-			created++
-			if step.Phase != Expand {
-				t.Errorf("%s runs in %s", step.Subject, step.Phase)
-			}
+// The insert's or the update's trigger of an audience, dropped and created.
+var (
+	plBuildAudienceDropped = regexp.MustCompile(`DROP TRIGGER [^;]*_audience_(insert|update)"`)
+	plBuildAudienceCreated = regexp.MustCompile(`CREATE TRIGGER "\w+_audience_(insert|update)"`)
+)
+
+// plBuildWithout is schema with what @audience added to its tables taken
+// back, for change to declare another, whose columns are then added.
+func plBuildWithout(change func(schema *ir.Schema)) func(schema *ir.Schema) {
+	return func(schema *ir.Schema) {
+		for _, name := range []string{"Folder", "Document", "Sheet"} {
+			td := schema.Types[name]
+			td.Fields = slices.DeleteFunc(td.Fields, func(fd *ir.FieldDef) bool { return fd.Origin == ir.OriginAccess })
+			td.Indexes = slices.DeleteFunc(td.Indexes, func(index ir.IndexDef) bool { return strings.HasPrefix(index.Keys[0], "effective") })
 		}
-	}
-	if created != 5 {
-		t.Errorf("%d steps create the audiences' triggers, want 5", created)
+		change(schema)
+		access.Expand(schema)
 	}
 }
 
-// TestPlBuildAudiencePublicOff: a plan that takes public off says it opens
-// the rows that are for everyone, and fails while one is public.
-func TestPlBuildAudiencePublicOff(t *testing.T) {
-	for _, dialect := range []Dialect{SQLite, Postgres} {
-		t.Run(string(dialect), func(t *testing.T) {
-			from := plBuildLevelsModel(t, dialect, true, true)
+// plBuildSwaps holds a plan of SQLite's to one step for each trigger of an
+// audience: none is dropped, or left to contract, by a step that does not
+// create the one that takes its place (#1360). It returns how many steps
+// make one.
+func plBuildSwaps(t *testing.T, plan *Plan) int {
+	t.Helper()
+	made := 0
+	for _, step := range plan.Steps {
+		script := strings.Join(step.Statements, ";\n")
+		drops, creates := plBuildAudienceDropped.MatchString(script), plBuildAudienceCreated.MatchString(script)
+		if !drops && !creates {
+			continue
+		}
+		if drops && !creates {
+			t.Errorf("step %s drops an audience's trigger and makes none:\n%s", step.Subject, script)
+		}
+		if step.Phase != Expand {
+			t.Errorf("step %s makes an audience's trigger in %s", step.Subject, step.Phase)
+		}
+		if creates {
+			made++
+		}
+	}
+	return made
+}
+
+// TestPlBuildAudienceTriggersBetweenPhases: every @audience table of
+// SQLite's, whatever options it has, keeps its triggers from the first step
+// of a plan that changes them to the last (#1360). A row written between
+// expand and contract is resolved as it says. Left with no trigger it would
+// keep a null resolved audience, and a private row would be everyone's.
+func TestPlBuildAudienceTriggersBetweenPhases(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// before is what the previous version's schema has another way.
+		before func(schema *ir.Schema)
+		// steps are how many steps make the triggers of the audiences.
+		steps int
+	}{
+		{"the levels change", plBuildWithout(func(schema *ir.Schema) {
+			for _, name := range []string{"Folder", "Document"} {
+				schema.Types[name].Audience.Levels = []string{ir.LevelRead, ir.LevelEdit}
+			}
+			schema.Types["Sheet"].Audience.Levels = []string{ir.LevelRead}
+		}), 6},
+		{"a table inherits from none", func(schema *ir.Schema) { schema.Types["Document"].Audience.InheritFrom = "" }, 2},
+		{"no table had an audience", plBuildWithout(func(schema *ir.Schema) {
+			for _, name := range []string{"Folder", "Document", "Sheet"} {
+				schema.Types[name].Audience = nil
+			}
+		}), 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			to := plBuildLevelsModel(t, SQLite, false, false)
+			from := plBuildLevelsModel(t, SQLite, false, false, tc.before)
 			create, err := CreateSQL(from)
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := Diff(from, plBuildLevelsModel(t, dialect, false, true), Options{})
+			plan, err := Diff(from, to, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			reasons, _ := plBuildHazards(plan)
-			if want := "Taking public off Folder opens its rows that are for everyone to requests with no caller, and fails while a row is public"; !strings.Contains(reasons[HazardDataDependent], want) {
-				t.Errorf("the plan says %q, want %q in it", reasons[HazardDataDependent], want)
+			if made := plBuildSwaps(t, plan); made != tc.steps {
+				t.Errorf("%d steps make audiences' triggers, want %d", made, tc.steps)
 			}
-			if strings.Contains(reasons[HazardDataDependent], "links") {
-				t.Errorf("links stay on, and the plan says %q", reasons[HazardDataDependent])
-			}
-			var statements []string
+			phases := map[Phase]string{}
 			for _, step := range plan.Steps {
-				statements = append(statements, step.Statements...)
+				phases[step.Phase] += strings.Join(step.Statements, ";\n") + ";\n"
 			}
-			apply := strings.Join(statements, ";\n") + ";"
-			open := &plBuildRow{table: "folder", id: plBuildID("1", 1), audience: "public", everyone: "read", owner: plBuildID("2", 1)}
-			answers := plBuildScripts(t, dialect, create, []string{
-				open.insert(dialect), "BEGIN;\n" + apply + "\nCOMMIT;",
+			owner, other := plBuildID("2", 1), plBuildID("2", 2)
+			row := func(table string, n int, parent, audience string) *plBuildRow {
+				return &plBuildRow{table: table, id: plBuildID("1", n), parent: parent, audience: audience, everyone: "read", owner: owner}
+			}
+			const read = "SELECT id, COALESCE(effective_audience, 'NULL') FROM folder UNION ALL SELECT id, COALESCE(effective_audience, 'NULL') FROM document ORDER BY id;"
+			// A server of the previous version names no audience, so a row
+			// takes the default, which is private here.
+			previous := func(n int) string {
+				return fmt.Sprintf("INSERT INTO folder (id, name, created_by) VALUES ('%s', 'f', '%s');\n", plBuildID("1", n), owner)
+			}
+			sheet := func(n int) string {
+				return fmt.Sprintf("INSERT INTO sheet (id, title, owner) VALUES ('%s', 's', '%s');\n", plBuildID("5", n), other)
+			}
+			const sheets = "SELECT id, COALESCE(effective_audience, 'NULL') FROM sheet ORDER BY id;"
+			between := row("folder", 3, "", "private")
+			below := row("document", 4, between.id, "inherit")
+			closed := row("folder", 5, "", "everyone")
+			opened := closed.insert(SQLite)
+			closed.audience = "private"
+			answers := plBuildScripts(t, SQLite, create, []string{
+				previous(1) + sheet(1) + "SELECT 1;",
+				phases[Expand] + read,
+				previous(2) + between.insert(SQLite) + below.insert(SQLite) + opened + read,
+				closed.update(SQLite) + read,
+				sheet(2) + sheets,
+				phases[Contract] + read,
 			})
-			if !strings.Contains(answers[1], "folder.audience is none of everyone, private, named, inherit") {
-				t.Errorf("the plan over a public row answered %q", answers[1])
+			mine, theirs := `["`+owner+`"]`, `["`+other+`"]`
+			line := func(n int, resolved string) string { return plBuildID("1", n) + "|" + resolved + "\n" }
+			four := line(1, mine) + line(2, mine) + line(3, mine) + line(4, mine)
+			for i, want := range []string{
+				"1",
+				line(1, mine),
+				four + line(5, "NULL"),
+				four + line(5, mine),
+				plBuildID("5", 1) + "|" + theirs + "\n" + plBuildID("5", 2) + "|" + theirs,
+				four + line(5, mine),
+			} {
+				if want = strings.TrimSpace(want); answers[i] != want {
+					t.Errorf("script %d answered\n%s\nwant\n%s", i+1, answers[i], want)
+				}
 			}
 		})
+	}
+}
+
+// TestPlBuildAudienceTriggersOfARenamedTable: a plan that renames an
+// @audience table swaps its triggers in one step each too, though SQLite
+// renames none and their names hold the table's.
+func TestPlBuildAudienceTriggersOfARenamedTable(t *testing.T) {
+	model := func(product string) *Model {
+		schema := planCase{}.load(t, andThen(audienceLines(ir.AudienceLevels), sqliteShop))
+		if product != "Product" {
+			renameType(schema, "Product", product)
+		}
+		model, err := BuildModel(schema, sqlgen.Options{SchemaName: schema.Name}, SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return model
+	}
+	plan, err := Diff(model("Product"), model("Ware"), Options{Renames: []Rename{{From: "product", To: "ware"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plBuildSwaps(t, plan)
+	for _, step := range plan.Steps {
+		if step.Subject == triggerSubject("ware", "trg_ware_audience_insert") {
+			script := strings.Join(step.Statements, "\n")
+			if !strings.Contains(script, `DROP TRIGGER IF EXISTS "trg_product_audience_insert"`) || !strings.Contains(script, `CREATE TRIGGER "trg_ware_audience_insert"`) {
+				t.Errorf("the step is\n%s", script)
+			}
+			return
+		}
+	}
+	t.Error("no step makes trg_ware_audience_insert")
+}
+
+// TestPlBuildAudienceOff: a plan that takes public or links off says what it
+// opens and what it closes, and one that takes public off fails while a row
+// is public.
+func TestPlBuildAudienceOff(t *testing.T) {
+	const (
+		public  = "Taking public off Folder fails while a row is public"
+		opensP  = "Taking public off Folder opens its rows that are for everyone to requests with no caller"
+		opensL  = "Taking links off Folder opens its rows that are for everyone to requests with no caller"
+		closesL = "Taking links off Folder closes its rows that inherit their audience to the principals their own lists name"
+	)
+	type opening struct{ public, links bool }
+	for _, dialect := range []Dialect{SQLite, Postgres} {
+		for _, tc := range []struct {
+			name     string
+			from, to opening
+			says     []string
+		}{
+			{"public, with links kept", opening{true, true}, opening{false, true}, []string{public}},
+			{"public", opening{true, false}, opening{}, []string{public, opensP}},
+			{"links, with public kept", opening{true, true}, opening{true, false}, []string{closesL}},
+			{"links", opening{false, true}, opening{}, []string{opensL, closesL}},
+			{"both", opening{true, true}, opening{}, []string{public, opensP, closesL}},
+		} {
+			t.Run(string(dialect)+"/"+tc.name, func(t *testing.T) {
+				from := plBuildLevelsModel(t, dialect, tc.from.public, tc.from.links)
+				create, err := CreateSQL(from)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan, err := Diff(from, plBuildLevelsModel(t, dialect, tc.to.public, tc.to.links), Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reasons, _ := plBuildHazards(plan)
+				for _, text := range []string{public, opensP, opensL, closesL, "Turning on"} {
+					if want := slices.Contains(tc.says, text); strings.Contains(reasons[HazardDataDependent], text) != want {
+						t.Errorf("the plan says %q: %v, want %v; it says %q", text, !want, want, reasons[HazardDataDependent])
+					}
+				}
+				var statements []string
+				for _, step := range plan.Steps {
+					statements = append(statements, step.Statements...)
+				}
+				resolved := plBuildResolved(dialect)
+				before, after := plBuildTable(false, tc.from.links), plBuildTable(false, tc.from.links)
+				before.public, after.public, after.links = tc.from.public, tc.to.public, tc.to.links
+				var seed strings.Builder
+				for _, id := range before.order {
+					seed.WriteString(before.rows[id].insert(dialect))
+				}
+				open := &plBuildRow{table: "folder", id: plBuildID("9", 1), audience: "public", everyone: "read", owner: plBuildID("2", 1)}
+				apply := "BEGIN;\n" + strings.Join(statements, ";\n") + ";\nCOMMIT;\n"
+				scripts := []string{seed.String() + resolved, apply + resolved}
+				if tc.from.public && !tc.to.public {
+					scripts = append(scripts, open.insert(dialect), apply)
+					// The plan over the public row first, then without it.
+					again := "DELETE FROM folder;\n"
+					if dialect == Postgres {
+						again = "ROLLBACK;\n" + again
+					}
+					scripts = []string{scripts[2], scripts[3], again + scripts[0], scripts[1]}
+				}
+				answers := plBuildScripts(t, dialect, create, scripts)
+				if len(answers) == 4 {
+					if !strings.Contains(answers[1], "folder.audience is none of everyone, private, named, inherit") {
+						t.Errorf("the plan over a public row answered %q", answers[1])
+					}
+					answers = answers[2:]
+				}
+				before.check(t, "before the plan", answers[0])
+				after.check(t, "after the plan", answers[1])
+			})
+		}
 	}
 }

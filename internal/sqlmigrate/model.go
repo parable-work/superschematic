@@ -509,23 +509,24 @@ type Trigger struct {
 	// to make a write it refuses, and drops a changed one in expand
 	// (diffTriggers), unless StateGuard is set on both models, in which
 	// case expand installs the union guard and contract tightens to the
-	// new one. Those of an @audience table with public rows or links are
-	// created and replaced in expand instead (placeAudience).
+	// new one. Those of an @audience table are created and replaced in
+	// expand instead (placeAudience).
 	Refuses bool `json:"refuses,omitempty"`
 	// StateGuard holds the structured transition rule of a @stateMachine
 	// guard trigger (D118) so the planner can install a union guard between
 	// expand and contract. Nil on older manifests and non-guard triggers.
 	StateGuard *StateGuard `json:"stateGuard,omitempty"`
-	// Audience says that the rows of an @audience table may be public, or
-	// add their own lists to what they inherit (#1360): on Postgres its
-	// trigger holds it, and on SQLite its insert's and its update's. Nil on
-	// a table with neither, and on every other trigger.
+	// Audience says whether the rows of an @audience table may be public,
+	// or be opened by a link (#1360). On SQLite its insert's trigger and its
+	// update's always hold it, since a plan places them by a rule of their
+	// own (placeAudience); on Postgres its trigger holds it on a table with
+	// one of the two. Nil on every other trigger.
 	Audience *AudienceOpening `json:"audience,omitempty"`
 }
 
 // AudienceOpening is what the options public and links of an @audience
-// table make of its rows (#1360). A plan that turns one on or takes public
-// off tells whose access changes (audienceHazards).
+// table make of its rows (#1360). A plan that turns one on or off tells
+// whose access changes (audienceHazards).
 type AudienceOpening struct {
 	Public bool `json:"public,omitempty"`
 	Links  bool `json:"links,omitempty"`
@@ -537,12 +538,12 @@ type AudienceOpening struct {
 	Lists []string `json:"lists"`
 }
 
-// modelAudience is the AudienceOpening of an audience trigger, nil for a
-// table with neither option.
+// members is whether everyone is ir.MembersPrincipal on the table, as
+// ir.AudienceDef.Members says.
+func (a AudienceOpening) members() bool { return a.Public || a.Links }
+
+// modelAudience is the AudienceOpening of an audience trigger.
 func modelAudience(t sqlgen.AudienceTrigger) *AudienceOpening {
-	if !t.Public && !t.Links {
-		return nil
-	}
 	a := &AudienceOpening{Public: t.Public, Links: t.Links, Inherits: t.Parent != "", Key: sqlutil.Unquote(t.Key), Lists: []string{sqlutil.Unquote(t.Named)}}
 	for _, level := range t.Levels {
 		a.Lists = append(a.Lists, sqlutil.Unquote(level.Named))

@@ -68,7 +68,9 @@ type ErasureTable struct {
 }
 
 // ErasureHop is a hop from a row to its parent: the column of the row that
-// holds the parent's key, and the parent's table and key column.
+// holds the parent's key, and the parent's table and key column. For a hop
+// whose row names its parent another way (ir.ErasureHop.ParentField),
+// ParentKeyColumn is the column it names it by: each store joins the two.
 type ErasureHop struct {
 	Column          string
 	ParentTable     string
@@ -170,10 +172,18 @@ func erasureTable(db *ir.Schema, node *ir.ErasureNode) (ErasureTable, bool, erro
 			}
 			return ErasureTable{}, false, fmt.Errorf("%s has no column that names its %s", child.Name, hop.Table)
 		}
+		by := KeyColumnOf(parent)
+		if hop.ParentField != "" {
+			f := FieldNamed(parent, hop.ParentField)
+			if f == nil {
+				return ErasureTable{}, false, fmt.Errorf("%s has no field %s, by which %s names it", parent.Name, hop.ParentField, child.Name)
+			}
+			by = ColumnNameIn(db, f)
+		}
 		out.Path = append(out.Path, ErasureHop{
 			Column:          column,
 			ParentTable:     erasedTableName(parent),
-			ParentKeyColumn: KeyColumnOf(parent),
+			ParentKeyColumn: by,
 		})
 		child = parent
 	}

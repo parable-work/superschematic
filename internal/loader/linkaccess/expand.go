@@ -8,8 +8,9 @@
 // generated one over a table whose @audience has links that changes no row:
 //
 //   - a read, a list and an export of a @tableOperation;
-//   - an operation of a row's behavior whose level on the table is read or
-//     comment, and a batch of one;
+//   - an operation of a row's behavior that behaviorOperations lists and
+//     whose level on the table is read or comment, a behavior's view of the
+//     row, and a batch of one;
 //   - a read of a row's references, backlinks and files.
 //
 // It leaves out what a link can never pass, so such a request learns at the
@@ -28,6 +29,25 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
+
+// behaviorOperations are the operations of the behaviors a link alone may
+// run, by behavior: those that read the row, and those that add to it
+// something nobody need take back. Every other one is closed, one a behavior
+// gains later or a project's own behavior declares among them, until it is
+// named here.
+//
+// Everyone who holds a link is one caller, the link. So an operation that
+// asks who wrote a message, or keeps something for the caller, cannot tell
+// them apart: one of them could edit or delete another's comment, resolve
+// another's thread or take back another's reaction, and all would share one
+// read marker and follow a thread for nobody. Those need a person, as do
+// moderating and pinning for everyone, and proposing a change.
+var behaviorOperations = map[string][]string{
+	"Collaborative": {"draft", "listHistory", "readDocument", "readDraft"},
+	"Comments":      {"getMessage", "listEdits", "listMessages", "listPinned", "listReactions", "post", "react"},
+	"Revisions":     {"getRevision", "listProposals", "listRevisions"},
+	"Tree":          {"ancestors", "subtree"},
+}
 
 // Expand marks api's operations. db is the API's database, nil for an API
 // without one, whose tables then open nothing. It may run again on its own
@@ -92,9 +112,7 @@ func open(api *ir.Schema, set *ir.OperationSet, op *ir.FieldDef, db *ir.Schema, 
 				return false
 			}
 			i := slices.IndexFunc(declared.Operations, func(o registry.BehaviorOperation) bool { return o.Name == bo.Operation })
-			// One that makes rows of the table (Tree's copy) needs a person
-			// to make them, whatever its level.
-			if i < 0 || declared.Operations[i].Creates {
+			if i < 0 || !slices.Contains(behaviorOperations[ref.Name], bo.Operation) {
 				return false
 			}
 			level := behaviorlayout.OperationLevel(td, ref, declared.Operations[i])

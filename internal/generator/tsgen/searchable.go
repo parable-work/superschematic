@@ -66,10 +66,11 @@ type ormSearchable struct {
 type ormSearchAudience struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
-	// Public is the table's @audience's, and Links whether it names the
-	// share links (#1360).
-	Public bool `json:"public,omitempty"`
-	Links  bool `json:"links,omitempty"`
+	// Members, Public and Links are the table's (sqlutil.AudienceModel,
+	// #1360).
+	Members bool `json:"members,omitempty"`
+	Public  bool `json:"public,omitempty"`
+	Links   bool `json:"links,omitempty"`
 }
 
 // ormSearchIndexAudience is how a search compares the index's copied
@@ -167,7 +168,7 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 		out.DeletedAt = c.Quoted
 	}
 	if td.Audience != nil {
-		a := &ormSearchAudience{Public: td.Audience.Public, Links: td.Audience.Links != ""}
+		a := &ormSearchAudience{Members: td.Audience.Members(), Public: td.Audience.Public, Links: td.Audience.Links != ""}
 		if a.Effective, err = quoted(td.Name, ir.EffectiveAudienceField); err != nil {
 			return "", err
 		}

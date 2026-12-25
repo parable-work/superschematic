@@ -72,6 +72,10 @@ pub struct ReferenceTarget {
     pub owner: Option<String>,
     #[serde(default)]
     pub restricted: Option<String>,
+    /// Whether [`crate::share::MEMBERS_PRINCIPAL`] among `restricted`'s ids is
+    /// everyone (#1360).
+    #[serde(default)]
+    pub members: bool,
     /// Whether the table's rows may be public, a null `restricted` (#1360).
     #[serde(default)]
     pub public: bool,

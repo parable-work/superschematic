@@ -263,6 +263,12 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 			if childTable == nil {
 				continue
 			}
+			if node.Reason == ir.ErasureViaMentions && node.Path[0].Field == ir.MentionPersonField {
+				// Somebody else's document mentions the person (#1348): a
+				// fence there would refuse their page. What a write adds
+				// while the person is fenced the verification finds.
+				continue
+			}
 			hop := node.Path[0]
 			var fkCol *Column
 			if hop.Tenant {

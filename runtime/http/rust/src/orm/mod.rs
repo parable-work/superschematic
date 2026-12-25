@@ -775,9 +775,11 @@ pub struct Audience {
     /// A projection's probe of its source's rows.
     #[serde(default)]
     pub probe: Option<String>,
-    /// Whether the table's rows may be public (#1360): a null `effective`
-    /// is then the public, and [`crate::share::MEMBERS_PRINCIPAL`] among its ids
-    /// is everyone.
+    /// Whether [`crate::share::MEMBERS_PRINCIPAL`] among `effective`'s ids is
+    /// everyone, as on a table with `public` or `links` (#1360).
+    #[serde(default)]
+    pub members: bool,
+    /// Whether the table's rows may be public, a null `effective` (#1360).
     #[serde(default)]
     pub public: bool,
     /// Whether a share link may open a row of the table (#1360).

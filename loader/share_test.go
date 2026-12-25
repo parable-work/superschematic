@@ -150,11 +150,10 @@ func TestPlBuildOpenToLinks(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"PageActions.commentsDeleteMessage", "PageActions.commentsEdit", "PageActions.commentsFollow", "PageActions.commentsGetMessage",
-		"PageActions.commentsListEdits", "PageActions.commentsListMessages", "PageActions.commentsListPinned", "PageActions.commentsListReactions",
-		"PageActions.commentsMarkRead", "PageActions.commentsPin", "PageActions.commentsPost", "PageActions.commentsPurge",
-		"PageActions.commentsReact", "PageActions.commentsReopen", "PageActions.commentsResolve", "PageActions.commentsUnpin",
-		"PageActions.commentsUnreact", "PageActions.commentsView", "PageActions.treeAncestors", "PageActions.treeSubtree",
+		"Notes.getNote", "Notes.listNotes",
+		"PageActions.commentsGetMessage", "PageActions.commentsListEdits", "PageActions.commentsListMessages", "PageActions.commentsListPinned",
+		"PageActions.commentsListReactions", "PageActions.commentsPost", "PageActions.commentsReact", "PageActions.commentsView",
+		"PageActions.treeAncestors", "PageActions.treeSubtree",
 		"PageFeatures.backlinks", "PageFeatures.references",
 		"Pages.countPages", "Pages.exportPages", "Pages.getPage", "Pages.listPages",
 	}
@@ -191,6 +190,10 @@ func TestPlBuildShareOperationsRefusals(t *testing.T) {
 		{"a table no link opens", func(_, db *ir.Schema, _, _ *ir.OperationSet) {
 			db.Types["Page"].Audience.Links = ""
 		}, "PageLinks: @shareLinkOperations names Page, which no link opens"},
+		{"an invitation to a row whose lists everyone's audience hides", func(_, db *ir.Schema, _, _ *ir.OperationSet) {
+			audience := db.Types["Page"].Audience
+			audience.Links, audience.Public, audience.InheritFrom = "", false, ""
+		}, "PageInvitations: @invitationOperations names Page, whose rows that are for everyone keep no list of whom they name, so a guest invited to one would see nothing: give its @audience links, or public: true"},
 		{"an invitation to a row that ignores its lists", func(_, db *ir.Schema, _, _ *ir.OperationSet) {
 			db.Types["Page"].Audience.Links = ""
 		}, "a row of which that inherits its audience ignores its own lists, so an invitation to one would open nothing"},
@@ -215,10 +218,10 @@ func TestPlBuildShareOperationsRefusals(t *testing.T) {
 			api, db := plBuildAPI(t)
 			var links, invitations *ir.OperationSet
 			for _, set := range api.OperationSets {
-				if set.IsShareLinkOperations() {
+				switch set.Name {
+				case "PageLinks":
 					links = set
-				}
-				if set.IsInvitationOperations() {
+				case "PageInvitations":
 					invitations = set
 				}
 			}

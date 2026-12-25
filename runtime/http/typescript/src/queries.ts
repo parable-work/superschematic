@@ -43,7 +43,8 @@ export interface QueryAudienceDefinition {
   readonly effective: string;
   readonly agents: string;
   readonly probe?: string;
-  /** Whether the table's rows may be public, a null effective, and a share link may open one (#1360). */
+  /** Whether MEMBERS_PRINCIPAL among effective's ids is everyone, the table's rows may be public, a null effective, and a share link may open one (#1360). */
+  readonly members?: boolean;
   readonly public?: boolean;
   readonly links?: boolean;
   readonly contains?: string;

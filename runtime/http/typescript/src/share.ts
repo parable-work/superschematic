@@ -6,9 +6,9 @@
 
 /**
  * The reserved principal id that stands, in a resolved audience of a table
- * whose rows may be public, for every signed-in caller who is no guest. Such
- * a caller has it among its ids where it reads a table whose definition says
- * public, and nowhere else.
+ * whose rows may be public or be opened by a link, for every signed-in caller
+ * who is no guest. Such a caller has it among its ids where it reads a table
+ * whose definition says members, and nowhere else.
  */
 export const MEMBERS_PRINCIPAL = '00000000-0000-8000-8000-000000000e01';
 
@@ -86,6 +86,8 @@ export interface ShareTargetDefinition {
   readonly audience: string;
   readonly everyone: string;
   readonly owner: string;
+  /** Whether MEMBERS_PRINCIPAL in a resolved column is everyone, as on a table with public or links. */
+  readonly members?: boolean;
   /** What the table's @audience takes: public rows, share links, and the audience of the row above. */
   readonly public?: boolean;
   readonly links?: boolean;

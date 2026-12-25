@@ -62,9 +62,9 @@ type LinksColumns struct {
 }
 
 // Invitations is the @invitations table. Targets are the types an address
-// may be invited to a row of: those whose rows keep lists by level, and, for
-// a type whose rows inherit an audience, only one that names the links,
-// beside whose inherited audience a row's own lists count.
+// may be invited to a row of (ir.AudienceDef.Invites): those whose rows keep
+// lists by level that count beside everyone and beside an audience a row
+// inherits.
 type Invitations struct {
 	Type    string             `json:"type"`
 	Table   string             `json:"table"`
@@ -107,7 +107,9 @@ type Target struct {
 	Owner    string `json:"owner"`
 	// Public, Links and Inherits are what the table's @audience takes: a
 	// row may be public, a link may open one, and one may take the audience
-	// of the row it is under.
+	// of the row it is under. Members is a table with public or links, where
+	// ir.MembersPrincipal in a resolved column is everyone.
+	Members  bool `json:"members,omitempty"`
 	Public   bool `json:"public,omitempty"`
 	Links    bool `json:"links,omitempty"`
 	Inherits bool `json:"inherits,omitempty"`
@@ -187,7 +189,7 @@ func Of(schema *ir.Schema) (*Descriptor, error) {
 			},
 		}
 		for _, td := range schema.AudienceTables() {
-			if len(td.Audience.Levels) > 0 && (td.Audience.InheritFrom == "" || td.Audience.Links != "") {
+			if td.Audience.Invites() {
 				d.Invitations.Targets = append(d.Invitations.Targets, target(td))
 			}
 		}
@@ -261,7 +263,7 @@ func (c *columns) target(td *ir.TypeDef) Target {
 		Table: sqlutil.TableName(td), Key: sqlutil.KeyColumnOf(td), Tenant: c.tenant(td),
 		DeletedAt: c.optional(td, sqlutil.AuditDeletedAt), UpdatedAt: c.optional(td, sqlutil.AuditUpdatedAt),
 		Audience: column(ir.AudienceField), Everyone: column(ir.AudienceEveryoneField), Owner: c.optional(td, owner),
-		Public: a.Public, Links: a.Links != "", Inherits: a.InheritFrom != "", Permission: a.SharePermission,
+		Members: a.Members(), Public: a.Public, Links: a.Links != "", Inherits: a.InheritFrom != "", Permission: a.SharePermission,
 	}
 	if t.Owner == "" && len(owner) > 2 && owner[len(owner)-2:] == "Id" {
 		// A relation, named as its key is written.

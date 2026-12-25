@@ -13,9 +13,9 @@ import (
 )
 
 // MembersPrincipal is the reserved principal id that stands, in a resolved
-// audience of a table whose rows may be public, for every signed-in caller
-// who is no guest. Such a caller has it among its ids where it reads a table
-// whose definition says public, and nowhere else.
+// audience of a table whose rows may be public or be opened by a link, for
+// every signed-in caller who is no guest. Such a caller has it among its ids
+// where it reads a table whose definition says members, and nowhere else.
 const MembersPrincipal = "00000000-0000-8000-8000-000000000e01"
 
 // Header is the request header a share link's token travels in, and
@@ -150,6 +150,7 @@ type Target struct {
 	Audience   string  `json:"audience"`
 	Everyone   string  `json:"everyone"`
 	Owner      string  `json:"owner"`
+	Members    bool    `json:"members,omitempty"`
 	Public     bool    `json:"public,omitempty"`
 	Links      bool    `json:"links,omitempty"`
 	Inherits   bool    `json:"inherits,omitempty"`

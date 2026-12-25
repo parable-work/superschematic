@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The reserved principal id that stands, in a resolved audience of a table
-/// whose rows may be public, for every signed-in caller who is no guest.
-/// Such a caller has it among its ids where it reads a table whose
-/// definition says `public`, and nowhere else.
+/// whose rows may be public or be opened by a link, for every signed-in
+/// caller who is no guest. Such a caller has it among its ids where it reads
+/// a table whose definition says `members`, and nowhere else.
 pub const MEMBERS_PRINCIPAL: &str = "00000000-0000-8000-8000-000000000e01";
 
 /// The request header a share link's token travels in.
@@ -175,6 +175,10 @@ pub struct ShareTarget {
     pub everyone: String,
     /// The column of who owns the row.
     pub owner: String,
+    /// Whether [`MEMBERS_PRINCIPAL`] in a resolved column is everyone, as on
+    /// a table with `public` or `links`.
+    #[serde(default)]
+    pub members: bool,
     /// Whether a row may be public.
     #[serde(default)]
     pub public: bool,

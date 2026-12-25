@@ -100,7 +100,10 @@ type ReferenceTarget struct {
 	UUID       bool   `json:"uuid,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 	Restricted string `json:"restricted,omitempty"`
-	// Public is a table whose rows may be public, a null Restricted (#1360).
+	// Members is a table where share.MembersPrincipal in Restricted is
+	// everyone, and Public one whose rows may be public, a null Restricted
+	// (#1360).
+	Members      bool   `json:"members,omitempty"`
 	Public       bool   `json:"public,omitempty"`
 	TenantScoped bool   `json:"tenantScoped,omitempty"`
 	TenantColumn string `json:"tenantColumn,omitempty"`

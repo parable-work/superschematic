@@ -29,12 +29,14 @@ import (
 //     and on a named row the owner and the lists of the level and the later
 //     ones; private is the owner alone at each, and inherit the parent's
 //     column of the same level.
-//     On a table with public: true (#1360) a row may be public, which is
-//     null for read, and everyone is ir.MembersPrincipal beside the owner and
-//     the lists, up to the level audienceEveryone gives for both; a list or
-//     an owner that names that principal is refused. On one with links a row
-//     that inherits adds its own lists to its parent's at each level, a
-//     null staying null, and one with no parent to the owner.
+//     On a table with public or links (#1360) everyone is
+//     ir.MembersPrincipal beside the owner and the lists, up to the level
+//     audienceEveryone gives, so the principals a row names are there to
+//     find though everyone may see it; a list or an owner that names that
+//     principal is refused. With public: true a row may be public, which is
+//     null for read, the one null left, and as everyone above it. With links
+//     a row that inherits adds its own lists to its parent's at each level,
+//     a null staying null, and one with no parent to the owner.
 //   - AudienceCascade, on a table another inherits from, after each update
 //     that changes the row's resolved columns, updates each child row that
 //     inherits, so its own Audience trigger resolves it again from the
@@ -75,8 +77,8 @@ type AudienceTrigger struct {
 	Levels   []AudienceLevel
 
 	// Public is whether a row may be public (#1360), so that a null means
-	// anyone and everyone names ir.MembersPrincipal. Links is whether a row
-	// that inherits adds its own lists to its parent's.
+	// anyone. Links is whether a row that inherits adds its own lists to its
+	// parent's. With either, everyone is ir.MembersPrincipal (members).
 	Public, Links bool
 
 	// Parent is the table inheritFrom names, with its key's quoted column,
@@ -358,7 +360,7 @@ func (t AudienceTrigger) FunctionSQL() string {
 			t.Everyone, t.Everyone, literals(t.levelNames()), raiseFormat(t.Table), raiseFormat(sqlutil.Unquote(t.Everyone)), raiseFormat(strings.Join(t.levelNames(), ", ")), t.Everyone, using)
 	}
 	fmt.Fprintf(&b, "  own := array_remove(ARRAY[NEW.%s]::UUID[], NULL);\n", t.Owner)
-	if t.Public || t.Links {
+	if t.members() {
 		fmt.Fprintf(&b, "  -- The principal that stands for every signed-in caller is in no list (#1360).\n  IF %s = ANY (%s) THEN\n    RAISE EXCEPTION '%s'\n      %s\n  END IF;\n",
 			membersLiteral, t.namedFrom(0), raiseFormat(t.membersRefused()), using)
 	}
@@ -379,6 +381,8 @@ func (t AudienceTrigger) FunctionSQL() string {
 	fmt.Fprintf(&b, "  NEW.%s := CASE NEW.%s\n", t.Effective, t.Audience)
 	if t.Public {
 		b.WriteString("    -- Null is anyone, signed in or not (#1360).\n    WHEN 'public' THEN NULL\n")
+	}
+	if t.members() {
 		fmt.Fprintf(&b, "    WHEN 'everyone' THEN %s\n", t.membersFrom(0))
 	} else {
 		fmt.Fprintf(&b, "    WHEN 'everyone' THEN NULL\n")
@@ -396,8 +400,11 @@ func (t AudienceTrigger) FunctionSQL() string {
 		// Everyone holds the levels up to the one audienceEveryone gives.
 		fmt.Fprintf(&b, "  -- %s: whoever holds it, or a later level.\n  NEW.%s := CASE\n", level.Name, level.Effective)
 		open, everyone := []string{ir.AudienceEveryone}, "NULL"
+		if t.members() {
+			everyone = t.membersFrom(i + 1)
+		}
 		if t.Public {
-			open, everyone = append(open, ir.AudiencePublic), t.membersFrom(i+1)
+			open = append(open, ir.AudiencePublic)
 		}
 		listed, inherited := append(slices.Clone(open), ir.AudienceNamed), "parent_"+level.Name
 		if t.Links {
@@ -424,6 +431,10 @@ func (t AudienceTrigger) FunctionSQL() string {
 	tag := dollarQuote(body)
 	return fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS %s\n%s%s LANGUAGE plpgsql", sqlutil.QuoteIdentifier(t.FunctionName), tag, body, tag)
 }
+
+// members is whether everyone is ir.MembersPrincipal on the table, as
+// ir.AudienceDef.Members says (#1360).
+func (t AudienceTrigger) members() bool { return t.Public || t.Links }
 
 // membersLiteral is ir.MembersPrincipal as Postgres writes it.
 const membersLiteral = "'" + ir.MembersPrincipal + "'::UUID"
