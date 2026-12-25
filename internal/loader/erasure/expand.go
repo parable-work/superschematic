@@ -121,6 +121,7 @@ func requestFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required(ir.ErasureRequestLeaseGenerationField, int64Scalar, "Monotonic fencing generation incremented on each lease claim."), &zero),
 		fielddef.Optional(ir.ErasureRequestLeaseExpiresAtField, dateTimeScalar, "When the executor lease expires."),
 		fielddef.Optional(ir.ErasureRequestDiagnosticField, "string", "Last diagnostic or retry detail recorded by the executor."),
+		fielddef.Optional(ir.ErasureRequestFenceWritersField, "string", "The transactions that were writing the root when it was fenced and are still open; the drain waits for them."),
 		fielddef.WithDefault(fielddef.Required(ir.ErasureRequestCreatedAtField, dateTimeScalar, "When the request was created."), fielddef.Now()),
 		fielddef.WithDefault(fielddef.Required(ir.ErasureRequestUpdatedAtField, dateTimeScalar, "When the request was last updated."), fielddef.Now()),
 		fielddef.Optional(ir.ErasureRequestAbortedAtField, dateTimeScalar, "When the request was aborted."),

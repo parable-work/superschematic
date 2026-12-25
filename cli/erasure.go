@@ -196,7 +196,7 @@ func newErasureApproveCmd(flags *erasureFlags) *cobra.Command {
 	var digest string
 	cmd := &cobra.Command{
 		Use:   "approve <request-id> --digest <sha256-hex>",
-		Short: "Approve an inventoried erasure request bound strictly to its inventoryDigest",
+		Short: "Approve the inventory of an erasure request, bound strictly to its inventoryDigest",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(digest) == "" {

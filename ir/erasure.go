@@ -213,6 +213,7 @@ const (
 	ErasureRequestLeaseGenerationField = "leaseGeneration"
 	ErasureRequestLeaseExpiresAtField  = "leaseExpiresAt"
 	ErasureRequestDiagnosticField      = "diagnostic"
+	ErasureRequestFenceWritersField    = "fenceWriters"
 	ErasureRequestCreatedAtField       = "createdAt"
 	ErasureRequestUpdatedAtField       = "updatedAt"
 	ErasureRequestAbortedAtField       = "abortedAt"

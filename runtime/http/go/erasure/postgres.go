@@ -299,8 +299,7 @@ func (s *PostgresStore) ClaimWorkLease(ctx context.Context, requestID, holder st
 	q := fmt.Sprintf(`UPDATE %s
 		SET lease_holder = $1,
 		    lease_generation = lease_generation + 1,
-		    lease_expires_at = $2,
-		    updated_at = $3
+		    lease_expires_at = $2
 		WHERE id = $4
 		  AND (lease_expires_at IS NULL OR lease_expires_at <= $3 OR lease_holder = $1)
 		RETURNING lease_generation`, s.requests)
@@ -360,16 +359,106 @@ func (s *PostgresStore) WriteManifestChunks(ctx context.Context, lease WorkLease
 	if gen != lease.Generation {
 		return ErrWorkLeaseLost
 	}
+	if err := s.insertChunks(ctx, tx, lease, chunks, " ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func (s *PostgresStore) insertChunks(ctx context.Context, tx *sql.Tx, lease WorkLease, chunks []ManifestChunk, onConflict string) error {
 	insQ := fmt.Sprintf(`INSERT INTO %s (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
-		ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING`, s.manifests)
+		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)%s`, s.manifests, onConflict)
 	for _, ch := range chunks {
 		if _, err := tx.ExecContext(ctx, insQ, ch.ID, lease.RequestID, ch.StoreKind, ch.ChunkSeq, string(ch.Payload), ch.ChunkDigest, ch.CreatedAt); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
+}
+
+func (s *PostgresStore) AmendManifest(ctx context.Context, lease WorkLease, stage string, chunks []ManifestChunk, digest, diagnostic string) (Request, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Request{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// The update comes first: it holds the request's row, so no executor
+	// purges under the approval this takes back.
+	q := fmt.Sprintf(`UPDATE %s
+		SET inventory_digest = $1, approved_by = NULL, approved_at = NULL, diagnostic = $2, updated_at = $3
+		WHERE id = $4 AND stage = $5 AND lease_generation = $6`, s.requests)
+	res, err := tx.ExecContext(ctx, q, digest, diagnostic, s.now(), lease.RequestID, stage, lease.Generation)
+	if err != nil {
+		return Request{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Request{}, err
+	} else if n == 0 {
+		return Request{}, ErrWorkLeaseLost
+	}
+	if err := s.insertChunks(ctx, tx, lease, chunks, ""); err != nil {
+		return Request{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Request{}, err
+	}
+	return s.GetRequest(ctx, lease.RequestID)
+}
+
+func (s *PostgresStore) AwaitFenceWriters(ctx context.Context, lease WorkLease, tables []string) (int64, error) {
+	var recorded sql.NullString
+	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT fence_writers FROM %s WHERE id = $1`, s.requests), lease.RequestID).Scan(&recorded); err != nil {
+		return 0, err
+	}
+	open := map[string]bool{}
+	if recorded.Valid {
+		for _, writer := range strings.Fields(recorded.String) {
+			open[writer] = true
+		}
+		if len(open) == 0 {
+			return 0, nil
+		}
+	}
+	// A transaction holds the lock its first write of a table takes until it
+	// ends, and takes it before the snapshot its fence check reads: every
+	// write that passed the fence and has not committed is among these.
+	names := make([]string, 0, len(tables))
+	for _, table := range tables {
+		name, err := quoteSQLIdent(table)
+		if err != nil {
+			return 0, err
+		}
+		names = append(names, name)
+	}
+	holders, err := queryKeys(ctx, s.db, `SELECT DISTINCT virtualtransaction FROM pg_locks
+		WHERE locktype = 'relation' AND granted
+		  AND mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')
+		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		  AND relation IN (SELECT to_regclass(name) FROM unnest($1::text[]) AS name)`, names)
+	if err != nil {
+		return 0, err
+	}
+	writers := holders
+	if recorded.Valid {
+		writers = nil
+		for _, holder := range holders {
+			if open[holder] {
+				writers = append(writers, holder)
+			}
+		}
+	}
+	res, err := s.db.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET fence_writers = $1 WHERE id = $2 AND lease_generation = $3`, s.requests),
+		strings.Join(writers, " "), lease.RequestID, lease.Generation)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		return 0, ErrWorkLeaseLost
+	}
+	return int64(len(writers)), nil
 }
 
 func (s *PostgresStore) ListManifestChunks(ctx context.Context, requestID string) ([]ManifestChunk, error) {
@@ -443,14 +532,24 @@ func (s *PostgresStore) ApproveRequest(ctx context.Context, requestID, inventory
 	if req.Stage == StageApproved {
 		return req, nil
 	}
-	if req.Stage != StageInventoried {
+	next, diagnostic := StageApproved, req.Diagnostic
+	switch req.Stage {
+	case StageInventoried:
+	case StageFenced, StagePurging, StageVerifying:
+		// The manifest was amended after the fence: the request goes on in
+		// the stage it stopped in.
+		if req.ApprovedAt != nil {
+			return Request{}, ErrConflict
+		}
+		next, diagnostic = req.Stage, nil
+	default:
 		return Request{}, ErrConflict
 	}
 	now := s.now()
 	q := fmt.Sprintf(`UPDATE %s
-		SET stage = $1, approved_by = $2, approved_at = $3, updated_at = $3
-		WHERE id = $4 AND stage = $5 AND inventory_digest = $6`, s.requests)
-	res, err := s.db.ExecContext(ctx, q, StageApproved, approvedBy, now, requestID, StageInventoried, inventoryDigest)
+		SET stage = $1, approved_by = $2, approved_at = $3, updated_at = $3, diagnostic = $7
+		WHERE id = $4 AND stage = $5 AND inventory_digest = $6 AND approved_at IS NULL`, s.requests)
+	res, err := s.db.ExecContext(ctx, q, next, approvedBy, now, requestID, req.Stage, inventoryDigest, diagnostic)
 	if err != nil {
 		return Request{}, err
 	}
@@ -496,7 +595,7 @@ func (s *PostgresStore) AbortRequest(ctx context.Context, requestID string) (Req
 }
 
 func (s *PostgresStore) SnapshotTableKeys(ctx context.Context, table TablePlan, rootID string) ([]string, error) {
-	query, err := buildPathSelectQuery(table, false)
+	query, err := buildPathSelectQuery(table)
 	if err != nil {
 		return nil, err
 	}
@@ -509,48 +608,34 @@ func (s *PostgresStore) SnapshotTableKeys(ctx context.Context, table TablePlan, 
 	if _, err := tx.ExecContext(ctx, `SET LOCAL app.tenant_bypass = 'on'`); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, query, rootID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var keys []string
-	for rows.Next() {
-		var pk string
-		if err := rows.Scan(&pk); err != nil {
-			return nil, err
-		}
-		keys = append(keys, pk)
-	}
-	return keys, rows.Err()
+	return queryKeys(ctx, tx, query, rootID)
 }
 
-func (s *PostgresStore) PurgeDBChunk(ctx context.Context, payload DBChunkPayload, referenceTables []string) error {
+func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payload DBChunkPayload, referenceTables []string, children []TablePlan) ([]LateRows, error) {
 	if len(payload.Keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	tbl, err := quoteSQLIdent(payload.TableName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pkCol, err := quoteSQLIdent(defaultString(payload.PKColumn, "id"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	// Bypass both tenant RLS and erasure fence triggers for the executor's purge tx.
 	if _, err := tx.ExecContext(ctx, `SET LOCAL app.tenant_bypass = 'on'`); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `SET LOCAL app.erasure_bypass = 'on'`); err != nil {
-		return err
+		return nil, err
 	}
 
 	if payload.Retain {
@@ -558,24 +643,31 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, payload DBChunkPayload
 		if payload.ClearColumn != "" {
 			c, err := quoteSQLIdent(payload.ClearColumn)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			sets = append(sets, c+" = NULL")
 		}
 		for _, col := range payload.AnonymizeCols {
 			c, err := quoteSQLIdent(col)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			sets = append(sets, c+" = NULL")
 		}
 		if len(sets) > 0 {
 			q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s::text = ANY($1::text[])`, tbl, strings.Join(sets, ", "), pkCol)
 			if _, err := tx.ExecContext(ctx, q, payload.Keys); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return tx.Commit()
+		return nil, tx.Commit()
+	}
+
+	// A row written since the listing still names one of these: found under
+	// their locks, which a new child's foreign key waits for.
+	late, err := s.lateChildren(ctx, tx, requestID, payload, tbl, pkCol, children)
+	if err != nil || len(late) > 0 {
+		return late, err
 	}
 
 	// Detach cycle FKs if needed.
@@ -584,13 +676,13 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, payload DBChunkPayload
 		for _, col := range payload.DetachCols {
 			c, err := quoteSQLIdent(col)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			sets = append(sets, c+" = NULL")
 		}
 		q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s::text = ANY($1::text[])`, tbl, strings.Join(sets, ", "), pkCol)
 		if _, err := tx.ExecContext(ctx, q, payload.Keys); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -598,18 +690,18 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, payload DBChunkPayload
 	for _, refTable := range referenceTables {
 		rt, err := quoteSQLIdent(refTable)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		q := fmt.Sprintf(`DELETE FROM %s WHERE target_table = $1 AND target_key = ANY($2::text[])`, rt)
 		if _, err := tx.ExecContext(ctx, q, payload.TypeName, payload.Keys); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	// Delete the rows themselves.
 	delQ := fmt.Sprintf(`DELETE FROM %s WHERE %s::text = ANY($1::text[])`, tbl, pkCol)
 	if _, err := tx.ExecContext(ctx, delQ, payload.Keys); err != nil {
-		return err
+		return nil, err
 	}
 
 	// If @versioned, purge the history images AFTER deleting the rows (since
@@ -621,35 +713,85 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, payload DBChunkPayload
 		}
 		ht, err := quoteSQLIdent(histName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		histQ := fmt.Sprintf(`DELETE FROM %s WHERE %s::text = ANY($1::text[])`, ht, pkCol)
 		if _, err := tx.ExecContext(ctx, histQ, payload.Keys); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return tx.Commit()
+	return nil, tx.Commit()
 }
 
-func (s *PostgresStore) CountRemainingTableRows(ctx context.Context, table TablePlan, rootID string) (int64, error) {
-	query, err := buildPathSelectQuery(table, true)
+// lateChildren locks payload's rows and returns the rows of children that name
+// one of them and that requestID's manifest does not list. What it lists is
+// gone by now, or the purge detaches it.
+func (s *PostgresStore) lateChildren(ctx context.Context, tx *sql.Tx, requestID string, payload DBChunkPayload, tbl, pkCol string, children []TablePlan) ([]LateRows, error) {
+	if len(children) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s WHERE %s::text = ANY($1::text[]) FOR UPDATE`, tbl, pkCol), payload.Keys); err != nil {
+		return nil, err
+	}
+	var late []LateRows
+	for _, child := range children {
+		if len(child.Path) == 0 {
+			continue
+		}
+		childTbl, err := quoteSQLIdent(child.TableName)
+		if err != nil {
+			return nil, err
+		}
+		childKey, err := quoteSQLIdent(defaultString(child.PKColumn, "id"))
+		if err != nil {
+			return nil, err
+		}
+		link, err := quoteSQLIdent(child.Path[0].Column)
+		if err != nil {
+			return nil, err
+		}
+		parentKey, err := quoteSQLIdent(defaultString(child.Path[0].ParentPKColumn, "id"))
+		if err != nil {
+			return nil, err
+		}
+		q := fmt.Sprintf(`SELECT c.%[1]s::text FROM %[2]s c JOIN %[3]s p ON c.%[4]s = p.%[5]s
+			WHERE p.%[6]s::text = ANY($1::text[]) AND NOT EXISTS (
+				SELECT 1 FROM %[7]s m WHERE m.request_id = $2 AND m.store_kind = 'db'
+				  AND m.payload->>'tableName' = $3 AND m.payload->'keys' @> to_jsonb(c.%[1]s::text))
+			ORDER BY 1`, childKey, childTbl, tbl, link, parentKey, pkCol, s.manifests)
+		keys, err := queryKeys(ctx, tx, q, payload.Keys, requestID, child.TableName)
+		if err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			late = append(late, LateRows{Table: child, Keys: keys})
+		}
+	}
+	return late, nil
+}
+
+// querier is what a *sql.DB and a *sql.Tx both do.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// queryKeys returns the one text column query selects.
+func queryKeys(ctx context.Context, db querier, query string, args ...any) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return 0, err
+	defer func() { _ = rows.Close() }()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SET LOCAL app.tenant_bypass = 'on'`); err != nil {
-		return 0, err
-	}
-	var count int64
-	if err := tx.QueryRowContext(ctx, query, rootID).Scan(&count); err != nil {
-		return 0, err
-	}
-	return count, nil
+	return keys, rows.Err()
 }
 
 // ListSearchDocs implements SearchPurger over the generated search_index table.
@@ -713,7 +855,7 @@ func (s *PostgresStore) DeleteSearchDocs(ctx context.Context, _ RootRef, docIDs 
 	return tx.Commit()
 }
 
-func buildPathSelectQuery(table TablePlan, countOnly bool) (string, error) {
+func buildPathSelectQuery(table TablePlan) (string, error) {
 	baseTbl, err := quoteSQLIdent(table.TableName)
 	if err != nil {
 		return "", err
@@ -723,9 +865,6 @@ func buildPathSelectQuery(table TablePlan, countOnly bool) (string, error) {
 		return "", err
 	}
 	sel := fmt.Sprintf("t0.%s::text", pkCol)
-	if countOnly {
-		sel = "COUNT(*)"
-	}
 	if len(table.Path) == 0 {
 		return fmt.Sprintf("SELECT %s FROM %s t0 WHERE t0.%s = $1", sel, baseTbl, pkCol), nil
 	}

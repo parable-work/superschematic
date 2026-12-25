@@ -64,12 +64,39 @@ type ErasureFenceTrigger struct {
 	// RootIDColumn is the column on Table holding the root's UUID (empty when IsServingLeases).
 	RootIDColumn       string
 	QuotedRootIDColumn string
+	// Via are the parents between Table and the root, nearest first, when
+	// Table is more than one hop from it: RootIDColumn then holds the key of
+	// the first, and the last one's Column the root's UUID.
+	Via []ErasureFenceHop
 	// IsServingLeases marks the trigger on @erasure("servingLeases"), which
 	// checks NEW.root_type and NEW.root_id whenever NEW.released_at IS NULL.
 	IsServingLeases bool
 
 	FunctionName string
 	TriggerName  string
+}
+
+// ErasureFenceHop is a parent an erasure fence reads to find a row's root:
+// its table, its key, and the column that names its own parent. All quoted.
+type ErasureFenceHop struct {
+	Table  string
+	Key    string
+	Column string
+}
+
+// rootIDSQL is the statement that sets v_root_id to the root of record, NEW
+// or OLD.
+func (e ErasureFenceTrigger) rootIDSQL(record string) string {
+	own := record + "." + e.QuotedRootIDColumn
+	if len(e.Via) == 0 {
+		return fmt.Sprintf("v_root_id := %s;", own)
+	}
+	var joins strings.Builder
+	for i, hop := range e.Via[1:] {
+		fmt.Fprintf(&joins, " JOIN %s t%d ON t%d.%s = t%d.%s", hop.Table, i+2, i+2, hop.Key, i+1, e.Via[i].Column)
+	}
+	return fmt.Sprintf("SELECT t%d.%s INTO v_root_id FROM %s t1%s WHERE t1.%s = %s;",
+		len(e.Via), e.Via[len(e.Via)-1].Column, e.Via[0].Table, joins.String(), e.Via[0].Key, own)
 }
 
 // Trigger is the Postgres trigger executing FunctionName.
@@ -104,9 +131,9 @@ END;
   v_root_id UUID;
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    v_root_id := OLD.%s;
+    %s
   ELSE
-    v_root_id := NEW.%s;
+    %s
   END IF;
   IF v_root_id IS NOT NULL AND %s(%s, v_root_id) THEN
     RAISE EXCEPTION 'root_fenced: %s %% is fenced for erasure', v_root_id
@@ -117,7 +144,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-`, e.QuotedRootIDColumn, e.QuotedRootIDColumn,
+`, e.rootIDSQL("OLD"), e.rootIDSQL("NEW"),
 			sqlutil.QuoteIdentifier(ErasureFenceHelperFunction),
 			sqlutil.QuoteLiteral(e.RootType),
 			raiseFormat(e.RootType),
@@ -129,8 +156,12 @@ END;
 }
 
 // SQLiteTriggers renders the SQLite BEFORE INSERT and BEFORE UPDATE triggers
-// enforcing the erasure fence on SQLite.
+// enforcing the erasure fence on SQLite. A table more than one hop from the
+// root has none there: no erasure runs on SQLite.
 func (e ErasureFenceTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger {
+	if len(e.Via) > 0 {
+		return nil
+	}
 	events := []struct {
 		suffix string
 		timing string
@@ -220,7 +251,8 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 		}
 	}
 
-	// 2. Fence triggers on each @erasureRoot and its direct single-hop children.
+	// 2. Fence triggers on each @erasureRoot and the tables it reaches whose
+	// rows the purge deletes.
 	seen := map[string]bool{}
 	for _, root := range schema.ErasureRoots() {
 		rootTable := tableByType[root.Name]
@@ -257,7 +289,7 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 			continue
 		}
 		for _, node := range root.ErasureRoot.Graph.Nodes {
-			if node.Table == root.Name || node.Retain || len(node.Path) != 1 {
+			if node.Table == root.Name || node.Retain || len(node.Path) == 0 {
 				continue
 			}
 			childTable := tableByType[node.Table]
@@ -270,23 +302,7 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 				// while the person is fenced the verification finds.
 				continue
 			}
-			hop := node.Path[0]
-			var fkCol *Column
-			if hop.Tenant {
-				for i := range childTable.Columns {
-					if childTable.Columns[i].Name == ir.TenantIDColumn {
-						fkCol = &childTable.Columns[i]
-						break
-					}
-				}
-			} else {
-				for i := range childTable.Columns {
-					if childTable.Columns[i].Origin == node.Table+"."+hop.Field {
-						fkCol = &childTable.Columns[i]
-						break
-					}
-				}
-			}
+			fkCol, via := erasureFencePath(tableByType, node)
 			if fkCol == nil {
 				continue
 			}
@@ -305,6 +321,7 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 				RootType:            root.Name,
 				RootIDColumn:        fkCol.Name,
 				QuotedRootIDColumn:  fkCol.QuotedName,
+				Via:                 via,
 				FunctionName:        fnName,
 				TriggerName:         boundedSQLName("trg_"+fnName, sqlutil.PostgresIdentifierLimit),
 			})
@@ -315,4 +332,39 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 		return strings.Compare(a.Table+"/"+a.TriggerName, b.Table+"/"+b.TriggerName)
 	})
 	return helper, triggers, nil
+}
+
+// erasureFencePath returns the column of node's table that names its parent,
+// and the parents from there to the root. Nil for a path a fence does not
+// follow: one whose row names its parent by something other than its key.
+func erasureFencePath(tableByType map[string]*Table, node *ir.ErasureNode) (*Column, []ErasureFenceHop) {
+	var first *Column
+	var via []ErasureFenceHop
+	name := node.Table
+	for i, hop := range node.Path {
+		table := tableByType[name]
+		if table == nil || hop.ParentField != "" {
+			return nil, nil
+		}
+		at := slices.IndexFunc(table.Columns, func(c Column) bool {
+			if hop.Tenant {
+				return c.Name == ir.TenantIDColumn
+			}
+			return c.Origin == name+"."+hop.Field
+		})
+		if at < 0 {
+			return nil, nil
+		}
+		if i == 0 {
+			first = &table.Columns[at]
+		} else {
+			key := slices.IndexFunc(table.Columns, func(c Column) bool { return c.IsPrimaryKey })
+			if key < 0 {
+				return nil, nil
+			}
+			via = append(via, ErasureFenceHop{Table: table.QuotedName, Key: table.Columns[key].QuotedName, Column: table.Columns[at].QuotedName})
+		}
+		name = hop.Table
+	}
+	return first, via
 }

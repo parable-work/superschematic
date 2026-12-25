@@ -288,6 +288,13 @@ type DBChunkPayload struct {
 	HistoryTable  string   `json:"historyTable,omitempty"`
 }
 
+// LateRows are rows of one table of a root that the request's manifest does
+// not list: written after it was frozen.
+type LateRows struct {
+	Table TablePlan
+	Keys  []string
+}
+
 // KeysChunkPayload is the JSON payload stored in "bucket", "search", and
 // "memoryStore" manifest chunks.
 type KeysChunkPayload struct {
@@ -328,11 +335,22 @@ type DeletionStore interface {
 	// GetRequest loads one request by ID, returning ErrNotFound when absent.
 	GetRequest(ctx context.Context, requestID string) (Request, error)
 	// ClaimWorkLease claims or reclaims a generation-fenced work lease on the
-	// request, returning ErrWorkLeaseLost if another live holder owns it.
+	// request, returning ErrWorkLeaseLost if another live holder owns it. It
+	// leaves the request's UpdatedAt, which the settle delay is measured from.
 	ClaimWorkLease(ctx context.Context, requestID, holder string, ttl time.Duration) (WorkLease, error)
 	// TransitionStage advances the request's stage guarded by lease generation
 	// and expected current stage.
 	TransitionStage(ctx context.Context, lease WorkLease, fromStage, toStage string, digest *string, diagnostic *string) (Request, error)
+	// AwaitFenceWriters returns how many transactions that were writing one
+	// of tables when the root was fenced are still open. Such a write passed
+	// the fence, and no snapshot shows it before it commits. The first call,
+	// after the fence committed, records which they are, so a later writer
+	// is not waited for.
+	AwaitFenceWriters(ctx context.Context, lease WorkLease, tables []string) (int64, error)
+	// AmendManifest adds chunks to the frozen manifest of a request in
+	// stage, binds the request to digest, and takes back its approval, all in
+	// one transaction.
+	AmendManifest(ctx context.Context, lease WorkLease, stage string, chunks []ManifestChunk, digest, diagnostic string) (Request, error)
 	// WriteManifestChunks persists frozen manifest chunks idempotently.
 	WriteManifestChunks(ctx context.Context, lease WorkLease, chunks []ManifestChunk) error
 	// ListManifestChunks returns all manifest chunks for requestID ordered by
@@ -344,7 +362,9 @@ type DeletionStore interface {
 	// its current stage.
 	RecordDiagnostic(ctx context.Context, lease WorkLease, diagnostic string) error
 	// ApproveRequest binds approval strictly to inventoryDigest and transitions
-	// inventoried -> approved. Returns ErrDigestMismatch on digest mismatch.
+	// inventoried -> approved. A request from fenced on whose manifest was
+	// amended is approved again in its stage. Returns ErrDigestMismatch on
+	// digest mismatch.
 	ApproveRequest(ctx context.Context, requestID, inventoryDigest string, approvedBy *string) (Request, error)
 	// AbortRequest transitions a request in submitted..fenced to aborted,
 	// releasing any fence. Returns ErrIrreversible from drained onward.
@@ -353,10 +373,11 @@ type DeletionStore interface {
 	SnapshotTableKeys(ctx context.Context, table TablePlan, rootID string) ([]string, error)
 	// PurgeDBChunk idempotently deletes (or anonymizes if Retain) the rows in
 	// payload, clearing @versioned history and @references pointing to them.
-	PurgeDBChunk(ctx context.Context, payload DBChunkPayload, referenceTables []string) error
-	// CountRemainingTableRows returns the count of non-retained rows still
-	// matching rootID in table (and its history table if versioned).
-	CountRemainingTableRows(ctx context.Context, table TablePlan, rootID string) (int64, error)
+	// It first locks the rows and looks for rows of children, the tables
+	// whose first hop is payload's table, that still name one of them and
+	// that requestID's manifest does not list. When there are any it changes
+	// nothing and returns them: a cascade would erase them unapproved.
+	PurgeDBChunk(ctx context.Context, requestID string, payload DBChunkPayload, referenceTables []string, children []TablePlan) ([]LateRows, error)
 }
 
 // ObjectPurger enumerates and batch-deletes Bucket objects for a root.
