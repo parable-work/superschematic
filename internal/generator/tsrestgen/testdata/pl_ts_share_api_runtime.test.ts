@@ -51,6 +51,8 @@ const callers = async (ctx: RequestContext): Promise<Principal | null> => {
   const [who, permissions = ''] = header.slice('Test '.length).split(':');
   if (who === 'bad') throw unauthorized('Invalid credential');
   const guest = who!.startsWith('guest=');
+  const [, kind, subject] = /^(agent|party|extension)=(.+)$/u.exec(who!) ?? [];
+  if (kind !== undefined) return { subject: subject!, kind: kind as Principal['kind'], ...(kind === 'agent' ? { actingFor: { kind: 'user', subject: OWNER } } : {}), permissions: permissions === '' ? [] : permissions.split(',') } as Principal;
   return { subject: guest ? who!.slice('guest='.length) : who!, kind: 'user', permissions: permissions === '' ? [] : permissions.split(','), ...(guest ? { guest: true } : {}) };
 };
 
@@ -524,6 +526,15 @@ describe(`the share operations on ${dialect}`, () => {
     for (const wrong of [`link_${'B'.repeat(43)}`, 'nonsense', (await linkTo(`note/${note.id}`, 'edit')).token]) {
       expect(await accept({ as: STRANGER }, { token: wrong })).toMatchObject({ status: 403, code: 'link_ended' });
     }
+    // Only a person accepts one, whatever its level, and nobody else learns whether a token opens anything.
+    const reading = (await linkTo(`page/${page.id}`, 'read')).token;
+    const untouched = await held(page.id);
+    for (const kind of ['agent', 'party', 'extension']) {
+      for (const given of [token, reading, 'nonsense']) {
+        expect(await accept({ as: `${kind}=${STRANGER}` }, { token: given })).toMatchObject({ status: 403, code: 'forbidden' });
+      }
+    }
+    expect(await held(page.id)).toEqual(untouched);
     for (const who of [STRANGER, `guest=${GUEST}`]) {
       const answer = await accept({ as: who });
       expect(answer.data).toEqual({ targetType: 'Page', targetId: page.id, level: 'edit' });
@@ -552,6 +563,7 @@ describe(`the share operations on ${dialect}`, () => {
       const path = `page/${page.id}`;
       const before = await linkTo(path, 'edit');
       const reading = await linkTo(path, 'read');
+      for (const email of ['before@example.test', 'later@example.test']) await ok('POST', `${path}/invitations`, owner, { email, level: 'edit' });
       const accept = (as: string, token: string) => said('POST', 'page/links/accept', { as }, { token });
       const reads = (who: Asks) => said('GET', `pages/${page.id}`, who);
       const old = { READER, COMMENTER, EDITOR };
@@ -559,10 +571,12 @@ describe(`the share operations on ${dialect}`, () => {
       const { _version: opened } = await held(page.id);
       await ok('PATCH', `pages/${page.id}`, owner, { audience: 'private' });
       const closed = await held(page.id);
-      for (const as of [STRANGER, READER, `guest=${GUEST}`, OWNER]) {
+      for (const as of [STRANGER, READER, `guest=${GUEST}`]) {
         expect(await accept(as, before.token)).toBe('403 link_ended');
         expect(await accept(as, reading.token)).toBe('403 link_ended');
       }
+      // The owner needs no link of their own, and accepting one opens nothing.
+      for (const { token } of [before, reading]) expect(await accept(OWNER, token)).toBe('200');
       expect(await held(page.id)).toEqual(closed);
       for (const as of [STRANGER, ...Object.values(old)]) expect(await reads({ as })).toBe('404 not_found');
       expect(await reads({ link: reading.token })).toBe('404 not_found');
@@ -577,8 +591,30 @@ describe(`the share operations on ${dialect}`, () => {
       expect(row._version - closed._version).toBeLessThanOrEqual(closed._version - opened);
       if (made && how !== 'edit') expect(await reads({ link: made.token })).toBe('200');
       for (const as of [STRANGER, ...Object.values(old)]) expect(await reads({ as })).toBe('404 not_found');
-      expect(await reads({ link: reading.token })).toBe('404 not_found');
+      // What was given before is revoked: the page opened again to one person opens to nobody else.
+      expect(await reads({ link: reading.token })).toBe('403 link_ended');
+      for (const { token } of [before, reading]) {
+        for (const as of [STRANGER, OWNER]) expect(await accept(as, token)).toBe('403 link_ended');
+      }
+      expect(await held(page.id)).toEqual(row);
+      const live = (rows: any[]) => rows.filter(each => !each.revokedAt);
+      expect(live(await ok('GET', `${path}/links`, owner)).map(each => each.id)).toEqual(made ? [made.link.id] : []);
+      const invitations = await ok('GET', `${path}/invitations`, owner);
+      expect(invitations.map((each: any) => each.email).sort()).toEqual(['before@example.test', 'later@example.test']);
+      expect(live(invitations).map(each => each.email)).toEqual(how === 'invite' ? ['later@example.test'] : []);
+      // Sharing it once more, now that it is open, revokes nothing.
+      const more = await linkTo(path, 'comment');
+      await ok('POST', `${path}/invitations`, owner, { email: 'more@example.test', level: 'read' });
+      expect(live(await ok('GET', `${path}/links`, owner))).toHaveLength(made ? 2 : 1);
+      expect(live(await ok('GET', `${path}/invitations`, owner))).toHaveLength(how === 'invite' ? 2 : 1);
+      expect(await reads({ link: more.token })).toBe('200');
     }
+    // The owner says who reads it by an update of their own, which revokes nothing.
+    const updated = await newPage('Opened by its owner', { audience: 'private' });
+    const kept = await linkTo(`page/${updated.id}`, 'edit');
+    await ok('PATCH', `pages/${updated.id}`, owner, { audience: 'private' });
+    await ok('PATCH', `pages/${updated.id}`, owner, { audience: 'named' });
+    expect(await said('POST', 'page/links/accept', { as: STRANGER }, { token: kept.token })).toBe('200');
     // A link revoked on a private page leaves its list, and the page private.
     const page = await newPage('Revoked while private', { audience: 'named', audienceNamed: [READER] });
     const { link } = await linkTo(`page/${page.id}`, 'read');
