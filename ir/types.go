@@ -366,6 +366,18 @@ type TypeDef struct {
 	Notifier          *NotifierDef          `json:"notifier,omitempty" yaml:"notifier,omitempty"`
 	ChannelIdentities *ChannelIdentitiesDef `json:"channelIdentities,omitempty" yaml:"channelIdentities,omitempty"`
 
+	// ShareLinks marks the DB class that is the table of share links, and
+	// Invitations the one of invitations (#1360); the loader fills their
+	// fields. Nil for every other type. See [ShareLinksDef] and
+	// [InvitationsDef].
+	ShareLinks  *ShareLinksDef  `json:"shareLinks,omitempty" yaml:"shareLinks,omitempty"`
+	Invitations *InvitationsDef `json:"invitations,omitempty" yaml:"invitations,omitempty"`
+
+	// Mentions is the @mentions declaration of a DB table with a RichText
+	// field (#1348): whom its documents mention is told, once. Nil for
+	// every other type. See [MentionsDef].
+	Mentions *MentionsDef `json:"mentions,omitempty" yaml:"mentions,omitempty"`
+
 	// Moderation marks a DB class that is one of the moderation system's
 	// structural tables (#931); the loader fills its fields and indexes.
 	// Nil for every other type. See [ModerationDef].
@@ -779,6 +791,18 @@ type FieldDef struct {
 	// the tenant database outside a tenant scope (#923).
 	PublicAllowTenantGlobalDB bool `json:"publicAllowTenantGlobalDb,omitempty" yaml:"publicAllowTenantGlobalDb,omitempty"`
 
+	// LinkAccess is @linkAccess() on a hand-written operation (#1360): a
+	// request that carries a share link and no other credential may reach
+	// it, as the link.
+	LinkAccess bool `json:"linkAccess,omitempty" yaml:"linkAccess,omitempty"`
+
+	// OpenToLinks reports whether such a request may reach the operation
+	// though it is no public route (#1360): one with LinkAccess, or one the
+	// loader added or serves over a table whose @audience has Links, that
+	// writes no row and needs no permission. The loader sets it; the data
+	// forms have no key for it. See [FieldDef.AdmitsLink].
+	OpenToLinks bool `json:"openToLinks,omitempty" yaml:"openToLinks,omitempty" jsonschema:"-"`
+
 	// Webhook marks an operation a third party calls, not the service's
 	// clients (@webhook): a provider such as Stripe or GitHub posts to it
 	// from its own servers. No SDK generates a method for it (D28). The
@@ -903,6 +927,14 @@ type FieldDef struct {
 	// Nil for every authored operation. The data forms have no key for it.
 	// See [AccessGrantsOperation].
 	AccessGrantsOperation *AccessGrantsOperation `json:"accessGrantsOperation,omitempty" yaml:"accessGrantsOperation,omitempty" jsonschema:"-"`
+
+	// ShareLinkOperation marks an operation the loader added for a
+	// @shareLinkOperations set, and InvitationOperation one it added for an
+	// @invitationOperations set (#1360): a server routes it to a generated
+	// handler. Nil for every authored operation. The data forms have no key
+	// for them. See [ShareLinkOperation] and [InvitationOperation].
+	ShareLinkOperation  *ShareLinkOperation  `json:"shareLinkOperation,omitempty" yaml:"shareLinkOperation,omitempty" jsonschema:"-"`
+	InvitationOperation *InvitationOperation `json:"invitationOperation,omitempty" yaml:"invitationOperation,omitempty" jsonschema:"-"`
 
 	// ErasureOperation marks an operation the loader added for an
 	// @erasureOperations set (#926): a server routes it to the runtime's

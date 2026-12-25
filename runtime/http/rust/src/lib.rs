@@ -145,6 +145,8 @@ pub mod agent_activity;
 // The words, LIKE patterns and case folding of a SearchQuery (D62).
 pub mod search;
 mod service_auth;
+// What a database says of its share links, invitations and mentions (#1360).
+pub mod share;
 // The cancellation a stack's job and worker stop on (D65).
 mod shutdown;
 mod sql_text;

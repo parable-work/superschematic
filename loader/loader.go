@@ -44,6 +44,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/importops"
 	"github.com/parable-work/superschematic/internal/loader/imports"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
+	"github.com/parable-work/superschematic/internal/loader/linkaccess"
 	"github.com/parable-work/superschematic/internal/loader/mcpevents"
 	"github.com/parable-work/superschematic/internal/loader/mcptasks"
 	"github.com/parable-work/superschematic/internal/loader/moderation"
@@ -55,6 +56,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	"github.com/parable-work/superschematic/internal/loader/search"
+	"github.com/parable-work/superschematic/internal/loader/shareops"
 	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	"github.com/parable-work/superschematic/internal/loader/triageops"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
@@ -637,6 +639,14 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 		}
 		if set.IsAccessGrantsOperations() {
 			why = "whose active grants its @accessGrantsOperations set lists"
+			required = true
+		}
+		if set.IsShareLinkOperations() {
+			why = "whose tables' share links its @shareLinkOperations sets serve"
+			required = true
+		}
+		if set.IsInvitationOperations() {
+			why = "whose tables' invitations its @invitationOperations sets serve"
 			required = true
 		}
 		if set.IsErasureOperations() {
@@ -1299,6 +1309,22 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
+	// A table's share links and its invitations join their
+	// @shareLinkOperations and @invitationOperations sets the same way
+	// (#1360), with the types they take and return.
+	if err := verify.CheckShareOperations(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else {
+		added, err := shareops.Expand(schema, vin.Database, reg)
+		if err != nil {
+			return nil, err
+		}
+		if len(added) > 0 {
+			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// Cross-store erasure routes join their @erasureOperations sets (#926).
 	if err := verify.CheckErasureOperations(schema, vin).Err(); err != nil {
 		refused = append(refused, err)
@@ -1506,6 +1532,9 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			return nil, err
 		}
 	}
+	// Which operations a share link alone may reach (#1360), once every set
+	// holds its operations and the pass filled what each does to its table.
+	linkaccess.Expand(schema, vin.Database, reg)
 	// Every MemoryStore schema holds the core's reserved declarations, the
 	// shared rate limit's (D75).
 	schema.AddReservedMemoryStoreDeclarations()

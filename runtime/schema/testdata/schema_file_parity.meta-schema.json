@@ -291,6 +291,10 @@
           },
           "type": "array"
         },
+        "links": {
+          "default": "",
+          "type": "string"
+        },
         "operationLevels": {
           "additionalProperties": {
             "type": "string"
@@ -301,6 +305,10 @@
         "owner": {
           "default": "",
           "type": "string"
+        },
+        "public": {
+          "default": false,
+          "type": "boolean"
         },
         "queue": {
           "default": "",
@@ -7213,6 +7221,10 @@
           "default": false,
           "type": "boolean"
         },
+        "linkAccess": {
+          "default": false,
+          "type": "boolean"
+        },
         "manualRouteRegistration": {
           "default": false,
           "type": "boolean"
@@ -7951,6 +7963,27 @@
       ],
       "type": "object"
     },
+    "InvitationOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "InvitationsDef": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
     "Job": {
       "additionalProperties": false,
       "properties": {
@@ -8211,6 +8244,22 @@
       "required": [
         "name",
         "type"
+      ],
+      "type": "object"
+    },
+    "MentionsDef": {
+      "additionalProperties": false,
+      "properties": {
+        "people": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "people",
+        "queue"
       ],
       "type": "object"
     },
@@ -8690,6 +8739,9 @@
         "importer": {
           "$ref": "#/$defs/ImporterConfig"
         },
+        "invitationOperations": {
+          "$ref": "#/$defs/InvitationOperationsConfig"
+        },
         "mcp": {
           "$ref": "#/$defs/OperationSetMCP"
         },
@@ -8731,6 +8783,9 @@
         },
         "serviceCallers": {
           "$ref": "#/$defs/ServiceCallers"
+        },
+        "shareLinkOperations": {
+          "$ref": "#/$defs/ShareLinkOperationsConfig"
         },
         "triageOperations": {
           "$ref": "#/$defs/TriageOperationsConfig"
@@ -8806,6 +8861,9 @@
         "importer": {
           "$ref": "#/$defs/ImporterConfig"
         },
+        "invitationOperations": {
+          "$ref": "#/$defs/InvitationOperationsConfig"
+        },
         "kind": {
           "const": "OperationSet"
         },
@@ -8850,6 +8908,9 @@
         },
         "serviceCallers": {
           "$ref": "#/$defs/ServiceCallers"
+        },
+        "shareLinkOperations": {
+          "$ref": "#/$defs/ShareLinkOperationsConfig"
         },
         "triageOperations": {
           "$ref": "#/$defs/TriageOperationsConfig"
@@ -9942,6 +10003,27 @@
       ],
       "type": "object"
     },
+    "ShareLinkOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "ShareLinksDef": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
     "SourceRef": {
       "additionalProperties": false,
       "properties": {
@@ -10900,7 +10982,12 @@
     },
     "TenantMembersDef": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "guests": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "TraitConfigSchema": {
@@ -11116,6 +11203,9 @@
           },
           "type": "array"
         },
+        "invitations": {
+          "$ref": "#/$defs/InvitationsDef"
+        },
         "isTrait": {
           "default": false,
           "type": "boolean"
@@ -11133,6 +11223,9 @@
         },
         "mcpTasks": {
           "$ref": "#/$defs/MCPTasksDef"
+        },
+        "mentions": {
+          "$ref": "#/$defs/MentionsDef"
         },
         "mergeable": {
           "default": false,
@@ -11224,6 +11317,9 @@
         },
         "server": {
           "$ref": "#/$defs/ServerDecl"
+        },
+        "shareLinks": {
+          "$ref": "#/$defs/ShareLinksDef"
         },
         "source": {
           "$ref": "#/$defs/SourceRef"
@@ -11584,6 +11680,10 @@
         },
         "externalIdentity": {
           "$ref": "#/$defs/IdentityTableNaming"
+        },
+        "guest": {
+          "default": "",
+          "type": "string"
         },
         "login": {
           "type": "string"

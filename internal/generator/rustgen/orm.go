@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -334,6 +335,9 @@ type ormDefinition struct {
 	// (D154), in each dialect (#611).
 	References  *rustRowReferences `json:"references,omitempty"`
 	Attachments *rustAttachments   `json:"attachments,omitempty"`
+	// Share is the database's share descriptor (#1360), nil for one with
+	// no share links, no invitations and no @mentions.
+	Share *sharedesc.Descriptor `json:"share,omitempty"`
 	// EnvironmentSearch is the environment's search index held by a search
 	// database (#740); Postgres alone, omitted on SQLite.
 	EnvironmentSearch *rustEnvironmentSearch `json:"environmentSearch,omitempty"`
@@ -541,6 +545,11 @@ type ormAudience struct {
 	Effective string `json:"effective"`
 	Agents    string `json:"agents"`
 	Probe     string `json:"probe,omitempty"`
+	// Members, Public and Links are the table's (sqlutil.AudienceModel,
+	// #1360).
+	Members bool `json:"members,omitempty"`
+	Public  bool `json:"public,omitempty"`
+	Links   bool `json:"links,omitempty"`
 	// Resolve is the statement that resolves a batch of the table's rows
 	// that inherit from one parent, on a table whose @audience names a
 	// queue (#734): orm::resolve_audience runs it.
@@ -584,7 +593,7 @@ func ormAudienceOf(a *sqlutil.AudienceModel) *ormAudience {
 	if a == nil {
 		return nil
 	}
-	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
+	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Members: a.Members, Public: a.Public, Links: a.Links, Resolve: a.Resolve}
 	if a.Parent != nil {
 		audience.Parent = &ormAudienceParent{Member: a.Parent.Member, Type: a.Parent.Type}
 	}
@@ -1249,6 +1258,10 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	for _, t := range info.Tables {
 		repository[t.Type] = true
 	}
+	if postgres.Share, err = sharedesc.Of(schema); err != nil {
+		return nil, err
+	}
+	sqlite.Share = postgres.Share
 	if postgres.References, postgres.Attachments, err = rowFeaturesOf(schema, tables, repository); err != nil {
 		return nil, err
 	}

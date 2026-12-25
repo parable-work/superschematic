@@ -184,6 +184,8 @@ var symbolPackages = map[string]string{
 	"channelIdentities": "@superschematic/db", "references": "@superschematic/db", "attachments": "@superschematic/db",
 	"block":      "@superschematic/db",
 	"searchable": "@superschematic/db", "audience": "@superschematic/db", "accessGrants": "@superschematic/db",
+	"shareLinks": "@superschematic/db", "invitations": "@superschematic/db", "mentions": "@superschematic/db",
+	"tenant": "@superschematic/db", "tenantMembers": "@superschematic/db", "tenantScoped": "@superschematic/db", "tenantGlobal": "@superschematic/db",
 	"accessLog": "@superschematic/db", "team": "@superschematic/db", "teamMembers": "@superschematic/db", "party": "@superschematic/db", "conversations": "@superschematic/db", "runRequests": "@superschematic/db",
 	"projection": "@superschematic/db", "join": "@superschematic/db", "query": "@superschematic/db", "column": "@superschematic/db", "table": "@superschematic/db",
 	"versionGraph": "@superschematic/db", "graphMember": "@superschematic/db", "conflictUnit": "@superschematic/db",
@@ -202,6 +204,7 @@ var symbolPackages = map[string]string{
 	"RefersTo": "@superschematic/api", "SearchQuery": "@superschematic/api", "SortBy": "@superschematic/api", "FilterBy": "@superschematic/api",
 	"FileUpload": "@superschematic/api", "FileDownload": "@superschematic/api",
 	"mcp": "@superschematic/api", "userSessions": "@superschematic/api", "userAdministration": "@superschematic/api", "behaviorOperations": "@superschematic/api", "graphOperations": "@superschematic/api", "rowFeatureOperations": "@superschematic/api", "triageOperations": "@superschematic/api", "accessGrantsOperations": "@superschematic/api",
+	"shareLinkOperations": "@superschematic/api", "invitationOperations": "@superschematic/api", "linkAccess": "@superschematic/api",
 	"job": "@superschematic/api", "worker": "@superschematic/api", "behaviorWorker": "@superschematic/api", "deriver": "@superschematic/api", "app": "@superschematic/api",
 	"paginated": "@superschematic/api", "tableOperation": "@superschematic/api", "idempotent": "@superschematic/api", "autonomy": "@superschematic/api", "subscribable": "@superschematic/api",
 	// @superschematic/schema-config

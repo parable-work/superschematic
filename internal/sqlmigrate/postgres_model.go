@@ -213,6 +213,9 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
 			levels[a.Table] = key
 		}
+		if a.Public || a.Links {
+			trigger.Audience = modelAudience(a)
+		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
 	for _, c := range out.AudienceCascades {
@@ -297,6 +300,22 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
 		trigger.StaleOnWhenChange = d.StaleSQL()
 		trigger.Cleanup, trigger.CleanupTable = d.CleanupSQL(), d.Sub
+		m.Triggers = append(m.Triggers, trigger)
+	}
+	// The trigger that keeps whom a table's documents mention (#1348). The
+	// documents there are are read when a plan creates it, and it tells
+	// nobody of them.
+	for _, t := range out.MentionsTriggers {
+		m.Functions = append(m.Functions, &Function{Name: t.FunctionName, Definition: t.FunctionSQL(), Origin: t.Origin})
+		trigger, err := modelTrigger(t.Trigger(), t.Origin)
+		if err != nil {
+			return nil, err
+		}
+		trigger.Backfill = t.BackfillSQL()
+		trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s; nobody is told of a mention that is there already.", t.TriggerName, t.Table, t.Table)
+		trigger.When, trigger.BackfillOnWhenChange = t.Reads(), trigger.Backfill
+		trigger.StaleOnWhenChange = t.StaleSQL()
+		trigger.Cleanup, trigger.CleanupTable = t.CleanupSQL(), t.Sub
 		m.Triggers = append(m.Triggers, trigger)
 	}
 	// The search index's triggers (D155): each @searchable table's, and

@@ -277,6 +277,7 @@ func (d *differ) diffTriggers() {
 						fc.backfill = true
 						fc.whenBackfill = true
 						fc.trigger = tt
+						d.audienceHazards(fc, ft, tt)
 					}
 				}
 			}
@@ -300,6 +301,7 @@ func (d *differ) diffTriggers() {
 		if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && d.existing(c) {
 			c.backfill = true
 			c.whenBackfill = true
+			d.audienceHazards(c, ft, tt)
 		}
 	}
 	for _, ft := range d.from.Triggers {
@@ -337,9 +339,14 @@ func (d *differ) diffTriggers() {
 // column it is named after: the drop goes by the old name. The exceptions
 // refuse no server: a trigger on a table the plan creates is created with
 // it, since no server of the previous version writes the table, and one
-// that no longer refuses is created in expand. A trigger the new model
+// that no longer refuses is created in expand. An audience's trigger is
+// placed by a rule of its own (placeAudience). A trigger the new model
 // does not have is dropped in contract, as every trigger is.
 func (d *differ) placeRefusing(ft, tt *Trigger) {
+	if tt.Audience != nil || ft != nil && ft.Audience != nil {
+		d.placeAudience(ft, tt)
+		return
+	}
 	create := &change{
 		op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
 		table: tt.Table, trigger: tt,
@@ -374,6 +381,116 @@ func (d *differ) placeRefusing(ft, tt *Trigger) {
 		table: tt.Table, oldTrigger: ft,
 	})
 	d.add(create)
+}
+
+// placeAudience places a trigger of SQLite's that keeps the audience of an
+// @audience table. It is created, or replaced in one step, in expand: with
+// no trigger between the phases a row written then would keep a null
+// resolved audience, which everyone may read, whatever the row says
+// (#1360). It refuses no write a server of the previous version makes, for
+// which every column it checks has a default, but the values that go with an
+// option, as public does with public, which audienceHazards says.
+func (d *differ) placeAudience(ft, tt *Trigger) {
+	if ft == nil {
+		create := &change{
+			op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+			table: tt.Table, trigger: tt,
+		}
+		create.backfill = tt.Backfill != "" && d.existing(create)
+		d.add(create)
+		return
+	}
+	if ft.Name == tt.Name && d.sameTrigger(ft, tt) {
+		return
+	}
+	c := d.add(&change{
+		op: opReplaceTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+		table: tt.Table, trigger: tt, oldTrigger: ft,
+	})
+	if ft.Name != tt.Name {
+		c.oldName = ft.Name // of the table's old name
+	}
+	c.backfill = tt.Backfill != "" && d.existing(c)
+	if c.backfill {
+		d.audienceHazards(c, ft, tt)
+	}
+}
+
+// audienceHazards says whose access c changes when it turns public or links
+// of a table that had an @audience on or off (#1360): the step resolves
+// every row again, and what a row's own columns say then means more or less
+// than it did. ft and tt are the trigger's two versions.
+func (d *differ) audienceHazards(c *change, ft, tt *Trigger) {
+	var was, is AudienceOpening
+	if ft.Audience != nil {
+		was = *ft.Audience
+	}
+	if tt.Audience != nil {
+		is = *tt.Audience
+	}
+	key := is.Key
+	if key == "" {
+		key = was.Key
+	}
+	if key != "" {
+		key = sqlutil.QuoteIdentifier(key)
+	} else {
+		key = "*"
+	}
+	rows := func(where string) string {
+		return fmt.Sprintf("SELECT %s FROM %s WHERE %s", key, sqlutil.QuoteIdentifier(tt.Table), where)
+	}
+	if is.members() && !was.members() {
+		option, until := "links", ""
+		if is.Public {
+			option, until = "public", ", until it is made public"
+		}
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Turning on %s hides the rows of %s that are for everyone from requests with no caller, from guests and from share links: after the step such a row is for every signed-in caller who is no guest, and for whom it names%s. The rows: %s.",
+			option, tt.Origin, until, rows("effective_audience IS NULL")))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Servers built from the previous version show the rows of %s that are for everyone to nobody but their owners and whom they name, until the rollout replaces them.", tt.Origin))
+	}
+	if was.Public && !is.Public {
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Taking public off %s fails while a row is public. The rows: %s.", tt.Origin, rows("audience = 'public'")))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Servers built from the previous version cannot make a row of %s public once the step is done.", tt.Origin))
+	}
+	if was.members() && !is.members() {
+		option := "links"
+		if was.Public {
+			option = "public"
+		}
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Taking %s off %s opens its rows that are for everyone to requests with no caller. The rows: %s.", option, tt.Origin, rows("audience = 'everyone'")))
+	}
+	if is.Links != was.Links && (is.Inherits || was.Inherits) {
+		had := d.fromTables[d.renames.prevTable(tt.Table)]
+		lists := is.Lists
+		if len(lists) == 0 {
+			lists = was.Lists
+		}
+		var named []string
+		for _, list := range lists {
+			// A list the plan adds with links names nobody yet.
+			if had == nil || columnNamed(had, list) == nil {
+				continue
+			}
+			if d.to.Dialect == SQLite {
+				named = append(named, fmt.Sprintf("json_array_length(COALESCE(%s, '[]')) > 0", list))
+			} else {
+				named = append(named, fmt.Sprintf("cardinality(%s) > 0", list))
+			}
+		}
+		if len(named) > 0 {
+			text := "Turning on links opens the rows of %s that inherit their audience to the principals their own lists already name, which such a row ignored. The rows: %s."
+			if was.Links {
+				text = "Taking links off %s closes its rows that inherit their audience to the principals their own lists name, which such a row then ignores. The rows: %s."
+			}
+			c.addHazard(HazardDataDependent, "", fmt.Sprintf(text, tt.Origin, rows("audience = 'inherit' AND ("+strings.Join(named, " OR ")+")")))
+		}
+	}
 }
 
 // placeStateGuard places an existing @stateMachine guard whose structured rule

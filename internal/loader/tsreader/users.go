@@ -129,7 +129,7 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 			return nil, errorAtNode(m, "%s: the User trait's %s must not be optional", class, key)
 		}
 		switch key {
-		case "login", "name":
+		case "login", "name", "guest":
 			value, ok := stringLiteralType(sig.Type)
 			if !ok {
 				return nil, shape(m)
@@ -137,11 +137,14 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 			if value == "" {
 				return nil, errorAtNode(m, "%s: the User trait's %s must name a field", class, key)
 			}
-			if key == "login" {
+			switch key {
+			case "login":
 				out.Login = value
 				hasLogin = true
-			} else {
+			case "name":
 				out.Name = value
+			case "guest":
+				out.Guest = value
 			}
 		case "session", "credential", "apiKey", "oauthClient", "oauthGrant", "oauthCode", "oauthToken", "externalIdentity":
 			naming, serr := w.identityTableNamingFromTypeNode(class, "User", key, sig.Type)
@@ -150,7 +153,7 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 			}
 			*userTableNaming(out, key) = naming
 		default:
-			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode, oauthToken and externalIdentity", class, key)
+			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, guest, session, credential, apiKey, oauthClient, oauthGrant, oauthCode, oauthToken and externalIdentity", class, key)
 		}
 	}
 	if !hasLogin {

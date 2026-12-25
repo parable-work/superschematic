@@ -693,6 +693,8 @@ export {
 } from './search-environment.js';
 export { LOG_LEVELS, createLogger } from './logger.js';
 export { SECRET_MASK, SecretValue, revealed } from './secret.js';
+export { MEMBERS_PRINCIPAL, SHARE_LINK_HEADER, SHARE_LINK_TOKEN_PREFIX } from './share.js';
+export type { InvitationsDefinition, MentionsDefinition, ShareDefinition, ShareLevelDefinition, ShareLinksDefinition, ShareTargetDefinition } from './share.js';
 export type { Revealable } from './secret.js';
 export type { LogFields, LogLevel, Logger, LoggerOptions } from './logger.js';
 export {

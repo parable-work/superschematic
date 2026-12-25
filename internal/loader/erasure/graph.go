@@ -181,9 +181,18 @@ func BuildGraph(schema *ir.Schema, root *ir.TypeDef) (*ir.ErasureGraph, error) {
 		return "", false
 	}
 
+	nonRootCount := len(reachedNames) - 1
 	emit := func(name string) {
 		emitted[name] = true
 		ordered = append(ordered, reached[name].node)
+		if td := reached[name].td; td.Invitations != nil {
+			if info := reached[userTableName(schema)]; info != nil {
+				if node := invitationsByAddress(schema, td, reached[name].node, info.node); node != nil {
+					ordered = append(ordered, node)
+					nonRootCount++
+				}
+			}
+		}
 		for parent := range rdeps[name] {
 			if !emitted[parent] {
 				inDegree[parent]--
@@ -191,7 +200,6 @@ func BuildGraph(schema *ir.Schema, root *ir.TypeDef) (*ir.ErasureGraph, error) {
 		}
 	}
 
-	nonRootCount := len(reachedNames) - 1
 	for len(ordered) < nonRootCount {
 		if next, ok := pickReady(); ok {
 			emit(next)
@@ -307,11 +315,59 @@ func reachFromParent(td *ir.TypeDef, parentName string, parentPath []ir.ErasureH
 		return ir.ErasureViaQueue, path, true
 	}
 
-	// 6. Queue explicitly targeted by @enqueueOnChange on parentName (only if
+	// 6. The rows that name a person by their id and are no relation: whom a
+	// table's documents mention (#1348), and who accepted an invitation
+	// (#1360).
+	person := ""
+	switch {
+	case td.RowTable != nil && td.RowTable.Feature == ir.OriginMentions:
+		if of := schema.Types[td.RowTable.Row]; of != nil && of.Mentions != nil && of.Mentions.People == parentName {
+			person = ir.MentionPersonField
+		}
+	case td.Invitations != nil && parentName == userTableName(schema):
+		person = ir.InvitationAcceptedByField
+	}
+	if person != "" {
+		path := make([]ir.ErasureHop, 0, len(parentPath)+1)
+		path = append(path, ir.ErasureHop{Field: person, Table: parentName})
+		path = append(path, parentPath...)
+		return reasonFor(td, ir.ErasureViaRelation), path, true
+	}
+
+	// 7. Queue explicitly targeted by @enqueueOnChange on parentName (only if
 	// the queue has a relation or is otherwise linked; queues without a linking
 	// column are only reached if they carry a tenant column or FK above).
-	_ = schema
 	return "", nil, false
+}
+
+// userTableName is the schema's User table's name, or "".
+func userTableName(schema *ir.Schema) string {
+	if user := schema.UserTable(); user != nil {
+		return user.Name
+	}
+	return ""
+}
+
+// invitationsByAddress is the second node of td, the @invitations table that
+// node reaches, when user, the User table's node, is erased (#1360): the
+// invitations addressed to the address the user signs in with, which nobody
+// may have accepted. Nil when the root is the tenant, whose invitations all
+// go, and when the root's retentionExempt keeps the table.
+func invitationsByAddress(schema *ir.Schema, td *ir.TypeDef, node, user *ir.ErasureNode) *ir.ErasureNode {
+	users := schema.UserTable()
+	if node.Retain || user.Retain || users.User.Login == "" || len(node.Path) > 0 && node.Path[0].Tenant {
+		return nil
+	}
+	path := []ir.ErasureHop{{Field: ir.InvitationEmailField, ParentField: users.User.Login, Table: users.Name}}
+	if len(user.Path) == 0 {
+		// The user is the root, which the last hop names by its key.
+		for _, fd := range users.Fields {
+			if fd != nil && fd.Key {
+				path = append(path, ir.ErasureHop{Field: fd.Name, Table: users.Name})
+			}
+		}
+	}
+	return &ir.ErasureNode{Table: td.Name, Reason: node.Reason, Path: append(path, user.Path...), Versioned: node.Versioned, Searchable: node.Searchable}
 }
 
 func reasonFor(td *ir.TypeDef, fallback string) string {
@@ -320,6 +376,10 @@ func reasonFor(td *ir.TypeDef, fallback string) string {
 		return ir.ErasureViaAttachments
 	case td.RowTable != nil && td.RowTable.Feature == ir.OriginReferences:
 		return ir.ErasureViaReferences
+	case td.RowTable != nil && td.RowTable.Feature == ir.OriginMentions:
+		return ir.ErasureViaMentions
+	case td.Invitations != nil:
+		return ir.ErasureViaInvitations
 	case td.Origin == ir.OriginVersionGraph || td.GraphMember != nil:
 		return ir.ErasureViaVersionGraph
 	case td.Queue != nil:

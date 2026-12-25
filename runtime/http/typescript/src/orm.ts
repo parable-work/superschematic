@@ -33,6 +33,7 @@ import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import type { SearchableDefinition } from './search-tables.js';
 import { rowFeatureMembers, type AttachmentsDefinition, type RowFeatureHost, type RowReferencesDefinition } from './rowfeatures.js';
+import type { ShareDefinition } from './share.js';
 import { likePattern, searchTerms } from './search.js';
 import { SecretValue, revealed } from './secret.js';
 import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -713,6 +714,12 @@ export interface AudienceDefinition {
   readonly effective: string;
   readonly agents: string;
   readonly probe?: string;
+  /** Whether MEMBERS_PRINCIPAL among effective's ids is everyone, as on a table with public or links (#1360). */
+  readonly members?: boolean;
+  /** Whether the table's rows may be public, a null effective (#1360). */
+  readonly public?: boolean;
+  /** Whether a share link may open a row of the table (#1360). */
+  readonly links?: boolean;
   /**
    * How the dialect asks whether the effective audience %s holds one of the
    * ids %s, when not Postgres's array overlap (D182): on SQLite, whose
@@ -1081,6 +1088,8 @@ export interface OrmDefinition {
   readonly references?: RowReferencesDefinition;
   /** The files of the database's @attachments tables (D154), which orm.attachments reads; absent for a database with none. */
   readonly attachments?: AttachmentsDefinition;
+  /** The database's share links, invitations and mentions (#1360); absent for a database with none of them. */
+  readonly share?: ShareDefinition;
 }
 
 /** A database's system actor, which asSystem() acts as (D87): a user's id and the name an app shows for it. */

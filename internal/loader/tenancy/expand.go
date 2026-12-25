@@ -73,7 +73,8 @@ func Expand(schema *ir.Schema) []string {
 		}
 		switch {
 		case td.RowTable != nil:
-			// <Parent>Attachments and <Parent>References from rowrefs.Expand.
+			// <Parent>Attachments, <Parent>References and
+			// <Parent>MentionedPeople from rowrefs.Expand.
 			if parent := schema.Types[td.RowTable.Row]; parent != nil && parent.TenantScoped {
 				td.TenantScoped = true
 			}
@@ -87,7 +88,7 @@ func Expand(schema *ir.Schema) []string {
 			if anySearchableScoped {
 				td.TenantScoped = true
 			}
-		case td.AccessGrants != nil || td.AccessLog != nil || td.Team != nil || td.TeamMembers != nil:
+		case td.AccessGrants != nil || td.AccessLog != nil || td.Team != nil || td.TeamMembers != nil || td.ShareLinks != nil || td.Invitations != nil:
 			if tenant != nil {
 				td.TenantScoped = true
 			}
@@ -97,6 +98,12 @@ func Expand(schema *ir.Schema) []string {
 					td.TenantScoped = true
 				}
 			} else if schema.Tenancy != nil && schema.Tenancy.DefaultScoped {
+				td.TenantScoped = true
+			} else if slices.ContainsFunc(schema.MentionsTables(), func(owner *ir.TypeDef) bool {
+				return owner.TenantScoped && owner.Mentions.Queue == td.Name
+			}) {
+				// A mention's message is read back into its row's tenant
+				// (#1348).
 				td.TenantScoped = true
 			}
 		}
@@ -289,7 +296,7 @@ func eligibleForDefaultScoped(td *ir.TypeDef, bases map[string]bool) bool {
 		return false
 	}
 	switch td.Origin {
-	case ir.OriginReferences, ir.OriginAttachments, ir.OriginBehavior, ir.OriginSearch, ir.OriginVersionGraph:
+	case ir.OriginReferences, ir.OriginAttachments, ir.OriginMentions, ir.OriginBehavior, ir.OriginSearch, ir.OriginVersionGraph:
 		return false
 	}
 	return true
@@ -330,6 +337,11 @@ func fillTenantMembers(td, tenant, user *ir.TypeDef) {
 		userField,
 		fielddef.Required(ir.TenantMemberCreatedAtField, dateTimeScalar, "When the membership was created."),
 		fielddef.Optional(ir.TenantMemberRevokedAtField, dateTimeScalar, "When the membership was revoked."),
+	}
+	if td.TenantMembers.Guests {
+		no := "false"
+		td.Fields = append(td.Fields, fielddef.WithDefault(fielddef.Required(ir.TenantMemberGuestField, "boolean",
+			"Whether the member is a guest, who sees what names them and what is public, and nothing shared with everyone (#1360)."), &no))
 	}
 	for _, fd := range td.Fields {
 		fd.Origin = ir.OriginTenancy

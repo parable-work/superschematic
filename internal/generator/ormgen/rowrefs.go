@@ -62,12 +62,17 @@ type referencesHolderDef struct {
 }
 
 type referenceTargetDef struct {
-	Table        string `json:"table"`
-	Key          string `json:"key"`
-	UUID         bool   `json:"uuid,omitempty"`
-	Owner        string `json:"owner,omitempty"`
-	Restricted   string `json:"restricted,omitempty"`
-	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	Table      string `json:"table"`
+	Key        string `json:"key"`
+	UUID       bool   `json:"uuid,omitempty"`
+	Owner      string `json:"owner,omitempty"`
+	Restricted string `json:"restricted,omitempty"`
+	// Members is a target where ir.MembersPrincipal in Restricted is
+	// everyone, and Public one where a null Restricted is the public
+	// (sqlutil.AudienceModel, #1360).
+	Members      bool `json:"members,omitempty"`
+	Public       bool `json:"public,omitempty"`
+	TenantScoped bool `json:"tenantScoped,omitempty"`
 }
 
 type commentsSourceDef struct {
@@ -223,6 +228,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 						return nil, err
 					}
 				}
+				target.Members, target.Public = a.Members(), a.Public
 				if target.Restricted, err = column(name, ir.EffectiveAudienceField); err != nil {
 					return nil, err
 				}

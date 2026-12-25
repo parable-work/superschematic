@@ -41,8 +41,11 @@ void badHostField;
 const unknownOpt: TenantOptions = { slugField: "slug" };
 void unknownOpt;
 
-// @ts-expect-error @tenantMembers takes no arguments
-@tenantMembers({})
+@tenantMembers({ guests: true })
+export abstract class GuestMembership {}
+
+// @ts-expect-error @tenantMembers takes guests only
+@tenantMembers({ outsiders: true })
 export abstract class BadMembership {}
 
 // @ts-expect-error @tenantScoped takes no arguments

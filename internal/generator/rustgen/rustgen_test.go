@@ -88,6 +88,12 @@ func TestWriteTypesGolden(t *testing.T) {
 		// orm::inbound and orm::agents read.
 		{service: "fixture-parties-db", core: true, sqlite: true},
 		{service: "fixture-agent-runs-db", core: true, sqlite: true},
+		// Public rows, share links, guests, invitations and mentions
+		// (#1360, #1348), with tenants and without: which tables have public
+		// rows and which a link opens, and the share descriptor, in the
+		// definition of each dialect.
+		{service: "fixture-share-db", core: true, sqlite: true},
+		{service: "fixture-share-plain-db", core: true, sqlite: true},
 	}
 
 	for _, tc := range cases {

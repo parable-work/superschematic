@@ -69,6 +69,16 @@ use crate::BoxError;
 pub struct SearchAudience {
     pub effective: String,
     pub agents: String,
+    /// Whether [`crate::share::MEMBERS_PRINCIPAL`] among `effective`'s ids is
+    /// everyone (#1360).
+    #[serde(default)]
+    pub members: bool,
+    /// Whether the table's rows may be public, a null `effective` (#1360).
+    #[serde(default)]
+    pub public: bool,
+    /// Whether a share link may open a row of the table (#1360).
+    #[serde(default)]
+    pub links: bool,
 }
 
 /// A table's Comments messages, whose posted bodies an index row holds.

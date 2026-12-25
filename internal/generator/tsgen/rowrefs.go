@@ -42,12 +42,17 @@ type ormReferencesHolder struct {
 // table its owner's and its resolved audience's columns, which tell its
 // owner how many rows they cannot see point at a private row.
 type ormReferenceTarget struct {
-	Member       string `json:"member"`
-	Table        string `json:"table"`
-	Key          string `json:"key"`
-	UUID         bool   `json:"uuid,omitempty"`
-	Owner        string `json:"owner,omitempty"`
-	Restricted   string `json:"restricted,omitempty"`
+	Member     string `json:"member"`
+	Table      string `json:"table"`
+	Key        string `json:"key"`
+	UUID       bool   `json:"uuid,omitempty"`
+	Owner      string `json:"owner,omitempty"`
+	Restricted string `json:"restricted,omitempty"`
+	// Members is a target where ir.MembersPrincipal in Restricted is
+	// everyone, and Public one where a null Restricted is the public
+	// (sqlutil.AudienceModel, #1360).
+	Members      bool   `json:"members,omitempty"`
+	Public       bool   `json:"public,omitempty"`
 	TenantScoped bool   `json:"tenantScoped,omitempty"`
 	TenantColumn string `json:"tenantColumn,omitempty"`
 }
@@ -217,6 +222,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 						return "", "", err
 					}
 				}
+				target.Members, target.Public = a.Members(), a.Public
 				if target.Restricted, err = column(name, ir.EffectiveAudienceField); err != nil {
 					return "", "", err
 				}

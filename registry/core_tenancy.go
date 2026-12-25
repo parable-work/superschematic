@@ -33,10 +33,11 @@ func tenancyDecorators() []DecoratorSpec {
 			Name: "tenantMembers", Packages: []string{pkgDB}, Target: TargetType,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
-				if len(args) != 0 {
-					return fmt.Errorf("@tenantMembers on %s takes no arguments: the loader fills the class's fields", n.Type.Name)
+				def, err := tenantMembersOf(n.Type.Name, args)
+				if err != nil {
+					return err
 				}
-				n.Type.TenantMembers = &ir.TenantMembersDef{}
+				n.Type.TenantMembers = def
 				return nil
 			},
 		},
@@ -63,6 +64,32 @@ func tenancyDecorators() []DecoratorSpec {
 			},
 		},
 	}
+}
+
+// tenantMembersOf reads @tenantMembers({ guests? }) on the class named
+// typeName. The loader fills the class's fields.
+func tenantMembersOf(typeName string, args []any) (*ir.TenantMembersDef, error) {
+	const shape = "@tenantMembers({ guests? })"
+	def := &ir.TenantMembersDef{}
+	if len(args) == 0 {
+		return def, nil
+	}
+	if len(args) != 1 {
+		return nil, fmt.Errorf("@tenantMembers on %s takes at most one options object: %s", typeName, shape)
+	}
+	obj, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@tenantMembers on %s takes an options object: %s", typeName, shape)
+	}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		if key != "guests" {
+			return nil, ArgErrorf(0, "@tenantMembers on %s has no option %q; it takes guests", typeName, key)
+		}
+		if def.Guests, ok = obj[key].(bool); !ok {
+			return nil, ArgErrorf(0, "@tenantMembers on %s: guests is true for memberships that may mark a guest; got %v", typeName, obj[key])
+		}
+	}
+	return def, nil
 }
 
 // tenantOf reads @tenant({ hostField? }) on the class named typeName.

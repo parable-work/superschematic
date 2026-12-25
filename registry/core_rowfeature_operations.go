@@ -43,6 +43,10 @@ func applyRowFeatureOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@rowFeatureOperations contradicts @triageOperations on the same class: a class takes one of them")
 	case set.AccessGrantsOperations != nil:
 		return fmt.Errorf("@rowFeatureOperations contradicts @accessGrantsOperations on the same class: a class takes one of them")
+	case set.ShareLinkOperations != nil:
+		return fmt.Errorf("@rowFeatureOperations contradicts @shareLinkOperations on the same class: a class takes one of them")
+	case set.InvitationOperations != nil:
+		return fmt.Errorf("@rowFeatureOperations contradicts @invitationOperations on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@rowFeatureOperations contradicts @erasureOperations on the same class: a class takes one of them")
 	case set.ModerationOperations != nil:

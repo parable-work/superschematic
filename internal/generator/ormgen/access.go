@@ -66,6 +66,10 @@ type AccessModel struct {
 	// the permission that shares its rows.
 	Levels, Parents, SharePermission bool
 
+	// Members reports whether a table's rows may be public or be opened by
+	// a share link, so that everyone is share.MembersPrincipal on it (#1360).
+	Members bool
+
 	// Teams and SQLiteTeams are the statement that reads the teams ids are
 	// members of, through every nesting, over the @teamMembers table (#735,
 	// sqlutil.TeamsSQL), on Postgres and on SQLite; empty for a database
@@ -94,6 +98,12 @@ type AccessTable struct {
 	// on a projection of one, holds the view to the source's rows of the
 	// WHERE %s.
 	Effective, Agents, Probe string
+
+	// Public and Links are what the table's @audience takes (#1360): a
+	// null resolved column is then the public, and a share link may open a
+	// row. Members is a table with either, where share.MembersPrincipal
+	// among a resolved column's ids is everyone.
+	Members, Public, Links bool
 
 	// Levels are the levels a table's @audience lists (#1324), in order,
 	// each with its resolved column, and Sharing who may change whom a row
@@ -193,6 +203,8 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 		if table.Audience != nil {
 			at.Effective, at.Agents = table.Audience.Effective, table.Audience.Agents
 			at.Levels, at.Sharing = table.Audience.Levels, table.Audience.Sharing
+			at.Members, at.Public, at.Links = table.Audience.Members, table.Audience.Public, table.Audience.Links
+			model.Members = model.Members || at.Members
 			model.Levels = model.Levels || len(at.Levels) > 0
 			model.Parents = model.Parents || table.Audience.Parent != nil
 			model.SharePermission = model.SharePermission || at.Sharing != nil && at.Sharing.Permission != ""
@@ -225,6 +237,7 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 		}
 		if p.Audience != nil {
 			at.Effective, at.Agents, at.Probe = p.Audience.Effective, p.Audience.Agents, p.Audience.Probe
+			at.Members, at.Public, at.Links = p.Audience.Members, p.Audience.Public, p.Audience.Links
 		}
 		model.Tables = append(model.Tables, at)
 	}
@@ -258,7 +271,7 @@ func sourceLive(table *sqlutil.TableModel) string {
 // Encrypted<T> fields (D85), or its access package, which holds the
 // principal a database with per-record access keeps its reads to (D180).
 func (o *ORMOutput) RequiresSchemaRuntime() bool {
-	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil || len(o.AuditChains) > 0
+	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil || len(o.AuditChains) > 0 || o.Share != ""
 }
 
 // IDList is a table's list of ids a row rule may name (#735): its field,

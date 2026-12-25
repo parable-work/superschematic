@@ -93,6 +93,9 @@ export interface ReferenceTargetDefinition {
   readonly uuid?: boolean;
   readonly owner?: string;
   readonly restricted?: string;
+  /** Whether MEMBERS_PRINCIPAL among restricted's ids is everyone, and the table's rows may be public, a null restricted (#1360). */
+  readonly members?: boolean;
+  readonly public?: boolean;
   /** Whether the target table is tenant-scoped (#923). */
   readonly tenantScoped?: boolean;
   /** Optional tenant column name; defaults to 'tenant_id'. */

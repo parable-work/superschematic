@@ -1127,6 +1127,14 @@ type AudienceModel struct {
 	Agents    string
 	Probe     string
 
+	// Members is a table whose @audience says public: true or names the
+	// share links (#1360, ir.AudienceDef.Members): ir.MembersPrincipal among
+	// a resolved column's ids is there everyone, so a caller who is a member
+	// reads it with that id among their own. Public is one whose rows may be
+	// public, a null resolved column, and Links one whose rows a share link
+	// may open. A view has its source's.
+	Members, Public, Links bool
+
 	// Resolve is the statement that resolves again a batch of the table's
 	// rows that inherit from one parent, on a table whose @audience names
 	// a queue (#734), on Postgres; empty for any other table and for a
@@ -1263,6 +1271,9 @@ func AudienceOf(td *ir.TypeDef) *AudienceModel {
 	return &AudienceModel{
 		Effective: Qualify(table, codegen.ToSnakeCase(ir.EffectiveAudienceField)),
 		Agents:    Qualify(table, codegen.ToSnakeCase(ir.EffectiveAgentsField)),
+		Members:   td.Audience != nil && td.Audience.Members(),
+		Public:    td.Audience != nil && td.Audience.Public,
+		Links:     td.Audience != nil && td.Audience.Links != "",
 	}
 }
 

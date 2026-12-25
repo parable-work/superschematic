@@ -200,11 +200,16 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 		return one(sqliteStep(c, c.trigger.Definition)), nil
 	case opReplaceTrigger:
 		// A trigger's statements are its definition: SQLite has no
-		// functions, so a new one replaces the trigger.
-		if c.backfill {
-			return one(backfillStep(sqliteStep(c, append([]string{"DROP TRIGGER IF EXISTS " + qs(c.trigger.Name), c.trigger.Definition}, c.backfillStatements()...)...), c)), nil
+		// functions, so a new one replaces the trigger, and one of an older
+		// name, in the same step.
+		statements := []string{"DROP TRIGGER IF EXISTS " + qs(c.trigger.Name), c.trigger.Definition}
+		if c.oldName != "" {
+			statements = append([]string{"DROP TRIGGER IF EXISTS " + qs(c.oldName)}, statements...)
 		}
-		return one(sqliteStep(c, "DROP TRIGGER IF EXISTS "+qs(c.trigger.Name), c.trigger.Definition)), nil
+		if c.backfill {
+			return one(backfillStep(sqliteStep(c, append(statements, c.backfillStatements()...)...), c)), nil
+		}
+		return one(sqliteStep(c, statements...)), nil
 	case opRenameTrigger:
 		// SQLite cannot rename a trigger, and its definition names its
 		// table: the replacement that follows creates it under its new name.

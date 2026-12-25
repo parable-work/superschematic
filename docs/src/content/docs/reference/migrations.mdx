@@ -488,7 +488,7 @@ Each step lists the hazard classes it falls in.
 | `destructive` | deletes data the new version cannot recover | dropping a table, a column or a history table; a narrowing cast that truncates; changing a vector's dimensions, whose stored vectors must be cleared or embedded again; setting a seeded role's permissions, which replaces any an administrator gave it |
 | `blocking` | holds a lock that blocks writes, or reads, for time that grows with the table | a type change that rewrites the table, a column added with a volatile default or as a stored generated column, an index built without `CONCURRENTLY`, seeding a history table, backfilling a queue from a new `@enqueueOnChange` |
 | `compat` | breaks a server built from the previous version, which may still be running | a rename, a retype, a required column without a default, a new unique constraint over columns it writes |
-| `data-dependent` | fails at apply when existing rows violate it | `SET NOT NULL`, a unique constraint, validating a foreign key, a narrowing cast, a required column without a default on a table with rows |
+| `data-dependent` | fails at apply when existing rows violate it, or changes who may read the rows there are | `SET NOT NULL`, a unique constraint, validating a foreign key, a narrowing cast, a required column without a default on a table with rows; turning an `@audience`'s `public` or `links` on or off ([Public rows and share links](#public-rows-and-share-links)) |
 | `copy-table` | rebuilds the table by copying it, with the tables that reference it | SQLite only: a change its `ALTER TABLE` cannot make |
 | `api-breaking` | drops, renames or retypes a column a deployed reader reads, or changes the columns a projection view publishes | [Readers](#readers) |
 | `history` | changes the shape of rows a history table keeps | retyping a column of a versioned table; changing a version graph member's content columns |
@@ -808,6 +808,39 @@ that a table with rows gains resolves every row's audience in the step
 that creates it (`blocking`: the trigger's lock keeps writes out while it
 runs). A table made `@searchable` with rows in it has no index rows until
 `reindexSearch` builds them.
+
+### Public rows and share links
+
+`public` and `links` change what the rows a table already has mean
+(#1360). The step that replaces the `@audience` trigger resolves every row
+again, in `expand`, in one transaction with the trigger. Its reason names
+the query that shows the rows, so run that query before you allow the
+hazard.
+
+| Change | What it does to existing rows | Hazards |
+| --- | --- | --- |
+| `public` or `links` turned on, on a table that had neither | A row for everyone is hidden from requests with no caller, and from the guests and share links it does not name. Every other signed-in caller still reads it. With `public`, set its audience to `public` to show it to anyone. | `data-dependent`, `blocking`, `compat`: until the rollout, servers of the previous version show such a row only to its owner and to whom it names |
+| `public` turned off | The step fails while a row is `public`. | `data-dependent`, `blocking`, `compat` |
+| the last of `public` and `links` turned off | A row for everyone is open to requests with no caller again. | `data-dependent`, `blocking` |
+| `links` turned on, on a table with `inheritFrom` | A row that inherits its audience also opens to whom its own lists name. Before, it ignored them. | `data-dependent` when the table had such a list, `blocking` |
+| `links` turned off, on a table with `inheritFrom` | A row that inherits its audience ignores its own lists again, so whom they name loses it. | `data-dependent`, `blocking` |
+
+A table that has no `public` or `links` keeps the plan it had.
+
+On a table whose audience names a `queue`, a parent's change reaches the
+rows below it through that queue. After either option is turned on, those
+rows keep what they had until the queue's worker has run. With `public`, a
+row that inherited everyone's audience reads as public until then. Let the
+queue empty before you let the first guest in or make the first link.
+
+On SQLite every `@audience` trigger is created, or replaced in one step, in
+`expand`. No row is written between the phases without a resolved audience,
+which would open it to everyone.
+
+An [`@mentions`](/superschematic/reference/decorators/) table that gains
+the decorator with rows in it records the people its documents already
+mention, in the step that creates the trigger. It enqueues nothing, so
+nobody is told of an old mention.
 
 ## Row-level multi-tenancy and RLS
 

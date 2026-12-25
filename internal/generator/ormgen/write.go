@@ -247,6 +247,17 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	} else if err := os.Remove(rowFeaturesFile); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove rowrefs.go: %w", err)
 	}
+	// share.go holds what a database keeps of its share links, invitations
+	// and mentions (#1360); a database without them has none, so a file an
+	// earlier build wrote goes.
+	shareFile := filepath.Join(outputDir, "share.go")
+	if output.Share != "" {
+		if err := generateFile(generator, "share.tmpl", shareFile, output); err != nil {
+			return fmt.Errorf("failed to write share.go: %w", err)
+		}
+	} else if err := os.Remove(shareFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove share.go: %w", err)
+	}
 	// crosstable.go holds a database's calendar sources and search index
 	// (D152, D155, D187); a database without them has none, so a file an
 	// earlier build wrote goes.

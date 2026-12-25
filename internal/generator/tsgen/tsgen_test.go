@@ -183,6 +183,12 @@ func TestWriteTypesGolden(t *testing.T) {
 		// rename, addAlias, removeAlias and resolve under each field, and
 		// Company's merge, whose steps move its aliases and names.
 		{service: "fixture-aliased-db", behaviors: true},
+		// Public rows, share links, guests, invitations and mentions
+		// (#1360, #1348), with tenants and without: which tables have public
+		// rows and which a link opens, and the share descriptor, in the
+		// definition of each dialect.
+		{service: "fixture-share-db", sqlite: true, behaviors: true},
+		{service: "fixture-share-plain-db", sqlite: true, behaviors: true},
 	}
 
 	for _, tc := range cases {

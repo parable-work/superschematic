@@ -29,6 +29,11 @@ var sqliteReaders = map[string][]string{
 	"@attachments":  {registry.LangTypeScript, registry.LangGo, registry.LangRust},
 	"@accessGrants": {registry.LangTypeScript, registry.LangGo, registry.LangRust},
 	"@accessLog":    {registry.LangTypeScript, registry.LangGo, registry.LangRust},
+	// Links, invitations and mentions (#1360, #1348): the tables hold plain
+	// columns, and a trigger keeps the mentions whichever ORM writes a row.
+	"@shareLinks":  {registry.LangTypeScript, registry.LangGo, registry.LangRust},
+	"@invitations": {registry.LangTypeScript, registry.LangGo, registry.LangRust},
+	"@mentions":    {registry.LangTypeScript, registry.LangGo, registry.LangRust},
 	// A caller's teams on SQLite (#735): each ORM's read of them, and its
 	// audience's condition over the caller's ids.
 	"@team":        {registry.LangTypeScript, registry.LangGo, registry.LangRust},

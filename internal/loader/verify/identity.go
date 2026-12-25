@@ -336,6 +336,7 @@ func checkUserTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	for _, o := range userTableNamingOptions {
 		checkIdentityTableNaming(td, "User", o.option, o.table, cfg.TableNaming(o.table), r)
 	}
+	checkUserGuest(td, r)
 	if cfg.Name != "" {
 		switch name := fieldNamed(td, cfg.Name); {
 		case name == nil:

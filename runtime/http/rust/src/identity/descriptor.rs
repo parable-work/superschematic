@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use super::login_rules::CompiledLoginRules;
 use super::store::StoreError;
+use crate::share::ShareInvitation;
 
 /// The descriptor format a store reads.
 pub const DESCRIPTOR_VERSION: u32 = 1;
@@ -53,6 +54,10 @@ pub struct Descriptor {
     /// The schema's `@tenant` table and optional `@tenantMembers` table.
     #[serde(default)]
     pub tenancy: Option<TenancyDescriptor>,
+    /// The `@invitations` table, and the tables it invites an address to a
+    /// row of (#1360). Absent for a schema without one.
+    #[serde(default)]
+    pub invitation: Option<ShareInvitation>,
 }
 
 /// The schema's `@tenant` table and optional `@tenantMembers` membership table.
@@ -83,6 +88,10 @@ pub struct TenantMembersColumns {
     pub user: String,
     pub created_at: String,
     pub revoked_at: String,
+    /// Whether the member is a guest (#1360). Absent unless the table
+    /// marks its guests.
+    #[serde(default)]
+    pub guest: Option<String>,
 }
 
 /// The table with the `User` trait.
@@ -139,6 +148,10 @@ pub struct UserColumns {
     pub key: String,
     pub login: String,
     pub name: String,
+    /// Whether the user is a guest (#1360). Absent unless the `User` trait
+    /// names the field.
+    #[serde(default)]
+    pub guest: Option<String>,
 }
 
 /// The `Session` table the loader adds.
@@ -516,6 +529,9 @@ impl Descriptor {
         }
         CompiledLoginRules::compile(descriptor.user.login_rules.as_ref())
             .map_err(StoreError::Descriptor)?;
+        if let Some(invitation) = &descriptor.invitation {
+            invitation.check().map_err(StoreError::Descriptor)?;
+        }
         let mut names = descriptor.names();
         names.sort_by_key(|(member, _)| *member);
         for (member, name) in names {
@@ -559,6 +575,9 @@ impl Descriptor {
             ("credential.columns.disabledAt", &c.columns.disabled_at),
             ("credential.columns.pendingAt", &c.columns.pending_at),
         ];
+        if let Some(col) = &u.columns.guest {
+            names.push(("user.columns.guest", col));
+        }
         if let Some(k) = &self.api_key {
             names.extend([
                 ("apiKey.table", k.table.as_str()),
@@ -764,6 +783,9 @@ impl Descriptor {
                     ("tenancy.members.columns.createdAt", &m.columns.created_at),
                     ("tenancy.members.columns.revokedAt", &m.columns.revoked_at),
                 ]);
+                if let Some(col) = &m.columns.guest {
+                    names.push(("tenancy.members.columns.guest", col));
+                }
             }
         }
         names
