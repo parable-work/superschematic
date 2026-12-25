@@ -114,6 +114,8 @@ async function said(method: string, path: string, who: Asks, body?: unknown): Pr
 }
 
 const owner: Asks = { as: OWNER };
+/** Where the pages are exported from. */
+const EXPORT = operationSpecs.exportPages.path.replace(/^\/api\//u, '');
 const inOne = <T>(run: () => T): T => withTenant(createTestTenantContext(ONE), run);
 const newPage = (title: string, input: Record<string, unknown> = {}, who: Asks = owner): Promise<any> => ok('POST', 'pages', who, { title, ...input });
 
@@ -237,7 +239,9 @@ describe(`the share operations on ${dialect}`, () => {
       expect(await said('GET', `pages/${other.id}`, { link: token })).toBe('404 not_found');
       expect((await ok('GET', 'pages', { link: token })).items.map((row: any) => row.id)).toEqual([page.id]);
       expect((await ok('GET', 'pages/count', { link: token })).count).toBe('1');
-      expect(JSON.stringify(await call('GET', 'pages/export', { link: token }))).not.toContain('Other');
+      const exported = JSON.stringify(await call('GET', EXPORT, { link: token }));
+      expect(exported).toContain('Shared');
+      expect(exported).not.toContain('Other');
       expect(await said('GET', 'boards', { link: token })).toBe('401 unauthorized');
     }
     const post = (link: string) => said('POST', `page/${page.id}/comments/post`, { link }, { body: 'Hello' });
@@ -341,6 +345,47 @@ describe(`the share operations on ${dialect}`, () => {
     await ok('POST', `page/${page.id}/links/${link.id}/revoke`, owner);
     await until('link_ended');
     expect((await reader.read()).done).toBe(true);
+  });
+
+  test('a read, a list, an export, a stream and a tool call show each caller the same pages', async () => {
+    const mark = `quokka${Date.now()}`;
+    const parents: Record<string, any> = {};
+    const made: Record<string, any> = {};
+    for (const audience of ['public', 'everyone', 'named', 'private']) {
+      parents[audience] = await newPage(`${mark} ${audience}`, { audience, audienceNamed: audience === 'named' ? [READER, GUEST] : null });
+      made[audience] = parents[audience];
+      made[`under ${audience}`] = await newPage(`${mark} under ${audience}`, { audience: 'inherit', parentId: parents[audience].id });
+    }
+    const { token } = await linkTo(`page/${made.named.id}`, 'read');
+    const under = (...names: string[]) => names.flatMap(name => [name, `under ${name}`]).sort();
+    for (const [what, who, want] of [
+      ['a member', { as: STRANGER }, under('public', 'everyone')],
+      ['a member it names', { as: READER }, under('public', 'everyone', 'named')],
+      ['a guest', { as: `guest=${NOWHERE}` }, under('public')],
+      ['a guest it names', { as: `guest=${GUEST}` }, under('public', 'named')],
+      ['a guest with a link', { as: `guest=${NOWHERE}`, link: token }, under('public', 'named')],
+      ['a link alone', { link: token }, under('public', 'named')],
+      ['its owner', owner, under('public', 'everyone', 'named', 'private')],
+    ] as [string, Asks, string[]][]) {
+      const names = (text: string) => Object.keys(made).filter(name => text.includes(made[name].id)).sort();
+      expect({ what, list: names(JSON.stringify(await ok('GET', 'pages', who))) }).toEqual({ what, list: want });
+      expect({ what, export: names(JSON.stringify((await call('GET', EXPORT, who)).body)) }).toEqual({ what, export: want });
+      for (const [name, page] of Object.entries(made)) {
+        const status = want.includes(name) ? 200 : 404;
+        expect({ what, name, status: (await call('GET', `pages/${page.id}`, who)).status }).toEqual({ what, name, status });
+        const stream = await app.request(`http://one.test/api/pages/${page.id}`, { headers: { ...headersOf(who), accept: 'text/event-stream' } });
+        const reader = stream.body!.getReader();
+        const first = new TextDecoder().decode((await reader.read()).value);
+        await reader.cancel();
+        expect({ what, name, streamed: first.includes(page.title) }).toEqual({ what, name, streamed: status === 200 });
+        const tool = await app.request('http://one.test/api/mcp', {
+          method: 'POST',
+          headers: { ...headersOf(who), 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_page', arguments: { id: page.id } } }),
+        });
+        expect({ what, name, tool: (await tool.text()).includes(page.title) }).toEqual({ what, name, tool: status === 200 });
+      }
+    }
   });
 
   test('who may share a row makes, lists and revokes its links', async () => {

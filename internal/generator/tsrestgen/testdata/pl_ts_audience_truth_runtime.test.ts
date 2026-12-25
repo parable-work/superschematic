@@ -190,10 +190,10 @@ describe(`public=${isPublic} links=${links} on ${dialect}`, () => {
     const wrong: string[] = [];
     for (const who of callers) {
       for (const table of ['folder', 'document'] as const) {
-        const { rows: found, totalCount } = await as(who, () => orm[table].findMany({}, { limit: 10_000, count: true }));
+        const { rows: found, total } = await as(who, () => orm[table].findMany({}, { limit: 10_000, count: true }));
         const got = new Set<string>(found.map((row: any) => uuidToDb(row.id)));
         const want = [...rows.values()].filter(row => row.table === table && may(who, row, 0));
-        if (totalCount !== undefined && Number(totalCount) !== want.length) wrong.push(`${who.kind}: ${totalCount} ${table}s counted, want ${want.length}`);
+        if (Number(total) !== want.length) wrong.push(`${who.kind}: ${total} ${table}s counted, want ${want.length}`);
         for (const row of want) if (!got.has(row.id)) wrong.push(`${who.kind} does not see the ${describeRow(row)}`);
         for (const key of got) if (!want.some(row => row.id === key)) wrong.push(`${who.kind} sees the ${describeRow(rows.get(key)!)}`);
       }
