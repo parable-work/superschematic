@@ -807,6 +807,9 @@ export class HttpClient {
         Accept: streamContentType !== undefined ? `${streamContentType}, application/problem+json` : 'application/json',
         ...(options.headers || {}),
         ...(this.clientVersion !== undefined ? { 'X-Client-Version': this.clientVersion } : {}),
+{{- if .HasShareLinks}}
+        ...(this.config.shareLink !== undefined ? { 'Share-Link': this.config.shareLink } : {}),
+{{- end}}
       },
       data: options.data,
       params: options.params as Record<string, any> | undefined,
@@ -1369,6 +1372,9 @@ export class HttpClient {
           ...(options.headers || {}),
           ...(lastEventId !== undefined && lastEventId !== '' ? { 'Last-Event-ID': lastEventId } : {}),
           ...(this.clientVersion !== undefined ? { 'X-Client-Version': this.clientVersion } : {}),
+{{- if .HasShareLinks}}
+          ...(this.config.shareLink !== undefined ? { 'Share-Link': this.config.shareLink } : {}),
+{{- end}}
         },
         params: mergedParams,
         signal,
@@ -1848,6 +1854,11 @@ export class HttpClient {
     if (this.clientVersion !== undefined) {
       headers['X-Client-Version'] = this.clientVersion;
     }
+    {{- if .HasShareLinks}}
+    if (this.config.shareLink !== undefined) {
+      headers['Share-Link'] = this.config.shareLink;
+    }
+    {{- end}}
     {{- if .HasAuth}}
     const token = await this.getToken();
     if (token) {

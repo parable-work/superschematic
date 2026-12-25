@@ -21,7 +21,7 @@ import struct
 {{- end}}
 import time
 import uuid
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, {{if .HasShareLinks}}field, {{end}}is_dataclass
 from enum import Enum
 from typing import Any, Callable, Iterator, Mapping,{{if .HasFilteredEndpoints}} NamedTuple,{{end}} Protocol, Sequence
 from urllib import error, parse, request
@@ -532,6 +532,14 @@ class ClientConfig:
     # X-Client-Version: <name>/<version>, and an API that lists the client
     # answers a version under its minimum with a ClientTooOldError.
     client: ClientIdentity | None = None
+{{- if .HasShareLinks}}
+    # The token of a share link (#1360), sent on every call as the Share-Link
+    # header. Without a credential the calls reach what the link opens and no
+    # more; beside one, what the link opens too. A link that ended is answered
+    # 403 with the code link_ended. Keep the token out of logs: whoever has it
+    # has the link.
+    share_link: str | None = field(default=None, repr=False)
+{{- end}}
 
 
 class SyncHTTPClient:
@@ -544,6 +552,9 @@ class SyncHTTPClient:
         self._request_signer = config.request_signer
         self._service_credential = config.service_credential
         self._client_version = client_version_header(config.client)
+{{- if .HasShareLinks}}
+        self._share_link = config.share_link
+{{- end}}
         self._default_public_encryption_key = config.public_encryption_key
         self._default_headers = dict(config.default_headers or {})
         self._request_interceptor = config.request_interceptor
@@ -937,11 +948,15 @@ class SyncHTTPClient:
             headers.update(extra_headers)
         if self._client_version is not None:
             headers["X-Client-Version"] = self._client_version
+{{- if .HasShareLinks}}
+        if self._share_link is not None:
+            headers["Share-Link"] = self._share_link
+{{- end}}
 
         token = self._resolve_auth_token()
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        elif requires_auth:
+        elif requires_auth{{if .HasShareLinks}} and self._share_link is None{{end}}:
             raise AuthenticationError("Authentication required", 401)
 
         if self._service_credential is not None:
