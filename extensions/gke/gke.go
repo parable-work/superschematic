@@ -169,7 +169,7 @@ const emptyDirVolumeSchema = `{
 const deploymentSettings = `{
   "type": "object",
   "properties": {
-    "enabled": {"type": "boolean"},
+    "disabled": {"type": "boolean"},
     "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -215,7 +215,7 @@ const deploymentSettings = `{
 const backgroundSettings = `{
   "type": "object",
   "properties": {
-    "enabled": {"type": "boolean"},
+    "disabled": {"type": "boolean"},
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
@@ -248,7 +248,7 @@ const backgroundSettings = `{
 const cronJobSettings = `{
   "type": "object",
   "properties": {
-    "enabled": {"type": "boolean"},
+    "disabled": {"type": "boolean"},
     "schedule": {"type": "string", "minLength": 1},
     "suspend": {"type": "boolean"},
     "concurrencyPolicy": {"enum": ["Allow", "Forbid", "Replace"]},

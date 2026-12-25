@@ -71,7 +71,8 @@ export interface GkeEmptyDirVolume {
 }
 
 export interface GkeBackgroundSettings {
-  readonly enabled?: boolean;
+  /** Suppresses all Kubernetes resources and connectors for this workload in this environment. */
+  readonly disabled?: boolean;
   readonly cpu?: string;
   readonly cpuLimit?: string;
   readonly memory?: string;
