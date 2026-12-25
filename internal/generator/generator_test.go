@@ -179,7 +179,7 @@ func TestRunAPISchemaSelectsTypeScriptAPI(t *testing.T) {
 // TestRunTypeScriptAPISDKSendsTokenWithoutPublic builds fixture-api for the
 // TypeScript server with neither public nor authDb. The router enforces
 // @auth and @requirePermission itself, with the caller the service's
-// authenticate option returns (D15), so the build loads no auth store; and
+// authenticate option returns (D15), so the build needs no auth store; and
 // the SDKs still send the caller's token, since their operations need one.
 // Before, an SDK sent auth.token only for a public API, and a public API
 // needed an authDb the TypeScript router never reads.
@@ -197,21 +197,22 @@ func TestRunTypeScriptAPISDKSendsTokenWithoutPublic(t *testing.T) {
 		LangGo:         map[string]any{"enabled": true},
 	}
 
-	var loaded []string
 	outputRoot := t.TempDir()
 	result, err := Run(schema, cfg, Options{
 		OutputRoot: outputRoot,
 		Naming:     naming.Default(),
 		LoadDependency: func(name string) (*ir.Schema, error) {
-			loaded = append(loaded, name)
+			// The server needs nothing of the auth store. The build reads the
+			// database only to refuse one that shares rows (#1360), and goes
+			// on without it.
+			if name == "fixture-db" {
+				return nil, errors.New("the auth store is not to be had")
+			}
 			return loader.LoadService(filepath.Join(tsFixtures, name))
 		},
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	if slices.Contains(loaded, "fixture-db") {
-		t.Errorf("the TypeScript server without public loaded the auth store fixture-db (loaded %v)", loaded)
 	}
 	if result.Outputs["api-typescript"] != APIDir(outputRoot, "fixture-api") {
 		t.Errorf("expected the TypeScript API, got %v", result.Outputs)
