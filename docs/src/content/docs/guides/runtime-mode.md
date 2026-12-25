@@ -462,6 +462,9 @@ One that names another principal gives the row away.
   [move with rows](#from-development-mode-with-its-rows) gives each row
   the declaration's default, or the audience its own `audience` and
   `audienceNamed` fields give.
+- A publish refuses an `@audience` with `public` or `links` (#1360). The host
+  resolves no share link and marks no guest
+  ([Sharing](/superschematic/guides/sharing/)).
 
 ## Search
 

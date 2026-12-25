@@ -28,6 +28,7 @@ No command decides these. Look at each operation that the change adds or edits:
 - [ ] Every `@publicRoute` has `@rateLimit`. It has no caller to hold to account.
 - [ ] A `POST` that would do harm twice (a payment, a message, a row) has `@idempotent`.
 - [ ] Every other operation has the permission it needs, and a table whose rows are not for everyone has `@audience` or `@tenantScoped`.
+- [ ] `@linkAccess()` is only on operations that may answer whoever has a share link, and an `@audience` with `public` or `links` was meant to open rows to people outside.
 - [ ] A list has `@paginated`.
 - [ ] A row that people edit has `@optimistic`, and its view `_version`.
 - [ ] A secret is an `@envVars` secret or `Encrypted<T>`, and no view shows it.

@@ -7,24 +7,39 @@ import { bindRichText, type RichTextBinding } from '@superschematic/richtext';
 import { richTextExtensions } from '@superschematic/richtext/tiptap';
 import { bindCollaborativeRow, createCollaborativeSession } from '@schemas/wiki-api-sdk';
 import { PageViewBodyRichText } from '@schemas/wiki-api-types/validators';
+import { personOf } from '../../server/people.ts';
 import type { Wiki } from './wiki.ts';
 
 export interface OpenPageOptions {
   readonly wiki: Wiki;
   readonly id: string;
   readonly place: HTMLElement;
+  /** Whether this person may write the page, and not only read it. True unless set. */
+  readonly editable?: boolean;
   /** A link or a card of another page was clicked. */
   readonly onOpen?: (id: string) => void;
   /** The document changed, by whoever's edit. */
   readonly onChange?: () => void;
-  /** The page can no longer be written, since someone deleted it. */
+  /** This person mentioned people who may not read the page. */
+  readonly onUnread?: () => void;
+  /** The page can no longer be read, since someone deleted it or took it back. */
   readonly onGone?: () => void;
 }
 
-export async function openPage({ wiki, id, place, onOpen, onChange, onGone }: OpenPageOptions) {
+export async function openPage({ wiki, id, place, editable = true, onOpen, onChange, onUnread, onGone }: OpenPageOptions) {
   let binding: RichTextBinding | undefined;
   let closed = false;
-  const session = createCollaborativeSession(bindCollaborativeRow(wiki.sdk.page.collaborative, id), {
+  const draft = wiki.sdk.page.collaborative;
+  const row = {
+    ...bindCollaborativeRow(draft, id),
+    // The answer of an edit names the people it mentions who may not read the page.
+    async applyUpdate(update: Parameters<typeof draft.applyUpdate>[1]) {
+      const done = await draft.applyUpdate(id, update);
+      if (done.mentionsUnread?.length) onUnread?.();
+      return done as never;
+    },
+  };
+  const session = createCollaborativeSession(row, {
     createDoc: () => new LoroDoc(),
     onPresence: event => binding?.receivePresence(event),
     onReset: ({ doc }) => binding?.rebind(doc),
@@ -43,11 +58,11 @@ export async function openPage({ wiki, id, place, onOpen, onChange, onGone }: Op
     doc: session.doc,
     field: 'body',
     spec: PageViewBodyRichText['x-rich-text'],
-    user: { name: wiki.person.name },
-    sendPresence: state => session.sendPresence(state),
+    user: { name: wiki.person?.name ?? 'Someone' },
+    ...(editable ? { sendPresence: state => session.sendPresence(state) } : {}),
   });
   binding = bound;
-  const editor = new Editor({ element: place, extensions: [...richTextExtensions(bound), linkedPages(wiki, onOpen)], onUpdate: () => onChange?.() });
+  const editor = new Editor({ element: place, editable, extensions: [...richTextExtensions(bound), linkedPages(wiki, onOpen)], onUpdate: () => onChange?.() });
 
   const close = (): void => {
     closed = true;
@@ -65,6 +80,11 @@ export function linkTo({ editor }: OpenPage, page: string): void {
   const row = { table: 'Page', key: page };
   if (editor.state.selection.empty) editor.chain().focus().insertContent({ type: 'mention', attrs: row }).run();
   else editor.chain().focus().setMark('rowLink', row).run();
+}
+
+/** Mentions a person where the cursor is. They hear of it if they may read the page. */
+export function mention({ editor }: OpenPage, person: string): void {
+  editor.chain().focus().insertContent({ type: 'mention', attrs: { table: 'Person', key: person } }).run();
 }
 
 /** Puts a card of a page below the block the cursor is in. */
@@ -93,7 +113,7 @@ export async function resolveThread({ wiki, id }: OpenPage, thread: string): Pro
 
 /**
  * Draws what a document holds only the id of. A mention shows its page's
- * title and a PageCard its page's title and note, and a click on either, or
+ * title or its person's name, and a PageCard its page's title and note, and a click on either, or
  * on linked words, opens the page.
  */
 function linkedPages(wiki: Wiki, onOpen?: (id: string) => void): Extension {
@@ -110,7 +130,9 @@ function linkedPages(wiki: Wiki, onOpen?: (id: string) => void): Extension {
             mention: node => {
               const dom = document.createElement('a');
               dom.className = 'mention';
-              show(dom, String(node.attrs['key']));
+              const person = node.attrs['table'] === 'Person' ? personOf(node.attrs['key']) : undefined;
+              if (person) dom.textContent = person.name;
+              else show(dom, String(node.attrs['key']));
               return { dom };
             },
             PageCard: node => {
@@ -123,6 +145,7 @@ function linkedPages(wiki: Wiki, onOpen?: (id: string) => void): Extension {
             },
           },
           handleClickOn: (_view, _pos, node) => {
+            if (node.attrs['table'] === 'Person') return false;
             const id = node.type.name === 'mention' ? node.attrs['key'] : node.type.name === 'PageCard' ? node.attrs['page'] : undefined;
             if (id === undefined) return false;
             onOpen?.(String(id));
