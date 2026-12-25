@@ -1,6 +1,10 @@
 package session
 
-import "context"
+import (
+	"context"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+)
 
 type (
 	principalIDKey   struct{}
@@ -11,8 +15,12 @@ type (
 )
 
 // ContextWithPrincipalID returns a new context with the authenticated
-// principal's ID set. An empty ID leaves the context unauthenticated.
+// principal's ID set. An empty ID leaves the context unauthenticated, as the
+// members' does, which is nobody's (#1360).
 func ContextWithPrincipalID(ctx context.Context, principalID string) context.Context {
+	if access.IsMembersID(principalID) {
+		principalID = ""
+	}
 	return context.WithValue(ctx, principalIDKey{}, principalID)
 }
 

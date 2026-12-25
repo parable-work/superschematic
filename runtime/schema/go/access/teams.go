@@ -24,9 +24,9 @@ type TenantTeamAuthority interface {
 
 // TeamSubjects are the ids p's teams are read from: its own and, for an
 // agent run, whom it acts for, whose audience it sees too. None for the
-// anonymous caller.
+// anonymous caller, and for a share link alone, which is in no team (#1360).
 func TeamSubjects(p Principal) []string {
-	if p.Subject == "" {
+	if p.Subject == "" || p.Kind == KindLink {
 		return nil
 	}
 	ids := []string{p.Subject}
@@ -36,8 +36,10 @@ func TeamSubjects(p Principal) []string {
 	return ids
 }
 
-// AudienceSubjects are the ids an audience compares p with (D156, #735):
-// its own, whom an agent run acts for, and the teams it belongs to.
+// AudienceSubjects are the ids that are p's own (D156, #735): its subject,
+// whom an agent run acts for, and the teams it belongs to. An owner is
+// compared with them. Whom an audience admits is Audience.For's to say,
+// which adds the request's share links and the members' id (#1360).
 func AudienceSubjects(p Principal) []string {
 	subjects := []string{p.Subject}
 	if p.Kind == KindAgent && p.ActingFor != nil {
