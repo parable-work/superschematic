@@ -752,6 +752,8 @@ export class SqlIdentityStore implements IdentityStore {
             pending = false;
           }
           granted.push({ name: user.first.role, permissions: user.first.permissions });
+          const membership = store.administratorMembership(grantTenant, user.at, `u.${t.userKey} = ?`, [key]);
+          if (membership) yield* exec(membership.sql, membership.params);
         }
         const held = yield* store.grantNewRoles(key, granted, user.at, grantTenant);
         return { id: store.userKey.toWire(key), login, name, disabled: false, pending, roles: held, ...(guest ? { guest: true } : {}) };
@@ -813,6 +815,12 @@ export class SqlIdentityStore implements IdentityStore {
             `ON CONFLICT (${t.roleName}) DO NOTHING`,
           params: [user.first.role, JSON.stringify(user.first.permissions), userKey, ...grantFilterParams],
         });
+        // Before the grant, which says there is an administrator.
+        const membership = this.administratorMembership(grantTenant, user.at, `u.${t.userKey} = ? AND NOT EXISTS (SELECT 1 FROM ${t.grant}${grantFilter})`, [
+          userKey,
+          ...grantFilterParams,
+        ]);
+        if (membership) stmts.push(membership);
         stmts.push({
           kind: 'exec',
           sql:
@@ -915,6 +923,12 @@ export class SqlIdentityStore implements IdentityStore {
           `ON CONFLICT (${t.roleName}) DO NOTHING`,
         params: [user.first.role, JSON.stringify(user.first.permissions), ...grantFilterParams],
       });
+      // Before the grant, which says there is an administrator.
+      const membership = this.administratorMembership(grantTenant, user.at, `u.${t.userLogin} = ? AND NOT EXISTS (SELECT 1 FROM ${t.grant}${grantFilter})`, [
+        login,
+        ...grantFilterParams,
+      ]);
+      if (membership) stmts.push(membership);
       stmts.push({
         kind: 'exec',
         sql:
@@ -1115,6 +1129,27 @@ export class SqlIdentityStore implements IdentityStore {
       return (yield* rows(`SELECT 1 AS "one" FROM ${this.t.grant} WHERE ${this.t.grantTenant} = ? LIMIT 1`, [grantTenant])).length === 0;
     }
     return (yield* rows(`SELECT 1 AS "one" FROM ${this.t.grant} LIMIT 1`)).length === 0;
+  }
+
+  /**
+   * The insert that makes the first administrator a member of tenant, no
+   * guest, or null in a schema without a @tenantMembers table: every request
+   * of someone who is no member is refused. A membership they have already
+   * stays as it is. where picks the user's row u, and params bind it.
+   */
+  private administratorMembership(tenant: string | undefined, at: Date, where: string, params: readonly SqlParam[]): SqlStatement | null {
+    const t = this.t;
+    if (tenant === undefined || t.memberTable === '') return null;
+    // Postgres does not type a value that is only selected.
+    const createdAt = this.runner.dialect === 'postgres' ? 'CAST(? AS TIMESTAMPTZ)' : '?';
+    return {
+      kind: 'exec',
+      sql:
+        `INSERT INTO ${t.memberTable} (${t.memberTenant}, ${t.memberUser}, ${t.memberCreatedAt}) ` +
+        `SELECT tn.${t.tenantKey}, u.${t.userKey}, ${createdAt} FROM ${t.tenantTable} tn CROSS JOIN ${t.user} u ` +
+        `WHERE tn.${t.tenantKey} = ? AND ${where} ON CONFLICT DO NOTHING`,
+      params: [timeParam(at), tenant, ...params],
+    };
   }
 
   /** Grants the user with the database key user each role, creating the ones no role has the name of, and returns the roles by name. */

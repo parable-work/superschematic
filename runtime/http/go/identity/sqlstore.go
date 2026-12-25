@@ -690,10 +690,35 @@ func (s *SQLStore) CreateUser(ctx context.Context, nu NewUser) (User, error) {
 			}
 			roles = append(roles, NewRole{Name: nu.First.Role, Permissions: nu.First.Permissions})
 		}
-		user.Roles, err = s.grantNewRoles(ctx, tx, key, roles, nu.At)
-		return err
+		if user.Roles, err = s.grantNewRoles(ctx, tx, key, roles, nu.At); err != nil {
+			return err
+		}
+		if first {
+			return s.joinAsAdministrator(ctx, tx, key, nu.At)
+		}
+		return nil
 	})
 	return user, err
+}
+
+// joinAsAdministrator makes the first administrator with the database key
+// user a member of the tenant their role is granted in, no guest, where the
+// schema has a @tenantMembers table: every request of someone who is no
+// member is refused. A membership they have already stays as it is.
+func (s *SQLStore) joinAsAdministrator(ctx context.Context, tx *sql.Tx, user string, at time.Time) error {
+	if !s.HasTenantMembers() {
+		return nil
+	}
+	tenantID, ofTenant, err := s.tenantForGrant(ctx, false)
+	if err != nil || !ofTenant {
+		return err
+	}
+	t := s.t
+	if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.memberTable+" ("+t.memberID+", "+t.memberTenant+", "+t.memberUser+", "+t.memberCreatedAt+") VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING"),
+		uuid.NewString(), tenantID, user, s.timeArg(at)); err != nil {
+		return fmt.Errorf("identity: make the first administrator a member of the tenant: %w", err)
+	}
+	return nil
 }
 
 // NewRole is a role CreateUser grants, created with Permissions when no
@@ -2122,7 +2147,7 @@ func (s *SQLStore) Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, e
 			}
 		}
 		user.Roles = []Role{role}
-		return nil
+		return s.joinAsAdministrator(ctx, tx, userKey, b.User.At)
 	})
 	if err != nil {
 		return Role{}, User{}, err

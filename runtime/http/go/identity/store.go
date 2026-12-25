@@ -240,7 +240,9 @@ type NewUser struct {
 	// first administrator, as Bootstrap would (D81): never pending, and
 	// granted First.Role, created with First.Permissions when no role has
 	// the name, beside Roles. Two users created at once make one
-	// administrator.
+	// administrator. When role grants are a tenant's rows (#923) the user is
+	// the first of ctx's tenant, and with a @tenantMembers table a member of
+	// it, no guest.
 	First *FirstUser
 	// IdentityTrust is the trust the login's email identity is written
 	// with (#815), in the same transaction, when the store keeps login
@@ -496,8 +498,10 @@ type Store interface {
 	// when any grant exists (ErrGrantExists), so it runs once per database.
 	// When role grants are a tenant's rows (#923) the grant is the one of
 	// ctx's tenant and only that tenant's rule it out, so it runs once per
-	// tenant; without one it is ErrMissingTenant. It refuses as CreateRole and CreateUser do (ErrRoleNameTaken,
-	// ErrLoginTaken, *InvalidLoginError, *InvalidNameError). The user it
-	// returns holds the role.
+	// tenant; without one it is ErrMissingTenant. With a @tenantMembers
+	// table the user becomes a member of that tenant too. It refuses as
+	// CreateRole and CreateUser do (ErrRoleNameTaken, ErrLoginTaken,
+	// *InvalidLoginError, *InvalidNameError). The user it returns holds the
+	// role.
 	Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, error)
 }

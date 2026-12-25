@@ -180,7 +180,7 @@ const tenantDescriptorJSON = `{
   }
 }`
 
-func openTenantSQLite(t *testing.T) (*sql.DB, *identity.SQLStore, *identity.Service) {
+func openTenantSQLite(t *testing.T, options ...identity.Option) (*sql.DB, *identity.SQLStore, *identity.Service) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "tenant_identity.sqlite")
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
@@ -203,7 +203,7 @@ func openTenantSQLite(t *testing.T) (*sql.DB, *identity.SQLStore, *identity.Serv
 				Parallelism: &par,
 			},
 		},
-	}, identity.WithClock(func() time.Time { return now }), identity.WithAPIKeys())
+	}, append([]identity.Option{identity.WithClock(func() time.Time { return now }), identity.WithAPIKeys()}, options...)...)
 	require.NoError(t, err)
 
 	return db, store, svc
@@ -414,4 +414,49 @@ func TestTenancy_PerTenantRolesAndMembershipRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rolesBeta, 1)
 	assert.Equal(t, "viewer", rolesBeta[0].Name)
+}
+
+// TestTenancy_FirstAdministratorIsAMember: the registration that makes a
+// tenant's first administrator makes them a member of it, and no other
+// registration writes a membership.
+func TestTenancy_FirstAdministratorIsAMember(t *testing.T) {
+	db, _, svc := openTenantSQLite(t, identity.WithRegistration(identity.Registration{
+		Approval:  true,
+		FirstUser: &identity.FirstUser{Role: "admin", Permissions: []string{"identity"}},
+	}))
+	_, err := db.Exec(`INSERT INTO workspace (id, host_domain) VALUES ('alpha', 'alpha.app.test'), ('beta', 'beta.app.test')`)
+	require.NoError(t, err)
+	inTenant := func(id string) context.Context {
+		return tenancy.WithContext(context.Background(), tenancy.NewForTest(id, id+".app.test"))
+	}
+	register := func(tenant, login string) identity.Registered {
+		t.Helper()
+		out, err := svc.Register(inTenant(tenant), identity.RegisterInput{Login: login, Name: "A User", Password: "a strong password", Session: "bearer"})
+		require.NoError(t, err)
+		return out
+	}
+
+	ada := register("alpha", "ada@example.com")
+	require.NotNil(t, ada.Issued, "the first administrator is signed in")
+	principal, err := svc.AuthenticateToken(inTenant("alpha"), ada.Issued.Token, identity.TransportBearer)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"identity"}, principal.Permissions)
+	assert.False(t, principal.Guest)
+	_, err = svc.AuthenticateToken(inTenant("beta"), ada.Issued.Token, identity.TransportBearer)
+	require.ErrorIs(t, err, identity.ErrTenantAccessDenied)
+
+	assert.True(t, register("alpha", "bob@example.com").Pending)
+	register("beta", "cy@example.com")
+
+	rows, err := db.Query(`SELECT m.tenant_id, a.email FROM workspace_member m JOIN account a ON a.id = m.user_id WHERE m.revoked_at IS NULL ORDER BY 1`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var tenant, login string
+		require.NoError(t, rows.Scan(&tenant, &login))
+		got = append(got, tenant+" "+login)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"alpha ada@example.com", "beta cy@example.com"}, got)
 }

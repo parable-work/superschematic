@@ -9,7 +9,7 @@ CREATE TYPE erasure_stage AS ENUM ('submitted', 'inventoried', 'approved', 'fenc
 CREATE TABLE erasure_request (
   id UUID PRIMARY KEY, root_type TEXT NOT NULL, root_id UUID NOT NULL, stage erasure_stage NOT NULL,
   requested_by UUID, mediating_actor UUID, inventory_digest TEXT, approved_by UUID, approved_at TIMESTAMPTZ,
-  lease_holder TEXT, lease_generation BIGINT NOT NULL, lease_expires_at TIMESTAMPTZ, diagnostic TEXT,
+  lease_holder TEXT, lease_generation BIGINT NOT NULL, lease_expires_at TIMESTAMPTZ, diagnostic TEXT, fence_writers TEXT,
   created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, aborted_at TIMESTAMPTZ, completed_at TIMESTAMPTZ);
 CREATE UNIQUE INDEX one_active_erasure ON erasure_request (root_type, root_id) WHERE stage NOT IN ('aborted', 'deleted');
 CREATE TABLE erasure_manifest_chunk (

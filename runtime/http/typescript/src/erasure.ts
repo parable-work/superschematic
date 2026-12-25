@@ -216,6 +216,12 @@ export interface KeysChunkPayload {
   readonly keys: readonly string[];
 }
 
+/** Rows of one table of a root that the request's manifest does not list: written after it was frozen. */
+export interface ErasureLateRows {
+  readonly table: ErasureTablePlan;
+  readonly keys: readonly string[];
+}
+
 export interface LeaseStore {
   acquireServingLease(root: ErasureRootRef, operation: string, holder: string, ttlMs: number): Promise<ServingWriteLease>;
   renewServingLease(leaseId: string, root: ErasureRootRef, ttlMs: number): Promise<Date>;
@@ -228,17 +234,38 @@ export interface LeaseStore {
 export interface DeletionStore extends LeaseStore {
   submitRequest(requestId: string, root: ErasureRootRef, requestedBy?: string, mediatingActor?: string): Promise<{ request: ErasureRequest; created: boolean }>;
   getRequest(requestId: string): Promise<ErasureRequest | undefined>;
+  /** Leaves the request's updatedAt, which the settle delay is measured from. */
   claimWorkLease(requestId: string, holder: string, ttlMs: number): Promise<WorkLease>;
   transitionStage(lease: WorkLease, fromStage: ErasureStage, toStage: ErasureStage, opts?: { inventoryDigest?: string; diagnostic?: string }): Promise<ErasureRequest>;
+  /**
+   * How many transactions that were writing one of tables when the root was
+   * fenced are still open. Such a write passed the fence, and no snapshot
+   * shows it before it commits. The first call, after the fence committed,
+   * records which they are, so a later writer is not waited for.
+   */
+  awaitFenceWriters(lease: WorkLease, tables: readonly string[]): Promise<number>;
+  /**
+   * Adds chunks to the frozen manifest of a request in stage, binds the
+   * request to the new digest, and takes back its approval, all in one
+   * transaction.
+   */
+  amendManifest(lease: WorkLease, stage: ErasureStage, chunks: readonly ErasureManifestChunk[], amended: { readonly inventoryDigest: string; readonly diagnostic: string }): Promise<ErasureRequest>;
   writeManifestChunks(lease: WorkLease, chunks: readonly ErasureManifestChunk[]): Promise<void>;
   listManifestChunks(requestId: string): Promise<ErasureManifestChunk[]>;
   markChunkPurged(lease: WorkLease, chunkId: string): Promise<void>;
   recordDiagnostic(lease: WorkLease, diagnostic: string): Promise<void>;
+  /** Approves an inventoried request; one whose manifest was amended from fenced on is approved again in its stage. */
   approveRequest(requestId: string, inventoryDigest: string, approvedBy?: string): Promise<ErasureRequest>;
   abortRequest(requestId: string): Promise<ErasureRequest>;
   snapshotTableKeys(table: ErasureTablePlan, rootId: string): Promise<string[]>;
-  purgeDBChunk(payload: DBChunkPayload, referenceTables: readonly string[]): Promise<void>;
-  countRemainingTableRows(table: ErasureTablePlan, rootId: string): Promise<number>;
+  /**
+   * Purges the rows of payload. It first locks them and looks for rows of
+   * children, the tables whose first hop is payload's table, that still name
+   * one of them and that the request's manifest does not list. When there are
+   * any it changes nothing and answers them: a cascade would erase them
+   * unapproved.
+   */
+  purgeDBChunk(requestId: string, payload: DBChunkPayload, referenceTables: readonly string[], children: readonly ErasureTablePlan[]): Promise<readonly ErasureLateRows[]>;
 }
 
 export interface ObjectPurger {
@@ -509,7 +536,6 @@ export interface ErasureExecutorOptions {
   readonly holder?: string;
   readonly workLeaseTtlMs?: number;
   readonly now?: () => Date;
-  readonly sleep?: (ms: number) => Promise<void>;
   readonly afterChunk?: (chunk: ErasureManifestChunk) => Promise<void> | void;
 }
 
@@ -519,7 +545,76 @@ export interface StepResult {
   readonly waitingDrain?: boolean;
   readonly activeLeases?: number;
   readonly waitingSettle?: boolean;
+  /** The transactions a drain waits for: open since before the fence, and writing a table of the root's. */
+  readonly openWriters?: number;
+  /** What was written after the inventory was frozen needs an approval of its own. */
+  readonly waitingApproval?: boolean;
 }
+
+/** The objects and rows of a root its manifest does not list. */
+interface LateItems {
+  readonly objects: readonly string[];
+  readonly rows: readonly ErasureLateRows[];
+}
+
+const isLate = (late: LateItems): boolean => late.objects.length > 0 || late.rows.length > 0;
+
+/** The rows of table as a manifest chunk lists them. */
+const dbPayload = (table: ErasureTablePlan, keys: readonly string[]): DBChunkPayload => ({
+  typeName: table.typeName,
+  tableName: table.tableName,
+  pkColumn: table.pkColumn ?? 'id',
+  keys,
+  retain: table.retain,
+  clearColumn: table.clearColumn ?? (table.retain ? table.path?.[0]?.column : undefined),
+  anonymizeCols: table.anonymizeCols,
+  detachCols: table.detachCols,
+  versioned: table.versioned,
+  historyTable: table.historyTable,
+});
+
+function manifestChunk(requestId: string, storeKind: ErasureStoreKind, chunkSeq: number, payload: KeysChunkPayload | DBChunkPayload, createdAt: Date): ErasureManifestChunk {
+  return {
+    id: crypto.randomUUID(),
+    requestId,
+    storeKind,
+    chunkSeq,
+    payload,
+    chunkDigest: computeChunkDigest(storeKind, chunkSeq, JSON.stringify(payload)),
+    createdAt,
+  };
+}
+
+/** The keys a manifest lists, and what of a listing it does not: of the objects, or of a table's rows. */
+class ManifestListing {
+  private readonly keys = new Map<string, Set<string>>();
+
+  constructor(chunks: readonly ErasureManifestChunk[]) {
+    for (const chunk of chunks) {
+      const payload = chunk.payload as KeysChunkPayload & Partial<DBChunkPayload>;
+      const of = chunk.storeKind === 'db' ? `db.${payload.tableName}` : chunk.storeKind;
+      const listed = this.keys.get(of) ?? new Set();
+      for (const key of payload.keys) listed.add(key);
+      this.keys.set(of, listed);
+    }
+  }
+
+  private split(of: string, keys: readonly string[]): { listed: string[]; late: string[] } {
+    const known = this.keys.get(of);
+    return { listed: keys.filter((key) => known?.has(key)), late: keys.filter((key) => !known?.has(key)) };
+  }
+
+  objects(keys: readonly string[]): { listed: string[]; late: string[] } {
+    return this.split('bucket', keys);
+  }
+
+  rows(table: ErasureTablePlan, keys: readonly string[]): { listed: string[]; late: string[] } {
+    return this.split(`db.${table.tableName}`, keys);
+  }
+}
+
+/** The tables of cfg whose rows name a row of tableName. */
+const childrenOf = (cfg: ErasureRootConfig, tableName: string): ErasureTablePlan[] => cfg.tables.filter((table) => table.path?.[0]?.parentTable === tableName);
 
 /** Crash-resumable, generation-fenced staged cross-store erasure executor (#926). */
 export class ErasureExecutor {
@@ -531,7 +626,6 @@ export class ErasureExecutor {
   private readonly holder: string;
   private readonly workLeaseTtlMs: number;
   private readonly now: () => Date;
-  private readonly sleep: (ms: number) => Promise<void>;
   private readonly afterChunk?: (chunk: ErasureManifestChunk) => Promise<void> | void;
 
   constructor(store: DeletionStore, roots: readonly ErasureRootConfig[], opts: ErasureExecutorOptions = {}) {
@@ -543,7 +637,6 @@ export class ErasureExecutor {
     this.holder = opts.holder ?? `executor:${crypto.randomUUID().slice(0, 8)}`;
     this.workLeaseTtlMs = opts.workLeaseTtlMs ?? ERASURE_DEFAULT_WORK_LEASE_TTL_MS;
     this.now = opts.now ?? (() => new Date());
-    this.sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.afterChunk = opts.afterChunk;
   }
 
@@ -573,6 +666,7 @@ export class ErasureExecutor {
     };
   }
 
+  /** Approves an inventory; also of a request that stopped in fenced, purging or verifying over what was written after its first one. */
   approve(requestId: string, inventoryDigest: string, approvedBy?: string): Promise<ErasureRequest> {
     return this.store.approveRequest(requestId, inventoryDigest, approvedBy);
   }
@@ -593,6 +687,10 @@ export class ErasureExecutor {
     const lease = await this.store.claimWorkLease(requestId, this.holder, this.workLeaseTtlMs);
     const req = await this.status(requestId);
 
+    if ((req.stage === 'fenced' || req.stage === 'purging' || req.stage === 'verifying') && !req.approvedAt) {
+      return this.reapprove(req, cfg);
+    }
+
     switch (req.stage) {
       case 'submitted':
         return this.stepInventory(lease, req, cfg);
@@ -607,7 +705,7 @@ export class ErasureExecutor {
         return { request: fenced, advanced: true };
       }
       case 'fenced':
-        return this.stepDrain(lease, req);
+        return this.stepDrain(lease, req, cfg);
       case 'drained': {
         const purging = await this.store.transitionStage(lease, 'drained', 'purging');
         return this.stepPurge(lease, purging, cfg);
@@ -621,12 +719,16 @@ export class ErasureExecutor {
     }
   }
 
+  /**
+   * Takes a request through the stages that need no approval and wait for no
+   * serving lease or settle delay. It never waits itself: call it again to go on.
+   */
   async advanceAll(requestId: string): Promise<StepResult> {
     let last: StepResult | undefined;
     for (let i = 0; i < 32; i++) {
       const res = await this.step(requestId);
       last = res;
-      if (!res.advanced || res.waitingDrain || res.waitingSettle) return res;
+      if (!res.advanced || res.waitingDrain || res.waitingSettle || res.waitingApproval) return res;
       if (res.request.stage === 'deleted' || res.request.stage === 'aborted' || res.request.stage === 'inventoried') {
         return res;
       }
@@ -655,17 +757,7 @@ export class ErasureExecutor {
       const unique = Array.from(new Set(keys)).sort();
       const batches = chunkArray(unique, chunkSize);
       batches.forEach((batch, seq) => {
-        const payload: KeysChunkPayload = { keys: batch };
-        const raw = JSON.stringify(payload);
-        chunks.push({
-          id: crypto.randomUUID(),
-          requestId: req.id,
-          storeKind,
-          chunkSeq: seq,
-          payload,
-          chunkDigest: computeChunkDigest(storeKind, seq, raw),
-          createdAt,
-        });
+        chunks.push(manifestChunk(req.id, storeKind, seq, { keys: batch }, createdAt));
       });
     };
 
@@ -686,28 +778,7 @@ export class ErasureExecutor {
     for (const table of cfg.tables) {
       const pks = Array.from(new Set(await this.store.snapshotTableKeys(table, req.rootId))).sort();
       for (const batch of chunkArray(pks, chunkSize)) {
-        const payload: DBChunkPayload = {
-          typeName: table.typeName,
-          tableName: table.tableName,
-          pkColumn: table.pkColumn ?? 'id',
-          keys: batch,
-          retain: table.retain,
-          clearColumn: table.clearColumn ?? (table.retain ? table.path?.[0]?.column : undefined),
-          anonymizeCols: table.anonymizeCols,
-          detachCols: table.detachCols,
-          versioned: table.versioned,
-          historyTable: table.historyTable,
-        };
-        const raw = JSON.stringify(payload);
-        chunks.push({
-          id: crypto.randomUUID(),
-          requestId: req.id,
-          storeKind: 'db',
-          chunkSeq: dbSeq,
-          payload,
-          chunkDigest: computeChunkDigest('db', dbSeq, raw),
-          createdAt,
-        });
+        chunks.push(manifestChunk(req.id, 'db', dbSeq, dbPayload(table, batch), createdAt));
         dbSeq++;
       }
     }
@@ -723,7 +794,7 @@ export class ErasureExecutor {
     return { request: updated, advanced: true };
   }
 
-  private async stepDrain(lease: WorkLease, req: ErasureRequest): Promise<StepResult> {
+  private async stepDrain(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
     const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
     const active = await this.store.reapExpiredServingLeases(root);
     if (active > 0) {
@@ -731,16 +802,75 @@ export class ErasureExecutor {
       const fresh = await this.status(req.id);
       return { request: fresh, advanced: false, waitingDrain: true, activeLeases: active };
     }
+    const openWriters = await this.store.awaitFenceWriters(lease, cfg.tables.map((table) => table.tableName));
+    if (openWriters > 0) {
+      await this.store.recordDiagnostic(lease, `waiting for ${openWriters} transaction(s) that were writing when the root was fenced`);
+      return { request: await this.status(req.id), advanced: false, waitingDrain: true, openWriters };
+    }
+
+    // Nothing of the root's is being written any more. What came between the
+    // inventory and the fence is not in the manifest the digest covers.
+    const chunks = await this.store.listManifestChunks(req.id);
+    const listing = new ManifestListing(chunks);
+    const objects = this.objects ? listing.objects(await this.objects.listObjects(root, this.bucketPrefix(cfg, req.rootId))).late : [];
+    const rows: ErasureLateRows[] = [];
+    for (const table of cfg.tables) {
+      const { late } = listing.rows(table, await this.store.snapshotTableKeys(table, req.rootId));
+      if (late.length > 0) rows.push({ table, keys: late });
+    }
+    if (isLate({ objects, rows })) return this.amend(lease, req, cfg, chunks, { objects, rows });
     const drained = await this.store.transitionStage(lease, 'fenced', 'drained');
     return { request: drained, advanced: true };
   }
 
-  private async stepPurge(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
-    const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
-    const chunks = (await this.store.listManifestChunks(req.id)).sort((a, b) => {
-      const d = storeOrder(a.storeKind) - storeOrder(b.storeKind);
-      return d !== 0 ? d : a.chunkSeq - b.chunkSeq;
+  /**
+   * Adds late to the request's manifest and takes back its approval. The
+   * request stays in its stage, and so the root stays fenced.
+   */
+  private async amend(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig, chunks: readonly ErasureManifestChunk[], late: LateItems): Promise<StepResult> {
+    const chunkSize = normalizeChunkSize(cfg.maxChunkSize);
+    const createdAt = this.now();
+    const added: ErasureManifestChunk[] = [];
+    const add = (storeKind: 'bucket' | 'db', keys: readonly string[], payload: (batch: string[]) => KeysChunkPayload | DBChunkPayload): void => {
+      let seq = [...chunks, ...added].reduce((next, chunk) => (chunk.storeKind === storeKind ? Math.max(next, chunk.chunkSeq + 1) : next), 0);
+      for (const batch of chunkArray(Array.from(new Set(keys)).sort(), chunkSize)) added.push(manifestChunk(req.id, storeKind, seq++, payload(batch), createdAt));
+    };
+    add('bucket', late.objects, (keys) => ({ keys }));
+    for (const { table, keys } of late.rows) add('db', keys, (batch) => dbPayload(table, batch));
+    const found = [...(late.objects.length > 0 ? [`bucket:${late.objects.length}`] : []), ...late.rows.map(({ table, keys }) => `db.${table.tableName}:${keys.length}`)];
+    const amended = await this.store.amendManifest(lease, req.stage, added, {
+      inventoryDigest: computeInventoryDigest([...chunks, ...added]),
+      diagnostic: `written after the inventory was approved (${found.join(', ')}): the new inventory needs an approval`,
     });
+    return this.reapprove(amended, cfg);
+  }
+
+  /** Approves an amended manifest of a root whose approval is automatic, and otherwise waits for an operator to. */
+  private async reapprove(req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
+    if (cfg.approval !== 'owner-automatic' || !req.inventoryDigest) return { request: req, advanced: false, waitingApproval: true };
+    return { request: await this.store.approveRequest(req.id, req.inventoryDigest, req.requestedBy), advanced: true };
+  }
+
+  private async stepPurge(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
+    const stopped = await this.purgeManifest(lease, req, cfg);
+    if (stopped) return stopped;
+    const verifying = await this.store.transitionStage(lease, 'purging', 'verifying');
+    return { request: verifying, advanced: true };
+  }
+
+  /** Purges every chunk of the approved manifest not purged yet; answers a result when it stopped over rows the manifest does not list. */
+  private async purgeManifest(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult | undefined> {
+    const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
+    // The rows go leaf to root. An amended manifest lists late rows after the
+    // root's own chunk, so a row's place is its table's.
+    const place = (chunk: ErasureManifestChunk): number => {
+      if (chunk.storeKind !== 'db') return 0;
+      const payload = chunk.payload as DBChunkPayload;
+      return cfg.tables.findIndex((table) => table.tableName === payload.tableName && Boolean(table.retain) === Boolean(payload.retain));
+    };
+    const chunks = (await this.store.listManifestChunks(req.id)).sort(
+      (a, b) => storeOrder(a.storeKind) - storeOrder(b.storeKind) || place(a) - place(b) || a.chunkSeq - b.chunkSeq,
+    );
 
     for (const ch of chunks) {
       if (ch.purgedAt) continue;
@@ -755,33 +885,47 @@ export class ErasureExecutor {
         if (p.keys.length > 0) await this.memory.deleteKeys(root, p.keys);
       } else if (ch.storeKind === 'db') {
         const p = ch.payload as DBChunkPayload;
-        if (p.keys.length > 0) await this.store.purgeDBChunk(p, cfg.referenceTables ?? []);
+        const rows = p.keys.length > 0 ? await this.store.purgeDBChunk(req.id, p, cfg.referenceTables ?? [], childrenOf(cfg, p.tableName)) : [];
+        if (rows.length > 0) return this.amend(lease, req, cfg, chunks, { objects: [], rows });
       }
       await this.store.markChunkPurged(lease, ch.id);
       if (this.afterChunk) await this.afterChunk(ch);
     }
-
-    const verifying = await this.store.transitionStage(lease, 'purging', 'verifying');
-    return { request: verifying, advanced: true };
+    return undefined;
   }
 
-  private async stepVerify(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
-    const settleSec = cfg.settleDelaySeconds ?? 30;
-    if (settleSec > 0) {
-      const remaining = req.updatedAt.getTime() + settleSec * 1000 - this.now().getTime();
-      if (remaining > 0) await this.sleep(remaining);
+  private async stepVerify(lease: WorkLease, found: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
+    let req = found;
+    const chunks = await this.store.listManifestChunks(req.id);
+    if (chunks.some((chunk) => !chunk.purgedAt)) {
+      // What the last verification found, approved since.
+      const stopped = await this.purgeManifest(lease, req, cfg);
+      if (stopped) return stopped;
+      await this.store.recordDiagnostic(lease, 'purged what was approved since; scheduled retry');
+      req = await this.status(req.id);
     }
 
+    // The request was last updated when the purge ended, or when a
+    // verification last purged stragglers: a lease claim leaves that time.
+    const settled = req.updatedAt.getTime() + (cfg.settleDelaySeconds ?? 30) * 1000;
+    if (this.now().getTime() < settled) return { request: req, advanced: false, waitingSettle: true };
+
     const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
+    const listing = new ManifestListing(chunks);
     const stragglers: string[] = [];
+    let objects: readonly string[] = [];
+    const rows: ErasureLateRows[] = [];
 
     if (this.objects) {
-      const rem = await this.objects.listObjects(root, this.bucketPrefix(cfg, req.rootId));
+      const { listed: rem, late } = listing.objects(await this.objects.listObjects(root, this.bucketPrefix(cfg, req.rootId)));
+      objects = late;
       if (rem.length > 0) {
         stragglers.push(`bucket:${rem.length}`);
         await this.objects.deleteObjects(root, rem);
       }
     }
+    // Search documents and memory-store keys are copies, or short-lived: any
+    // that is left goes, listed or not, and the diagnostic counts them.
     if (this.search) {
       const searchable = cfg.tables.filter((t) => t.searchable && !t.retain).map((t) => t.typeName);
       if (searchable.length > 0) {
@@ -801,27 +945,15 @@ export class ErasureExecutor {
     }
     for (const table of cfg.tables) {
       if (table.retain) continue;
-      const cnt = await this.store.countRemainingTableRows(table, req.rootId);
-      if (cnt > 0) {
-        stragglers.push(`db.${table.tableName}:${cnt}`);
-        const keys = await this.store.snapshotTableKeys(table, req.rootId);
-        if (keys.length > 0) {
-          await this.store.purgeDBChunk(
-            {
-              typeName: table.typeName,
-              tableName: table.tableName,
-              pkColumn: table.pkColumn ?? 'id',
-              keys,
-              detachCols: table.detachCols,
-              versioned: table.versioned,
-              historyTable: table.historyTable,
-            },
-            cfg.referenceTables ?? [],
-          );
-        }
+      const { listed, late } = listing.rows(table, await this.store.snapshotTableKeys(table, req.rootId));
+      if (late.length > 0) rows.push({ table, keys: late });
+      if (listed.length > 0) {
+        stragglers.push(`db.${table.tableName}:${listed.length}`);
+        rows.push(...(await this.store.purgeDBChunk(req.id, dbPayload(table, listed), cfg.referenceTables ?? [], childrenOf(cfg, table.tableName))));
       }
     }
 
+    if (isLate({ objects, rows })) return this.amend(lease, req, cfg, chunks, { objects, rows });
     if (stragglers.length > 0) {
       await this.store.recordDiagnostic(lease, `verification found stragglers (${stragglers.join(', ')}); purged and scheduled retry`);
       const fresh = await this.status(req.id);

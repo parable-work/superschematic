@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use superschematic_http_runtime::erasure::{
     acquire_serving_write, chunk_digest, inventory_digest, now_ms, DbChunkPayload, DeletionStore,
     ErasureApproval, ErasureError, ErasureExecutor, ErasureRequest, ErasureStage, ErasureStoreKind,
-    GuardOptions, LeaseStore, ManifestChunk, ObjectPurger, Operations, RootConfig, RootRef,
-    ServingWriteLease, TablePlan, WorkLease,
+    GuardOptions, LateRows, LeaseStore, ManifestChunk, ObjectPurger, Operations, RootConfig,
+    RootRef, ServingWriteLease, TablePlan, WorkLease,
 };
 use superschematic_http_runtime::{ApiError, Principal};
 
@@ -256,6 +256,32 @@ impl DeletionStore for MemStore {
         Ok(req.clone())
     }
 
+    async fn await_fence_writers(
+        &self,
+        _lease: &WorkLease,
+        _tables: &[String],
+    ) -> Result<u64, ErasureError> {
+        Ok(0)
+    }
+
+    async fn amend_manifest(
+        &self,
+        lease: &WorkLease,
+        stage: ErasureStage,
+        chunks: &[ManifestChunk],
+        digest: &str,
+        diagnostic: &str,
+    ) -> Result<ErasureRequest, ErasureError> {
+        self.write_manifest_chunks(lease, chunks).await?;
+        self.transition_stage(lease, stage, stage, Some(digest), Some(diagnostic))
+            .await?;
+        let mut s = self.state.lock().unwrap();
+        let req = s.requests.get_mut(&lease.request_id).unwrap();
+        req.approved_by = None;
+        req.approved_at_ms = None;
+        Ok(req.clone())
+    }
+
     async fn write_manifest_chunks(
         &self,
         lease: &WorkLease,
@@ -330,11 +356,12 @@ impl DeletionStore for MemStore {
         if req.stage == ErasureStage::Approved {
             return Ok(req.clone());
         }
-        if req.stage != ErasureStage::Inventoried {
+        if req.stage == ErasureStage::Inventoried {
+            req.stage = ErasureStage::Approved;
+        } else if !req.stage.may_amend() || req.approved_at_ms.is_some() {
             return Err(ErasureError::Conflict("not in inventoried stage".into()));
         }
         let now = now_ms();
-        req.stage = ErasureStage::Approved;
         req.approved_by = approved_by.map(ToOwned::to_owned);
         req.approved_at_ms = Some(now);
         req.updated_at_ms = now;
@@ -379,9 +406,11 @@ impl DeletionStore for MemStore {
 
     async fn purge_db_chunk(
         &self,
+        _request_id: &str,
         payload: &DbChunkPayload,
         _reference_tables: &[String],
-    ) -> Result<(), ErasureError> {
+        _children: &[TablePlan],
+    ) -> Result<Vec<LateRows>, ErasureError> {
         let mut s = self.state.lock().unwrap();
         if let Some(tbl) = s.rows.get_mut(&payload.table_name) {
             for k in &payload.keys {
@@ -395,15 +424,7 @@ impl DeletionStore for MemStore {
                 }
             }
         }
-        Ok(())
-    }
-
-    async fn count_remaining_table_rows(
-        &self,
-        table: &TablePlan,
-        root_id: &str,
-    ) -> Result<u64, ErasureError> {
-        Ok(self.snapshot_table_keys(table, root_id).await?.len() as u64)
+        Ok(Vec::new())
     }
 }
 

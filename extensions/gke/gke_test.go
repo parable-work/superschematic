@@ -503,3 +503,265 @@ func TestGKEAdoptedDatabaseAndWorkloadExtras(t *testing.T) {
 		t.Fatalf("cloud-sql-proxy args should deduplicate TCP-bound adopted DB without unix socket, got: %v", proxyArgs)
 	}
 }
+
+func TestGKECronJobNativeSidecarAndSettings(t *testing.T) {
+	reg := assembleGKE(t)
+	maint := ir.ServiceRef{Name: "ingestion-maintenance", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "ingestion-maintenance-stack",
+		Deploy: []ir.ServiceRef{maint},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "acme-staging",
+				"region":    "us-east1",
+				"cluster":   "acme-staging-cluster",
+				"namespace": "acme-ingestion",
+			},
+			Settings: []*ir.DeployableSettings{
+				{
+					// Job-only API: disable the empty server Deployment.
+					Of:     ir.DeployableRef{Service: &maint},
+					Values: map[string]any{"disabled": true},
+				},
+				{
+					Of: ir.DeployableRef{Service: &maint, Job: "IngestionLedgerSweep"},
+					Values: map[string]any{
+						"command":                    []any{"/usr/local/bin/acme-ingestion", "converge-plans"},
+						"args":                       []any{"--retention-days", "90"},
+						"concurrencyPolicy":          "Forbid",
+						"activeDeadlineSeconds":      900,
+						"backoffLimit":               1,
+						"successfulJobsHistoryLimit": 3,
+						"failedJobsHistoryLimit":     3,
+						"existingGsaEmail":           "sa-ingestion-maintenance@acme-staging.iam.gserviceaccount.com",
+						"existingWorkloadIdentity":   true,
+						"cloudSqlConnections": []any{
+							map[string]any{"instance": "acme-staging:us-east1:acme-staging-orch-db", "port": 5432},
+						},
+					},
+				},
+				{
+					Of: ir.DeployableRef{Service: &maint, Job: "IngestionCoverageSweep"},
+					Values: map[string]any{
+						"disabled": true,
+					},
+				},
+			},
+		}},
+	}
+	services := []stack.Service{{
+		Name:     "ingestion-maintenance",
+		Kind:     ir.SchemaKindAPI,
+		Language: registry.APILanguageGo,
+		Jobs: []ir.Job{
+			{Name: "IngestionLedgerSweep", Schedule: "* * * * *"},
+			{Name: "IngestionCoverageSweep", Schedule: "*/30 * * * *"},
+		},
+	}}
+
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(Staging): %v", err)
+	}
+
+	// Disabled server and disabled job must emit zero resources.
+	for _, forbidden := range []string{
+		"ingestion-maintenance.deployment",
+		"ingestion-maintenance.service",
+		"ingestion-maintenance.account",
+		"ingestion-maintenance.ingress",
+		"ingestion-maintenance-ingestion-coverage-sweep.cronjob",
+		"ingestion-maintenance-ingestion-coverage-sweep.account",
+	} {
+		if env.Resources.Resource(forbidden) != nil {
+			t.Errorf("disabled deployable must not emit resource %s", forbidden)
+		}
+	}
+
+	cj := env.Resources.Resource("ingestion-maintenance-ingestion-ledger-sweep.cronjob")
+	if cj == nil {
+		t.Fatal("missing ledger-sweep cronjob resource")
+	}
+	spec := cj.Properties["spec"].(map[string]any)
+	if spec["schedule"] != "* * * * *" || spec["suspend"] != false {
+		t.Fatalf("schedule/suspend = %v/%v, want '* * * * *'/false", spec["schedule"], spec["suspend"])
+	}
+	if spec["concurrencyPolicy"] != "Forbid" {
+		t.Fatalf("concurrencyPolicy = %v, want Forbid", spec["concurrencyPolicy"])
+	}
+	if fmt.Sprint(spec["successfulJobsHistoryLimit"]) != "3" || fmt.Sprint(spec["failedJobsHistoryLimit"]) != "3" {
+		t.Fatalf("history limits = %v/%v, want 3/3", spec["successfulJobsHistoryLimit"], spec["failedJobsHistoryLimit"])
+	}
+	jobSpec := spec["jobTemplate"].(map[string]any)["spec"].(map[string]any)
+	if fmt.Sprint(jobSpec["activeDeadlineSeconds"]) != "900" || fmt.Sprint(jobSpec["backoffLimit"]) != "1" {
+		t.Fatalf("activeDeadlineSeconds/backoffLimit = %v/%v, want 900/1", jobSpec["activeDeadlineSeconds"], jobSpec["backoffLimit"])
+	}
+	podSpec := jobSpec["template"].(map[string]any)["spec"].(map[string]any)
+
+	// Main container carries command and args overrides, and NO regular cloud-sql-proxy sidecar.
+	containers := podSpec["containers"].([]any)
+	if len(containers) != 1 {
+		t.Fatalf("CronJob containers len = %d, want 1 (cloud-sql-proxy must be native initContainer sidecar)", len(containers))
+	}
+	mainC := containers[0].(map[string]any)
+	if fmt.Sprint(mainC["command"]) != "[/usr/local/bin/acme-ingestion converge-plans]" {
+		t.Fatalf("command = %v", mainC["command"])
+	}
+	if fmt.Sprint(mainC["args"]) != "[--retention-days 90]" {
+		t.Fatalf("args = %v", mainC["args"])
+	}
+
+	// Native sidecar initContainer with restartPolicy: Always.
+	inits, ok := podSpec["initContainers"].([]any)
+	if !ok || len(inits) != 1 {
+		t.Fatalf("expected 1 native sidecar initContainer, got %v", podSpec["initContainers"])
+	}
+	proxy := inits[0].(map[string]any)
+	if proxy["name"] != "cloud-sql-proxy" || proxy["restartPolicy"] != "Always" {
+		t.Fatalf("initContainer = %+v, want cloud-sql-proxy with restartPolicy=Always", proxy)
+	}
+}
+
+func TestGKEDisabledWorkloadSuppressesResourcesAndConnectors(t *testing.T) {
+	reg := assembleGKE(t)
+	db := ir.ServiceRef{Name: "app-db", Kind: ir.SchemaKindDB}
+	bucket := ir.ServiceRef{Name: "app-files", Kind: ir.SchemaKindBucket}
+	apiA := ir.ServiceRef{Name: "api-a", Kind: ir.SchemaKindAPI}
+	apiB := ir.ServiceRef{Name: "api-b", Kind: ir.SchemaKindAPI}
+
+	s := &ir.Stack{
+		Name:   "gating-stack",
+		Deploy: []ir.ServiceRef{apiA, apiB},
+		Environments: []*ir.Environment{{
+			Name:   "Prod",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "acme-prod",
+				"region":    "us-east1",
+				"cluster":   "acme-prod-cluster",
+				"namespace": "acme-apps",
+			},
+			Settings: []*ir.DeployableSettings{
+				{Of: ir.DeployableRef{Service: &apiA}, Values: map[string]any{"disabled": true}},
+			},
+		}},
+	}
+	services := []stack.Service{
+		{Name: "app-db", Kind: ir.SchemaKindDB, Dialects: []string{registry.SQLDialectPostgres}},
+		{Name: "app-files", Kind: ir.SchemaKindBucket},
+		{
+			Name:         "api-a",
+			Kind:         ir.SchemaKindAPI,
+			Language:     registry.APILanguageGo,
+			Dependencies: []ir.ServiceRef{db},
+			Buckets:      []ir.ServiceRef{bucket},
+			Calls:        []ir.ServiceRef{apiB},
+			Operations:   []stack.Operation{{Name: "A.get"}},
+		},
+		{
+			Name:       "api-b",
+			Kind:       ir.SchemaKindAPI,
+			Language:   registry.APILanguageGo,
+			Operations: []stack.Operation{{Name: "B.get"}},
+		},
+	}
+
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Prod"})
+	if err != nil {
+		t.Fatalf("Resolve(Prod): %v", err)
+	}
+	for _, r := range env.Resources.Resources {
+		if strings.HasPrefix(r.ID, "api-a.") {
+			t.Errorf("disabled api-a must not emit resource or connector %s", r.ID)
+		}
+	}
+	if env.Resources.Resource("api-b.deployment") == nil {
+		t.Fatal("enabled api-b must still emit api-b.deployment")
+	}
+}
+
+func TestGKEInClusterProviderAndExactPathTimeout(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "web-api", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "web-stack",
+		Deploy: []ir.ServiceRef{api},
+		Expose: []ir.DeployableRef{{Service: &api}},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "acme-staging",
+				"region":    "us-east1",
+				"cluster":   "acme-staging-cluster",
+				"namespace": "acme-apps",
+				"inCluster": true,
+				"gateway":   map[string]any{"name": "acme-gw", "namespace": "acme-apps"},
+			},
+			Settings: []*ir.DeployableSettings{{
+				Of: ir.DeployableRef{Service: &api},
+				Values: map[string]any{
+					"hostname":          "app.staging.acme.example",
+					"exactPaths":        []any{"/api/auth/login", "/api/acme/realtime"},
+					"pathPrefixes":      []any{"/api/v1"},
+					"backendTimeoutSec": 3600,
+				},
+			}},
+		}},
+	}
+	services := []stack.Service{{
+		Name:       "web-api",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageGo,
+		Operations: []stack.Operation{{Name: "Health.check"}},
+	}}
+
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(Staging): %v", err)
+	}
+
+	// inCluster: true omits kubeContext and sets namespace on gke.provider.
+	prov := env.Resources.Resource("gke.provider")
+	if prov == nil {
+		t.Fatal("missing gke.provider")
+	}
+	if _, hasContext := prov.Properties["context"]; hasContext {
+		t.Fatalf("inCluster=true must omit provider context, got %v", prov.Properties["context"])
+	}
+	if prov.Properties["namespace"] != "acme-apps" {
+		t.Fatalf("provider namespace = %v, want acme-apps", prov.Properties["namespace"])
+	}
+
+	// HTTPRoute includes both Exact and PathPrefix matches.
+	route := env.Resources.Resource("web-api.httproute")
+	routeObj := route.Properties["objs"].([]any)[0].(map[string]any)
+	matches := routeObj["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)["matches"].([]any)
+	if len(matches) != 3 {
+		t.Fatalf("matches len = %d, want 3 (2 Exact + 1 PathPrefix): %v", len(matches), matches)
+	}
+	m0 := matches[0].(map[string]any)["path"].(map[string]any)
+	m1 := matches[1].(map[string]any)["path"].(map[string]any)
+	m2 := matches[2].(map[string]any)["path"].(map[string]any)
+	if m0["type"] != "Exact" || m0["value"] != "/api/auth/login" ||
+		m1["type"] != "Exact" || m1["value"] != "/api/acme/realtime" ||
+		m2["type"] != "PathPrefix" || m2["value"] != "/api/v1" {
+		t.Fatalf("unexpected matches: %v", matches)
+	}
+
+	// GCPBackendPolicy is emitted with timeoutSec even when securityPolicy is omitted.
+	bp := env.Resources.Resource("web-api.backendpolicy")
+	if bp == nil {
+		t.Fatal("expected web-api.backendpolicy for backendTimeoutSec")
+	}
+	bpObj := bp.Properties["objs"].([]any)[0].(map[string]any)
+	bpDef := bpObj["spec"].(map[string]any)["default"].(map[string]any)
+	if fmt.Sprint(bpDef["timeoutSec"]) != "3600" {
+		t.Fatalf("timeoutSec = %v, want 3600", bpDef["timeoutSec"])
+	}
+	if _, hasSec := bpDef["securityPolicy"]; hasSec {
+		t.Fatalf("unexpected securityPolicy in %v", bpDef)
+	}
+}

@@ -51,7 +51,7 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 		Database: dbName,
 		User:     user,
 	}}
-	if existingInstance != "" && existingWI {
+	if !isEnabled(from) || (existingInstance != "" && existingWI) {
 		return registry.Connected{Value: connVal}, nil
 	}
 
@@ -105,6 +105,9 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 // connectStorage grants objectUser on the GCS bucket to the workload's GSA.
 func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
+	if !isEnabled(from) {
+		return registry.Connected{Value: ir.BucketConnection{Name: to.Address}}, nil
+	}
 	member, _, _ := workloadIdentityOf(ctx.Environment, from)
 	return registry.Connected{
 		Resources: []*ir.Resource{{
@@ -126,6 +129,15 @@ func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
+	val := ir.MemoryStoreConnection{
+		Store: ctx.Edge.Service.Name,
+		URL:   to.Address,
+		CA:    ir.Output{Resource: to.Name + ".instance", Name: "managedServerCa.caCerts[0].certificates[0]"},
+		Auth:  ir.MemoryStoreAuthIAM,
+	}
+	if !isEnabled(from) {
+		return registry.Connected{Value: val}, nil
+	}
 	member, _, _ := workloadIdentityOf(ctx.Environment, from)
 	return registry.Connected{
 		Resources: []*ir.Resource{{
@@ -144,12 +156,7 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 				},
 			},
 		}},
-		Value: ir.MemoryStoreConnection{
-			Store: ctx.Edge.Service.Name,
-			URL:   to.Address,
-			CA:    ir.Output{Resource: to.Name + ".instance", Name: "managedServerCa.caCerts[0].certificates[0]"},
-			Auth:  ir.MemoryStoreAuthIAM,
-		},
+		Value: val,
 	}, nil
 }
 
@@ -158,7 +165,7 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
-	if from.Name == to.Name {
+	if from.Name == to.Name || !isEnabled(from) || !isEnabled(to) {
 		return registry.Connected{Value: ir.ServiceEndpoint{URL: to.Address}}, nil
 	}
 	policy := &ir.Resource{

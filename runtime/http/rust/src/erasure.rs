@@ -60,6 +60,13 @@ impl ErasureStage {
         )
     }
 
+    /// Returns true when the request's manifest may be amended, so that one
+    /// with no approval waits for another.
+    #[must_use]
+    pub const fn may_amend(self) -> bool {
+        matches!(self, Self::Fenced | Self::Purging | Self::Verifying)
+    }
+
     /// Returns true when `abort` is still allowed.
     #[must_use]
     pub const fn is_abortable(self) -> bool {
@@ -333,6 +340,14 @@ pub struct DbChunkPayload {
     pub history_table: Option<String>,
 }
 
+/// Rows of one table of a root that the request's manifest does not list:
+/// written after it was frozen.
+#[derive(Clone, Debug)]
+pub struct LateRows {
+    pub table: TablePlan,
+    pub keys: Vec<String>,
+}
+
 /// Payload stored inside `bucket`, `search`, and `memoryStore` manifest chunks.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeysChunkPayload {
@@ -447,6 +462,8 @@ pub trait DeletionStore: LeaseStore {
 
     async fn get_request(&self, request_id: &str) -> Result<ErasureRequest, ErasureError>;
 
+    /// Leaves the request's `updated_at_ms`, which the settle delay is
+    /// measured from.
     async fn claim_work_lease(
         &self,
         request_id: &str,
@@ -461,6 +478,29 @@ pub trait DeletionStore: LeaseStore {
         to: ErasureStage,
         inventory_digest: Option<&str>,
         diagnostic: Option<&str>,
+    ) -> Result<ErasureRequest, ErasureError>;
+
+    /// How many transactions that were writing one of `tables` when the root
+    /// was fenced are still open. Such a write passed the fence, and no
+    /// snapshot shows it before it commits. The first call, after the fence
+    /// committed, records which they are, so a later writer is not waited
+    /// for.
+    async fn await_fence_writers(
+        &self,
+        lease: &WorkLease,
+        tables: &[String],
+    ) -> Result<u64, ErasureError>;
+
+    /// Adds `chunks` to the frozen manifest of a request in `stage`, binds
+    /// the request to `inventory_digest`, and takes back its approval, all in
+    /// one transaction.
+    async fn amend_manifest(
+        &self,
+        lease: &WorkLease,
+        stage: ErasureStage,
+        chunks: &[ManifestChunk],
+        inventory_digest: &str,
+        diagnostic: &str,
     ) -> Result<ErasureRequest, ErasureError>;
 
     async fn write_manifest_chunks(
@@ -486,6 +526,8 @@ pub trait DeletionStore: LeaseStore {
         diagnostic: &str,
     ) -> Result<(), ErasureError>;
 
+    /// Approves an inventoried request; one whose manifest was amended from
+    /// `fenced` on is approved again in its stage.
     async fn approve_request(
         &self,
         request_id: &str,
@@ -501,17 +543,18 @@ pub trait DeletionStore: LeaseStore {
         root_id: &str,
     ) -> Result<Vec<String>, ErasureError>;
 
+    /// Purges the rows of `payload`. It first locks them and looks for rows
+    /// of `children`, the tables whose first hop is `payload`'s table, that
+    /// still name one of them and that the request's manifest does not list.
+    /// When there are any it changes nothing and returns them: a cascade
+    /// would erase them unapproved.
     async fn purge_db_chunk(
         &self,
+        request_id: &str,
         payload: &DbChunkPayload,
         reference_tables: &[String],
-    ) -> Result<(), ErasureError>;
-
-    async fn count_remaining_table_rows(
-        &self,
-        table: &TablePlan,
-        root_id: &str,
-    ) -> Result<u64, ErasureError>;
+        children: &[TablePlan],
+    ) -> Result<Vec<LateRows>, ErasureError>;
 }
 
 /// Store-agnostic Bucket object purger trait.
@@ -934,6 +977,162 @@ pub struct StepResult {
     pub waiting_drain: bool,
     pub active_leases: u64,
     pub waiting_settle: bool,
+    /// The transactions a drain waits for: open since before the fence, and
+    /// writing a table of the root's.
+    pub open_writers: u64,
+    /// What was written after the inventory was frozen needs an approval of
+    /// its own.
+    pub waiting_approval: bool,
+}
+
+impl StepResult {
+    /// A step that took the request on, to `request`.
+    fn advanced(request: ErasureRequest) -> Self {
+        Self {
+            advanced: true,
+            ..Self::stopped(request)
+        }
+    }
+
+    /// A step that left the request where it was.
+    fn stopped(request: ErasureRequest) -> Self {
+        Self {
+            request,
+            advanced: false,
+            waiting_drain: false,
+            active_leases: 0,
+            waiting_settle: false,
+            open_writers: 0,
+            waiting_approval: false,
+        }
+    }
+}
+
+/// The objects and rows of a root its manifest does not list.
+#[derive(Default)]
+struct LateItems {
+    objects: Vec<String>,
+    rows: Vec<LateRows>,
+}
+
+impl LateItems {
+    fn is_empty(&self) -> bool {
+        self.objects.is_empty() && self.rows.is_empty()
+    }
+}
+
+impl std::fmt::Display for LateItems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let objects = Some(self.objects.len()).filter(|n| *n > 0);
+        let found: Vec<String> = objects
+            .map(|n| format!("bucket:{n}"))
+            .into_iter()
+            .chain(
+                self.rows
+                    .iter()
+                    .map(|late| format!("db.{}:{}", late.table.table_name, late.keys.len())),
+            )
+            .collect();
+        f.write_str(&found.join(", "))
+    }
+}
+
+/// The keys a manifest lists: of the objects under `None`, and of each
+/// table's rows under its name.
+struct ManifestListing(BTreeMap<Option<String>, BTreeSet<String>>);
+
+impl ManifestListing {
+    fn of(chunks: &[ManifestChunk]) -> Result<Self, ErasureError> {
+        let mut listed: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
+        for chunk in chunks {
+            let (table, keys) = match chunk.store_kind {
+                ErasureStoreKind::Bucket => (None, payload_of::<KeysChunkPayload>(chunk)?.keys),
+                ErasureStoreKind::Db => {
+                    let payload: DbChunkPayload = payload_of(chunk)?;
+                    (Some(payload.table_name), payload.keys)
+                }
+                ErasureStoreKind::Search | ErasureStoreKind::MemoryStore => continue,
+            };
+            listed.entry(table).or_default().extend(keys);
+        }
+        Ok(Self(listed))
+    }
+
+    /// Parts `keys` into those the manifest lists and the others.
+    fn split(&self, table: Option<&str>, keys: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let known = self.0.get(&table.map(str::to_owned));
+        keys.into_iter()
+            .partition(|key| known.is_some_and(|known| known.contains(key)))
+    }
+}
+
+fn payload_of<T: DeserializeOwned>(chunk: &ManifestChunk) -> Result<T, ErasureError> {
+    serde_json::from_value(chunk.payload.clone()).map_err(|e| ErasureError::Store(e.to_string()))
+}
+
+fn manifest_chunk(
+    request_id: &str,
+    kind: ErasureStoreKind,
+    seq: i64,
+    payload: &impl Serialize,
+    created_at_ms: u64,
+) -> Result<ManifestChunk, ErasureError> {
+    let raw = serde_json::to_vec(payload).map_err(|e| ErasureError::Store(e.to_string()))?;
+    Ok(ManifestChunk {
+        id: uuid::Uuid::new_v4().to_string(),
+        request_id: request_id.to_owned(),
+        store_kind: kind,
+        chunk_seq: seq,
+        payload: serde_json::from_slice(&raw).map_err(|e| ErasureError::Store(e.to_string()))?,
+        chunk_digest: chunk_digest(kind, seq, &raw),
+        purged_at_ms: None,
+        created_at_ms,
+    })
+}
+
+/// The rows of `table` as a manifest chunk lists them.
+fn db_payload(table: &TablePlan, keys: Vec<String>) -> DbChunkPayload {
+    DbChunkPayload {
+        type_name: table.type_name.clone(),
+        table_name: table.table_name.clone(),
+        pk_column: if table.pk_column.is_empty() {
+            "id".to_owned()
+        } else {
+            table.pk_column.clone()
+        },
+        keys,
+        retain: table.retain,
+        clear_column: table.clear_column.clone().or_else(|| {
+            let hop = table.path.first().filter(|_| table.retain)?;
+            Some(hop.column.clone())
+        }),
+        anonymize_cols: table.anonymize_cols.clone(),
+        detach_cols: table.detach_cols.clone(),
+        versioned: table.versioned,
+        history_table: table.history_table.clone(),
+    }
+}
+
+/// `keys` in order, each once.
+fn unique(keys: Vec<String>) -> Vec<String> {
+    keys.into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The tables of `cfg` whose rows name a row of `table_name`.
+fn children_of(cfg: &RootConfig, table_name: &str) -> Vec<TablePlan> {
+    cfg.tables
+        .iter()
+        .filter(|table| {
+            table
+                .path
+                .first()
+                .is_some_and(|hop| hop.parent_table == table_name)
+        })
+        .cloned()
+        .collect()
 }
 
 type AfterChunkHook = Arc<dyn Fn(&ManifestChunk) -> Result<(), ErasureError> + Send + Sync>;
@@ -1068,13 +1267,7 @@ impl<S: DeletionStore> ErasureExecutor<S> {
     pub async fn step(&self, request_id: &str) -> Result<StepResult, ErasureError> {
         let initial = self.store.get_request(request_id).await?;
         if matches!(initial.stage, ErasureStage::Deleted | ErasureStage::Aborted) {
-            return Ok(StepResult {
-                request: initial,
-                advanced: false,
-                waiting_drain: false,
-                active_leases: 0,
-                waiting_settle: false,
-            });
+            return Ok(StepResult::stopped(initial));
         }
         let cfg = self
             .roots
@@ -1088,6 +1281,10 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             .await?;
         let req = self.store.get_request(request_id).await?;
 
+        if req.stage.may_amend() && req.approved_at_ms.is_none() {
+            return self.reapprove(req, &cfg).await;
+        }
+
         match req.stage {
             ErasureStage::Submitted => self.step_inventory(&lease, &req, &cfg).await,
             ErasureStage::Inventoried => {
@@ -1097,22 +1294,10 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                             .store
                             .approve_request(&req.id, digest, req.requested_by.as_deref())
                             .await?;
-                        return Ok(StepResult {
-                            request: approved,
-                            advanced: true,
-                            waiting_drain: false,
-                            active_leases: 0,
-                            waiting_settle: false,
-                        });
+                        return Ok(StepResult::advanced(approved));
                     }
                 }
-                Ok(StepResult {
-                    request: req,
-                    advanced: false,
-                    waiting_drain: false,
-                    active_leases: 0,
-                    waiting_settle: false,
-                })
+                Ok(StepResult::stopped(req))
             }
             ErasureStage::Approved => {
                 let fenced = self
@@ -1125,15 +1310,9 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                         None,
                     )
                     .await?;
-                Ok(StepResult {
-                    request: fenced,
-                    advanced: true,
-                    waiting_drain: false,
-                    active_leases: 0,
-                    waiting_settle: false,
-                })
+                Ok(StepResult::advanced(fenced))
             }
-            ErasureStage::Fenced => self.step_drain(&lease, &req).await,
+            ErasureStage::Fenced => self.step_drain(&lease, &req, &cfg).await,
             ErasureStage::Drained => {
                 let purging = self
                     .store
@@ -1149,16 +1328,13 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             }
             ErasureStage::Purging => self.step_purge(&lease, &req, &cfg).await,
             ErasureStage::Verifying => self.step_verify(&lease, &req, &cfg).await,
-            ErasureStage::Deleted | ErasureStage::Aborted => Ok(StepResult {
-                request: req,
-                advanced: false,
-                waiting_drain: false,
-                active_leases: 0,
-                waiting_settle: false,
-            }),
+            ErasureStage::Deleted | ErasureStage::Aborted => Ok(StepResult::stopped(req)),
         }
     }
 
+    /// Takes a request through the stages that need no approval and wait for
+    /// no serving lease or settle delay. It never waits itself: call it again
+    /// to go on.
     pub async fn advance_all(&self, request_id: &str) -> Result<StepResult, ErasureError> {
         let mut last = None;
         for _ in 0..32 {
@@ -1166,6 +1342,7 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             let stop = !res.advanced
                 || res.waiting_drain
                 || res.waiting_settle
+                || res.waiting_approval
                 || matches!(
                     res.request.stage,
                     ErasureStage::Deleted | ErasureStage::Aborted | ErasureStage::Inventoried
@@ -1206,29 +1383,13 @@ impl<S: DeletionStore> ErasureExecutor<S> {
 
         let mut push_key_chunks =
             |kind: ErasureStoreKind, raw_keys: Vec<String>| -> Result<(), ErasureError> {
-                let unique: Vec<String> = raw_keys
-                    .into_iter()
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                for (seq, batch) in unique.chunks(chunk_size).enumerate() {
+                for (seq, batch) in unique(raw_keys).chunks(chunk_size).enumerate() {
                     let payload = KeysChunkPayload {
                         keys: batch.to_vec(),
                     };
-                    let raw = serde_json::to_vec(&payload)
-                        .map_err(|e| ErasureError::Store(e.to_string()))?;
-                    let val: Value = serde_json::from_slice(&raw)
-                        .map_err(|e| ErasureError::Store(e.to_string()))?;
-                    chunks.push(ManifestChunk {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        request_id: req.id.clone(),
-                        store_kind: kind,
-                        chunk_seq: seq as i64,
-                        payload: val,
-                        chunk_digest: chunk_digest(kind, seq as i64, &raw),
-                        purged_at_ms: None,
-                        created_at_ms: created,
-                    });
+                    chunks.push(manifest_chunk(
+                        &req.id, kind, seq as i64, &payload, created,
+                    )?);
                 }
                 Ok(())
             };
@@ -1258,48 +1419,11 @@ impl<S: DeletionStore> ErasureExecutor<S> {
 
         let mut db_seq: i64 = 0;
         for table in &cfg.tables {
-            let pks: Vec<String> = self
-                .store
-                .snapshot_table_keys(table, &req.root_id)
-                .await?
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            let pks = unique(self.store.snapshot_table_keys(table, &req.root_id).await?);
             for batch in pks.chunks(chunk_size) {
-                let payload = DbChunkPayload {
-                    type_name: table.type_name.clone(),
-                    table_name: table.table_name.clone(),
-                    pk_column: if table.pk_column.is_empty() {
-                        "id".to_owned()
-                    } else {
-                        table.pk_column.clone()
-                    },
-                    keys: batch.to_vec(),
-                    retain: table.retain,
-                    clear_column: table.clear_column.clone().or_else(|| {
-                        let hop = table.path.first().filter(|_| table.retain)?;
-                        Some(hop.column.clone())
-                    }),
-                    anonymize_cols: table.anonymize_cols.clone(),
-                    detach_cols: table.detach_cols.clone(),
-                    versioned: table.versioned,
-                    history_table: table.history_table.clone(),
-                };
-                let raw =
-                    serde_json::to_vec(&payload).map_err(|e| ErasureError::Store(e.to_string()))?;
-                let val: Value =
-                    serde_json::from_slice(&raw).map_err(|e| ErasureError::Store(e.to_string()))?;
-                chunks.push(ManifestChunk {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    request_id: req.id.clone(),
-                    store_kind: ErasureStoreKind::Db,
-                    chunk_seq: db_seq,
-                    payload: val,
-                    chunk_digest: chunk_digest(ErasureStoreKind::Db, db_seq, &raw),
-                    purged_at_ms: None,
-                    created_at_ms: created,
-                });
+                let payload = db_payload(table, batch.to_vec());
+                let kind = ErasureStoreKind::Db;
+                chunks.push(manifest_chunk(&req.id, kind, db_seq, &payload, created)?);
                 db_seq += 1;
             }
         }
@@ -1323,27 +1447,16 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 .store
                 .approve_request(&updated.id, &digest, updated.requested_by.as_deref())
                 .await?;
-            return Ok(StepResult {
-                request: approved,
-                advanced: true,
-                waiting_drain: false,
-                active_leases: 0,
-                waiting_settle: false,
-            });
+            return Ok(StepResult::advanced(approved));
         }
-        Ok(StepResult {
-            request: updated,
-            advanced: true,
-            waiting_drain: false,
-            active_leases: 0,
-            waiting_settle: false,
-        })
+        Ok(StepResult::advanced(updated))
     }
 
     async fn step_drain(
         &self,
         lease: &WorkLease,
         req: &ErasureRequest,
+        cfg: &RootConfig,
     ) -> Result<StepResult, ErasureError> {
         let root = RootRef {
             root_type: req.root_type.clone(),
@@ -1356,12 +1469,46 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             let _ = self.store.record_diagnostic(lease, &diag).await;
             let fresh = self.store.get_request(&req.id).await?;
             return Ok(StepResult {
-                request: fresh,
-                advanced: false,
                 waiting_drain: true,
                 active_leases: active,
-                waiting_settle: false,
+                ..StepResult::stopped(fresh)
             });
+        }
+        let tables: Vec<String> = cfg.tables.iter().map(|t| t.table_name.clone()).collect();
+        let open_writers = self.store.await_fence_writers(lease, &tables).await?;
+        if open_writers > 0 {
+            let diag = format!(
+                "waiting for {open_writers} transaction(s) that were writing when the root was fenced"
+            );
+            let _ = self.store.record_diagnostic(lease, &diag).await;
+            return Ok(StepResult {
+                waiting_drain: true,
+                open_writers,
+                ..StepResult::stopped(self.store.get_request(&req.id).await?)
+            });
+        }
+
+        // Nothing of the root's is being written any more. What came between
+        // the inventory and the fence is not in the manifest the digest
+        // covers.
+        let chunks = self.store.list_manifest_chunks(&req.id).await?;
+        let listing = ManifestListing::of(&chunks)?;
+        let mut late = LateItems::default();
+        if let Some(ref objects) = self.objects {
+            let prefix = Self::bucket_prefix(cfg, &req.root_id);
+            let keys = objects.list_objects(&root, &prefix).await?;
+            late.objects = listing.split(None, keys).1;
+        }
+        for table in &cfg.tables {
+            let keys = self.store.snapshot_table_keys(table, &req.root_id).await?;
+            let (_, keys) = listing.split(Some(&table.table_name), keys);
+            if !keys.is_empty() {
+                let table = table.clone();
+                late.rows.push(LateRows { table, keys });
+            }
+        }
+        if !late.is_empty() {
+            return self.amend(lease, req, cfg, &chunks, late).await;
         }
         let drained = self
             .store
@@ -1373,13 +1520,71 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 None,
             )
             .await?;
-        Ok(StepResult {
-            request: drained,
-            advanced: true,
-            waiting_drain: false,
-            active_leases: 0,
-            waiting_settle: false,
-        })
+        Ok(StepResult::advanced(drained))
+    }
+
+    /// Adds `late` to the request's manifest and takes back its approval. The
+    /// request stays in its stage, and so the root stays fenced.
+    async fn amend(
+        &self,
+        lease: &WorkLease,
+        req: &ErasureRequest,
+        cfg: &RootConfig,
+        chunks: &[ManifestChunk],
+        late: LateItems,
+    ) -> Result<StepResult, ErasureError> {
+        let chunk_size = normalize_chunk_size(cfg.max_chunk_size);
+        let created = now_ms();
+        let next = |kind| {
+            let of_kind = chunks.iter().filter(|c| c.store_kind == kind);
+            of_kind.map(|c| c.chunk_seq + 1).max().unwrap_or(0)
+        };
+        let diagnostic = format!(
+            "written after the inventory was approved ({late}): the new inventory needs an approval"
+        );
+        let mut added = Vec::new();
+        let kind = ErasureStoreKind::Bucket;
+        for (seq, batch) in (next(kind)..).zip(unique(late.objects).chunks(chunk_size)) {
+            let payload = KeysChunkPayload {
+                keys: batch.to_vec(),
+            };
+            added.push(manifest_chunk(&req.id, kind, seq, &payload, created)?);
+        }
+        let kind = ErasureStoreKind::Db;
+        let mut seq = next(kind);
+        for rows in late.rows {
+            for batch in unique(rows.keys).chunks(chunk_size) {
+                let payload = db_payload(&rows.table, batch.to_vec());
+                added.push(manifest_chunk(&req.id, kind, seq, &payload, created)?);
+                seq += 1;
+            }
+        }
+        let digest = inventory_digest(&[chunks, &added].concat());
+        let amended = self
+            .store
+            .amend_manifest(lease, req.stage, &added, &digest, &diagnostic)
+            .await?;
+        self.reapprove(amended, cfg).await
+    }
+
+    /// Approves an amended manifest of a root whose approval is automatic,
+    /// and otherwise waits for an operator to.
+    async fn reapprove(
+        &self,
+        req: ErasureRequest,
+        cfg: &RootConfig,
+    ) -> Result<StepResult, ErasureError> {
+        match req.inventory_digest.as_deref() {
+            Some(digest) if cfg.approval == ErasureApproval::OwnerAutomatic => {
+                let by = req.requested_by.as_deref();
+                let approved = self.store.approve_request(&req.id, digest, by).await?;
+                Ok(StepResult::advanced(approved))
+            }
+            _ => Ok(StepResult {
+                waiting_approval: true,
+                ..StepResult::stopped(req)
+            }),
+        }
     }
 
     async fn step_purge(
@@ -1388,12 +1593,39 @@ impl<S: DeletionStore> ErasureExecutor<S> {
         req: &ErasureRequest,
         cfg: &RootConfig,
     ) -> Result<StepResult, ErasureError> {
+        if let Some(stopped) = self.purge_manifest(lease, req, cfg).await? {
+            return Ok(stopped);
+        }
+        let (from, to) = (ErasureStage::Purging, ErasureStage::Verifying);
+        let verifying = self
+            .store
+            .transition_stage(lease, from, to, None, None)
+            .await?;
+        Ok(StepResult::advanced(verifying))
+    }
+
+    /// Purges every chunk of the approved manifest not purged yet. Returns a
+    /// result when it stopped over rows the manifest does not list.
+    async fn purge_manifest(
+        &self,
+        lease: &WorkLease,
+        req: &ErasureRequest,
+        cfg: &RootConfig,
+    ) -> Result<Option<StepResult>, ErasureError> {
         let root = RootRef {
             root_type: req.root_type.clone(),
             root_id: req.root_id.clone(),
         };
         let mut chunks = self.store.list_manifest_chunks(&req.id).await?;
-        chunks.sort_by_key(|c| (c.store_kind.sort_order(), c.chunk_seq));
+        // The rows go leaf to root. An amended manifest lists late rows after
+        // the root's own chunk, so a row's place is its table's.
+        let place = |c: &ManifestChunk| {
+            let payload: DbChunkPayload = payload_of(c).ok()?;
+            cfg.tables.iter().position(|table| {
+                table.table_name == payload.table_name && table.retain == payload.retain
+            })
+        };
+        chunks.sort_by_cached_key(|c| (c.store_kind.sort_order(), place(c), c.chunk_seq));
 
         for ch in &chunks {
             if ch.purged_at_ms.is_some() {
@@ -1402,8 +1634,7 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             match ch.store_kind {
                 ErasureStoreKind::Bucket => {
                     if let Some(ref objects) = self.objects {
-                        let p: KeysChunkPayload = serde_json::from_value(ch.payload.clone())
-                            .map_err(|e| ErasureError::Store(e.to_string()))?;
+                        let p: KeysChunkPayload = payload_of(ch)?;
                         if !p.keys.is_empty() {
                             objects.delete_objects(&root, &p.keys).await?;
                         }
@@ -1411,8 +1642,7 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 }
                 ErasureStoreKind::Search => {
                     if let Some(ref search) = self.search {
-                        let p: KeysChunkPayload = serde_json::from_value(ch.payload.clone())
-                            .map_err(|e| ErasureError::Store(e.to_string()))?;
+                        let p: KeysChunkPayload = payload_of(ch)?;
                         if !p.keys.is_empty() {
                             search.delete_search_docs(&root, &p.keys).await?;
                         }
@@ -1420,18 +1650,27 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 }
                 ErasureStoreKind::MemoryStore => {
                     if let Some(ref memory) = self.memory {
-                        let p: KeysChunkPayload = serde_json::from_value(ch.payload.clone())
-                            .map_err(|e| ErasureError::Store(e.to_string()))?;
+                        let p: KeysChunkPayload = payload_of(ch)?;
                         if !p.keys.is_empty() {
                             memory.delete_keys(&root, &p.keys).await?;
                         }
                     }
                 }
                 ErasureStoreKind::Db => {
-                    let p: DbChunkPayload = serde_json::from_value(ch.payload.clone())
-                        .map_err(|e| ErasureError::Store(e.to_string()))?;
+                    let p: DbChunkPayload = payload_of(ch)?;
                     if !p.keys.is_empty() {
-                        self.store.purge_db_chunk(&p, &cfg.reference_tables).await?;
+                        let children = children_of(cfg, &p.table_name);
+                        let rows = self
+                            .store
+                            .purge_db_chunk(&req.id, &p, &cfg.reference_tables, &children)
+                            .await?;
+                        if !rows.is_empty() {
+                            let late = LateItems {
+                                rows,
+                                ..LateItems::default()
+                            };
+                            return self.amend(lease, req, cfg, &chunks, late).await.map(Some);
+                        }
                     }
                 }
             }
@@ -1441,23 +1680,7 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             }
         }
 
-        let verifying = self
-            .store
-            .transition_stage(
-                lease,
-                ErasureStage::Purging,
-                ErasureStage::Verifying,
-                None,
-                None,
-            )
-            .await?;
-        Ok(StepResult {
-            request: verifying,
-            advanced: true,
-            waiting_drain: false,
-            active_leases: 0,
-            waiting_settle: false,
-        })
+        Ok(None)
     }
 
     async fn step_verify(
@@ -1466,32 +1689,52 @@ impl<S: DeletionStore> ErasureExecutor<S> {
         req: &ErasureRequest,
         cfg: &RootConfig,
     ) -> Result<StepResult, ErasureError> {
-        #[cfg(feature = "server")]
-        if cfg.settle_delay_seconds > 0 {
-            let settle_until = req
-                .updated_at_ms
-                .saturating_add(cfg.settle_delay_seconds.saturating_mul(1000));
-            let now = now_ms();
-            if settle_until > now {
-                tokio::time::sleep(Duration::from_millis(settle_until - now)).await;
+        let chunks = self.store.list_manifest_chunks(&req.id).await?;
+        let mut req = req.clone();
+        if chunks.iter().any(|c| c.purged_at_ms.is_none()) {
+            // What the last verification found, approved since.
+            if let Some(stopped) = self.purge_manifest(lease, &req, cfg).await? {
+                return Ok(stopped);
             }
+            let diag = "purged what was approved since; scheduled retry";
+            self.store.record_diagnostic(lease, diag).await?;
+            req = self.store.get_request(&req.id).await?;
+        }
+
+        // The request was last updated when the purge ended, or when a
+        // verification last purged stragglers: a lease claim leaves that time.
+        let settled = req
+            .updated_at_ms
+            .saturating_add(cfg.settle_delay_seconds.saturating_mul(1000));
+        if now_ms() < settled {
+            return Ok(StepResult {
+                waiting_settle: true,
+                ..StepResult::stopped(req)
+            });
         }
 
         let root = RootRef {
             root_type: req.root_type.clone(),
             root_id: req.root_id.clone(),
         };
+        let listing = ManifestListing::of(&chunks)?;
         let mut stragglers = Vec::new();
+        let mut late = LateItems::default();
 
         if let Some(ref objects) = self.objects {
             let rem = objects
                 .list_objects(&root, &Self::bucket_prefix(cfg, &req.root_id))
                 .await?;
+            let (rem, unlisted) = listing.split(None, rem);
+            late.objects = unlisted;
             if !rem.is_empty() {
                 stragglers.push(format!("bucket:{}", rem.len()));
                 objects.delete_objects(&root, &rem).await?;
             }
         }
+        // Search documents and memory-store keys are copies, or short-lived:
+        // any that is left goes, listed or not, and the diagnostic counts
+        // them.
         if let Some(ref search) = self.search {
             let searchable: Vec<String> = cfg
                 .tables
@@ -1516,15 +1759,13 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 memory.delete_keys(&root, &rem).await?;
             }
         }
-        for table in &cfg.tables {
-            if let Some(note) = self
-                .verify_db_table(table, &req.root_id, &cfg.reference_tables)
-                .await?
-            {
-                stragglers.push(note);
-            }
-        }
+        late.rows = self
+            .verify_rows(&req, cfg, &listing, &mut stragglers)
+            .await?;
 
+        if !late.is_empty() {
+            return self.amend(lease, &req, cfg, &chunks, late).await;
+        }
         if !stragglers.is_empty() {
             let diag = format!(
                 "verification found stragglers ({}); purged and scheduled retry",
@@ -1533,11 +1774,8 @@ impl<S: DeletionStore> ErasureExecutor<S> {
             let _ = self.store.record_diagnostic(lease, &diag).await;
             let fresh = self.store.get_request(&req.id).await?;
             return Ok(StepResult {
-                request: fresh,
-                advanced: false,
-                waiting_drain: false,
-                active_leases: 0,
                 waiting_settle: true,
+                ..StepResult::stopped(fresh)
             });
         }
 
@@ -1551,54 +1789,38 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 None,
             )
             .await?;
-        Ok(StepResult {
-            request: deleted,
-            advanced: true,
-            waiting_drain: false,
-            active_leases: 0,
-            waiting_settle: false,
-        })
+        Ok(StepResult::advanced(deleted))
     }
 
-    async fn verify_db_table(
+    /// Purges again the root's rows that `listing` holds, notes them in
+    /// `stragglers`, and returns those it does not hold.
+    async fn verify_rows(
         &self,
-        table: &TablePlan,
-        root_id: &str,
-        reference_tables: &[String],
-    ) -> Result<Option<String>, ErasureError> {
-        if table.retain {
-            return Ok(None);
+        req: &ErasureRequest,
+        cfg: &RootConfig,
+        listing: &ManifestListing,
+        stragglers: &mut Vec<String>,
+    ) -> Result<Vec<LateRows>, ErasureError> {
+        let mut late = Vec::new();
+        for table in cfg.tables.iter().filter(|table| !table.retain) {
+            let keys = self.store.snapshot_table_keys(table, &req.root_id).await?;
+            let (listed, keys) = listing.split(Some(&table.table_name), keys);
+            if !keys.is_empty() {
+                let table = table.clone();
+                late.push(LateRows { table, keys });
+            }
+            if !listed.is_empty() {
+                stragglers.push(format!("db.{}:{}", table.table_name, listed.len()));
+                let payload = db_payload(table, listed);
+                let children = children_of(cfg, &table.table_name);
+                let below = self
+                    .store
+                    .purge_db_chunk(&req.id, &payload, &cfg.reference_tables, &children)
+                    .await?;
+                late.extend(below);
+            }
         }
-        let cnt = self
-            .store
-            .count_remaining_table_rows(table, root_id)
-            .await?;
-        if cnt == 0 {
-            return Ok(None);
-        }
-        let keys = self.store.snapshot_table_keys(table, root_id).await?;
-        if !keys.is_empty() {
-            let payload = DbChunkPayload {
-                type_name: table.type_name.clone(),
-                table_name: table.table_name.clone(),
-                pk_column: if table.pk_column.is_empty() {
-                    "id".to_owned()
-                } else {
-                    table.pk_column.clone()
-                },
-                keys,
-                retain: false,
-                clear_column: None,
-                anonymize_cols: Vec::new(),
-                detach_cols: table.detach_cols.clone(),
-                versioned: table.versioned,
-                history_table: table.history_table.clone(),
-            };
-            self.store
-                .purge_db_chunk(&payload, reference_tables)
-                .await?;
-        }
-        Ok(Some(format!("db.{}:{cnt}", table.table_name)))
+        Ok(late)
     }
 }
 
@@ -1903,8 +2125,8 @@ pub mod postgres {
 
     use super::{
         is_root_fenced_message, now_ms, DbChunkPayload, DeletionStore, ErasureError,
-        ErasureRequest, ErasureStage, ErasureStoreKind, LeaseStore, ManifestChunk, RootRef,
-        ServingWriteLease, TablePlan, WorkLease,
+        ErasureRequest, ErasureStage, ErasureStoreKind, LateRows, LeaseStore, ManifestChunk,
+        RootRef, ServingWriteLease, TablePlan, WorkLease,
     };
     use crate::moderation::{format_rfc3339, quote_ident};
     use crate::orm::postgres::failure;
@@ -2123,6 +2345,92 @@ pub mod postgres {
             );
             self.request("read an erasure request", &sql, &[&Text::of(request_id)])
                 .await
+        }
+
+        async fn insert_chunks(
+            &self,
+            tx: &Transaction<'_>,
+            lease: &WorkLease,
+            chunks: &[ManifestChunk],
+            on_conflict: &str,
+        ) -> Result<(), ErasureError> {
+            let insert = format!(
+                "INSERT INTO {} \
+                 (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) \
+                 VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6, $7::timestamptz) {on_conflict}",
+                self.manifests
+            );
+            for chunk in chunks {
+                tx.execute(
+                    &insert,
+                    &[
+                        &Text::of(&chunk.id),
+                        &Text::of(&lease.request_id),
+                        &Text::of(chunk.store_kind.as_str()),
+                        &Text::of(chunk.chunk_seq),
+                        &Text::of(&chunk.payload),
+                        &chunk.chunk_digest,
+                        &time(chunk.created_at_ms),
+                    ],
+                )
+                .await
+                .map_err(failed("write an erasure's manifest"))?;
+            }
+            Ok(())
+        }
+
+        /// Locks `payload`'s rows and returns the rows of `children` that name
+        /// one of them and that the request's manifest does not list. What it
+        /// lists is gone by now, or the purge detaches it.
+        async fn late_children(
+            &self,
+            tx: &Transaction<'_>,
+            request_id: &str,
+            payload: &DbChunkPayload,
+            children: &[TablePlan],
+        ) -> Result<Vec<LateRows>, ErasureError> {
+            let doing = "look for a root's late rows";
+            let (parent, parent_key) = (
+                quote_ident(&payload.table_name),
+                key_column(&payload.pk_column),
+            );
+            if !children.is_empty() {
+                let sql = format!(
+                    "SELECT 1 FROM {parent} WHERE {parent_key}::text = ANY($1::text[]) FOR UPDATE"
+                );
+                tx.execute(&sql, &[&payload.keys])
+                    .await
+                    .map_err(failed(doing))?;
+            }
+            let mut late = Vec::new();
+            for table in children {
+                let Some(hop) = table.path.first() else {
+                    continue;
+                };
+                let key = format!("c.{}::text", key_column(&table.pk_column));
+                let sql = format!(
+                    "SELECT {key} FROM {} c JOIN {parent} p ON c.{} = p.{} \
+                     WHERE p.{parent_key}::text = ANY($1::text[]) AND NOT EXISTS (\
+                     SELECT 1 FROM {} m WHERE m.request_id = $2::uuid AND m.store_kind = 'db' \
+                     AND m.payload->>'tableName' = $3 \
+                     AND m.payload->'keys' @> to_jsonb({key})) ORDER BY 1",
+                    quote_ident(&table.table_name),
+                    quote_ident(&hop.column),
+                    key_column(&hop.parent_pk_column),
+                    self.manifests
+                );
+                let params: Params<'_> = &[&payload.keys, &Text::of(request_id), &table.table_name];
+                let rows = tx.query(&sql, params).await.map_err(failed(doing))?;
+                let keys: Vec<String> = rows
+                    .iter()
+                    .map(|row| column(row, 0))
+                    .collect::<Result<_, _>>()?;
+                if !keys.is_empty() {
+                    let table = table.clone();
+                    late.push(LateRows { table, keys });
+                }
+            }
+            Ok(late)
         }
 
         async fn fenced(&self, tx: &Transaction<'_>, root: &RootRef) -> Result<bool, ErasureError> {
@@ -2350,7 +2658,7 @@ pub mod postgres {
             let expires_at_ms = now + ttl.as_millis() as u64;
             let sql = format!(
                 "UPDATE {} SET lease_holder = $1, lease_generation = lease_generation + 1, \
-                 lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz \
+                 lease_expires_at = $2::timestamptz \
                  WHERE id = $4::uuid AND (lease_expires_at IS NULL \
                  OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) \
                  RETURNING lease_generation::bigint",
@@ -2431,30 +2739,98 @@ pub mod postgres {
             if holds.is_none() {
                 return Err(lease_lost());
             }
-            let insert = format!(
-                "INSERT INTO {} \
-                 (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) \
-                 VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6, $7::timestamptz) \
-                 ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING",
-                self.manifests
+            let on_conflict = "ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING";
+            self.insert_chunks(&tx, lease, chunks, on_conflict).await?;
+            commit(tx).await
+        }
+
+        async fn amend_manifest(
+            &self,
+            lease: &WorkLease,
+            stage: ErasureStage,
+            chunks: &[ManifestChunk],
+            inventory_digest: &str,
+            diagnostic: &str,
+        ) -> Result<ErasureRequest, ErasureError> {
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            // The update comes first: it holds the request's row, so no
+            // executor purges under the approval this takes back.
+            let sql = format!(
+                "UPDATE {} SET inventory_digest = $1, approved_by = NULL, approved_at = NULL, \
+                 diagnostic = $2, updated_at = $3::timestamptz \
+                 WHERE id = $4::uuid AND stage = $5 AND lease_generation = $6 \
+                 RETURNING {REQUEST_COLUMNS}",
+                self.requests
             );
-            for chunk in chunks {
-                tx.execute(
-                    &insert,
-                    &[
-                        &Text::of(&chunk.id),
-                        &request,
-                        &Text::of(chunk.store_kind.as_str()),
-                        &Text::of(chunk.chunk_seq),
-                        &Text::of(&chunk.payload),
-                        &chunk.chunk_digest,
-                        &time(chunk.created_at_ms),
-                    ],
-                )
+            let params: Params<'_> = &[
+                &inventory_digest,
+                &diagnostic,
+                &time(now_ms()),
+                &Text::of(&lease.request_id),
+                &stage_name(stage),
+                &Text::of(lease.generation),
+            ];
+            let row = tx
+                .query_opt(&sql, params)
+                .await
+                .map_err(failed("amend an erasure's manifest"))?
+                .ok_or_else(lease_lost)?;
+            self.insert_chunks(&tx, lease, chunks, "").await?;
+            commit(tx).await?;
+            request_of(&row)
+        }
+
+        async fn await_fence_writers(
+            &self,
+            lease: &WorkLease,
+            tables: &[String],
+        ) -> Result<u64, ErasureError> {
+            let doing = "wait for a root's open writers";
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            let sql = format!(
+                "SELECT fence_writers::text FROM {} WHERE id = $1::uuid AND lease_generation = $2",
+                self.requests
+            );
+            let (request, generation) = (Text::of(&lease.request_id), Text::of(lease.generation));
+            let row = tx
+                .query_opt(&sql, &[&request, &generation])
+                .await
+                .map_err(failed(doing))?
+                .ok_or_else(lease_lost)?;
+            let recorded: Option<String> = column(&row, 0)?;
+            if recorded.as_deref() == Some("") {
+                return Ok(0);
+            }
+            // A transaction holds the lock its first write of a table takes
+            // until it ends, and takes it before the snapshot its fence check
+            // reads: every write that passed the fence and has not committed
+            // is among these.
+            let sql = "SELECT DISTINCT virtualtransaction FROM pg_locks \
+                 WHERE locktype = 'relation' AND granted \
+                 AND mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock', 'ExclusiveLock', \
+                 'AccessExclusiveLock') \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND relation IN (SELECT to_regclass(name) FROM unnest($1::text[]) AS name)";
+            let names: Vec<String> = tables.iter().map(|name| quote_ident(name)).collect();
+            let rows = tx.query(sql, &[&names]).await.map_err(failed(doing))?;
+            let mut writers: Vec<String> = rows
+                .iter()
+                .map(|row| column(row, 0))
+                .collect::<Result<_, _>>()?;
+            if let Some(recorded) = &recorded {
+                writers.retain(|writer| recorded.split(' ').any(|was| was == writer));
+            }
+            let sql = format!(
+                "UPDATE {} SET fence_writers = $1 WHERE id = $2::uuid AND lease_generation = $3",
+                self.requests
+            );
+            tx.execute(&sql, &[&writers.join(" "), &request, &generation])
                 .await
                 .map_err(failed(doing))?;
-            }
-            commit(tx).await
+            commit(tx).await?;
+            Ok(writers.len() as u64)
         }
 
         async fn list_manifest_chunks(
@@ -2556,10 +2932,17 @@ pub mod postgres {
             if request.stage == ErasureStage::Approved {
                 return Ok(request);
             }
+            // A request that stopped after the fence, over an amended
+            // manifest, goes on in the stage it stopped in.
             let sql = format!(
-                "UPDATE {} SET stage = 'approved', approved_by = $1::uuid, \
+                "UPDATE {} SET \
+                 stage = CASE stage WHEN 'inventoried' THEN 'approved' ELSE stage END, \
+                 diagnostic = CASE stage WHEN 'inventoried' THEN diagnostic END, \
+                 approved_by = $1::uuid, \
                  approved_at = $2::timestamptz, updated_at = $2::timestamptz \
-                 WHERE id = $3::uuid AND stage = 'inventoried' AND inventory_digest = $4 \
+                 WHERE id = $3::uuid \
+                 AND stage IN ('inventoried', 'fenced', 'purging', 'verifying') \
+                 AND approved_at IS NULL AND inventory_digest = $4 \
                  RETURNING {REQUEST_COLUMNS}",
                 self.requests
             );
@@ -2616,11 +2999,13 @@ pub mod postgres {
 
         async fn purge_db_chunk(
             &self,
+            request_id: &str,
             payload: &DbChunkPayload,
             reference_tables: &[String],
-        ) -> Result<(), ErasureError> {
+            children: &[TablePlan],
+        ) -> Result<Vec<LateRows>, ErasureError> {
             if payload.keys.is_empty() {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let doing = "purge a root's rows";
             let table = quote_ident(&payload.table_name);
@@ -2632,6 +3017,17 @@ pub mod postgres {
             tx.execute("SELECT set_config('app.erasure_bypass', 'on', true)", &[])
                 .await
                 .map_err(failed(doing))?;
+            if !payload.retain {
+                // A row written since the listing still names one of these:
+                // found under their locks, which a new child's foreign key
+                // waits for.
+                let late = self
+                    .late_children(&tx, request_id, payload, children)
+                    .await?;
+                if !late.is_empty() {
+                    return Ok(late);
+                }
+            }
             let cleared: Vec<String> = if payload.retain {
                 let anonymized = payload.anonymize_cols.iter();
                 payload.clear_column.iter().chain(anonymized).collect()
@@ -2651,7 +3047,8 @@ pub mod postgres {
                     .map_err(failed(doing))?;
             }
             if payload.retain {
-                return commit(tx).await;
+                commit(tx).await?;
+                return Ok(Vec::new());
             }
             for reference in reference_tables {
                 let sql = format!(
@@ -2680,20 +3077,8 @@ pub mod postgres {
                     .await
                     .map_err(failed(doing))?;
             }
-            commit(tx).await
-        }
-
-        async fn count_remaining_table_rows(
-            &self,
-            table: &TablePlan,
-            root_id: &str,
-        ) -> Result<u64, ErasureError> {
-            let sql = rows_of_root(table, "count(*)");
-            let rows = self
-                .rows("count a root's rows", &sql, &[&Text::of(root_id)])
-                .await?;
-            let count = rows.first().map_or(Ok(0), |row| column::<i64>(row, 0))?;
-            Ok(count.unsigned_abs())
+            commit(tx).await?;
+            Ok(Vec::new())
         }
     }
 }

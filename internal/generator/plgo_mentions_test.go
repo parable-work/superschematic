@@ -1,8 +1,6 @@
 package generator
 
-import (
-	"testing"
-)
+import "testing"
 
 // TestPlGoMentionsUnread holds applyUpdate and editDocument of a generated
 // Go ORM to telling the writer whom an edit mentions that may not read the

@@ -149,7 +149,7 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 			"POST",
 			prefix+"/{"+ir.ErasureRequestParam+"}/approve",
 			"Approve "+root.Name+" erasure",
-			"Approves an inventoried erasure request bound strictly to its frozen inventoryDigest.",
+			"Approves the inventory of an erasure request, bound strictly to its inventoryDigest: the first one, or a later one that lists what was written since.",
 			"erasure."+snake+".approve",
 			"",
 			nil,

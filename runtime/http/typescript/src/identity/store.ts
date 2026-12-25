@@ -188,7 +188,9 @@ export interface NewUser {
    * When no role grant exists yet, makes the user the database's first
    * administrator, as identity bootstrap would (D81): never pending, and
    * granted role, created with permissions when no role has the name,
-   * beside roles. Two users created at once make one administrator.
+   * beside roles. Two users created at once make one administrator. When
+   * role grants are a tenant's rows (#923) the user is the first of the
+   * active tenant, and with a @tenantMembers table a member of it, no guest.
    */
   readonly first?: { readonly role: string; readonly permissions: readonly string[] };
   /**
