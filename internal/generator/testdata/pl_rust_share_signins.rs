@@ -18,8 +18,9 @@ use api::runtime::identity::{
     ExternalCaller, ExternalSignIn, ExternalSubject, IdentityPrincipal, LoginInput, NewUser, NewUserGrants, Scalars, Service,
     SqlStore, Store as Users, Transport, EXTERNAL_TOUCH_INTERVAL_SECONDS,
 };
+use api::runtime::share::{ShareOp, ShareOperation, ShareRequest, Sharing};
 use api::runtime::tenancy::{scope_tenant, TenantContext};
-use api::runtime::ApiError;
+use api::runtime::{ApiError, Principal};
 use async_trait::async_trait;
 use http::{HeaderMap, Method};
 use serde_json::{json, Value};
@@ -550,6 +551,73 @@ async fn two_sign_ins_claim_once() {
     .await;
 }
 
+/// A claim while the owner opens the page they closed a moment before, which
+/// revokes its invitations, and while they revoke the one it is of: both hold
+/// the page first, so neither waits for the other for ever, and the claim
+/// takes what the owner left (#1360). SQLite has one writer at a time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_while_the_page_opens() {
+    if !Store::WRITERS_WAIT {
+        return;
+    }
+    over(true, |door| async move {
+        let ana = door.user(ANA).await;
+        let open = [
+            (ShareOp::CreateLink, json!({ "level": "read" }), false),
+            (ShareOp::Invite, json!({ "level": "read", "email": "bo@acme.test" }), false),
+            // The invitation the claim is of opens the page, at a new level.
+            (ShareOp::Invite, json!({ "level": "comment", "email": ANA }), true),
+            (ShareOp::RevokeInvitation, json!({}), false),
+        ];
+        for (n, (operation, body, claims)) in open.into_iter().enumerate() {
+            let page = door.page(n + 1, 1, "named").await;
+            let invited = door.invite(n + 1, 1, &page, ANA, "edit", "").await;
+            // Both wait for the page, the owner's operation first.
+            let held = if operation == ShareOp::RevokeInvitation { "named" } else { "private" };
+            door.store.exec(&format!("BEGIN; UPDATE page SET audience = '{held}' WHERE id = '{page}'")).await;
+            let waiting = |count: usize| {
+                let door = Arc::clone(&door);
+                async move {
+                    let until = SystemTime::now() + Duration::from_secs(20);
+                    let sql = "SELECT CAST(COUNT(*) AS TEXT) FROM pg_stat_activity WHERE usename = current_schema() AND wait_event_type = 'Lock'";
+                    loop {
+                        door.store.exec("SELECT pg_stat_clear_snapshot()").await;
+                        if door.text(sql).await == count.to_string() {
+                            return;
+                        }
+                        assert!(SystemTime::now() < until, "{operation:?}: {count} do not wait for the page");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+            };
+            let sharing = Sharing::new(door.store.tables());
+            let request = ShareRequest::default().with_key(&page).unwrap().with_named(&invited).unwrap().with_body(&body).unwrap();
+            let opened = tokio::spawn(async move {
+                let owner = Principal::new(id("a", 1), Vec::<String>::new());
+                let tenant = TenantContext::for_test(id("0", 1), None);
+                sharing.serve::<Value>(ShareOperation::new("Page", operation), Some(owner), Some(tenant), request).await
+            });
+            waiting(1).await;
+            let claimed = tokio::spawn({
+                let (door, ana) = (Arc::clone(&door), ana.clone());
+                async move { door.sessions.claim_invitations(&ana, ANA).await }
+            });
+            waiting(2).await;
+            door.store.exec("COMMIT").await;
+            opened.await.unwrap().unwrap_or_else(|err| panic!("{operation:?}: {err:?}"));
+            assert_eq!(claimed.await.unwrap(), usize::from(claims), "{operation:?}");
+            assert_eq!(door.accepted(&invited).await, if claims { ana.as_str() } else { "" }, "{operation:?}");
+            assert_eq!(door.column(&page, "audience").await, "named", "{operation:?}");
+            let revoked = door.text(&format!("SELECT CAST(revoked_at AS TEXT) FROM invitation WHERE id = '{invited}'")).await;
+            assert_eq!(revoked.is_empty(), claims, "{operation:?}: revoked at {revoked}");
+            for (list, named) in [("audience_named", false), ("audience_comment", claims), ("audience_edit", false)] {
+                assert_eq!(door.column(&page, list).await.contains(&ana), named, "{operation:?}: {list}");
+            }
+        }
+    })
+    .await;
+}
+
 /// The membership of the request's tenant says who is a guest, at each
 /// request, whatever the credential is.
 #[tokio::test(flavor = "multi_thread")]
@@ -644,6 +712,12 @@ async fn a_private_page_claims_nothing() {
             assert_eq!(door.accepted(&invited).await, ana);
             let read = door.column(&page, "effective_audience").await;
             assert!(read.contains(&ana) && !read.contains(&bo), "{read}");
+            // One revoked while the page was closed is never claimed.
+            let cy = door.user("cy@acme.test").await;
+            door.trust(&cy, "verified").await;
+            let revoked = door.invite(2, tenant, &page, "cy@acme.test", "read", "revoked_at=CURRENT_TIMESTAMP").await;
+            door.login("cy@acme.test").await.unwrap();
+            assert_eq!(door.accepted(&revoked).await, "");
         })
         .await;
     }
