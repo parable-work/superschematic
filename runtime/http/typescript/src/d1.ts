@@ -159,6 +159,7 @@ export {
   type DirectDeliveryResult,
   type EscalationStep,
   type NoticeRow,
+  type MentionsMessage,
   type NoticeWork,
   type Notifier,
   type NotifierOptions,

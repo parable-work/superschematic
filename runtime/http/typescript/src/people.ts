@@ -1,6 +1,8 @@
-import type { Principal } from './auth.js';
+import { activeGrants, reachesOf, rolesByName } from './access.js';
+import type { GrantReach, Principal } from './auth.js';
 import { heldQuery, ormDefinition, ormDialect, ormTenantScope } from './orm.js';
 import { quoteIdentifier } from './sql-text.js';
+import { hasTeamMembers, teamsOf } from './teams.js';
 import { idKey, uuidToDb, uuidValue } from './uuid.js';
 
 /*
@@ -119,4 +121,58 @@ export async function withStanding(orm: object, principal: Principal): Promise<P
   const person = kind === 'user' ? kept.subject : kind === 'agent' && (kept.actingFor?.kind ?? 'user') === 'user' ? kept.actingFor?.subject : undefined;
   if (person === undefined || person === '') return kept;
   return (await isGuest(orm, person)) ? { ...kept, guest: true } : kept;
+}
+
+/** Whom a read is made on behalf of: a user, a party or an agent, by its id. */
+export interface Reader {
+  readonly kind: 'user' | 'party' | 'agent';
+  readonly id: string;
+}
+
+interface AccessTable {
+  readonly def?: { readonly name: string; readonly access?: string; readonly relations?: readonly { readonly field: string; readonly target: string }[] };
+}
+
+/**
+ * The principal a person who is not calling reads as (D156): a user by its id
+ * with its current teams, and with its grants where the database keeps some,
+ * a party or an agent with its active grants, and each user with whether it
+ * is a guest (withStanding). It holds no permission, so a rule that asks for
+ * one refuses it.
+ */
+export async function readerOf(orm: object, reader: Reader, now = new Date()): Promise<Principal> {
+  const system = (orm as { asSystem(): Record<string, unknown> }).asSystem();
+  const tables = Object.entries(system).filter((entry): entry is [string, AccessTable] => typeof entry[1] === 'object' && entry[1] !== null && (entry[1] as AccessTable).def !== undefined);
+  let grants: GrantReach[] | undefined;
+  if (reader.kind !== 'user' || tables.some(([, table]) => table.def?.access === 'grants')) {
+    const held = await activeGrants(system, { holder: reader.id, now });
+    if (held.length > 0 || reader.kind !== 'user') {
+      // The UserRole table: the grants table's role relation's target, or the table access marks roles.
+      const member =
+        tables.find(([, table]) => table.def?.name === 'UserRoleGrant')?.[1].def?.relations?.find(relation => relation.field === 'role')?.target ??
+        tables.find(([, table]) => table.def?.access === 'roles')?.[0];
+      const byName = await rolesByName(member === undefined ? undefined : (system[member] as Parameters<typeof rolesByName>[0]), held.map(grant => grant.role));
+      grants = held.map(grant => ({
+        id: String(grant.id),
+        targetType: String(grant.targetType),
+        targetId: String(grant.targetId),
+        reaches: reachesOf(byName.get(String(grant.role))?.reaches as string[] | undefined),
+      }));
+    }
+  }
+  let teams: string[] | undefined;
+  if (reader.kind === 'user' && hasTeamMembers(orm)) {
+    try {
+      teams = await teamsOf(orm, [reader.id]);
+    } catch {
+      teams = [];
+    }
+  }
+  return withStanding(orm, {
+    subject: reader.id,
+    kind: reader.kind,
+    permissions: [],
+    ...(grants ? { grants } : {}),
+    ...(teams ? { teams } : {}),
+  });
 }

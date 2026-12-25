@@ -48,6 +48,9 @@ const (
 	// WorkerAudience is a worker of an @audience declaration's queue
 	// (D156, #734), whose handler is audience.ts's.
 	WorkerAudience = "audience"
+	// WorkerMentions is a worker of a @mentions declaration's queue
+	// (#1348), whose messages the notifier tells the people of.
+	WorkerMentions = "mentions"
 )
 
 // AudienceFile is the module of the API package that holds the handler of
@@ -196,6 +199,11 @@ type DepsRoutes struct {
 	// resolveAudience, through audience.ts.
 	AudienceQueues []string
 
+	// MentionQueues are the @mentions declarations' queues (#1348), in
+	// order: a @worker of one hands each message to the notifier's
+	// mentioned, through runtime.ts.
+	MentionQueues []string
+
 	// ImportQueue is the database's @queue() @imports("work") class (#820),
 	// empty for none: a @worker of it settles the lines of the imports of
 	// the API's @importer classes, through importers.ts.
@@ -257,6 +265,13 @@ func (o *APIOutput) HasSearchEnvironment() bool {
 // HasAudienceQueues reports whether the API package writes audience.ts:
 // the database's @audience declarations name a queue (#734).
 func (o *APIOutput) HasAudienceQueues() bool { return len(o.Deps.Routes.AudienceQueues) > 0 }
+
+// HasMentionQueues reports whether runtime.ts hands the messages of a
+// @mentions queue to the notifier (#1348), which the loader has every
+// database with one declare.
+func (o *APIOutput) HasMentionQueues() bool {
+	return o.HasNotifier() && len(o.Deps.Routes.MentionQueues) > 0
+}
 
 // HasFileProcessing reports whether runtime.ts exports processPendingFiles
 // (D154, D159, #702): the database declares @attachments, and the API's
@@ -322,6 +337,9 @@ func (o *APIOutput) RuntimeImports() []string {
 	}
 	if o.HasNotifier() {
 		out = append(out, "createNotifier", "notifierRoutes", "notifierUpkeep", "type NoticeWork")
+	}
+	if o.HasMentionQueues() {
+		out = append(out, "type MentionsMessage")
 	}
 	if o.HasFileProcessing() {
 		out = append(out, "processFiles", "type FileProcessingRun")
@@ -393,6 +411,8 @@ func runtimeOf(deps DepsInfo, queue string) string {
 		return WorkerSearch
 	case slices.Contains(deps.Routes.AudienceQueues, queue):
 		return WorkerAudience
+	case deps.Notifier != nil && slices.Contains(deps.Routes.MentionQueues, queue):
+		return WorkerMentions
 	case queue == deps.Routes.ImportQueue:
 		return WorkerImports
 	case deps.MCPTasks != nil && queue == deps.MCPTasks.Work:

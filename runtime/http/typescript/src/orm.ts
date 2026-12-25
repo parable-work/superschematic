@@ -33,6 +33,7 @@ import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import type { SearchableDefinition } from './search-tables.js';
 import { rowFeatureMembers, type AttachmentsDefinition, type RowFeatureHost, type RowReferencesDefinition } from './rowfeatures.js';
+import { mentionedPeople, mentionsDefinitionOf, mentionsOf, mentionsUnread } from './mentions.js';
 import { MEMBERS_PRINCIPAL, isMembersPrincipal, marksGuests, type PeopleDefinition, type ShareDefinition } from './share.js';
 import { likePattern, searchTerms } from './search.js';
 import { SecretValue, revealed } from './secret.js';
@@ -2451,6 +2452,33 @@ export async function requireSharing(repository: object, id: unknown): Promise<v
   await check.call(repository, id);
 }
 
+/**
+ * The key an ORM and a transaction hold the read of a row's mentions under
+ * (#1348), which the main entry's route runs (rowfeature-routes.ts) whichever
+ * copy of the runtime opened them.
+ */
+const ORM_MENTIONS = Symbol.for('superschematic.orm.mentions');
+
+/**
+ * The people a row's documents mention and whether each may read it, for a
+ * caller who may edit the row: NotFoundError for one who does not see it,
+ * and AccessRefusedError for one who reads it and may not edit it. The
+ * answer says of others what they may read, so it is asked past the
+ * caller's own reach.
+ */
+async function mentionsFor(self: object, type: string, key: unknown): Promise<unknown> {
+  // In a transaction, which names the tenant row-level security holds the reads to.
+  return (self as { transaction<T>(fn: (tx: object) => Promise<T>): Promise<T> }).transaction(async tx => {
+    const repository = Object.values(tx).find((value): value is TableRepository => value instanceof TableRepository && value.def.name === type);
+    if (!repository) throw new Error(`mentions: the repositories hold no ${type}`);
+    await repository[REPOSITORY_EDITING](key);
+    return mentionsOf((tx as { asSystem(): object }).asSystem(), type, key);
+  });
+}
+
+/** The key a repository holds the check of who may edit a row under, which no table's member takes. */
+const REPOSITORY_EDITING = Symbol.for('superschematic.orm.repositoryEditing');
+
 /** The key an ORM in no transaction holds the query heldQuery runs under. */
 const ORM_HELD_QUERY = Symbol.for('superschematic.orm.heldQuery');
 
@@ -3213,6 +3241,13 @@ class TableRepository implements PlainRepository<Values> {
     if (this.sees === ALL || sharing === undefined || this.sharesAny(sharing, this.caller())) return;
     if (await this.holdsValues(id, {}, [], sharing.owner)) return;
     throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
+  }
+
+  /** Holds the caller to seeing the row whose key is id, and to being one who may edit it (#1348). */
+  async [REPOSITORY_EDITING](id: unknown): Promise<void> {
+    this.refuseLink('asks whom the documents mention of');
+    await this.requireTenantReach(id, false);
+    await this.requireTenantReach(id, true);
   }
 
   /** Whether caller holds the permission that lets it change whom any row is shared with. */
@@ -7538,6 +7573,8 @@ class TableRepository implements PlainRepository<Values> {
       const host = repo.rulesHost();
       const action = { kind: 'operation' as const, key: repo.wireKey(key), useId, operation, params: params ?? {} };
       const command = { caller, now: Date.now(), action };
+      const mentions = repo.tellsMentions(useId, operation) ? repo.unheld() : undefined;
+      const mentioned = mentions && (await mentionedPeople(mentions, repo.def.name, key));
       try {
         const { changes, result } = await execute(host, repo.def.name, command, { ...repo.operationStamps(), preconditions: options.preconditions });
         // A row the operation made (Tree's copy, #1360) is one the caller's
@@ -7545,11 +7582,27 @@ class TableRepository implements PlainRepository<Values> {
         for (const row of changes.rows ?? []) {
           if (row.kind === 'create' && row.type === repo.def.name && row.key !== action.key) await repo.requireCreatedReach({ [repo.def.key]: row.key });
         }
+        // The writer hears which of the people the edit added may not read
+        // the row (#1348), whom nobody else tells.
+        const unread = mentions && mentioned && (await mentionsUnread(mentions, repo.def.name, key, mentioned));
+        if (unread !== undefined) return { ...(result as Values), mentionsUnread: unread };
         return result;
       } catch (error) {
         throw repo.notFound(error, key);
       }
     });
+  }
+
+  /** Whether an operation is one of Collaborative's that writes documents, on a table that tells the people they mention (#1348). */
+  private tellsMentions(useId: string, operation: string): boolean {
+    if (operation !== 'applyUpdate' && operation !== 'editDocument') return false;
+    return this.orm.share?.mentions?.[this.def.name] !== undefined && this.behaviors?.uses.find(use => use.id === useId)?.behavior === 'Collaborative';
+  }
+
+  /** The repositories of this one's transaction, past the caller's reach, for a read of the runtime's own. */
+  private unheld(): object {
+    const { types, sqlite, permissionsLookup, wakes } = this.runner;
+    return txOf(this.orm, { types, sqlite, permissionsLookup, wakes }, this.runner.queryable, this.acting, this.keys, this.rules, undefined, 0, ALL, this.boundTenant, this.systemBypass);
   }
 
   /**
@@ -8208,6 +8261,9 @@ function txOf<R>(
     [ORM_ACTS_AS_LINK]: () => linkViewer(viewer),
     [ORM_VOUCHED]: (principal: Actor) => txOf<R>(orm, base, client, userActing(principal), keys, rules, behaviorCaller, depth, ALL, boundTenant, systemBypass),
     [ORM_WAKES]: runner.wakes,
+    [ORM_MENTIONS](this: object, type: string, key: unknown) {
+      return mentionsFor(this, type, key);
+    },
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
     ...declaredQueries(orm, runner, viewer, boundTenant, systemBypass),
     get actingUser() {
@@ -8398,6 +8454,9 @@ function ormWith<R>(
     [ORM_DEFINITION]: orm,
     [ORM_ACTS_AS_LINK]: () => linkViewer(viewer),
     [ORM_VOUCHED]: (principal: Actor) => ormWith<R>(pool, orm, runtime, userActing(principal), keys, rules, behaviorCaller, ALL, boundTenant, systemBypass),
+    [ORM_MENTIONS](this: object, type: string, key: unknown) {
+      return mentionsFor(this, type, key);
+    },
     [ORM_HELD_QUERY]: async (text: string, values: readonly unknown[]) => {
       const local = tenantLocalConfig(orm, effectiveTenantOf(boundTenant, systemBypass));
       if (!local) return query(text, values);
