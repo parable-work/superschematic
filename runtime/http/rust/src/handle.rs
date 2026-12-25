@@ -270,6 +270,49 @@ pub async fn check_service_and_auth(
     required_permissions: &[&str],
     operation: Option<&str>,
 ) -> Result<(Option<ServiceCaller>, Option<Principal>), ApiError> {
+    service_and_auth(
+        parts,
+        service_auth,
+        service_clause,
+        user_auth,
+        required_permissions,
+        operation,
+        false,
+    )
+    .await
+}
+
+/// [`check_service_and_auth`] of a route open to share links (#1360): a link
+/// with nobody signed in passes, which any other route answers 401.
+pub async fn check_service_and_auth_open_to_links(
+    parts: &Parts,
+    service_auth: Option<&dyn ServiceAuthenticator>,
+    service_clause: Option<ServiceClause>,
+    user_auth: Option<&dyn Authenticator>,
+    required_permissions: &[&str],
+    operation: Option<&str>,
+) -> Result<(Option<ServiceCaller>, Option<Principal>), ApiError> {
+    service_and_auth(
+        parts,
+        service_auth,
+        service_clause,
+        user_auth,
+        required_permissions,
+        operation,
+        true,
+    )
+    .await
+}
+
+async fn service_and_auth(
+    parts: &Parts,
+    service_auth: Option<&dyn ServiceAuthenticator>,
+    service_clause: Option<ServiceClause>,
+    user_auth: Option<&dyn Authenticator>,
+    required_permissions: &[&str],
+    operation: Option<&str>,
+    open_to_links: bool,
+) -> Result<(Option<ServiceCaller>, Option<Principal>), ApiError> {
     let service_caller = match service_auth {
         Some(authenticator) => authenticator.authenticate(parts).await?,
         None => None,
@@ -332,7 +375,12 @@ pub async fn check_service_and_auth(
             }
         }
         let granted = principal.as_ref().map(|p| p.permissions.clone());
-        match crate::auth::admit(authenticator, principal, &required) {
+        let admit = if open_to_links {
+            crate::auth::admit_open_to_links
+        } else {
+            crate::auth::admit
+        };
+        match admit(authenticator, principal, &required) {
             Ok(admitted) => {
                 crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_ALLOW);
                 seam.record(crate::conformance::TraceAction::AuthCheck {

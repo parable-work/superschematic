@@ -272,13 +272,16 @@ impl Agents {
         let mut readers = ReaderSet::Everyone;
         if let Some(raw_eff) = row.get("effectiveAudience") {
             let (list, restricted) = Self::parse_audience_slice(Some(raw_eff))?;
-            if restricted {
+            // The id of every member is everyone, as a null list is (#1360),
+            // and no principal a team could hold.
+            let everyone = list.iter().any(|id| crate::share::is_members_principal(id));
+            if restricted && !everyone {
                 let expanded = self.expand_principals_fresh(&list)?;
                 readers = ReaderSet::only(expanded);
             }
         } else if let Some(aud) = opt(row, "audience") {
             match aud.as_str() {
-                "everyone" => {
+                "everyone" | "public" => {
                     readers = ReaderSet::Everyone;
                 }
                 "private" => {

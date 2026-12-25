@@ -20027,6 +20027,11 @@ pub const POSTGRES: &str = r#"{
         "queue": "PageMentions"
       }
     }
+  },
+  "people": {
+    "type": "Person",
+    "guest": "guest",
+    "credential": "UserCredential"
   }
 }"#;
 
@@ -25270,6 +25275,11 @@ pub const SQLITE: &str = r#"{
         "queue": "PageMentions"
       }
     }
+  },
+  "people": {
+    "type": "Person",
+    "guest": "guest",
+    "credential": "UserCredential"
   }
 }"#;
 

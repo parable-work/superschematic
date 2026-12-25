@@ -81,6 +81,77 @@ pub struct SearchAudience {
     pub links: bool,
 }
 
+/// What a null list and the id of every member mean for `caller` in the
+/// index rows of `d`'s table: its `members`, `public` and `links`, and
+/// whether its rows are open whatever they hold. A table with no audience
+/// holds a null list, which is open to a guest too, as its own rows are.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn index_kind(
+    caller: &super::AccessCaller,
+    d: &SearchableDefinition,
+) -> (bool, bool, bool, bool) {
+    match &d.audience {
+        Some(a) => (a.members, a.public, a.links, false),
+        None => (false, false, false, caller.guest),
+    }
+}
+
+/// The conditions that keep the index rows of `tables` to those `caller`
+/// may read, on the index's copy of each row's audience. One index holds
+/// the rows of many tables, and what a null list and the id of every member
+/// mean is the table's to say (#1360): tables that say alike share a
+/// condition, and where they do not, `table_in` writes which rows are a
+/// kind's and the kinds are joined by OR. A share link with nobody signed in
+/// has the rows of tables with `links` alone.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn index_conditions<'t>(
+    definition: &super::Definition,
+    caller: &super::AccessCaller,
+    tables: impl IntoIterator<Item = (&'t str, &'t SearchableDefinition)>,
+    args: &mut Vec<super::Bound>,
+    table_in: impl Fn(&[&'t str], &mut Vec<super::Bound>) -> String,
+) -> Result<Vec<String>, super::Error> {
+    let mut kinds: std::collections::BTreeMap<_, Vec<&'t str>> = std::collections::BTreeMap::new();
+    for (table, d) in tables {
+        kinds.entry(index_kind(caller, d)).or_default().push(table);
+    }
+    if caller.is_link() {
+        kinds.retain(|(_, _, links, _), _| *links);
+    }
+    if kinds.is_empty() {
+        return Ok(vec![definition.clauses.never.clone()]);
+    }
+    // Every table searched is one kind's, which a link's alone need not be.
+    let one = kinds.len() == 1 && !caller.is_link();
+    let mut branches = Vec::with_capacity(kinds.len());
+    for ((members, public, links, open), tables) in kinds {
+        let mut conditions = if open {
+            Vec::new()
+        } else {
+            super::audience_conditions(
+                definition,
+                &super::Audience {
+                    effective: "si.audience".to_owned(),
+                    agents: "si.agents".to_owned(),
+                    members,
+                    public,
+                    links,
+                    ..super::Audience::default()
+                },
+                caller,
+                args,
+                false,
+            )?
+        };
+        if one {
+            return Ok(conditions);
+        }
+        conditions.insert(0, table_in(&tables, args));
+        branches.push(format!("({})", conditions.join(" AND ")));
+    }
+    Ok(vec![format!("({})", branches.join(" OR "))])
+}
+
 /// A table's Comments messages, whose posted bodies an index row holds.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[allow(missing_docs)]
@@ -621,10 +692,7 @@ mod pg {
         apply_tenant_local, begin_in_tenant, commit, query_rows, tenant_to_set, Repositories,
         Tables,
     };
-    use super::super::{
-        audience_conditions, rowfeatures::Sql, AccessCaller, Audience, Bound, Definition, Error,
-        Session,
-    };
+    use super::super::{rowfeatures::Sql, AccessCaller, Bound, Definition, Error, Session};
     use super::ranking::{
         bound, page_of, param, rank_index, scope_forms, unit, write_index_row, IndexRow, RankInput,
         RankedIndex, SearchRows,
@@ -756,13 +824,16 @@ mod pg {
             conditions.push(format!("({})", branches.join(" OR ")));
         }
         // The caller's audience, on the index row's copy of each row's.
-        let copied = Audience {
-            effective: "si.audience".to_owned(),
-            agents: "si.agents".to_owned(),
-            ..Audience::default()
-        };
-        conditions.extend(audience_conditions(
-            definition, &copied, &caller, &mut args, false,
+        conditions.extend(super::index_conditions(
+            definition,
+            &caller,
+            sources.iter().copied(),
+            &mut args,
+            |tables, args| {
+                let names = tables.iter().map(|table| Value::from(*table)).collect();
+                let p = param(args, Value::Array(names));
+                format!("si.source_table = ANY({p}::text[])")
+            },
         )?);
         if let Some(scope) = &request.scope {
             let p = param(&mut args, Value::Array(scope_forms(scope)));
@@ -1076,7 +1147,9 @@ mod pg {
         if parts.method != Method::GET {
             return Err(ApiError::method_not_allowed("search is a GET"));
         }
-        let Some(principal) = routes.authenticator.authenticate(&parts).await? else {
+        let Some(principal) =
+            crate::auth::person_of_request(routes.authenticator.as_ref(), &parts).await?
+        else {
             return Err(ApiError::unauthorized("Authentication required"));
         };
         let request = request_of(&parts)?;

@@ -203,9 +203,10 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[cfg(feature = "server")]
 pub use auth::check_route_gate;
 pub use auth::{
-    admit, bearer_token, check_route_gate_bytes, covers, has_any_permission, matched_permissions,
-    route_gate_args, ActingFor, Authenticator, Credential, CredentialKind, GrantReach, McpGated,
-    Principal, PrincipalKind, RouteAutonomy, RouteGate, TaskPrincipal,
+    admit, admit_open_to_links, bearer_token, caller_of_public_request, check_route_gate_bytes,
+    covers, has_any_permission, matched_permissions, route_gate_args, ActingFor, Authenticator,
+    Credential, CredentialKind, GrantReach, McpGated, Principal, PrincipalKind, RouteAutonomy,
+    RouteGate, TaskPrincipal,
 };
 #[cfg(feature = "server")]
 pub use body::{json_body, query_values, raw_body_bytes};
@@ -220,8 +221,8 @@ pub use error::ApiError;
 #[cfg(feature = "server")]
 pub use handle::handle;
 pub use handle::{
-    block_on, check_service_and_auth, decode_path_captures, match_route, match_route_path,
-    method_not_allowed_response, not_found_response, RouteMatch,
+    block_on, check_service_and_auth, check_service_and_auth_open_to_links, decode_path_captures,
+    match_route, match_route_path, method_not_allowed_response, not_found_response, RouteMatch,
 };
 #[cfg(feature = "http-client")]
 pub use http_client::HttpFetcher;
@@ -249,7 +250,8 @@ pub use params::{
 };
 pub use path::path_is_percent_encoded;
 pub use principal_ratelimit::{
-    check_principal_rate_limit, PrincipalRateLimitStore, RateLimitDecision,
+    check_principal_rate_limit, check_principal_rate_limit_of, PrincipalRateLimitStore,
+    RateLimitDecision,
 };
 pub use ratelimit::{client_key, ClientIp, RateLimiter, RateLimits};
 #[cfg(feature = "server")]

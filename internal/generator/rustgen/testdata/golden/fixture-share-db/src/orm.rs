@@ -20925,6 +20925,12 @@ pub const POSTGRES: &str = r#"{
         "queue": "PageMentions"
       }
     }
+  },
+  "people": {
+    "type": "Person",
+    "credential": "UserCredential",
+    "members": "Member",
+    "memberGuest": "guest"
   }
 }"#;
 
@@ -26561,6 +26567,12 @@ pub const SQLITE: &str = r#"{
         "queue": "PageMentions"
       }
     }
+  },
+  "people": {
+    "type": "Person",
+    "credential": "UserCredential",
+    "members": "Member",
+    "memberGuest": "guest"
   }
 }"#;
 

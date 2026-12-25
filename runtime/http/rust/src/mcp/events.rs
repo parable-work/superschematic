@@ -248,7 +248,9 @@ impl EventSubscriber {
     /// `principal`.
     pub fn of(caller: impl Into<String>, principal: Option<&crate::auth::Principal>) -> Self {
         let mut subscriber = Self::caller_only(caller);
-        if let Some(principal) = principal {
+        // A subscription outlives its request, and a share link may end
+        // before it (#1360): a link alone subscribes as nobody.
+        if let Some(principal) = principal.filter(|principal| !principal.is_link()) {
             subscriber.subject.clone_from(&principal.subject);
             if !principal.subject.is_empty() {
                 subscriber.kind = principal.kind.as_str().to_owned();

@@ -43,6 +43,7 @@ use crate::access::{ActiveGrantsFilter, IssueGrant, IssuedGrant};
 use crate::auth::Principal;
 use crate::error::ApiError;
 use crate::queue::{QueueDefinition, QueueError};
+use crate::share::SystemRows;
 use crate::tenancy::TenantContext;
 
 #[cfg(feature = "postgres")]
@@ -891,7 +892,38 @@ macro_rules! edit {
     }};
 }
 
+impl<C: PgClient> SystemRows for StoreRepositories<'_, C> {
+    fn definition(&self) -> &Definition {
+        StoreRepositories::definition(self)
+    }
+
+    fn tenant(&self) -> Option<&TenantContext> {
+        self.session().tenant.as_ref()
+    }
+
+    async fn find_system(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
+        let system = Self::of(self)?.system_in(self.session().tenant.as_ref());
+        let found = system
+            .table(table)?
+            .find_one(Some(filter), &FindOptions::default())
+            .await;
+        match found {
+            Err(Error::NoTenant(_)) => Ok(None),
+            found => found,
+        }
+    }
+}
+
 impl<'c, C: PgClient> StoreRepositories<'c, C> {
+    /// Repositories over the same client and keys, with no session.
+    fn of(other: &Self) -> Result<Self, Error> {
+        let mut repositories = other.db.repositories(other.definition())?;
+        if let Some(keys) = other.session().keys {
+            repositories = repositories.with_keys(keys);
+        }
+        Ok(repositories)
+    }
+
     /// The repositories acting as `user` (D87); `None` acts as no one.
     #[must_use]
     pub fn acting(mut self, user: Option<String>) -> Self {

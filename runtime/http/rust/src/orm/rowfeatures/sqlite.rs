@@ -36,7 +36,7 @@ use super::{
     RowReferencesDefinition, Upload,
 };
 use crate::orm::sqlite::{failure, Repositories};
-use crate::orm::{Error, FindOptions, Values};
+use crate::orm::{AccessCaller, Error, FindOptions, Values};
 use crate::providers::FileProcessor;
 
 /// The SQLite repositories as the members' host.
@@ -169,6 +169,10 @@ impl RowHost for SqliteHost<'_, '_> {
             .access
             .as_ref()
             .and_then(|a| a.subject.as_deref())
+    }
+
+    fn caller(&self) -> Option<&AccessCaller> {
+        self.repositories.session().access.as_ref()
     }
 
     fn tenant(&self) -> Option<&str> {

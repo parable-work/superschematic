@@ -74,6 +74,9 @@ pub struct RouteControls {
     body_limit: Option<usize>,
     service: Option<ServiceStep>,
     authorization: Option<Authorization>,
+    /// The authenticator that resolves a share link on a public route
+    /// (#1360).
+    link: Option<Arc<dyn Authenticator>>,
     principal_limit: Option<PrincipalLimit>,
     idempotent: Option<Idempotent>,
     timeout: Option<Duration>,
@@ -89,6 +92,8 @@ pub struct RouteControls {
 struct Authorization {
     authenticator: Arc<dyn Authenticator>,
     permissions: Arc<[String]>,
+    /// Whether a share link with nobody signed in passes (#1360).
+    links: bool,
 }
 
 #[derive(Clone)]
@@ -169,7 +174,29 @@ impl RouteControls {
         self.authorization = Some(Authorization {
             authenticator,
             permissions: permissions.iter().map(ToString::to_string).collect(),
+            links: false,
         });
+        self
+    }
+
+    /// The route is open to share links (#1360): beside
+    /// [`RouteControls::authorize`], a link with nobody signed in passes,
+    /// which any other route answers 401 as a caller of no credential.
+    #[must_use]
+    pub fn open_to_links(mut self) -> Self {
+        if let Some(authorization) = &mut self.authorization {
+            authorization.links = true;
+        }
+        self
+    }
+
+    /// The route is public, and `authenticator` resolves the share link a
+    /// request carries (#1360): the handler then has a caller, and a link
+    /// that has ended refuses the request. A request without one has no
+    /// caller, as ever.
+    #[must_use]
+    pub fn resolve_link(mut self, authenticator: Arc<dyn Authenticator>) -> Self {
+        self.link = Some(authenticator);
         self
     }
 
@@ -363,10 +390,11 @@ impl RouteControls {
                 limit.clone().run(request, next)
             }));
         }
-        if self.service.is_some() || self.authorization.is_some() {
+        if self.service.is_some() || self.authorization.is_some() || self.link.is_some() {
             let gate = Gate {
                 service: self.service,
                 authorization: self.authorization,
+                link: self.link,
                 operation: self.operation,
             };
             route = route.route_layer(from_fn(move |request: Request, next: Next| {
@@ -451,6 +479,7 @@ pub(crate) fn too_large() -> Response {
 struct Gate {
     service: Option<ServiceStep>,
     authorization: Option<Authorization>,
+    link: Option<Arc<dyn Authenticator>>,
     operation: Option<Arc<str>>,
 }
 
@@ -513,6 +542,14 @@ impl Gate {
                 Ok(principal) => {
                     parts.extensions.insert(principal);
                 }
+                Err(err) => return error_response(err).into_response(),
+            }
+        } else if let (Some(authenticator), None) = (&self.link, &self.authorization) {
+            match crate::auth::caller_of_public_request(authenticator.as_ref(), &parts).await {
+                Ok(Some(principal)) => {
+                    parts.extensions.insert(principal);
+                }
+                Ok(None) => {}
                 Err(err) => return error_response(err).into_response(),
             }
         }
@@ -590,7 +627,12 @@ impl Authorization {
                 return Err(err);
             }
         }
-        match crate::auth::admit(self.authenticator.as_ref(), principal, &required) {
+        let admit = if self.links {
+            crate::auth::admit_open_to_links
+        } else {
+            crate::auth::admit
+        };
+        match admit(self.authenticator.as_ref(), principal, &required) {
             Ok(p) => {
                 crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_ALLOW);
                 seam.record(crate::conformance::TraceAction::AuthCheck {

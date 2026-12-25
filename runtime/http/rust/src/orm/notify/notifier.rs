@@ -37,6 +37,7 @@ use crate::providers::{
     time as wire_time, ChannelAdapter, OutboundMessage, Providers, RuntimeInterface, WebhookRequest,
 };
 use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
+use crate::share::{may_have_guests, standing_of};
 use crate::tenancy::TenantContext;
 use crate::worker::WorkerQueue;
 use crate::BoxError;
@@ -1354,15 +1355,34 @@ impl Notifier {
     pub(super) async fn reader_of(&self, recipient: &RecipientRef) -> Result<Principal> {
         let kind = recipient.principal_kind();
         if kind == PrincipalKind::User {
-            return Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new()));
+            return Ok(in_task_tenant!(self.store(), |db, _tenant| self
+                .user_reader(db, recipient)
+                .await?));
         }
         let grants = in_task_tenant!(self.store(), |db, tenant| {
             let system = self.sys(db)?.system_in(tenant);
             self.grants_as(&system, &recipient.id).await?
         });
-        Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new())
+        let mut reader = Principal::new(recipient.id.as_str(), Vec::<String>::new())
             .of_kind(kind)
-            .with_grants(grants))
+            .with_grants(grants);
+        // A notice for an agent run does not say whom the run acts for,
+        // who may be a guest, so it reads as one (#1360).
+        reader.guest = kind == PrincipalKind::Agent && may_have_guests(self.inner.definition);
+        Ok(reader)
+    }
+
+    /// The principal the user `recipient` reads as, read on `client`: a
+    /// guest where they are one now (#1360), who is not told of a row that
+    /// is every member's.
+    async fn user_reader<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+    ) -> Result<Principal> {
+        let mut reader = Principal::new(recipient.id.as_str(), Vec::<String>::new());
+        reader.guest = standing_of(&self.sys(client)?, &recipient.id).await?.guest;
+        Ok(reader)
     }
 
     /// The reach of each active grant of `holder`, read through `sys`, the
@@ -1420,7 +1440,11 @@ impl Notifier {
         client: Db<'_, C>,
         recipient: &RecipientRef,
     ) -> Result<Principal> {
-        let mut principal = self.reader_of(recipient).await?;
+        let mut principal = if recipient.principal_kind() == PrincipalKind::User {
+            self.user_reader(client, recipient).await?
+        } else {
+            self.reader_of(recipient).await?
+        };
         let definition = self.inner.definition;
         if crate::access::teams::teams_statement(definition).is_err() {
             return Ok(principal);
@@ -1554,7 +1578,9 @@ impl Notifier {
         let Some(def) = self.definition_of(Some(table)) else {
             return Ok(false);
         };
-        let reader = self.reader_of(recipient).await?;
+        // With the teams they are in, as they read the row themselves: a
+        // page shared with a team is each of its members' (#1348).
+        let reader = self.reader_in(client, recipient).await?;
         let repositories = self.as_reader(client, &reader)?;
         let mut filter = Values::new();
         filter.insert(def.key.clone(), eq(key));

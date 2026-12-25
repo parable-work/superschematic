@@ -69,6 +69,7 @@ use crate::providers::{
     SecretValue,
 };
 use crate::queue::{QueueDefinition, QueueError};
+use crate::share::standing_of;
 use crate::tenancy::{scope_tenant, tenant_of, TenantContext};
 use crate::uuid62::parse_uuid;
 use crate::BoxError;
@@ -3557,6 +3558,14 @@ impl Agents {
             .of_kind(PrincipalKind::Agent)
             .with_grants(reaches);
         if let Some((kind, subject)) = acting_for {
+            // A run for a guest reads as one (#1360): what the person is
+            // now, asked at each request, and not what the agent is.
+            if !matches!(kind.as_str(), "party" | "agent") {
+                principal.guest = in_task_tenant!(self.store(), |db, tenant| {
+                    let system = self.sys(db)?.system_in(tenant);
+                    standing_of(&system, &subject).await?.guest
+                });
+            }
             principal = principal.acting_for(ActingFor {
                 kind: Some(match kind.as_str() {
                     "party" => PrincipalKind::Party,

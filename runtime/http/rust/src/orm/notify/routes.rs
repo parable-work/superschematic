@@ -166,8 +166,7 @@ async fn caller(served: &Served, parts: &http::request::Parts) -> Result<Princip
     let Some(authenticator) = &served.routes.authenticator else {
         return Err(ApiError::not_found("no inbox"));
     };
-    authenticator
-        .authenticate(parts)
+    crate::auth::person_of_request(authenticator.as_ref(), parts)
         .await?
         .ok_or_else(|| ApiError::unauthorized("Authentication required"))
 }
