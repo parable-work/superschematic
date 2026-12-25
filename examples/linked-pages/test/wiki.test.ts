@@ -489,7 +489,7 @@ test('the trash is emptied after 30 days', async () => {
 });
 
 const [, bobId, caraId] = people.map(person => String(parseIdentityUUID(person.id))) as [string, string, string];
-/** A page of Ann's that is hers alone until she shares it. */
+/** A page of Ann's that is for nobody else until it is shared. */
 const annsPage = async (title: string, text = 'Words.', parent?: string) =>
   (await ann.sdk.pages.createPage({ title, parentId: parent as never, body: { type: 'doc', content: [paragraph(text)] } as never })).id;
 const reads = (wiki: Wiki, id: string) => wiki.sdk.pages.getPage(id).then(() => true, () => false);
@@ -654,7 +654,7 @@ test('the writer hears that a person they mention cannot read the page', async (
   expect(await bob.mentionedIn()).toEqual([{ id, title: 'Handover' }]);
   expect(await cara.mentionedIn()).toEqual([]);
 
-  // Ann shares it from where she was told.
+  // Ann shares it from where the page said so.
   const { panel } = await sharePanel(ann, id);
   const place = document.createElement('ul');
   panel.showUnread(place, [caraId]);
