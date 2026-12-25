@@ -246,55 +246,6 @@ fn say(answer: &mut Value, added: &[String], unread: &[&String]) {
     answer.insert(MENTIONS_UNREAD.to_owned(), unread.collect());
 }
 
-/// The answer of an operation that writes such documents: what its behavior
-/// declares, and `mentionsUnread` beside it, which no behavior declares,
-/// since a behavior knows nothing of who may read a row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MentionsTold<T> {
-    /// What the behavior answered.
-    pub answer: T,
-    /// The people the operation added who may not read the row, by their
-    /// ids; none when it added nobody.
-    pub mentions_unread: Option<Vec<String>>,
-}
-
-impl<T: Serialize> Serialize for MentionsTold<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Told<'a, T> {
-            #[serde(flatten)]
-            answer: &'a T,
-            #[serde(rename = "mentionsUnread", skip_serializing_if = "Option::is_none")]
-            mentions_unread: &'a Option<Vec<String>>,
-        }
-        Told {
-            answer: &self.answer,
-            mentions_unread: &self.mentions_unread,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for MentionsTold<T> {
-    /// Takes the member out before the rest is read, so a number of the
-    /// answer reads the same whatever serde_json's features make of one.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let mut answer = Value::deserialize(deserializer)?;
-        let unread = answer
-            .as_object_mut()
-            .and_then(|answer| answer.remove(MENTIONS_UNREAD));
-        Ok(Self {
-            mentions_unread: unread
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(D::Error::custom)?
-                .flatten(),
-            answer: serde_json::from_value(answer).map_err(D::Error::custom)?,
-        })
-    }
-}
-
 /// The same in a caller's own rusqlite transaction, the unit a SQLite
 /// server's operation runs in (D116).
 #[cfg(feature = "sqlite")]

@@ -99,15 +99,9 @@ type BehaviorInfo struct {
 	// TellsMentions is an operation that writes the documents of a table
 	// with @mentions (#1348): its answer has, beside what the behavior
 	// declares, whom it added to the people they mention who may not read
-	// the row (mentionsUnread), read in its transaction. AddsMentions is
-	// one whose output type does not declare the member, which the handler
-	// then answers around it (MentionsTold).
+	// the row (mentionsUnread), read in its transaction.
 	TellsMentions bool
-	AddsMentions  bool
 }
-
-// mentionsUnread is the member of such an answer that names them.
-const mentionsUnread = "mentionsUnread"
 
 // tellsMentions reports whether op, on the table td, writes documents that
 // tell the people they mention (#1348).
@@ -120,15 +114,6 @@ func databaseType(databases map[string]*ir.Schema, op *BehaviorInfo) *ir.TypeDef
 		return db.Types[op.Type]
 	}
 	return nil
-}
-
-// AnswerType is the Rust type the handler of a behavior operation reads its
-// answer as: its output's, or that and whom it mentioned.
-func (e EndpointInfo) AnswerType() string {
-	if e.Behavior != nil && e.Behavior.AddsMentions {
-		return "crate::runtime::share::MentionsTold<" + e.OutputRustType + ">"
-	}
-	return e.OutputRustType
 }
 
 // MentionOperations are the mounted operations whose answers tell whom they
@@ -884,7 +869,7 @@ func (e EndpointInfo) BehaviorCall() string {
 		run = "run_table_operation"
 		args = slices.Delete(args, 3, 4)
 	}
-	head := indent + "let result: Result<" + e.AnswerType() + ", ApiError> = behaviors::" + run + "("
+	head := indent + "let result: Result<" + e.OutputRustType + ", ApiError> = behaviors::" + run + "("
 	return head + "\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await;"
 }
 

@@ -125,7 +125,7 @@ func (e EndpointInfo) BatchCall(runtime string, preconditions bool) string {
 		"    let batch = " + runtime + "::batch::Batch::new(" + rustString(e.BatchOf.Name) + ", &args.input.ids, &args.input.on_error);",
 		"    let result = match batch {",
 		"        Ok(batch) => {",
-		"            behaviors::run_batch::<_, " + e.BatchOf.AnswerType() + ">(",
+		"            behaviors::run_batch::<_, " + e.BatchOf.OutputRustType + ">(",
 	}
 	for _, arg := range args {
 		lines = append(lines, "                "+arg+",")

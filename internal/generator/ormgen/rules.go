@@ -1147,13 +1147,20 @@ func newGoTypeBuilder(aliases []behaviortypes.Alias, scalars map[string]*ir.Scal
 	return b
 }
 
-// addMember puts member at the end of the struct named name.
+// addMember puts member in the struct named name: in the place of the one
+// its behavior declares under the same JSON name, or at the end.
 func (b *goTypeBuilder) addMember(name string, member GoStructMember) error {
 	for i := range b.structs {
-		if b.structs[i].Name == name {
-			b.structs[i].Members = append(b.structs[i].Members, member)
-			return nil
+		if b.structs[i].Name != name {
+			continue
 		}
+		members := b.structs[i].Members
+		if at := slices.IndexFunc(members, func(m GoStructMember) bool { return m.JSON == member.JSON }); at >= 0 {
+			members[at] = member
+		} else {
+			b.structs[i].Members = append(members, member)
+		}
+		return nil
 	}
 	return fmt.Errorf("the use declares no struct %s", name)
 }
