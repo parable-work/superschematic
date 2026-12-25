@@ -628,6 +628,13 @@ Finding users by address fits a Workspace whose administrators decide who
 has which address. Otherwise keep `claims.sub` in a table of yours and look
 the user up by it.
 
+Somebody may have been
+[invited to a row](/superschematic/guides/sharing/#when-an-invitation-is-claimed) by the address. Call
+`await identity.claimInvitations(user.id, email)` before you answer their id,
+since a new user's address is not confirmed yet. The routes take only an address
+whose `email_verified` is `true`. A user made here is no guest unless you pass
+`guest: true` to `createUser`.
+
 ### What a refusal answers
 
 A refusal is JSON, `{ error, error_description }`, and no session starts:

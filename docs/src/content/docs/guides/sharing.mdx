@@ -19,7 +19,7 @@ The example has no invitations, so those snippets stand by themselves.
 
 ## Declare it
 
-<Snippet example="linked-pages" file="schemas/services/wiki-db/src/wiki.schema.ts" from="@audience<Page>" to="@mentions<Page>" />
+<Snippet example="linked-pages" file="schemas/services/wiki-db/src/wiki.schema.ts" from="@audience<Page>" to="@audience<Page>" />
 
 - `levels` tells who may read a page from who may comment on it and who may
   edit it ([Read, comment, edit](/superschematic/guides/api-routes/#read-comment-edit)).
@@ -315,7 +315,7 @@ decides what happens to them:
 So empty the lists and revoke the links when somebody takes a page back for
 good. The wiki does both when a person picks "You alone":
 
-<Snippet example="linked-pages" file="web/src/share.ts" from="/** Says whom the page is for. */" to="/** Lets a person do as much" />
+<Snippet example="linked-pages" file="web/src/share.ts" from="/** Says whom the page is for. */" to="});" />
 
 `choices.private` sets the audience and empties the three lists.
 

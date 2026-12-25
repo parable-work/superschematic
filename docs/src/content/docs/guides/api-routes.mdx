@@ -2994,12 +2994,17 @@ TypeScript runtime's `Principal` says which kind:
 | `user` | a row of the User table | a session or an API key |
 | `party` | a person or an organisation outside the User table ([Outside parties](/superschematic/guides/parties/)) | a grant |
 | `agent` | an agent run ([Agent runs](/superschematic/guides/agent-runs/#the-runs-token)) | a grant, acting for someone |
+| `link` | a share link with nobody signed in beside it ([Share a page](/superschematic/guides/sharing/#what-a-link-alone-reaches)) | the header `Share-Link` |
 | `extension` | a runtime provider, calling as itself with its package's role (D159, [Runtime providers](/superschematic/guides/runtime-providers/#call-a-provider-at-run-time)) | its own key, when it calls the app |
 
 A principal may act for another, `actingFor`: an agent run acts for the
 user whose request it serves. Permissions are checked the same way for
-each kind. `createdBy` and `updatedBy` record the principal, and the
-access log records it and whom it acted for.
+each kind. A `link` holds none, and reaches only the operations the build
+opens to links. `createdBy` and `updatedBy` record the principal, unless it is
+a `link`, and the access log records it and whom it acted for.
+
+A person may also be a [guest](/superschematic/guides/sharing/#guests), whom a row for everyone does not
+reach.
 
 ### A table's audience
 
@@ -3033,10 +3038,10 @@ the last two.
 
 | Column | Holds |
 | --- | --- |
-| `audience` | `everyone`, `private` (the owner alone), `named` (the owner and `audienceNamed`), or `inherit` (what the parent sees, through `inheritFrom`) |
+| `audience` | `everyone`, `private` (the owner alone), `named` (the owner and `audienceNamed`), `inherit` (what the parent sees, through `inheritFrom`), or with the option `public`, `public` (anyone) |
 | `audienceNamed` | the ids of the principals a named row is visible to: users, and teams ([Teams](#teams)) |
 | `agentAccess` | what an agent run may do with the row: `followRole`, `readOnly` or `none` |
-| `effectiveAudience` | the ids the row is visible to, or null for everyone |
+| `effectiveAudience` | the ids the row is visible to, or null for everyone. With `public` or `links`, everyone is an id of its own in the list, and null is a public row |
 | `effectiveAgents` | the agent access, the least open of the row's and its parent's |
 
 | Option | Says | Default |
@@ -3049,9 +3054,12 @@ the last two.
 | `levels` | what a caller may do with a row, from the least: `["read", "comment", "edit"]` or `["read", "edit"]` ([Read, comment, edit](#read-comment-edit)) | none: who sees a row may write it |
 | `sharePermission` | with `levels`, the permission that lets an editor who does not own a row change whom it is shared with | none: the owner alone |
 | `operationLevels` | with `levels`, the level of a behavior's operation where it differs from the operation's own | the operation's own |
+| `public` | with `levels`, that a row's audience may be `public`, which anyone reads, signed in or not ([Publish a page](/superschematic/guides/sharing/#publish-a-page)) | `false` |
+| `links` | with `levels`, the `@shareLinks` class whose links open the rows. A row that inherits then adds its own lists to its parent's ([Make a link](/superschematic/guides/sharing/#make-a-link)) | none: no link opens a row |
 
-A row that inherits and has no parent is its owner's alone, so a row a
-deleted parent leaves behind is not shown to everyone. When a parent's
+A row that inherits and has no parent is its owner's alone, and with `links`
+also theirs whom its own lists name. So a row a deleted parent leaves behind is
+not shown to everyone. When a parent's
 audience changes, a trigger resolves each child that inherits again, in
 the same transaction, and their children in turn.
 
@@ -3067,8 +3075,12 @@ the table's key, a relation a read includes, and a filter through a
 relation. A write keeps to the same rows, so a row the caller does not see
 is the 404 of one that is not there. An agent run sees a row its own id
 or the id of whom it acts for is in the audience of, and writes it only
-when its agent access is `followRole`. A route with no caller sees the
-rows everyone may.
+when its agent access is `followRole`.
+
+A route with no caller sees the rows for everyone on a table with neither
+`public` nor `links`. On a table with either, everyone is whoever signs in and
+is no guest, and a route with no caller sees the `public` rows alone. A guest
+never sees a row because it is for everyone, on any table.
 
 A create that names a row to inherit from, and an update that moves a row
 under one, needs a caller who may write that row (#1324). A folder the
@@ -3152,7 +3164,8 @@ each resolved list on Postgres, and `audienceEveryone`. What each
 | `private` | the owner holds every level, and no one else any |
 | `named` | the owner holds every level, and each named principal, a user or a team, the level of its list |
 | `everyone` | everyone holds the levels up to `audienceEveryone`, `read` unless a write sets another; the lists add those who hold more |
-| `inherit` | what the parent gives, level for level |
+| `inherit` | what the parent gives, level for level, and with `links` also whom its own lists name |
+| `public` | anyone reads; everyone who signs in and is no guest holds the levels up to `audienceEveryone`; the lists add those who hold more |
 
 A row anyone in the company may read and two people may edit is
 `{ audience: "everyone", audienceEdit: [ada, grace] }`. The owner always
@@ -3193,6 +3206,10 @@ and is not refused, so a client may send back the row it read. A change
 proposed through Revisions is held to the same when it is proposed. An
 `updateMany` that sets one of them needs the permission.
 
+[Share a page with a link, a guest or everyone](/superschematic/guides/sharing/) adds share links,
+invitations to an address and public rows. Making and ending them is for the
+same callers.
+
 **Adding levels to a table that has rows.** Every row starts with
 `audienceEveryone: "read"` and empty comment and edit lists, so until you
 fill them each row is written by its owner alone. To keep what your
@@ -3213,8 +3230,8 @@ The rows that inherit follow their parents'.
 holds a type's rows to its audience and levels by the same rule, on
 Postgres and SQLite. Its host passes the caller's teams, and its
 [background](/superschematic/guides/runtime-mode/#the-background) passes
-an audience down where it names a `queue`. Development mode takes no type
-with an audience.
+an audience down where it names a `queue`. It refuses an audience with
+`public` or `links`. Development mode takes no type with an audience.
 
 #### On SQLite and D1
 
@@ -3327,7 +3344,8 @@ The ORM replaces each mark with the audience's conditions for the call's
 caller, as a repository's read keeps to them: the rows whose effective
 audience is everyone or holds the caller's id, for an agent run its own
 or whom it acts for, and whose agent access lets it read. An anonymous
-caller sees the rows everyone may. Outside an operation, and as the
+caller sees the rows everyone may, on a table with `public` or `links` the
+public ones alone. Outside an operation, and as the
 system actor, a mark is `TRUE`: every row. The mark's parameters are
 numbered after every other of the statement, a paged query's key's
 among them. A mark on the alias of a projection's view of an `@audience`
@@ -3381,7 +3399,8 @@ which calls `resolveAudience(deps.orm, message)` from
 `wiring.go` builds the worker's queue over the ORM's
 `ResolveAudience(ctx, childTable, parentKey)`. The Rust API crate's
 `src/wiring.rs` runs the worker through `orm::resolve_audience(client,
-definition, message)` (`Wired::run_<queue>`).
+definition, message)` (`Wired::run_<queue>`), which takes a client of the pool
+as `&mut` and runs a transaction of its own for each batch.
 It builds on SQLite and D1 too, in every language (#734): there the
 cascade trigger enqueues the parent for a child table that names a queue
 and sets none of its rows, and the worker resolves them.
@@ -3662,7 +3681,8 @@ The Rust server serves the same access on Postgres (D181). Its runtime's
 the identity service's principal names the API key it called with.
 
 A table operation's repositories keep to the route's caller, and a route
-with no caller sees the rows everyone may. Rust has no ambient caller, so
+with no caller sees the rows [it may](#a-tables-audience). Rust has no ambient
+caller, so
 a hand-written implementation opens its repositories for one:
 
 ```rust
@@ -5515,7 +5535,8 @@ export abstract class NoteOperations {}
 
 The build adds to the set each operation the table offers: a `@references`
 table its references, a table a reference may point at its backlinks, and
-an `@attachments` table its files. `operations` narrows the set,
+an `@attachments` table its files, and a `@mentions` table the people its
+documents mention. `operations` narrows the set,
 `permissions` replaces the class's `@requirePermission` for one operation,
 and `bucket` names the API's bucket that holds the files, its one bucket
 unless set.
@@ -5532,6 +5553,7 @@ unless set.
 | `download` | `GET issue/{id}/files/{file}` | | `RowAttachmentDownload`: a signed `url`, its `expiresAt`, the file | |
 | `fileAttachment` | `POST issue/{id}/files/{file}/file` | `RowAttachmentFileInput`: `to`, `move`, `role` | `RowAttachment`, the file on the other row | |
 | `removeAttachment` | `DELETE issue/{id}/files/{file}` | | `true` | |
+| `mentions` | `GET issue/{id}/mentions` | | `RowMention[]`: the `id` of each person and whether they may read the row (`reads`), for whoever may edit it ([Tell the people a page mentions](/superschematic/guides/sharing/#tell-the-people-a-page-mentions)) | `issue_mentions` |
 
 Every route is below `/api`, and every type is added once to the API,
 shared by every set. The SDK methods sit in the set's namespace,

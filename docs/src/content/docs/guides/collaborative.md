@@ -132,6 +132,8 @@ An edit merges into the draft as another person's edit does, and open editors sh
 
 `annotate` takes the two ends of the phrase and the words between them. An offset counts Unicode code points of the block's text, and a line break or a mention counts as one. In `quote`, a line break is a new line and a mention is nothing. Each text block in the range has a line of its own, and an empty block has an empty line. If the words at that place are different now, the operation refuses with `quote_changed`. `annotate` and `removeAnnotation` need the `comment` level of a table whose `@audience` has [levels](/superschematic/guides/api-routes/#read-comment-edit), and `editDocument` needs `edit`. A mark made while the draft has uncommitted edits stays in the draft with them, so a commenter never commits what an editor holds back.
 
+On a table marked `@mentions`, the answer of `applyUpdate` and `editDocument` has `mentionsUnread`: the ids of the people the edit mentions who may not read the row. It is absent when the edit mentions nobody new ([Tell the people a page mentions](/superschematic/guides/sharing/#tell-the-people-a-page-mentions)).
+
 ### Write the field itself
 
 You can also create or update the row with a document. The core checks it and refuses the write with `invalid_instance` if it breaks a rule. An update makes the smallest edit of the draft that gives the new document, so an open editor keeps its caret and blocks keep their ids. Open editors get it as a `draftUpdate` signal.
