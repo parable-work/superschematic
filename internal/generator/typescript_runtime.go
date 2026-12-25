@@ -199,6 +199,7 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	deps.Routes.Grants = db.AccessGrantsTable() != nil
 	deps.Routes.AccessLog = db.AccessLogTable() != nil
 	deps.Routes.Teams = db.TeamMembersTable() != nil
+	deps.Routes.ShareLinks = db.ShareLinksTable() != nil
 	deps.Routes.Moderation = db.ModerationTable(ir.ModerationRestrictions) != nil
 	// The durable MCP task and event sets (#1106): the task table with
 	// its work queue, and the event log with its subscriptions.

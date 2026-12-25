@@ -220,6 +220,12 @@ type DepsRoutes struct {
 	// timeouts on every authenticated request via moderationAuthenticator.
 	Moderation bool
 
+	// ShareLinks is set for a database with a @shareLinks table (#1360):
+	// the router's authenticator resolves the Share-Link header of every
+	// request that carries one, through shareLinkAuthenticator around the
+	// others.
+	ShareLinks bool
+
 	// Files is set for a database with an @attachments table (D154): with
 	// a files slot among the API's providers, runtime.ts exports
 	// processPendingFiles, the file processor's pass over what the
@@ -426,6 +432,8 @@ func (o *APIOutput) checkRuntimeDeps(deps DepsInfo) error {
 		piece = "the grants and the access log (D156)"
 	case deps.Routes.Teams:
 		piece = "the teams (#735)"
+	case deps.Routes.ShareLinks:
+		piece = "share links (#1360)"
 	case deps.Routes.Moderation:
 		piece = "moderation enforcement (#931)"
 	case deps.Routes.Files && deps.Providers != nil:
