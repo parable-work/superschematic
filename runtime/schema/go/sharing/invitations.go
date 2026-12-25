@@ -67,8 +67,9 @@ func (s *Store) invitations(ctx context.Context, h Host, where func(q *query, w 
 // endsAt when it is given, for whoever signs in by the address. One open
 // invitation holds per row and address: inviting it again writes the level,
 // the end and the inviter anew. A private row opens with it, for nobody its
-// lists named before (Change.Opens), as the row's own update by ctx's caller:
-// a claim opens none. It reads nothing of who has an account, and its answer
+// lists named before (Change.Opens), as the row's own update by ctx's caller,
+// and nothing else given of it before opens it again (endBefore): a claim
+// opens none. It reads nothing of who has an account, and its answer
 // says nothing of it.
 func (s *Store) Invite(ctx context.Context, typeName, key, email, level string, endsAt *time.Time) (Invitation, error) {
 	if s == nil || s.def.Invitations == nil {
@@ -92,6 +93,14 @@ func (s *Store) Invite(ctx context.Context, typeName, key, email, level string, 
 		if at := strings.LastIndexByte(email, '@'); at <= 0 || at == len(email)-1 {
 			return &InvalidError{Field: "email", Message: "is no address"}
 		}
+		// The row before its invitations, as a claim takes them.
+		audience, there, err := s.lockTarget(ctx, h, typeName, access.UUIDText(key))
+		if err != nil {
+			return err
+		}
+		if !there {
+			return h.NotFound(typeName + " " + key + " is not there")
+		}
 		id, err := newID()
 		if err != nil {
 			return err
@@ -112,18 +121,13 @@ func (s *Store) Invite(ctx context.Context, typeName, key, email, level string, 
 			return err
 		}
 		out = invitationOf(rows[0])
-		// The invitation before its row, as a claim takes them.
-		audience, there, err := s.lockTarget(ctx, h, typeName, access.UUIDText(key))
-		if err != nil {
-			return err
-		}
-		if !there {
-			return h.NotFound(typeName + " " + key + " is not there")
-		}
 		if audience != audiencePrivate {
 			return nil
 		}
-		return h.Change(ctx, typeName, key, Change{Opens: true})
+		if err := h.Change(ctx, typeName, key, Change{Opens: true}); err != nil {
+			return err
+		}
+		return s.endBefore(ctx, h, typeName, key, out.ID)
 	})
 	return out, err
 }
