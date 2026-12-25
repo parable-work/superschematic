@@ -478,6 +478,12 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 	if auth == nil {
 		auth = func(next http.Handler) http.Handler { return next }
 	}
+{{- if .HasShareLinks }}
+	// A signed-in caller with a Share-Link header finds the link's rows here
+	// too; a link alone reaches none of these routes (#1360).
+	inner := session.ShareLinkAuthenticator(db.Sharing(), auth)
+	auth = func(next http.Handler) http.Handler { return inner(session.RefuseShareLink(next)) }
+{{- end }}
 	r := chi.NewRouter()
 {{- if $w.Builds }}
 	if deps.Notifier != nil {

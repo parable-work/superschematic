@@ -61,7 +61,7 @@ import (
 	"github.com/go-chi/chi/v5"
 {{- $routesImports := authSnippet "routesImports" . }}
 {{- $routesImports }}
-{{- if and (or .HasBehaviorPermissions .ConformanceTrace) (not (contains $routesImports "/session\"")) }}
+{{- if and (or .HasBehaviorPermissions .ConformanceTrace .HasShareLinks) (not (contains $routesImports "/session\"")) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/clientversion"
@@ -182,6 +182,10 @@ type Config struct {
 {{- else if .HasAccessGrantEndpoints }}
 	// DB is the ORM of {{ .Deps.Database }}, the API's database: the active grants
 	// are read through its ActiveGrants (#735).
+	DB orm.DatabaseInterface
+{{- else if .HasShareLinks }}
+	// DB is the ORM of {{ .Deps.Database }}, the API's database: a request's share
+	// link is resolved against its links (#1360).
 	DB orm.DatabaseInterface
 {{- else if .DefaultTenantLookupFromDB }}
 	// DB is the ORM of {{ .Deps.Database }}, used for default tenant resolution
@@ -368,6 +372,13 @@ type Config struct {
 	// from HTTP input.
 	ConformanceSink runtimeconformance.Sink
 {{- end }}
+{{- if .HasShareLinks }}
+
+	// callerOutside is set where no AuthMiddleware was given: a middleware in
+	// front of the API's routes then establishes the caller, and a share
+	// link beside it is resolved all the same (#1360).
+	callerOutside bool
+{{- end }}
 
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
@@ -412,6 +423,10 @@ func (c *Config) Validate() error {
 {{- else if .HasAccessGrantEndpoints }}
 	if c.DB == nil {
 		return fmt.Errorf("Config.DB is required: the active grants of {{ .SchemaName }} are read through it (#735)")
+	}
+{{- else if .HasShareLinks }}
+	if c.DB == nil {
+		return fmt.Errorf("Config.DB is required: the share links of {{ .SchemaName }}'s callers are resolved against it (#1360)")
 	}
 {{- else if .IsPublic }}
 	if c.DB == nil {
@@ -630,6 +645,13 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// preflights of the identity config's trusted origins.
 	r.Use(cfg.Identity.CORS())
 {{- end }}
+{{- if .HasShareLinks }}
+
+	// A request with a Share-Link header is held to its link around every
+	// other auth step (#1360).
+	cfg.callerOutside = cfg.AuthMiddleware == nil
+	cfg.AuthMiddleware = shareLinkAuthenticator(cfg)
+{{- end }}
 {{- if .HasBehaviorPermissions }}
 {{- if .Auth.Identity }}
 	if matcher := cfg.PermissionMatcher; matcher != nil {
@@ -768,6 +790,24 @@ func NewTenantMiddlewareFromDB(db orm.DatabaseInterface) func(gohttp.Handler) go
 	})
 }
 {{- end }}
+{{- if .HasShareLinks }}
+
+// shareLinkAuthenticator is cfg.AuthMiddleware behind the resolving of the
+// Share-Link header against the database's links (#1360).
+func shareLinkAuthenticator(cfg Config) func(gohttp.Handler) gohttp.Handler {
+	return runtimesession.ShareLinkAuthenticator(cfg.DB.Sharing(), cfg.AuthMiddleware)
+}
+
+// The steps of a route after its caller is established (#1360):
+// admitShareLink on one that takes a share link with no other credential,
+// refuseShareLink on every other that needs a caller, and onShareLink around
+// the auth step of one that needs none.
+var (
+	admitShareLink  = runtimesession.AdmitShareLink
+	refuseShareLink = runtimesession.RefuseShareLink
+	onShareLink     = runtimesession.OnShareLink
+)
+{{- end }}
 {{- if .NeedsOptionalAuthHelper }}
 
 // optionalAuthMiddleware returns mw when non-nil, or a pass-through
@@ -848,7 +888,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 			{{- $first := authSnippet "routeMiddlewaresFirst" .EndpointInfo }}
 			{{- $afterDecrypt := authSnippet "routeMiddlewaresAfterDecrypt" .EndpointInfo }}
 			{{- $tenantDB := and .Output.HasTenancy .Output.IsPublic (not .RequiresAuth) (or (not .PublicRoute) .PublicAllowTenantGlobalDB) }}
-			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .RouteKeeps .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
+			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .RouteKeeps .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog (and .LinkGate (not .ServiceCallers)) .PublicLinkStep }}
 			Middlewares: []runtimerouting.Middleware{
 				{{- if .Output.ConformanceTrace }}
 				conformanceRouteMiddleware({{ printf "%q" (printf "%s /api%s" .Method .RoutePath) }}, {{ printf "%q" .Name }}, {{ .RequiresAuth }}, {{ if .RequiredPerms }}true{{ else }}false{{ end }}),
@@ -856,6 +896,10 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 				{{- if $tenantDB }}
 				DatabaseMiddleware(cfg.DB),
 				{{- end }}
+				{{- if not .ServiceCallers }}
+				{{- .LinkGate }}
+				{{- end }}
+				{{- .PublicLinkStep }}
 				{{- $first }}
 				{{- if ne .WebhookHMACProviderTypesExpr "" }}
 				webhookHMACVerifierMiddleware(cfg, {{ .WebhookHMACProviderTypesExpr }}),
@@ -919,6 +963,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 				{{- else if and .Output.HasOptionalAuthMiddleware .RequiresAuth }}
 				optionalAuthMiddleware(cfg.AuthMiddleware),
 				{{- end }}
+				{{- .LinkGate }}
 				{{- if .RequiredPerms }}
 				{{- template "routePermissionCheck" . }}
 				{{- end }}
@@ -940,8 +985,8 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 // as its route did, and answers the request that carries it or the problem
 // it is refused with. The export runs it before each page after the first.
 func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Request, []byte) {
-	{{- if and .Output.HasOptionalAuthMiddleware .RequiresAuth }}
-	if cfg.AuthMiddleware == nil {
+	{{- if or (and .Output.HasOptionalAuthMiddleware .RequiresAuth) .PublicLinkStep }}
+	if {{ if .Output.HasShareLinks }}cfg.callerOutside{{ else }}cfg.AuthMiddleware == nil{{ end }} {
 		// The caller is one a middleware in front of this API's routes put
 		// on the request, which it cannot run again.
 		return nil
@@ -963,6 +1008,7 @@ func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Reques
 					{{- template "routeUserStep" . }}
 				),
 			{{- end }}
+			{{- .PublicLinkStep }}
 			{{- if .TableRequiresCaller }}
 				func(next gohttp.Handler) gohttp.Handler { return requireTableCaller(next.ServeHTTP) },
 			{{- end }}

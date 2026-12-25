@@ -63,10 +63,18 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 // authenticate is answered with the problem: 401 unauthorized, 403
 // cross_origin, or 403 forbidden when active tenant membership is missing or
 // revoked; a refused session cookie is cleared only with 401 so a user's
-// global session stays valid for other tenants. It is a generated server's
-// AuthMiddleware for the routes that need a caller.
+// global session stays valid for other tenants. A request with no credential
+// that holds a share link goes on with no caller (session.NobodyAdmitted,
+// #1360). It is a generated server's AuthMiddleware for the routes that need a
+// caller.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if session.NobodyAdmitted(r.Context()) && !session.HasPrincipalID(r.Context()) {
+			if _, outcome := ExtractCredential(r.Header, s.cfg.CookieName()); outcome == NoCredential {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
 		p, ok := s.principal(w, r)
 		if !ok {
 			return
@@ -120,7 +128,9 @@ func (s *Service) CORS() func(http.Handler) http.Handler {
 // without falling back to the identity service. It answers the refusal
 // itself and reports false.
 func (s *Service) principal(w http.ResponseWriter, r *http.Request) (Principal, bool) {
-	if p, ok := PrincipalFromContext(r.Context()); ok {
+	// One whose id the context no longer names was put there for an earlier
+	// check of a stream or an export, whose caller is established anew.
+	if p, ok := PrincipalFromContext(r.Context()); ok && p.ID == session.GetPrincipalID(r.Context()) {
 		return p, true
 	}
 	if !session.GetCaller(r.Context()).Anonymous() {

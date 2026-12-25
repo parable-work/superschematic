@@ -255,6 +255,9 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 		cfg.AuthMiddleware = cfg.Identity.Middleware
 	}
 {{- end }}
+{{- if .HasShareLinks }}
+	cfg.AuthMiddleware = shareLinkAuthenticator(cfg)
+{{- end }}
 {{- if or $m.Instructions .Auth.Identity }}
 	opts := cfg.MCP
 {{- if $m.Instructions }}
@@ -283,6 +286,8 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- if .Endpoint.IdentityOperation }} cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
 {{- else }}{{ authSnippet "routePermissions" .Endpoint }}
 {{- end }}
+{{- else if (route $ .Endpoint).RefusesLinkAlone }}
+			{{ printf "%q" .Name }}: refuseShareLink,
 {{- end }}
 {{- end }}
 		},
@@ -303,6 +308,7 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- else if and $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
 				optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- (route $ .Endpoint).LinkGate }}
 {{- if .Endpoint.RequiredPerms }}
 {{- if .Endpoint.IdentityOperation }}
 				cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
@@ -348,6 +354,8 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- else if and (not .Endpoint.ServiceCallers) $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
 					optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- if not .Endpoint.ServiceCallers }}{{ (route $ .Endpoint).LinkGate }}{{ end }}
+{{- (route $ .Endpoint).PublicLinkStep }}
 {{- authSnippet "routeMiddlewaresFirst" .Endpoint }}
 {{- if ne .Endpoint.WebhookHMACProviderTypesExpr "" }}
 					webhookHMACVerifierMiddleware(cfg, {{ .Endpoint.WebhookHMACProviderTypesExpr }}),
@@ -374,6 +382,7 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- else if and $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
 					optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- (route $ .Endpoint).LinkGate }}
 {{- if .Endpoint.RequiredPerms }}
 {{- if .Endpoint.IdentityOperation }}
 					cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
@@ -390,6 +399,7 @@ func mcpEndpoint(root gohttp.Handler, cfg Config, version string) (gohttp.Handle
 {{- else if and $.HasOptionalAuthMiddleware .Endpoint.RequiresAuth }}
 						optionalAuthMiddleware(cfg.AuthMiddleware),
 {{- end }}
+{{- (route $ .Endpoint).LinkGate }}
 {{- if .Endpoint.RequiredPerms }}
 {{- if .Endpoint.IdentityOperation }}
 						cfg.Identity.RequirePermissions({{ range $i, $perm := .Endpoint.RequiredPerms }}{{ if $i }}, {{ end }}{{ printf "%q" $perm }}{{ end }}),
@@ -462,6 +472,11 @@ func registerMCP(r chi.Router, cfg Config, handler gohttp.Handler) {
 	if cfg.AuthMiddleware != nil {
 		middlewares = append(middlewares, cfg.AuthMiddleware)
 	}
+{{- end }}
+{{- if and $m.RequiresAuth .HasShareLinks }}
+	// A share link alone reaches the endpoint, and there the tools whose
+	// routes take one (#1360).
+	middlewares = append(middlewares, admitShareLink)
 {{- end }}
 	if cfg.MCP.Timeout > 0 {
 		middlewares = append(middlewares, runtimemiddleware.Timeout(cfg.MCP.Timeout, LoggerFromContext))

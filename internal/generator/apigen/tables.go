@@ -80,7 +80,7 @@ func (o *APIOutput) HasTableEndpoints() bool {
 // table operations (D106) run through it, and so do its graph operations
 // (D138).
 func (o *APIOutput) TakesDatabase() bool {
-	return o.HasBehaviorEndpoints() || o.HasTableEndpoints() || o.HasGraphEndpoints() || o.HasRowFeatureEndpoints() || o.HasAccessGrantEndpoints() || o.DefaultTenantLookupFromDB()
+	return o.HasBehaviorEndpoints() || o.HasTableEndpoints() || o.HasGraphEndpoints() || o.HasRowFeatureEndpoints() || o.HasAccessGrantEndpoints() || o.HasShareLinks() || o.DefaultTenantLookupFromDB()
 }
 
 // TablesWrite reports whether a table operation of the view creates, updates,
@@ -122,7 +122,7 @@ func (o *APIOutput) TablesRequireCaller() bool {
 // ExportRechecks reports whether the route is an export (#820) that lets
 // some callers in and not others, whom it checks again before each page.
 func (r routeData) ExportRechecks() bool {
-	return r.ExportOf != nil && (r.RequiresAuth || r.ServiceCallers != nil)
+	return r.ExportOf != nil && (r.RequiresAuth || r.ServiceCallers != nil || r.PublicLinkStep() != "")
 }
 
 // HasExportRechecks reports whether an export of the API checks its caller
