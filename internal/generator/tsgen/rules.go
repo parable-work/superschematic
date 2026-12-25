@@ -91,6 +91,9 @@ var repositoryMembers = []string{
 	"requireTenantReach", "onReachedRow",
 	// The levels of an @audience and its parent (#1324).
 	"unreached", "requireParents", "requireChange", "requireProposal", "holdsValues", "sharesAny", "shareRule",
+	// A link alone, the id that stands for the members, and whom an edit's
+	// mentions tell (#1360, #1348).
+	"linkAlone", "refuseLink", "refuseMembersId", "tellsMentions", "unheld",
 	// Tamper-evident hash-chained audit logs (#925).
 	"append", "verifyChain", "exportChain", "readChainEntries",
 }
