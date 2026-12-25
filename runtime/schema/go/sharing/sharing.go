@@ -105,6 +105,9 @@ var (
 	// ErrSignInRequired is the refusal of an operation that takes a person to
 	// a caller who is nobody or a link alone.
 	ErrSignInRequired = errors.New("sign in to share a row")
+	// ErrNotAPerson is the refusal of a link's acceptance to a caller who is
+	// no user: an agent's run, a service or a party.
+	ErrNotAPerson = errors.New("only a person accepts a share link")
 	// ErrAccepted is the refusal to revoke an invitation somebody accepted:
 	// they are among whom the row names by then.
 	ErrAccepted = errors.New("the invitation was accepted; take the person out of the row's audience instead")

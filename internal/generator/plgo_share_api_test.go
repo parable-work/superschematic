@@ -124,7 +124,7 @@ func plGoShareServer(t *testing.T, dialect string) {
 	binary := filepath.Join(t.TempDir(), "share.test")
 	batchOpSDKCommand(t, dir, env, "go", "test", "-c", "-o", binary, ".")
 	out := batchOpSDKCommand(t, dir, []string{"PLGO_DIALECT=" + dialect}, binary, "-test.v", "-test.run", "^Test(Share|Claim)")
-	if strings.Count(out, "\n--- PASS: Test") < 22 {
+	if strings.Count(out, "\n--- PASS: Test") < 23 {
 		t.Errorf("the server's tests did not all run:\n%s", out)
 	}
 }

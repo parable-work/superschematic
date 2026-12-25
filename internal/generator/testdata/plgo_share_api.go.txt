@@ -650,6 +650,15 @@ func TestShareLinkAccept(t *testing.T) {
 	accept(403, "link_ended", as{user: visitor}, "page", "nonsense")
 	accept(403, "link_ended", as{user: visitor}, "note", token)
 	accept(403, "", as{user: outsider}, "page", token)
+	// An agent's run is no person, whomever it acts for and whatever it sends.
+	for _, one := range []string{token, reading, "nonsense"} {
+		for _, id := range []string{visitor, owner} {
+			accept(403, "forbidden", as{user: "agent " + id}, "page", one)
+		}
+	}
+	if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); strings.Contains(fmt.Sprint(row["audienceEdit"]), robot[24:]) {
+		t.Errorf("an agent's run is in the list: %v", row["audienceEdit"])
+	}
 	if got := accept(200, "", as{user: visitor}, "page", reading).row(t); got["level"] != "read" || got["targetId"] != page {
 		t.Errorf("a read link accepted answers %v", got)
 	}
@@ -711,7 +720,17 @@ func TestSharePrivate(t *testing.T) {
 		page := s.page(how, "named", obj{"audienceNamed": []string{reader}, "audienceComment": []string{reader}, "audienceEdit": []string{editor}})
 		path := "/page/" + page
 		_, before := s.link("page", page, "edit")
-		old, reading := s.link("page", page, "read")
+		_, reading := s.link("page", page, "read")
+		// The guest's invitation, and that of somebody who is invited again.
+		invited := func(email, level string) string {
+			t.Helper()
+			return s.want(200, "", as{user: owner}, "POST", path+"/invitations", obj{"email": email, "level": level}).row(t)["id"].(string)
+		}
+		waits, again := invited("p5@example.com", "edit"), invited("x@example.com", "read")
+		// A link and an invitation of another row, which end with nothing here.
+		elsewhere := s.page("elsewhere", "named", nil)
+		_, there := s.link("page", elsewhere, "read")
+		s.want(200, "", as{user: owner}, "POST", "/page/"+elsewhere+"/invitations", obj{"email": "p5@example.com", "level": "read"})
 		s.want(200, "", as{user: reader}, "GET", "/pages/"+page, nil)
 		s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "private"})
 		closed := func(when string, who ...as) {
@@ -728,24 +747,56 @@ func TestSharePrivate(t *testing.T) {
 
 		// Refused, it opens nothing and leaves nothing.
 		s.want(404, "not_found", as{user: editor}, "POST", path+"/links", obj{"level": "read"})
-		s.want(404, "not_found", as{user: editor}, "POST", path+"/invitations", obj{"email": "x@example.com", "level": "read"})
-		if rows := s.want(200, "", as{user: owner}, "GET", path+"/invitations", nil).data(t).([]any); len(rows) != 0 {
-			t.Errorf("%s: a refused invitation is left behind: %v", how, rows)
+		s.want(404, "not_found", as{user: editor}, "POST", path+"/invitations", obj{"email": "y@example.com", "level": "read"})
+		// live are the ids of the row's links or invitations nobody revoked.
+		live := func(what string) []string {
+			t.Helper()
+			out := []string{}
+			for _, row := range s.want(200, "", as{user: owner}, "GET", path+"/"+what, nil).data(t).([]any) {
+				if one := row.(map[string]any); one["revokedAt"] == nil {
+					out = append(out, one["id"].(string))
+				}
+			}
+			slices.Sort(out)
+			return out
+		}
+		if links, invitations := live("links"), live("invitations"); len(links) != 2 || len(invitations) != 2 {
+			t.Errorf("%s: a private row's links are %v and its invitations %v", how, links, invitations)
 		}
 
 		was := version(page)
 		if how == "invite" {
-			s.want(200, "", as{user: owner}, "POST", path+"/invitations", obj{"email": "x@example.com", "level": "read"})
-		} else if _, token := s.link("page", page, how); how != "edit" {
+			if now := invited("x@example.com", "comment"); now != again {
+				t.Errorf("inviting again wrote %s, not %s", now, again)
+			}
+			if links, invitations := live("links"), live("invitations"); len(links) != 0 || fmt.Sprint(invitations) != fmt.Sprint([]string{again}) {
+				t.Errorf("an invitation opened the row and left the links %v and the invitations %v, not %s alone", links, invitations, again)
+			}
+		} else {
+			link, token := s.link("page", page, how)
+			if links, invitations := live("links"), live("invitations"); fmt.Sprint(links) != fmt.Sprint([]string{link}) || len(invitations) != 0 {
+				t.Errorf("a link opened the row and left the links %v, not %s alone, and the invitations %v, %s among them", links, link, invitations, waits)
+			}
+			if how == "edit" {
+				s.want(200, "", as{user: member}, "POST", "/page/links/accept", obj{"token": token})
+				s.want(200, "", as{user: member}, "GET", "/pages/"+page, nil)
+			}
+		}
+		if how == "read" || how == "comment" {
+			link, token := s.link("page", page, how)
 			s.want(200, "", as{link: token}, "GET", "/pages/"+page, nil)
 			// On a private row too, a link revoked leaves the audience.
 			s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "private"})
-			s.want(200, "", as{user: owner}, "POST", path+"/links/"+old+"/revoke", nil)
+			s.want(200, "", as{user: owner}, "POST", path+"/links/"+link+"/revoke", nil)
 			if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); row["audience"] != "private" {
 				t.Errorf("a link revoked made the private page %v", row["audience"])
 			}
 			s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "named"})
-			s.want(200, "", as{link: token}, "GET", "/pages/"+page, nil)
+			s.want(403, "link_ended", as{link: token}, "GET", "/pages/"+page, nil)
+			// The owner's own update ends nothing: the other link is there.
+			if links := live("links"); len(links) != 1 {
+				t.Errorf("%s: the owner's update of the audience left the links %v", how, links)
+			}
 		}
 		if row := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); row["audience"] != "named" {
 			t.Errorf("%s made the private page %v", how, row["audience"])
@@ -754,10 +805,14 @@ func TestSharePrivate(t *testing.T) {
 			t.Errorf("%s left the page at version %d", how, now)
 		}
 		closed("open again", as{user: reader}, as{user: editor}, as{user: visitor})
-		if how == "read" || how == "comment" {
-			s.want(403, "link_ended", as{link: reading}, "GET", "/pages/"+page, nil)
-		} else {
-			closed("open again", as{link: reading})
+		// Nothing given before works again, though the row is shared with
+		// somebody else.
+		s.want(403, "link_ended", as{link: reading}, "GET", "/pages/"+page, nil)
+		s.want(403, "link_ended", as{user: visitor}, "POST", "/page/links/accept", obj{"token": before})
+		closed("an edit link of before accepted again", as{user: visitor})
+		s.want(200, "", as{link: there}, "GET", "/pages/"+elsewhere, nil)
+		if rows := s.want(200, "", as{user: owner}, "GET", "/page/"+elsewhere+"/invitations", nil).data(t).([]any); len(rows) != 1 || rows[0].(map[string]any)["revokedAt"] != nil {
+			t.Errorf("the invitations of another row are %v", rows)
 		}
 	}
 	// What is not private keeps its lists.

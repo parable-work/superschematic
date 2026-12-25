@@ -331,6 +331,14 @@ func (s *SQLStore) ClaimInvitation(ctx context.Context, invitation OpenInvitatio
 			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET "+c.Level+" = "+c.Level+" WHERE "+c.ID+" = ?", invitation.ID); err != nil {
 				return fmt.Errorf("identity: hold an invitation: %w", err)
 			}
+		} else if target, ok := s.desc.Invitation.Targets[invitation.TargetType]; ok {
+			// The row before its invitation, as whoever opens a private row
+			// takes them: that revokes the row's invitations while it holds
+			// the row (sharing.Store).
+			where, args := targetRow(target, invitation.TargetID, invitation.Tenant)
+			if _, err := tx.ExecContext(ctx, s.bind("SELECT 1 FROM "+sqldialect.QuoteIdent(target.Table)+" WHERE "+where+forUpdate), args...); err != nil {
+				return fmt.Errorf("identity: hold an invitation's row: %w", err)
+			}
 		}
 		ofTenant, args := "", []any{invitation.ID, address}
 		if c.Tenant != "" {
@@ -381,6 +389,19 @@ func (s *SQLStore) ClaimInvitation(ctx context.Context, invitation OpenInvitatio
 // errNotClaimed rolls a claim back that gives nothing.
 var errNotClaimed = errors.New("identity: the invitation gives nothing")
 
+// targetRow is the condition of target's live row id, in tenant where the
+// table has one.
+func targetRow(target share.Target, id, tenant string) (string, []any) {
+	where, args := sqldialect.QuoteIdent(target.Key)+" = ?", []any{id}
+	if target.Tenant != "" {
+		where, args = where+" AND "+sqldialect.QuoteIdent(target.Tenant)+" = ?", append(args, tenant)
+	}
+	if target.DeletedAt != "" {
+		where += " AND " + sqldialect.QuoteIdent(target.DeletedAt) + " IS NULL"
+	}
+	return where, args
+}
+
 // giveTarget puts user in the list of the invitation's level on its row, once,
 // and reports false for a row that is gone, in the trash or private: whoever
 // may share a private row opens it, and no claim does. The row's triggers
@@ -388,13 +409,7 @@ var errNotClaimed = errors.New("identity: the invitation gives nothing")
 func (s *SQLStore) giveTarget(ctx context.Context, tx *sql.Tx, target share.Target, list, id, tenant, user, forUpdate, asUUID string) (bool, error) {
 	quote := sqldialect.QuoteIdent
 	table, audience := quote(target.Table), quote(target.Audience)
-	where, whereArgs := quote(target.Key)+" = ?", []any{id}
-	if target.Tenant != "" {
-		where, whereArgs = where+" AND "+quote(target.Tenant)+" = ?", append(whereArgs, tenant)
-	}
-	if target.DeletedAt != "" {
-		where += " AND " + quote(target.DeletedAt) + " IS NULL"
-	}
+	where, whereArgs := targetRow(target, id, tenant)
 	holds, added := "?"+asUUID+" = ANY("+list+")", "array_append("+list+", ?"+asUUID+")"
 	if s.dialect == SQLite {
 		holds, added = "EXISTS (SELECT 1 FROM json_each("+list+") WHERE json_each.value = ?)", "json_insert(COALESCE("+list+", '[]'), '$[#]', ?)"

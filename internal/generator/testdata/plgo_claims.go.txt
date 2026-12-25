@@ -433,6 +433,52 @@ func TestClaimPrivate(t *testing.T) {
 	})
 }
 
+// Whoever opens a private row revokes its invitations while they hold the row
+// (#1360): a claim at that moment waits for them and finds its invitation
+// revoked, and neither waits for the other for good.
+func TestClaimWhileTheRowOpens(t *testing.T) {
+	eachClaims(t, func(t *testing.T, c *claims) {
+		if os.Getenv("PLGO_DIALECT") == "sqlite" {
+			t.Skip("SQLite has one writer at a time")
+		}
+		user, page := c.user(2, "verified"), c.page(home, "private", "opening")
+		invitation := c.invite(home, 2, "Page", page, "edit")
+		tx, err := c.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		opens := func(statement string) {
+			t.Helper()
+			if _, err := tx.Exec(statement); err != nil {
+				t.Fatalf("%v: %s", err, statement)
+			}
+		}
+		opens("SELECT set_config('app.tenant_bypass', 'on', true)")
+		opens("SELECT 1 FROM page WHERE id = '" + page + "' FOR UPDATE")
+		claimed := make(chan error, 1)
+		go func() { claimed <- c.service.ClaimInvitations(c.ctx(""), user, "u2@example.com") }()
+		for end := time.Now().Add(20 * time.Second); c.one("SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND wait_event_type = 'Lock'") == "0"; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the claim waits for nobody")
+			}
+		}
+		opens("UPDATE page SET audience = 'named' WHERE id = '" + page + "'")
+		opens("UPDATE invitation SET revoked_at = now() WHERE id = '" + invitation + "'")
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-claimed; err != nil {
+			t.Error(err)
+		}
+		c.accepted(false, invitation, "that was revoked while it was claimed")
+		c.lists(0, "page", page, "audience_edit", user)
+		if entries := c.logs.All(); len(entries) != 0 {
+			t.Errorf("the log: %v", entries)
+		}
+	})
+}
+
 func TestClaimRefused(t *testing.T) {
 	eachClaims(t, func(t *testing.T, c *claims) {
 		page := c.page(home, "named", "page")

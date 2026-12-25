@@ -128,7 +128,8 @@ func (s *Store) in(h Host) *Store {
 // again. The link's id joins the row's list of the level as the row's own
 // update by ctx's caller, but for a link of level edit: it opens nothing until
 // somebody accepts it (AcceptLink). A private row opens with it, for a link of
-// any level, and for nobody its lists named before (Change.Opens).
+// any level, for nobody its lists named before (Change.Opens), and nothing
+// given of it before opens it again (endBefore).
 func (s *Store) CreateLink(ctx context.Context, typeName, key, level string, endsAt *time.Time) (Link, string, error) {
 	if s == nil || s.def.Links == nil {
 		return Link{}, "", ErrNoDatabase
@@ -180,12 +181,45 @@ func (s *Store) CreateLink(ctx context.Context, typeName, key, level string, end
 		} else if !change.Opens {
 			return nil
 		}
-		return h.Change(ctx, typeName, key, change)
+		if err := h.Change(ctx, typeName, key, change); err != nil || !change.Opens {
+			return err
+		}
+		return s.endBefore(ctx, h, typeName, key, id)
 	})
 	if err != nil {
 		return Link{}, "", err
 	}
 	return link, token, nil
+}
+
+// endBefore revokes what was given of a private row before the link or the
+// invitation keep opened it: its other links, and its invitations nobody
+// accepted. They opened nothing while the row was private, and would again
+// now that it is shared with somebody else (#1360).
+func (s *Store) endBefore(ctx context.Context, h Host, typeName, key, keep string) error {
+	end := func(table, id, typeColumn, idColumn, tenant, revokedAt string, unset ...string) error {
+		w, q := words(h), &query{}
+		where := s.ofRow(typeColumn, idColumn, typeName, key)(q, w) + " AND " + quoted(id) + " <> " + q.arg(keep) + w.uuid()
+		if tenant != "" {
+			where += " AND " + quoted(tenant) + " = " + q.arg(h.Tenant(ctx)) + w.uuid()
+		}
+		for _, column := range append(unset, revokedAt) {
+			where += " AND " + quoted(column) + " IS NULL"
+		}
+		_, err := h.Exec(h.System(ctx), "UPDATE "+quoted(table)+" SET "+quoted(revokedAt)+" = "+w.now()+" WHERE "+where, q.args...)
+		return err
+	}
+	if links := s.def.Links; links != nil {
+		c := links.Columns
+		if err := end(links.Table, c.ID, c.TargetType, c.TargetID, c.Tenant, c.RevokedAt); err != nil {
+			return err
+		}
+	}
+	if invitations := s.def.Invitations; invitations != nil {
+		c := invitations.Columns
+		return end(invitations.Table, c.ID, c.TargetType, c.TargetID, c.Tenant, c.RevokedAt, c.AcceptedAt)
+	}
+	return nil
 }
 
 // The names of a level and an audience the operations tell apart.
@@ -284,10 +318,14 @@ func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link,
 // level does. The link stands in for the right to share the row, for that one
 // write. One of an earlier level changes nothing. A private row is closed:
 // only who may share it opens it, and a link of it has ended for anybody but
-// its owner, whom no link changes anything for.
+// its owner, whom no link changes anything for. Only a person accepts: a list
+// names people, and whom an agent's run acts for did not choose it.
 func (s *Store) AcceptLink(ctx context.Context, typeName, token string) (Link, error) {
 	if s == nil || s.def.Links == nil {
 		return Link{}, ErrNoDatabase
+	}
+	if caller, ok := s.host.Caller(ctx); ok && caller.Subject != "" && caller.Kind != access.KindLink && caller.KindOrUser() != access.KindUser {
+		return Link{}, ErrNotAPerson
 	}
 	caller, err := s.person(ctx)
 	if err != nil {
