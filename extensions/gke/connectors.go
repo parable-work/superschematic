@@ -178,6 +178,11 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 			},
 		},
 	}
+	attachK8sProvider(v, policy)
+	connResources := []*ir.Resource{k8sProviderResource(v), policy}
+	if v.createNamespace {
+		connResources = append(connResources, namespaceResource(v))
+	}
 	serves := make([]string, len(from.Services))
 	for i, ref := range from.Services {
 		serves[i] = ref.Name
@@ -199,7 +204,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		issuer.JWKSCAFile = kubernetes.ClusterCAFile
 	}
 	return registry.Connected{
-		Resources: []*ir.Resource{policy},
+		Resources: connResources,
 		Value: ir.ServiceEndpoint{
 			URL: to.Address,
 			Credential: &ir.ServiceCredential{

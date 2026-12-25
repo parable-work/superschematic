@@ -45,6 +45,9 @@ const (
 
 // Additional Kubernetes / GKE resource types beyond extensions/kubernetes.
 const (
+	TypeK8sProvider        = "pulumi:providers:kubernetes"
+	TypeNamespace          = "kubernetes:core/v1:Namespace"
+	TypeConfigGroup        = "kubernetes:yaml/v2:ConfigGroup"
 	TypeHPA                = "kubernetes:autoscaling/v2:HorizontalPodAutoscaler"
 	TypePDB                = "kubernetes:policy/v1:PodDisruptionBudget"
 	TypeRole               = "kubernetes:rbac.authorization.k8s.io/v1:Role"
@@ -54,6 +57,9 @@ const (
 	TypeHTTPRoute          = "kubernetes:gateway.networking.k8s.io/v1:HTTPRoute"
 	TypeHealthCheckPolicy  = "kubernetes:networking.gke.io/v1:HealthCheckPolicy"
 	TypeBackendPolicy      = "kubernetes:networking.gke.io/v1:GCPBackendPolicy"
+
+	k8sProviderID   = "gke.provider"
+	namespaceNodeID = "gke.namespace"
 )
 
 const targetValues = `{
@@ -64,6 +70,13 @@ const targetValues = `{
     "region": {"type": "string", "minLength": 1},
     "cluster": {"type": "string", "minLength": 1},
     "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "createNamespace": {"type": "boolean"},
+    "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "kubeContext": {"type": "string", "minLength": 1},
+    "stateUrl": {"type": "string", "pattern": "^(gs|file)://.+"},
+    "stateBucket": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$"},
+    "statePrefix": {"type": "string", "pattern": "^[a-zA-Z0-9._/-]+$"},
+    "stateKmsKey": {"type": "string", "minLength": 1},
     "imageRepository": {"type": "string", "minLength": 1},
     "serviceAccountIssuer": {"type": "string", "pattern": "^https://[^\\s,]+$"},
     "jwksUrl": {"type": "string", "pattern": "^https://[^\\s,]+$"},
@@ -364,6 +377,9 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyNoWildcardRBAC, Check: checkNoWildcardRBAC},
 			{Name: PolicyProductionHA, Check: checkProductionHA},
 		},
+		State:   stateStore{ext: e},
+		Secrets: secretStore{ext: e},
+		Builder: imageBuilder{ext: e},
 	})
 }
 
@@ -378,6 +394,13 @@ type values struct {
 	region               string
 	cluster              string
 	namespace            string
+	createNamespace      bool
+	namespaceLabels      map[string]any
+	kubeContext          string
+	stateURL             string
+	stateBucket          string
+	statePrefix          string
+	stateKmsKey          string
 	imageRepository      string
 	serviceAccountIssuer string
 	jwksURL              string
@@ -399,6 +422,11 @@ func valuesOf(env registry.StackEnvironment) values {
 		region:               str("region"),
 		cluster:              str("cluster"),
 		namespace:            str("namespace"),
+		kubeContext:          str("kubeContext"),
+		stateURL:             str("stateUrl"),
+		stateBucket:          str("stateBucket"),
+		statePrefix:          strings.Trim(str("statePrefix"), "/"),
+		stateKmsKey:          str("stateKmsKey"),
 		imageRepository:      str("imageRepository"),
 		serviceAccountIssuer: str("serviceAccountIssuer"),
 		jwksURL:              str("jwksUrl"),
@@ -406,8 +434,13 @@ func valuesOf(env registry.StackEnvironment) values {
 		cloudSqlMode:         str("cloudSqlMode"),
 		cloudSqlProxyImage:   str("cloudSqlProxyImage"),
 	}
+	v.createNamespace, _ = env.Values["createNamespace"].(bool)
+	v.namespaceLabels, _ = env.Values["namespaceLabels"].(map[string]any)
 	v.production, _ = env.Values["production"].(bool)
 	v.mirrorImages, _ = env.Values["mirrorImages"].(bool)
+	if v.kubeContext == "" && v.project != "" && v.region != "" && v.cluster != "" {
+		v.kubeContext = fmt.Sprintf("gke_%s_%s_%s", v.project, v.region, v.cluster)
+	}
 	if v.imageRepository == "" && v.region != "" && v.project != "" {
 		v.imageRepository = fmt.Sprintf("%s-docker.pkg.dev/%s/%s", v.region, v.project, kebab(env.Stack))
 	}

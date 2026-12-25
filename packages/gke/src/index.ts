@@ -27,6 +27,13 @@ export interface GkeValues {
   readonly region: string;
   readonly cluster: string;
   readonly namespace: string;
+  readonly createNamespace?: boolean;
+  readonly namespaceLabels?: Readonly<Record<string, string>>;
+  readonly kubeContext?: string;
+  readonly stateUrl?: string;
+  readonly stateBucket?: string;
+  readonly statePrefix?: string;
+  readonly stateKmsKey?: string;
   readonly imageRepository?: string;
   readonly serviceAccountIssuer?: string;
   readonly jwksUrl?: string;
