@@ -574,6 +574,10 @@ func sqliteAudienceOpening(written *AudienceOpening, definition string) *Audienc
 	if !held.Public && strings.Contains(definition, sqlutil.QuoteLiteral(ir.MembersPrincipal)) {
 		held.Links = true // a table that inherits from none has no lists to add
 	}
+	if held.Public && !written.Inherits {
+		// Links change nothing in this trigger, nor whom a row is for.
+		held.Links = held.Links || written.Links
+	}
 	held.Inherits, held.Key, held.Lists = written.Inherits, written.Key, written.Lists
 	return &held
 }

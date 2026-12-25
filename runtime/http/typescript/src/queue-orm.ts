@@ -300,12 +300,12 @@ function inTurns<M>(db: SqlDatabase, claims: SqliteQueue<M>): SqliteQueue<M> {
 }
 
 /**
- * A worker's queue of claims, each claimed message handed to handle, and
- * prune, when given, run beside the queue's own (a feature's retention of
+ * A worker's queue of claims, each claimed message handed to handle with
+ * its id, the same each time the message is claimed, and prune, when given, run beside the queue's own (a feature's retention of
  * its rows, the dispatch queue's deliveries). A queue on SQLite has no
  * slots (D145), so the worker's queue has none there.
  */
-export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promise<void>, prune?: (limit: number) => Promise<number>): WorkerQueue {
+export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M, id: string) => Promise<void>, prune?: (limit: number) => Promise<number>): WorkerQueue {
   return {
     name: claims.name,
     leaseSeconds: claims.leaseSeconds,
@@ -316,7 +316,7 @@ export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promi
         attempt: claim.attempt,
         ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
         ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-        handle: () => handle(claim.message),
+        handle: () => handle(claim.message, claim.id),
       })),
     extend: (id, token, leaseSeconds) => claims.extend(id, token, leaseSeconds),
     complete: (id, token) => claims.complete(id, token),
