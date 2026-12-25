@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -431,6 +432,13 @@ func TestShareLinkRefusals(t *testing.T) {
 	}
 	ended("malformed", as{link: "nonsense"})
 	ended("another tenant's", as{link: token, host: "other.test"})
+	// Of a table that opens to links no more, as a declaration taken out
+	// leaves it.
+	s.exec("UPDATE share_link SET target_type = 'Board' WHERE id = '" + uuid(id) + "'")
+	ended("of a table with no links", alone)
+	ended("of a table with no links, beside a member", as{user: member, link: token})
+	s.exec("UPDATE share_link SET target_type = 'Page' WHERE id = '" + uuid(id) + "'")
+	s.want(200, "", alone, "GET", "/pages/"+page, nil)
 	_, short := s.link("page", page, "read")
 	s.exec("UPDATE share_link SET ends_at = '2020-01-01T00:00:00Z' WHERE token_hash = (SELECT token_hash FROM share_link WHERE target_id = '" + uuid(page) + "' ORDER BY created_at DESC, id LIMIT 1) AND level = 'read'")
 	s.want(200, "", as{user: owner}, "GET", "/page/"+page+"/links", nil)
@@ -596,6 +604,20 @@ func TestShareLinkOperations(t *testing.T) {
 		if strings.Contains(string(listed.body), token) || strings.Contains(string(listed.body), "oken") || strings.Contains(string(listed.body), "ash") {
 			t.Errorf("a list holds a token or its hash: %s", listed.body)
 		}
+	}
+	// A link whose row refuses the audience it needs is not left behind.
+	refused := s.page("refused", "private", nil)
+	if os.Getenv("PLGO_DIALECT") == "sqlite" {
+		s.exec("CREATE TRIGGER plgo_refused BEFORE UPDATE ON page WHEN OLD.title = 'refused' BEGIN SELECT RAISE(ABORT, 'refused'); END")
+	} else {
+		s.exec("CREATE FUNCTION plgo_refused() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql")
+		s.exec("CREATE TRIGGER plgo_refused BEFORE UPDATE ON page FOR EACH ROW WHEN (OLD.title = 'refused') EXECUTE FUNCTION plgo_refused()")
+	}
+	if got := s.do(as{user: owner}, "POST", path(refused), obj{"level": "read"}); got.status < 400 || strings.Contains(string(got.body), "link_") {
+		t.Errorf("a link of a row that refuses it: %d %s", got.status, got.body)
+	}
+	if rows := s.want(200, "", as{user: owner}, "GET", path(refused), nil).data(t).([]any); len(rows) != 0 {
+		t.Errorf("a refused link is left behind: %v", rows)
 	}
 	// A private row closes its links until its audience changes again.
 	id := s.page("closed", "named", nil)

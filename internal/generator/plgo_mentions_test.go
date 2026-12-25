@@ -22,14 +22,22 @@ import (
 // page (#1348), on both dialects: the people the edit added and nobody it
 // left, in the write's transaction, and no such member when it added nobody.
 func TestPlGoMentionsUnread(t *testing.T) {
+	plGoORMTest(t, "fixture-pl-go-mentions-db", "TestMentionsUnread", plGoMentionsTest)
+}
+
+// plGoORMTest runs test, whose source is source, in the generated Go ORM of
+// service over a database of each dialect, which openMentions opens.
+func plGoORMTest(t *testing.T, service, test, source string) {
+	t.Helper()
 	if testing.Short() {
-		t.Skip("skipping the generated ORM's mentions in -short mode")
+		t.Skip("skipping a generated ORM's test in -short mode")
 	}
-	const service = "fixture-pl-go-mentions-db"
 	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Outputs["sql"] = map[string]any{"dialects": []any{"postgres", "sqlite"}}
+	cfg.Outputs["types"] = map[string]any{"go": map[string]any{"enabled": true}}
 	root := t.TempDir()
 	if _, err := Run(schema, cfg, Options{
 		OutputRoot: root,
@@ -52,9 +60,9 @@ func TestPlGoMentionsUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		"testdata/sqlite.sql":   string(create),
-		"plgo_open_test.go":     plGoOpenMentions,
-		"plgo_mentions_test.go": plGoMentionsTest,
+		"testdata/sqlite.sql":    string(create),
+		"plgo_open_test.go":      plGoOpenMentions,
+		"plgo_generated_test.go": source,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -76,10 +84,10 @@ func TestPlGoMentionsUnread(t *testing.T) {
 	for _, dialect := range []string{"postgres", "sqlite"} {
 		t.Run(dialect, func(t *testing.T) {
 			if dialect == "postgres" && os.Getenv(behaviorServerDatabaseEnv) == "" {
-				t.Skip("set " + behaviorServerDatabaseEnv + " to run the mentions against Postgres")
+				t.Skip("set " + behaviorServerDatabaseEnv + " to run the test against Postgres")
 			}
-			out := run(t, "PLGO_DIALECT="+dialect, "test", "-count=1", "-v", "-run", "^TestMentionsUnread$", ".")
-			if !strings.Contains(out, "--- PASS: TestMentionsUnread ") {
+			out := run(t, "PLGO_DIALECT="+dialect, "test", "-count=1", "-v", "-run", "^"+test+"$", ".")
+			if !strings.Contains(out, "--- PASS: "+test+" ") {
 				t.Errorf("the generated module's test did not run:\n%s", out)
 			}
 		})

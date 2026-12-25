@@ -109,6 +109,8 @@ func plGoShareServer(t *testing.T, dialect string) {
 			batchOpSDKFile(t, filepath.Join(to, file), string(data))
 		}
 	}
+	plGoErasable(t, filepath.Join(dir, "testdata", "erasure"))
+	batchOpSDKFile(t, filepath.Join(dir, "plgo_erasure_test.go"), plGoErasureTest)
 	batchOpSDKFile(t, filepath.Join(dir, "plgo_claims_test.go"), plGoClaimsTest)
 	batchOpSDKFile(t, filepath.Join(dir, "plgo_share_test.go"), plGoShareAPITest)
 	database := "Database"
@@ -122,7 +124,7 @@ func plGoShareServer(t *testing.T, dialect string) {
 	binary := filepath.Join(t.TempDir(), "share.test")
 	batchOpSDKCommand(t, dir, env, "go", "test", "-c", "-o", binary, ".")
 	out := batchOpSDKCommand(t, dir, []string{"PLGO_DIALECT=" + dialect}, binary, "-test.v", "-test.run", "^Test(Share|Claim)")
-	if strings.Count(out, "\n--- PASS: Test") < 18 {
+	if strings.Count(out, "\n--- PASS: Test") < 20 {
 		t.Errorf("the server's tests did not all run:\n%s", out)
 	}
 }

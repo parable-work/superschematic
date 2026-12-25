@@ -364,6 +364,34 @@ func TestClaimAtSignIn(t *testing.T) {
 	})
 }
 
+// Two sign-ins at once name the person once, and make one membership.
+func TestClaimAtTheSameTime(t *testing.T) {
+	eachClaims(t, func(t *testing.T, c *claims) {
+		for n := 2; n < 6; n++ {
+			user, page := c.user(n, "verified"), c.page(home, "private", "page")
+			invitation := c.invite(home, n, "Page", page, "comment")
+			start, done := make(chan struct{}), make(chan error, 4)
+			for range cap(done) {
+				go func() {
+					<-start
+					done <- c.service.ClaimInvitations(c.ctx(""), user, fmt.Sprintf("u%d@example.com", n))
+				}()
+			}
+			close(start)
+			for range cap(done) {
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}
+			c.accepted(true, invitation, "claimed four times at once")
+			c.lists(1, "page", page, "audience_comment", user)
+			if c.tenants {
+				c.is("1", "SELECT count(*) FROM member WHERE user_id = '"+user+"'", "the memberships")
+			}
+		}
+	})
+}
+
 func TestClaimRefused(t *testing.T) {
 	eachClaims(t, func(t *testing.T, c *claims) {
 		page := c.page(home, "private", "page")
@@ -495,6 +523,18 @@ func TestClaimAtTheMembershipCheck(t *testing.T) {
 	}
 	c.accepted(true, one, "to the request's tenant")
 	c.accepted(false, two, "to another tenant")
+	// A guest there, they are a member here still, whom an invitation to one
+	// more page leaves as they are.
+	more := c.invite(home, 2, "Page", c.page(home, "private", "more"), "read")
+	c.signIn(home, user)
+	c.accepted(true, more, "of a member")
+	c.is("0", "SELECT count(*) FROM member WHERE guest AND tenant_id = '"+home+"'", "the guests of the tenant they are a member of")
+	if p, ok := who(home, token); !ok || p.Guest {
+		t.Errorf("a member here who is a guest there is %+v, %v", p, ok)
+	}
+	if p, ok := who(other, token); !ok || !p.Guest {
+		t.Errorf("a guest there who is a member here is %+v, %v", p, ok)
+	}
 	// The flag is read on each request.
 	c.exec("UPDATE member SET guest = FALSE WHERE tenant_id = '" + other + "'")
 	if p, ok := who(other, token); !ok || p.Guest {
