@@ -159,6 +159,7 @@ func (e ErasureFenceTrigger) SQLiteTriggers(quote func(string) string) []SQLiteT
 			Name:       name,
 			Table:      e.Table,
 			Definition: def,
+			Refuses:    true,
 		})
 	}
 	return out
