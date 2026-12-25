@@ -120,7 +120,7 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 // caller to public rows, share links and guests, and run the operations of
 // @shareLinkOperations and @invitationOperations and the row feature
 // mentions (#1360, #1348). A language joins once all of it is built.
-var shareServers = map[string]bool{}
+var shareServers = map[string]bool{APILanguageRust: true}
 
 // checkShareServed refuses an API server of a language that is not one of
 // shareServers, over a database with public rows, share links, invitations
