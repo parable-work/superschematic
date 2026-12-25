@@ -59,7 +59,7 @@ use crate::auth::Principal;
 use crate::orm::rowfeatures::sqlite::now;
 use crate::orm::rowfeatures::Sql;
 use crate::orm::sqlite::{query_rows, Repositories, Tables};
-use crate::orm::{audience_conditions, AccessCaller, Audience, Bound, Definition, Error};
+use crate::orm::{AccessCaller, Bound, Definition, Error};
 #[cfg(feature = "server")]
 use crate::response::error_response;
 use crate::uuid62::parse_uuid;
@@ -183,13 +183,18 @@ pub fn search_tables(
         conditions.push(format!("({})", branches.join(" OR ")));
     }
     // The caller's audience, on the index row's copy of each row's.
-    let copied = Audience {
-        effective: "si.audience".to_owned(),
-        agents: "si.agents".to_owned(),
-        ..Audience::default()
-    };
-    conditions.extend(audience_conditions(
-        definition, &copied, &caller, &mut args, false,
+    conditions.extend(super::index_conditions(
+        definition,
+        &caller,
+        sources.iter().copied(),
+        &mut args,
+        |tables, args| {
+            let names: Vec<String> = tables
+                .iter()
+                .map(|table| param(args, Value::from(*table)))
+                .collect();
+            format!("si.source_table IN ({})", names.join(", "))
+        },
     )?);
     if let Some(scope) = &request.scope {
         let mut forms: Vec<String> = Vec::new();
@@ -412,7 +417,9 @@ async fn answer(routes: Arc<SearchRoutes>, request: Request) -> Result<Response,
     if parts.method != Method::GET {
         return Err(ApiError::method_not_allowed("search is a GET"));
     }
-    let Some(principal) = routes.authenticator.authenticate(&parts).await? else {
+    let Some(principal) =
+        crate::auth::person_of_request(routes.authenticator.as_ref(), &parts).await?
+    else {
         return Err(ApiError::unauthorized("Authentication required"));
     };
     let request = request_of(&parts)?;

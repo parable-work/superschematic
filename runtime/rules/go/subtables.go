@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -49,12 +50,10 @@ func ReadSubRows(ctx context.Context, host Host, typeName, key, useID, table str
 // readSubRows is the rows of a sub-table of a use on the row of table by
 // key, ordered by the key's code points.
 func readSubRows(ctx context.Context, store Store, table *Table, key, useID, name string) ([]SubRow, error) {
-	rows, _, err := readSubRowsRaw(ctx, store, table, key, useID, name, nil)
+	rows, _, err := readSubRowsRaw(ctx, store, table, ReadRequest{Kind: ReadKindSubRows, Type: table.Type, Key: key, UseID: useID, Table: name})
 	return rows, err
 }
 
-// readSubRowsRaw is readSubRows of the rows that meet a condition, when
-// one is given (#588), with each row's cells as the store gave them.
 // countStatement is the statement of a count read (#587): how many of a
 // use's sub-table rows of one row meet a condition, and its values, the
 // row's key first. A test of the condition the adapter cannot map refuses
@@ -97,29 +96,86 @@ func countSubRows(ctx context.Context, store Store, table *Table, key, useID, na
 	return uint64(count), nil
 }
 
-func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, name string, where Condition) ([]SubRow, []rawSubRow, error) {
-	_, sub, err := subTableOf(table, useID, name)
+// subKeyOrder is a sub-table's key as an SQL expression ordered by code
+// point, as the core's BTreeMap keeps its keys; SQLite's default collation
+// is already binary.
+func subKeyOrder(dialect Dialect, sub *SubTable) string {
+	name := quote(sub.Key.Column.Column)
+	if dialect == DialectPostgres {
+		return name + ` COLLATE "C"`
+	}
+	return name
+}
+
+// pageClauses is the clauses that keep a sub-table read's rows to its
+// condition's (#588) and to those past its After (#1360), their
+// placeholders numbered from first, their binds in order, and its limit, 0
+// for none. A test of the condition the adapter cannot map answers more
+// rows for the core to apply it to, and a limit over those could leave out
+// a row that meets it, so such a page has no limit: the core cuts it.
+func pageClauses(dialect Dialect, table *Table, sub *SubTable, read ReadRequest, first int) ([]string, []any, int, error) {
+	if read.Limit < 0 {
+		return nil, nil, 0, Internal("a read of %s's sub-table %s asks for %d rows", table.Type, sub.Name, read.Limit)
+	}
+	clauses, binds, whole, err := conditionClauses(dialect, table, sub, read.Where, first)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if read.After != "" {
+		past := ">"
+		if read.Descending {
+			past = "<"
+		}
+		binds = append(binds, read.After)
+		clauses = append(clauses, fmt.Sprintf("%s %s %s", subKeyOrder(dialect, sub), past, placeholder(dialect, first+len(binds)-1)))
+	}
+	if !whole {
+		return clauses, binds, 0, nil
+	}
+	return clauses, binds, read.Limit, nil
+}
+
+// readSubRowsRaw is the rows a sub-table read asks for: those that meet its
+// condition, when it has one (#588), one page of them when it asks for one
+// (#1360), with each row's cells as the store gave them. A field the read
+// is without is not selected, and its cell is nil; one the layout's
+// sub-table does not hold is the adapter's own failure. The key is always
+// read.
+func readSubRowsRaw(ctx context.Context, store Store, table *Table, read ReadRequest) ([]SubRow, []rawSubRow, error) {
+	_, sub, err := subTableOf(table, read.UseID, read.Table)
 	if err != nil {
 		return nil, nil, err
 	}
 	dialect := store.Dialect()
+	for _, name := range read.Without {
+		if name != sub.Key.Name && !slices.ContainsFunc(sub.Fields, func(field OwnedField) bool { return field.Name == name }) {
+			return nil, nil, Internal("%s's sub-table %s has no field %s in the behaviors' layout", table.Type, sub.Name, name)
+		}
+	}
 	selected := []string{quote(sub.Key.Column.Column)}
-	for _, field := range sub.Fields {
+	// at is the index in sub.Fields of each selected column past the key.
+	var at []int
+	for i, field := range sub.Fields {
+		if slices.Contains(read.Without, field.Name) {
+			continue
+		}
 		selected = append(selected, quote(field.Column.Column))
+		at = append(at, i)
 	}
-	order := quote(sub.Key.Column.Column)
-	if dialect == DialectPostgres {
-		// Code point order, as the core's BTreeMap keeps its keys; SQLite's
-		// default collation is already binary.
-		order += ` COLLATE "C"`
-	}
-	bound, err := keyValue(table, key)
+	bound, err := keyValue(table, read.Key)
 	if err != nil {
 		return nil, nil, err
 	}
-	clauses, binds, err := conditionClauses(dialect, table, sub, where, 2)
+	clauses, binds, limit, err := pageClauses(dialect, table, sub, read, 2)
 	if err != nil {
 		return nil, nil, err
+	}
+	order := subKeyOrder(dialect, sub)
+	if read.Descending {
+		order += " DESC"
+	}
+	if limit > 0 {
+		order += fmt.Sprintf(" LIMIT %d", limit)
 	}
 	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = %s%s ORDER BY %s", strings.Join(selected, ", "), quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), andClauses(clauses), order), append([]any{bound}, binds...)...)
 	if err != nil {
@@ -136,9 +192,10 @@ func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, 
 		}
 		row := SubRow{Key: textOf(values[0]), Values: map[string]json.RawMessage{}}
 		fields := make([]any, len(sub.Fields))
-		for i, field := range sub.Fields {
-			fields[i] = values[i+1]
-			value, present, err := fromColumn(values[i+1], field.Column, table)
+		for n, i := range at {
+			field := sub.Fields[i]
+			fields[i] = values[n+1]
+			value, present, err := fromColumn(values[n+1], field.Column, table)
 			if err != nil {
 				return nil, nil, err
 			}

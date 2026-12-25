@@ -69,3 +69,5 @@ outputs:
   shop-storefront.version.id: ${shop-storefront-version.id}
   shop-storefront.worker.id: ${shop-storefront-worker.id}
   shop-storefront.worker.name: ${shop-storefront-worker.name}
+  exports.service.shop-storefront.address: https://storefront-stack-staging-shop-storefront
+  exports.service.shop-storefront.publicAddress: https://storefront-stack-staging-shop-storefront.acme.workers.dev

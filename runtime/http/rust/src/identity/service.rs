@@ -32,6 +32,7 @@ use super::errors::{
     NO_PASSWORDS_MESSAGE,
 };
 use super::external::{ExternalSignIn, ExternalUsers};
+use super::invitations::claim_invitations_in;
 use super::json;
 use super::oauth::{
     ApproveOAuthRequestInput, ConnectedApp, DenyOAuthRequestInput, OAuthDecision, OAuthOptions,
@@ -209,6 +210,10 @@ pub struct IdentityPrincipal {
     /// when the project's auth provider signs its users in. The permissions
     /// are then the token's, and the roles and the ids are empty.
     pub external: Option<ExternalToken>,
+    /// Whether the user is a guest (#1360): of the request's tenant, by
+    /// their membership of it, or by their own row. Read with every request
+    /// and kept past none.
+    pub guest: bool,
 }
 
 /// What an external token says beside whom it is about (#1323).
@@ -231,8 +236,17 @@ impl IdentityPrincipal {
     /// token's principal its id (`apiKeyId` or `oauthGrantId`) beside an
     /// empty session id. The claims of a caller an external issuer signed
     /// in (#1323) are the token's own, with `localUser` beside them, the
-    /// login and name the user's row has.
+    /// login and name the user's row has. A guest's principal is a guest's
+    /// (#1360).
     pub fn to_principal(&self) -> Principal {
+        let principal = self.caller();
+        match self.guest {
+            true => principal.as_guest(),
+            false => principal,
+        }
+    }
+
+    fn caller(&self) -> Principal {
         if let Some(external) = &self.external {
             let mut principal = Principal::new(self.id.clone(), self.permissions.clone())
                 .of_kind(crate::auth::PrincipalKind::User);
@@ -324,6 +338,7 @@ impl IdentityPrincipal {
                         .as_ref()
                         .map(|credential| credential.id.clone()),
                 }),
+                guest: principal.guest,
             });
         }
         let text = |key: &str| claims.get(key)?.as_str().map(str::to_owned);
@@ -366,6 +381,7 @@ impl IdentityPrincipal {
                 .as_ref()
                 .and_then(|assurance| assurance.signed_in_at),
             external: None,
+            guest: principal.guest,
         })
     }
 }
@@ -1460,6 +1476,7 @@ impl Service {
         // A user created before the channel identity table was, or whose
         // login changed, has their login's email identity written now (#815).
         self.keep_login_identity(&record.user.id).await?;
+        self.claim_confirmed(&record.user.id, None, None).await;
         self.issue(&record.user, transport).await
     }
 
@@ -1500,6 +1517,7 @@ impl Service {
             return Err(pending_approval());
         }
         self.keep_login_identity(&user.id).await?;
+        self.claim_confirmed(&user.id, None, None).await;
         self.issue(&user, transport).await
     }
 
@@ -1640,6 +1658,7 @@ impl Service {
                 "code does not verify: it is wrong, spent or expired",
             ));
         }
+        self.claim_confirmed(&caller.id, None, None).await;
         Ok(())
     }
 
@@ -1663,6 +1682,7 @@ impl Service {
             first: self.registration.first_user.clone(),
             identity_trust: self.identity_trust(),
             external: None,
+            guest: false,
         };
         let user = self
             .create(&input.login, &input.name, &input.password, grants)
@@ -1902,9 +1922,13 @@ impl Service {
                 .map_err(|_| cross_origin())?;
         }
         let user = users.resolve(&caller).await?;
-        if let Some(tenant) = tenant {
-            self.require_tenant_member(&user.id, tenant).await?;
+        // The issuer vouches for the address it says it verified (#1360):
+        // at the first request of a sign-in, and once in a while after.
+        let verified = user.verified_login.as_deref();
+        if user.signing_in && verified.is_some() {
+            self.claim_confirmed(&user.id, verified, None).await;
         }
+        let guest = self.standing(&user.id, tenant, verified).await?;
         Ok(Some(IdentityPrincipal {
             id: user.id,
             login: user.login,
@@ -1920,26 +1944,72 @@ impl Service {
                 claims: caller.claims,
                 grant: caller.grant,
             }),
+            guest,
         }))
     }
 
     /// Refuses a user who is no member of `tenant`, when the store has
-    /// memberships.
-    async fn require_tenant_member(
+    /// memberships, and answers whether they are a guest (#1360). Before it
+    /// refuses somebody whose address is confirmed, it claims the
+    /// invitations the tenant has open for that address, and looks once
+    /// more. `verified` is the address the request's own issuer vouches for.
+    /// The refusal is the same with an invitation waiting for an address
+    /// nobody confirmed, and with none.
+    pub(super) async fn standing(
         &self,
         user_id: &str,
-        tenant: &crate::tenancy::TenantContext,
-    ) -> Result<(), ApiError> {
-        if self.store.has_tenant_members()
-            && !self
-                .store
-                .is_tenant_member(tenant.tenant_id(), user_id)
-                .await
-                .map_err(store_failure)?
-        {
+        tenant: Option<&crate::tenancy::TenantContext>,
+        verified: Option<&str>,
+    ) -> Result<bool, ApiError> {
+        let tenant = tenant.map(crate::tenancy::TenantContext::tenant_id);
+        let read = || self.store.standing(tenant, user_id);
+        let mut standing = read().await.map_err(store_failure)?;
+        if !standing.member && self.claim_confirmed(user_id, verified, tenant).await > 0 {
+            standing = read().await.map_err(store_failure)?;
+        }
+        if !standing.member {
             return Err(forbidden("Not a member of this tenant"));
         }
-        Ok(())
+        Ok(standing.guest)
+    }
+
+    /// Claims the open invitations of the user's address, when they have
+    /// confirmed it (#1360): `verified`, the one the request's issuer
+    /// vouches for, or the login whose channel identity is verified. Of
+    /// `tenant` alone when there is one. It fails no sign-in.
+    async fn claim_confirmed(
+        &self,
+        user_id: &str,
+        verified: Option<&str>,
+        tenant: Option<&str>,
+    ) -> usize {
+        if !self.store.has_invitations() {
+            return 0;
+        }
+        let confirmed = match verified {
+            Some(address) => Ok(Some(address.to_owned())),
+            None => self.store.confirmed_address(user_id).await,
+        };
+        match confirmed {
+            Ok(Some(address)) => {
+                claim_invitations_in(self.store.as_ref(), user_id, &address, tenant, self.now())
+                    .await
+            }
+            Ok(None) => 0,
+            Err(err) => {
+                tracing::warn!(error = %err, "a user's confirmed address could not be read");
+                0
+            }
+        }
+    }
+
+    /// Claims the open invitations of `address` for the user (#1360), in
+    /// every tenant, as [`super::claim_invitations`] does over the service's
+    /// store. The caller vouches for the address, which the person must have
+    /// proven to hold. The service claims at its own sign-ins, so this is
+    /// for a project that verifies an address some other way.
+    pub async fn claim_invitations(&self, user_id: &str, address: &str) -> usize {
+        claim_invitations_in(self.store.as_ref(), user_id, address, None, self.now()).await
     }
 
     /// A refusal of a request's credential: a 401 `unauthorized` of the
@@ -1981,21 +2051,23 @@ impl Service {
             .await
     }
 
-    async fn resolve_roles_for_tenant(
+    /// The user's roles in `tenant`, once they are a member of it, and
+    /// whether they are a guest.
+    pub(super) async fn resolve_roles_for_tenant(
         &self,
         user_id: &str,
         tenant: Option<&crate::tenancy::TenantContext>,
-    ) -> Result<Vec<Role>, ApiError> {
-        match tenant {
+    ) -> Result<(Vec<Role>, bool), ApiError> {
+        let guest = self.standing(user_id, tenant, None).await?;
+        let roles = match tenant {
             Some(tc) => {
-                self.require_tenant_member(user_id, tc).await?;
                 self.store
                     .user_roles_in_tenant(tc.tenant_id(), user_id)
                     .await
-                    .map_err(store_failure)
             }
-            None => self.store.user_roles(user_id).await.map_err(store_failure),
-        }
+            None => self.store.user_roles(user_id).await,
+        };
+        Ok((roles.map_err(store_failure)?, guest))
     }
 
     async fn authenticate_token_with_context(
@@ -2055,7 +2127,7 @@ impl Service {
                 .await
                 .map_err(store_failure)?;
         }
-        let roles = self
+        let (roles, guest) = self
             .resolve_roles_for_tenant(&record.user.id, tenant)
             .await?;
         let permissions = effective_permissions(roles.iter().map(|r| r.permissions.as_slice()));
@@ -2071,6 +2143,7 @@ impl Service {
             transport,
             signed_in_at: Some(epoch_millis(session.created_at)),
             external: None,
+            guest,
         })
     }
 
@@ -2125,7 +2198,7 @@ impl Service {
                 .await
                 .map_err(store_failure)?;
         }
-        let mut roles = self
+        let (mut roles, guest) = self
             .resolve_roles_for_tenant(&record.user.id, tenant)
             .await?;
         if let Some(named) = &key.permissions {
@@ -2144,6 +2217,7 @@ impl Service {
             transport: Transport::Bearer,
             signed_in_at: None,
             external: None,
+            guest,
         })
     }
 
@@ -2621,15 +2695,10 @@ impl Service {
             .map_err(|err| store_error(err, "Role"))
     }
 
-    /// Grants a user a role (`roles.write`). The caller's permissions must
-    /// cover each of the role's. Refused when role review is enabled (use
-    /// [`Service::propose_role_grant`]).
-    pub async fn grant_role(
-        &self,
-        caller: &IdentityPrincipal,
-        user_id: &str,
-        role_id: &str,
-    ) -> Result<IdentityUser, ApiError> {
+    /// Refuses a grant of the role that the caller may not make directly:
+    /// without `roles.write`, when role review is enabled, or of a role with
+    /// a permission they do not hold.
+    async fn check_grant(&self, caller: &IdentityPrincipal, role_id: &str) -> Result<(), ApiError> {
         self.require(caller, PERMISSION_ROLES_WRITE)?;
         if self.role_review.is_some() {
             return Err(forbidden(
@@ -2645,6 +2714,19 @@ impl Service {
         if !missing.is_empty() {
             return Err(not_held(missing));
         }
+        Ok(())
+    }
+
+    /// Grants a user a role (`roles.write`). The caller's permissions must
+    /// cover each of the role's. Refused when role review is enabled (use
+    /// [`Service::propose_role_grant`]).
+    pub async fn grant_role(
+        &self,
+        caller: &IdentityPrincipal,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<IdentityUser, ApiError> {
+        self.check_grant(caller, role_id).await?;
         self.store
             .grant_role(user_id, role_id, self.now())
             .await
@@ -2652,7 +2734,8 @@ impl Service {
         self.user(user_id).await
     }
 
-    /// Grants a role to a user within `tenant` (`roles.write`).
+    /// [`Service::grant_role`] within `tenant`, which need not be the task's.
+    /// It is refused as that is, when role review is enabled included.
     pub async fn grant_role_in_tenant(
         &self,
         caller: &IdentityPrincipal,
@@ -2660,16 +2743,7 @@ impl Service {
         user_id: &str,
         role_id: &str,
     ) -> Result<IdentityUser, ApiError> {
-        self.require(caller, PERMISSION_ROLES_WRITE)?;
-        let role = self
-            .store
-            .get_role(role_id)
-            .await
-            .map_err(|err| store_error(err, "Role"))?;
-        let missing = uncovered(&caller.permissions, &role.permissions);
-        if !missing.is_empty() {
-            return Err(not_held(missing));
-        }
+        self.check_grant(caller, role_id).await?;
         self.store
             .grant_role_in_tenant(tenant.tenant_id(), user_id, role_id, self.now())
             .await

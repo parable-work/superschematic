@@ -73,8 +73,14 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 				return nil, ArgErrorf(0, "@app readiness is the path the app's program answers with 200 once it is ready, as a string (\"/readyz\")")
 			}
 			app.Readiness = path
+		case "http":
+			b, ok := value.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@app http is a boolean (true for an HTTP app, false for a non-HTTP companion daemon)")
+			}
+			app.HTTP = &b
 		default:
-			return nil, ArgErrorf(0, "@app has no option %q; it takes extensions and readiness", key)
+			return nil, ArgErrorf(0, "@app has no option %q; it takes extensions, readiness and http", key)
 		}
 	}
 	if err := CheckApp(app); err != nil {

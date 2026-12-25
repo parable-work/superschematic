@@ -169,6 +169,10 @@ pub struct TaskCaller {
     /// The permissions the call held, as granted.
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// Whether the caller was a guest (#1360): the task runs as one, and
+    /// sees no more than the call that made it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guest: bool,
 }
 
 /// Error returned by a [`TaskSet`] that maps directly to a JSON-RPC error.

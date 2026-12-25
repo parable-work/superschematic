@@ -1,0 +1,305 @@
+package gke_test
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"slices"
+	"testing"
+
+	"github.com/parable-work/superschematic/extensions/gcp"
+	"github.com/parable-work/superschematic/extensions/gke"
+	"github.com/parable-work/superschematic/extensions/kubernetes"
+	"github.com/parable-work/superschematic/generator"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack"
+)
+
+type fakeCloud struct {
+	gcp.Cloud
+	objects map[string][]byte
+	gen     map[string]int64
+	secrets map[string][]byte
+}
+
+func newFakeCloud() *fakeCloud {
+	return &fakeCloud{
+		objects: map[string][]byte{},
+		gen:     map[string]int64{},
+		secrets: map[string][]byte{},
+	}
+}
+
+func (f *fakeCloud) key(bucket, object string) string { return bucket + "/" + object }
+
+func (f *fakeCloud) ReadObject(_ context.Context, bucket, object string) ([]byte, error) {
+	b, ok := f.objects[f.key(bucket, object)]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return slices.Clone(b), nil
+}
+
+func (f *fakeCloud) WriteObject(_ context.Context, bucket, object string, data []byte) error {
+	k := f.key(bucket, object)
+	f.objects[k] = slices.Clone(data)
+	f.gen[k]++
+	return nil
+}
+
+func (f *fakeCloud) DeleteObject(_ context.Context, bucket, object string) error {
+	k := f.key(bucket, object)
+	delete(f.objects, k)
+	return nil
+}
+
+func (f *fakeCloud) CreateObject(_ context.Context, bucket, object string, data []byte) error {
+	k := f.key(bucket, object)
+	if _, exists := f.objects[k]; exists {
+		return fs.ErrExist
+	}
+	f.objects[k] = slices.Clone(data)
+	f.gen[k]++
+	return nil
+}
+
+func (f *fakeCloud) ReadObjectGeneration(_ context.Context, bucket, object string) ([]byte, int64, error) {
+	k := f.key(bucket, object)
+	b, ok := f.objects[k]
+	if !ok {
+		return nil, 0, fs.ErrNotExist
+	}
+	return slices.Clone(b), f.gen[k], nil
+}
+
+func (f *fakeCloud) DeleteObjectGeneration(_ context.Context, bucket, object string, generation int64) (bool, error) {
+	k := f.key(bucket, object)
+	if _, ok := f.objects[k]; !ok || f.gen[k] != generation {
+		return false, nil
+	}
+	delete(f.objects, k)
+	return true, nil
+}
+
+func (f *fakeCloud) SecretHasValue(_ context.Context, project, secret string) (bool, error) {
+	_, ok := f.secrets[project+"/"+secret]
+	return ok, nil
+}
+
+func (f *fakeCloud) AddSecretVersion(_ context.Context, project, secret string, value []byte) error {
+	f.secrets[project+"/"+secret] = slices.Clone(value)
+	return nil
+}
+
+func (f *fakeCloud) AccessSecret(_ context.Context, project, secret string) ([]byte, error) {
+	v, ok := f.secrets[project+"/"+secret]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return slices.Clone(v), nil
+}
+
+func TestGKEStateStoreAndSecrets(t *testing.T) {
+	fc := newFakeCloud()
+	reg, err := generator.Assemble(
+		registry.DefaultNaming(),
+		gcp.Extension{Cloud: fc},
+		kubernetes.Extension{},
+		gke.Extension{GCP: gcp.Extension{Cloud: fc}},
+		pulumiStub{},
+	)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	target, ok := reg.Target(gke.Target)
+	if !ok {
+		t.Fatal("missing gke target")
+	}
+	if target.State == nil || target.Secrets == nil || target.Builder == nil {
+		t.Fatalf("expected State, Secrets, Builder registered on gke target")
+	}
+
+	ctx := context.Background()
+	env := &ir.ResolvedEnvironment{
+		Stack:       "demo-stack",
+		Environment: "Staging",
+		Values: map[string]any{
+			"project":     "acme-dev",
+			"region":      "us-east1",
+			"cluster":     "acme-dev-cluster",
+			"namespace":   "demo-ns",
+			"stateBucket": "acme-dev-pulumi-state",
+			"statePrefix": "/superschematic-e2e/",
+			"stateKmsKey": "projects/acme-dev/locations/us-east1/keyRings/pulumi/cryptoKeys/state",
+		},
+	}
+
+	backend, err := target.State.Backend(ctx, env)
+	if err != nil {
+		t.Fatalf("Backend: %v", err)
+	}
+	if backend.URL != "gs://acme-dev-pulumi-state/superschematic-e2e" {
+		t.Fatalf("URL = %q, want gs://acme-dev-pulumi-state/superschematic-e2e", backend.URL)
+	}
+	if backend.SecretsProvider != "gcpkms://projects/acme-dev/locations/us-east1/keyRings/pulumi/cryptoKeys/state" {
+		t.Fatalf("SecretsProvider = %q", backend.SecretsProvider)
+	}
+	if backend.Env["GOOGLE_PROJECT"] != "acme-dev" || backend.Env["GOOGLE_REGION"] != "us-east1" {
+		t.Fatalf("Backend.Env = %+v", backend.Env)
+	}
+
+	// Default bucket/KMS when overrides are omitted.
+	defaultEnv := &ir.ResolvedEnvironment{
+		Stack:       "demo-stack",
+		Environment: "Prod",
+		Values: map[string]any{
+			"project":   "acme-prod",
+			"region":    "us-east1",
+			"cluster":   "acme-prod-cluster",
+			"namespace": "demo-ns",
+		},
+	}
+	defBackend, err := target.State.Backend(ctx, defaultEnv)
+	if err != nil {
+		t.Fatalf("default Backend: %v", err)
+	}
+	if defBackend.URL != "gs://acme-prod-superschematic-state" {
+		t.Fatalf("default URL = %q", defBackend.URL)
+	}
+	if defBackend.SecretsProvider != "gcpkms://projects/acme-prod/locations/us-east1/keyRings/superschematic/cryptoKeys/pulumi-state" {
+		t.Fatalf("default SecretsProvider = %q", defBackend.SecretsProvider)
+	}
+
+	// Manifest read/write/delete under statePrefix.
+	run := registry.Run{Environment: env}
+	if _, err := target.State.ReadManifest(ctx, run); !errors.Is(err, registry.ErrNoManifest) {
+		t.Fatalf("ReadManifest before write = %v, want ErrNoManifest", err)
+	}
+	if err := target.State.WriteManifest(ctx, run, []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("WriteManifest: %v", err)
+	}
+	got, err := target.State.ReadManifest(ctx, run)
+	if err != nil || string(got) != `{"ok":true}` {
+		t.Fatalf("ReadManifest = %q, %v", got, err)
+	}
+	if _, ok := fc.objects["acme-dev-pulumi-state/superschematic-e2e/superschematic/manifests/demo-stack/Staging.json"]; !ok {
+		t.Fatalf("expected prefixed manifest object in bucket, got keys: %v", fc.objects)
+	}
+	if err := target.State.DeleteManifest(ctx, run); err != nil {
+		t.Fatalf("DeleteManifest: %v", err)
+	}
+
+	// StateLocker lock/contention/unlock.
+	locker, ok := target.State.(registry.StateLocker)
+	if !ok {
+		t.Fatal("gke stateStore must implement registry.StateLocker")
+	}
+	lock := registry.DeployLock{ID: "lock-1", Run: "staging", Operation: "deploy", Holder: "tester"}
+	if err := locker.Lock(ctx, run, lock); err != nil {
+		t.Fatalf("Lock: %v", err)
+	}
+	var heldErr *registry.LockHeldError
+	if err := locker.Lock(ctx, run, registry.DeployLock{ID: "lock-2"}); !errors.As(err, &heldErr) || heldErr.Lock.ID != "lock-1" {
+		t.Fatalf("expected LockHeldError for lock-1, got %v", err)
+	}
+	if err := locker.Unlock(ctx, run, "lock-1"); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if held, err := locker.ReadLock(ctx, run); err != nil || held != nil {
+		t.Fatalf("ReadLock after unlock = %+v, %v", held, err)
+	}
+
+	// SecretStore round-trip.
+	if err := target.Secrets.Set(ctx, env, "DNS_TOKEN", []byte("tok-val")); err != nil {
+		t.Fatalf("Secrets.Set: %v", err)
+	}
+	exists, err := target.Secrets.Exists(ctx, env, "DNS_TOKEN")
+	if err != nil || !exists {
+		t.Fatalf("Secrets.Exists = %v, %v", exists, err)
+	}
+	val, err := target.Secrets.Get(ctx, env, "DNS_TOKEN")
+	if err != nil || string(val) != "tok-val" {
+		t.Fatalf("Secrets.Get = %q, %v", val, err)
+	}
+
+	// Local file:// stateUrl round-trip (manifests + locks).
+	localDir := t.TempDir()
+	localEnv := &ir.ResolvedEnvironment{
+		Stack:       "demo-stack",
+		Environment: "Smoke",
+		Values: map[string]any{
+			"project":     "acme-dev",
+			"region":      "us-east1",
+			"cluster":     "acme-dev-cluster",
+			"namespace":   "demo-smoke",
+			"stateUrl":    "file://" + localDir,
+			"stateKmsKey": "passphrase",
+		},
+	}
+	localBackend, err := target.State.Backend(ctx, localEnv)
+	if err != nil {
+		t.Fatalf("local Backend: %v", err)
+	}
+	if localBackend.URL != "file://"+localDir || localBackend.SecretsProvider != "passphrase" {
+		t.Fatalf("localBackend = %+v", localBackend)
+	}
+	localRun := registry.Run{Environment: localEnv}
+	if err := target.State.WriteManifest(ctx, localRun, []byte(`{"local":true}`)); err != nil {
+		t.Fatalf("local WriteManifest: %v", err)
+	}
+	if data, err := target.State.ReadManifest(ctx, localRun); err != nil || string(data) != `{"local":true}` {
+		t.Fatalf("local ReadManifest = %q, %v", data, err)
+	}
+	if err := locker.Lock(ctx, localRun, lock); err != nil {
+		t.Fatalf("local Lock: %v", err)
+	}
+	if err := locker.Unlock(ctx, localRun, "lock-1"); err != nil {
+		t.Fatalf("local Unlock: %v", err)
+	}
+}
+
+func TestGKEProviderAndCreateNamespace(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "collector", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "collector-stack",
+		Deploy: []ir.ServiceRef{api},
+		Environments: []*ir.Environment{{
+			Name:   "Smoke",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":         "acme-dev",
+				"region":          "us-east1",
+				"cluster":         "acme-dev-cluster",
+				"namespace":       "smoke-ns",
+				"createNamespace": true,
+			},
+		}},
+	}
+	services := []stack.Service{
+		{Name: "collector", Kind: ir.SchemaKindAPI, Language: registry.APILanguageRust, Operations: []stack.Operation{{Name: "Health.check"}}},
+	}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Smoke"})
+	if err != nil {
+		t.Fatalf("Resolve(Smoke): %v", err)
+	}
+	prov := env.Resources.Resource("gke.provider")
+	if prov == nil || prov.Type != gke.TypeK8sProvider {
+		t.Fatalf("missing gke.provider resource: %+v", prov)
+	}
+	if prov.Properties["context"] != "gke_acme-dev_us-east1_acme-dev-cluster" {
+		t.Fatalf("provider context = %v", prov.Properties["context"])
+	}
+	ns := env.Resources.Resource("gke.namespace")
+	if ns == nil || ns.Type != gke.TypeNamespace || ns.Provider != "gke.provider" {
+		t.Fatalf("missing or invalid gke.namespace resource: %+v", ns)
+	}
+	dep := env.Resources.Resource("collector.deployment")
+	if dep == nil || dep.Provider != "gke.provider" {
+		t.Fatalf("collector.deployment Provider = %q, want gke.provider", dep.Provider)
+	}
+	if !slices.Contains(dep.DependsOn, "gke.namespace") {
+		t.Fatalf("collector.deployment DependsOn = %v, want gke.namespace", dep.DependsOn)
+	}
+}

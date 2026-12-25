@@ -70,6 +70,9 @@ type SDKOutput struct {
 	// HasSubscribableEndpoints gates SubscribeOptions and SyncHTTPClient.subscribe
 	// for @subscribable GET read operations (#696).
 	HasSubscribableEndpoints bool
+	// HasShareLinks gates ClientConfig.share_link, for an API some of whose
+	// operations a share link alone reaches (#1360).
+	HasShareLinks bool
 	// MultiplexWebSocketPath is outputs.api.subscriptions.multiplexWebSocket (#927).
 	MultiplexWebSocketPath string
 	// RaisesReaderErrors is python.sdk_response_errors = "reader": a
@@ -522,6 +525,7 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 	apiEndpoints := make(map[string][]apigen.EndpointInfo)
 	behaviorEndpoints := make(map[string]EndpointInfo)
 
+	output.HasShareLinks = apiOutput.OpensToLinks()
 	for _, endpoint := range apiOutput.Endpoints {
 		if endpoint.IsWebhook {
 			continue

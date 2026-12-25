@@ -625,6 +625,11 @@ func (r *NoteSQLiteRepository) accessWhere(ctx context.Context, filter *NoteFilt
 // requireReach returns ErrNotFound unless the row whose key binds as key
 // is one the operation's caller sees, or with write may write (D156).
 func (r *NoteSQLiteRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Note"); err != nil {
+			return err
+		}
+	}
 	return sqliteRequireReach(ctx, r.q(), "Note", noteSQLite.quoted, key, write)
 }
 
@@ -841,6 +846,9 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *NoteSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Note, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	records, err := noteSQLite.query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Note rows: %w", err)
@@ -865,6 +873,9 @@ func (r *NoteSQLiteRepository) stampCreate(ctx context.Context, input *types.Not
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156)
 func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note) (*types.Note, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
@@ -899,6 +910,9 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 4095
 // rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
 func (r *NoteSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.Note) ([]*types.Note, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	out := make([]*types.Note, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
@@ -1218,6 +1232,9 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *NoteSQLiteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, update *NoteUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return 0, err
+	}
 	if update != nil {
 		if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
 			return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on audience_named; use UpdateOne")
@@ -1275,6 +1292,9 @@ func (r *NoteSQLiteRepository) deleteOne(ctx context.Context, id types.IdentityU
 // DeleteMany deletes the live rows filter finds, and
 // answers how many.
 func (r *NoteSQLiteRepository) DeleteMany(ctx context.Context, filter *NoteFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return 0, err
+	}
 	by, err := r.deletedBy(ctx)
 	if err != nil {
 		return 0, err
@@ -1294,6 +1314,9 @@ func (r *NoteSQLiteRepository) UpsertOne(ctx context.Context, input *types.Note,
 
 // UpsertOneResult is UpsertOne, and what it did with its row (D89).
 func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types.Note, on NoteUniqueKey, update *NoteUpdate, opts *UpsertOptions) (UpsertResult[*types.Note], error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return UpsertResult[*types.Note]{}, err
+	}
 	if err := refuseHeldUpsert(ctx, "UpsertOne", "Note"); err != nil {
 		return UpsertResult[*types.Note]{}, err
 	}
@@ -1347,6 +1370,9 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 // field updates nothing, and reads each row a key holds back. Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.Note, on NoteUniqueKey, update NoteFields, opts *UpsertOptions) ([]UpsertResult[*types.Note], error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	if err := refuseHeldUpsert(ctx, "UpsertMany", "Note"); err != nil {
 		return nil, err
 	}

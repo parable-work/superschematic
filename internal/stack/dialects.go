@@ -34,7 +34,15 @@ func (r *resolver) checkDatabaseDialects() {
 			continue
 		}
 		from, db := e.from.res, e.res.Service.Name
-		first, placed := firstDialect(r.services[db]), e.to.res.Dialect
+		dbSvc := r.services[db]
+		first, placed := firstDialect(dbSvc), e.to.res.Dialect
+		// When the environment explicitly selects a dialect for the DB deployable
+		// (or the calling service is an imported prebuilt binary), any dialect
+		// the DB service declares is valid; placeDatabase already verified that
+		// the DB service declares placed.
+		if e.to.settings.dialect != "" || r.isImportedDeployable(e.from) {
+			continue
+		}
 		switch from.Language {
 		case registry.APILanguageTypeScript:
 			if placed != first {
@@ -53,4 +61,16 @@ func (r *resolver) checkDatabaseDialects() {
 			}
 		}
 	}
+}
+
+func (r *resolver) isImportedDeployable(d *deployable) bool {
+	if d == nil {
+		return false
+	}
+	for _, ref := range d.res.Services {
+		if svc := r.services[ref.Name]; svc != nil && svc.Import != "" {
+			return true
+		}
+	}
+	return false
 }

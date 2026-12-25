@@ -245,6 +245,17 @@ writes them, and `test/corpus.test.ts` does not list them.
   `maxRows`, and a type with no order and no label; and each define refusal.
   A type here keeps no deleted row, so a restore, a purge and the trash are
   in `rules-behaviors/tests/tree.rs`. No engine implements Tree.
+- `core-revisions-fold.json` (#1360): Revisions' `fold` and `keep`: changes
+  that follow each other in one revision, with each who made them, and what
+  ends it (a pause, a name, a proposal, an approval, a restore);
+  `nameRevision`, the same name again and none; `listRevisions` from either
+  end, of the named ones and without data; `restoreRevision` of a whole
+  revision, of one field and of what the row already holds; evidence that
+  names a revision another row still writes, refused; and the deadline of
+  `keep`, which deletes a revision whose days are over and never the latest,
+  a named one or one a proposal of the row cites. The fields a restore
+  leaves alone are in `rules-behaviors/tests/revisions.rs`. No engine
+  implements either.
 
 Constants and StateRules are declarative behaviors of the core itself
 (step 5's question): their registered declarations state rules that read

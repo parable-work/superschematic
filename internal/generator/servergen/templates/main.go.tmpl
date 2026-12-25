@@ -379,7 +379,7 @@ func run(logger *zap.Logger) error {
 	{{ .Var }}Router.Use({{ .AuthenticateVar }})
 {{- end }}
 	err = {{ .Package }}.RegisterRoutes({{ .Var }}Router, {{ .Package }}.Config{
-{{- if or .Public .Behaviors .Tables .Graphs .RowFeatures .AccessGrants .DefaultTenantLookupFromDB }}
+{{- if or .Public .Behaviors .Tables .Graphs .RowFeatures .AccessGrants .Shares .DefaultTenantLookupFromDB }}
 		DB: {{ .ConfigDB.Var }},
 {{- end }}
 {{- if .Graphs }}

@@ -1089,6 +1089,7 @@ on_each_dialect!(
 );
 on_each_dialect!(an_operation_of_the_table_writes_each_row_its_calls_reach_held_to_its_version);
 on_each_dialect!(a_neighbor_read_reads_the_one_row_next_to_a_value_in_a_fields_order);
+on_each_dialect!(a_page_of_a_sub_table_reads_the_rows_it_asks_for_and_no_more);
 
 /// Creates Order o1, titled Desk, at `at`.
 async fn desk(
@@ -3624,5 +3625,161 @@ async fn a_permissions_read_answers_from_the_identity_tables(mut db: Db) {
     assert_eq!(
         held,
         json!({BEN: [], triage: ["changes.read", "changes.approve"], ROLELESS: []})
+    );
+}
+
+/// Reads the page of its notes it is given, and answers what the host
+/// answered, before the core makes a page of it.
+struct Paged;
+
+impl superschematic_rules::Behavior for Paged {
+    type Config = ();
+
+    fn declaration(&self) -> superschematic_rules::Declaration {
+        superschematic_rules::Declaration::new("Paged")
+            .sub_table(superschematic_rules::TableDecl::new(
+                "notes",
+                "name",
+                ["body", "at", "tags"],
+            ))
+            .operation("asked", false)
+    }
+
+    fn parse_config(
+        &self,
+        _raw: &Value,
+        _target: &superschematic_rules::ConfigTarget<'_>,
+    ) -> Result<(), superschematic_rules::ConfigError> {
+        Ok(())
+    }
+
+    fn operation(
+        &self,
+        cx: &superschematic_rules::Cx<'_, ()>,
+        _name: &str,
+        params: &Value,
+    ) -> superschematic_rules::Hook<Value> {
+        let mut request = json!({"kind": "subRows", "type": cx.type_name(),
+            "key": cx.key(), "useId": cx.use_id(), "table": "notes"});
+        for (member, value) in params.as_object().expect("a page") {
+            request[member] = value.clone();
+        }
+        let request = serde_json::from_value(request).expect("a request");
+        Ok(serde_json::to_value(cx.read(&request)?).expect("an answer")["subRows"].clone())
+    }
+}
+
+/// A page of a sub-table (#1360) is ordered by the key's code points either
+/// way, starts past a key, is cut at a limit, selects no column it leaves
+/// out, and does each with a condition too; a test of a condition that no
+/// column can apply leaves the limit out, so that no row that fails it
+/// takes the place of one that meets it.
+async fn a_page_of_a_sub_table_reads_the_rows_it_asks_for_and_no_more(mut db: Db) {
+    let types = if db.postgres() {
+        ("TIMESTAMPTZ", "JSONB")
+    } else {
+        ("TEXT", "TEXT")
+    };
+    db.exec(
+        "CREATE TABLE paged (id TEXT PRIMARY KEY, _version INTEGER NOT NULL DEFAULT 1)",
+        &[],
+    )
+    .await;
+    db.exec(
+        &format!(
+            "CREATE TABLE paged_notes (id INTEGER, paged_id TEXT NOT NULL, name TEXT NOT NULL, body TEXT, at {}, tags {}, PRIMARY KEY (paged_id, name))",
+            types.0, types.1
+        ),
+        &[],
+    )
+    .await;
+    db.exec("INSERT INTO paged (id) VALUES ('p1'), ('p2')", &[])
+        .await;
+    db.exec(
+        r#"INSERT INTO paged_notes (paged_id, name, body, at, tags) VALUES
+            ('p1', 'a', 'one', '1970-01-01T00:00:01.000Z', '["x"]'),
+            ('p1', 'B', NULL, '1970-01-01T00:00:02.000Z', '["y"]'),
+            ('p1', 'c', 'three', '1970-01-01T00:00:03.000Z', '["x"]'),
+            ('p1', 'Z', 'four', NULL, NULL),
+            ('p1', 'é', 'five', '1970-01-01T00:00:05.000Z', '["x"]'),
+            ('p2', 'b', 'another row', NULL, NULL)"#,
+        &[],
+    )
+    .await;
+    let layout = Layout::from_json(
+        r#"{"types": {"Paged": {
+            "type": "Paged", "table": "paged", "version": "_version",
+            "key": {"field": "id", "column": "id", "type": "string"},
+            "uses": [{
+                "id": "Paged", "behavior": "Paged", "member": "paged", "fields": [],
+                "operations": [{"name": "asked", "writes": false}],
+                "tables": [{
+                    "name": "notes", "table": "paged_notes", "row": "paged_id",
+                    "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                    "fields": [
+                        {"name": "body", "field": "body", "column": "body", "type": "string"},
+                        {"name": "at", "field": "at", "column": "at", "type": "Temporal.DateTime", "convert": "epochMillis"},
+                        {"name": "tags", "field": "tags", "column": "tags", "type": "Generic.JSON"}
+                    ]
+                }]
+            }],
+            "spec": {"name": "Paged", "uses": [{"behavior": "Paged", "config": {}}]}
+        }}}"#,
+    )
+    .expect("the layout parses");
+    let core = superschematic_rules::Core::new().with(Paged);
+    let host = Host::new(&core, &layout);
+    let mut keys = Vec::new();
+    let one_x = json!({"tags": {"eq": ["x"]}});
+    for page in [
+        json!({}),
+        json!({"descending": true, "limit": 2}),
+        json!({"after": "Z", "limit": 2}),
+        json!({"after": "Z", "descending": true}),
+        json!({"after": "a", "descending": true, "limit": 1}),
+        json!({"where": {"body": {"isNull": false}}, "limit": 2}),
+        json!({"where": {"at": {"gte": 2000}}, "after": "B", "limit": 2}),
+        json!({"where": {"name": {"eq": "c"}}, "limit": 1}),
+        // A JSON column's equality maps nothing: every row is answered, for
+        // the core to test.
+        json!({"where": one_x, "limit": 1}),
+        json!({"where": one_x, "after": "a", "limit": 1}),
+    ] {
+        let rows = db
+            .operate(&host, "Paged", "p1", "Paged", "asked", page, alice())
+            .await
+            .expect("asked runs");
+        keys.push(
+            rows.as_array()
+                .expect("rows")
+                .iter()
+                .map(|row| row["key"].as_str().expect("a key").to_owned())
+                .collect::<Vec<_>>()
+                .join(""),
+        );
+    }
+    assert_eq!(
+        keys,
+        ["BZacé", "éc", "ac", "B", "Z", "Za", "cé", "c", "BZacé", "cé"]
+    );
+    let rows = db
+        .operate(
+            &host,
+            "Paged",
+            "p1",
+            "Paged",
+            "asked",
+            json!({"limit": 3, "without": ["body", "tags"]}),
+            alice(),
+        )
+        .await
+        .expect("asked runs");
+    assert_eq!(
+        rows,
+        json!([
+            {"key": "B", "values": {"at": 2000}},
+            {"key": "Z", "values": {}},
+            {"key": "a", "values": {"at": 1000}},
+        ])
     );
 }

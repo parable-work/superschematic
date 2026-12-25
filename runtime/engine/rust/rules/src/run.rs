@@ -97,10 +97,10 @@ use crate::command::{Action, Command, ListOp};
 use crate::context::{listed, ConfigCx};
 use crate::core::{Core, Outcome, Registered, Step};
 use crate::erased::{AnyConfig, Scope};
-use crate::patch::merge_patch;
+use crate::patch::{merge_patch, takes_away};
 use crate::reads::{
     key_of, Answer, Answers, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow,
-    SubRow, TableRef,
+    SubRow, SubRowsPage, TableRef,
 };
 use crate::refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,
@@ -196,9 +196,42 @@ pub(crate) struct Touched {
     /// ([`crate::Cx::update_attributed`], D73): what its after-change hooks
     /// hear as the operation's attribution.
     pub attribution: Map<String, Value>,
+    /// The own fields the write gives whole ([`RowWrite::Update`]'s
+    /// `whole`, #1360).
+    pub whole: BTreeSet<String>,
 }
 
 impl Touched {
+    // write_after makes the row's own fields those a patch left, and its
+    // write each field the patch names at its value after it. One that lost
+    // a member, or that the command's own patch wrote already, is given
+    // whole: a host that merges it would keep what is gone.
+    fn write_after(&mut self, patch: &Map<String, Value>, after: Map<String, Value>) {
+        let written: Map<String, Value> = patch
+            .keys()
+            .map(|field| {
+                let value = after.get(field).cloned().unwrap_or(Value::Null);
+                (field.clone(), value)
+            })
+            .collect();
+        if matches!(self.write, Write::Read) {
+            self.write = Write::Update(Map::new());
+        }
+        if let Write::Update(own) | Write::Restore(own) = &mut self.write {
+            for (field, value) in &written {
+                let held = self.own.get(field);
+                let patched = own
+                    .get(field)
+                    .is_some_and(|own| value.is_object() && Some(own) != held);
+                if patched || takes_away(held, value) {
+                    self.whole.insert(field.clone());
+                }
+            }
+            own.extend(written);
+        }
+        self.own = after;
+    }
+
     fn read(type_name: &str, key: &str, row: &Row) -> Self {
         Touched {
             type_name: type_name.to_owned(),
@@ -211,6 +244,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -226,6 +260,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -241,6 +276,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -258,6 +294,7 @@ impl Touched {
             stamped: BTreeMap::new(),
             initial: None,
             attribution: Map::new(),
+            whole: BTreeSet::new(),
         }
     }
 
@@ -283,6 +320,7 @@ impl Touched {
                 key: self.key.unwrap_or_default(),
                 expected_version,
                 own: patch,
+                whole: self.whole.into_iter().collect(),
                 owned: self.set,
             }),
             Write::Delete => Some(RowWrite::Delete {
@@ -296,6 +334,7 @@ impl Touched {
                 key: self.key.unwrap_or_default(),
                 expected_version,
                 own: patch,
+                whole: self.whole.into_iter().collect(),
                 owned: self.set,
             }),
             Write::Purge => Some(RowWrite::Purge {
@@ -738,34 +777,130 @@ impl<'a> Run<'a> {
         table: &str,
         condition: Option<&Condition>,
     ) -> Hook<Vec<SubRow>> {
-        let key_field = self.own_sub_table(frame, index, table, condition, "sub_rows")?;
-        let key_field = key_field.as_deref();
-        let condition = condition.filter(|condition| !condition.is_empty());
+        self.sub_rows_page(
+            frame,
+            index,
+            table,
+            &SubRowsPage {
+                condition: condition.cloned(),
+                ..SubRowsPage::default()
+            },
+        )
+    }
+
+    /// A page of the rows of one of a use's sub-tables on its frame's row, as
+    /// the run has them (#1360): the host is asked for the page, and the
+    /// run's own writes are applied over it as over the whole table. The
+    /// core orders, cuts and strips what it is answered, so a host that
+    /// knows nothing of a page answers the whole table and the page is
+    /// right. A condition the table's fields do not fit, and a field to
+    /// leave out that the table does not declare, is a defect.
+    pub fn sub_rows_page(
+        &self,
+        frame: Frame<'_>,
+        index: usize,
+        table: &str,
+        page: &SubRowsPage,
+    ) -> Hook<Vec<SubRow>> {
+        let key_field =
+            self.own_sub_table(frame, index, table, page.condition.as_ref(), "sub_rows")?;
+        let declared = self.declaration(frame, index).find_table(table);
+        if let Some(field) = page.without.iter().find(|field| {
+            key_field.as_deref() == Some(field.as_str())
+                || declared.is_some_and(|table| table.is_checked() && !table.fields.contains(field))
+        }) {
+            return Err(self.defect_of(
+                frame,
+                index,
+                format!("sub_rows_page({table}): {field} is not a field of the table a page can leave out"),
+            ));
+        }
+        // Two pages that hold no row are never asked for, since a host may
+        // read a limit of 0 and an empty key as none given: one of no rows,
+        // and one before the first key there can be.
+        let nothing_before = page.descending && page.after.as_deref() == Some("");
+        if page.limit == Some(0) || nothing_before {
+            return Ok(Vec::new());
+        }
         let use_id = frame.uses[index].spec.id();
         let created = self.rows.borrow()[frame.row].version.is_none();
         let mut rows: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
         if let (false, Some(key)) = (created, frame.key) {
-            let request = match condition {
-                Some(condition) if !self.has_pending(frame.row_ref(), use_id, table) => {
-                    ReadRequest::sub_rows_where(
-                        &frame.spec.name,
-                        key,
-                        use_id,
-                        table,
-                        condition.clone(),
-                    )
-                }
-                _ => ReadRequest::sub_rows(&frame.spec.name, key, use_id, table),
-            };
+            let request = ReadRequest::sub_rows_page(
+                &frame.spec.name,
+                key,
+                use_id,
+                table,
+                self.page_to_ask(frame.row_ref(), use_id, table, page),
+            );
             for row in self.read_sub_rows(&request)? {
                 rows.insert(row.key.clone(), present(&row.values));
             }
         }
-        let mut out = self.with_pending(frame.row_ref(), use_id, table, rows);
-        if let Some(condition) = condition {
-            out.retain(|row| condition.holds(key_field, row));
+        let rows = self.with_pending(frame.row_ref(), use_id, table, rows);
+        Ok(page.of(key_field.as_deref(), rows))
+    }
+
+    // page_to_ask is the page of a sub-table the host is asked for, so that
+    // the run's writes applied over its answer make the page asked of the
+    // run (#1360).
+    //
+    // A row the run deleted leaves the host's page, so one more is asked
+    // for each. A row it updated under a condition may meet it now where
+    // the host's did not, and the host would leave it out with the values
+    // the update keeps, so every row is asked for: no number is enough. (A
+    // read by a condition with no limit asks for every row after any write
+    // of the table, as it did before there were pages, so that one answer
+    // serves each such read of the run.) A row it inserted has all its
+    // values here, and an update that no condition judges moves no row:
+    // both need no more. A field a condition
+    // tests is read though the page leaves it out, since the core tests it
+    // again.
+    fn page_to_ask(
+        &self,
+        at: RowRef,
+        use_id: &str,
+        table: &str,
+        page: &SubRowsPage,
+    ) -> SubRowsPage {
+        let mut ask = page.clone();
+        ask.condition = ask.condition.filter(|condition| !condition.is_empty());
+        if let Some(condition) = &ask.condition {
+            ask.without.retain(|field| !condition.0.contains_key(field));
         }
-        Ok(out)
+        ask.without.sort_unstable();
+        ask.without.dedup();
+        ask.after = ask.after.filter(|after| !after.is_empty());
+        let pending = self.pending.borrow();
+        let mut made: BTreeSet<&str> = BTreeSet::new();
+        let mut deleted: BTreeSet<&str> = BTreeSet::new();
+        let mut updated = false;
+        let mut written = false;
+        for write in pending
+            .sub_rows
+            .iter()
+            .filter(|write| write.row == at && write.use_id == use_id && write.table == table)
+        {
+            written = true;
+            match &write.change {
+                SubRowChange::Insert { .. } => {
+                    made.insert(&write.key);
+                }
+                SubRowChange::Update { .. } => updated |= !made.contains(write.key.as_str()),
+                SubRowChange::Delete => {
+                    deleted.insert(&write.key);
+                }
+            }
+        }
+        if ask.condition.is_some() && (updated || written && ask.limit.is_none()) {
+            ask.condition = None;
+            ask.limit = None;
+        }
+        ask.limit = ask.limit.map(|limit| limit.saturating_add(deleted.len()));
+        // An order says nothing of every row, and a request that asks for
+        // no more than one before it is that one.
+        ask.descending &= ask.after.is_some() || ask.limit.is_some();
+        ask
     }
 
     /// How many rows of one of a use's sub-tables on its frame's row meet a
@@ -1381,13 +1516,6 @@ impl<'a> Run<'a> {
             false,
             None,
         )?;
-        let written: Map<String, Value> = patch
-            .keys()
-            .map(|field| {
-                let value = after.get(field).cloned().unwrap_or(Value::Null);
-                (field.clone(), value)
-            })
-            .collect();
         let behavior = frame.uses[index].spec.behavior.as_str();
         let mut rows = self.rows.borrow_mut();
         let touched = Rc::make_mut(&mut rows[frame.row]);
@@ -1402,12 +1530,7 @@ impl<'a> Run<'a> {
                 .attribution
                 .insert(field.clone(), Value::Object(entry));
         }
-        match &mut touched.write {
-            Write::Read => touched.write = Write::Update(written),
-            Write::Update(own) | Write::Restore(own) => own.extend(written),
-            _ => {}
-        }
-        touched.own = after;
+        touched.write_after(patch, after);
         Ok(true)
     }
 
@@ -1928,22 +2051,10 @@ impl<'a> Run<'a> {
                 false,
                 None,
             )?;
-            let written: Map<String, Value> = patch
-                .keys()
-                .map(|field| {
-                    let value = after.get(field).cloned().unwrap_or(Value::Null);
-                    (field.clone(), value)
-                })
-                .collect();
             {
                 let mut rows = self.rows.borrow_mut();
                 let touched = Rc::make_mut(&mut rows[frame.row]);
-                match &mut touched.write {
-                    Write::Read => touched.write = Write::Update(written),
-                    Write::Update(own) | Write::Restore(own) => own.extend(written),
-                    _ => {}
-                }
-                touched.own = after;
+                touched.write_after(patch, after);
             }
             self.after_change(
                 frame,
@@ -2728,15 +2839,7 @@ impl<'a> Run<'a> {
         )?;
         let mut rows = self.rows.borrow_mut();
         let touched = Rc::make_mut(&mut rows[self.top.row]);
-        if let Write::Restore(own) = &mut touched.write {
-            for field in patch.keys() {
-                own.insert(
-                    field.clone(),
-                    after.get(field).cloned().unwrap_or(Value::Null),
-                );
-            }
-        }
-        touched.own = after;
+        touched.write_after(patch, after);
         Ok(())
     }
 

@@ -55,7 +55,7 @@ func stackKind() KindSpec {
 // evaluates a sentinel and the data forms write it, and of the place that
 // takes a handle or a declared deployable's class.
 const (
-	stackHandleSchema = `{"type":"object","required":["name","kind"],"additionalProperties":false,"properties":{"name":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1}}}`
+	stackHandleSchema = `{"type":"object","required":["name","kind"],"additionalProperties":false,"properties":{"name":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1},"import":{"type":"string","minLength":1}}}`
 	stackRefSchema    = `{"oneOf":[` + stackHandleSchema + `,{"type":"object","required":["class"],"additionalProperties":false,"properties":{"class":{"type":"string","minLength":1}}}]}`
 	// stackExposeSchema is what `expose` lists: a handle, a declared
 	// deployable's class, or an app beside its API's handle,
@@ -165,6 +165,17 @@ var (
 				}
 			}},
 			"parameters": {"type": "array", "items": {"type": "string", "minLength": 1}},
+			"uses": {"type": "object", "additionalProperties": {
+				"type": "object",
+				"additionalProperties": false,
+				"properties": {
+					"stack": {"type": "string", "minLength": 1},
+					"environment": {"type": "string", "minLength": 1},
+					"services": {"type": "array", "items": ` + stackHandleSchema + `},
+					"url": {"type": "string", "minLength": 1},
+					"audience": {"type": "string", "minLength": 1}
+				}
+			}},
 			"settings": {"type": "array", "items": {
 				"type": "object",
 				"required": ["of"],
@@ -181,6 +192,7 @@ var (
 					"enabled": {"type": "boolean"},
 					"onDeploy": {"type": "boolean"},
 					"platform": {"type": "string", "minLength": 1},
+					"dialect": {"type": "string", "minLength": 1},
 					"env": {"type": "object", "additionalProperties": {"oneOf": [
 						{"type": ["string", "number", "boolean"]},
 						{"type": "object", "required": ["parameter"], "additionalProperties": false, "properties": {"parameter": {"type": "string", "minLength": 1}}},
@@ -474,6 +486,18 @@ func applyEnvironment(td *ir.TypeDef, arg any) error {
 			for _, p := range value.([]any) {
 				decl.Parameters = append(decl.Parameters, p.(string))
 			}
+		case "uses":
+			usesMap := value.(map[string]any)
+			if len(usesMap) > 0 {
+				decl.Uses = make(map[string]*ir.StackUse, len(usesMap))
+			}
+			for _, alias := range slices.Sorted(maps.Keys(usesMap)) {
+				var u ir.StackUse
+				if err := DecodeArgs([]any{usesMap[alias]}, &u); err != nil {
+					return ArgErrorf(0, "@environment uses.%s: %v", alias, err)
+				}
+				decl.Uses[alias] = &u
+			}
 		case "settings":
 			for i, element := range value.([]any) {
 				settings, err := deployableSettings(element.(map[string]any))
@@ -562,6 +586,8 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 			settings.OnDeploy = &onDeploy
 		case "platform":
 			settings.Platform, _ = value.(string)
+		case "dialect":
+			settings.Dialect, _ = value.(string)
 		case "env":
 			for _, field := range slices.Sorted(maps.Keys(value.(map[string]any))) {
 				if settings.Env == nil {

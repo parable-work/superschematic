@@ -6,6 +6,7 @@ writes it as identity/<schema>.json and the TypeScript types export it as
 identityDescriptor; a store reads either, the JSON text or its value.
 */
 
+import type { InvitationsDefinition, ShareTargetDefinition } from '../share.js';
 import { compileLoginRules, type LoginRules } from './loginrules.js';
 
 /** The descriptor format the stores read. */
@@ -16,7 +17,10 @@ export interface IdentityDescriptor {
   readonly user: {
     readonly type: string;
     readonly table: string;
-    readonly columns: { readonly key: string; readonly login: string; readonly name: string };
+    readonly columns: { readonly key: string; readonly login: string; readonly name: string;
+      /** Whether the user is a guest (#1360). Absent unless the User trait names the field. */
+      readonly guest?: string;
+    };
     /** The key field's type: a scalar's canonical name, such as Identity.UUID, or a builtin type, such as string. */
     readonly keyScalar: string;
     /** The login field's scalar, such as Contact.Email or Identity.Slug. */
@@ -201,6 +205,8 @@ export interface IdentityDescriptor {
         readonly user: string;
         readonly createdAt: string;
         readonly revokedAt: string;
+        /** Whether the member is a guest (#1360). Absent unless the table marks its guests. */
+        readonly guest?: string;
       };
     };
   };
@@ -240,6 +246,15 @@ export interface IdentityDescriptor {
     };
     readonly sync: { readonly table: string; readonly columns: { readonly id: string; readonly startedAt: string } };
   };
+  /**
+   * The @invitations table, and the tables it invites an address to a row
+   * of, by type (#1360). Absent for a schema without one.
+   */
+  readonly invitation?: {
+    readonly table: string;
+    readonly columns: InvitationsDefinition['columns'];
+    readonly targets: Readonly<Record<string, ShareTargetDefinition>>;
+  };
 }
 
 /** A descriptor a store cannot read. */
@@ -251,7 +266,7 @@ export class IdentityDescriptorError extends Error {
 }
 
 // Each member's shape: a required name, an optional name (for backward-compatible v1 extensions), the login's rules, an optional nested object, or an object of members.
-type Shape = 'name' | 'optionalName' | 'loginRules' | { readonly optional: true; readonly members: { readonly [member: string]: Shape } } | { readonly [member: string]: Shape };
+type Shape = 'name' | 'optionalName' | 'optionalFlag' | 'loginRules' | { readonly each: Shape } | { readonly optional: true; readonly members: { readonly [member: string]: Shape } } | { readonly [member: string]: Shape };
 
 const optionalObject = (members: { readonly [member: string]: Shape }): Shape => ({ optional: true, members });
 
@@ -261,7 +276,7 @@ const SHAPE: Record<string, Shape> = {
   user: {
     type: 'name',
     table: 'name',
-    columns: columns('key', 'login', 'name'),
+    columns: { ...columns('key', 'login', 'name'), guest: 'optionalName' },
     keyScalar: 'name',
     loginScalar: 'name',
     nameScalar: 'name',
@@ -315,7 +330,7 @@ const SHAPE: Record<string, Shape> = {
     hostColumn: 'optionalName',
     members: optionalObject({
       table: 'name',
-      columns: columns('id', 'tenant', 'user', 'createdAt', 'revokedAt'),
+      columns: { ...columns('id', 'tenant', 'user', 'createdAt', 'revokedAt'), guest: 'optionalName' },
     }),
   },
   externalIdentity: {
@@ -327,7 +342,35 @@ const SHAPE: Record<string, Shape> = {
     teamMember: { table: 'name', columns: columns('id', 'team', 'member', 'createdAt', 'syncedAt') },
     sync: { table: 'name', columns: columns('id', 'startedAt') },
   },
+  invitation: {
+    table: 'name',
+    columns: {
+      ...columns('id', 'email', 'targetType', 'targetId', 'level', 'invitedBy', 'createdAt', 'endsAt', 'acceptedAt', 'acceptedBy', 'revokedAt'),
+      tenant: 'optionalName',
+    },
+    targets: {
+      each: {
+        ...columns('table', 'key', 'audience', 'everyone', 'owner'),
+        uuid: 'optionalFlag',
+        tenant: 'optionalName',
+        version: 'optionalName',
+        deletedAt: 'optionalName',
+        updatedAt: 'optionalName',
+        members: 'optionalFlag',
+        public: 'optionalFlag',
+        links: 'optionalFlag',
+        inherits: 'optionalFlag',
+        permission: 'optionalName',
+        levels: { each: columns('level', 'field', 'column', 'resolved') },
+      },
+    },
+  },
 };
+
+/** A shape each member of an object, or each item of a list, has. */
+function isEachShape(shape: Shape): shape is { readonly each: Shape } {
+  return typeof shape === 'object' && Object.keys(shape).length === 1 && Object.hasOwn(shape, 'each');
+}
 
 function isOptionalShape(shape: Shape): shape is { readonly optional: true; readonly members: { readonly [member: string]: Shape } } {
   return typeof shape === 'object' && shape !== null && (shape as { optional?: unknown }).optional === true && typeof (shape as { members?: unknown }).members === 'object';
@@ -349,12 +392,21 @@ function check(value: unknown, shape: Shape, path: string): void {
     if (value.includes('\0')) throw new IdentityDescriptorError(`${path} holds a NUL`);
     return;
   }
+  if (shape === 'optionalFlag') {
+    if (value !== undefined && typeof value !== 'boolean') throw new IdentityDescriptorError(`${path} must be true or false`);
+    return;
+  }
+  if (isEachShape(shape)) {
+    if (typeof value !== 'object' || value === null) throw new IdentityDescriptorError(`${path} must be an object or a list`);
+    for (const [member, inner] of Object.entries(value)) check(inner, shape.each, `${path}.${member}`);
+    return;
+  }
   let members: { readonly [member: string]: Shape };
   if (isOptionalShape(shape)) {
     if (value === undefined || value === null) return;
     members = shape.members;
   } else {
-    members = shape;
+    members = shape as { readonly [member: string]: Shape };
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new IdentityDescriptorError(`${path} must be an object`);
   const object = value as Record<string, unknown>;
@@ -398,6 +450,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   const hasTenancy = d.tenancy !== undefined && d.tenancy !== null;
   const hasExternalIdentity = d.externalIdentity !== undefined && d.externalIdentity !== null;
   const hasDirectory = d.directory !== undefined && d.directory !== null;
+  const hasInvitation = d.invitation !== undefined && d.invitation !== null;
   for (const member of [
     'user',
     'session',
@@ -410,6 +463,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasTenancy ? ['tenancy'] : []),
     ...(hasExternalIdentity ? ['externalIdentity'] : []),
     ...(hasDirectory ? ['directory'] : []),
+    ...(hasInvitation ? ['invitation'] : []),
   ]) {
     check(d[member], SHAPE[member]!, member);
   }
@@ -417,7 +471,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   if ((externalColumns.deactivatedAt === undefined) !== (externalColumns.removedAt === undefined)) {
     throw new IdentityDescriptorError('externalIdentity.columns names one of deactivatedAt and removedAt, which the directory sync writes together');
   }
-  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, externalIdentity, directory, ...rest } = d;
+  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, externalIdentity, directory, invitation, ...rest } = d;
   return {
     ...rest,
     ...(hasApiKey ? { apiKey } : {}),
@@ -428,5 +482,6 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasTenancy ? { tenancy } : {}),
     ...(hasExternalIdentity ? { externalIdentity } : {}),
     ...(hasDirectory ? { directory } : {}),
+    ...(hasInvitation ? { invitation } : {}),
   } as unknown as IdentityDescriptor;
 }

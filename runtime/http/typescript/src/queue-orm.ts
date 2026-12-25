@@ -1,5 +1,5 @@
 import type { SqlDatabase } from './d1.js';
-import { ormDialect, ormTenantScope } from './orm.js';
+import { AccessRefusedError, actsAsLink, ormDialect, ormTenantScope } from './orm.js';
 import { inSqliteTurn } from './orm-sqlite.js';
 import { schemaPoolOf } from './schema-binding.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
@@ -94,6 +94,11 @@ export type QueueSource = QueuePool | SqlDatabase | Queue<unknown>;
  * database's clock, and no worker claims it before (D80). The statement is
  * SQLite's on an ORM or a transaction of sqliteOrm's, and Postgres's on
  * anything else.
+ *
+ * A share link with no other credential enqueues nothing (#1360): on
+ * repositories that act for one it throws AccessRefusedError, and a handler
+ * the build opened to links enqueues what the server itself has to say
+ * through orm.asSystem().
  */
 export async function enqueue<M, Enqueue = M>(
   client: QueueQueryable,
@@ -101,6 +106,7 @@ export async function enqueue<M, Enqueue = M>(
   message: Enqueue,
   options?: EnqueueOptions,
 ): Promise<void> {
+  if (actsAsLink(client)) throw new AccessRefusedError('a share link enqueues no message as itself');
   const tenantId = ormTenantScope(client).tenant?.tenantId ?? currentTenant()?.tenantId;
   const isSqlite = ormDialect(client) === 'sqlite';
   const { text, values, delay } = isSqlite
@@ -294,12 +300,12 @@ function inTurns<M>(db: SqlDatabase, claims: SqliteQueue<M>): SqliteQueue<M> {
 }
 
 /**
- * A worker's queue of claims, each claimed message handed to handle, and
- * prune, when given, run beside the queue's own (a feature's retention of
+ * A worker's queue of claims, each claimed message handed to handle with
+ * its id, the same each time the message is claimed, and prune, when given, run beside the queue's own (a feature's retention of
  * its rows, the dispatch queue's deliveries). A queue on SQLite has no
  * slots (D145), so the worker's queue has none there.
  */
-export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promise<void>, prune?: (limit: number) => Promise<number>): WorkerQueue {
+export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M, id: string) => Promise<void>, prune?: (limit: number) => Promise<number>): WorkerQueue {
   return {
     name: claims.name,
     leaseSeconds: claims.leaseSeconds,
@@ -310,7 +316,7 @@ export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promi
         attempt: claim.attempt,
         ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
         ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-        handle: () => handle(claim.message),
+        handle: () => handle(claim.message, claim.id),
       })),
     extend: (id, token, leaseSeconds) => claims.extend(id, token, leaseSeconds),
     complete: (id, token) => claims.complete(id, token),

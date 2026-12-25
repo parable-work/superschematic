@@ -25,17 +25,29 @@ export function tenant(_options?: TenantOptions): ClassDecorator {
   return () => {};
 }
 
+/** The options of @tenantMembers (#1360). */
+export interface TenantMembersOptions {
+  /**
+   * Adds guest, a required boolean that is false unless a write sets it. The
+   * caller of such a membership is a guest: they see the rows that name them
+   * or a team of theirs and the public ones, and nothing shared with
+   * everyone. A table with no @audience and a route that asks only for
+   * sign-in stay open to them.
+   */
+  readonly guests?: true;
+}
+
 /**
  * Marks the DB class that holds tenant membership (#923). The loader fills its
- * fields: tenant, user, createdAt, and revokedAt. A schema declares at most
- * one @tenantMembers class.
+ * fields: tenant, user, createdAt, and revokedAt, and guest with
+ * `{ guests: true }`. A schema declares at most one @tenantMembers class.
  *
  * ```ts
  * @tenantMembers()
  * export abstract class WorkspaceMember {}
  * ```
  */
-export function tenantMembers(): ClassDecorator {
+export function tenantMembers(_options?: TenantMembersOptions): ClassDecorator {
   return () => {};
 }
 

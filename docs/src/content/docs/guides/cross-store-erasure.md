@@ -262,7 +262,12 @@ At schema load time, `internal/loader/erasure` derives a deterministic
    (`Relation`), `@tenantScoped` tables (when the root is `@tenant`),
    `@attachments` sub-tables and bucket prefixes, `@references` sub-tables,
    `@versioned` history tables, `@versionGraph` companion tables, `@searchable`
-   `search_index` entries, `@queue` tables and behavior sub-tables.
+   `search_index` entries, `@queue` tables and behavior sub-tables. A person
+   is also reached where their id is a plain column (#1360): the record that a
+   `@mentions` table's documents mention them, and, when the root reaches the
+   `User` table, the `@invitations` they accepted and those addressed to the
+   address they sign in with. The invitations they sent stay, as the rows they
+   created do. The text of a document that mentions them stays as it is.
 2. **Leaf-to-root ordering**: Kahn's topological sort orders tables from leaves
    back to the root so database deletion satisfies foreign-key constraints
    without relying on unbounded `ON DELETE CASCADE` lock chains. Nullable
@@ -293,6 +298,9 @@ For Postgres, `sqlgen` and `sqlmigrate` emit:
 - `BEFORE INSERT / UPDATE / DELETE` triggers on the `@erasureRoot` table, direct
   children, and `serving_write_lease` that raise `ERRCODE = 'SSE01'` with
   message `root_fenced` whenever `erasure_is_root_fenced(...)` is true.
+  The record that a `@mentions` table's documents mention a person has no
+  trigger for that person, so nobody else's page is refused while they are
+  erased. The `verifying` stage finds a mention written meanwhile.
 
 For SQLite, `sqlgen` and `sqlmigrate` emit equivalent `BEFORE INSERT / UPDATE`
 triggers using `RAISE(ABORT, 'root_fenced')`, though no runtime has an erasure

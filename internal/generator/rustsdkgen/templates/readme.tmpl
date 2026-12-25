@@ -73,6 +73,27 @@ sdk.set_token("updated-jwt-token");
 sdk.clear_token();
 ```
 {{- end}}
+{{- if .HasShareLinks}}
+
+### Share Links
+
+A share link's token opens the rows the link was made for. The SDK sends it
+on every call as the `Share-Link` header:
+
+```rust
+let shared = {{.SDKStructName}}::new(ClientConfig {
+    base_url: "https://api.example.com".to_string(),
+    share_link: Some(token),
+    ..ClientConfig::default()
+})?;
+```
+
+Without a credential, the calls reach what the link opens and no more. With
+one, they reach what the caller may see and what the link opens. A link that
+is unknown, ended or revoked is refused with 403 `link_ended`, and a link to
+edit without a credential with 401 `sign_in_required`. Whoever has the token
+has the link, so keep it out of logs.
+{{- end}}
 
 ## Request Options
 

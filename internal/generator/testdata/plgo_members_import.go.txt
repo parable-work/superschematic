@@ -1,0 +1,200 @@
+package plgomembers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"go.uber.org/zap"
+
+	api "example.com/schemas/api/fixture-pl-go-import-api"
+	orm "example.com/schemas/orm/fixture-pl-go-import-db"
+	dbtypes "example.com/schemas/types/go/fixture-pl-go-import-db"
+	"github.com/parable-work/superschematic/runtime/http/go/bucket"
+	"github.com/parable-work/superschematic/runtime/http/go/importer"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/share"
+)
+
+const (
+	alice = "a0000000-0000-4000-8000-000000000001"
+	bob   = "b0000000-0000-4000-8000-000000000002"
+)
+
+func TestMembersUpsertAndImport(t *testing.T) {
+	ctx := context.Background()
+	ddl, err := os.ReadFile(os.Getenv("CREATE_SQL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, raw, end, err := openDatabase(ctx, string(ddl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(end)
+	count := func(where string) (n int) {
+		t.Helper()
+		if err := raw.QueryRowContext(ctx, "SELECT count(*) FROM page WHERE "+where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// A list as either dialect keeps it, by its text.
+	names := func(id string) string {
+		return "CAST(audience_named AS TEXT) LIKE '%" + id + "%' OR CAST(owner AS TEXT) = '" + id + "' OR CAST(audience_edit AS TEXT) LIKE '%" + id + "%'"
+	}
+	id := func(text string) dbtypes.IdentityUUID {
+		out, err := dbtypes.ParseIdentityUUID(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	mine, other, everyones := id(alice), id(bob), id(share.MembersPrincipal)
+	caller := access.Principal{Subject: alice, Kind: access.KindUser}
+	list := func(of ...dbtypes.IdentityUUID) *[]dbtypes.IdentityUUID { return &of }
+	page := func(handle string, named ...dbtypes.IdentityUUID) *dbtypes.Page {
+		return &dbtypes.Page{Handle: handle, Owner: mine, Audience: "named", AudienceEveryone: "read", AgentAccess: "followRole", AudienceNamed: named}
+	}
+
+	// An upsert is the system's alone in a table with an @audience (D156).
+	as, pages := orm.AsSystem(ctx), db.GetPageRepository()
+	refused := func(what string, err error) {
+		t.Helper()
+		var named *orm.MembersNamedError
+		if !errors.As(err, &named) || named.Type != "Page" {
+			t.Errorf("%s that names the members' id: %v", what, err)
+		}
+	}
+	// By a key no row has, and by one a row has: the create's lists and the
+	// update's are each looked at, whichever would be written.
+	if _, err := pages.UpsertOne(as, page("kept", other), orm.PageUniqueByHandle, &orm.PageUpdate{AudienceEdit: list(other)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []string{"kept", "made"} {
+		_, err := pages.UpsertOne(as, page(handle, everyones), orm.PageUniqueByHandle, &orm.PageUpdate{AudienceEdit: list(other)})
+		refused("an upsert whose create", err)
+		_, err = pages.UpsertOne(as, page(handle, other), orm.PageUniqueByHandle, &orm.PageUpdate{AudienceEdit: list(other, everyones)})
+		refused("an upsert whose update", err)
+		_, err = pages.UpsertOne(as, page(handle, other), orm.PageUniqueByHandle, &orm.PageUpdate{Owner: &everyones})
+		refused("an upsert whose new owner", err)
+		_, err = pages.UpsertMany(as, []*dbtypes.Page{page("before"), page(handle, other, everyones)}, orm.PageUniqueByHandle, orm.PageFields{AudienceNamed: true}, nil)
+		refused("upserts one of which", err)
+	}
+	if count("handle = 'kept'") != 1 || count("handle <> 'kept'") != 0 {
+		t.Error("a refused upsert made a row")
+	}
+
+	// An import, by the route that starts it and the worker that settles it.
+	person := func(_ context.Context, caller importer.Caller) (*importer.Person, error) {
+		return &importer.Person{Permissions: caller.Permissions}, nil
+	}
+	implementations := api.Implementations{ImportPerson: person}
+	imports, err := api.NewImports(api.Deps{DB: db, FixturePlGoImportFiles: bucket.NewMemory("files"), Logger: zap.NewNop()}, db, implementations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(session.ContextWithCaller(r.Context(), session.Caller{Subject: alice, Kind: access.KindUser})))
+		})
+	})
+	if err := api.RegisterRoutes(router, api.Config{DB: db, Imports: imports, Implementations: implementations, Logger: zap.NewNop()}); err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, path, kind string, body io.Reader) (int, string) {
+		r := httptest.NewRequest(method, path, body)
+		r.Header.Set("Content-Type", kind)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	const refusal = "names the members' id"
+	for member, value := range map[string]string{"owner": `"` + share.MembersPrincipal + `"`, "audienceNamed": `["` + share.MembersPrincipal + `"]`} {
+		input := map[string]any{"handle": "route", "owner": alice, "audience": "named"}
+		input[member] = json.RawMessage(value)
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body := send("POST", "/api/pages", "application/json", bytes.NewReader(raw))
+		if status != 400 || !strings.Contains(body, `"`+member+`"`) || !strings.Contains(body, refusal) {
+			t.Fatalf("the route's create: %d %s", status, body)
+		}
+	}
+
+	if _, err := db.GetPageRepository().CreateOne(orm.WithPrincipal(ctx, caller), page("there", other)); err != nil {
+		t.Fatal(err)
+	}
+	var form bytes.Buffer
+	parts := multipart.NewWriter(&form)
+	if err := parts.WriteField("data", `{"existing":"update"}`); err != nil {
+		t.Fatal(err)
+	}
+	file, err := parts.CreateFormFile("file", "pages.ndjson")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range [][2]string{
+		{"good", alice}, {"named", share.MembersPrincipal}, {"there", share.MembersPrincipal}, {"after", alice},
+	} {
+		fmt.Fprintf(file, `{"handle":%q,"owner":%q}`+"\n", line[0], line[1])
+	}
+	if err := parts.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := send("POST", "/api/page-imports", parts.FormDataContentType(), &form); status/100 != 2 {
+		t.Fatalf("the import's start: %d %s", status, body)
+	}
+	queue, err := api.RunImportsQueue(db, imports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		claims, err := queue.Claim(ctx, 1, queue.Lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(claims) == 0 {
+			break
+		}
+		if err := claims[0].Handle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Complete(ctx, claims[0].ID, claims[0].Token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := raw.QueryContext(ctx, "SELECT outcome, COALESCE(status, 0), CAST(COALESCE(errors, 'null') AS TEXT) FROM import_line ORDER BY line")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var outcome, errs string
+		var status int
+		if err := rows.Scan(&outcome, &status, &errs); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprint(outcome, " ", status, " ", strings.Contains(errs, `"owner"`) && strings.Contains(errs, refusal)))
+	}
+	if want := "[created 0 false refused 400 true refused 400 true created 0 false]"; fmt.Sprint(got) != want {
+		t.Errorf("the lines went %v, not %s", got, want)
+	}
+	if count("handle IN ('good', 'after')") != 2 || count("handle IN ('named', 'route')") != 0 || count(names(share.MembersPrincipal)) != 0 {
+		t.Error("a write that names the members' id is kept")
+	}
+}

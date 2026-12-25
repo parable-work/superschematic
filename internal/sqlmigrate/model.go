@@ -489,7 +489,7 @@ type Trigger struct {
 	// when the declaration has no when conditions or for non-enqueue triggers,
 	// but for an @audience's with levels, whose levels, owner and parent it
 	// holds (sqlgen.AudienceTrigger.LevelsKey), and for that of a table's
-	// documents (sqlgen.ReferencesDocument.Reads).
+	// documents (sqlgen.ReferencesDocument.Reads, MentionsTrigger.Reads).
 	When string `json:"when,omitempty"`
 	// BackfillNote is what a plan says of the step that runs Backfill, when
 	// the trigger's backfill is not @enqueueOnChange's: an @audience
@@ -509,12 +509,46 @@ type Trigger struct {
 	// to make a write it refuses, and drops a changed one in expand
 	// (diffTriggers), unless StateGuard is set on both models, in which
 	// case expand installs the union guard and contract tightens to the
-	// new one.
+	// new one. Those of an @audience table are created and replaced in
+	// expand instead (placeAudience).
 	Refuses bool `json:"refuses,omitempty"`
 	// StateGuard holds the structured transition rule of a @stateMachine
 	// guard trigger (D118) so the planner can install a union guard between
 	// expand and contract. Nil on older manifests and non-guard triggers.
 	StateGuard *StateGuard `json:"stateGuard,omitempty"`
+	// Audience says whether the rows of an @audience table may be public,
+	// or be opened by a link (#1360). On SQLite its insert's trigger and its
+	// update's always hold it, since a plan places them by a rule of their
+	// own (placeAudience); on Postgres its trigger holds it on a table with
+	// one of the two. Nil on every other trigger.
+	Audience *AudienceOpening `json:"audience,omitempty"`
+}
+
+// AudienceOpening is what the options public and links of an @audience
+// table make of its rows (#1360). A plan that turns one on or off tells
+// whose access changes (audienceHazards).
+type AudienceOpening struct {
+	Public bool `json:"public,omitempty"`
+	Links  bool `json:"links,omitempty"`
+	// Inherits is whether the table has an inheritFrom.
+	Inherits bool `json:"inherits,omitempty"`
+	// Key is the table's key, and Lists the columns of the principals a row
+	// names at each level, read's first.
+	Key   string   `json:"key"`
+	Lists []string `json:"lists"`
+}
+
+// members is whether everyone is ir.MembersPrincipal on the table, as
+// ir.AudienceDef.Members says.
+func (a AudienceOpening) members() bool { return a.Public || a.Links }
+
+// modelAudience is the AudienceOpening of an audience trigger.
+func modelAudience(t sqlgen.AudienceTrigger) *AudienceOpening {
+	a := &AudienceOpening{Public: t.Public, Links: t.Links, Inherits: t.Parent != "", Key: sqlutil.Unquote(t.Key), Lists: []string{sqlutil.Unquote(t.Named)}}
+	for _, level := range t.Levels {
+		a.Lists = append(a.Lists, sqlutil.Unquote(level.Named))
+	}
+	return a
 }
 
 // StateGuard holds the structured @stateMachine transition rule of a guard

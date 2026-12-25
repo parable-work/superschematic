@@ -19,6 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/parable-work/superschematic/runtime/http/go/identity"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 )
 
 // bootstrapInputs are bootstrap's flag values, checked before the password
@@ -34,6 +35,9 @@ type bootstrapInputs struct {
 	permissions []string
 	params      identity.Argon2Params
 	noPassword  bool
+	// tenant is the tenant the role is granted in, zero for a schema whose
+	// grants are no tenant's.
+	tenant tenancy.Context
 }
 
 // bootstrap creates a database's first administrator: the role, the user
@@ -63,6 +67,9 @@ func bootstrap(ctx context.Context, args []string, o options) error {
 	if err != nil {
 		return err
 	}
+	if ctx, err = inTenant(ctx, store, in.tenant); err != nil {
+		return err
+	}
 	role, user, err := store.Bootstrap(ctx, identity.NewBootstrap{
 		Role:        in.role,
 		Permissions: in.permissions,
@@ -82,8 +89,34 @@ func bootstrap(ctx context.Context, args []string, o options) error {
 	if in.noPassword {
 		without = " and has no password"
 	}
-	_, err = fmt.Fprintf(o.stdout, "created user %s (%s)%s, who holds role %s%s\n", user.Login, user.ID, named, role.Name, without)
+	where := ""
+	if !in.tenant.IsZero() {
+		where = " in tenant " + in.tenant.TenantID()
+	}
+	_, err = fmt.Fprintf(o.stdout, "created user %s (%s)%s, who holds role %s%s%s\n", user.Login, user.ID, named, role.Name, where, without)
 	return err
+}
+
+// inTenant is ctx in the tenant tc, whose row must exist: SQLite may not
+// enforce the grant's foreign key, and Postgres names only the constraint.
+// A zero tc leaves ctx as it is.
+func inTenant(ctx context.Context, store *identity.SQLStore, tc tenancy.Context) (context.Context, error) {
+	if tc.IsZero() {
+		return ctx, nil
+	}
+	_, found, err := store.ResolveTenantByKey(ctx, tc.TenantID())
+	if err != nil {
+		return ctx, err
+	}
+	if !found {
+		return ctx, fmt.Errorf("--tenant %s: no tenant has that key; create the tenant's row first", tc.TenantID())
+	}
+	return tenancy.WithContext(ctx, tc), nil
+}
+
+// grantsAreTenants reports whether d's role grants are a tenant's rows.
+func grantsAreTenants(d identity.Descriptor) bool {
+	return d.RoleGrant != nil && d.RoleGrant.Columns.Tenant != ""
 }
 
 // parseBootstrap reads bootstrap's flags and the descriptor, and refuses
@@ -97,6 +130,7 @@ func parseBootstrap(args []string, o options) (bootstrapInputs, error) {
 	login := fs.String("login", "", "the administrator's login, a value of the User table's login scalar")
 	name := fs.String("name", "", "the administrator's display name, for a User table that names a name field; the login when empty")
 	role := fs.String("role", "admin", "the name of the role the administrator holds")
+	tenant := fs.String("tenant", "", "the `key` of the tenant the role is granted in, for a schema with a @tenant table")
 	configPath := fs.String("config", "", "an identity config `file` whose password.argon2 sets the hash's cost")
 	noPassword := fs.Bool("no-password", false, "create the administrator with no password, for APIs with @userSessions({ passwords: false })")
 	var permissions repeated
@@ -135,6 +169,13 @@ func parseBootstrap(args []string, o options) (bootstrapInputs, error) {
 	}
 	if len(malformed) > 0 {
 		return in, usageErrorf("--permission %s: a permission is dotted segments of letters, digits, _ and -, such as orders.read", strings.Join(malformed, ", "))
+	}
+	if *tenant != "" {
+		tc, err := tenancy.RestoreForWorker(*tenant)
+		if err != nil {
+			return in, usageErrorf("--tenant %q: %v", *tenant, err)
+		}
+		in.tenant = tc
 	}
 	in.databaseURL = *databaseURL
 	if in.databaseURL == "" {
@@ -175,6 +216,12 @@ func parseBootstrap(args []string, o options) (bootstrapInputs, error) {
 	user := in.descriptor.User
 	if in.descriptor.Role == nil {
 		return in, errors.New("the descriptor names no UserRole table, so there is no role to grant: give one DB table of the schema the UserRole trait (implements UserRole)")
+	}
+	switch tenants := grantsAreTenants(in.descriptor); {
+	case tenants && in.tenant.IsZero():
+		return in, errors.New("the schema has a @tenant table, so a role is granted in a tenant: name its key with --tenant")
+	case !tenants && !in.tenant.IsZero():
+		return in, errors.New("--tenant: the schema has no @tenant table, so its role grants are no tenant's")
 	}
 	if in.name != "" && user.Columns.Name == user.Columns.Login {
 		return in, fmt.Errorf("--name: the User trait of table %s names no name field, so a user's name is their login", user.Type)
@@ -277,6 +324,8 @@ func bootstrapError(err error, in bootstrapInputs) error {
 	var invalidLogin *identity.InvalidLoginError
 	var invalidName *identity.InvalidNameError
 	switch {
+	case errors.Is(err, identity.ErrGrantExists) && !in.tenant.IsZero():
+		return fmt.Errorf("tenant %s holds a role grant already, so its first administrator exists: bootstrap runs once per tenant, and the administration routes manage users and roles after it", in.tenant.TenantID())
 	case errors.Is(err, identity.ErrGrantExists):
 		return errors.New("the database holds a role grant already, so its first administrator exists: bootstrap runs once per database, and the administration routes manage users and roles after it")
 	case errors.Is(err, identity.ErrRoleNameTaken):

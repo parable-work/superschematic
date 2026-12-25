@@ -1189,3 +1189,5 @@ outputs:
   shop-web.https-proxy.id: ${shop-web-https-proxy.id}
   shop-web.public-read.id: ${shop-web-public-read.id}
   shop-web.url-map.id: ${shop-web-url-map.id}
+  exports.service.shop-orders.address: ${Orders-service.uri}
+  exports.service.shop-api.address: ${shop-api-service.uri}

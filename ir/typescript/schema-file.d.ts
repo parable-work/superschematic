@@ -57,6 +57,7 @@ export interface AgentsDef {
 export interface App {
   comment?: string;
   extensions?: string[];
+  http?: boolean;
   name: string;
   readiness?: string;
 }
@@ -121,8 +122,10 @@ export interface AudienceDef {
   default?: string;
   inheritFrom?: string;
   levels?: string[];
+  links?: string;
   operationLevels?: { [key: string]: string };
   owner?: string;
+  public?: boolean;
   queue?: string;
   sharePermission?: string;
 }
@@ -277,6 +280,7 @@ export interface DeployableRef {
 export interface DeployableSettings {
   concurrency?: number;
   dailyCostCapMicros?: number;
+  dialect?: string;
   enabled?: boolean;
   env?: { [key: string]: EnvValue };
   idle?: string;
@@ -407,6 +411,7 @@ export interface EnvironmentDecl {
   parameters?: string[];
   settings?: DeployableSettings[];
   target?: string;
+  uses?: { [key: string]: StackUse };
   values?: { [key: string]: unknown };
 }
 
@@ -491,6 +496,7 @@ export interface FieldDef {
   jsonField?: boolean;
   jsonTag?: string;
   key?: boolean;
+  linkAccess?: boolean;
   manualRouteRegistration?: boolean;
   manyToMany?: boolean;
   mcp?: OperationMCP;
@@ -692,6 +698,14 @@ export interface IndexDef {
   where?: string;
 }
 
+export interface InvitationOperationsConfig {
+  path?: string;
+  type: string;
+}
+
+export interface InvitationsDef {
+}
+
 export interface Job {
   comment?: string;
   name: string;
@@ -759,6 +773,11 @@ export interface MemoryStorePart {
   format?: 'string' | 'integer' | 'boolean' | 'enum';
   name: string;
   type: TypeRef;
+}
+
+export interface MentionsDef {
+  people: string;
+  queue: string;
 }
 
 export interface MiddlewareConfig {
@@ -887,6 +906,7 @@ export interface OperationSet {
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   importer?: ImporterConfig;
+  invitationOperations?: InvitationOperationsConfig;
   mcp?: OperationSetMCP;
   mcpEvents?: MCPEventsSetConfig;
   middleware?: MiddlewareConfig;
@@ -898,6 +918,7 @@ export interface OperationSet {
   publicAllowTenantGlobalDb?: boolean;
   rowFeatureOperations?: RowFeatureOperationsConfig;
   serviceCallers?: ServiceCallers;
+  shareLinkOperations?: ShareLinkOperationsConfig;
   triageOperations?: TriageOperationsConfig;
   userAdministration?: UserAdministrationConfig;
   userSessions?: UserSessionsConfig;
@@ -914,6 +935,7 @@ export interface OperationSetFile {
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   importer?: ImporterConfig;
+  invitationOperations?: InvitationOperationsConfig;
   kind: 'OperationSet';
   mcp?: OperationSetMCP;
   mcpEvents?: MCPEventsSetConfig;
@@ -926,6 +948,7 @@ export interface OperationSetFile {
   publicAllowTenantGlobalDb?: boolean;
   rowFeatureOperations?: RowFeatureOperationsConfig;
   serviceCallers?: ServiceCallers;
+  shareLinkOperations?: ShareLinkOperationsConfig;
   triageOperations?: TriageOperationsConfig;
   userAdministration?: UserAdministrationConfig;
   userSessions?: UserSessionsConfig;
@@ -1206,8 +1229,17 @@ export interface ServiceCallers {
 }
 
 export interface ServiceRef {
+  import?: string;
   kind: 'API' | 'Bucket' | 'DB' | 'General' | 'MemoryStore' | 'Site' | 'Stack' | 'Tasks';
   name: string;
+}
+
+export interface ShareLinkOperationsConfig {
+  path?: string;
+  type: string;
+}
+
+export interface ShareLinksDef {
 }
 
 export interface SourceRef {
@@ -1222,6 +1254,14 @@ export interface StackDecl {
   images?: DeployableImage[];
   origins?: Origin[];
   search?: ServiceRef;
+}
+
+export interface StackUse {
+  audience?: string;
+  environment?: string;
+  services?: ServiceRef[];
+  stack?: string;
+  url?: string;
 }
 
 export interface StateMachine {
@@ -1430,6 +1470,7 @@ export interface TenantDef {
 }
 
 export interface TenantMembersDef {
+  guests?: boolean;
 }
 
 export interface TraitConfigSchema {
@@ -1485,11 +1526,13 @@ export interface TypeDef {
   implements?: TraitRef[];
   imports?: ImportsDef;
   indexes?: IndexDef[];
+  invitations?: InvitationsDef;
   isTrait?: boolean;
   jsonField?: boolean;
   kind?: string;
   mcpEvents?: MCPEventsDef;
   mcpTasks?: MCPTasksDef;
+  mentions?: MentionsDef;
   mergeable?: boolean;
   moderation?: ModerationDef;
   name: string;
@@ -1512,6 +1555,7 @@ export interface TypeDef {
   seedRoles?: RoleSeed[];
   seedRows?: SeedRows;
   server?: ServerDecl;
+  shareLinks?: ShareLinksDef;
   source?: SourceRef;
   sqlName?: string;
   stack?: StackDecl;
@@ -1608,6 +1652,7 @@ export interface UserTrait {
   apiKey?: IdentityTableNaming;
   credential?: IdentityTableNaming;
   externalIdentity?: IdentityTableNaming;
+  guest?: string;
   login: string;
   name?: string;
   oauthClient?: IdentityTableNaming;

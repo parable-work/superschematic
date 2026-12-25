@@ -1,4 +1,4 @@
-import { accessCallerOf, currentAccess, currentCaller, type AccessCaller, type Caller } from './caller.js';
+import { accessCallerOf, currentAccess, isMember, type AccessCaller, type Caller } from './caller.js';
 import { currentConformance, recordConformanceAction } from './conformance.js';
 import {
   AUDIT_HASH_VERSION,
@@ -33,6 +33,8 @@ import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import type { SearchableDefinition } from './search-tables.js';
 import { rowFeatureMembers, type AttachmentsDefinition, type RowFeatureHost, type RowReferencesDefinition } from './rowfeatures.js';
+import { mentionedPeople, mentionsDefinitionOf, mentionsOf, mentionsUnread } from './mentions.js';
+import { MEMBERS_PRINCIPAL, isMembersPrincipal, marksGuests, type PeopleDefinition, type ShareDefinition } from './share.js';
 import { likePattern, searchTerms } from './search.js';
 import { SecretValue, revealed } from './secret.js';
 import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -713,6 +715,12 @@ export interface AudienceDefinition {
   readonly effective: string;
   readonly agents: string;
   readonly probe?: string;
+  /** Whether MEMBERS_PRINCIPAL among effective's ids is everyone, as on a table with public or links (#1360). */
+  readonly members?: boolean;
+  /** Whether the table's rows may be public, a null effective (#1360). */
+  readonly public?: boolean;
+  /** Whether a share link may open a row of the table (#1360). */
+  readonly links?: boolean;
   /**
    * How the dialect asks whether the effective audience %s holds one of the
    * ids %s, when not Postgres's array overlap (D182): on SQLite, whose
@@ -790,14 +798,37 @@ function neededLevel(definition: AudienceDefinition, need: AudienceNeed): Audien
   return levels.find(each => AUDIENCE_LEVELS.indexOf(each.level) >= rank) ?? levels[levels.length - 1];
 }
 
-/** The ids an audience admits caller by, as the database holds them: its own, whom an agent run acts for, and the teams it belongs to, directly or through another team (#735). */
+/**
+ * The ids an audience admits caller by, as the database holds them: its
+ * own, whom an agent run acts for, the teams it belongs to,
+ * directly or through another team (#735), and the share links of its
+ * request (#1360). A link alone is its own id, and an agent run that acts
+ * for a guest gains no link.
+ */
 function audienceIds(caller: AccessCaller): string[] {
+  const alone = caller.kind === 'link';
+  const teams = alone ? [] : (caller.teams ?? []);
+  const links = alone || (caller.kind === 'agent' && caller.guest) ? [] : (caller.links ?? []);
   const ids: string[] = [];
-  for (const subject of [caller.subject, caller.kind === 'agent' ? caller.actingFor?.subject : undefined, ...(caller.teams ?? [])]) {
+  for (const subject of [caller.subject, caller.kind === 'agent' ? caller.actingFor?.subject : undefined, ...teams, ...links]) {
     const value = subject === undefined ? undefined : uuidValue(subject);
     if (value !== undefined) ids.push(uuidToDb(subject!));
   }
   return ids;
+}
+
+/**
+ * Whether a null in an effective column of definition admits caller, first
+ * whether the column is the one read asks (#1360). A table with neither
+ * public rows nor links keeps null for everyone, whom a guest and a link
+ * alone are not of. One with public rows keeps it for a public row, which
+ * every caller reads. Any other null of a table that has either is a row an
+ * adoption has yet to resolve again, and stays with the members.
+ */
+function admitsNull(definition: AudienceDefinition, caller: AccessCaller, first: boolean): boolean {
+  if (!definition.members) return !caller.guest && caller.kind !== 'link';
+  if (definition.public && first) return true;
+  return isMember(caller);
 }
 
 /**
@@ -832,15 +863,25 @@ export class AccessRefusedError extends Error {
  * id, an anonymous one or one whose subject is no UUID, sees the rows
  * everyone may. definition.probe, a projection's, holds the view to its
  * source's rows that do.
+ *
+ * On a table with public rows or links (definition.members, #1360) a
+ * signed-in caller who is no guest holds MEMBERS_PRINCIPAL beside its ids,
+ * and admitsNull says whom a null admits. A share link alone sees no row of
+ * a table no link opens. A caller nothing admits gets FALSE: the condition
+ * is never left out.
  */
 export function audienceConditions(definition: AudienceDefinition, caller: AccessCaller, args: unknown[], offset: number, write: AudienceNeed = false): string[] {
   let n = offset;
+  if (caller.kind === 'link' && !definition.links) return ['FALSE'];
   const ids = audienceIds(caller);
+  if (definition.members && isMember(caller)) ids.push(MEMBERS_PRINCIPAL);
   const effective = neededLevel(definition, write)?.effective ?? definition.effective;
   // A level after read asks read too, which whoever holds it has: a row
   // whose level a migration has yet to resolve holds a null there, and
   // stays with those who see it.
   const lists = effective === definition.effective ? [effective] : [definition.effective, effective];
+  const nulls = lists.map((_, i) => admitsNull(definition, caller, i === 0));
+  if (ids.length === 0 && nulls.includes(false)) return ['FALSE'];
   const parts: string[] = [];
   if (ids.length === 0) parts.push(...lists.map(list => `${list} IS NULL`));
   else {
@@ -848,9 +889,9 @@ export function audienceConditions(definition: AudienceDefinition, caller: Acces
       args.push(id);
       return fill(definition.placeholder ?? '$%d', ++n);
     });
-    for (const list of lists) {
+    for (const [i, list] of lists.entries()) {
       const contains = fill(definition.contains ?? '%s && ARRAY[%s]::uuid[]', list, placeholders.join(', '));
-      parts.push(`(${list} IS NULL OR ${contains})`);
+      parts.push(nulls[i] ? `(${list} IS NULL OR ${contains})` : contains);
     }
   }
   if (caller.kind === 'agent') parts.push(write !== false && write !== 'read' ? `${definition.agents} = 'followRole'` : `${definition.agents} <> 'none'`);
@@ -1081,6 +1122,10 @@ export interface OrmDefinition {
   readonly references?: RowReferencesDefinition;
   /** The files of the database's @attachments tables (D154), which orm.attachments reads; absent for a database with none. */
   readonly attachments?: AttachmentsDefinition;
+  /** The database's share links, invitations and mentions (#1360); absent for a database with none of them. */
+  readonly share?: ShareDefinition;
+  /** Where the database holds who is a member and a guest (#1360, standingOf in ./people); absent for one that tells nobody apart. */
+  readonly people?: PeopleDefinition;
 }
 
 /** A database's system actor, which asSystem() acts as (D87): a user's id and the name an app shows for it. */
@@ -2294,7 +2339,7 @@ export interface OrmMembers<R, X = unknown> {
   readonly actingUser: string | undefined;
   /** The ORM acting as the user id, which stamps createdBy, updatedBy and deletedBy, or as no one for null, wherever it runs. */
   withUser(id: string | null | undefined): this;
-  /** The ORM acting as the principal's subject, or as no one without a principal, wherever it runs. */
+  /** The ORM acting as the principal's subject, or as no one without a principal or for a share link alone, its reads and writes kept to the principal (D156), wherever it runs. */
   as(principal: Actor | null | undefined): this;
   /** The ORM acting as the database's system actor (systemActorOf), for a job's or a worker's writes (D87). */
   asSystem(): this;
@@ -2351,6 +2396,123 @@ const ORM_NO_TRANSACTIONS = Symbol.for('superschematic.orm.noTransactions');
 
 /** The key an ORM and a transaction hold their bound tenant and system-bypass flags under. */
 const ORM_TENANT = Symbol.for('superschematic.orm.tenant');
+
+/** The key an ORM and a transaction hold their database's definition under. */
+const ORM_DEFINITION = Symbol.for('superschematic.orm.definition');
+
+/** The key an ORM and a transaction hold actsAsLink's answer under. */
+const ORM_ACTS_AS_LINK = Symbol.for('superschematic.orm.actsAsLink');
+
+/**
+ * Whether orm, an ORM or a transaction of one, acts for a share link with no
+ * other credential (#1360); false for the system's, whoever calls, and for
+ * anything that is no ORM.
+ */
+export function actsAsLink(orm: object): boolean {
+  return (orm as { [ORM_ACTS_AS_LINK]?: () => boolean })[ORM_ACTS_AS_LINK]?.() ?? false;
+}
+
+/** The key an ORM and a transaction hold vouchedOrm's under. */
+const ORM_VOUCHED = Symbol.for('superschematic.orm.vouched');
+
+/** The key an ORM and a transaction hold calledOrm's under. */
+const ORM_CALLED = Symbol.for('superschematic.orm.called');
+
+/** The definition of the database orm, an ORM or a transaction of one, was opened with; undefined for anything else. */
+export function ormDefinition(orm: object): OrmDefinition | undefined {
+  return (orm as { [ORM_DEFINITION]?: OrmDefinition })[ORM_DEFINITION];
+}
+
+/**
+ * orm acting as principal, whose writes it stamps and whose permissions the
+ * behaviors ask, and reading and writing every row of the tenant: for the
+ * one write a share link of the level edit gives whoever accepts it
+ * (#1360), who has no access to the row until it is made. No package entry
+ * exports it.
+ *
+ * @internal
+ */
+export function vouchedOrm<T extends object>(orm: T, principal: Actor): T {
+  const vouched = (orm as { [ORM_VOUCHED]?: (principal: Actor) => T })[ORM_VOUCHED];
+  if (!vouched) throw new TypeError('vouchedOrm: not an ORM the runtime opened');
+  return vouched(principal);
+}
+
+/**
+ * orm acting as the caller of a generated route, who may have a subject that
+ * is no UUID, a service's name or another issuer's id: its reads keep to the
+ * caller, a guest or a member (#1360), and it stamps no write. as(principal)
+ * refuses such a subject, which its callers rely on. No package entry
+ * exports it.
+ *
+ * @internal
+ */
+export function calledOrm(orm: object, principal: Actor | null): object {
+  const called = (orm as { [ORM_CALLED]?: (principal: Actor | null) => object })[ORM_CALLED];
+  return called ? called(principal) : (orm as { as(principal: Actor | null): object }).as(principal);
+}
+
+/** The key a repository holds requireSharing's check under, which no table's member takes. */
+const REPOSITORY_SHARING = Symbol.for('superschematic.orm.repositorySharing');
+
+/**
+ * Throws unless the caller repository acts for may change whom the row whose
+ * key is id is shared with: NotFoundError for a row it does not see, and
+ * AccessRefusedError for one it sees and may not share. No package entry
+ * exports it.
+ *
+ * @internal
+ */
+export async function requireSharing(repository: object, id: unknown): Promise<void> {
+  const check = (repository as { [REPOSITORY_SHARING]?: (id: unknown) => Promise<void> })[REPOSITORY_SHARING];
+  if (!check) throw new TypeError('requireSharing: not a repository the runtime opened');
+  await check.call(repository, id);
+}
+
+/** The key a repository holds holdRow's lock under, which no table's member takes. */
+const REPOSITORY_HOLD = Symbol.for('superschematic.orm.repositoryHold');
+
+/**
+ * Locks the row of repository, a transaction's, whose key is id, until the
+ * transaction ends. Whoever writes a row's links and invitations holds the
+ * row first (#1360), so that two of them wait for each other in one order.
+ * SQLite has one writer at a time, and D1 no transaction to hold it in:
+ * there it does nothing. No package entry exports it.
+ *
+ * @internal
+ */
+export async function holdRow(repository: object, id: unknown): Promise<void> {
+  const hold = (repository as { [REPOSITORY_HOLD]?: (id: unknown) => Promise<void> })[REPOSITORY_HOLD];
+  if (!hold) throw new TypeError('holdRow: not a repository the runtime opened');
+  await hold.call(repository, id);
+}
+
+/**
+ * The key an ORM and a transaction hold the read of a row's mentions under
+ * (#1348), which the main entry's route runs (rowfeature-routes.ts) whichever
+ * copy of the runtime opened them.
+ */
+const ORM_MENTIONS = Symbol.for('superschematic.orm.mentions');
+
+/**
+ * The people a row's documents mention and whether each may read it, for a
+ * caller who may edit the row: NotFoundError for one who does not see it,
+ * and AccessRefusedError for one who reads it and may not edit it. The
+ * answer says of others what they may read, so it is asked past the
+ * caller's own reach.
+ */
+async function mentionsFor(self: object, type: string, key: unknown): Promise<unknown> {
+  // In a transaction, which names the tenant row-level security holds the reads to.
+  return (self as { transaction<T>(fn: (tx: object) => Promise<T>): Promise<T> }).transaction(async tx => {
+    const repository = Object.values(tx).find((value): value is TableRepository => value instanceof TableRepository && value.def.name === type);
+    if (!repository) throw new Error(`mentions: the repositories hold no ${type}`);
+    await repository[REPOSITORY_EDITING](key);
+    return mentionsOf((tx as { asSystem(): object }).asSystem(), type, key);
+  });
+}
+
+/** The key a repository holds the check of who may edit a row under, which no table's member takes. */
+const REPOSITORY_EDITING = Symbol.for('superschematic.orm.repositoryEditing');
 
 /** The key an ORM in no transaction holds the query heldQuery runs under. */
 const ORM_HELD_QUERY = Symbol.for('superschematic.orm.heldQuery');
@@ -2677,19 +2839,31 @@ type Acting = string | undefined | typeof CALLER;
 const ALL = 'all';
 type Viewer = typeof CALLER | typeof ALL | AccessCaller;
 
-/** The viewer of a user's id, the anonymous one for none. */
-function viewerOf(id: string | null | undefined): Viewer {
-  return accessCallerOf(id === null || id === undefined || id === '' ? null : { subject: id });
+/**
+ * The viewer of a user's id, the anonymous one for none. An id says nothing
+ * of whether the user is a guest (#1360): the caller of the operation being
+ * run keeps what its request established, and any other is unmarked, held as
+ * a guest where there may be one. as(principal) names one that is known.
+ */
+function viewerOf(orm: OrmDefinition, id: string | null | undefined): Viewer {
+  if (id === null || id === undefined || id === '') return accessCallerOf(null);
+  const now = currentAccess();
+  if (now?.subject !== undefined && uuidValue(now.subject) === uuidValue(id)) {
+    return { ...accessCallerOf({ subject: id, ...(now.kind === 'link' ? { kind: now.kind } : {}), ...(now.guest ? { guest: true } : {}) }), ...(now.unmarked ? { unmarked: true } : {}) };
+  }
+  return { ...accessCallerOf({ subject: id }), unmarked: true, ...(marksGuests(orm.people) ? { guest: true } : {}) };
 }
 
 /**
  * The user acting resolves to now. A caller whose subject is no UUID, a
  * custom authenticator's, is no user an audit field can hold, so it binds
- * no one; as(principal) still refuses one.
+ * no one, and neither does a share link alone (#1360); as(principal) still
+ * refuses the first.
  */
 function actingUser(acting: Acting): string | undefined {
   if (acting !== CALLER) return acting;
-  const subject = currentCaller();
+  const caller = currentAccess();
+  const subject = caller?.kind === 'link' ? undefined : caller?.subject;
   return subject !== undefined && uuidValue(subject) !== undefined ? subject : undefined;
 }
 
@@ -2908,7 +3082,18 @@ class TableRepository implements PlainRepository<Values> {
   /** Whether the reads of the table keep to a caller now: an @audience table's, or any table's for a caller with grants (D156). */
   private get held(): boolean {
     const sees = this.sees;
-    return sees !== ALL && (this.def.audience !== undefined || sees.grants !== undefined);
+    return sees !== ALL && (this.def.audience !== undefined || sees.grants !== undefined || sees.kind === 'link');
+  }
+
+  /** Whether the caller is a share link alone (#1360), which writes no row whatever the lists say. */
+  private get linkAlone(): boolean {
+    const sees = this.sees;
+    return sees !== ALL && sees.kind === 'link';
+  }
+
+  /** Throws for a write a share link alone makes (#1360): everyone who holds the link is one caller, so nobody made it. */
+  private refuseLink(what: string): void {
+    if (this.linkAlone) throw new AccessRefusedError(`${this.def.name}: a share link ${what} no row; it takes a signed-in caller`);
   }
 
   /**
@@ -2916,11 +3101,14 @@ class TableRepository implements PlainRepository<Values> {
    * to what the caller sees (D156): an @audience table's audience
    * (audienceConditions), and for a party or an agent run, the rows one of
    * its grants reaches. None outside an operation, for the system actor,
-   * and on a table no audience holds for a caller with no grants.
+   * and on a table no audience holds for a caller with no grants. A share
+   * link alone sees no row of a table no link opens (#1360), one with no
+   * audience among them, and writes none.
    */
   private accessConditions(args: unknown[], offset: number, write: AudienceNeed): string[] {
     const sees = this.sees;
     if (sees === ALL) return [];
+    if (sees.kind === 'link' && (this.def.audience === undefined || neededLevel(this.def.audience, write)?.level === 'edit' || write === true)) return ['FALSE'];
     const out: string[] = [];
     let n = offset;
     if (this.def.audience) {
@@ -3074,6 +3262,44 @@ class TableRepository implements PlainRepository<Values> {
     throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
   }
 
+  /**
+   * Holds the caller to what changing whom the row whose key is id is shared
+   * with asks of it, with no change to make: requireReach's write of the row,
+   * then requireChange's owner or sharePermission. A share link's and an
+   * invitation's operations ask it first (#1360), a list of them and an edit
+   * link's create too, which write no list.
+   */
+  async [REPOSITORY_SHARING](id: unknown): Promise<void> {
+    this.refuseLink('shares');
+    await this.requireTenantReach(id, false);
+    await this.requireTenantReach(id, true);
+    const sharing = this.def.audience?.sharing;
+    if (this.sees === ALL || sharing === undefined || this.sharesAny(sharing, this.caller())) return;
+    if (await this.holdsValues(id, {}, [], sharing.owner)) return;
+    throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
+  }
+
+  /** Locks the row whose key is id, on Postgres (holdRow). */
+  async [REPOSITORY_HOLD](id: unknown): Promise<void> {
+    if (this.orm.dialect === 'sqlite') return;
+    const key = this.keyColumn();
+    const args: unknown[] = [this.encode(id, key, 'key')];
+    let text = `SELECT 1 FROM ${this.def.table} WHERE ${key.column} = ${fill(this.clauses.placeholder, 1)}`;
+    const tenant = this.resolveTenantForReadOrModify();
+    if (tenant) {
+      args.push(tenant.tenantId);
+      text += this.tenantAndSql(args.length);
+    }
+    await run(this.runner, `${text} FOR UPDATE`, args);
+  }
+
+  /** Holds the caller to seeing the row whose key is id, and to being one who may edit it (#1348). */
+  async [REPOSITORY_EDITING](id: unknown): Promise<void> {
+    this.refuseLink('asks whom the documents mention of');
+    await this.requireTenantReach(id, false);
+    await this.requireTenantReach(id, true);
+  }
+
   /** Whether caller holds the permission that lets it change whom any row is shared with. */
   private sharesAny(sharing: AudienceSharingDefinition, caller: CoreCaller): boolean {
     return sharing.permission !== undefined && callerHolds(caller, sharing.permission);
@@ -3085,7 +3311,7 @@ class TableRepository implements PlainRepository<Values> {
 
   /**
    * Whether the row whose key is id holds the value change gives each of
-   * the members named, or, with owner, is one whose owner's column names
+   * the members named, of which none are held, or, with owner, is one whose owner's column names
    * the caller. includeDeleted asks it of a deleted row too.
    */
   private async holdsValues(id: unknown, change: Values, members: readonly string[], owner?: string, includeDeleted = false): Promise<boolean> {
@@ -3110,7 +3336,7 @@ class TableRepository implements PlainRepository<Values> {
       args.push(this.encode(value, column, 'update'));
       same.push(this.orm.dialect === 'sqlite' ? `${column.qualified} IS ${fill(this.clauses.placeholder, args.length)}` : `${column.qualified} IS NOT DISTINCT FROM ${fill(this.clauses.placeholder, args.length)}`);
     }
-    let held = same.join(this.clauses.and);
+    let held = same.length === 0 ? 'FALSE' : same.join(this.clauses.and);
     const ids = owner !== undefined && sees !== ALL ? audienceIds(sees) : [];
     if (ids.length > 0) {
       const mine = ids.map(each => {
@@ -3715,8 +3941,9 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   private encode(value: unknown, column: TableColumn, what: string): unknown {
-    if (column.refuse && (what === 'create' || what === 'update')) {
-      const reasons = column.refuse(value);
+    if (what === 'create' || what === 'update') {
+      this.refuseMembersId(column, value);
+      const reasons = column.refuse?.(value) ?? [];
       if (reasons.length > 0) throw new InvalidValueError(this.def.name, column.name, reasons);
     }
     try {
@@ -3727,6 +3954,20 @@ class TableRepository implements PlainRepository<Values> {
       return encodeParam(value, column);
     } catch (error) {
       throw new Error(`orm: ${this.def.name}.${column.name}: ${what}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+
+  /**
+   * Throws for a write that names MEMBERS_PRINCIPAL in a list of the row's
+   * audience or as its owner (#1360): it would share the row with every
+   * member. The database's trigger refuses it too, behind this.
+   */
+  private refuseMembersId(column: TableColumn, value: unknown): void {
+    const audience = this.def.audience;
+    if (!audience?.members || !(audience.sharing?.fields.includes(column.name) || audience.sharing?.owner === column.qualified)) return;
+    const ids = isListUpdateValue(column, value) ? ((value as { readonly add?: unknown }).add ?? []) : value;
+    if (Array.isArray(ids) ? ids.some(isMembersPrincipal) : isMembersPrincipal(ids)) {
+      throw new InvalidValueError(this.def.name, column.name, [`the id ${MEMBERS_PRINCIPAL} stands for the members, and no row names it`]);
     }
   }
 
@@ -3929,6 +4170,8 @@ class TableRepository implements PlainRepository<Values> {
     for (const ref of this.def.referencedBy ?? []) {
       const probe = filter[ref.filter] as { exists?: boolean; includeDeleted?: boolean } | null | undefined;
       if (!probe) continue;
+      // Whether a row it may not see points here is not a link's to ask (#1360).
+      if (access && this.linkAlone) throw new AccessRefusedError(`${this.def.name}: a share link does not filter by ${ref.filter}`);
       let text = ref.probe;
       if (ref.live && !probe.includeDeleted) text += ref.live;
       conditions.push(fill(probe.exists ? c.exists : c.notExists, text));
@@ -4089,6 +4332,12 @@ class TableRepository implements PlainRepository<Values> {
         if (!rel) throw new Error(`orm: ${cur.def.name} has no to-one relation ${JSON.stringify(seg)} in orderBy ${JSON.stringify(o.field)}`);
         const fkCol = cur.column(rel.column);
         const target = cur.peer(rel.target);
+        // The order reads the target's rows whoever may see them, so it
+        // would tell a caller of outside something of one hidden from them.
+        const sees = target.sees;
+        if (sees !== ALL && (sees.kind === 'link' || (sees.guest && target.def.audience))) {
+          throw new AccessRefusedError(`${this.def.name}: a ${sees.kind === 'link' ? 'share link' : 'guest'} does not order by ${o.field}, which reads rows of ${target.def.name}`);
+        }
         path = path === '' ? seg : `${path}.${seg}`;
         let alias = aliases.get(path);
         if (!alias) {
@@ -4686,6 +4935,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async createOne(input: Values, options?: CreateOptions): Promise<Values> {
+    this.refuseLink('creates');
     // An import's rule first (#1044): a caller who may not give a row its
     // times learns nothing else of the create.
     const times = this.importColumns(options?.import);
@@ -4717,6 +4967,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async createMany(inputs: readonly Values[]): Promise<Values[]> {
+    this.refuseLink('creates');
     this.requireTenantForInsert();
     if (inputs.length === 0) return [];
     if (this.behaviors) {
@@ -4927,6 +5178,7 @@ class TableRepository implements PlainRepository<Values> {
       if (!(column.name in update)) continue;
       const value = update[column.name];
       if (value === undefined || !isListUpdateValue(column, value)) continue;
+      this.refuseMembersId(column, value);
       listOps.push(normalizeListOp(this.def.name, column, value));
       delete ordinary[column.name];
     }
@@ -5054,6 +5306,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   private async updateOneFenced(id: unknown, update: Values, options: WriteOptions = {}, expectedVersion?: number): Promise<Values> {
+    this.refuseLink('updates');
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       // A row the caller may not write is not there (D156), and neither is
@@ -5242,6 +5495,8 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async updateMany(filter: Values | null, update: Values): Promise<number> {
+    this.refuseLink('updates');
+    for (const column of this.def.columns) this.refuseMembersId(column, update[column.name]);
     this.resolveTenantForReadOrModify();
     const encrypted = this.setsEncrypted(update);
     if (encrypted) {
@@ -5295,6 +5550,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async upsertOneResult(input: Values, on: readonly string[], update: Values, options: UpsertOptions = {}): Promise<UpsertResult<Values>> {
+    this.refuseLink('upserts');
     this.requireTenantForInsert();
     this.refuseUpsert('upsertOne');
     this.refuseHeldUpsert('upsertOne');
@@ -5321,6 +5577,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async upsertMany(inputs: readonly Values[], on: readonly string[], update: readonly string[], options: UpsertManyOptions = {}): Promise<UpsertResult<Values>[]> {
+    this.refuseLink('upserts');
     this.requireTenantForInsert();
     this.refuseUpsert('upsertMany');
     this.refuseHeldUpsert('upsertMany');
@@ -6247,6 +6504,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   private async deleteOneFenced(id: unknown, options: WriteOptions = {}, expectedVersion?: number): Promise<void> {
+    this.refuseLink('deletes');
     const tenant = this.resolveTenantForReadOrModify();
     refuseExpectedFences(this.def.name, options.expectedFences, expectedVersion !== undefined ? 'deleteOneIfVersion' : 'deleteOne');
     return this.withTenantTransaction(async repo => {
@@ -6279,6 +6537,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async deleteMany(filter: Values | null): Promise<number> {
+    this.refuseLink('deletes');
     this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       const s = repo.def.statements;
@@ -6308,6 +6567,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   private async hardDeleteOneFenced(id: unknown, expectedVersion?: number): Promise<void> {
+    this.refuseLink('deletes');
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       await repo.requireReach(id, true);
@@ -6349,6 +6609,7 @@ class TableRepository implements PlainRepository<Values> {
    * NotFoundError, as deleteOne's of a row already deleted is.
    */
   async restore(id: unknown, patch: Values = {}, options: WriteOptions = {}): Promise<Values> {
+    this.refuseLink('restores');
     if (!this.def.softDelete || this.def.readOnly) {
       throw new Error(`orm: ${this.def.name} keeps no deleted rows of its own, so its repository has no restore`);
     }
@@ -6395,6 +6656,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async mergeInto(input: { readonly from: unknown; readonly into: unknown }): Promise<MergeResult> {
+    this.refuseLink('merges');
     this.resolveTenantForReadOrModify();
     const merge = this.def.merge;
     if (!merge) throw new Error(`orm: ${this.def.name} does not implement Mergeable, so its repository has no mergeInto (D147)`);
@@ -6626,7 +6888,7 @@ class TableRepository implements PlainRepository<Values> {
       const out: (Values | null)[] = new Array<Values | null>(keys.length).fill(null);
       if (keys.length === 0) return out;
       const keyCol = repo.keyColumn();
-      const accessHeld = repo.def.audience !== undefined && repo.accessConditions([], 0, false).length > 0;
+      const accessHeld = repo.linkAlone || (repo.def.audience !== undefined && repo.accessConditions([], 0, false).length > 0);
       const reachCache = new Map<string, boolean>();
       const reachable: { readonly idx: number; readonly encodedKey: unknown; readonly version: number }[] = [];
       for (let i = 0; i < keys.length; i++) {
@@ -6776,7 +7038,7 @@ class TableRepository implements PlainRepository<Values> {
     const tsDate = this.historyTimestamp(ts, 'listAsOfBy');
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
-      if (repo.def.audience !== undefined && repo.accessConditions([], 0, false).length > 0) {
+      if (repo.linkAlone || (repo.def.audience !== undefined && repo.accessConditions([], 0, false).length > 0)) {
         throw new Error(
           `orm: listAsOfBy(${relationField}) of ${repo.def.name}: the table's rows keep to the operation's caller (D156), and the history of rows by ${relationField} is read as the system actor alone so far (D180)`
         );
@@ -7010,6 +7272,7 @@ class TableRepository implements PlainRepository<Values> {
       if (!(column.name in update)) continue;
       const value = update[column.name];
       if (value === undefined || !isListUpdateValue(column, value)) continue;
+      this.refuseMembersId(column, value);
       const op = normalizeListOp(this.def.name, column, value);
       const rulesCol = rulesByCol.get(columnKey(column.column));
       const field = rulesCol?.field ?? column.field;
@@ -7351,12 +7614,17 @@ class TableRepository implements PlainRepository<Values> {
    * build gives it, else whether it writes.
    */
   private async operate(useId: string, operation: string, needs: AudienceNeed, key: unknown, params: unknown, options: RulesCallOptions = {}): Promise<unknown> {
+    // A link alone runs what needs read or comment, and holds it on the row
+    // (#1360); a table whose levels leave comment out asks edit for it.
+    if (this.linkAlone && (needs === true || (this.def.audience && neededLevel(this.def.audience, needs)?.level === 'edit'))) this.refuseLink(`runs ${operation}, which writes the row, on`);
     return this.onReachedRow(key, needs, async repo => {
       const caller = options.caller ?? repo.caller();
       await repo.requireProposal(useId, operation, key, params, caller);
       const host = repo.rulesHost();
       const action = { kind: 'operation' as const, key: repo.wireKey(key), useId, operation, params: params ?? {} };
       const command = { caller, now: Date.now(), action };
+      const mentions = repo.tellsMentions(useId, operation) ? repo.unheld() : undefined;
+      const mentioned = mentions && (await mentionedPeople(mentions, repo.def.name, key));
       try {
         const { changes, result } = await execute(host, repo.def.name, command, { ...repo.operationStamps(), preconditions: options.preconditions });
         // A row the operation made (Tree's copy, #1360) is one the caller's
@@ -7364,11 +7632,27 @@ class TableRepository implements PlainRepository<Values> {
         for (const row of changes.rows ?? []) {
           if (row.kind === 'create' && row.type === repo.def.name && row.key !== action.key) await repo.requireCreatedReach({ [repo.def.key]: row.key });
         }
+        // The writer hears which of the people the edit added may not read
+        // the row (#1348), whom nobody else tells.
+        const unread = mentions && mentioned && (await mentionsUnread(mentions, repo.def.name, key, mentioned));
+        if (unread !== undefined) return { ...(result as Values), mentionsUnread: unread };
         return result;
       } catch (error) {
         throw repo.notFound(error, key);
       }
     });
+  }
+
+  /** Whether an operation is one of Collaborative's that writes documents, on a table that tells the people they mention (#1348). */
+  private tellsMentions(useId: string, operation: string): boolean {
+    if (operation !== 'applyUpdate' && operation !== 'editDocument') return false;
+    return this.orm.share?.mentions?.[this.def.name] !== undefined && this.behaviors?.uses.find(use => use.id === useId)?.behavior === 'Collaborative';
+  }
+
+  /** The repositories of this one's transaction, past the caller's reach, for a read of the runtime's own. */
+  private unheld(): object {
+    const { types, sqlite, permissionsLookup, wakes } = this.runner;
+    return txOf(this.orm, { types, sqlite, permissionsLookup, wakes }, this.runner.queryable, this.acting, this.keys, this.rules, undefined, 0, ALL, this.boundTenant, this.systemBypass);
   }
 
   /**
@@ -7382,6 +7666,7 @@ class TableRepository implements PlainRepository<Values> {
     if (operation !== 'propose' || this.behaviors?.uses.find(use => use.id === useId)?.behavior !== 'Revisions') return;
     const patch = (params as { readonly patch?: unknown } | null | undefined)?.patch;
     if (patch === null || typeof patch !== 'object') return;
+    for (const column of this.def.columns) this.refuseMembersId(column, (patch as Values)[column.name]);
     try {
       await this.requireChange(key, patch as Values, caller);
     } catch (error) {
@@ -7423,6 +7708,7 @@ class TableRepository implements PlainRepository<Values> {
    * answer of no row.
    */
   private async operateTable(useId: string, operation: string, params: unknown, options: RulesTableCallOptions = {}): Promise<unknown> {
+    this.refuseLink(`runs ${operation}, an operation of the whole table, which it opens`);
     return this.atomically(async repo => {
       const result = await runTableOperation(repo.rulesHost(), repo.def.name, useId, operation, params, options.caller ?? repo.caller());
       const row = this.behaviors?.uses.find(use => use.id === useId)?.operations.find(op => op.name === operation)?.answersRow;
@@ -7514,6 +7800,7 @@ class TableRepository implements PlainRepository<Values> {
    * first.
    */
   async append(input: Values): Promise<Values> {
+    this.refuseLink('appends');
     const chain = this.def.auditChain;
     if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
     const scopeField = chain.scopeField;
@@ -7947,6 +8234,21 @@ function userOf(id: string | null | undefined): string | undefined {
 }
 
 /**
+ * The user a principal acts as: its subject, or no one for a share link
+ * alone, which is nobody (#1360). A subject that is no UUID is refused, as
+ * withUser refuses it: held as no one it would read every row of a table
+ * without an audience, where its callers take the refusal for reading none.
+ */
+function userActing(principal: Actor | null | undefined): string | undefined {
+  return principal?.kind === 'link' ? undefined : userOf(principal?.subject);
+}
+
+/** The user a route's caller acts as: userActing's, or no one for a subject that is no UUID, which no audit field can hold. */
+function userCalling(principal: Actor | null): string | undefined {
+  return principal && uuidValue(principal.subject) === undefined ? undefined : userActing(principal);
+}
+
+/**
  * The raw query of an ORM or a transaction over runner: a text and its
  * values, or a pg query config, its rows decoded as a table's repository,
  * acting as whom acting resolves to with the field keys, reads them when
@@ -7984,6 +8286,12 @@ function requireValidTenant(tenant: TenantContext): TenantContext {
   return tenant;
 }
 
+/** Whether viewer is, as the operation is run, a share link alone. */
+function linkViewer(viewer: Viewer): boolean {
+  const caller = viewer === CALLER ? currentAccess() : viewer;
+  return caller !== undefined && caller !== ALL && (caller as AccessCaller).kind === 'link';
+}
+
 function txOf<R>(
   orm: OrmDefinition,
   base: RunnerBase,
@@ -8003,14 +8311,21 @@ function txOf<R>(
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
     [ORM_NO_TRANSACTIONS]: runner.sqlite?.noTransactions,
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
+    [ORM_DEFINITION]: orm,
+    [ORM_ACTS_AS_LINK]: () => linkViewer(viewer),
+    [ORM_CALLED]: (principal: Actor | null) => txOf<R>(orm, base, client, userCalling(principal), keys, rules, behaviorCaller, depth, accessCallerOf(principal), boundTenant, systemBypass),
+    [ORM_VOUCHED]: (principal: Actor) => txOf<R>(orm, base, client, userCalling(principal), keys, rules, behaviorCaller, depth, ALL, boundTenant, systemBypass),
     [ORM_WAKES]: runner.wakes,
+    [ORM_MENTIONS](this: object, type: string, key: unknown) {
+      return mentionsFor(this, type, key);
+    },
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
     ...declaredQueries(orm, runner, viewer, boundTenant, systemBypass),
     get actingUser() {
       return actingUser(acting);
     },
-    withUser: (id: string | null | undefined) => txOf<R>(orm, base, client, userOf(id), keys, rules, behaviorCaller, depth, viewerOf(id), boundTenant, systemBypass),
-    as: (principal: Actor | null | undefined) => txOf<R>(orm, base, client, userOf(principal?.subject), keys, rules, behaviorCaller, depth, accessCallerOf(principal), boundTenant, systemBypass),
+    withUser: (id: string | null | undefined) => txOf<R>(orm, base, client, userOf(id), keys, rules, behaviorCaller, depth, viewerOf(orm, id), boundTenant, systemBypass),
+    as: (principal: Actor | null | undefined) => txOf<R>(orm, base, client, userActing(principal), keys, rules, behaviorCaller, depth, accessCallerOf(principal), boundTenant, systemBypass),
     asSystem: () => txOf<R>(orm, base, client, systemActorOf(orm).id, keys, rules, behaviorCaller, depth, ALL, boundTenant, true),
     inTenant: (tenant: TenantContext) => txOf<R>(orm, base, client, acting, keys, rules, behaviorCaller, depth, viewer, requireValidTenant(tenant), systemBypass),
     withBehaviorCaller: (caller: CoreCaller | null) => txOf<R>(orm, base, client, acting, keys, rules, caller ?? undefined, depth, viewer, boundTenant, systemBypass),
@@ -8051,7 +8366,21 @@ function txOf<R>(
  */
 function withRowFeatures<T extends object>(orm: OrmDefinition, viewer: Viewer, boundTenant: TenantContext | undefined, systemBypass: boolean, target: T): T {
   if (!orm.references && !orm.attachments) return target;
-  return Object.assign(target, rowFeatureMembers(rowFeatureHost(orm, viewer, boundTenant, systemBypass, target)));
+  const members = rowFeatureMembers(rowFeatureHost(orm, viewer, boundTenant, systemBypass, target));
+  if (members.references) refuseLinkWrites(members.references, ['add', 'remove'], 'references', viewer);
+  if (members.attachments) refuseLinkWrites(members.attachments, ['begin', 'complete', 'caption', 'detach', 'file', 'release', 'pending', 'processed'], 'files', viewer);
+  return Object.assign(target, members);
+}
+
+/** Has the writes of a row feature refuse a share link alone (#1360), as the repositories' do. */
+function refuseLinkWrites<T extends object>(feature: T, writes: readonly (keyof T & string)[], what: string, viewer: Viewer): void {
+  for (const name of writes) {
+    const write = feature[name] as unknown as (...args: unknown[]) => Promise<unknown>;
+    (feature as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+      if (linkViewer(viewer)) throw new AccessRefusedError(`a share link changes no ${what}`);
+      return write.apply(feature, args);
+    };
+  }
 }
 
 function rowFeatureHost(orm: OrmDefinition, viewer: Viewer, boundTenant: TenantContext | undefined, systemBypass: boolean, target: object): RowFeatureHost {
@@ -8104,7 +8433,7 @@ export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmR
     wake: { ...(opts.onBehaviorWake ? { hook: opts.onBehaviorWake } : {}), ...(schema !== undefined ? { schema } : {}) },
     ...(opts.onBehaviorSignals ? { signalHook: opts.onBehaviorSignals } : {}),
   };
-  return ormWith<R>(bound, orm, opened, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
+  return ormWith<R>(bound, orm, opened, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(orm, opts.user));
 }
 
 /** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name, what its formulas are settled with, and what its behavior queues and signals are reported with. */
@@ -8177,6 +8506,13 @@ function ormWith<R>(
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
     [ORM_NO_TRANSACTIONS]: pool.sqlite?.noTransactions,
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
+    [ORM_DEFINITION]: orm,
+    [ORM_ACTS_AS_LINK]: () => linkViewer(viewer),
+    [ORM_CALLED]: (principal: Actor | null) => ormWith<R>(pool, orm, runtime, userCalling(principal), keys, rules, behaviorCaller, accessCallerOf(principal), boundTenant, systemBypass),
+    [ORM_VOUCHED]: (principal: Actor) => ormWith<R>(pool, orm, runtime, userCalling(principal), keys, rules, behaviorCaller, ALL, boundTenant, systemBypass),
+    [ORM_MENTIONS](this: object, type: string, key: unknown) {
+      return mentionsFor(this, type, key);
+    },
     [ORM_HELD_QUERY]: async (text: string, values: readonly unknown[]) => {
       const local = tenantLocalConfig(orm, effectiveTenantOf(boundTenant, systemBypass));
       if (!local) return query(text, values);
@@ -8187,8 +8523,8 @@ function ormWith<R>(
     get actingUser() {
       return actingUser(acting);
     },
-    withUser: (id: string | null | undefined) => ormWith<R>(pool, orm, runtime, userOf(id), keys, rules, behaviorCaller, viewerOf(id), boundTenant, systemBypass),
-    as: (principal: Actor | null | undefined) => ormWith<R>(pool, orm, runtime, userOf(principal?.subject ?? null), keys, rules, behaviorCaller, accessCallerOf(principal), boundTenant, systemBypass),
+    withUser: (id: string | null | undefined) => ormWith<R>(pool, orm, runtime, userOf(id), keys, rules, behaviorCaller, viewerOf(orm, id), boundTenant, systemBypass),
+    as: (principal: Actor | null | undefined) => ormWith<R>(pool, orm, runtime, userActing(principal), keys, rules, behaviorCaller, accessCallerOf(principal), boundTenant, systemBypass),
     asSystem: () => ormWith<R>(pool, orm, runtime, systemActorOf(orm).id, keys, rules, behaviorCaller, ALL, boundTenant, true),
     inTenant: (tenant: TenantContext) => ormWith<R>(pool, orm, runtime, acting, keys, rules, behaviorCaller, viewer, requireValidTenant(tenant), systemBypass),
     withBehaviorCaller: (caller: CoreCaller | null) => ormWith<R>(pool, orm, runtime, acting, keys, rules, caller ?? undefined, viewer, boundTenant, systemBypass),

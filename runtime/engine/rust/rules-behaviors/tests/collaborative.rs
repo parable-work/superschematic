@@ -849,3 +849,145 @@ fn a_restores_patch_reaches_the_draft() {
     assert_eq!(doc.get_text("body").to_string(), "Again");
     assert_eq!(doc.get_text("title").to_string(), "Hello");
 }
+
+/// Somebody with the row open: their copy of the draft.
+struct Session {
+    doc: LoroDoc,
+    now: i64,
+}
+
+impl Session {
+    fn open(host: &mut Host, peer: u64) -> Self {
+        let draft = op(host, &bob(), 1_000, "n1", "readDraft", json!({}));
+        Session {
+            doc: decode_doc(draft["snapshot"].as_str().expect("a snapshot"), peer),
+            now: 1_000,
+        }
+    }
+
+    // hear runs a write another person makes and takes what it signals, as
+    // the generated client does.
+    fn hear(&mut self, host: &mut Host, action: Action) {
+        self.now += 10;
+        let changes = changed(host.run(&alice(), self.now, action));
+        let updates: Vec<&Value> = changes
+            .signals
+            .iter()
+            .filter(|signal| signal.name == "draftUpdate")
+            .map(|signal| &signal.data)
+            .collect();
+        let [update] = updates[..] else {
+            panic!("one update of the draft, not {updates:?}");
+        };
+        assert_eq!(update["committed"], json!(true));
+        let bytes = BASE64
+            .decode(update["update"].as_str().expect("bytes"))
+            .expect("base64");
+        let status = self.doc.import(&bytes).expect("it imports");
+        assert_eq!(status.pending, None, "an edit is missing");
+        assert_eq!(self.shown(), Value::Object(host.row("n1").own.clone()));
+    }
+
+    fn shown(&self) -> Value {
+        json!({
+            "title": self.doc.get_text("title").to_string(),
+            "body": self.doc.get_text("body").to_string(),
+            "meta": serde_json::to_value(self.doc.get_map("meta").get_deep_value()).unwrap(),
+            "tags": serde_json::to_value(self.doc.get_movable_list("tags").get_deep_value()).unwrap(),
+        })
+    }
+
+    // send makes an edit and sends it, which has to commit.
+    fn send(&mut self, host: &mut Host, edit: impl FnOnce(&LoroDoc)) {
+        self.now += 10;
+        let from = self.doc.oplog_vv();
+        edit(&self.doc);
+        self.doc.commit();
+        let update = self.doc.export(ExportMode::updates(&from)).unwrap();
+        let sent = op(
+            host,
+            &bob(),
+            self.now,
+            "n1",
+            "applyUpdate",
+            json!({ "update": BASE64.encode(update), "clientId": "bob" }),
+        );
+        assert_eq!(sent["committed"], json!(true), "{sent}");
+        assert_eq!(self.shown(), Value::Object(host.row("n1").own.clone()));
+    }
+}
+
+/// Whatever plain field an update or a restored revision writes, an open
+/// editor is told, or every edit they make after it waits for a change they
+/// never get (#1360).
+#[test]
+fn an_open_editor_gets_a_write_of_any_field_and_can_go_on() {
+    let first = json!({
+        "title": "Hello",
+        "body": "World",
+        "meta": { "author": "alice" },
+        "tags": ["a", "b"]
+    });
+    for patch in [
+        json!({ "title": "Renamed" }),
+        json!({ "body": "Rewritten" }),
+        json!({ "meta": { "author": "carol", "seen": { "by": ["dan"] } } }),
+        json!({ "tags": ["c"] }),
+        json!({ "title": "Renamed", "body": "", "meta": {}, "tags": [] }),
+    ] {
+        let spec = note_spec(json!({ "fields": ["title", "body", "meta", "tags"] }))
+            .with(UseSpec::on_type("Revisions", json!({})));
+        let mut host = Host::new(core(), spec);
+        changed(host.create(&alice(), "n1", first.clone()));
+        let mut open = Session::open(&mut host, 101);
+
+        let update = Action::Update {
+            key: "n1".into(),
+            patch: support::object(patch.clone()),
+            list_ops: Default::default(),
+        };
+        open.hear(&mut host, update);
+        open.send(&mut host, |doc| {
+            doc.get_text("title").insert(0, "My ").unwrap();
+            doc.get_movable_list("tags").push("mine").unwrap();
+        });
+
+        let restore = Action::Operation {
+            key: "n1".into(),
+            use_id: "Revisions".into(),
+            operation: "restoreRevision".into(),
+            params: json!({ "revision": 1 }),
+        };
+        open.hear(&mut host, restore);
+        assert_eq!(open.shown(), first, "{patch}");
+        open.send(&mut host, |doc| {
+            doc.get_text("body").insert(5, "!").unwrap();
+        });
+        assert_eq!(open.shown()["body"], json!("World!"), "{patch}");
+    }
+}
+
+/// A write of one field leaves the others' part of the draft as it is, so
+/// what somebody changes in a list or a map meanwhile is the one they saw.
+#[test]
+fn a_write_of_one_field_does_not_write_the_others_again() {
+    let spec = note_spec(json!({ "fields": ["title", "body", "meta", "tags"] }));
+    let mut host = Host::new(core(), spec);
+    let own = json!({ "title": "Hello", "body": "World", "meta": { "by": { "name": "al" } },
+        "tags": ["a", "b"] });
+    changed(host.create(&alice(), "n1", own));
+    let open = Session::open(&mut host, 101);
+    let from = open.doc.oplog_vv();
+    open.doc.get_movable_list("tags").delete(0, 1).unwrap();
+    let by = open.doc.get_by_str_path("meta/by").expect("by");
+    let by = by.into_container().expect("a container");
+    by.into_map().expect("a map").insert("name", "bo").unwrap();
+    open.doc.commit();
+    let update = open.doc.export(ExportMode::updates(&from)).unwrap();
+    changed(host.update_at(&alice(), 1_010, "n1", json!({ "title": "Renamed" })));
+    let sent = json!({ "update": BASE64.encode(update), "clientId": "bob" });
+    let sent = op(&mut host, &bob(), 1_020, "n1", "applyUpdate", sent);
+    assert_eq!(sent["values"]["tags"], json!(["b"]));
+    assert_eq!(sent["values"]["title"], json!("Renamed"));
+    assert_eq!(sent["values"]["meta"], json!({ "by": { "name": "bo" } }));
+}

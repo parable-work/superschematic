@@ -111,7 +111,7 @@ Validation errors follow a standardized format (see `validation_errors.md`):
 
 - **NoteRevisionsProposals** - On a table, one row per proposal on the row, keyed by its number: the merge patch, the note and the evidence it was proposed with, the revision it was made against, its state, and who settled it, when, why and the revision its approval made. A delete of the row deletes them.
 
-- **NoteRevisionsRevisions** - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. A revision is never changed or removed while the row exists; a delete of the row deletes them.
+- **NoteRevisionsRevisions** - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. Without fold and keep in the config, a revision's data never changes and it is not removed while the row exists; a delete of the row deletes them.
 
 - **Policy** - A policy whose every change is kept (D16, D103's step 4): revision 1 at
 its create and the next at each change of its own fields, and a change a
@@ -120,7 +120,7 @@ approval applies it through every rule an update meets.
 
 - **PolicyRevisionsProposals** - On a table, one row per proposal on the row, keyed by its number: the merge patch, the note and the evidence it was proposed with, the revision it was made against, its state, and who settled it, when, why and the revision its approval made. A delete of the row deletes them.
 
-- **PolicyRevisionsRevisions** - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. A revision is never changed or removed while the row exists; a delete of the row deletes them.
+- **PolicyRevisionsRevisions** - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. Without fold and keep in the config, a revision's data never changes and it is not removed while the row exists; a delete of the row deletes them.
 
 
 

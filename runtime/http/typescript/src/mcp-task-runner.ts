@@ -88,6 +88,7 @@ export function mcpTaskPrincipal(recorded: McpTaskCaller, current: Principal | n
     ...(recorded.actingFor !== undefined ? { actingFor: recorded.actingFor } : {}),
     ...(recorded.grants !== undefined ? { grants: recorded.grants } : {}),
     ...(recorded.teams !== undefined ? { teams: recorded.teams } : {}),
+    ...(recorded.guest ? { guest: true } : {}),
   };
   if (!current) return base;
   // A grant or a team reaches rows: keep of the current ones only those
@@ -95,7 +96,7 @@ export function mcpTaskPrincipal(recorded: McpTaskCaller, current: Principal | n
   const grants =
     current.grants === undefined ? recorded.grants : recorded.grants === undefined ? current.grants : current.grants.filter(g => recorded.grants!.some(r => r.id === g.id));
   const teams = current.teams === undefined ? recorded.teams : recorded.teams === undefined ? undefined : current.teams.filter(t => recorded.teams!.includes(t));
-  const { grants: _grants, teams: _teams, ...rest } = current;
+  const { grants: _grants, teams: _teams, links: _links, ...rest } = current;
   return {
     ...rest,
     subject: recorded.subject,
@@ -104,6 +105,8 @@ export function mcpTaskPrincipal(recorded: McpTaskCaller, current: Principal | n
     ...(current.actingFor === undefined && recorded.actingFor !== undefined ? { actingFor: recorded.actingFor } : {}),
     ...(grants !== undefined ? { grants } : {}),
     ...(teams !== undefined ? { teams } : {}),
+    // A guest of either time is one: the flag is added and never taken off (#1360).
+    ...(recorded.guest || current.guest ? { guest: true } : {}),
   };
 }
 

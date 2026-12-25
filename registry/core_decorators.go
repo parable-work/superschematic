@@ -171,6 +171,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// Per-record access: a table's audience, the table of grants and the
 	// access log (core_access.go, D156).
 	specs = append(specs, accessDecorators()...)
+	specs = append(specs, shareDecorators()...)
 
 	// Row-level multi-tenancy: the tenant table, its membership table, and
 	// per-table scoping markers (core_tenancy.go, #923).
@@ -428,6 +429,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// The active grants (#735), on a class with no members
 	// (core_access_grants_operations.go), which takes the same clause.
 	specs = append(specs, accessGrantsOperationsDecorator())
+	// A table's share links and invitations (#1360), each on a class with
+	// no members (core_share.go), which take the same clause but public.
+	specs = append(specs, shareOperationDecorators()...)
 	// Cross-store erasure routes (#926), on a class with no members
 	// (core_erasure.go), which takes the same clause.
 	specs = append(specs, erasureOperationsDecorator())

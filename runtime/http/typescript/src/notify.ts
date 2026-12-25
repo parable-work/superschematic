@@ -7,14 +7,15 @@ import { quietSecondsAt } from './quiet-hours.js';
 import { createReplyInterpreter, referenceInText } from './reply-interpreter.js';
 import type { AgentTool } from './agents.js';
 import { createLogger, type Logger } from './logger.js';
-import type { EventDefinition, PlainRepository } from './orm.js';
+import { ormTenantScope, type EventDefinition, type PlainRepository } from './orm.js';
 import type { ChannelAdapter, DeliveryState, InboundMessage, OutboundWake, PushPlatform, WakePriority, WebhookRequest } from './providers/channel.js';
 import type { Providers } from './providers/registry.js';
 import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
 import { revealed } from './secret.js';
 import { sha256Hex } from './sha256.js';
-import { teamsOf } from './teams.js';
+import { mentionedPeople, mentionsDefinitionOf, peopleWhoRead } from './mentions.js';
+import { isActiveMember, readerOf as personReader, withStanding } from './people.js';
 import { idKey, uuidValue } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
 
@@ -425,6 +426,14 @@ export interface Notifier {
   fromBehaviorEvent(tx: any, table: string, member: string, event: { readonly kind: string; readonly key: string; readonly payload?: unknown; readonly at?: number }): Promise<string>;
   /** Raises reference.cleared on the row that held a reference a target's delete cleared (D154), from the cleared queue's message. */
   cleared(tx: any, message: { readonly holderTable: string; readonly holderKey: string; readonly targetTable: string; readonly targetKey: string; readonly role: string }): Promise<string>;
+  /**
+   * Handles a message of a @mentions queue (#1348), whose id is id: tells each person the message names that the
+   * row's documents mention them, as the event <table>.mentioned (page.mentioned) with the writer as its payload's
+   * author and the person as its subjects. Someone the documents no longer mention, who is disabled or no active
+   * member of the tenant, or who may not read the row now is told nothing, then or later. A message handled twice
+   * tells each person once.
+   */
+  mentioned(message: MentionsMessage, id: string): Promise<void>;
   /** Handles a message of the dispatch queue: the @worker of the queue calls it. */
   handle(message: NoticeWork): Promise<void>;
   /**
@@ -480,6 +489,26 @@ export interface Notifier {
   readonly replyTool: AgentTool;
   /** An interpreting run that ended (createAgents calls it): a reply it did not act on ends refused, and its sender is told. */
   replyRunEnded(input: { readonly reply?: unknown; readonly outcome: string; readonly detail?: string | null }): Promise<void>;
+}
+
+/** A message of a @mentions queue (ir.MentionQueueFields): the row, the people a write added to those its documents mention, and who wrote it. */
+export interface MentionsMessage {
+  readonly rowTable: string;
+  readonly rowKey: string;
+  readonly people: readonly string[];
+  readonly writer?: string | null;
+}
+
+/** The id of the event that tells person of message, the same each time the message is handled: a UUID of version 8 made of a hash of the two. */
+function mentionEventId(message: string, person: string): string {
+  const hash = sha256Hex(`mentioned:${sameId(message)}:${sameId(person)}`);
+  const variant = ((parseInt(hash[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-${variant}${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+/** The kind of the event a mention in a row of type raises (ir.MentionEventKind): page.mentioned. */
+function mentionEventKind(type: string): string {
+  return `${type.slice(0, 1).toLowerCase()}${type.slice(1)}.mentioned`;
 }
 
 type Values = Record<string, unknown>;
@@ -881,7 +910,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
    */
   const raiseIn = async (tx: any, input: RaiseInput, undeclared = false): Promise<string> => {
     const event = await raisedEvent(tx, input, undeclared);
-    await enqueue(tx, options.dispatch, { step: 'route', event });
+    // The notifier's own message, whoever the event's caller is: a comment a share link posts tells its readers too (#1360).
+    await enqueue(sys(tx), options.dispatch, { step: 'route', event });
     return sameId(event.id);
   };
   const raise = (tx: any, input: RaiseInput): Promise<string> => raiseIn(tx, input);
@@ -936,41 +966,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
     return rolePermissions(grants.rows.map(grant => (grant.roleId === null || grant.roleId === undefined ? undefined : byId.get(idKey(grant.roleId)))));
   };
 
-  /** The principal a recipient reads as (D156): a user by its id (with its current teams/grants when declared), a party or an agent with its active grants. */
-  const hasTeamMembers = all.some(([, r]) => r.def.access === 'teamMembers' && Boolean(r.def.teams));
-  const hasAccessGrants = all.some(([, r]) => r.def.access === 'grants');
-  const readerOf = async (recipient: RecipientRef): Promise<Principal> => {
-    const db = sys(orm);
-    const rolesMember = rolesMemberOf(db);
-    let grants: GrantReach[] | undefined;
-    if (recipient.kind !== 'user' || hasAccessGrants) {
-      const held = await activeGrants(db, { holder: recipient.id, now: now() });
-      if (held.length > 0 || recipient.kind !== 'user') {
-        const byName = await rolesByName(rolesMember ? repo(db, rolesMember) : undefined, held.map(grant => grant.role));
-        grants = held.map(grant => ({
-          id: String(grant.id),
-          targetType: String(grant.targetType),
-          targetId: String(grant.targetId),
-          reaches: reachesOf(byName.get(String(grant.role))?.reaches as string[] | undefined),
-        }));
-      }
-    }
-    let teams: string[] | undefined;
-    if (recipient.kind === 'user' && hasTeamMembers) {
-      try {
-        teams = await teamsOf(orm, [recipient.id]);
-      } catch {
-        teams = [];
-      }
-    }
-    return {
-      subject: recipient.id,
-      kind: recipient.kind,
-      permissions: [],
-      ...(grants ? { grants } : {}),
-      ...(teams ? { teams } : {}),
-    };
-  };
+  /** The principal a recipient reads as (D156): a user with its current teams and grants, a party or an agent with its active grants. */
+  const readerOf = (recipient: RecipientRef): Promise<Principal> => personReader(orm, recipient, now());
 
   /** Whether principal reads the record (table, key) through its table's repository. */
   const readsAs = async (tx: any, principal: Principal, table: string, key: string): Promise<boolean> => {
@@ -989,6 +986,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
   /** Whether recipient reads the event's record, through its table's repository as the recipient. */
   const reads = async (tx: any, recipient: RecipientRef, event: RaisedEvent): Promise<boolean> => {
     if (event.table === undefined || event.key === undefined) return true;
+    // Whoever has left the tenant is told nothing, whatever list still names them (#1360).
+    if (recipient.kind === 'user' && !(await isActiveMember(orm, recipient.id))) return false;
     return readsAs(tx, await readerOf(recipient), event.table, event.key);
   };
 
@@ -1598,6 +1597,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     const row = await repo(sys(orm), parts.subscriptions).findOne({ id: { eq: id } });
     if (!row || !row.enabled) return;
     const recipient: RecipientRef = { kind: 'user', id: String(row.principal) };
+    if (!(await isActiveMember(orm, recipient.id))) return;
     const def = definitionOf(String(row.subjectTable));
     let lines: string[] = [];
     if (def) {
@@ -1620,6 +1620,13 @@ export function createNotifier(options: NotifierOptions): Notifier {
   };
 
   const handle = async (message: NoticeWork): Promise<void> => {
+    // In no tenant a step finds no route of a tenant's under row-level security,
+    // and would find every tenant's without it, and its event is lost (#923): it
+    // fails instead, and its queue keeps it.
+    const tenants = [parts.inbox, parts.deliveries, parts.routes].map(member => repo(orm, member).def).find(def => def.tenantScoped);
+    if (tenants && ormTenantScope(orm).tenant === undefined) {
+      throw new NotifierError(`the rows of ${tenants.name} are a tenant's, and the ${message.step} step names none; mark the @notifier("dispatch") queue @tenantScoped() as well`);
+    }
     switch (message.step) {
       case 'route':
         return route(message.event as RaisedEvent);
@@ -1938,7 +1945,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     // acknowledges and runs nothing else.
     const cap = identity.trust === 'entered' ? [] : trust.permissions;
     const held = await permissionsOf(recipient);
-    const principal: Principal = { subject: recipient.id, kind: recipient.kind === 'agent' ? 'agent' : recipient.kind, permissions: narrowedPermissions(held, cap) };
+    const principal = await withStanding(orm, { subject: recipient.id, kind: recipient.kind, permissions: narrowedPermissions(held, cap) });
 
     if (read.ack) {
       if (notice.state === 'acknowledged' || notice.state === 'done') return refuse('refused', `${notice.reference} is acknowledged already.`, { notice: notice.id });
@@ -1985,7 +1992,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     const undo = done.undo as { data?: unknown; previous?: string } | null;
     const held = await permissionsOf(recipient);
     const trust = await trustOf(input.channel);
-    const principal: Principal = { subject: recipient.id, kind: recipient.kind === 'agent' ? 'agent' : recipient.kind, permissions: narrowedPermissions(held, trust.permissions) };
+    const principal = await withStanding(orm, { subject: recipient.id, kind: recipient.kind, permissions: narrowedPermissions(held, trust.permissions) });
     const verb = String(done.verb);
     const action = verb === 'ack' ? undefined : actionOf(notice.eventKind, verb);
     if (!undo || (verb !== 'ack' && !action?.undo)) {
@@ -2221,6 +2228,20 @@ export function createNotifier(options: NotifierOptions): Notifier {
     },
     async cleared(tx, message) {
       return raiseIn(tx, { table: message.holderTable, key: message.holderKey, kind: 'reference.cleared', payload: { targetTable: message.targetTable, targetKey: message.targetKey, role: message.role } }, true);
+    },
+    async mentioned(message, id) {
+      const table = String(message.rowTable);
+      if (mentionsDefinitionOf(orm, table) === undefined) throw new NotifierError(`${table} is marked no @mentions`);
+      await orm.transaction(async (tx: any) => {
+        const still = new Set((await mentionedPeople(tx, table, message.rowKey)).map(sameId));
+        const people = (message.people ?? []).map(sameId).filter(person => still.has(person));
+        const readers = await peopleWhoRead(tx, table, message.rowKey, people, now());
+        for (const person of people) {
+          if (!readers.has(person)) continue;
+          const payload = { author: message.writer ? sameId(message.writer) : null, subjects: [person] };
+          await raiseIn(tx, { table, key: sameId(message.rowKey), kind: mentionEventKind(table), payload, id: mentionEventId(id, person) }, true);
+        }
+      });
     },
     handle,
     workerQueue,

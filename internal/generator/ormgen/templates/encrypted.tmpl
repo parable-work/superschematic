@@ -475,6 +475,11 @@ func open{{ .TypeName }}(keys *fieldcrypt.Keyring, row *types.{{ .TypeName }}{{ 
 // before the old one leaves it. A row a write changes between the read and
 // the reseal keeps the write's envelope (D85).
 func (r *{{ .Name }}) Reencrypt(ctx context.Context, batch int) (int, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return 0, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx, _, _, tenantErr := r.requireTenant(ctx, false)
 	if tenantErr != nil {

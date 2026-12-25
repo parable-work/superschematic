@@ -36,6 +36,10 @@ func applyAccessGrantsOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@accessGrantsOperations contradicts @rowFeatureOperations on the same class: a class takes one of them")
 	case set.TriageOperations != nil:
 		return fmt.Errorf("@accessGrantsOperations contradicts @triageOperations on the same class: a class takes one of them")
+	case set.ShareLinkOperations != nil:
+		return fmt.Errorf("@accessGrantsOperations contradicts @shareLinkOperations on the same class: a class takes one of them")
+	case set.InvitationOperations != nil:
+		return fmt.Errorf("@accessGrantsOperations contradicts @invitationOperations on the same class: a class takes one of them")
 	case set.UserSessions != nil:
 		return fmt.Errorf("@accessGrantsOperations contradicts @userSessions on the same class: a class takes one of them")
 	case set.UserAdministration != nil:

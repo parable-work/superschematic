@@ -102,6 +102,14 @@ DROP TRIGGER IF EXISTS {{ quote $search.TriggerName }} ON {{ $search.QuotedTable
 DROP FUNCTION IF EXISTS {{ quote $search.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .MentionsTriggers }}
+
+-- Drop the triggers and functions that keep whom documents mention
+{{- range $mentions := .MentionsTriggers }}
+DROP TRIGGER IF EXISTS {{ quote $mentions.TriggerName }} ON {{ $mentions.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $mentions.FunctionName }}();
+{{- end }}
+{{- end }}
 {{- if .ReferencesDocuments }}
 
 -- Drop the triggers and functions that keep documents' references

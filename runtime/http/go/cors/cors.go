@@ -24,7 +24,7 @@ import (
 // Authorization among them, the key of an @idempotent operation (D140)
 // and the client's name and version (D143). A service credential never
 // travels from a browser, so Service-Authorization is not one.
-var AllowedHeaders = []string{"Accept", "Authorization", "Content-Type", "Idempotency-Key", "X-Client-Version"}
+var AllowedHeaders = []string{"Accept", "Authorization", "Content-Type", "Idempotency-Key", "Share-Link", "X-Client-Version"}
 
 // ExposedHeaders are the answer headers a site's script may read beyond
 // those a browser always shows it: Idempotent-Replay, which says an

@@ -507,6 +507,13 @@ type APIOutput struct {
 	// mounts them on its handlers and implements none of them. Nil in the
 	// output Generate returns.
 	AccessGrantEndpoints []EndpointInfo
+
+	// ShareEndpoints are the operations of the API's @shareLinkOperations
+	// and @invitationOperations sets (#1360), which shares.go serves through
+	// Sharing() of the ORM of the API's database: ImplementedOutput moves
+	// them here from Endpoints. Nil in the output Generate returns.
+	ShareEndpoints []EndpointInfo
+
 	// ErasureEndpoints are the operations of the API's @erasureOperations sets (#926).
 	ErasureEndpoints []EndpointInfo
 	// Erasure is what the erasure service those routes run through is built
@@ -749,10 +756,10 @@ func (o *APIOutput) TypesModuleReplaces() []string {
 // TableEndpoints, in Generate's order (by path, then method). Without the
 // last three they are Endpoints.
 func (o *APIOutput) RoutedEndpoints() []EndpointInfo {
-	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 && len(o.ImporterEndpoints) == 0 {
+	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.ShareEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 && len(o.ImporterEndpoints) == 0 {
 		return o.Endpoints
 	}
-	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.RepeatedEndpoints, o.ImporterEndpoints)
+	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.ShareEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.RepeatedEndpoints, o.ImporterEndpoints)
 }
 
 // ManualEndpoints are the @manualRouteRegistration endpoints among
@@ -1342,6 +1349,14 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	// The active grants are read through ActiveGrants of the ORM of the
 	// API's database (#735), which Deps holds too.
 	if db := accessGrantsDatabase(output.Endpoints); db != "" {
+		if output.Deps.Database == "" {
+			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
+		}
+		output.setTableDeps()
+	}
+	// The links and invitations of a table are made through Sharing() of the
+	// ORM of the API's database (#1360), which Deps holds too.
+	if db := shareDatabase(output.Endpoints); db != "" {
 		if output.Deps.Database == "" {
 			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
 		}

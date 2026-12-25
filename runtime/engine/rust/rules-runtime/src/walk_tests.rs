@@ -16,9 +16,10 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Along, AlongOf, AlongRow, Behavior, Change, ConfigError, ConfigTarget, Cursor, Cx, Declaration,
-    Hook, KeyedRow, Walk,
+    Hook, KeyedRow, TableDecl, Walk,
 };
 use superschematic_rules_handler::values::base62;
+use superschematic_rules_handler::{StoreAnswer, StoreRead};
 
 use super::*;
 
@@ -53,7 +54,7 @@ impl Behavior for Nest {
     fn declaration(&self) -> Declaration {
         Declaration::new("Nest")
             .field("takenWith")
-            .table("notes")
+            .sub_table(TableDecl::new("notes", "name", ["body"]))
             .arms_deadlines()
             .hears_changes()
             .purges("purge")
@@ -147,7 +148,8 @@ fn declarations() -> Declarations {
     let nest = json!({
         "name": "Nest", "description": "A tree of rows.",
         "fields": [{"name": "takenWith", "type": "string", "optional": true}],
-        "tables": [{"name": "notes", "key": "name", "fields": [{"name": "name", "type": "string"}]}],
+        "tables": [{"name": "notes", "key": "name", "fields": [
+            {"name": "name", "type": "string"}, {"name": "body", "type": "string", "optional": true}]}],
         "operations": [
             {"name": "note", "writes": true, "paramsSchema": {"type": "object"}},
             {"name": "see", "paramsSchema": {"type": "object"}}
@@ -241,7 +243,8 @@ fn record(page: u64) -> Record {
             "fields": [{"name": "takenWith", "field": "nestTakenWith", "column": "nest_taken_with", "type": "string"}],
             "operations": [{"name": "note", "writes": true}, {"name": "see", "writes": false}],
             "tables": [{"name": "notes", "table": "page_nest_notes", "row": "page_id",
-                "key": {"name": "name", "field": "name", "column": "name", "type": "string"}, "fields": []}]
+                "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                "fields": [{"name": "body", "field": "body", "column": "body", "type": "string"}]}]
         }],
         "deadlines": queue("PageDeadline", "page_deadline_queue", &["row_key", "use_id", "name", "at", "payload"]),
         "changes": queue("PageChange", "page_change_queue", &["row_key", "write", "at", "before", "after"]),
@@ -304,7 +307,7 @@ fn ddl(postgres: bool) -> Vec<String> {
             "CREATE TABLE page (id {uuid} NOT NULL PRIMARY KEY, {}, nest_taken_with TEXT, _version BIGINT DEFAULT 1 NOT NULL)",
             own.join(", ")
         ),
-        format!("CREATE TABLE page_nest_notes (page_id {uuid} NOT NULL, name TEXT NOT NULL, PRIMARY KEY (page_id, name))"),
+        format!("CREATE TABLE page_nest_notes (page_id {uuid} NOT NULL, name TEXT NOT NULL, body TEXT, PRIMARY KEY (page_id, name))"),
         queue(
             "page_deadline_queue",
             &format!("use_id TEXT NOT NULL, name TEXT NOT NULL, at BIGINT NOT NULL, payload {json_type}"),
@@ -867,5 +870,69 @@ fn the_routes_and_the_tools_restore_and_list_what_a_delete_kept() {
 
         let tools = pages.ok(json!({"kind": "tools"})).to_string();
         assert!(tools.contains("page_restore_deleted"), "{tools}");
+    });
+}
+
+/// A page of a sub-table (#1360) is read in the key's code-point order
+/// either way, past a key and cut at a limit in SQL, with no column it
+/// leaves out; a test of a condition the store does not know leaves the
+/// limit out with it, for the core to test.
+#[test]
+fn a_page_of_a_sub_table_reads_the_rows_it_asks_for() {
+    on_both("sub_row_page", 2, |pages| {
+        pages.create(1, None).expect("created");
+        pages.create(2, None).expect("created");
+        for (page, name, body) in [
+            (1, "a", "'one'"),
+            (1, "B", "NULL"),
+            (1, "c", "'three'"),
+            (1, "Z", "'four'"),
+            (1, "é", "NULL"),
+            (2, "b", "'another row'"),
+        ] {
+            let page = column(page);
+            pages.exec(
+                &format!(
+                    "INSERT INTO page_nest_notes (page_id, name, body) VALUES ('{page}', '{name}', {body})"
+                ),
+                &[],
+            );
+        }
+        let mut read = |page: Value| {
+            let mut read = json!({"kind": "subRows", "type": "Page", "id": id(1),
+                "useId": "Nest", "table": "notes"});
+            for (member, value) in page.as_object().expect("a page") {
+                read[member] = value.clone();
+            }
+            let read: StoreRead = serde_json::from_value(read).expect("a read");
+            pages.runtime.store.begin().expect("begun");
+            let answer = pages.runtime.store.read(&read).expect("read");
+            pages.runtime.store.rollback().expect("rolled back");
+            match answer {
+                StoreAnswer::SubRows(rows) => rows,
+                other => panic!("{other:?}"),
+            }
+        };
+        for (page, want) in [
+            (json!({}), "BZacé"),
+            (json!({"descending": true, "limit": 2}), "éc"),
+            (json!({"after": "Z", "limit": 2}), "ac"),
+            (json!({"after": "Z", "descending": true}), "B"),
+            (
+                json!({"where": {"body": {"isNull": false}}, "limit": 2}),
+                "Za",
+            ),
+            (json!({"where": {"name": {"eq": "c"}}, "limit": 1}), "c"),
+            // Tests the store leaves to the core.
+            (
+                json!({"where": {"body": {"eq": "one"}}, "after": "Z", "limit": 1}),
+                "acé",
+            ),
+        ] {
+            let keys: Vec<_> = read(page.clone()).into_iter().map(|row| row.key).collect();
+            assert_eq!(keys.join(""), want, "{page}");
+        }
+        let bare = read(json!({"after": "Z", "limit": 1, "without": ["body"]}));
+        assert_eq!(json!(bare), json!([{"key": "a", "values": {}}]));
     });
 }

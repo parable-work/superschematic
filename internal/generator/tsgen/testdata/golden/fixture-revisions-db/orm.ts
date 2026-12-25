@@ -109,24 +109,57 @@ export interface NoteRelations {
 export interface NoteUses {
   /** The operations of Revisions, which Note implements. */
   readonly revisions: UseOperations<{
-    /** Lists the instance's revisions, oldest first, one page at a time. */
+    /** Lists the instance's revisions, oldest first or with newest the newest first, one page at a time. */
     listRevisions: {
-      params: { cursor?: string; limit?: number };
+      params: {
+        cursor?: string;
+        data?: boolean;
+        limit?: number;
+        named?: boolean;
+        newest?: boolean;
+      };
       result: {
         items: Array<{
           createdAt: number;
           createdBy: string;
-          data: unknown;
+          data?: unknown;
+          editors?: string[];
+          name?: string;
+          namedAt?: number;
+          namedBy?: string;
           proposal?: number;
+          restoredFrom?: number;
           revision: number;
+          updatedAt?: number;
         }>;
         next: string | null;
       };
     };
-    /** Reads one of the instance's revisions by its number: the own fields as that change left them. A number the instance has not reached is not_found. */
+    /** Reads one of the instance's revisions by its number: the own fields as that change left them. A number the instance has not reached is not_found, and so is a revision deleted since. */
     getRevision: {
       params: { revision: number };
       result: unknown;
+    };
+    /** Names one of the instance's revisions, or takes its name away. A named revision takes no more changes and is never deleted while it has its name. */
+    nameRevision: {
+      params: { name: string | null; revision: number };
+      result: {
+        createdAt: number;
+        createdBy: string;
+        editors?: string[];
+        name?: string;
+        namedAt?: number;
+        namedBy?: string;
+        proposal?: number;
+        restoredFrom?: number;
+        revision: number;
+        updatedAt?: number;
+      };
+    };
+    /** Puts back the own fields one of the instance's revisions holds, as an update whose checks run, and records a revision of its own. Who may read the instance and where it sits stay as they are. A field the revision has no value of is cleared where it may be. */
+    restoreRevision: {
+      params: { fields?: string[]; revision: number };
+      result: { fields: string[]; restored: boolean; revision: number };
     };
     /** Proposes a change to the instance's own fields as a JSON merge patch, for a reviewer to approve or reject. The patch must change the instance and leave it valid; nothing changes until a reviewer approves it. */
     propose: {
@@ -350,24 +383,57 @@ export interface PolicyRelations {
 export interface PolicyUses {
   /** The operations of Revisions, which Policy implements. */
   readonly revisions: UseOperations<{
-    /** Lists the instance's revisions, oldest first, one page at a time. */
+    /** Lists the instance's revisions, oldest first or with newest the newest first, one page at a time. */
     listRevisions: {
-      params: { cursor?: string; limit?: number };
+      params: {
+        cursor?: string;
+        data?: boolean;
+        limit?: number;
+        named?: boolean;
+        newest?: boolean;
+      };
       result: {
         items: Array<{
           createdAt: number;
           createdBy: string;
-          data: unknown;
+          data?: unknown;
+          editors?: string[];
+          name?: string;
+          namedAt?: number;
+          namedBy?: string;
           proposal?: number;
+          restoredFrom?: number;
           revision: number;
+          updatedAt?: number;
         }>;
         next: string | null;
       };
     };
-    /** Reads one of the instance's revisions by its number: the own fields as that change left them. A number the instance has not reached is not_found. */
+    /** Reads one of the instance's revisions by its number: the own fields as that change left them. A number the instance has not reached is not_found, and so is a revision deleted since. */
     getRevision: {
       params: { revision: number };
       result: unknown;
+    };
+    /** Names one of the instance's revisions, or takes its name away. A named revision takes no more changes and is never deleted while it has its name. */
+    nameRevision: {
+      params: { name: string | null; revision: number };
+      result: {
+        createdAt: number;
+        createdBy: string;
+        editors?: string[];
+        name?: string;
+        namedAt?: number;
+        namedBy?: string;
+        proposal?: number;
+        restoredFrom?: number;
+        revision: number;
+        updatedAt?: number;
+      };
+    };
+    /** Puts back the own fields one of the instance's revisions holds, as an update whose checks run, and records a revision of its own. Who may read the instance and where it sits stay as they are. A field the revision has no value of is cleared where it may be. */
+    restoreRevision: {
+      params: { fields?: string[]; revision: number };
+      result: { fields: string[]; restored: boolean; revision: number };
     };
     /** Proposes a change to the instance's own fields as a JSON merge patch, for a reviewer to approve or reject. The patch must change the instance and leave it valid; nothing changes until a reviewer approves it. */
     propose: {
@@ -582,6 +648,14 @@ export const fixtureRevisionsDbRules: RulesLayout = {
               "writes": false
             },
             {
+              "name": "nameRevision",
+              "writes": true
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true
+            },
+            {
               "name": "propose",
               "writes": true
             },
@@ -633,6 +707,50 @@ export const fixtureRevisionsDbRules: RulesLayout = {
                   "name": "proposal",
                   "field": "proposal",
                   "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
                   "type": "Generic.Int64"
                 }
               ]
@@ -735,7 +853,8 @@ export const fixtureRevisionsDbRules: RulesLayout = {
         "fields": [
           {
             "name": "text",
-            "type": "string"
+            "type": "string",
+            "required": true
           }
         ]
       }
@@ -782,6 +901,14 @@ export const fixtureRevisionsDbRules: RulesLayout = {
             {
               "name": "getRevision",
               "writes": false
+            },
+            {
+              "name": "nameRevision",
+              "writes": true
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true
             },
             {
               "name": "propose",
@@ -835,6 +962,50 @@ export const fixtureRevisionsDbRules: RulesLayout = {
                   "name": "proposal",
                   "field": "proposal",
                   "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
                   "type": "Generic.Int64"
                 }
               ]
@@ -942,7 +1113,8 @@ export const fixtureRevisionsDbRules: RulesLayout = {
         "fields": [
           {
             "name": "title",
-            "type": "string"
+            "type": "string",
+            "required": true
           },
           {
             "name": "body",

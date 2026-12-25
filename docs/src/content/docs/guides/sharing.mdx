@@ -1,0 +1,366 @@
+---
+title: Share a page with a link, a guest or everyone
+description: Say whom each row is for, open one to whoever has a link, invite somebody by their address, publish it to anyone, and tell the people a document mentions.
+sidebar:
+  order: 5.77
+---
+
+import Snippet from '../../../components/Snippet.astro';
+
+Somebody writes a page. They show it to a colleague, send a link to a client
+who has no account, and later put it on the web. Each of those is the page's
+[`@audience`](/superschematic/guides/api-routes/#a-tables-audience), and the
+generated server keeps every read and write to it.
+
+The code here is from
+[`examples/linked-pages`](https://github.com/parable-work/superschematic/tree/main/examples/linked-pages),
+the wiki of [Build linked, collaborative pages](/superschematic/guides/linked-pages/).
+The example has no invitations, so those snippets stand by themselves.
+
+## Declare it
+
+<Snippet example="linked-pages" file="schemas/services/wiki-db/src/wiki.schema.ts" from="@audience<Page>" to="@audience<Page>" />
+
+- `levels` tells who may read a page from who may comment on it and who may
+  edit it ([Read, comment, edit](/superschematic/guides/api-routes/#read-comment-edit)).
+  Everything on this page needs it.
+- `public: true` lets a page be for anyone, signed in or not.
+- `links` names the table of share links. With it, a page that inherits its
+  audience may also name people and links of its own.
+- `inheritFrom` gives a page inside another the audience of that one. Both
+  tables of an `inheritFrom` must agree on `public` and `links`.
+
+The people, the links and what the notifier keeps are classes beside it. You
+leave most of them empty, and the build fills their fields:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-db/src/people.schema.ts" from="// Who uses the wiki." to="export abstract class PageMentions {}" />
+
+If your table has rows already, read
+[Public rows and share links](/superschematic/reference/migrations/#public-rows-and-share-links)
+before you turn on `public` or `links`. It changes who may read the rows you
+have.
+
+## Say whom a page is for
+
+| `audience` | Who may read it |
+| --- | --- |
+| `private` | its owner, and nobody else. The lists and the links have no effect |
+| `named` | its owner, and the people, teams and links on its lists |
+| `inherit` | whoever its parent is for, and whom its own lists name. With no parent, its owner and its own lists |
+| `everyone` | everybody who signs in and is no guest, and whom its lists name. With tenants, that is everybody of the tenant |
+| `public` | anyone, with nobody signed in too |
+
+The owner is `createdBy`, unless `owner` names another field. The owner holds
+every level.
+
+Each level has a list: `audienceNamed` for `read`, `audienceComment` and
+`audienceEdit`. A person on a list has that level and the ones before it.
+`audienceEveryone` says how far everybody may go on an `everyone` or a
+`public` page: `read`, `comment` or `edit`. On a public page that is
+everybody who signs in and is no guest. A visitor with no sign-in only reads.
+
+The owner changes these with an ordinary update. So may somebody who edits the
+page and holds the audience's `sharePermission`. The wiki names no such
+permission, so only a page's writer shares it:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// Whom a page is for, which its writer alone asks and says." to="sharePage(id" />
+
+The row rule `by: ["createdBy"]` keeps the lists from the page's readers. They
+say who else reads the page, which is not a reader's business.
+
+## Make a link
+
+A class with no members serves a table's links:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" symbol="PageSharing" />
+
+| Operation | Route | For |
+| --- | --- | --- |
+| `create` | `POST /api/page/{id}/links`, `{ level, endsAt? }` | whoever may share the page |
+| `list` | `GET /api/page/{id}/links` | whoever may share the page |
+| `revoke` | `POST /api/page/{id}/links/{link}/revoke` | whoever may share the page |
+| `accept` | `POST /api/page/links/accept`, `{ token }` | a person who is signed in |
+
+`create` answers the link and its token. The token is in no other answer: the
+database keeps only its SHA-256. Show it once.
+
+<Snippet example="linked-pages" file="web/src/share.ts" from="/** Makes a link, which opens" to="this.options.place.querySelector" />
+
+The wiki puts the token after the `#` of an address. A browser sends that part
+to no server, so the token is in no server's log. The page reads it and takes
+it out of the address bar. Whoever has the token has the link.
+
+A link has a level:
+
+- **`read` and `comment`.** `create` puts the link's id on the page's list of
+  that level. The link opens the page while the id is there and the link has
+  not ended.
+- **`edit`.** The link opens nothing by itself. A person signs in and accepts
+  it, and then they are on `audienceEdit` themselves.
+
+A link opens its page and the pages that inherit from it.
+
+## Open a page with a link
+
+A request carries the token in the header `Share-Link`. Every SDK has a
+setting for it: `shareLink` in TypeScript, `share_link` in Python and Rust, and
+`SDKConfig.ShareLink` in Go.
+
+<Snippet example="linked-pages" file="web/src/visit.ts" symbol="openLink" />
+
+| The request | Answer |
+| --- | --- |
+| a `read` or `comment` link, nobody signed in | what the link opens, and no more |
+| a `read` or `comment` link, and a person signed in | what the person may see, and what the link opens |
+| an `edit` link, nobody signed in | `401`, code `sign_in_required` |
+| a link that ended, was revoked, or that nobody made | `403`, code `link_ended`, for a person who is signed in too |
+| a link, and a credential that is refused | the credential's own `401` |
+
+### What a link alone reaches
+
+With nobody signed in, everybody who has a link is one caller. So a link
+reaches what reads the page, and what adds a comment to it:
+
+- the reads, lists and exports of `@tableOperation` over the table
+- `Comments`: reading messages, `post` and `react`
+- `Collaborative`: `draft`, `listHistory`, `readDocument` and `readDraft`
+- `Revisions`: `getRevision`, `listProposals` and `listRevisions`
+- `Tree`: `ancestors` and `subtree`
+- a row's `references`, `backlinks`, `attachments` and `download`
+- batches, exports and subscriptions of these
+
+Everything else answers `401`: each write of a row, editing or deleting a
+comment, a list of deleted rows, an operation with a permission or with a row
+rule's `by`, and each route the runtime serves beside the API, such as search
+and the inbox.
+
+An operation you write yourself is closed to links until you mark it
+`@linkAccess()`. The wiki has one, which tells a visitor which page their link
+opens and how far:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// Code of the wiki's own that a link may reach" to="openedLink(): OpenedLink {" />
+
+The mark opens the route. The repositories still hold the caller to the rows
+the link opens, and let a link alone write no row.
+
+The author of a comment that a link alone adds is the link's id. The wiki shows
+"Someone with a link".
+
+### Accept a link to edit
+
+`accept` puts the person who calls it on the page's `audienceEdit`. Accepting
+twice changes nothing. Accepting a `read` or a `comment` link changes nothing
+either: it answers which page the link opens.
+
+- Only a person accepts. An agent run or an outside party gets `403`.
+- Revoking the link later does not take away whoever accepted it. Take them
+  off the list.
+- With tenants, somebody who is no member of the tenant cannot accept, since
+  the membership check refuses them first. [Invite them](#invite-somebody).
+
+## Publish a page
+
+Set the audience to `public`. A route with `@publicRoute` then answers the page
+to anybody:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" symbol="Site" />
+
+The same route answers a page that a `Share-Link` opens, which is how the wiki
+draws both. A page that is not public is a `404` there. The pages inside a
+public page are public while they inherit.
+
+On a route that needs a caller, a visitor with no credential gets `401` for a
+public page too.
+
+## Guests
+
+A guest is somebody from outside with an account. A guest reads the pages that
+name them, and the public ones. They do not read a page because it is for
+everyone.
+
+**Without tenants**, a field of the `User` table says who is a guest, and the
+trait names it: `User<{ login: "email"; name: "name"; guest: "guest" }>`.
+
+**With tenants**, the membership says it, so one person may be a guest of one
+tenant and a full member of another:
+
+```ts
+@tenantMembers({ guests: true })
+export abstract class Member {}
+```
+
+The build adds `guest`, false unless a write sets it. The flag is read again on
+each request, so a change holds from the next one.
+
+- The identity runtime marks a guest in the three languages.
+- With an authenticator of your own, a Go server still reads the flag from the
+  database. In TypeScript and Rust your authenticator is not told who is a
+  guest, and sets it: `guest: true` on the principal in TypeScript, and
+  `Principal::as_guest()` in Rust.
+- An agent run for a guest is a guest.
+- `guest` is about rows, not routes. A guest may call each operation whose
+  permissions they hold, and make a page of their own.
+- A table with no `@audience` is open to a guest as it is to anybody. Give each
+  table that holds what a guest must not see an `@audience`. On one without
+  `public` and `links`, too, a row for everyone is hidden from a guest.
+
+## Invite somebody
+
+An invitation names an email address. The person need not have an account.
+
+```ts
+// wiki-db
+@invitations()
+export abstract class Invitation {}
+
+// wiki-api
+@invitationOperations(Page)
+@auth
+export abstract class PageInvitations {}
+```
+
+It needs a `User` table whose login is a `Contact.Email`. Beside
+`@tenantMembers` it needs `guests: true`.
+
+| Operation | Route |
+| --- | --- |
+| `invite` | `POST /api/page/{id}/invitations`, `{ email, level, endsAt? }` |
+| `list` | `GET /api/page/{id}/invitations` |
+| `revoke` | `POST /api/page/{id}/invitations/{invitation}/revoke` |
+
+They are for whoever may share the page. The answer to `invite` does not say
+whether the address has an account. Inviting an address again changes the open
+invitation. An invitation that was accepted cannot be revoked (`409`): take the
+person off the page's list.
+
+The build sends no mail. Tell the person yourself. They need no token, only to
+sign in with that address.
+
+### When an invitation is claimed
+
+A person claims the open invitations of their address once it is confirmed:
+
+- at a sign-in through an outside issuer
+  ([OpenID Connect sign-in](/superschematic/guides/oidc/#keep-the-users-in-your-database)),
+  when the token's `email_verified` is `true` and the address is the login's
+- at any other sign-in of a user whose login's address is `verified`
+  ([Confirm a login's email address](/superschematic/guides/users-and-sessions/#confirm-a-logins-email-address))
+- when they confirm the address with the code
+- when they ask for something in a tenant they are no member of, before the
+  `403`, for that tenant's invitations
+
+An address that nobody confirmed claims nothing, and no answer says that an
+invitation waits.
+
+Claiming puts the person on the page's list of the invitation's level. With
+tenants, somebody who is no member joins the tenant as a guest. A member stays
+what they are. A membership that ended is not brought back. Without tenants, a
+user whom an outside issuer's first sign-in creates is a guest when an
+invitation waits for them.
+
+One sign-in claims at most 200 invitations, and the next sign-in the rest.
+
+When your own code verifies the address, claim there:
+`identity.claimInvitations(userId, address)` in TypeScript,
+`Service.ClaimInvitations(ctx, userID, address)` in Go and
+`Service::claim_invitations(user_id, address)` in Rust. A
+[Google sign-in that keeps the built-in sessions](/superschematic/guides/oidc/#sign-in-with-google-and-keep-the-built-in-sessions)
+is such a place, unless the login's address is `verified` already. Whoever you
+pass gets everything shared with that address, so pass only one the person has
+proven to hold.
+
+## Tell the people a page mentions
+
+A `mention` in a document names a row. `@mentions` says which table's rows are
+people:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-db/src/wiki.schema.ts" from="@mentions<Page>" to="@mentions<Page>" />
+
+The table declares `createdBy` and `updatedBy`, and the schema the notifier's
+classes ([Notifications](/superschematic/guides/notifications/#declare-the-notifiers-tables)).
+Each write that mentions somebody new puts one message on the queue. Its worker
+raises the event `page.mentioned`, and a route sends it to the people it names:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-db/src/people.schema.ts" from="// Whom an event is told to" to="export abstract class NoticeRoute {}" />
+
+- Somebody who may not read the page is told nothing, then or later.
+- Nobody is told of their own mention.
+- A mention taken out and put back within 24 hours tells nobody again.
+
+So the writer is told instead. When an edit mentions people who may not read
+the page, `applyUpdate` and `editDocument` answer their ids in
+`mentionsUnread`. The list is empty when each of them may read it, and absent
+when the edit mentions nobody new.
+
+`mentions` of `@rowFeatureOperations` lists everybody a page mentions, each with
+whether they may read it. It is for whoever may edit the page. The web page
+asks it, and offers to share:
+
+<Snippet example="linked-pages" file="web/src/share.ts" from="/** Says which people the page mentions may not read it." to="place.replaceChildren(...rows);" />
+
+## Make a page private, and open it again
+
+Set the audience to `private`. From then on nobody but the owner reads the
+page. Its links answer as if the page were not there, an `edit` link cannot be
+accepted, and an invitation is not claimed.
+
+The lists stay in the row while it is private. How you open the page again
+decides what happens to them:
+
+| You open it with | The lists | Links and invitations from before |
+| --- | --- | --- |
+| a new link or an invitation | emptied, so nobody comes back | revoked |
+| an update of `audience` | as they are, so whoever they name reads the page again | as they are, so they open it again |
+
+So empty the lists and revoke the links when somebody takes a page back for
+good. The wiki does both when a person picks "You alone":
+
+<Snippet example="linked-pages" file="web/src/share.ts" from="/** Says whom the page is for. */" to="});" />
+
+`choices.private` sets the audience and empties the three lists.
+
+## Wire the server
+
+A generated server resolves links, marks guests and runs the mentions worker by
+itself. Declare the worker as a [`@worker`](/superschematic/guides/queues/) of
+the `@mentions` queue, and one of the notifier's dispatch queue. You write no
+handler for either.
+
+What is left differs by language when you put the server together yourself:
+
+**TypeScript.** `shareLinkAuthenticator` goes around your authenticator:
+
+<Snippet example="linked-pages" file="server/server.ts" from="// Whoever signs in is who they are" to="const authenticate = shareLinkAuthenticator" />
+
+Hand the notifier the message's id beside the message, so that one handled
+twice tells once: `notifier.mentioned(message, id)`.
+
+**Go.** `RegisterRoutes` puts links and guests around `Config.AuthMiddleware`,
+and resolves both over `Config.DB`. An auth step of your own that refuses a
+request with no credential asks `session.NobodyAdmitted(ctx)` first, and lets
+the request pass with no caller when it is true. Without that, a link alone is
+refused as nobody.
+
+**Rust.** `Wired::wrap_authenticator` and `Wired::handlers` put links around
+your authenticator. A server that uses neither ignores the header, so its links
+open nothing.
+
+## Limits
+
+- [Runtime mode](/superschematic/guides/runtime-mode/#what-is-refused) refuses
+  `public` and `links`.
+- An invitation or an `edit` link works until it ends or is revoked, also when
+  whoever made it may no longer share the page.
+- With tenants, somebody who is signed in and no member gets `403`, with a link
+  or without. Send the link with no credential to show them the page.
+- A browser's WebSocket sends no `Share-Link` header. A link alone follows a
+  page over the [event stream](/superschematic/guides/subscriptions/#the-stream),
+  which ends with `link_ended` when the link does.
+- The Rust SDK sends the token along when an answer redirects it. Make the SDK
+  with `new_without_redirects` if that may reach another host.
+- `Tree`'s `copy` copies no links and no invitations.
+- A document is shown whole. A reader sees the key of each row it links to, also
+  of one they may not read.
+- A Rust server lists the newest 1000 links or invitations of a page.
+- No operation tells a caller their own level on a row. The wiki asks
+  `mentions`, which answers `403` to whoever may not edit the page.

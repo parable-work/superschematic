@@ -187,10 +187,7 @@ impl PageAuthenticator for Callers {
             permissions: Vec::new(),
             claims: Map::new(),
             acting_for: None,
-            grants: None,
-            teams: None,
-            credential: None,
-            assurance: None,
+            ..Principal::default()
         }))
     }
 }
@@ -396,10 +393,7 @@ impl PageAuthenticator for Callers {
             permissions,
             claims: Map::new(),
             acting_for,
-            grants: None,
-            teams: None,
-            credential: None,
-            assurance: None,
+            ..Principal::default()
         }))
     }
 }

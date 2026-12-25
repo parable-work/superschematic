@@ -63,6 +63,9 @@
           },
           "type": "array"
         },
+        "http": {
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },
@@ -288,6 +291,10 @@
           },
           "type": "array"
         },
+        "links": {
+          "default": "",
+          "type": "string"
+        },
         "operationLevels": {
           "additionalProperties": {
             "type": "string"
@@ -298,6 +305,10 @@
         "owner": {
           "default": "",
           "type": "string"
+        },
+        "public": {
+          "default": false,
+          "type": "boolean"
         },
         "queue": {
           "default": "",
@@ -4240,6 +4251,38 @@
               "config": {
                 "additionalProperties": false,
                 "properties": {
+                  "fold": {
+                    "additionalProperties": false,
+                    "description": "Folds changes that follow each other into one revision, so a page typed in for ten minutes keeps one and not one a pause. A change goes into the latest revision while less than quietMinutes went by since the last change to it and less than an hour since its first, unless it is closed: named, the base of a proposal, or made by an approval or a restore. Each change makes a revision of its own when absent.",
+                    "properties": {
+                      "quietMinutes": {
+                        "description": "How many minutes without a change end a revision.",
+                        "maximum": 60,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "quietMinutes"
+                    ],
+                    "type": "object"
+                  },
+                  "keep": {
+                    "additionalProperties": false,
+                    "description": "Deletes a revision without a name this long after the next one replaced it, so what a row held until a change stays this long after the change. The latest one stays, and so does one a proposal of the row was made against, made or cites. Every revision stays when absent.",
+                    "properties": {
+                      "days": {
+                        "description": "How many days a revision without a name stays.",
+                        "maximum": 3650,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "days"
+                    ],
+                    "type": "object"
+                  },
                   "review": {
                     "additionalProperties": false,
                     "description": "Turns on the review step: propose, approve, reject and listProposals.",
@@ -6144,6 +6187,10 @@
         "dailyCostCapMicros": {
           "type": "integer"
         },
+        "dialect": {
+          "default": "",
+          "type": "string"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -6790,6 +6837,13 @@
           "default": "",
           "type": "string"
         },
+        "uses": {
+          "additionalProperties": {
+            "$ref": "#/$defs/StackUse"
+          },
+          "default": {},
+          "type": "object"
+        },
         "values": {
           "default": {},
           "type": "object"
@@ -7164,6 +7218,10 @@
           "type": "string"
         },
         "key": {
+          "default": false,
+          "type": "boolean"
+        },
+        "linkAccess": {
           "default": false,
           "type": "boolean"
         },
@@ -7905,6 +7963,27 @@
       ],
       "type": "object"
     },
+    "InvitationOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "InvitationsDef": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
     "Job": {
       "additionalProperties": false,
       "properties": {
@@ -8165,6 +8244,22 @@
       "required": [
         "name",
         "type"
+      ],
+      "type": "object"
+    },
+    "MentionsDef": {
+      "additionalProperties": false,
+      "properties": {
+        "people": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "people",
+        "queue"
       ],
       "type": "object"
     },
@@ -8644,6 +8739,9 @@
         "importer": {
           "$ref": "#/$defs/ImporterConfig"
         },
+        "invitationOperations": {
+          "$ref": "#/$defs/InvitationOperationsConfig"
+        },
         "mcp": {
           "$ref": "#/$defs/OperationSetMCP"
         },
@@ -8685,6 +8783,9 @@
         },
         "serviceCallers": {
           "$ref": "#/$defs/ServiceCallers"
+        },
+        "shareLinkOperations": {
+          "$ref": "#/$defs/ShareLinkOperationsConfig"
         },
         "triageOperations": {
           "$ref": "#/$defs/TriageOperationsConfig"
@@ -8760,6 +8861,9 @@
         "importer": {
           "$ref": "#/$defs/ImporterConfig"
         },
+        "invitationOperations": {
+          "$ref": "#/$defs/InvitationOperationsConfig"
+        },
         "kind": {
           "const": "OperationSet"
         },
@@ -8804,6 +8908,9 @@
         },
         "serviceCallers": {
           "$ref": "#/$defs/ServiceCallers"
+        },
+        "shareLinkOperations": {
+          "$ref": "#/$defs/ShareLinkOperationsConfig"
         },
         "triageOperations": {
           "$ref": "#/$defs/TriageOperationsConfig"
@@ -9868,6 +9975,10 @@
     "ServiceRef": {
       "additionalProperties": false,
       "properties": {
+        "import": {
+          "default": "",
+          "type": "string"
+        },
         "kind": {
           "enum": [
             "API",
@@ -9890,6 +10001,27 @@
         "name",
         "kind"
       ],
+      "type": "object"
+    },
+    "ShareLinkOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "ShareLinksDef": {
+      "additionalProperties": false,
+      "properties": {},
       "type": "object"
     },
     "SourceRef": {
@@ -9951,6 +10083,35 @@
         },
         "search": {
           "$ref": "#/$defs/ServiceRef"
+        }
+      },
+      "type": "object"
+    },
+    "StackUse": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "default": "",
+          "type": "string"
+        },
+        "environment": {
+          "default": "",
+          "type": "string"
+        },
+        "services": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ServiceRef"
+          },
+          "type": "array"
+        },
+        "stack": {
+          "default": "",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"
@@ -10821,7 +10982,12 @@
     },
     "TenantMembersDef": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "guests": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "TraitConfigSchema": {
@@ -11037,6 +11203,9 @@
           },
           "type": "array"
         },
+        "invitations": {
+          "$ref": "#/$defs/InvitationsDef"
+        },
         "isTrait": {
           "default": false,
           "type": "boolean"
@@ -11054,6 +11223,9 @@
         },
         "mcpTasks": {
           "$ref": "#/$defs/MCPTasksDef"
+        },
+        "mentions": {
+          "$ref": "#/$defs/MentionsDef"
         },
         "mergeable": {
           "default": false,
@@ -11145,6 +11317,9 @@
         },
         "server": {
           "$ref": "#/$defs/ServerDecl"
+        },
+        "shareLinks": {
+          "$ref": "#/$defs/ShareLinksDef"
         },
         "source": {
           "$ref": "#/$defs/SourceRef"
@@ -11505,6 +11680,10 @@
         },
         "externalIdentity": {
           "$ref": "#/$defs/IdentityTableNaming"
+        },
+        "guest": {
+          "default": "",
+          "type": "string"
         },
         "login": {
           "type": "string"

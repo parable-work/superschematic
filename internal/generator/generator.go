@@ -82,8 +82,14 @@ func Assemble(n naming.Naming, exts ...registry.Extension) (*registry.Registry, 
 	// The task sections the naming file registers as data (D203): a forge
 	// with no extension names the JSON Schemas of its section's two parts.
 	for _, name := range slices.Sorted(maps.Keys(n.Tasks.Sections)) {
-		file, task, loaded := n.Tasks.Sections[name].Schemas()
+		sec := n.Tasks.Sections[name]
+		file, task, loaded := sec.Schemas()
 		if !loaded {
+			if sec.From != "" {
+				// Import-backed task section whose import was not needed for
+				// this non-Tasks build.
+				continue
+			}
 			return nil, fmt.Errorf("registry: [tasks.sections.%s] names schema files, and this naming was read from no file to find them beside", name)
 		}
 		if err := reg.RegisterTaskSection(registry.TaskSectionSpec{Name: name, File: file, Task: task}); err != nil {

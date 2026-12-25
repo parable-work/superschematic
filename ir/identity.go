@@ -47,6 +47,13 @@ type UserTrait struct {
 	// or a scalar whose values are strings. Empty means the login.
 	Name string `json:"name,omitempty" yaml:"name,omitempty"`
 
+	// Guest names the field that marks a user a guest (#1360): a required
+	// boolean, false by default. A guest sees what names them and what is
+	// public, and nothing that is shared with everyone. Empty marks none;
+	// a schema with tenants marks a membership instead
+	// (TenantMembersDef.Guests).
+	Guest string `json:"guest,omitempty" yaml:"guest,omitempty"`
+
 	// Session overrides the SQL table and column names of the added Session table (#661).
 	Session *IdentityTableNaming `json:"session,omitempty" yaml:"session,omitempty"`
 

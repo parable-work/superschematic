@@ -36,6 +36,9 @@
 //! `core-tree` (#1360) puts rows under one another: its moves, copies and
 //! delete write rows beside the command's own, and read the rows above and
 //! below a row at once, which no other transcript asks of an adapter.
+//! `core-revisions-fold` (#1360) reads a history a page at a time, from
+//! either end and without its data, writes one row of a sub-table over, and
+//! deletes those `keep` no longer keeps.
 //! `core-fulfillment` prices a claim at a date boundary, offers a released
 //! unit to the next claimant, then reconciles a lost shipment response.
 
@@ -73,6 +76,13 @@ const ORDERED_FLOOR: usize = 63;
 /// (#1360): the 8 define and publish checks, four of them refused, and the
 /// 35 commands. The 10 left out are the opens and the reads of the host's.
 const TREE_FLOOR: usize = 43;
+
+/// The steps `core-revisions-fold.transcript.json` holds, of
+/// `core-revisions-fold.json`'s 60 (#1360): the 4 define and publish checks
+/// and 51 commands, the lists, the refused ones and the runner's deletes of
+/// `keep` among them. The 5 left out are the opens, the reads of the host's
+/// and the run that finds nothing due.
+const REVISIONS_FOLD_FLOOR: usize = 55;
 
 /// The steps `core-workflow.transcript.json` holds, of `core-workflow.json`'s
 /// 159: each one the reference host maps onto the core (61 define and
@@ -638,6 +648,7 @@ fn the_hand_written_transcripts_are_what_the_writer_writes() {
         ("core-formulas", FORMULAS_FLOOR, false),
         ("core-ordered", ORDERED_FLOOR, false),
         ("core-tree", TREE_FLOOR, false),
+        ("core-revisions-fold", REVISIONS_FOLD_FLOOR, false),
     ] {
         let written = written(name, &hand_written_path(name), &hand_written_transcript);
         let mut repeats = 0;

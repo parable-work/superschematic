@@ -133,6 +133,32 @@ pub(crate) struct Runner<'a, C> {
 }
 
 impl<C: Client> Runner<'_, C> {
+    /// Refuses a write by a share link with nobody signed in (#1360),
+    /// whatever the row's lists say: everyone who holds the link is one
+    /// caller, so nobody could answer for the write. It holds alone, for a
+    /// hand-written operation runs behind `@linkAccess()`.
+    fn refuse_link(&self, does: &str) -> Result<(), Error> {
+        if !self.plan.for_link() {
+            return Ok(());
+        }
+        Err(Error::AccessRefused {
+            message: format!(
+                "{}: a share link does not {does}; sign in to",
+                self.table.name
+            ),
+            needs: None,
+        })
+    }
+
+    /// [`Self::refuse_link`], and the 400 of a write that names the id of
+    /// every member ([`Plan::refuse_members`]).
+    fn refuse_write(&self, does: &str, writes: &[Values]) -> Result<(), Error> {
+        self.refuse_link(does)?;
+        writes
+            .iter()
+            .try_for_each(|write| self.plan.refuse_members(write))
+    }
+
     /// The live row whose key is `key`, if the caller sees it (D156): a
     /// row the caller does not see is not there.
     pub(crate) async fn get_one(&self, key: &Value) -> Result<Values, Error> {
@@ -356,6 +382,38 @@ impl<C: Client> Runner<'_, C> {
         let read =
             self.plan
                 .holds_values(key, change, &shared, Some(&sharing.owner), include_deleted)?;
+        if self.finds(self.table, &read).await? {
+            return Ok(());
+        }
+        Err(Error::AccessRefused {
+            message: format!("{} {}: {}", self.table.name, text_of(key), sharing.rule()),
+            needs: Some("share"),
+        })
+    }
+
+    /// Holds the caller to who may change whom the row whose key is `key` is
+    /// shared with, where nothing is changed yet (#1360): a link and an
+    /// invitation share a row as a change of its audience does. A row the
+    /// caller does not see is not found, one it sees and may not write is
+    /// refused at the level it lacks, and on a table with levels the rest is
+    /// what [`Self::require_change`] asks.
+    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
+        self.require_tenant_reach(key, true).await?;
+        let Some(sharing) = self
+            .table
+            .audience
+            .as_ref()
+            .and_then(|audience| audience.sharing.as_ref())
+            .filter(|_| self.plan.session.access.is_some())
+        else {
+            return Ok(());
+        };
+        if self.shares_any(sharing) {
+            return Ok(());
+        }
+        let read = self
+            .plan
+            .holds_values(key, &Values::new(), &[], Some(&sharing.owner), false)?;
         if self.finds(self.table, &read).await? {
             return Ok(());
         }
@@ -863,6 +921,7 @@ impl<C: Client> Runner<'_, C> {
         input: &Values,
         options: &CreateOptions,
     ) -> Result<Values, Error> {
+        self.refuse_write("create a row", std::slice::from_ref(input))?;
         self.require_parents(std::slice::from_ref(input)).await?;
         self.create_checked(input, options).await
     }
@@ -984,6 +1043,7 @@ impl<C: Client> Runner<'_, C> {
     }
 
     pub(crate) async fn create_many(&self, inputs: &[Values]) -> Result<Vec<Values>, Error> {
+        self.refuse_write("create a row", inputs)?;
         self.require_parents(inputs).await?;
         if self.table.behaviors.is_some() {
             // Each row a create of the core's, in order.
@@ -1030,6 +1090,7 @@ impl<C: Client> Runner<'_, C> {
         update: &Values,
         options: &WriteOptions,
     ) -> Result<Values, Error> {
+        self.refuse_write("update a row", std::slice::from_ref(update))?;
         if self.table.behaviors.is_some() {
             // A row the caller may not write is not there (D156), and
             // neither is another tenant's, which the core's update reads by
@@ -1270,6 +1331,7 @@ impl<C: Client> Runner<'_, C> {
         filter: Option<&Values>,
         update: &Values,
     ) -> Result<u64, Error> {
+        self.refuse_write("update a row", std::slice::from_ref(update))?;
         // The statement first, which checks the update and the filter
         // whatever the table.
         let statement = self.plan.update_many(filter, update)?;
@@ -1309,6 +1371,7 @@ impl<C: Client> Runner<'_, C> {
         update: &Values,
         options: UpsertOptions,
     ) -> Result<Upserted<Values>, Error> {
+        self.refuse_write("write a row", &[input.clone(), update.clone()])?;
         self.refuse_held_upsert("upsert_one")?;
         if self.table.behaviors.is_some() {
             return self.core_upsert(input, on, update, options).await;
@@ -1687,6 +1750,7 @@ impl<C: Client> Runner<'_, C> {
         fields: &[&str],
         options: UpsertManyOptions,
     ) -> Result<Vec<Upserted<Values>>, Error> {
+        self.refuse_write("write a row", inputs)?;
         self.refuse_held_upsert("upsert_many")?;
         if self.table.behaviors.is_some() {
             return self.core_upsert_many(inputs, on, fields, options).await;
@@ -1777,6 +1841,7 @@ impl<C: Client> Runner<'_, C> {
         key: &Value,
         options: &WriteOptions,
     ) -> Result<(), Error> {
+        self.refuse_link("delete a row")?;
         if self.table.behaviors.is_some() {
             self.require_tenant_reach(key, true).await?;
             return self.core_delete(key, options, false).await;
@@ -1807,6 +1872,7 @@ impl<C: Client> Runner<'_, C> {
         patch: &Values,
         options: &WriteOptions,
     ) -> Result<Values, Error> {
+        self.refuse_write("restore a row", std::slice::from_ref(patch))?;
         self.plan.deleted_condition("restore")?;
         if self.plan.kept(self.table)
             || (self.table.behaviors.is_some() && self.table.tenant_scoped)
@@ -1913,6 +1979,12 @@ impl<C: Client> Runner<'_, C> {
             .map_or(AudienceNeed::Write, |behaviors| {
                 behaviors.needs(member, operation)
             });
+        if needs.edits() {
+            self.refuse_link("change a row")?;
+        }
+        if let Some(Value::Object(patch)) = params.get("patch") {
+            self.plan.refuse_members(patch)?;
+        }
         self.require_tenant_reach(key, needs).await?;
         self.require_proposal(member, operation, key, params)
             .await?;
@@ -1946,6 +2018,7 @@ impl<C: Client> Runner<'_, C> {
     /// how many rows it resealed (D85): a read of the rows another key
     /// sealed, then a reseal of each, until the read finds none.
     pub(crate) async fn reencrypt(&self, batch: Option<u32>) -> Result<u64, Error> {
+        self.refuse_link("reseal a row")?;
         let (stale, columns) = self.plan.stale(batch)?;
         let mut resealed = 0;
         loop {
@@ -1971,6 +2044,8 @@ impl<C: Client> Runner<'_, C> {
         operation: &str,
         params: &Value,
     ) -> Result<Value, Error> {
+        // No row says whether the link may (#1360).
+        self.refuse_link("run an operation of the whole table")?;
         let command = self.plan.core_table_operation(member, operation, params)?;
         let mut answer = self.client.core_table_operation(command).await?;
         self.keep_answer(member, operation, &mut answer).await?;
@@ -2081,6 +2156,7 @@ impl<C: Client> Runner<'_, C> {
         from: &Value,
         into: &Value,
     ) -> Result<MergeResult, Error> {
+        self.refuse_link("merge rows")?;
         let Some(merge) = &self.table.merge else {
             return Err(Error::Invalid(format!(
                 "{} does not implement Mergeable, so its repository has no merge_into (D147)",
@@ -2273,6 +2349,7 @@ impl<C: Client> Runner<'_, C> {
     }
 
     pub(crate) async fn hard_delete_one(&self, key: &Value) -> Result<(), Error> {
+        self.refuse_link("delete a row")?;
         self.require_reach(key, true).await?;
         if self.table.behaviors.is_some() {
             // A live row is removed by the core's delete, which removes its

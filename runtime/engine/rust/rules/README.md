@@ -98,7 +98,12 @@ out says so (`uncopied`, `FieldSpec::uncopied`, #1360), which the layout
 sets on a table that composes Tree: a field a write stamps, one of the
 audience's, a unique one, one a Formulas use computes, one encrypted at
 rest. An own field that names the row's owner says so too (`owner`,
-`FieldSpec::owner`), so that a copy belongs to who makes it.
+`FieldSpec::owner`), so that a copy belongs to who makes it. On a type that
+composes Revisions a host marks the fields a restore of an earlier version
+leaves as they are (`unrestored`, `FieldSpec::unrestored`, #1360: the key, a
+field a write stamps or the database computes, the audience's, its owner,
+the relation it comes from and a tree's parent) and the ones that take no
+null (`required`).
 
 An operation's handler writes its row's own fields with `Cx::update`, a
 merge patch held to an update's validation and to every use's guard, or
@@ -417,7 +422,16 @@ left out and a NULL column absent; with `where`, a `Condition`, those that
 meet it, #588: by field, the key's among them, each test's operand in the
 ORM's filter grammar, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in` and
 `isNull`, every test holding. A host may answer more rows than meet it,
-never fewer: the core keeps those that do), `Count { type, key, use_id,
+never fewer: the core keeps those that do. A page of them, #1360, is asked
+for with `after`, a key the rows start past, `descending`, the keys' order
+reversed, `limit`, at most so many, and `without`, fields the values are to
+leave out: a long history's last row is read without the history before it,
+and a list of it without what each row holds. A host orders, cuts and
+selects by them, and one that knows none of them answers every row, of
+which the core makes the page. A host that leaves out a test of `where`
+leaves `limit` out with it, or rows that fail the test would take the
+places of rows that meet it; `where` never tests a field `without` names),
+`Count { type, key, use_id,
 table, where }` (`Answer::Count(u64)`, how many of those rows meet `where`,
 or how many there are without it, #587: the core cannot apply `where` to a
 number, so a host counts exactly the rows that meet all of it) and `Linked { type, field, key, after,
@@ -479,7 +493,13 @@ no host; a table the declaration does not declare is a defect),
 condition, #588: the host is asked for those alone while the run has
 written none of the table's rows, and for every row once it has; a field
 the table does not declare, a test the grammar lacks or an operand that
-does not fit it is a defect), `ctx.count_sub_rows(table)?` and
+does not fit it is a defect), `ctx.sub_rows_page(table, &page)?` (a
+`SubRowsPage` of them, #1360: those past a key, in either order, at most a
+limit, that meet a condition, without the fields it leaves out; the run's
+own writes are applied over the page, so the host is asked for a row more
+for each the run deleted, and for every row once it changed one under a
+condition; a field left out that the table does not declare, or its key, is
+a defect), `ctx.count_sub_rows(table)?` and
 `ctx.count_sub_rows_where(table, &condition)?` (how many of them there are,
 or meet a condition, #587: a `Count` read while the run has written none of
 the table's rows, and a count of the rows read once it has; Stock numbers
@@ -545,14 +565,18 @@ host keys and gives to every entry that names it so):
   it, and none is written after a row above it, whose audience's trigger may
   write it too and move the version it is held to.
   `RowWrite::Create { type, key, own, owned }`, `RowWrite::Update { type,
-  key, expected_version, own, owned }` (`own` the command's patch, or the
-  fields an operation's `update` or a hook's `update_on` wrote, empty for
-  an operation, a deadline and a row reached by a call that wrote none; the
-  host moves the version on) or `RowWrite::Delete { type, key, expected_version, owned }` (the
+  key, expected_version, own, whole, owned }` (`own` the command's patch, or
+  the fields an operation's `update` or a hook's `update_on` wrote, empty for
+  an operation, a deadline and a row reached by a call that wrote none;
+  `whole`, #1360, the fields of `own` whose value is the field's own after
+  the write and no patch of it, absent when none: a write that took a member
+  of an object away. A host that merges `own` over what the row holds writes
+  `RowWrite::patch_over`, and one that sets a column's value needs nothing
+  of it; the host moves the version on) or `RowWrite::Delete { type, key, expected_version, owned }` (the
   row's sub-table rows and deadlines go with it; a soft delete keeps the
   sub-table rows, writes `owned`, absent when empty, with its stamp, and
   then writes the deadlines the change set arms on the row, the ones that
-  purge it), `RowWrite::Restore { type, key, expected_version, own, owned }`
+  purge it), `RowWrite::Restore { type, key, expected_version, own, whole, owned }`
   (a soft-deleted row live again, its version moved on as an update's),
   `RowWrite::Purge { type, key, expected_version }` (a soft-deleted row
   deleted for good, its sub-table rows and deadlines with it), or
@@ -1090,7 +1114,10 @@ owned column is. A read's condition (#588) adds a clause per test it maps
 onto a column: `eq`, `ne` and `in` on a string, number, timestamp, UUID or
 boolean column, the orders on a string (by code point), a number or a
 timestamp (by its instant, `strftime` on SQLite), and `isNull` on any. A
-test it cannot map is left out, for the core to apply. A `count` read
+test it cannot map is left out, for the core to apply. A page (#1360) adds
+the bound of the key it starts past, `ORDER BY` the key either way and
+`LIMIT`, unless a test was left out, and selects no column it leaves out. A
+`count` read
 (#587) is `SELECT COUNT(*)` with the same clauses, every test of its
 condition mapped or the read refused as `internal`, since the core has no
 rows to apply one to; on a fenced store one made under a lock is checked
@@ -1105,7 +1132,10 @@ as `internal`. A use whose behavior writes beside its rows (Comments'), or
 writes through an operation of the namespace, moves no version, so its
 read is checked on the sub-table itself: the exact rows read and their
 values, those that meet the read's condition when it has one (#893,
-#1207).
+#1207), and of a page those it read (#1360): a page as long as its limit is
+held to the rows up to its last, so a row past it that is made, changed or
+taken is no matter of the command's, and a shorter one to there being no
+row more.
 
 For a `linked` read it selects the type's rows whose own column for `field`
 holds the key (bound as that column binds a value, a UUID hyphenated), the

@@ -15,6 +15,10 @@ pub struct Caller {
     /// The API key the import was started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_id: Option<String>,
+    /// Whether the person was a guest when they started the import (#1360).
+    /// It goes on as one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guest: bool,
 }
 
 /// Why an import stops: the person it acts as may not go on, or its worker
@@ -50,6 +54,12 @@ pub enum Person {
 #[async_trait]
 pub trait PersonOf: Send + Sync {
     async fn person(&self, caller: &Caller) -> Result<Person, ApiError>;
+
+    /// Whether the person is a guest now (#1360), who reads less than a
+    /// member. An import whose person was one at its start asks nothing.
+    async fn guest(&self, _caller: &Caller) -> Result<bool, ApiError> {
+        Ok(false)
+    }
 }
 
 #[cfg(feature = "identity")]
@@ -160,6 +170,13 @@ mod from_identity {
                 }
             }
             Ok(Person::Holds(permissions))
+        }
+
+        async fn guest(&self, caller: &Caller) -> Result<bool, ApiError> {
+            let tenant = current_tenant();
+            let tenant = tenant.as_ref().map(|tenant| tenant.tenant_id());
+            let standing = self.0.standing(tenant, &caller.subject).await;
+            Ok(standing.map_err(failed)?.guest)
         }
     }
 }

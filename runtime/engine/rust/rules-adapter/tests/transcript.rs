@@ -93,7 +93,7 @@ use common::{camel, column_types, p, snake, storage_key, Param};
 /// The transcripts every dialect replays, each with the steps it holds,
 /// the testkit's floor (`tests/transcript.rs`): each dialect replays every
 /// one, so a regression cannot pass by skipping.
-const TRANSCRIPTS: [(&str, usize); 48] = [
+const TRANSCRIPTS: [(&str, usize); 49] = [
     ("core-workflow", 96),
     ("core-timers", TIMERS_FLOOR),
     ("core-reactions", REACTIONS_FLOOR),
@@ -124,6 +124,7 @@ const TRANSCRIPTS: [(&str, usize); 48] = [
     ("core-numbering", NUMBERING_FLOOR),
     ("core-lease-numbering", LEASE_NUMBERING_FLOOR),
     ("core-revisions", REVISIONS_FLOOR),
+    ("core-revisions-fold", 55),
     ("core-comments", COMMENTS_FLOOR),
     ("core-comments-beside", COMMENTS_BESIDE_FLOOR),
     ("core-derived-provenance", DERIVED_PROVENANCE_FLOOR),

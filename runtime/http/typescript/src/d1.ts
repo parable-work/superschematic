@@ -83,6 +83,7 @@ export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantCo
 export { GRANT_TOKEN_PREFIX, accessLogOf, activeGrants, grantAuthenticator, grantEnded, grantTokenHash, issueGrant, reachesOf, revokeGrant } from './access.js';
 export type { AccessLog, AccessLogEntry, ActiveGrantsFilter, GrantAuthenticatorOptions, GrantRow, IssueGrantInput } from './access.js';
 export { teamAuthenticator, teamsOf, type TeamAuthenticatorOptions } from './teams.js';
+export { shareLinkAuthenticator, type ShareLinkAuthenticatorOptions } from './share-links.js';
 // An audience resolved through a queue (#734): what a worker of an
 // @audience queue runs for each message, each batch one statement of the
 // file, which D1 runs with no transaction held open.
@@ -158,6 +159,7 @@ export {
   type DirectDeliveryResult,
   type EscalationStep,
   type NoticeRow,
+  type MentionsMessage,
   type NoticeWork,
   type Notifier,
   type NotifierOptions,

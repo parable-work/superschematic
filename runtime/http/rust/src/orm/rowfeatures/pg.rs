@@ -18,7 +18,7 @@ use super::{
     RowReferencesDefinition, Upload,
 };
 use crate::orm::postgres::{apply_tenant_local, cell_value, failure, CoreClient, Repositories};
-use crate::orm::{Column, Error, FindOptions, Values};
+use crate::orm::{AccessCaller, Column, Error, FindOptions, Values};
 use crate::providers::FileProcessor;
 use crate::queue::codec::{param_text, Text};
 
@@ -174,6 +174,10 @@ impl<C: CoreClient> RowHost for PgHost<'_, '_, C> {
             .access
             .as_ref()
             .and_then(|a| a.subject.as_deref())
+    }
+
+    fn caller(&self) -> Option<&AccessCaller> {
+        self.repositories.session().access.as_ref()
     }
 
     fn tenant(&self) -> Option<&str> {

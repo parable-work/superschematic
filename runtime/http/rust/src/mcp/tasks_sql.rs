@@ -1769,6 +1769,12 @@ pub trait McpTaskPermissions: Send + Sync {
     /// the task has one (#1269). An error fails the task with it, and
     /// nothing runs.
     async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError>;
+
+    /// Whether the subject is a guest now (#1360), who reads less than a
+    /// member. A task whose caller was one asks nothing.
+    async fn guest(&self, _subject: &str) -> Result<bool, crate::BoxError> {
+        Ok(false)
+    }
 }
 
 /// The permissions a task's subject holds now by the identity runtime's
@@ -1877,6 +1883,17 @@ impl McpTaskPermissions for IdentityTaskPermissions {
         }
         Ok(Some(permissions))
     }
+
+    async fn guest(&self, subject: &str) -> Result<bool, crate::BoxError> {
+        let tenant = crate::tenancy::current_tenant();
+        let tenant = tenant.as_ref().filter(|_| self.store.has_tenancy());
+        let standing = self
+            .store
+            .standing(tenant.map(|tenant| tenant.tenant_id()), subject)
+            .await
+            .map_err(|err| format!("whether {subject} is a guest: {err}"))?;
+        Ok(standing.guest)
+    }
 }
 
 /// The permissions a task runs with: those of `recorded` that `current`
@@ -1980,7 +1997,14 @@ impl McpTaskWorker {
         };
         let mut caller = recorded;
         if let (Some(holds), false) = (&self.holds, caller.subject.is_empty()) {
-            match holds.current(&caller.subject).await {
+            let current = match holds.current(&caller.subject).await {
+                Ok(current) if !caller.guest => holds.guest(&caller.subject).await.map(|guest| {
+                    caller.guest = guest;
+                    current
+                }),
+                held => held,
+            };
+            match current {
                 Ok(Some(current)) => {
                     caller.permissions = narrow_task_permissions(&caller.permissions, &current);
                 }

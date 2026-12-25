@@ -185,6 +185,10 @@ func importerContradicts(set *ir.OperationSet) string {
 		return "triageOperations"
 	case set.AccessGrantsOperations != nil:
 		return "accessGrantsOperations"
+	case set.ShareLinkOperations != nil:
+		return "shareLinkOperations"
+	case set.InvitationOperations != nil:
+		return "invitationOperations"
 	case set.ErasureOperations != nil:
 		return "erasureOperations"
 	case set.ModerationOperations != nil:

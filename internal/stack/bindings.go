@@ -127,6 +127,10 @@ func (r *resolver) deriveEdges() {
 // address, so it must be exposed.
 func (r *resolver) deriveSiteEdges(d *deployable) {
 	for _, callee := range d.res.Calls {
+		if _, ext := r.externalServices[callee.Name]; ext {
+			r.addEdge(ir.EdgeSite, d, callee.Name)
+			continue
+		}
 		server, ok := r.deployables[r.byService[callee.Name]]
 		if !ok {
 			continue // collectMembers reported it
@@ -156,9 +160,44 @@ func (r *resolver) deriveSiteEdges(d *deployable) {
 	}
 }
 
+func (r *resolver) fieldNamesFor(d *deployable) ir.DerivedFieldNames {
+	if d != nil {
+		for _, served := range d.res.Services {
+			if svc := r.services[served.Name]; svc != nil && svc.FieldNames != nil {
+				return *svc.FieldNames
+			}
+		}
+	}
+	return r.in.FieldNames
+}
+
 func (r *resolver) addEdge(kind ir.EdgeKind, from *deployable, service string) {
 	id := ir.EdgeID(kind, from.res.Name, service)
 	if _, dup := r.edges[id]; dup {
+		return
+	}
+	// to is nil for an external cross-stack service binding (`@environment({ uses })`).
+	if ext, isExt := r.externalServices[service]; isExt && (kind == ir.EdgeHTTP || kind == ir.EdgeSite) {
+		ref := ext.ref
+		if ref.Kind == "" {
+			ref.Kind = ir.SchemaKindAPI
+		}
+		if svc := r.services[service]; svc != nil {
+			ref = ir.ServiceRef{Name: svc.Name, Kind: svc.Kind, Import: svc.Import}
+		}
+		e := &edge{
+			res: &ir.Edge{
+				ID:        id,
+				Kind:      kind,
+				From:      from.res.Name,
+				To:        "external:" + ext.alias + ":" + service,
+				Service:   ref,
+				Field:     r.fieldNamesFor(from).Field(kind, service),
+				Connector: "external",
+			},
+			from: from,
+		}
+		r.edges[id] = e
 		return
 	}
 	to := r.deployables[r.byService[service]]
@@ -169,8 +208,8 @@ func (r *resolver) addEdge(kind ir.EdgeKind, from *deployable, service string) {
 			Kind:    kind,
 			From:    from.res.Name,
 			To:      to.res.Name,
-			Service: ir.ServiceRef{Name: svc.Name, Kind: svc.Kind},
-			Field:   r.in.FieldNames.Field(kind, service),
+			Service: ir.ServiceRef{Name: svc.Name, Kind: svc.Kind, Import: svc.Import},
+			Field:   r.fieldNamesFor(from).Field(kind, service),
 		},
 		from: from,
 		to:   to,
@@ -538,6 +577,42 @@ func (r *resolver) connectEdges() {
 	ran := map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(r.edges)) {
 		e := r.edges[id]
+		if e.to == nil && e.res.Connector == "external" {
+			ext, ok := r.externalServices[e.res.Service.Name]
+			if !ok {
+				r.fail(CodeLowering, "edge %s references external service %s, which no uses entry provides", id, e.res.Service.Name)
+				continue
+			}
+			var urlVal any
+			if ext.use.URL != "" {
+				urlVal = ext.use.URL
+			} else {
+				nodeID := "external." + ext.alias + "." + e.res.Service.Name
+				exportKey := "exports.service." + e.res.Service.Name + ".address"
+				if e.res.Kind == ir.EdgeSite {
+					exportKey = "exports.service." + e.res.Service.Name + ".publicAddress"
+				}
+				r.produce(id, ir.PhaseInfrastructure, []*ir.Resource{{
+					ID:             nodeID,
+					Type:           "superschematic:stack:ExternalService",
+					Phase:          ir.PhaseInfrastructure,
+					ExternalStack:  ext.alias,
+					ExternalOutput: exportKey,
+				}})
+				urlVal = ir.Output{Resource: nodeID, Name: "address"}
+			}
+			if e.res.Kind == ir.EdgeSite {
+				values[id] = map[string]any{"url": urlVal}
+			} else {
+				val := map[string]any{"url": urlVal}
+				if ext.use.Audience != "" {
+					val["audience"] = ext.use.Audience
+				}
+				values[id] = val
+			}
+			ran[id] = true
+			continue
+		}
 		ctx := registry.ConnectorContext{
 			Environment: r.stackEnvironment(),
 			Edge:        *e.res,

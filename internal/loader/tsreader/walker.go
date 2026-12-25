@@ -349,10 +349,10 @@ func (w *walker) recordHandles(spec registry.DecoratorSpec, args []any) {
 	for _, arg := range args {
 		visitHandles(arg, "", func(at string, handle serviceHandle) {
 			if !underIdentityPath(spec.Identities, at) {
-				w.schema.AddReference(ir.ServiceRef{Name: handle.name, Kind: ir.SchemaKind(handle.kind)})
+				w.schema.AddReference(ir.ServiceRef{Name: handle.name, Kind: ir.SchemaKind(handle.kind), Import: handle.importAlias})
 				return
 			}
-			if handle.sentinel != "" && handle.name != w.schema.Name && !slices.Contains(w.schema.IdentitySentinels, handle.sentinel) {
+			if handle.sentinel != "" && (handle.importAlias != "" || handle.name != w.schema.Name) && !slices.Contains(w.schema.IdentitySentinels, handle.sentinel) {
 				w.schema.IdentitySentinels = append(w.schema.IdentitySentinels, handle.sentinel)
 			}
 		})
@@ -930,6 +930,9 @@ func (w *walker) walkClass(node *astNode) {
 	}
 	if routes == nil {
 		routes = accessGrantsOperationsDecorator(decorators)
+	}
+	if routes == nil {
+		routes = shareOperationsDecorator(decorators)
 	}
 	if routes == nil {
 		routes = erasureOperationsDecorator(decorators)
@@ -1634,6 +1637,8 @@ var externalFieldDecorators = map[string]bool{
 	"audience":     true,
 	"accessGrants": true,
 	"accessLog":    true,
+	"shareLinks":   true,
+	"invitations":  true,
 	"team":         true,
 	"teamMembers":  true,
 	// The tenant and its memberships (#1123): tenancy.ExpandExternal
@@ -2060,6 +2065,13 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	if set.IsAccessGrantsOperations() {
 		w.checkAccessGrantsOperationsClass(node, set, bases)
 		// No operations, as the data forms write it; the loader adds it.
+		set.Operations = []*ir.FieldDef{}
+		w.schema.OperationSets = append(w.schema.OperationSets, set)
+		return
+	}
+	if set.IsShareLinkOperations() || set.IsInvitationOperations() {
+		w.checkShareOperationsClass(node, set, bases)
+		// No operations, as the data forms write it; the loader adds them.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)
 		return

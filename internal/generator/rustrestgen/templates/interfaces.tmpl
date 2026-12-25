@@ -257,6 +257,12 @@ pub struct Implementations {
     /// the caller may see, so no namespace trait has a method for it.
     pub access_grants: crate::accessgrants::AccessGrants,
 {{- end }}
+{{- if .HasShareOperations }}
+    /// What the share links and the invitations run on (#1360): the
+    /// repositories of {{ .ShareDatabase }}, through which the router's handler of
+    /// each runs it, so no namespace trait has a method for it.
+    pub sharing: crate::sharing::Sharing,
+{{- end }}
 {{- if .HasTriageOperations }}
     /// What the triage operations run on (#746): the inbound path of
     /// {{ .TriageDatabase }}, through which the router's handler of each

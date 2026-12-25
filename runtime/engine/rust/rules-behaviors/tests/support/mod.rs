@@ -262,7 +262,7 @@ impl Memory {
     // an update held to its version, a delete that takes the row's
     // sub-table rows and deadlines; a deadline command spends the arming it
     // ran for before the change set's own deadline changes.
-    fn apply(&mut self, command: &Command, changes: &ChangeSet) {
+    pub fn apply(&mut self, command: &Command, changes: &ChangeSet) {
         let mut deleted = Vec::new();
         for write in &changes.rows {
             let key = write.key().expect("a keyed row").to_owned();
@@ -277,13 +277,12 @@ impl Memory {
                 }
                 RowWrite::Update {
                     expected_version,
-                    own,
                     owned,
                     ..
                 } => {
                     let row = self.rows.get_mut(&key).expect("the row");
                     assert_eq!(row.version, *expected_version);
-                    row.own = merge_patch(&row.own, own);
+                    row.own = merge_patch(&row.own, &write.patch_over(&row.own));
                     for (use_id, fields) in owned {
                         let held = row.owned.entry(use_id.clone()).or_default();
                         for (field, value) in fields {

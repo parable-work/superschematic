@@ -6,8 +6,11 @@ caller who is no user reach rows, and the log of sensitive reads.
 import type { SchemaClass } from "./decorators";
 import type { RelationKeyOf } from "./wrappers";
 
-/** Who may see a row: every principal the route admits, the owner alone, the owner and the principals it names, or what its parent sees. */
-export type AudienceValue = "everyone" | "private" | "named" | "inherit";
+/**
+ * Who may see a row: every principal the route admits, the owner alone, the owner and the principals it names, or what
+ * its parent sees; and on a table with public, anyone at all, signed in or not (#1360).
+ */
+export type AudienceValue = "everyone" | "private" | "named" | "inherit" | "public";
 
 /** What an agent run may do with a row: what its role allows, read it only, or nothing. */
 export type AgentAccessValue = "followRole" | "readOnly" | "none";
@@ -69,6 +72,27 @@ export interface AudienceOptions<T> {
    * With levels.
    */
   readonly operationLevels?: Readonly<Record<string, AudienceLevelValue>>;
+  /**
+   * Lets a row's audience be public: anyone may read it, signed in or not
+   * (#1360). everyone then means every signed-in caller who is no guest, and
+   * holds no request without a caller, no guest and no share link alone.
+   * With levels, and the same on the table a row inherits from. Turning it
+   * on hides the rows whose audience is everyone from requests with no
+   * caller.
+   */
+  readonly public?: true;
+  /**
+   * The @shareLinks class whose links open the table's rows (#1360), at a
+   * level each. A row whose audience is inherit then adds the principals its
+   * own lists name to the ones its parent's audience holds, so a page inside
+   * a shared one can be shared further. With levels, and the same on the
+   * table a row inherits from. everyone then means every signed-in caller
+   * who is no guest, as with public: a guest or a link opens the rows whose
+   * lists name them. Turning it on hides the rows whose audience is everyone
+   * from requests with no caller, and opens each row that inherits to the
+   * principals its lists already name.
+   */
+  readonly links?: SchemaClass;
 }
 
 /**

@@ -163,6 +163,10 @@ type RepositoryOperation struct {
 	// to the caller answers null to a caller who may not read the row
 	// (D156); "" for any other.
 	AnswersRow string
+	// TellsMentions is an operation that writes a document of a table with
+	// @mentions (#1348): its answer names the people it added whom the row is
+	// closed to (MentionsUnread), which the repository reads after it.
+	TellsMentions bool
 }
 
 // MethodDoc is the doc comment of the operation's method: its
@@ -191,6 +195,19 @@ func (o RepositoryOperation) ResultReturn() string {
 		return "*" + o.Result
 	}
 	return o.Result
+}
+
+// tellsMentions reports whether operation, of a use of behavior on td, writes
+// the documents of a table that tells the people they mention (#1348).
+func tellsMentions(td *ir.TypeDef, behavior, operation string) bool {
+	return td != nil && td.Mentions != nil && behavior == "Collaborative" && (operation == "applyUpdate" || operation == "editDocument")
+}
+
+// mentionsUnreadMember is what the result of such an operation has beside
+// what its behavior declares.
+var mentionsUnreadMember = GoStructMember{
+	Name: "MentionsUnread", JSON: "mentionsUnread", Type: "[]string", OmitZero: true,
+	Doc: "MentionsUnread are the ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do. Absent when the edit added nobody, and empty when each of them reads it.",
 }
 
 // GoEnum is a named Go type of strings: an alias a narrowing names, such
@@ -1055,6 +1072,12 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			if op.Table {
 				answersRow = registry.TableOperationRow(use.Behavior, op.Name)
 			}
+			tellsMentions := isStruct && tellsMentions(td, use.Behavior, op.Name)
+			if tellsMentions {
+				if err := b.addMember(result, mentionsUnreadMember); err != nil {
+					return fmt.Errorf("ormgen: table %s: use %s: operation %s's result: %w", repo.TypeName, use.ID, op.Name, err)
+				}
+			}
 			ru.Operations = append(ru.Operations, RepositoryOperation{
 				Name:           op.Name,
 				GoName:         opGo,
@@ -1067,6 +1090,7 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 				NeedsWrite:     op.Writes && op.Asks != registry.OperationAsksRead,
 				Level:          op.Level,
 				AnswersRow:     answersRow,
+				TellsMentions:  tellsMentions,
 			})
 		}
 		ru.Enums, ru.Structs = b.enums, b.structs
@@ -1121,6 +1145,24 @@ func newGoTypeBuilder(aliases []behaviortypes.Alias, scalars map[string]*ir.Scal
 		b.order = append(b.order, alias.Name)
 	}
 	return b
+}
+
+// addMember puts member in the struct named name: in the place of the one
+// its behavior declares under the same JSON name, or at the end.
+func (b *goTypeBuilder) addMember(name string, member GoStructMember) error {
+	for i := range b.structs {
+		if b.structs[i].Name != name {
+			continue
+		}
+		members := b.structs[i].Members
+		if at := slices.IndexFunc(members, func(m GoStructMember) bool { return m.JSON == member.JSON }); at >= 0 {
+			members[at] = member
+		} else {
+			b.structs[i].Members = append(members, member)
+		}
+		return nil
+	}
+	return fmt.Errorf("the use declares no struct %s", name)
 }
 
 // typeOf is the Go type of a narrowed schema: an alias its named type; an

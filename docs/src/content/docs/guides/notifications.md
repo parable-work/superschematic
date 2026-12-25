@@ -83,7 +83,9 @@ build fills, one empty class per part, and the channel identities:
 ```
 
 The inbox, the deliveries, the routes and the dispatch queue are
-required. The notifier runs on Postgres, SQLite and D1. A database that declares any of
+required. Where the first three are a tenant's, mark the dispatch queue
+`@tenantScoped()` as well: a step that names no tenant finds no
+route and fails (in Rust, on Postgres). The notifier runs on Postgres, SQLite and D1. A database that declares any of
 this needs a channel adapter: the build refuses an environment that runs
 an API over it with no channel slot set. The examples' adapters,
 `examples/runtime-providers`' SMS and mail relays, send to stand-in
@@ -261,6 +263,12 @@ So a mention on a row its subject cannot read reaches no one, and nothing
 records it. Go's `notify.Notifier.FromBehaviorEvent` and Rust's
 `Notifier::from_behavior_event` take the same events, and the routes'
 `{ payload }` recipients reach the same principals.
+
+A mention in a document is another event. A table marked `@mentions` raises
+`<table>.mentioned`, such as `page.mentioned`, for each person a write adds to
+those its documents mention. Its payload is `{ author, subjects }`. The
+`@worker` of the declaration's queue is the runtime's, as the dispatch queue's
+is ([Tell the people a page mentions](/superschematic/guides/sharing/#tell-the-people-a-page-mentions)).
 
 ## Send it
 

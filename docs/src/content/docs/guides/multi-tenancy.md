@@ -99,6 +99,9 @@ export abstract class Issue {
   declares a `User` table, otherwise `Identity.UUID`), `createdAt`
   (`Temporal.DateTime`), `revokedAt` (`Nullable<Temporal.DateTime>`), a unique
   index on `(tenant, user)`, and an index on `(user)`.
+  `@tenantMembers({ guests: true })` adds `guest`, a boolean that is false
+  unless a write sets it. A [guest](/superschematic/guides/sharing/#guests) of a tenant sees the rows that
+  name them, and none because it is for everyone.
 - **`@tenantScoped()`** marks a DB table as row-level tenant-scoped. Every row
   belongs to one tenant and every query and write is bound to the active
   `TenantContext`.
@@ -320,6 +323,7 @@ tenant-scoped:
 | `@attachments` | `<table>_attachments` is tenant-scoped, and release triggers enqueue `o."tenant_id"` onto the release queue. |
 | `@references` | `<table>_references` is tenant-scoped, and clear triggers match `r."tenant_id" = o."tenant_id"` and enqueue `tenant_id` on the cleared queue. |
 | `@searchable` | `search_index` is tenant-scoped when any `@searchable` table is scoped; triggers filter `DELETE FROM search_index WHERE "tenant_id" = OLD."tenant_id"` and enqueue `NEW."tenant_id"`. |
+| `@shareLinks`, `@invitations`, `@mentions` | The links, the invitations and `<table>_mentioned_people` are tenant-scoped, so a link opens a row only in a request of its own tenant. |
 | `@accessGrants`, `@accessLog`, `@team`, `@teamMembers` | Automatically tenant-scoped when the DB declares a `@tenant` table; team-member check/clear triggers and `@audience` inheritance triggers/cascades filter by `"tenant_id"`. |
 | Behavior sub-tables and queues | Behavior sub-tables, shared behavior tables, and behavior deadline/change/event queues inherit tenancy from their owning table; change and target-change triggers stamp `"tenant_id"`. |
 | `@queue` | Behavior queues follow their owning table; user-defined queues are tenant-scoped when marked `@tenantScoped()` or when `tenancy.defaultScoped` is `true` (unless marked `@tenantGlobal()`). |
@@ -543,6 +547,22 @@ model (`implements User`, `implements UserRole`):
   tokens and API keys for that tenant with `403 forbidden`. The server does not
   clear the global session cookie, and requests from the same session to other
   workspaces where membership is still active continue to succeed.
+- **An invitation makes a guest.** Somebody who is invited to a row of a tenant
+  they are no member of joins it as a guest, once their address is confirmed
+  ([Invite somebody](/superschematic/guides/sharing/#invite-somebody)). A membership with `revokedAt` set
+  is not brought back.
+- **A share link needs no membership, and gives none.** A signed-in person who
+  is no member gets `403` with a link too. Send the link with no credential.
+
+### The first administrator of a tenant
+
+`superschematic identity bootstrap --tenant <key>` creates a tenant's first
+administrator: it grants the role in the tenant with that key, whose row must
+exist, and refuses once the tenant has a role grant. It adds no membership, and
+neither does a registration under `firstUser`. When the database declares
+`@tenantMembers`, your own code adds the administrator's row, or every request
+they make in the tenant answers 403. See
+[the command](/superschematic/reference/cli/#identity-bootstrap-db-service-dir).
 
 ### Managing memberships from an API
 

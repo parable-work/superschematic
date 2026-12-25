@@ -183,6 +183,12 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 		}
 	}
 	slices.Sort(deps.Routes.AudienceQueues)
+	for _, td := range db.MentionsTables() {
+		if q := td.Mentions.Queue; q != "" && !slices.Contains(deps.Routes.MentionQueues, q) {
+			deps.Routes.MentionQueues = append(deps.Routes.MentionQueues, q)
+		}
+	}
+	slices.Sort(deps.Routes.MentionQueues)
 	for _, td := range db.Types {
 		if td != nil && len(td.CalendarSources) > 0 {
 			deps.Routes.Calendar = true
@@ -199,6 +205,7 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	deps.Routes.Grants = db.AccessGrantsTable() != nil
 	deps.Routes.AccessLog = db.AccessLogTable() != nil
 	deps.Routes.Teams = db.TeamMembersTable() != nil
+	deps.Routes.ShareLinks = db.ShareLinksTable() != nil
 	deps.Routes.Moderation = db.ModerationTable(ir.ModerationRestrictions) != nil
 	// The durable MCP task and event sets (#1106): the task table with
 	// its work queue, and the event log with its subscriptions.
@@ -263,7 +270,7 @@ func mcpScopedTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen
 // typeScriptRuntimeQueues are the queues of db, schema, whose @worker a
 // runtime piece runs in TypeScript beside the dispatcher's: the notifier's
 // dispatch queue (D153), the @searchable declarations' queues (D155) and
-// the @audience declarations' (D156, #734),
+// the @audience declarations' (D156, #734) and the @mentions' (#1348),
 // whichever dialect the database's DB service lists first (#702).
 // typeScriptRuntime sets the same for the API's own build.
 func (r run) typeScriptRuntimeQueues(db string, schema *ir.Schema) []string {
@@ -280,5 +287,6 @@ func (r run) typeScriptRuntimeQueues(db string, schema *ir.Schema) []string {
 	if deps.MCPEvents != nil && deps.MCPEvents.Deliveries != "" {
 		out = append(out, deps.MCPEvents.Deliveries)
 	}
-	return append(out, deps.Routes.AudienceQueues...)
+	out = append(out, deps.Routes.AudienceQueues...)
+	return append(out, deps.Routes.MentionQueues...)
 }

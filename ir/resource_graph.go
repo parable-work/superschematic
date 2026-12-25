@@ -104,6 +104,16 @@ type Resource struct {
 	// database instance the members share (section 5.4).
 	Inherited bool `json:"inherited,omitempty"`
 
+	// ExternalStack marks a virtual node backed by another deployed stack
+	// listed in ResolvedEnvironment.ExternalStacks (keyed by its Alias).
+	// Provisioners do not create this resource; they read its outputs from a
+	// cross-stack reference (such as Pulumi's StackReference).
+	ExternalStack string `json:"externalStack,omitempty"`
+
+	// ExternalOutput optionally overrides the stack output key read from
+	// ExternalStack (defaults to "<ID>.<outputName>").
+	ExternalOutput string `json:"externalOutput,omitempty"`
+
 	// Provider names an explicit provider node in the same resource graph
 	// (such as a `pulumi:providers:tailscale` resource) that owns this node.
 	// Empty uses the package's default provider.

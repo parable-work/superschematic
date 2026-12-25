@@ -811,6 +811,12 @@ var planCases = []planCase{
 		before: audienceLines([]string{ir.LevelRead, ir.LevelEdit}),
 		after:  audienceLines(ir.AudienceLevels),
 		rows:   audienceRows("each line is commented on by whom its product is", "effective_comment"), noSQLite: "change-audience-levels-sqlite"},
+	// Public rows and links turned on for both (#1360): each row is
+	// resolved again, and the plan says whose access changes.
+	{name: "open-audience",
+		before: audienceLines(ir.AudienceLevels),
+		after:  plBuildOpenLines,
+		rows:   audienceRows("each line is edited by whom its product is", "effective_edit"), noSQLite: "open-audience-sqlite"},
 	// Changing fields without changing when does not re-backfill even when
 	// backfillOnWhenChange is true (#667).
 	{name: "change-enqueue-on-change-same-when-no-backfill",
@@ -1522,6 +1528,15 @@ func audienceLines(levels []string) func(*ir.Schema) {
 		typeNamed(s, "Product").Audience = &ir.AudienceDef{Owner: "id", Default: ir.AudiencePrivate, Levels: levels}
 		typeNamed(s, "OrderLine").Audience = &ir.AudienceDef{Owner: "id", InheritFrom: "product", Levels: levels}
 		access.Expand(s)
+	}
+}
+
+// plBuildOpenLines is audienceLines with levels, public rows and links.
+func plBuildOpenLines(s *ir.Schema) {
+	audienceLines(ir.AudienceLevels)(s)
+	for _, name := range []string{"Product", "OrderLine"} {
+		audience := typeNamed(s, name).Audience
+		audience.Public, audience.Links = true, "ShareLink"
 	}
 }
 

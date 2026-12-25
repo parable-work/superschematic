@@ -1307,6 +1307,12 @@
       "table": "invoice"
     },
     {
+      "audience": {
+        "key": "id",
+        "lists": [
+          "audience_named"
+        ]
+      },
       "definition": "CREATE TRIGGER \"trg_page_audience_insert\" AFTER INSERT ON \"page\" FOR EACH ROW\nBEGIN\n  -- The @audience of Page (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'page.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'page.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"page\" SET \"effective_audience\" = CASE \"page\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"page\".\"owner\" AS value WHERE \"page\".\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"page\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END END,\n    \"effective_agents\" = \"page\".\"agent_access\"\n    WHERE \"page\".\"id\" = NEW.\"id\";\nEND",
       "name": "trg_page_audience_insert",
       "origin": "Page",
@@ -1314,6 +1320,12 @@
       "table": "page"
     },
     {
+      "audience": {
+        "key": "id",
+        "lists": [
+          "audience_named"
+        ]
+      },
       "backfill": "UPDATE \"page\" SET \"audience\" = \"audience\"",
       "backfillNote": "Backfilling trg_page_audience_update resolves the audience of every row of page.",
       "definition": "CREATE TRIGGER \"trg_page_audience_update\" AFTER UPDATE ON \"page\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"owner\" IS NULL THEN '[]' ELSE json_array(NEW.\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"owner\" AS value WHERE NEW.\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"owner\" IS NULL THEN '[]' ELSE json_array(NEW.\"owner\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Page (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'page.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'page.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"page\" SET \"effective_audience\" = CASE \"page\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"page\".\"owner\" AS value WHERE \"page\".\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"page\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END END,\n    \"effective_agents\" = \"page\".\"agent_access\"\n    WHERE \"page\".\"id\" = NEW.\"id\";\nEND",

@@ -4,6 +4,7 @@ import {
   KeyCodec,
   SESSION_KEY_SCALAR,
   exec,
+  guestOf,
   rows,
   textOf,
   timeOf,
@@ -224,6 +225,7 @@ interface OAuthNames {
   userKey: string;
   userLogin: string;
   userName: string;
+  userGuest: string;
   credential: string;
   credentialUser: string;
   disabledAt: string;
@@ -277,6 +279,7 @@ export class SqlOAuthStore implements OAuthStore {
       userKey: quote(descriptor.user.columns.key),
       userLogin: quote(descriptor.user.columns.login),
       userName: quote(descriptor.user.columns.name),
+      userGuest: descriptor.user.columns.guest ? quote(descriptor.user.columns.guest) : '',
       credential: quote(descriptor.credential.table),
       credentialUser: quote(descriptor.credential.columns.user),
       disabledAt: quote(descriptor.credential.columns.disabledAt),
@@ -697,7 +700,7 @@ export class SqlOAuthStore implements OAuthStore {
       const found = yield* rows(
         `SELECT o.${t.id} AS "token_id", o.${t.kind} AS "token_kind", o.${t.createdAt} AS "token_created", o.${t.expiresAt} AS "token_expires", ` +
           `o.${t.usedAt} AS "token_used", o.${t.revokedAt} AS "token_revoked", ${store.grantColumns('g')}, ` +
-          `u.${n.userLogin} AS "user_login", u.${n.userName} AS "user_name", c.${n.disabledAt} AS "disabled_at", c.${n.pendingAt} AS "pending_at" ` +
+          `u.${n.userLogin} AS "user_login", u.${n.userName} AS "user_name", ${n.userGuest === '' ? '' : `u.${n.userGuest} AS "user_guest", `}c.${n.disabledAt} AS "disabled_at", c.${n.pendingAt} AS "pending_at" ` +
           `FROM ${n.token} o JOIN ${n.grant} g ON g.${g.id} = o.${t.grant} JOIN ${n.user} u ON u.${n.userKey} = g.${g.user} ` +
           `LEFT JOIN ${n.credential} c ON c.${n.credentialUser} = g.${g.user} WHERE o.${t.tokenHash} = ?`,
         [tokenHash]
@@ -723,6 +726,7 @@ export class SqlOAuthStore implements OAuthStore {
           disabled: row.disabled_at !== null && row.disabled_at !== undefined,
           pending: row.pending_at !== null && row.pending_at !== undefined,
           roles: [],
+          ...guestOf(row),
         },
       };
     });

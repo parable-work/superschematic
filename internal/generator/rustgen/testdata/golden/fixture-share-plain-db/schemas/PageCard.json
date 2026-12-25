@@ -1,0 +1,34 @@
+{
+  "name": "fixture-share-plain-db",
+  "kind": "General",
+  "rootType": "PageCard",
+  "types": {
+    "PageCard": {
+      "name": "PageCard",
+      "owner": "src/pages.schema.ts",
+      "comment": "Another page, shown as a card.",
+      "role": "DBTable",
+      "fields": [
+        {
+          "name": "page",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "validateMinLength": 1,
+          "validateMaxLength": 255
+        }
+      ],
+      "jsonField": true,
+      "block": {
+        "content": "none",
+        "refs": [
+          {
+            "attr": "page",
+            "table": "Page"
+          }
+        ]
+      }
+    }
+  }
+}

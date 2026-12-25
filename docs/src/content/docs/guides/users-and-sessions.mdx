@@ -570,6 +570,10 @@ database driver is in the compiler. A deploy job runs the runner itself,
 with the descriptor the build wrote and the password from a secret on
 standard input. See [CLI](/superschematic/reference/cli/).
 
+In a [database with tenants](/superschematic/guides/multi-tenancy/) each
+tenant has its own first administrator: `--tenant` names the tenant's key,
+and the command refuses once that tenant has a role grant.
+
 `--no-password` creates the administrator with no password and reads
 nothing from standard input. They sign in through the project's own
 sign-in, which finds them by `--login`
@@ -752,6 +756,10 @@ verification refuses an environment that runs the API without a `channel`
 provider whose manifest declares `"channelKind": "email"` (an SMS-only or
 untyped channel provider is refused;
 [Features that need a provider](/superschematic/guides/runtime-providers/#features-that-need-a-provider)).
+
+A confirmed address also claims the
+[invitations](/superschematic/guides/sharing/#when-an-invitation-is-claimed) that wait for it: `confirmEmail`
+does, and so does each later sign-in.
 
 To change a user's login, call `changeLogin(userId, newLogin)` in
 TypeScript, `ChangeLogin(ctx, userID, newLogin)` in Go or

@@ -14,6 +14,8 @@
       <ul id="pages" aria-label="Pages"></ul>
       <button id="new">New page</button>
       <button id="trash">Trash</button>
+      <h2>You were mentioned in</h2>
+      <ul id="mentioned"></ul>
       <p id="who"></p>
       <p id="said" role="status"></p>
     </nav>
@@ -21,27 +23,41 @@
       <ol id="above" aria-label="The pages this page is in"></ol>
       <input id="title" aria-label="Title" maxlength="200" />
       <div id="tools">
-        <select id="link" aria-label="Link to a page"></select>
-        <select id="card" aria-label="Add a page card"></select>
+        <select id="link" aria-label="Link to a page" data-edits></select>
+        <select id="mention" aria-label="Mention a person" data-edits></select>
+        <select id="card" aria-label="Add a page card" data-edits></select>
         <button id="comment">Comment</button>
-        <button id="add">New page inside</button>
-        <button id="copy">Duplicate</button>
-        <button id="copy-all">Duplicate with pages inside</button>
-        <button id="delete">Delete</button>
+        <button id="add" data-edits>New page inside</button>
+        <button id="copy" data-edits>Duplicate</button>
+        <button id="copy-all" data-edits>Duplicate with pages inside</button>
+        <button id="delete" data-edits>Delete</button>
+        <button id="share" aria-expanded="false" aria-controls="sharing">Share</button>
       </div>
+      <ul id="unread" role="status"></ul>
+      <div id="sharing" role="group" aria-label="Share" hidden></div>
       <div id="body"></div>
+      <article id="version" hidden>
+        <p id="version-of" role="status"></p>
+        <button id="restore">Restore this version</button>
+        <button id="back">Back to the page</button>
+        <h1 id="version-title"></h1>
+        <div id="version-body"></div>
+      </article>
     </main>
     <aside hidden>
       <h2>Linked from</h2>
       <ul id="backlinks"></ul>
       <h2>Comments</h2>
       <ul id="comments"></ul>
+      <h2>Versions</h2>
+      <ul id="versions" aria-label="Versions"></ul>
     </aside>
     <section hidden>
       <h1>Trash</h1>
       <p>A page stays here for 30 days, with the pages that were in it, and is then gone for good.</p>
       <ul id="deleted"></ul>
     </section>
+    <article id="visit" hidden></article>
     <script type="module" src="/main.js"></script>
   </body>
 </html>

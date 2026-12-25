@@ -187,6 +187,10 @@ export interface CoreFieldSpec {
   readonly uncopied?: boolean;
   /** Whether the field names the row's owner, of its own and not a stamp (@audience's owner): in a copy of a row it holds the command's caller (#1360). */
   readonly owner?: boolean;
+  /** Whether a restore of an earlier version of the row leaves the field as it is (Revisions' restoreRevision, #1360). */
+  readonly unrestored?: boolean;
+  /** Whether the field takes no null, given where unrestored is, for a type that composes Revisions (#1360). */
+  readonly required?: boolean;
 }
 
 /** A to-one relation an own field holds the key of: superschematic_rules::RelationSpec. */
@@ -318,9 +322,24 @@ export type CoreReadRequest =
   /**
    * The rows of one sub-table of one use on one row, in key order by code
    * point: those that meet where alone when given (#588), of which the host
-   * may answer more, since the core keeps those that meet it.
+   * may answer more, since the core keeps those that meet it. One page of
+   * them (#1360) with any of after, the rows past that key in the order
+   * asked; descending, the key order turned round; limit, at most that many
+   * rows; and without, the declared fields the adapter neither reads nor
+   * answers.
    */
-  | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: CoreCondition }
+  | {
+      readonly kind: 'subRows';
+      readonly type: string;
+      readonly key: string;
+      readonly useId: string;
+      readonly table: string;
+      readonly where?: CoreCondition;
+      readonly after?: string;
+      readonly descending?: boolean;
+      readonly limit?: number;
+      readonly without?: readonly string[];
+    }
   /**
    * How many rows of one sub-table of one use on one row meet where, or how
    * many it holds without one (#587): what a rule that needs the number and
@@ -534,6 +553,8 @@ export type CoreRowWrite =
       readonly key: string;
       readonly expectedVersion: number;
       readonly own: Readonly<Record<string, unknown>>;
+      /** The fields whose value is the field's own after the write and no patch of it (#1360), absent for none: a store that sets a column's value needs nothing of it. */
+      readonly whole?: readonly string[];
       readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
     }
   /** A delete: owned holds the owned fields a soft delete writes with its stamp (#1360), absent when empty, which a hard delete ignores. */
@@ -545,6 +566,8 @@ export type CoreRowWrite =
       readonly key: string;
       readonly expectedVersion: number;
       readonly own: Readonly<Record<string, unknown>>;
+      /** The fields whose value is the field's own after the write and no patch of it (#1360), absent for none: a store that sets a column's value needs nothing of it. */
+      readonly whole?: readonly string[];
       readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
     }
   /** A soft-deleted row deleted for good (#1360), with its sub-table rows and its deadlines. */
@@ -2891,7 +2914,7 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
       // the database's all the same, with no use (#1037).
       return { answer: { spec: host.layout.types[request.type]?.spec ?? (host.layout.members?.[request.type] === undefined ? null : { name: request.type, uses: [] }) } };
     case 'subRows': {
-      const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table, request.where);
+      const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table, request.where, request);
       return { answer: { subRows: rows }, capture: { kind: 'subRows', rows: raw } };
     }
     case 'count': {
@@ -3024,6 +3047,9 @@ function sharedRowStatement(table: RulesTable, shared: RulesSharedTable, dialect
   }
 }
 
+/** The page a sub-table read asks for (#1360), each member absent for the whole table. */
+type CoreSubRowsPage = Pick<Extract<CoreReadRequest, { kind: 'subRows' }>, 'after' | 'descending' | 'limit' | 'without'>;
+
 /** A sub-table of a use of a table, or an internal refusal for one the layout lacks. */
 function subTableOf(table: RulesTable, useId: string, name: string): RulesSubTable {
   const use = table.uses.find(u => u.id === useId);
@@ -3043,20 +3069,37 @@ export async function readSubRows(host: RulesHost, type: string, key: string, us
   return (await readSubRowsWithRaw(host, type, key, useId, name)).rows;
 }
 
-/** readSubRows of the rows that meet a condition when one is given (#588), with each row's cells as the store gave them. */
-async function readSubRowsWithRaw(host: RulesHost, type: string, key: string, useId: string, name: string, where?: CoreCondition): Promise<{ readonly rows: CoreSubRow[]; readonly raw: readonly RawSubRow[] }> {
+/**
+ * readSubRows of the rows that meet a condition when one is given (#588),
+ * of one page of them when one is asked for (#1360), with each row's cells
+ * as the store gave them, a field the page is without left undefined.
+ */
+async function readSubRowsWithRaw(
+  host: RulesHost,
+  type: string,
+  key: string,
+  useId: string,
+  name: string,
+  where?: CoreCondition,
+  page: CoreSubRowsPage = {}
+): Promise<{ readonly rows: CoreSubRow[]; readonly raw: readonly RawSubRow[] }> {
   const table = tableOf(host.layout, type);
   const sub = subTableOf(table, useId, name);
   const dialect = host.store.dialect;
-  const list = [`${quote(sub.key.column)} AS k`, ...sub.fields.map((field, i) => `${quote(field.column)} AS c${i}`)].join(', ');
-  const order = dialect === 'postgres' ? `${quote(sub.key.column)} COLLATE "C"` : quote(sub.key.column);
-  const { clauses, binds } = conditionClauses(dialect, table, sub, where, 2);
+  const left = leftOut(table, sub, page.without);
+  const list = [`${quote(sub.key.column)} AS k`, ...sub.fields.flatMap((field, i) => (left.has(field.name) ? [] : [`${quote(field.column)} AS c${i}`]))].join(', ');
+  const { clauses, binds, limit } = pageClauses(dialect, table, sub, where, page, 2);
+  const order = `${subKeyOrder(dialect, sub)}${page.descending === true ? ' DESC' : ''}${limit === undefined ? '' : ` LIMIT ${limit}`}`;
   const rows = await host.store.query(`SELECT ${list} FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)} ORDER BY ${order}`, [keyValue(table, key), ...binds]);
   const raw: RawSubRow[] = [];
   const out = rows.map(row => {
     const values: Record<string, unknown> = {};
     const cells: unknown[] = [];
     sub.fields.forEach((field, i) => {
+      if (left.has(field.name)) {
+        cells.push(undefined);
+        return;
+      }
       const cell = row[`c${i}`];
       cells.push(cell);
       const value = fromColumn(cell, field, table, dialect);
@@ -3066,6 +3109,45 @@ async function readSubRowsWithRaw(host: RulesHost, type: string, key: string, us
     return { key: String(row.k), values };
   });
   return { rows: out, raw };
+}
+
+/** A sub-table's key as an SQL expression ordered by code point, as the core orders its keys: SQLite's default collation is already binary. */
+function subKeyOrder(dialect: RulesDialect, sub: RulesSubTable): string {
+  return dialect === 'postgres' ? `${quote(sub.key.column)} COLLATE "C"` : quote(sub.key.column);
+}
+
+/** The declared fields a page leaves out (#1360); one the layout's sub-table does not hold is the adapter's own failure. The key is always read. */
+function leftOut(table: RulesTable, sub: RulesSubTable, without: readonly string[] = []): ReadonlySet<string> {
+  for (const name of without) {
+    if (name !== sub.key.name && !sub.fields.some(field => field.name === name)) throw internal(`${table.type}'s sub-table ${sub.name} has no field ${name} in the behaviors' layout`);
+  }
+  return new Set(without);
+}
+
+/**
+ * The clauses that keep a sub-table's rows to a condition's (#588) and to
+ * those past a page's after (#1360), their placeholders numbered from
+ * first, their binds in order, and the page's limit. A test of the
+ * condition the adapter cannot map answers more rows for the core to
+ * apply it to, and a limit over those could leave out a row that meets
+ * it, so such a page has no limit: the core cuts it.
+ */
+function pageClauses(
+  dialect: RulesDialect,
+  table: RulesTable,
+  sub: RulesSubTable,
+  where: CoreCondition | undefined,
+  page: CoreSubRowsPage,
+  first: number
+): { readonly clauses: string[]; readonly binds: unknown[]; readonly limit: number | undefined } {
+  const { limit } = page;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw internal(`a read of ${table.type}'s sub-table ${sub.name} asks for ${JSON.stringify(limit)} rows`);
+  const { clauses, binds, whole } = conditionClauses(dialect, table, sub, where, first);
+  if (page.after !== undefined) {
+    binds.push(page.after);
+    clauses.push(`${subKeyOrder(dialect, sub)} ${page.descending === true ? '<' : '>'} ${placeholder(dialect, first + binds.length - 1)}`);
+  }
+  return { clauses, binds, limit: whole ? limit : undefined };
 }
 
 /**
@@ -3164,7 +3246,8 @@ export async function readQueuedEvents(host: RulesHost, type: string): Promise<Q
  * before its end, a walk above or below a row still answers the same rows
  * at the same versions (walkFence, #1360), a neighbor read still finds the
  * same row at its version, or none (neighborFence, #1360), and each sub-table read of a behavior that writes beside
- * its rows still holds the exact sub-rows and values read. A read of a
+ * its rows still holds the exact sub-rows and values read, a page of one
+ * (#1360) those of the page alone. A read of a
  * type the layout lacks, of a spec, or of the types that compose a
  * behavior, answers from the layout and needs none, as a read of
  * permissions, of no table, would. Answers made before the latest lock are
@@ -3214,7 +3297,7 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
         const sub = subTableOf(table, request.useId, request.table);
         const capture = captures?.get(entry);
         const rawRows = capture?.kind === 'subRows' ? capture.rows : rawSubRowsFromAnswer(table, sub, dialect, answer.subRows);
-        fences.push(...subRowFences(dialect, table, sub, request.key, rawRows, request.where));
+        fences.push(...subRowFences(dialect, table, sub, request.key, rawRows, request.where, request));
       } else {
         // A sub-table's rows change only with a write of their row, which
         // moves its version, so the check of the row's own read under the
@@ -3364,14 +3447,24 @@ function pageFences(dialect: RulesDialect, table: RulesTable, baseConditions: re
  * Fence checks for one row's sub-table rows of a beside-writing behavior
  * under a lock (D103): that the rows that meet the read's condition (#588),
  * every row without one, are as many as it read, and each as it read it.
+ * A page (#1360) is held the same way over the rows it covers: those past
+ * its after and, when it is full, up to its last row, so a row past the
+ * page moves nothing; a field it is without was not read and is not held.
  */
-function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTable, rowKey: string, rawRows: readonly RawSubRow[], where?: CoreCondition): RulesStatement[] {
+function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTable, rowKey: string, rawRows: readonly RawSubRow[], where?: CoreCondition, page: CoreSubRowsPage = {}): RulesStatement[] {
   const boundRow = keyValue(table, rowKey);
+  const left = leftOut(table, sub, page.without);
   if (rawRows.length === 0) {
-    const { clauses, binds } = conditionClauses(dialect, table, sub, where, 2);
+    const { clauses, binds, limit } = pageClauses(dialect, table, sub, where, page, 2);
+    // A page of no rows asked for says nothing of the table.
+    if (limit === 0) return [];
     return [{ text: `NOT EXISTS (SELECT 1 FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)})`, values: [boundRow, ...binds], check: true }];
   }
-  const { clauses, binds } = conditionClauses(dialect, table, sub, where, 3);
+  const { clauses, binds, limit } = pageClauses(dialect, table, sub, where, page, 3);
+  if (limit !== undefined && rawRows.length >= limit) {
+    binds.push(rawRows[rawRows.length - 1]!.key);
+    clauses.push(`${subKeyOrder(dialect, sub)} ${page.descending === true ? '>=' : '<='} ${placeholder(dialect, 2 + binds.length)}`);
+  }
   const fences: RulesStatement[] = [
     {
       text: `(SELECT COUNT(*) FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)}) = ${placeholder(dialect, 2)}`,
@@ -3383,6 +3476,7 @@ function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTab
     const values: unknown[] = [boundRow, raw.key];
     const conds: string[] = [`${quote(sub.row)} = ${placeholder(dialect, 1)}`, `${quote(sub.key.column)} = ${placeholder(dialect, 2)}`];
     sub.fields.forEach((field, i) => {
+      if (left.has(field.name)) return;
       const cell = raw.fields[i];
       if (cell === null || cell === undefined) {
         conds.push(`${quote(field.column)} IS NULL`);
@@ -3416,7 +3510,7 @@ function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTab
  * layout's sub-table does not hold is the adapter's own failure. With
  * exact, a count read's condition (#587), a test this cannot map is the
  * adapter's own failure too, since a count holds no rows for the core to
- * apply it to.
+ * apply it to. whole says every test mapped.
  */
 export function conditionClauses(
   dialect: RulesDialect,
@@ -3425,10 +3519,11 @@ export function conditionClauses(
   where: CoreCondition | undefined,
   first: number,
   exact = false
-): { readonly clauses: string[]; readonly binds: unknown[] } {
+): { readonly clauses: string[]; readonly binds: unknown[]; readonly whole: boolean } {
   const clauses: string[] = [];
   const binds: unknown[] = [];
-  if (where === undefined) return { clauses, binds };
+  let whole = true;
+  if (where === undefined) return { clauses, binds, whole };
   for (const field of Object.keys(where).sort()) {
     const column = sub.key.name === field ? sub.key : sub.fields.find(owned => owned.name === field);
     if (column === undefined) throw internal(`${table.type}'s sub-table ${sub.name} has no field ${field} in the behaviors' layout`);
@@ -3468,14 +3563,16 @@ export function conditionClauses(
     for (const test of Object.keys(tests).sort()) {
       const mapped = clauses.length;
       mapTest(test, tests[test]);
+      if (clauses.length > mapped) continue;
+      whole = false;
       // A count (#587) holds no rows for the core to apply a test the
       // adapter left out to: it would count more rows than meet it.
-      if (exact && clauses.length === mapped) {
+      if (exact) {
         throw internal(`a count of ${table.type}'s sub-table ${sub.name} tests ${field} ${test} ${JSON.stringify(tests[test])}, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)`);
       }
     }
   }
-  return { clauses, binds };
+  return { clauses, binds, whole };
 }
 
 const CONDITION_OPERATORS: Readonly<Record<string, string>> = { eq: '=', ne: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };

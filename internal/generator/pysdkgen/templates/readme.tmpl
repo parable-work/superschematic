@@ -18,6 +18,23 @@ from {{.PackageName}} import ClientConfig, {{.SDKClassName}}
 config = ClientConfig(base_url="https://api.example.com")
 sdk = {{.SDKClassName}}(config)
 ```
+{{- if .HasShareLinks}}
+
+## Share links
+
+A share link's token opens the rows the link was made for. The SDK sends it
+on every call as the `Share-Link` header:
+
+```python
+shared = {{.SDKClassName}}(ClientConfig(base_url="https://api.example.com", share_link=token))
+```
+
+Without a credential, the calls reach what the link opens and no more. With
+one, they reach what the caller may see and what the link opens. A link that
+is unknown, ended or revoked is refused with 403 `link_ended`, and a link to
+edit without a credential with 401 `sign_in_required`. Whoever has the token
+has the link, so keep it out of logs.
+{{- end}}
 {{- if .HasExports}}
 
 ## Exports

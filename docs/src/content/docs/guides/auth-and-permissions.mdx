@@ -30,6 +30,7 @@ route too, with a credential of its own beside the end user's
 | `@publicRoute` on a method | nothing: anyone may call it, even in an `Authenticated` set or a set with a service clause; on a multi-tenant API, all-public sets receive `PublicDeps`, and `@publicRoute({ allowTenantGlobalDb: true })` exposes strictly `@tenantGlobal` tables ([Multi-tenancy](/superschematic/guides/multi-tenancy/#publicdeps-on-publicroute)) |
 | `@auth`, `@requirePermission([...])` or `@publicRoute` on a `@behaviorOperations`, `@graphOperations` or `@rowFeatureOperations` class | as on a method, for every route the class serves; on a `@behaviorOperations` class the behaviors' core then checks the permissions the behavior's config names against the caller's ([A table's behavior operations](/superschematic/guides/api-routes/#a-tables-behavior-operations), [A version graph's operations](/superschematic/guides/api-routes/#who-may-call)) |
 | `@requireService` or `@allowService` on the set or the method | a listed calling service, in place of or beside the end user ([Service callers](#service-callers)) |
+| `@linkAccess()` on a method that needs a caller | a caller, or a [share link](/superschematic/guides/sharing/#what-a-link-alone-reaches) with nobody signed in |
 | none of these | nothing: anyone may call it |
 
 Mark a route that anyone may call `@publicRoute`, so an open route reads as
@@ -270,10 +271,17 @@ Every caller is one principal of one kind (D156): a `user`, signed in
 with a session or an API key; a `party`, a row of an app's own table that
 acts through grants ([Outside parties](/superschematic/guides/parties/));
 an `agent` run, whose token is a grant and which acts for whom it serves
-([Agent runs](/superschematic/guides/agent-runs/)); or an `extension`, a
+([Agent runs](/superschematic/guides/agent-runs/)); an `extension`, a
 runtime provider calling as itself
-([Runtime providers](/superschematic/guides/runtime-providers/)).
+([Runtime providers](/superschematic/guides/runtime-providers/)); or a
+`link`, a request with a share link and nobody signed in. A `link` holds no
+permission, and reaches the operations that read the rows it opens and add a
+comment to them ([Sharing](/superschematic/guides/sharing/#what-a-link-alone-reaches)).
 Permissions are checked the same way for each kind.
+
+A person may be a [guest](/superschematic/guides/sharing/#guests), who sees the rows that name them and no
+row because it is for everyone. The identity runtime says who is one. In
+TypeScript and Rust an authenticator of your own sets it on the principal.
 
 The kinds, audiences, grants, reveal, the access log and a row rule
 through relations are built in the TypeScript, Go and Rust servers and

@@ -107,6 +107,8 @@ type program struct {
 	downloads map[string]string
 	keys      map[string]string // node ID -> resource key
 	inherited map[string]bool
+	external  map[string]externalRefInfo
+	extStacks map[string]externalStackRef // alias -> StackReference info
 	params    map[string]bool
 	configs   []string // sorted secret credential config keys
 	configSet map[string]bool
@@ -115,6 +117,17 @@ type program struct {
 	// parent is the parent environment's stack, which a program with
 	// inherited nodes references; empty without them.
 	parent string
+}
+
+type externalRefInfo struct {
+	refKey    string
+	outputKey string
+}
+
+type externalStackRef struct {
+	alias     string
+	refKey    string
+	stackName string
 }
 
 func newProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]string) (*program, error) {
@@ -132,6 +145,8 @@ func newProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]stri
 		downloads: downloads,
 		keys:      map[string]string{},
 		inherited: map[string]bool{},
+		external:  map[string]externalRefInfo{},
+		extStacks: map[string]externalStackRef{},
 		params:    map[string]bool{},
 		configSet: map[string]bool{},
 	}
@@ -173,9 +188,44 @@ func newProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]stri
 		}
 	}
 	sort.Strings(prog.configs)
+	extByAlias := map[string]*ir.ResolvedExternalStack{}
+	for _, ext := range env.ExternalStacks {
+		if ext != nil {
+			extByAlias[ext.Alias] = ext
+		}
+	}
 	for _, res := range env.Resources.Resources {
 		if err := checkID(res.ID); err != nil {
 			return nil, err
+		}
+		if res.ExternalStack != "" {
+			ext, ok := extByAlias[res.ExternalStack]
+			if !ok {
+				return nil, fmt.Errorf("pulumi: node %s references external stack %q, which is not in externalStacks", res.ID, res.ExternalStack)
+			}
+			refKey := "ext-stack-" + resourceKey(ext.Alias)
+			if _, exists := prog.extStacks[ext.Alias]; !exists {
+				extProj, err := ProjectName(ext.Stack)
+				if err != nil {
+					return nil, fmt.Errorf("pulumi: external stack %s: %w", ext.Alias, err)
+				}
+				extStack, err := StackName(ext.Environment, nil, nil)
+				if err != nil {
+					return nil, fmt.Errorf("pulumi: external stack %s: %w", ext.Alias, err)
+				}
+				taken[refKey] = "external stack reference " + ext.Alias
+				prog.extStacks[ext.Alias] = externalStackRef{
+					alias:     ext.Alias,
+					refKey:    refKey,
+					stackName: "organization/" + extProj + "/" + extStack,
+				}
+			}
+			prog.keys[res.ID] = refKey
+			prog.external[res.ID] = externalRefInfo{
+				refKey:    refKey,
+				outputKey: res.ExternalOutput,
+			}
+			continue
 		}
 		if !tokenPattern.MatchString(res.Type) {
 			return nil, fmt.Errorf("pulumi: node %s has type %q, which is not a Pulumi type token (package:module:Type)", res.ID, res.Type)
@@ -237,7 +287,14 @@ func (p *program) collectExports() error {
 		return nil
 	}
 	for _, res := range p.env.Resources.Resources {
-		seen[ir.Output{Resource: res.ID, Name: "id"}] = true
+		if res.ExternalStack != "" {
+			continue
+		}
+		if isComponentResource(res.Type) {
+			seen[ir.Output{Resource: res.ID, Name: "urn"}] = true
+		} else {
+			seen[ir.Output{Resource: res.ID, Name: "id"}] = true
+		}
 		if res.Inherited {
 			continue
 		}
@@ -318,6 +375,19 @@ func (p *program) collectExports() error {
 
 func exportKey(out ir.Output) string { return out.Resource + "." + out.Name }
 
+// isComponentResource reports whether a Pulumi resource type token is a
+// component resource, which exposes `urn` rather than a provider `id`.
+func isComponentResource(typ string) bool {
+	switch typ {
+	case "kubernetes:yaml/v2:ConfigGroup",
+		"kubernetes:yaml/v2:ConfigFile",
+		"kubernetes:yaml:ConfigGroup",
+		"kubernetes:yaml:ConfigFile":
+		return true
+	}
+	return false
+}
+
 var (
 	// tokenPattern is a Pulumi type token: package, module and type.
 	tokenPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*:[^:\s]*:[^:\s]+$`)
@@ -396,8 +466,18 @@ func renderProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]s
 			"The stack of environment %s, which owns the nodes this environment inherits: %s.",
 			env.Extends, strings.Join(inherited, ", ")))
 	}
+	for _, alias := range slices.Sorted(maps.Keys(prog.extStacks)) {
+		ext := prog.extStacks[alias]
+		ref := mapping(
+			pair("type", str("pulumi:pulumi:StackReference"))...,
+		)
+		addPair(ref, "properties", mapping(pair("name", str(escape(ext.stackName)))...))
+		addPair(resources, ext.refKey, ref)
+		resources.Content[len(resources.Content)-2].HeadComment = wrap(fmt.Sprintf(
+			"External stack reference %q (%s).", ext.alias, ext.stackName))
+	}
 	for _, res := range env.Resources.Resources {
-		if res.Inherited {
+		if res.Inherited || res.ExternalStack != "" {
 			continue
 		}
 		node, err := prog.resource(res)
@@ -420,6 +500,26 @@ func renderProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]s
 	outputs := mapping()
 	for _, exp := range prog.exports {
 		addPair(outputs, exp.Key, str(prog.ref(ir.Output{Resource: exp.Resource, Name: exp.Name})))
+	}
+	// Stable cross-stack service exports (`exports.service.<api>.address` and
+	// `exports.service.<api>.publicAddress`) consumed by downstream stacks'
+	// `@environment({ uses })` StackReferences.
+	for _, d := range env.Deployables {
+		if d.Kind != ir.DeployableServer {
+			continue
+		}
+		for _, ref := range d.Services {
+			if d.Address != nil {
+				if valNode, err := prog.value(d.Address); err == nil {
+					addPair(outputs, "exports.service."+ref.Name+".address", valNode)
+				}
+			}
+			if d.PublicAddress != nil {
+				if valNode, err := prog.value(d.PublicAddress); err == nil {
+					addPair(outputs, "exports.service."+ref.Name+".publicAddress", valNode)
+				}
+			}
+		}
 	}
 	if len(outputs.Content) > 0 {
 		addPair(root, "outputs", outputs)
@@ -461,6 +561,9 @@ func (p *program) resource(res *ir.Resource) (*yaml.Node, error) {
 		ref := "${" + p.keys[dep] + "}"
 		if p.inherited[dep] {
 			ref = "${" + parentKey + "}"
+		}
+		if ext, isExt := p.external[dep]; isExt {
+			ref = "${" + ext.refKey + "}"
 		}
 		if !slices.Contains(deps, ref) {
 			deps = append(deps, ref)
@@ -508,6 +611,13 @@ func (p *program) resource(res *ir.Resource) (*yaml.Node, error) {
 func (p *program) ref(out ir.Output) string {
 	if p.inherited[out.Resource] {
 		return fmt.Sprintf(`${%s.outputs["%s"]}`, parentKey, exportKey(out))
+	}
+	if ext, ok := p.external[out.Resource]; ok {
+		key := ext.outputKey
+		if key == "" {
+			key = exportKey(out)
+		}
+		return fmt.Sprintf(`${%s.outputs["%s"]}`, ext.refKey, key)
 	}
 	return "${" + p.keys[out.Resource] + "." + out.Name + "}"
 }

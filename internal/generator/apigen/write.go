@@ -123,6 +123,7 @@ func WriteAPIWithProfile(output *APIOutput, outputDir string, prof *profile.Prof
 		{Condition: output.Graphs != nil, Template: "graphs.tmpl", Filename: "graphs.go"},
 		{Condition: len(output.RowFeatureEndpoints) > 0, Template: "rowfeatures.tmpl", Filename: "rowfeatures.go"},
 		{Condition: len(output.AccessGrantEndpoints) > 0, Template: "accessgrants.tmpl", Filename: "accessgrants.go"},
+		{Condition: len(output.ShareEndpoints) > 0, Template: "shares.tmpl", Filename: "shares.go"},
 		{Condition: len(output.TriageEndpoints) > 0, Template: "triage.tmpl", Filename: "triage.go"},
 		{Condition: len(output.ErasureEndpoints) > 0, Template: "erasure.tmpl", Filename: "erasure.go"},
 		{Condition: len(output.ModerationEndpoints) > 0, Template: "moderation.tmpl", Filename: "moderation.go"},

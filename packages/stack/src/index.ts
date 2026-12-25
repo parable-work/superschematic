@@ -233,7 +233,7 @@ export type ValuesOf<T> = [T] extends [TargetName]
 type ElementOf<T, Of> = { readonly of: Of; readonly platform?: string } & (Of extends ServiceHandle<"API", infer C>
   ? { readonly env?: EnvOf<C> } & SettingsOf<T, "server">
   : Of extends ServiceHandle<"DB">
-    ? SettingsOf<T, "database">
+    ? { readonly dialect?: "postgres" | "sqlite" } & SettingsOf<T, "database">
     : Of extends ServiceHandle<"Site">
       ? SettingsOf<T, "site">
       : Of extends ServiceHandle<"Bucket">
@@ -241,7 +241,7 @@ type ElementOf<T, Of> = { readonly of: Of; readonly platform?: string } & (Of ex
         : Of extends ServiceHandle<"MemoryStore">
           ? MemoryStoreRun & SettingsOf<T, "memoryStore">
           : Of extends DeployableClass
-            ? { readonly env?: EnvOf<unknown> } & (SettingsOf<T, "server"> | SettingsOf<T, "database">)
+            ? { readonly env?: EnvOf<unknown>; readonly dialect?: "postgres" | "sqlite" } & (SettingsOf<T, "server"> | SettingsOf<T, "database">)
             : never);
 
 /**
@@ -473,6 +473,24 @@ export type NetworkElement<N> = N extends { readonly of: NetworkClass }
       >
   : { readonly of: NetworkClass; readonly provider?: NetworkProviderName; readonly enabled?: boolean };
 
+/**
+ * One cross-stack binding under `@environment({ uses })`: maps an alias to an
+ * external deployed stack (resolved via StackReference) or a direct URL (for
+ * local dev) that serves the listed APIs outside this stack.
+ */
+export type StackUse = {
+  /** External stack name. */
+  readonly stack?: string;
+  /** External environment name (e.g. "Production"). */
+  readonly environment?: string;
+  /** API services provided by the external stack. */
+  readonly services?: readonly ServiceHandle<"API">[];
+  /** Direct base URL override (e.g. for local dev) instead of a StackReference. */
+  readonly url?: string;
+  /** Optional service auth audience when `url` is set directly. */
+  readonly audience?: string;
+};
+
 /** The argument of `@environment`. */
 export type EnvironmentOptions<
   T extends TargetName | undefined,
@@ -487,6 +505,8 @@ export type EnvironmentOptions<
   readonly dns?: { readonly [platform: string]: { readonly [value: string]: unknown } };
   /** Private overlay network placements for this environment, binding `@network` classes to network providers. */
   readonly networks?: N & { readonly [I in keyof N]: NetworkElement<N[I]> };
+  /** External stack bindings providing services this environment calls without deploying them locally. */
+  readonly uses?: { readonly [alias: string]: StackUse };
   /** Settings per deployable; `of` is a service handle, a Bucket's (D54) and a MemoryStore's (D75) among them, or a declared deployable's class, with `job`, `worker`, `deriver` or `app` beside a handle for a job, a worker, a deriver or an app. */
   readonly settings?: S & { readonly [I in keyof S]: SettingsElement<T, S[I]> };
   /** Makes the environment a family, one member per value. */

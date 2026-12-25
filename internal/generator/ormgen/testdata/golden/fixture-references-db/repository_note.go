@@ -174,6 +174,11 @@ func (r *NoteRepository) accessWhere(ctx context.Context, filter *NoteFilter, ar
 // is not there. Outside an operation, and for the system actor, every row
 // is.
 func (r *NoteRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Note"); err != nil {
+			return err
+		}
+	}
 	if !accessHeld(ctx, "Note") {
 		return nil
 	}
@@ -1156,6 +1161,9 @@ func (r *NoteRepository) pageKeyExists(ctx context.Context, key any) error {
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156)
 func (r *NoteRepository) CreateOne(ctx context.Context, input *types.Note) (*types.Note, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	if r.tx == nil && accessGranted(ctx) {
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.Note, error) {
 			return (&NoteRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
@@ -1399,6 +1407,9 @@ func (r *NoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.Note, e
 // Callers must select NoteSQL.Columns in order; the SQL is run
 // verbatim without appending automatic @audience or soft-delete predicates.
 func (r *NoteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Note, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1446,6 +1457,9 @@ func (r *NoteRepository) UpsertOne(ctx context.Context, input *types.Note, on No
 // may take more than one statement runs in a transaction of its own when
 // none is open.
 func (r *NoteRepository) UpsertOneResult(ctx context.Context, input *types.Note, on NoteUniqueKey, update *NoteUpdate, opts *UpsertOptions) (UpsertResult[*types.Note], error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return UpsertResult[*types.Note]{}, err
+	}
 	var none UpsertResult[*types.Note]
 	if _, ok := noteUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Note has no unique key %q", string(on))
@@ -1732,6 +1746,9 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 // the statement, and a key over an expression, whose rows the statement's
 // cannot be matched to the inputs by, is refused.
 func (r *NoteRepository) UpsertMany(ctx context.Context, inputs []*types.Note, on NoteUniqueKey, update NoteFields, opts *UpsertOptions) ([]UpsertResult[*types.Note], error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	key, ok := noteUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Note has no unique key %q", string(on))
@@ -2087,6 +2104,9 @@ func (r *NoteRepository) heldOfKey(ctx context.Context, on NoteUniqueKey, keyVal
 // inputs' order: a statement of at most 8191 rows, in a transaction of its
 // own when it takes more than one and none is open.
 func (r *NoteRepository) CreateMany(ctx context.Context, inputs []*types.Note) ([]*types.Note, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
 	if len(inputs) == 0 {
 		return []*types.Note{}, nil
 	}
@@ -2510,6 +2530,9 @@ func (r *NoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 
 // UpdateMany updates multiple Note records matching the filter
 func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, update *NoteUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return 0, err
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -2625,6 +2648,9 @@ func (r *NoteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) e
 
 // DeleteMany permanently deletes multiple Note records matching the filter
 func (r *NoteRepository) DeleteMany(ctx context.Context, filter *NoteFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return 0, err
+	}
 	// Build WHERE clause
 	var values []interface{}
 	whereClause := r.accessWhere(ctx, filter, &values, 0, true)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/ifc"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 )
 
@@ -178,7 +179,9 @@ func (a *Agents) resolveRowLabel(ctx context.Context, universe, table string, ro
 		if err != nil {
 			return ifc.Label{}, err
 		}
-		if restricted {
+		// The members' id is every signed-in member, as a null is everyone on
+		// a table without it (#1360): no team, so never expanded as one.
+		if restricted && !slices.ContainsFunc(list, access.IsMembersID) {
 			expanded, err := a.expandPrincipalsFresh(ctx, list)
 			if err != nil {
 				return ifc.Label{}, err
@@ -187,7 +190,7 @@ func (a *Agents) resolveRowLabel(ctx context.Context, universe, table string, ro
 		}
 	} else if aud, ok := row["audience"].(string); ok && aud != "" {
 		switch aud {
-		case "everyone":
+		case "everyone", "public":
 			readers = ifc.Everyone()
 		case "private":
 			ownerKey := ownerField

@@ -10,7 +10,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
@@ -269,33 +268,6 @@ func snippetParts(text string) []SnippetPart {
 		}
 	}
 	return parts
-}
-
-// audienceConditions are the conditions of an index row caller may see on
-// its copied audience columns (D156, #735), as the generated ORM's audience
-// condition reads a row's: its effective audience is everyone or holds
-// the caller's id, or for an agent run its own or whom it acts for, or its
-// teams, and for an agent run its agent access is not none.
-func audienceConditions(effective, agents string, caller access.Principal, args *[]any) []string {
-	subjects := access.AudienceSubjects(caller)
-	var placeholders []string
-	for _, subject := range subjects {
-		id := rowrefs.UUIDToDB(subject)
-		if subject == "" || id == "" {
-			continue
-		}
-		*args = append(*args, id)
-		placeholders = append(placeholders, fmt.Sprintf("$%d::uuid", len(*args)))
-	}
-	part := effective + " IS NULL"
-	if len(placeholders) > 0 {
-		part = "(" + effective + " IS NULL OR " + effective + " && ARRAY[" + strings.Join(placeholders, ", ") + "]::uuid[])"
-	}
-	parts := []string{part}
-	if caller.Kind == access.KindAgent {
-		parts = append(parts, agents+" <> 'none'")
-	}
-	return []string{strings.Join(parts, " AND ")}
 }
 
 // scopeForms are the scope values a search keeps to, each as text and, for a
@@ -593,7 +565,7 @@ func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequ
 		conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
 	}
 	// The caller's audience, on the index row's copy of each row's.
-	conditions = append(conditions, audienceConditions("si.audience", "si.agents", caller.Principal, &args)...)
+	conditions = append(conditions, audienceConditions("si.audience", "si.agents", indexedTables("", sources, all), caller.Principal, postgresAudience(&args))...)
 	if request.Scope != nil {
 		conditions = append(conditions, "si.scope = ANY("+param(scopeForms(request.Scope))+"::text[])")
 	}

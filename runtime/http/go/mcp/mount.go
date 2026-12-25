@@ -19,6 +19,8 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/idempotency"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
 // CallGate holds a call of a generated router's tool before its route runs
@@ -39,7 +41,8 @@ func (f CallGateFunc) CheckCall(ctx context.Context, tool RouteTool, args map[st
 
 // ServedTool is a tool the endpoint serves beside its routes' (D152,
 // D155): the calendar and search across tables, which read as the caller
-// themselves. It is offered to every caller the endpoint admits, and its
+// themselves. It is offered to every caller the endpoint admits but a share
+// link with no other credential (#1360), and its
 // call runs with the endpoint request's context, whose caller it holds to
 // what that caller reads. A refusal is its problem's status, title and
 // detail; none of them confirms or is checked before its call.
@@ -217,6 +220,10 @@ func (m Mount) Handler(opts EndpointOptions) (http.Handler, error) {
 		// (AuthorizeEventsBy).
 		r = r.WithContext(ContextWithRequest(ctx, r))
 		tools := &requestTools{endpoint: endpoint, request: r, requestID: requestID}
+		tasks, events := tasksOf(opts.Tasks, tools), opts.Events
+		if tools.linkAlone() {
+			tasks, events = nil, nil
+		}
 		Serve(w, r, tools, Options{
 			ServerInfo:    info,
 			Instructions:  opts.Instructions,
@@ -224,8 +231,8 @@ func (m Mount) Handler(opts EndpointOptions) (http.Handler, error) {
 			Caller:        CallerOf(ctx),
 			RequestID:     requestID,
 			Log:           logOf(opts.Log, ctx),
-			Tasks:         tasksOf(opts.Tasks, tools),
-			Events:        opts.Events,
+			Tasks:         tasks,
+			Events:        events,
 		})
 	}), nil
 }
@@ -319,6 +326,16 @@ func (t *requestTools) offered(tool *RouteTool) bool {
 	return reached
 }
 
+// linkAlone reports whether a share link with no other credential is calling
+// (#1360). It is offered the tools whose routes take one and no served tool,
+// and it keeps no task and no event subscription: everyone who holds the
+// link would share them.
+func (t *requestTools) linkAlone() bool { return isLinkAlone(t.request.Context()) }
+
+func isLinkAlone(ctx context.Context) bool {
+	return session.GetCaller(ctx).Kind == access.KindLink
+}
+
 func (t *requestTools) tool(name string) (*RouteTool, error) {
 	tool := t.endpoint.byName[name]
 	if tool == nil || !t.offered(tool) {
@@ -335,8 +352,10 @@ func (t *requestTools) List(context.Context) ([]Tool, error) {
 			tools = append(tools, tool.Listed())
 		}
 	}
-	for _, extra := range t.endpoint.order {
-		tools = append(tools, extra.Tool)
+	if !t.linkAlone() {
+		for _, extra := range t.endpoint.order {
+			tools = append(tools, extra.Tool)
+		}
 	}
 	return tools, nil
 }
@@ -391,7 +410,7 @@ func (t *requestTools) Check(ctx context.Context, name string, args map[string]a
 }
 
 func (t *requestTools) Call(ctx context.Context, name string, args map[string]any) (CallOutcome, error) {
-	if extra, ok := t.endpoint.served[name]; ok {
+	if extra, ok := t.endpoint.served[name]; ok && !t.linkAlone() {
 		result, problem, err := extra.Call(ctx, PlainArgs(args))
 		if err != nil {
 			return CallOutcome{}, err

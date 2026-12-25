@@ -64,6 +64,16 @@ type Options struct {
 	// dialects (docs/stack-model.md, section 6.10).
 	LoadDependencyConfig func(name string) (*schemaconfig.SchemaConfig, error)
 
+	// DependencyFieldNames optionally returns the [derived_fields] naming
+	// rules compiled into an imported service's prebuilt binaries. Nil (or a
+	// nil return) falls back to the stack's own Naming.DerivedFields.
+	DependencyFieldNames func(name string) *ir.DerivedFieldNames
+
+	// DependencyArtifacts optionally returns the digest-pinned prebuilt image
+	// artifacts exported by an imported service's bundle, keyed by deployable
+	// role ("server", "worker:<name>", "job:<name>", "deriver:<name>", "app:<name>").
+	DependencyArtifacts func(name string) map[string]ir.PrebuiltImage
+
 	// Clock stamps generated file headers. Defaults to the wall clock.
 	Clock codegen.Clock
 

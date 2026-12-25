@@ -123,13 +123,12 @@ impl Memory {
             match write {
                 RowWrite::Update {
                     expected_version,
-                    own,
                     owned,
                     ..
                 } => {
                     let row = self.rows.get_mut(&at).expect("the row");
                     assert_eq!(row.version, *expected_version, "the version read");
-                    row.own = merge_patch(&row.own, own);
+                    row.own = merge_patch(&row.own, &write.patch_over(&row.own));
                     for (use_id, fields) in owned {
                         let held = row.owned.entry(use_id.clone()).or_default();
                         for (field, value) in fields {
@@ -1723,6 +1722,7 @@ fn a_set_writes_own_fields_of_the_row_itself() {
     assert_eq!(
         changes.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Task".into(),
             key: "t1".into(),
             expected_version: 1,
@@ -1833,6 +1833,7 @@ fn a_set_through_a_link_writes_the_row_it_points_at() {
     assert_eq!(
         changes.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Project".into(),
             key: "p1".into(),
             expected_version: 1,

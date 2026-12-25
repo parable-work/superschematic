@@ -1081,6 +1081,7 @@ fn create_request(caller: &str, tool: &str, args: Value, key: Option<&str>) -> T
         cancellable: true,
         status_message: None,
         caller_principal: Some(TaskCaller {
+            guest: false,
             subject: caller.to_owned(),
             deployable: None,
             permissions: vec!["tickets.read".to_owned()],

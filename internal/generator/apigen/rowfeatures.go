@@ -219,6 +219,8 @@ func (e EndpointInfo) RowFeatureCall() string {
 		return "r.attachments().File(ctx, rowrefs.FileInput{FileRef: ref, To: body.To, Move: body.Move != nil && *body.Move, Role: body.role()})"
 	case ir.RowOpRemoveAttachment:
 		return "r.removeAttachment(ctx, ref)"
+	case ir.RowOpMentions:
+		return "r.mentions(ctx, row)"
 	}
 	return ""
 }
@@ -268,6 +270,10 @@ func (o *APIOutput) RowFeatureUses(feature string) bool {
 			}
 		case "download":
 			if op.Operation == ir.RowOpDownload {
+				return true
+			}
+		case "mentions":
+			if op.Operation == ir.RowOpMentions {
 				return true
 			}
 		case "attachments":

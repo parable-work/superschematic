@@ -2323,6 +2323,7 @@ async fn nothing_was_done(h: &Harness, member: &str, key: &str, token: &str) {
         "logout took a key's principal"
     );
     let no_one = IdentityPrincipal {
+        guest: false,
         id: String::new(),
         login: String::new(),
         name: String::new(),
@@ -3262,6 +3263,7 @@ async fn assert_non_session_callers_refused(h: &Harness, session_auth: &str, ses
     );
 
     let oauth_principal = IdentityPrincipal {
+        guest: false,
         id: h.member_id.clone(),
         login: "member@example.com".to_owned(),
         name: "Member".to_owned(),
@@ -3515,6 +3517,7 @@ async fn api_key_rotate() {
 
         // OAuth principal cannot rotate API keys.
         let oauth_principal = IdentityPrincipal {
+            guest: false,
             id: h.member_id.clone(),
             login: "member@example.com".to_owned(),
             name: "Member".to_owned(),

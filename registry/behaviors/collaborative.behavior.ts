@@ -70,6 +70,11 @@ interface ApplyUpdateResult {
   lastEditor: string;
   /** True when the snapshot was compacted during this call. */
   compacted: boolean;
+  /**
+   * The ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do.
+   * On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.
+   */
+  mentionsUnread?: string[];
 }
 
 interface ReadDraftParams {
@@ -308,6 +313,11 @@ interface EditDocumentResult {
   changed: boolean;
   /** Ids of the blocks the edit made, in document order; a block inside one of them is left out. */
   blocks: string[];
+  /**
+   * The ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do.
+   * On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.
+   */
+  mentionsUnread?: string[];
 }
 
 interface DocumentPoint {
@@ -485,7 +495,7 @@ export abstract class Collaborative<C extends CollaborativeConfig> {
   /**
    * Delivered to open streams on the row after an update of its draft
    * commits, whoever made it (applyUpdate, editDocument, annotate, a write of
-   * the row's own RichText field), carrying the sequence number, author,
+   * the row's own collaborative fields), carrying the sequence number, author,
    * inline update (when small), and pending validation state.
    * @signal operation
    */

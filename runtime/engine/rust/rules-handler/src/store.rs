@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    Cursor, DeadlineRef, Refusal, RowChange, SharedRow, SharedRowChange, SubRow, SubRowChange,
+    Condition, Cursor, DeadlineRef, Refusal, RowChange, SharedRow, SharedRowChange, SubRow,
+    SubRowChange, SubRowsPage,
 };
 
 use crate::filter::Sort;
@@ -88,13 +89,28 @@ pub enum StoreRead {
         type_name: String,
     },
     /// The rows of one sub-table of one use on one row, in key order by
-    /// code point ([`StoreAnswer::SubRows`]).
+    /// code point ([`StoreAnswer::SubRows`]), or the page of them the core
+    /// asks for (#1360), with the members of
+    /// [`superschematic_rules::ReadRequest::SubRows`]. The core makes the
+    /// page of what it is answered, so a store may answer more: one that
+    /// knows no page answers every row, and one that leaves a test of
+    /// `where` out leaves `limit` out with it ([`StoreRead::sub_rows_page`]).
     SubRows {
         #[serde(rename = "type")]
         type_name: String,
         id: String,
         use_id: String,
         table: String,
+        #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+        condition: Option<Condition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        descending: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        without: Vec<String>,
     },
     /// The rows of one sub-table of one use on every row of a type, in id
     /// and then key order by code point ([`StoreAnswer::TableSubRows`]).
@@ -304,6 +320,54 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reader: Option<crate::audience::Reader>,
     },
+}
+
+impl StoreRead {
+    /// Every row of one sub-table of one use on one row.
+    pub fn sub_rows(
+        type_name: impl Into<String>,
+        id: impl Into<String>,
+        use_id: impl Into<String>,
+        table: impl Into<String>,
+    ) -> Self {
+        StoreRead::SubRows {
+            type_name: type_name.into(),
+            id: id.into(),
+            use_id: use_id.into(),
+            table: table.into(),
+            condition: None,
+            after: None,
+            descending: false,
+            limit: None,
+            without: Vec::new(),
+        }
+    }
+
+    /// The page a store that judges no condition answers a
+    /// [`StoreRead::SubRows`] with (#1360): the one asked for, without its
+    /// condition and, when it has one, without its limit, since rows that do
+    /// not meet it would take the places of rows that do. Every row for
+    /// another read.
+    pub fn sub_rows_page(&self) -> SubRowsPage {
+        let StoreRead::SubRows {
+            condition,
+            after,
+            descending,
+            limit,
+            without,
+            ..
+        } = self
+        else {
+            return SubRowsPage::new();
+        };
+        SubRowsPage {
+            condition: None,
+            after: after.clone(),
+            descending: *descending,
+            limit: limit.filter(|_| condition.is_none()),
+            without: without.clone(),
+        }
+    }
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]

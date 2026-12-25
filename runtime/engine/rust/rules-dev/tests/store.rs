@@ -696,6 +696,94 @@ fn a_shared_tables_row_is_held_to_its_version_over_postgres() {
     store.drop_schema().expect("the schema drops");
 }
 
+/// A page of a sub-table (#1360) is read in the key's code-point order
+/// either way, past a key, cut at a limit and with no field it leaves out;
+/// a condition, which the store leaves to the core, leaves the limit out
+/// with it.
+fn a_page_of_a_sub_table_is_cut_in_the_keys_order<S: Store>(store: &mut S) {
+    let read = |store: &mut S, id: &str, page: Value| -> Value {
+        let mut read = json!({"kind": "subRows", "type": "Doc", "id": id,
+            "useId": "Revisions", "table": "revisions"});
+        for (member, value) in page.as_object().expect("a page") {
+            read[member] = value.clone();
+        }
+        let read: StoreRead = serde_json::from_value(read).expect("a read");
+        serde_json::to_value(store.read(&read).expect("read")).expect("json")["subRows"].clone()
+    };
+    let insert = |id: &str, key: &str| StoreWrite::SubRow {
+        type_name: "Doc".into(),
+        id: id.into(),
+        behavior: "Revisions".into(),
+        use_id: "Revisions".into(),
+        table: "revisions".into(),
+        key: key.into(),
+        change: serde_json::from_value(json!({"kind": "insert",
+            "values": {"data": {"title": key}, "createdBy": "alice"}}))
+        .expect("a change"),
+    };
+    store.begin().expect("begun");
+    let made = Unit {
+        signals: Vec::new(),
+        fresh: Vec::new(),
+        writes: ["a", "B", "c", "Z", "é"]
+            .iter()
+            .map(|key| insert("d1", key))
+            .chain([insert("d2", "b")])
+            .collect(),
+    };
+    assert!(store.apply(&made).expect("applied"));
+    for (page, want) in [
+        (json!({}), "BZacé"),
+        (json!({"descending": true, "limit": 2}), "éc"),
+        (json!({"after": "Z", "limit": 2}), "ac"),
+        (json!({"after": "Z", "descending": true}), "B"),
+        (
+            json!({"where": {"operation": {"isNull": true}}, "after": "Z", "limit": 1}),
+            "acé",
+        ),
+    ] {
+        let keys: String = read(store, "d1", page.clone())
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["key"].as_str().expect("a key"))
+            .collect();
+        assert_eq!(keys, want, "{page}");
+    }
+    assert_eq!(
+        read(store, "d1", json!({"limit": 1, "without": ["data"]})),
+        json!([{"key": "B", "values": {"createdBy": "alice"}}])
+    );
+    store.rollback().expect("rolled back");
+}
+
+#[test]
+fn a_page_of_a_sub_table_is_read_over_memory_and_sqlite() {
+    let declarations = Declarations::ported();
+    a_page_of_a_sub_table_is_cut_in_the_keys_order(&mut MemoryStore::new());
+    a_page_of_a_sub_table_is_cut_in_the_keys_order(
+        &mut SqliteStore::memory(&declarations).expect("SQLite opens"),
+    );
+}
+
+/// The same over a Postgres schema. Skipped without
+/// `SUPERSCHEMATIC_RULES_TEST_DATABASE_URL`.
+#[cfg(feature = "postgres")]
+#[test]
+fn a_page_of_a_sub_table_is_read_over_postgres() {
+    let Ok(url) = std::env::var("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL") else {
+        println!("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run it on Postgres");
+        return;
+    };
+    let declarations = Declarations::ported();
+    let schema = format!("rules_dev_{}_sub_pages", std::process::id());
+    let mut store = superschematic_rules_dev::PgStore::open(&url, &schema, &declarations)
+        .expect("the Postgres store opens");
+    store.clear().expect("the store empties");
+    a_page_of_a_sub_table_is_cut_in_the_keys_order(&mut store);
+    store.drop_schema().expect("the schema drops");
+}
+
 fn ticket() -> Value {
     json!({"name": "Ticket",
         "behaviors": [

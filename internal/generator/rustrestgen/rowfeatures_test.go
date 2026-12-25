@@ -106,10 +106,11 @@ func TestWriteRustAPIGoldenRowFeatureOperations(t *testing.T) {
 	}
 	slices.Sort(ticket)
 	slices.Sort(note)
-	all := slices.Clone(ir.RowFeatureOperationNames)
+	// Neither table is a @mentions one, which alone offers mentions (#1348).
+	all := slices.DeleteFunc(slices.Clone(ir.RowFeatureOperationNames), func(op string) bool { return op == "mentions" })
 	slices.Sort(all)
 	if !slices.Equal(ticket, all) {
-		t.Errorf("the router serves %v of Ticket, want every row feature operation", ticket)
+		t.Errorf("the router serves %v of Ticket, want every row feature operation but mentions", ticket)
 	}
 	if want := slices.DeleteFunc(slices.Clone(all), func(op string) bool { return op == ir.RowOpRemoveAttachment }); !slices.Equal(note, want) {
 		t.Errorf("the router serves %v of Note, want %v", note, want)

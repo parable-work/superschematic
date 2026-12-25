@@ -75,13 +75,12 @@ impl Memory {
                 }
                 RowWrite::Update {
                     expected_version,
-                    own,
                     owned,
                     ..
                 } => {
                     let row = self.rows.get_mut(&at).expect("the row");
                     assert_eq!(row.version, *expected_version);
-                    row.own = merge_patch(&row.own, own);
+                    row.own = merge_patch(&row.own, &write.patch_over(&row.own));
                     for (use_id, fields) in owned {
                         let held = row.owned.entry(use_id.clone()).or_default();
                         for (field, value) in fields {
@@ -316,6 +315,7 @@ fn transition_moves_the_status_and_its_change_set_carries_the_new_status_and_whe
     assert_eq!(
         moved.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".to_owned(),
             key: "o1".to_owned(),
             expected_version: 1,
@@ -539,6 +539,7 @@ fn another_behavior_moves_the_status_only_through_transition_whose_guard_and_per
     assert_eq!(
         moved.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".to_owned(),
             key: "o1".to_owned(),
             expected_version: 1,
@@ -616,6 +617,7 @@ fn two_fields_carry_workflow_and_each_guards_and_moves_only_its_own_status() {
     assert_eq!(
         packed.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".to_owned(),
             key: "o1".to_owned(),
             expected_version: 1,
@@ -1341,6 +1343,7 @@ fn by_lets_the_subject_a_field_holds_make_the_transition() {
     assert_eq!(
         moved.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Question".to_owned(),
             key: "q1".to_owned(),
             expected_version: 1,
@@ -2153,6 +2156,8 @@ fn by_accepts_to_one_relation_names_updated_by_and_deleted_by() {
             schema: None,
             uncopied: false,
             owner: false,
+            unrestored: false,
+            required: false,
             relation: Some(RelationSpec {
                 name: "reviewer".into(),
                 type_name: "User".into(),

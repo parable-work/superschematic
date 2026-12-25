@@ -65,6 +65,15 @@ func (w sqlWords) bigint(expr string) string {
 	return expr + "::bigint"
 }
 
+// holds is the condition that column, a list of UUIDs, a JSON array on
+// SQLite, holds id, an expression.
+func (w sqlWords) holds(column, id string) string {
+	if w.sqlite {
+		return "EXISTS (SELECT 1 FROM json_each(" + column + ") WHERE json_each.value = " + id + ")"
+	}
+	return "COALESCE(" + id + "::uuid = ANY(" + column + "), FALSE)"
+}
+
 // now is the database's clock: on SQLite the RFC 3339 text to the
 // millisecond its schema's defaults write, which orders as text.
 func (w sqlWords) now() string {

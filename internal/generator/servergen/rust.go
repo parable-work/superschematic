@@ -631,6 +631,10 @@ type RustAPI struct {
 	Tables    bool
 	FieldKeys bool
 
+	// FieldKeysModule is the module of the API crate whose field_keys that
+	// is: tables, unless something else alone needs the keyring.
+	FieldKeysModule string
+
 	// Graphs is true when the API serves a version graph's operations
 	// (D138): Implementations::new then takes Database's pool too, over
 	// which the router's handlers run each through the graph's facade.
@@ -648,6 +652,11 @@ type RustAPI struct {
 	// Implementations::new then takes Database's pool too, through whose
 	// repositories the router's handler reads them.
 	AccessGrants bool
+
+	// Sharing is true when the API serves share links or invitations
+	// (#1360): Implementations::new then takes Database's pool too, through
+	// whose repositories the router's handlers run each.
+	Sharing bool
 
 	// Triage is true when the API serves the inbound path's triage (#746):
 	// Implementations::new then takes a clone of Wired.inbound.
@@ -1290,6 +1299,14 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.AccessGrants = true
 		}
+		if o.HasShareOperations() && !background {
+			if api.Database == nil || api.Database.Service != o.ShareDatabase() {
+				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose links and invitations share rows of %s (#1360), and opens no pool on it", in.Stack, s.Kind, in.Server, o.SchemaName, o.ShareDatabase())
+			}
+			api.Sharing = true
+			api.FieldKeys = api.FieldKeys || o.ShareFieldKeys()
+		}
+		api.FieldKeysModule = o.FieldKeysModule()
 		if o.HasTriageOperations() && !background {
 			if o.Wiring() == nil || !o.Wiring().Inbound {
 				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose triage operations run through Wired.inbound (#746), and wires no inbound path for %s", in.Stack, s.Kind, in.Server, o.SchemaName, o.TriageDatabase())
@@ -2710,15 +2727,11 @@ func (a *RustAPI) ImplementationsArgs() []string {
 	if a.ServiceAuthenticator != "" {
 		args = append(args, "Arc::new("+a.ServiceAuthenticator+")")
 	}
-	if a.Behaviors || a.Tables || a.Graphs || a.RowFeatures || a.AccessGrants || a.Idempotency {
+	if a.Behaviors || a.Tables || a.Graphs || a.RowFeatures || a.AccessGrants || a.Sharing || a.Idempotency {
 		args = append(args, a.Database.Var+".clone()")
 	}
 	if a.FieldKeys {
-		if a.Tables {
-			args = append(args, a.Alias+"::tables::field_keys(&"+a.Config+")?")
-		} else {
-			args = append(args, a.Alias+"::rowfeatures::field_keys(&"+a.Config+")?")
-		}
+		args = append(args, a.Alias+"::"+a.FieldKeysModule+"::field_keys(&"+a.Config+")?")
 	}
 	if a.RowFeatures && a.AttachmentsBucket != nil {
 		if a.AttachmentsBucket.ContentAddressed {

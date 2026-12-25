@@ -425,3 +425,6 @@ outputs:
   shop-orders-ship-orders.reads.PaymentsSecrets.STRIPE_KEY.id: ${shop-orders-ship-orders-reads-PaymentsSecrets-STRIPE_KEY.id}
   shop-orders-ship-orders.schedule.id: ${shop-orders-ship-orders-schedule.id}
   shop-orders-ship-orders.sql.shop-db.id: ${shop-orders-ship-orders-sql-shop-db.id}
+  exports.service.shop-orders.address: ${Orders-service.url}
+  exports.service.shop-api.address: ${shop-api-service.url}
+  exports.service.shop-api.publicAddress: https://shop-api.acme.dev

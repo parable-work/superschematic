@@ -235,6 +235,7 @@ fn add_and_remove_resolve_against_live_row_preserving_order_and_deduplicating() 
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 3,
@@ -268,6 +269,7 @@ fn add_and_remove_resolve_against_live_row_preserving_order_and_deduplicating() 
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 4,
@@ -297,6 +299,7 @@ fn add_and_remove_resolve_against_live_row_preserving_order_and_deduplicating() 
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 5,
@@ -368,6 +371,7 @@ fn max_ceiling_enforces_limit_but_allows_idempotent_noop_and_removals() {
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 1,
@@ -395,6 +399,7 @@ fn max_ceiling_enforces_limit_but_allows_idempotent_noop_and_removals() {
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 1,
@@ -518,6 +523,7 @@ fn combined_patch_and_list_ops_and_multi_field_list_ops() {
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 2,
@@ -546,6 +552,7 @@ fn combined_patch_and_list_ops_and_multi_field_list_ops() {
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 2,
@@ -667,6 +674,7 @@ fn empty_list_ops_keeps_existing_empty_patch_update_behavior() {
     assert_eq!(
         cs.rows,
         [RowWrite::Update {
+            whole: Vec::new(),
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 2,

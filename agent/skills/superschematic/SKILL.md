@@ -16,7 +16,7 @@ Before writing boilerplate, check `superschematic catalog capabilities` or the t
 - Scalar validation (`superschematic catalog scalars`), `Validate<T, {...}>`, `@jsonField` structs, `Relation<T>`, and `@strictJSON` closed input contracts
 - Request/response DTOs, `@source(Table)` views, `@tableOperation()` CRUD handlers, and `@importer` file imports
 - Routing, argument decoding, `@paginated` / `SortBy` / `SearchQuery` / `FilterBy`, `@subscribable` live feeds, `@idempotent`, `@rateLimit`, `@bodyLimit`, `@timeout`, webhook signatures, MCP tasks and events (`@mcp({ task })`, `@mcpEvents`)
-- Auth, `@userSessions` (cookies/API keys/OAuth 2.1), `@requirePermission`, `@audience`, `@tenantScoped` RLS, `@auditChain`, `@erasureRoot`
+- Auth, `@userSessions` (cookies/API keys/OAuth 2.1), `@requirePermission`, `@audience`, share links and guests, `@tenantScoped` RLS, `@auditChain`, `@erasureRoot`
 - Stateful table behaviors (`Workflow`, `Timers`, `Reactions`, `Approvals`, `Lease`, `Budget`, `Comments`, `Moderation`, `Collaborative`, etc.) and their workers' event sinks
 - `@job`, `@queue`, `@worker`, `@deriver`, `@searchable`, `@notifier`, `@party`, `@agents`, `@mcp` tools, `@envVars`, Dockerfiles, CI, and `@stack` deploys
 

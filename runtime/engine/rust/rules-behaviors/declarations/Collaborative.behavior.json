@@ -323,6 +323,13 @@
             "description": "Subject of the last editor who applied an update.",
             "type": "string"
           },
+          "mentionsUnread": {
+            "description": "The ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do. On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "pending": {
             "description": "True when uncommitted edits remain in the draft.",
             "type": "boolean"
@@ -1050,6 +1057,13 @@
             "description": "Draft sequence number at the most recent commit.",
             "type": "integer"
           },
+          "mentionsUnread": {
+            "description": "The ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do. On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "pending": {
             "description": "True when the draft holds edits the row does not have yet.",
             "type": "boolean"
@@ -1194,6 +1208,13 @@
             "description": "Draft sequence number at the most recent commit.",
             "type": "integer"
           },
+          "mentionsUnread": {
+            "description": "The ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do. On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "pending": {
             "description": "True when the draft holds edits the row does not have yet.",
             "type": "boolean"
@@ -1289,6 +1310,13 @@
             "description": "Draft sequence number at the most recent commit.",
             "type": "integer"
           },
+          "mentionsUnread": {
+            "description": "The ids of the people the edit added to those the row's documents mention, who may not read the row and are told nothing: sharing the row with them is the writer's to do. On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "pending": {
             "description": "True when the draft holds edits the row does not have yet.",
             "type": "boolean"
@@ -1342,7 +1370,7 @@
   "signals": [
     {
       "name": "draftUpdate",
-      "description": "Delivered to open streams on the row after an update of its draft commits, whoever made it (applyUpdate, editDocument, annotate, a write of the row's own RichText field), carrying the sequence number, author, inline update (when small), and pending validation state.",
+      "description": "Delivered to open streams on the row after an update of its draft commits, whoever made it (applyUpdate, editDocument, annotate, a write of the row's own collaborative fields), carrying the sequence number, author, inline update (when small), and pending validation state.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {

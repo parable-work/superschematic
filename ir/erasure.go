@@ -295,6 +295,13 @@ const (
 	ErasureViaVersionGraph = "versionGraph"
 	// ErasureViaQueue is a @queue's table.
 	ErasureViaQueue = "queue"
+	// ErasureViaMentions is the sub-table of the people a @mentions table's
+	// documents mention (#1348), reached from the people.
+	ErasureViaMentions = "mentions"
+	// ErasureViaInvitations is the @invitations table (#1360), reached from
+	// the User table by who accepted an invitation, or by the address it
+	// names.
+	ErasureViaInvitations = "invitations"
 )
 
 // ErasureGraph is what an erasure root reaches (#926): every table whose
@@ -309,7 +316,9 @@ type ErasureGraph struct {
 	// which the inventory lists.
 	Tenant bool `json:"tenant,omitempty" yaml:"tenant,omitempty"`
 
-	// Nodes are the tables, leaf to root.
+	// Nodes are the tables, leaf to root. The @invitations table is there
+	// twice when the root reaches the User table (#1360): by who accepted
+	// an invitation, and by the address it names.
 	Nodes []*ErasureNode `json:"nodes" yaml:"nodes"`
 
 	// References are the @references sub-tables of the database, by type
@@ -318,7 +327,7 @@ type ErasureGraph struct {
 	References []string `json:"references,omitempty" yaml:"references,omitempty"`
 }
 
-// Node is the graph's node of the table typeName, or nil.
+// Node is the graph's first node of the table typeName, or nil.
 func (g *ErasureGraph) Node(typeName string) *ErasureNode {
 	if g == nil {
 		return nil
@@ -387,9 +396,14 @@ type ErasureNode struct {
 // ErasureHop is one hop of an erasure node's path: from a row of the table
 // to the row of Table it belongs to.
 type ErasureHop struct {
-	// Field is the to-one relation of the row that names its parent; empty
-	// for a tenant hop.
+	// Field is the to-one relation of the row that names its parent, or the
+	// field that holds what ParentField names; empty for a tenant hop.
 	Field string `json:"field,omitempty" yaml:"field,omitempty"`
+
+	// ParentField is the parent's field Field's value is, when it is not
+	// the parent's key: an invitation names a user by the address they sign
+	// in with (#1360).
+	ParentField string `json:"parentField,omitempty" yaml:"parentField,omitempty"`
 
 	// Tenant reports whether the hop is the row's tenant column, to the
 	// @tenant table.

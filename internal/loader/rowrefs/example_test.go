@@ -53,7 +53,8 @@ func TestReferencesFilesExampleLoads(t *testing.T) {
 			}
 		}
 	}
-	if len(served["IssueOperations"]) != len(ir.RowFeatureOperationNames) || len(served["NoteOperations"]) != len(ir.RowFeatureOperationNames)-1 {
+	// Neither table is marked @mentions, so neither serves mentions (#1348).
+	if len(served["IssueOperations"]) != len(ir.RowFeatureOperationNames)-1 || len(served["NoteOperations"]) != len(ir.RowFeatureOperationNames)-2 {
 		t.Errorf("issues-api serves %v", served)
 	}
 }

@@ -54,11 +54,45 @@ pub trait PrincipalRateLimitStore: Send + Sync {
 /// Evaluates a per-principal rate limit for a direct request without axum.
 /// Returns `Some(response)` when refused (400 missing principal, 429 limit
 /// exceeded with `Retry-After`, or 503 store failure), or `None` when allowed.
+///
+/// It does not know the request's address, so everyone who holds one share
+/// link has one count: [`check_principal_rate_limit_of`] takes the request.
 pub async fn check_principal_rate_limit(
     store: &dyn PrincipalRateLimitStore,
     bucket: &str,
     requests_per_minute: u32,
     principal: Option<&Principal>,
+) -> Option<http::Response<Bytes>> {
+    limit_principal(store, bucket, requests_per_minute, principal, None).await
+}
+
+/// [`check_principal_rate_limit`] of a request whose extensions tell the
+/// client's address, which the count of a share link with nobody signed in
+/// is kept by too (#1360): everyone who holds the link is one caller, and one
+/// of them would otherwise use up the others' requests.
+pub async fn check_principal_rate_limit_of(
+    store: &dyn PrincipalRateLimitStore,
+    bucket: &str,
+    requests_per_minute: u32,
+    principal: Option<&Principal>,
+    extensions: &http::Extensions,
+) -> Option<http::Response<Bytes>> {
+    limit_principal(
+        store,
+        bucket,
+        requests_per_minute,
+        principal,
+        Some(extensions),
+    )
+    .await
+}
+
+async fn limit_principal(
+    store: &dyn PrincipalRateLimitStore,
+    bucket: &str,
+    requests_per_minute: u32,
+    principal: Option<&Principal>,
+    extensions: Option<&http::Extensions>,
 ) -> Option<http::Response<Bytes>> {
     let key = principal.and_then(|principal| {
         if let Some(credential) = &principal.credential {
@@ -68,6 +102,12 @@ pub async fn check_principal_rate_limit(
         }
         if principal.subject.is_empty() {
             None
+        } else if let (true, Some(extensions)) = (principal.is_link(), extensions) {
+            Some(format!(
+                "link:{}:{}",
+                principal.subject,
+                crate::client_key(extensions)
+            ))
         } else {
             Some(principal.subject.clone())
         }
@@ -117,11 +157,12 @@ pub(crate) struct PrincipalLimit {
 impl PrincipalLimit {
     pub(crate) async fn run(self, request: Request, next: Next) -> Response {
         let principal = request.extensions().get::<Principal>();
-        if let Some(response) = check_principal_rate_limit(
+        if let Some(response) = check_principal_rate_limit_of(
             self.store.as_ref(),
             &self.bucket,
             self.requests_per_minute,
             principal,
+            request.extensions(),
         )
         .await
         {

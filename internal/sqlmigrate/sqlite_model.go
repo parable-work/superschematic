@@ -195,7 +195,7 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	// once when it is created on one that holds rows.
 	for _, a := range out.AudienceTriggers {
 		for _, t := range a.SQLiteTriggers(qs) {
-			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: a.Origin, Refuses: t.Refuses}
+			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: a.Origin, Refuses: t.Refuses, Audience: modelAudience(a)}
 			if strings.HasSuffix(t.Name, "_update") {
 				trigger.Backfill = a.SQLiteBackfillSQL(qs)
 				trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s.", t.Name, a.Table)
@@ -264,6 +264,21 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 			if strings.HasSuffix(t.Name, "_update") {
 				trigger.Backfill = d.SQLiteBackfillSQL(qs)
 				trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s.", t.Name, d.Table)
+				trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
+				trigger.StaleOnWhenChange = d.SQLiteStaleSQL(qs)
+				trigger.Cleanup, trigger.CleanupTable = d.SQLiteCleanupSQL(qs), d.Sub
+			}
+			m.Triggers = append(m.Triggers, trigger)
+		}
+	}
+
+	// The triggers that keep whom a table's documents mention (#1348).
+	for _, d := range out.MentionsTriggers {
+		for _, t := range d.SQLiteTriggers(qs) {
+			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: d.Origin}
+			if strings.HasSuffix(t.Name, "_update") {
+				trigger.Backfill = d.SQLiteBackfillSQL(qs)
+				trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s; nobody is told of a mention that is there already.", t.Name, d.Table)
 				trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
 				trigger.StaleOnWhenChange = d.SQLiteStaleSQL(qs)
 				trigger.Cleanup, trigger.CleanupTable = d.SQLiteCleanupSQL(qs), d.Sub

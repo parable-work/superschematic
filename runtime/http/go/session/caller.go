@@ -26,8 +26,13 @@ type callerKey struct{}
 // principal's ID (ContextWithPrincipalID), so a route's permission check
 // and every reader of the ID see the same principal. An auth step that
 // knows more of its principal than its id, its kind or its grants, puts
-// it with this.
+// it with this. A caller that claims the members' id, as its subject, whom it
+// acts for, a team or a link, is put as nobody (#1360): an auth step that
+// passes on an id a client wrote would otherwise make anybody a member.
 func ContextWithCaller(ctx context.Context, caller Caller) context.Context {
+	if access.NamesMembers(caller) {
+		caller = Caller{}
+	}
 	ctx = ContextWithPrincipalID(ctx, caller.Subject)
 	return context.WithValue(ctx, callerKey{}, caller)
 }

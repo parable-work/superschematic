@@ -637,6 +637,11 @@ type API struct {
 	// AccessGrants is true when the API lists the active grants, which
 	// are read through the ORM of its database (#735).
 	AccessGrants bool
+
+	// Shares is true when the API's database keeps share links, or the API
+	// serves them or its invitations, which RegisterRoutes takes the
+	// database's ORM for (#1360).
+	Shares bool
 	// Triage is true when the API serves the inbound path's triage, which
 	// runs through Deps.Inbound (#746).
 	Triage bool
@@ -1225,6 +1230,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].Graphs = o.HasGraphEndpoints()
 				apis[i].RowFeatures = o.HasRowFeatureEndpoints()
 				apis[i].AccessGrants = o.HasAccessGrantEndpoints()
+				apis[i].Shares = o.HasShareEndpoints() || o.HasShareLinks()
 				apis[i].Triage = o.HasTriageEndpoints()
 				apis[i].Moderation = o.HasModerationService()
 				apis[i].Erasure = o.HasErasureService()

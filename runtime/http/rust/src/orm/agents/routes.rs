@@ -29,7 +29,8 @@ use super::dispatcher::{
 use super::tools::{allowed, refusal_body};
 use super::OperationClass;
 use crate::auth::{
-    bearer_token, Authenticator, Principal, PrincipalKind, RouteAutonomy, RouteGate,
+    bearer_token, person_of_request, Authenticator, Principal, PrincipalKind, RouteAutonomy,
+    RouteGate,
 };
 use crate::civil::parse_rfc3339;
 use crate::mcp::{serve, CallGate, Options, Problem, RouteTool, ServerInfo, MCP_MAX_BODY_BYTES};
@@ -999,7 +1000,10 @@ async fn serve_approval(routes: Arc<AgentRoutes>, request: Request) -> Response 
     }
     let (parts, _) = request.into_parts();
     let who = match &routes.authenticate {
-        Some(authenticate) => authenticate.authenticate(&parts).await.ok().flatten(),
+        Some(authenticate) => person_of_request(authenticate.as_ref(), &parts)
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     let Some(who) = who else {
@@ -1033,7 +1037,10 @@ async fn serve_steer_run(routes: Arc<AgentRoutes>, request: Request) -> Response
     let run_id = segments.next().unwrap_or_default().to_owned();
     let (parts, body) = request.into_parts();
     let who = match &routes.authenticate {
-        Some(authenticate) => authenticate.authenticate(&parts).await.ok().flatten(),
+        Some(authenticate) => person_of_request(authenticate.as_ref(), &parts)
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     let Some(who) = who else {
@@ -1128,7 +1135,10 @@ async fn serve_harness_issues_run(routes: Arc<AgentRoutes>, request: Request) ->
     let run_id = segments.next().unwrap_or_default().to_owned();
     let (parts, _) = request.into_parts();
     let who = match &routes.authenticate {
-        Some(authenticate) => authenticate.authenticate(&parts).await.ok().flatten(),
+        Some(authenticate) => person_of_request(authenticate.as_ref(), &parts)
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     let Some(who) = who else {
@@ -1161,7 +1171,10 @@ async fn serve_activity_run(routes: Arc<AgentRoutes>, request: Request) -> Respo
             .is_some_and(|a| a.contains("text/event-stream"));
     let (parts, _) = request.into_parts();
     let who = match &routes.authenticate {
-        Some(authenticate) => authenticate.authenticate(&parts).await.ok().flatten(),
+        Some(authenticate) => person_of_request(authenticate.as_ref(), &parts)
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     let Some(who) = who else {
@@ -1260,7 +1273,10 @@ async fn serve_action(state: Arc<ActionRouteState>, request: Request, kind: &str
     };
     let (parts, body) = request.into_parts();
     let who = match &state.authenticate {
-        Some(auth) => auth.authenticate(&parts).await.ok().flatten(),
+        Some(auth) => person_of_request(auth.as_ref(), &parts)
+            .await
+            .ok()
+            .flatten(),
         None => None,
     };
     let Some(who) = who else {

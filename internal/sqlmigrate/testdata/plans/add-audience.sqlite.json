@@ -1,8 +1,7 @@
 {
   "dialect": "sqlite",
-  "expanded": "feb4d223358ddec4e5790324a47ce3c7c66215d10103a7b1a924d14b78891ce4",
   "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
-  "hash": "e0895ef4d825c5d02873c4215a8eeb6fdb8058aee99df7e324574e95c35d7eaf",
+  "hash": "a7d7bf2542a2de75ea69c76f678576b5de51899977901e9185e767e235131da0",
   "service": "shop-db",
   "steps": [
     {
@@ -58,7 +57,7 @@
     {
       "index": 6,
       "op": "createTrigger",
-      "phase": "contract",
+      "phase": "expand",
       "statements": [
         "CREATE TRIGGER \"trg_customer_audience_insert\" AFTER INSERT ON \"customer\" FOR EACH ROW\nBEGIN\n  -- The @audience of Customer (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'customer.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'customer.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"customer\" SET \"effective_audience\" = CASE \"customer\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"customer\".\"id\" IS NULL THEN '[]' ELSE json_array(\"customer\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"customer\".\"id\" AS value WHERE \"customer\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"customer\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"customer\".\"id\" IS NULL THEN '[]' ELSE json_array(\"customer\".\"id\") END END,\n    \"effective_agents\" = \"customer\".\"agent_access\"\n    WHERE \"customer\".\"id\" = NEW.\"id\";\nEND"
       ],
@@ -76,7 +75,7 @@
       ],
       "index": 7,
       "op": "createTrigger",
-      "phase": "contract",
+      "phase": "expand",
       "statements": [
         "CREATE TRIGGER \"trg_customer_audience_update\" AFTER UPDATE ON \"customer\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Customer (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'customer.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'customer.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"customer\" SET \"effective_audience\" = CASE \"customer\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"customer\".\"id\" IS NULL THEN '[]' ELSE json_array(\"customer\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"customer\".\"id\" AS value WHERE \"customer\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"customer\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"customer\".\"id\" IS NULL THEN '[]' ELSE json_array(\"customer\".\"id\") END END,\n    \"effective_agents\" = \"customer\".\"agent_access\"\n    WHERE \"customer\".\"id\" = NEW.\"id\";\nEND",
         "UPDATE \"customer\" SET \"audience\" = \"audience\""
@@ -85,7 +84,7 @@
       "transactional": true
     }
   ],
-  "to": "6b78aba3c9c409269a85afbf5b565d4cf4d65300a8f72dc0f2e58216b7d77cd1",
+  "to": "d4ff017c0c07d172214284f68a56d32ac9de0eba0fac093f62606526d6aa6a62",
   "toModel": null,
   "version": 1
 }

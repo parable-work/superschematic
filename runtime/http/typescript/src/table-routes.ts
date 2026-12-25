@@ -2,7 +2,7 @@ import { covers, type Principal } from './auth.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
-import type { MergeableRepository, PlainRepository } from './orm.js';
+import { calledOrm, type MergeableRepository, type PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
 import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized, unprocessableEntity } from './problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
@@ -305,7 +305,7 @@ function fenceConstraint(table: string | undefined, fence: FenceShape): string |
 }
 
 /** The body's validation shape (hono.ts's inputRefusal): the 400 of one member of an input that breaks a rule. */
-function memberRefusal(member: string, validator: string, message: string, cause: unknown): HttpProblem {
+export function memberRefusal(member: string, validator: string, message: string, cause: unknown): HttpProblem {
   return badRequest('Request body does not match the declared input', {
     cause,
     details: { location: 'body', reason: 'validation failed' },
@@ -600,9 +600,10 @@ function refusalOf(
 
 /**
  * Runs a table operation's work in one transaction of the repositories,
- * as the route's principal, or as no one without one or with one whose
- * subject is no user's id, as the Go server's WithCaller binds no one for
- * it, so a write that stamps its caller is the 401 and a read is served;
+ * as the route's principal, or as no one without one. A principal whose
+ * subject is no user's id stamps no write, as the Go server's WithCaller
+ * binds no one for it, so a write that stamps its caller is the 401; its
+ * reads are its own, a guest's or a member's (#1360);
  * and as the behaviors' caller the route gives, on the operation's
  * repository. It resolves to what the work answers. An error is mapped once the transaction has rolled
  * back: a refusal of the behaviors' core as a behavior operation answers
@@ -613,11 +614,9 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
   let fences: readonly FenceShape[] = [];
   let tableName: string | undefined;
   let tenantColumn: string | undefined;
-  const acting = ctx.principal && uuidValue(ctx.principal.subject) !== undefined ? ctx.principal : null;
   try {
     return await coreOperation(() =>
-      (orm as OrmShape)
-        .as(acting)
+      (calledOrm(orm, ctx.principal ?? null) as OrmShape)
         .withBehaviorCaller(behaviorCaller(ctx))
         .transaction(async tx => {
           const repository = tx[operation.repository];
@@ -689,6 +688,8 @@ const NO_ROW = Symbol('no row');
  */
 function rowRuleSubject(principal: Principal | null | undefined): { readonly subject?: string; readonly agentWithoutUser?: boolean } {
   if (!principal) return {};
+  // Everyone who holds a share link is one subject, which owns nothing (#1360).
+  if (principal.kind === 'link') return {};
   if (principal.kind === 'agent') {
     if (principal.actingFor?.kind === 'user' && principal.actingFor.subject) {
       return { subject: principal.actingFor.subject };

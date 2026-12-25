@@ -69,6 +69,7 @@ func isAuthoredHygieneTarget(td *ir.TypeDef) bool {
 	}
 	if td.BehaviorTable != nil || td.BehaviorQueue != nil || td.DecisionReceipt != nil ||
 		td.AccessGrants != nil || td.AccessLog != nil || td.TeamMembers != nil ||
+		td.ShareLinks != nil || td.Invitations != nil ||
 		td.TenantMembers != nil || td.IdempotencyKeys != nil {
 		return false
 	}

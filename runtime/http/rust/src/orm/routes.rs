@@ -420,7 +420,7 @@ pub fn input_of<T: serde::Serialize>(parsed: &T, raw: Option<&Value>) -> Result<
 
 /// The 400 of one member of a body that breaks a rule, in the shape of an
 /// input the route's own validation refuses.
-fn member_refusal(member: &str, validator: &str, message: &str) -> ApiError {
+pub(crate) fn member_refusal(member: &str, validator: &str, message: &str) -> ApiError {
     let mut details = Map::new();
     details.insert("location".to_owned(), Value::from("body"));
     details.insert("reason".to_owned(), Value::from("validation failed"));

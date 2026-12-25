@@ -180,7 +180,7 @@ func TestWriteRustAPIGoldenAudienceWiring(t *testing.T) {
 		"use crate::runtime::orm::{resolve_audience, AudienceResolving};",
 		"pub async fn run_audience_resolving(",
 		"PostgresQueue::<AudienceResolving>::new(self.tables.pool().clone(), definition)",
-		"resolve_audience(&client, definition, &message).await?;",
+		"resolve_audience(&mut client, definition, &message).await?;",
 	} {
 		if !strings.Contains(generated["src/wiring.rs"], want) {
 			t.Errorf("src/wiring.rs does not contain %q:\n%s", want, generated["src/wiring.rs"])

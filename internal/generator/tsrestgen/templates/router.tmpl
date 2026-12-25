@@ -138,6 +138,15 @@
 // the row the query's targetType and targetId name the grants on it, and a
 // holder its own; any other request is 403 forbidden.
 {{- end }}
+{{- if or .HasShareLinks .HasInvitations }}
+//
+// The operations of its @shareLinkOperations and @invitationOperations sets
+// (#1360) open a row of {{ .Deps.Database }} to whoever holds a link or confirms an
+// address, and have no implementation method: the route runs the runtime's
+// handler through options.orm. A row the caller does not see is 404
+// not_found, and one the caller sees and may not share 403 forbidden. Only
+// the answer that makes a link holds its token.
+{{- end }}
 {{- if .HasTriage }}
 //
 // The operations of its @triageOperations set (#746) are each an operation
@@ -389,7 +398,7 @@ export const operationSpecs = {
 {{- if .OutputIsArrayOfArrays }}
     outputIsArrayOfArrays: true,
 {{- end }}
-    auth: { public: {{ .PublicRoute }}, required: {{ .RequiresAuth }}, permissions: {{ .PermsLiteral }} },
+    auth: { public: {{ .PublicRoute }}, required: {{ .RequiresAuth }}, permissions: {{ .PermsLiteral }}{{ if .OpenToLinks }}, links: true{{ end }} },
 {{- if .ServiceLiteral }}
     service: {{ .ServiceLiteral }},
 {{- end }}
@@ -490,6 +499,36 @@ export const accessGrantsOperations = {
 {{- end }}
 {{- end }}
 } as const satisfies Partial<Record<OperationName, AccessGrantsOperation>>;
+{{- end }}
+{{- if .HasShareLinks }}
+
+/**
+ * What each share link operation runs (#1360): the table, the path
+ * parameter that holds its row's key, the levels its @audience lists, and
+ * the operation of its links.
+ */
+export const shareLinkOperations = {
+{{- range .Endpoints }}
+{{- if and .Share (not .Share.Invitation) }}
+  {{ .Key }}: {{ .Share.Literal }},
+{{- end }}
+{{- end }}
+} as const satisfies Partial<Record<OperationName, ShareLinkOperation>>;
+{{- end }}
+{{- if .HasInvitations }}
+
+/**
+ * What each invitation operation runs (#1360): the table, the path
+ * parameter that holds its row's key, the levels its @audience lists, and
+ * the operation of its invitations.
+ */
+export const invitationOperations = {
+{{- range .Endpoints }}
+{{- if and .Share .Share.Invitation }}
+  {{ .Key }}: {{ .Share.Literal }},
+{{- end }}
+{{- end }}
+} as const satisfies Partial<Record<OperationName, InvitationOperation>>;
 {{- end }}
 {{- if .HasTriage }}
 
@@ -635,6 +674,12 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
   /**
    * The repositories of {{ .Deps.Database }} (Deps.orm), whose @accessGrants table
    * the active grants (#735) are read from.
+   */
+  orm: {{ .Deps.ORM }};
+{{- else if or .HasShareLinks .HasInvitations }}
+  /**
+   * The repositories of {{ .Deps.Database }} (Deps.orm), which run {{ .ORMRuns }}
+   * (#1360), each in one transaction, as the request's caller.
    */
   orm: {{ .Deps.ORM }};
 {{- end }}
@@ -1205,6 +1250,21 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     router,
     operationSpecs.{{ .Key }},
     (ctx, request) => accessGrantsOperation(requestOrm(ctx, options), accessGrantsOperations.{{ .Key }}, ctx, request),
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+    }
+  );
+{{- else if .Share }}
+  // {{ .Share.Operation }}, of {{ .Share.Type }}'s {{ .Share.What }} (#1360): the runtime's handler runs it
+  // through the repositories, for a caller who may change whom the row is
+  // shared with{{ if eq .Share.Operation "accept" }}, and accept for any who is signed in{{ end }}.
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+    (ctx, request) => {{ .Share.Handler }}(requestOrm(ctx, options), {{ .Share.Table }}.{{ .Key }}, ctx, request),
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},

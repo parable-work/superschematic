@@ -577,7 +577,7 @@ func (o *APIOutput) TableArgs() []string {
 // table operation, which it serves from the table's repository (D106).
 // Its namespace's trait has no method for it.
 func (e EndpointInfo) RouterServed() bool {
-	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.BatchOf != nil || e.ExportOf != nil || e.Import != nil
+	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Share != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.BatchOf != nil || e.ExportOf != nil || e.Import != nil
 }
 
 // HoldsOperation reports whether src/tables.rs holds the operation's

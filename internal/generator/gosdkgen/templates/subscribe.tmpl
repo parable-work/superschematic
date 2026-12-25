@@ -115,6 +115,11 @@ func (c *HTTPClient) DoSubscribe(
 		if c.clientVersion != "" {
 			req.Header.Set("X-Client-Version", c.clientVersion)
 		}
+		{{- if .HasShareLinks}}
+		if c.config.ShareLink != "" {
+			req.Header.Set("Share-Link", c.config.ShareLink)
+		}
+		{{- end}}
 		for k, vals := range extraHeaders {
 			for _, v := range vals {
 				req.Header.Add(k, v)
@@ -914,6 +919,11 @@ func (sc *SubscriptionClient) dial() (*sdkWSConn, int, []byte, http.Header, erro
 	if sc.client.clientVersion != "" {
 		req.Header.Set("X-Client-Version", sc.client.clientVersion)
 	}
+	{{- if .HasShareLinks}}
+	if sc.client.config.ShareLink != "" {
+		req.Header.Set("Share-Link", sc.client.config.ShareLink)
+	}
+	{{- end}}
 	var keyBytes [16]byte
 	_, _ = cryptorand.Read(keyBytes[:])
 	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])

@@ -14,8 +14,9 @@ import (
 // serviceHandle is the evaluated value of a @superschematic/schema-config service({...})
 // sentinel expression.
 type serviceHandle struct {
-	name string
-	kind string
+	name        string
+	kind        string
+	importAlias string
 
 	// sentinel is the sentinel file the handle was imported from, an
 	// absolute path, or "" for a service({...}) written in place.
@@ -25,13 +26,14 @@ type serviceHandle struct {
 // MarshalJSON renders the handle as the object service({...}) was called
 // with, so a decorator argument that carries sentinels reaches
 // DecoratorSpec.Apply through the JSON round trip as
-// {"name": ..., "kind": ...}: the shape the data forms write for the same
-// reference.
+// {"name": ..., "kind": ..., "import"?: ...}: the shape the data forms write
+// for the same reference.
 func (h serviceHandle) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Name string `json:"name"`
-		Kind string `json:"kind"`
-	}{Name: h.name, Kind: h.kind})
+		Name   string `json:"name"`
+		Kind   string `json:"kind"`
+		Import string `json:"import,omitempty"`
+	}{Name: h.name, Kind: h.kind, Import: h.importAlias})
 }
 
 // maxEvalDepth bounds identifier reach-through so initializer cycles fail
@@ -374,10 +376,11 @@ func (w *walker) evaluateCall(node *astNode, depth int) (any, *SchemaError) {
 	}
 	name, _ := cfg["name"].(string)
 	kind, _ := cfg["kind"].(string)
+	importAlias, _ := cfg["import"].(string)
 	if name == "" || kind == "" {
 		return nil, errorAtNode(node, "service(...) requires literal name and kind")
 	}
-	return serviceHandle{name: name, kind: kind}, nil
+	return serviceHandle{name: name, kind: kind, importAlias: importAlias}, nil
 }
 
 // literalValue extracts the Go value of a literal type: string, number

@@ -737,6 +737,9 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 		if user.Name != "" {
 			members = append(members, "name: "+quote(user.Name))
 		}
+		if user.Guest != "" {
+			members = append(members, "guest: "+quote(user.Guest))
+		}
 		for _, o := range []struct {
 			key    string
 			naming *ir.IdentityTableNaming

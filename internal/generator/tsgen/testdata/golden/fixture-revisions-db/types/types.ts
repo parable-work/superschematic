@@ -52,7 +52,7 @@ export interface NoteRevisionsProposals {
 }
 
 /**
- * NoteRevisionsRevisions - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. A revision is never changed or removed while the row exists; a delete of the row deletes them.
+ * NoteRevisionsRevisions - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. Without fold and keep in the config, a revision's data never changes and it is not removed while the row exists; a delete of the row deletes them.
  */
 export interface NoteRevisionsRevisions {
   /** The Note row the rows are of; deleting it deletes them. */
@@ -61,12 +61,26 @@ export interface NoteRevisionsRevisions {
   revision: string;
   /** The row's own fields as the change left them. */
   data?: GenericJSON | null;
-  /** The subject of the caller whose change it records. */
+  /** The subject of the caller whose change it records, the first of them when it holds several. */
   createdBy?: string | null;
-  /** When, in epoch milliseconds. */
+  /** When it was made, in epoch milliseconds. */
   createdAt?: TemporalDateTime | null;
   /** The proposal whose approval made it; absent for any other change. */
   proposal?: GenericInt64 | null;
+  /** When the last change folded into it was made; absent when it holds one change. */
+  updatedAt?: TemporalDateTime | null;
+  /** The subjects of the callers whose changes it holds, in the order each joined; absent when it holds one change. */
+  editors?: GenericJSON | null;
+  /** Its name; absent when it has none. */
+  name?: string | null;
+  /** The subject of the caller who named it. */
+  namedBy?: string | null;
+  /** When it was named. */
+  namedAt?: TemporalDateTime | null;
+  /** Whether no later change may go into it, though it has no name and no proposal. */
+  closed?: boolean | null;
+  /** The revision a restore made it from. */
+  restoredFrom?: GenericInt64 | null;
 }
 
 /**
@@ -118,7 +132,7 @@ export interface PolicyRevisionsProposals {
 }
 
 /**
- * PolicyRevisionsRevisions - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. A revision is never changed or removed while the row exists; a delete of the row deletes them.
+ * PolicyRevisionsRevisions - On a table, one row per revision of the row, keyed by its number: the own fields as the change left them, who made it and when, and the proposal whose approval made it. Without fold and keep in the config, a revision's data never changes and it is not removed while the row exists; a delete of the row deletes them.
  */
 export interface PolicyRevisionsRevisions {
   /** The Policy row the rows are of; deleting it deletes them. */
@@ -127,10 +141,24 @@ export interface PolicyRevisionsRevisions {
   revision: string;
   /** The row's own fields as the change left them. */
   data?: GenericJSON | null;
-  /** The subject of the caller whose change it records. */
+  /** The subject of the caller whose change it records, the first of them when it holds several. */
   createdBy?: string | null;
-  /** When, in epoch milliseconds. */
+  /** When it was made, in epoch milliseconds. */
   createdAt?: TemporalDateTime | null;
   /** The proposal whose approval made it; absent for any other change. */
   proposal?: GenericInt64 | null;
+  /** When the last change folded into it was made; absent when it holds one change. */
+  updatedAt?: TemporalDateTime | null;
+  /** The subjects of the callers whose changes it holds, in the order each joined; absent when it holds one change. */
+  editors?: GenericJSON | null;
+  /** Its name; absent when it has none. */
+  name?: string | null;
+  /** The subject of the caller who named it. */
+  namedBy?: string | null;
+  /** When it was named. */
+  namedAt?: TemporalDateTime | null;
+  /** Whether no later change may go into it, though it has no name and no proposal. */
+  closed?: boolean | null;
+  /** The revision a restore made it from. */
+  restoredFrom?: GenericInt64 | null;
 }

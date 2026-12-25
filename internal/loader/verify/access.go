@@ -120,6 +120,7 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 				a.InheritFrom, parent.Relation.Type, levelList(schema.Types[parent.Relation.Type].Audience.Levels), levelList(a.Levels))
 		}
 	}
+	checkShareAudience(schema, td, fail)
 	checkOperationLevels(in, td, fail)
 	if a.Queue != "" {
 		q := schema.Types[a.Queue]

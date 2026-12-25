@@ -21,7 +21,7 @@ use super::super::store::{
 };
 use super::super::{
     AccessCaller, Caller, Definition, Error, EventDefinition, FindOptions, OrderBy, Values,
-    WriteOptions, ACCESS_ROLES, ACCESS_TEAM_MEMBERS,
+    WriteOptions, ACCESS_ROLES,
 };
 use super::replies::{ReplyAction, ReplyContext};
 use super::{
@@ -37,7 +37,7 @@ use crate::providers::{
     time as wire_time, ChannelAdapter, OutboundMessage, Providers, RuntimeInterface, WebhookRequest,
 };
 use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
-use crate::tenancy::TenantContext;
+use crate::share::{may_have_guests, standing_of, with_teams_now};
 use crate::worker::WorkerQueue;
 use crate::BoxError;
 
@@ -99,11 +99,11 @@ pub(super) fn refused(message: impl Into<String>) -> NotifierError {
     NotifierError::Refused(message.into())
 }
 
-fn failed(err: impl fmt::Display) -> NotifierError {
+pub(super) fn failed(err: impl fmt::Display) -> NotifierError {
     NotifierError::Failed(err.to_string())
 }
 
-type Result<T, E = NotifierError> = std::result::Result<T, E>;
+pub(super) type Result<T, E = NotifierError> = std::result::Result<T, E>;
 
 /// A principal a notice is for, as the notifier names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,7 +422,7 @@ pub trait RoutedEvents: Send + Sync {
 pub(super) struct Inner {
     tables: Store,
     queue: PartQueue<NoticeWork>,
-    definition: &'static Definition,
+    pub(super) definition: &'static Definition,
     pub(super) dispatch: QueueDefinition,
     pub(super) parts: Parts,
     providers: Arc<Providers>,
@@ -1354,15 +1354,65 @@ impl Notifier {
     pub(super) async fn reader_of(&self, recipient: &RecipientRef) -> Result<Principal> {
         let kind = recipient.principal_kind();
         if kind == PrincipalKind::User {
-            return Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new()));
+            return Ok(in_task_tenant!(self.store(), |db, _tenant| self
+                .user_reader(db, recipient)
+                .await?));
         }
         let grants = in_task_tenant!(self.store(), |db, tenant| {
             let system = self.sys(db)?.system_in(tenant);
             self.grants_as(&system, &recipient.id).await?
         });
-        Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new())
+        let mut reader = Principal::new(recipient.id.as_str(), Vec::<String>::new())
             .of_kind(kind)
-            .with_grants(grants))
+            .with_grants(grants);
+        // A notice for an agent run does not say whom the run acts for,
+        // who may be a guest, so it reads as one (#1360).
+        reader.guest = kind == PrincipalKind::Agent && may_have_guests(self.inner.definition);
+        Ok(reader)
+    }
+
+    /// The principal the user `recipient` reads as, read on `client`: a
+    /// guest where they are one now (#1360), who is not told of a row that
+    /// is every member's.
+    async fn user_reader<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+    ) -> Result<Principal> {
+        let mut reader = Principal::new(recipient.id.as_str(), Vec::<String>::new());
+        reader.guest = standing_of(&self.sys(client)?, &recipient.id).await?.guest;
+        Ok(reader)
+    }
+
+    /// The principal `recipient` acts as when it answers a notice, holding
+    /// `permissions`: a guest where [`Self::reader_of`] says so (#1360).
+    async fn answering(
+        &self,
+        recipient: &RecipientRef,
+        permissions: Vec<String>,
+    ) -> Result<Principal> {
+        let kind = recipient.principal_kind();
+        let mut principal = Principal::new(recipient.id.as_str(), permissions).of_kind(kind);
+        principal.guest = match kind {
+            PrincipalKind::User => in_task_tenant!(self.store(), |db, _tenant| {
+                standing_of(&self.sys(db)?, &recipient.id).await?.guest
+            }),
+            PrincipalKind::Agent => may_have_guests(self.inner.definition),
+            _ => false,
+        };
+        Ok(principal)
+    }
+
+    /// Whether `recipient` has left the task's tenant (#1360): whatever list
+    /// still names them, they are told of none of its rows, as their own
+    /// request is refused. Nobody has where the database keeps no members.
+    async fn has_left<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+    ) -> Result<bool> {
+        Ok(recipient.principal_kind() == PrincipalKind::User
+            && !standing_of(&self.sys(client)?, &recipient.id).await?.member)
     }
 
     /// The reach of each active grant of `holder`, read through `sys`, the
@@ -1420,54 +1470,13 @@ impl Notifier {
         client: Db<'_, C>,
         recipient: &RecipientRef,
     ) -> Result<Principal> {
-        let mut principal = self.reader_of(recipient).await?;
-        let definition = self.inner.definition;
-        if crate::access::teams::teams_statement(definition).is_err() {
-            return Ok(principal);
-        }
-        let ids = crate::access::team_subjects(&principal);
-        if ids.is_empty() {
-            return Ok(principal);
-        }
-        let scoped = definition
-            .access_table(ACCESS_TEAM_MEMBERS)
-            .is_some_and(|table| table.tenant_scoped);
-        let tenant = self.store().task_tenant()?.filter(|_| scoped);
-        if scoped && tenant.is_none() {
-            return Ok(principal);
-        }
-        let teams = Self::teams_on(client, definition, tenant.as_ref(), &ids).await?;
-        if !teams.is_empty() {
-            principal.teams = Some(teams);
-        }
-        Ok(principal)
-    }
-
-    /// The teams `ids` are members of, read on `client`: `tenant`'s, a
-    /// tenant's teams being read in a transaction (#923).
-    async fn teams_on<C: PgClient>(
-        client: Db<'_, C>,
-        definition: &Definition,
-        tenant: Option<&TenantContext>,
-        ids: &[uuid::Uuid],
-    ) -> Result<Vec<String>> {
-        #[cfg(feature = "postgres")]
-        if let Some(pg) = client.postgres_client() {
-            return Ok(match tenant {
-                Some(tenant) => {
-                    crate::access::teams::teams_of_tenant(pg, definition, tenant, ids).await?
-                }
-                None => crate::access::teams_of(pg, definition, ids).await?,
-            });
-        }
-        #[cfg(feature = "sqlite")]
-        if let Some(teams) = client.sqlite_read(|connection| {
-            crate::access::teams::sqlite::teams_of_tenant(connection, definition, tenant, ids)
-        }) {
-            return Ok(teams?);
-        }
-        let _ = (client, definition, tenant, ids);
-        Ok(Vec::new())
+        let principal = if recipient.principal_kind() == PrincipalKind::User {
+            self.user_reader(client, recipient).await?
+        } else {
+            self.reader_of(recipient).await?
+        };
+        let tenant = self.store().task_tenant()?;
+        Ok(with_teams_now(client, self.inner.definition, tenant.as_ref(), principal).await?)
     }
 
     /// Whether `reader` reads the row `key` of `table` through its table's
@@ -1498,6 +1507,9 @@ impl Notifier {
         };
         let repositories = match reader {
             Some(reader) => {
+                if self.has_left(client, reader).await? {
+                    return Ok(false);
+                }
                 let principal = self.reader_in(client, reader).await?;
                 self.as_reader(client, &principal)?
             }
@@ -1554,7 +1566,9 @@ impl Notifier {
         let Some(def) = self.definition_of(Some(table)) else {
             return Ok(false);
         };
-        let reader = self.reader_of(recipient).await?;
+        // With the teams they are in, as they read the row themselves: a
+        // page shared with a team is each of its members' (#1348).
+        let reader = self.reader_in(client, recipient).await?;
         let repositories = self.as_reader(client, &reader)?;
         let mut filter = Values::new();
         filter.insert(def.key.clone(), eq(key));
@@ -2953,6 +2967,31 @@ impl Notifier {
         Ok(())
     }
 
+    /// The titles of the rows a subscription's saved query answers. It runs
+    /// as its recipient: a row they cannot read is not in their brief.
+    async fn brief_lines(&self, row: &Values, recipient: &RecipientRef) -> Result<Vec<String>> {
+        let Some(def) = self.definition_of(text(row, "subjectTable")) else {
+            return Ok(Vec::new());
+        };
+        let reader = self.reader_of(recipient).await?;
+        let filter = row.get("filter").cloned().map(obj).unwrap_or_default();
+        let rows = in_task_tenant!(self.store(), |db, _tenant| self
+            .as_reader(db, &reader)?
+            .table(&def.name)?
+            .find_many(Some(&filter), &many(50))
+            .await?
+            .rows);
+        let field = text(row, "titleField").unwrap_or(&def.key).to_owned();
+        Ok(rows
+            .iter()
+            .map(|r| match r.get(&field) {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) if !v.is_null() => v.to_string(),
+                _ => string(r, &def.key),
+            })
+            .collect())
+    }
+
     async fn brief(&self, id: &str) -> Result<()> {
         let Some(subscriptions) = self.inner.parts.subscriptions.clone() else {
             return Ok(());
@@ -2971,28 +3010,13 @@ impl Notifier {
             return Ok(());
         }
         let recipient = RecipientRef::user(string(&row, "principal"));
-        let mut lines: Vec<String> = Vec::new();
-        if let Some(def) = self.definition_of(text(&row, "subjectTable")) {
-            // The saved query runs as its recipient: a row they cannot read
-            // is not in their brief.
-            let reader = self.reader_of(&recipient).await?;
-            let filter = row.get("filter").cloned().map(obj).unwrap_or_default();
-            let rows = in_task_tenant!(self.store(), |db, _tenant| self
-                .as_reader(db, &reader)?
-                .table(&def.name)?
-                .find_many(Some(&filter), &many(50))
-                .await?
-                .rows);
-            let field = text(&row, "titleField").unwrap_or(&def.key).to_owned();
-            lines = rows
-                .iter()
-                .map(|r| match r.get(&field) {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(v) if !v.is_null() => v.to_string(),
-                    _ => string(r, &def.key),
-                })
-                .collect();
+        if in_task_tenant!(self.store(), |db, _tenant| self
+            .has_left(db, &recipient)
+            .await?)
+        {
+            return Ok(());
         }
+        let lines = self.brief_lines(&row, &recipient).await?;
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         for channel in Self::outward(&strings(row.get("channels")).unwrap_or_default()) {
@@ -3770,11 +3794,9 @@ impl Notifier {
             permissions
         };
         let held = self.permissions_of(&recipient).await?;
-        let principal = Principal::new(
-            recipient.id.as_str(),
-            narrowed_permissions(&held, cap.as_deref()),
-        )
-        .of_kind(recipient.principal_kind());
+        let principal = self
+            .answering(&recipient, narrowed_permissions(&held, cap.as_deref()))
+            .await?;
 
         if read.acknowledges() {
             return self.reply_ack(&ctx, &notice).await;
@@ -4129,11 +4151,9 @@ impl Notifier {
         let undo = done.get("undo").filter(|u| !u.is_null()).cloned();
         let held = self.permissions_of(ctx.recipient).await?;
         let (_, cap) = self.trust_of(&ctx.input.channel).await?;
-        let principal = Principal::new(
-            ctx.recipient.id.as_str(),
-            narrowed_permissions(&held, cap.as_deref()),
-        )
-        .of_kind(ctx.recipient.principal_kind());
+        let principal = self
+            .answering(ctx.recipient, narrowed_permissions(&held, cap.as_deref()))
+            .await?;
         let verb = string(done, "verb");
         let notice_key = string(notice, "id");
         let notice_ref = number(notice, "reference");

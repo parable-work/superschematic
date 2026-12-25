@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -117,6 +118,15 @@ type ORMInfo struct {
 	// with none.
 	References  string
 	Attachments string
+
+	// Share is the database's share descriptor (#1360, sharedesc), as
+	// JSON, which orm.ts embeds as the definition's share; "" for a
+	// database with no share links, no invitations and no @mentions.
+	Share string
+	// People is where the repositories read whether a person other than the
+	// caller is a member and a guest (#1360, peopleJSON); empty for a
+	// database that tells nobody apart.
+	People string
 
 	// EnvironmentSearch is the environment's search index the database
 	// holds (outputs.sql.search.environmentIndex, #740), as JSON, which
@@ -923,6 +933,12 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		members[table.Type] = table.Member
 	}
 	if out.References, out.Attachments, err = rowFeaturesOf(schema, tables, members); err != nil {
+		return nil, err
+	}
+	if out.Share, err = sharedesc.JSON(schema); err != nil {
+		return nil, err
+	}
+	if out.People, err = peopleJSON(schema); err != nil {
 		return nil, err
 	}
 	if out.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {

@@ -983,6 +983,22 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().require_change(key, change).await
     }
 
+    /// Refuses a caller who may not change whom the row whose key is `key`
+    /// is shared with, before a link or an invitation is made (#1360).
+    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
+        self.runner().require_share(key).await
+    }
+
+    /// Reads the live row whose key is `key` if the caller has what `need`
+    /// asks of it, and refuses otherwise as a write of it does.
+    pub(crate) async fn require_reach(
+        &self,
+        key: &Value,
+        need: crate::orm::AudienceNeed,
+    ) -> Result<(), Error> {
+        self.runner().require_tenant_reach(key, need).await
+    }
+
     /// Runs `operation` of the behavior under `member` on the table as a
     /// whole, a command without a row, through the behaviors' core (D104),
     /// in the caller's transaction: a Pool's `pick`, say. It answers the

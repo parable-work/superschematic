@@ -70,6 +70,14 @@ const rulesLayoutJSON = `{
               "writes": false
             },
             {
+              "name": "nameRevision",
+              "writes": true
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true
+            },
+            {
               "name": "propose",
               "writes": true
             },
@@ -121,6 +129,50 @@ const rulesLayoutJSON = `{
                   "name": "proposal",
                   "field": "proposal",
                   "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
                   "type": "Generic.Int64"
                 }
               ]
@@ -223,7 +275,8 @@ const rulesLayoutJSON = `{
         "fields": [
           {
             "name": "text",
-            "type": "string"
+            "type": "string",
+            "required": true
           }
         ]
       }
@@ -270,6 +323,14 @@ const rulesLayoutJSON = `{
             {
               "name": "getRevision",
               "writes": false
+            },
+            {
+              "name": "nameRevision",
+              "writes": true
+            },
+            {
+              "name": "restoreRevision",
+              "writes": true
             },
             {
               "name": "propose",
@@ -323,6 +384,50 @@ const rulesLayoutJSON = `{
                   "name": "proposal",
                   "field": "proposal",
                   "column": "proposal",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "editors",
+                  "field": "editors",
+                  "column": "editors",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "name",
+                  "field": "name",
+                  "column": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "namedBy",
+                  "field": "namedBy",
+                  "column": "named_by",
+                  "type": "string"
+                },
+                {
+                  "name": "namedAt",
+                  "field": "namedAt",
+                  "column": "named_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "closed",
+                  "field": "closed",
+                  "column": "closed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "restoredFrom",
+                  "field": "restoredFrom",
+                  "column": "restored_from",
                   "type": "Generic.Int64"
                 }
               ]
@@ -430,7 +535,8 @@ const rulesLayoutJSON = `{
         "fields": [
           {
             "name": "title",
-            "type": "string"
+            "type": "string",
+            "required": true
           },
           {
             "name": "body",

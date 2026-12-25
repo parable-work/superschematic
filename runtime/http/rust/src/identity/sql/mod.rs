@@ -11,6 +11,7 @@
 
 mod client;
 mod directory;
+mod invitations;
 mod oauth;
 
 use std::sync::Arc;
@@ -32,9 +33,9 @@ use super::scalars::{KeyCodec, Scalars};
 use super::store::{
     login_address, ApiKey, ApiKeyRecord, ExternalSubject, ExternalUserRecord, LoginIdentity,
     LoginIdentityTrust, LoginRecord, NewApiKey, NewRoleProposal, NewSession, NewUser,
-    NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError, User,
-    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
-    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
+    NewUserGrants, OpenInvitation, Role, RoleProposal, Session, SessionRecord, Store, StoreError,
+    TenantStanding, User, ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE,
+    ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 use super::time::{format_sqlite, parse_timestamp};
 
@@ -126,6 +127,8 @@ struct Names {
     members_tenant: Option<String>,
     members_user: Option<String>,
     members_revoked_at: Option<String>,
+    members_guest: Option<String>,
+    user_guest: Option<String>,
     identity: String,
     identity_id: String,
     identity_kind: String,
@@ -225,6 +228,16 @@ fn text(row: &[SqlValue], i: usize) -> Result<String, StoreError> {
     }
 }
 
+/// Whether a boolean column says no: false, or 0 as SQLite holds it. A null
+/// and anything else say nothing, which is no "no".
+fn is_false(row: &[SqlValue], i: usize) -> bool {
+    match row.get(i) {
+        Some(SqlValue::Bool(said)) => !said,
+        Some(SqlValue::Int(said)) => *said == 0,
+        _ => false,
+    }
+}
+
 /// A nullable text column.
 fn optional_text(row: &[SqlValue], i: usize) -> Result<Option<String>, StoreError> {
     match row.get(i) {
@@ -319,6 +332,7 @@ impl SqlStore {
             user_key: quote(&u.columns.key),
             user_login: quote(&u.columns.login),
             user_name: quote(&u.columns.name),
+            user_guest: u.columns.guest.as_deref().map(quote),
             session: quote(&s.table),
             session_id: quote(&s.columns.id),
             session_user: quote(&s.columns.user),
@@ -407,6 +421,7 @@ impl SqlStore {
                 t.members_tenant = Some(quote(&members.columns.tenant));
                 t.members_user = Some(quote(&members.columns.user));
                 t.members_revoked_at = Some(quote(&members.columns.revoked_at));
+                t.members_guest = members.columns.guest.as_deref().map(quote);
             }
         }
         let oauth = descriptor
@@ -1413,6 +1428,15 @@ impl SqlStore {
         let key = self
             .create_user_in(q, login, name, &new.password_hash, new.at, grants.pending)
             .await?;
+        if let Some(guest) = t.user_guest.as_ref().filter(|_| grants.guest) {
+            let query = format!(
+                "UPDATE {} SET {guest} = {} WHERE {} = ?",
+                t.user,
+                self.bool_true(),
+                t.user_key
+            );
+            q.run(&self.sql(&query), &[key.as_str().into()]).await?;
+        }
         self.write_login_identity_in(q, &key, login, grants.identity_trust, new.at)
             .await?;
         // The subject's row goes in with the user's: when another first
@@ -2981,6 +3005,78 @@ impl Store for SqlStore {
             .rows(&self.sql(&query), &[tenant_id.into(), user.into()])
             .await?;
         Ok(!rows.is_empty())
+    }
+
+    async fn standing(
+        &self,
+        tenant_id: Option<&str>,
+        user_id: &str,
+    ) -> Result<TenantStanding, StoreError> {
+        let t = &self.t;
+        let user = self.user_key(user_id)?;
+        let mut standing = TenantStanding {
+            member: true,
+            guest: false,
+        };
+        if let Some(guest) = &t.user_guest {
+            let query = format!("SELECT {guest} FROM {} WHERE {} = ?", t.user, t.user_key);
+            let rows = self
+                .direct()
+                .rows(&self.sql(&query), &[user.as_str().into()])
+                .await?;
+            standing.guest = rows.first().is_none_or(|row| !is_false(row, 0));
+        }
+        let (Some(table), Some(tenant_col), Some(user_col), Some(revoked_col)) = (
+            &t.members_table,
+            &t.members_tenant,
+            &t.members_user,
+            &t.members_revoked_at,
+        ) else {
+            return Ok(standing);
+        };
+        let Some(tenant_id) = tenant_id else {
+            // In no tenant nothing says whether they are a guest of one.
+            standing.guest |= t.members_guest.is_some();
+            return Ok(standing);
+        };
+        let query = format!(
+            "SELECT {} FROM {table} WHERE {tenant_col} = ? AND {user_col} = ? AND {revoked_col} IS NULL",
+            t.members_guest.as_deref().unwrap_or("NULL"),
+        );
+        let rows = self
+            .direct()
+            .rows(&self.sql(&query), &[tenant_id.into(), user.into()])
+            .await?;
+        standing.member = !rows.is_empty();
+        standing.guest |= t.members_guest.is_some() && rows.iter().any(|row| !is_false(row, 0));
+        Ok(standing)
+    }
+
+    fn has_invitations(&self) -> bool {
+        self.descriptor.invitation.is_some()
+    }
+
+    async fn confirmed_address(&self, user_id: &str) -> Result<Option<String>, StoreError> {
+        self.confirmed_login(user_id).await
+    }
+
+    async fn open_invitations(
+        &self,
+        address: &str,
+        tenant_id: Option<&str>,
+        at: SystemTime,
+    ) -> Result<Vec<OpenInvitation>, StoreError> {
+        self.open_invitations_of(address, tenant_id, at).await
+    }
+
+    async fn claim_invitation(
+        &self,
+        invitation: &OpenInvitation,
+        user_id: &str,
+        address: &str,
+        at: SystemTime,
+    ) -> Result<bool, StoreError> {
+        self.claim(invitation, user_id, address, at).await
     }
 
     async fn user_roles_in_tenant(

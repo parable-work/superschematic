@@ -103,10 +103,10 @@ func withoutExpansion(schema *ir.Schema) *ir.Schema {
 }
 
 // setHasExpansion reports whether an operation set holds an operation the
-// loader added.
+// loader added, or one it found a share link alone may reach (#1360).
 func setHasExpansion(set *ir.OperationSet) bool {
 	for _, op := range set.Operations {
-		if op.Origin != "" {
+		if op.Origin != "" || op.OpenToLinks {
 			return true
 		}
 	}
@@ -114,7 +114,8 @@ func setHasExpansion(set *ir.OperationSet) bool {
 }
 
 // authoredSet returns a copy of set without the operations the loader
-// added. A route set keeps an empty list, as the data forms write it.
+// added, and without what it found of the others. A route set keeps an empty
+// list, as the data forms write it.
 func authoredSet(set *ir.OperationSet) *ir.OperationSet {
 	copied := *set
 	if set.IsImporter() {
@@ -124,9 +125,15 @@ func authoredSet(set *ir.OperationSet) *ir.OperationSet {
 	}
 	copied.Operations = []*ir.FieldDef{}
 	for _, op := range set.Operations {
-		if op.Origin == "" {
-			copied.Operations = append(copied.Operations, op)
+		if op.Origin != "" {
+			continue
 		}
+		if op.OpenToLinks {
+			authored := *op
+			authored.OpenToLinks = false
+			op = &authored
+		}
+		copied.Operations = append(copied.Operations, op)
 	}
 	return &copied
 }

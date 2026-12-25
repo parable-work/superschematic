@@ -1123,3 +1123,6 @@ outputs:
   shop-orders-ship-orders.run-invoker.shop-api.id: ${shop-orders-ship-orders-run-invoker-shop-api.id}
   shop-orders-ship-orders.schedule-invoker.id: ${shop-orders-ship-orders-schedule-invoker.id}
   shop-orders-ship-orders.schedule.id: ${shop-orders-ship-orders-schedule.id}
+  exports.service.shop-orders.address: ${Orders-service.uri}
+  exports.service.shop-api.address: ${shop-api-service.uri}
+  exports.service.shop-api.publicAddress: https://shop-api.staging.acme.dev

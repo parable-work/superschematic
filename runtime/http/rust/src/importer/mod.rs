@@ -859,6 +859,7 @@ impl Inner {
             subject: principal.subject.clone(),
             permissions: principal.permissions.clone(),
             api_key_id,
+            guest: principal.guest,
         };
         match self.person(importer, &caller).await {
             Ok(_) => Ok(caller),
@@ -912,6 +913,11 @@ impl Inner {
             }
         }
         let mut principal = Principal::new(&caller.subject, permissions);
+        principal.guest = caller.guest
+            || match &self.options.person_of {
+                Some(person_of) => person_of.guest(caller).await?,
+                None => true,
+            };
         if let (Some(teams), Some(id)) = (&self.options.teams, parse_uuid(&caller.subject)) {
             let teams = teams.teams_in(tenant.as_ref(), vec![id]).await?;
             principal.teams = Some(teams).filter(|teams| !teams.is_empty());

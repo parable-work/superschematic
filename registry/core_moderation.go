@@ -61,6 +61,10 @@ func applyModerationOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@moderationOperations contradicts @triageOperations on the same class: a class takes one of them")
 	case set.AccessGrantsOperations != nil:
 		return fmt.Errorf("@moderationOperations contradicts @accessGrantsOperations on the same class: a class takes one of them")
+	case set.ShareLinkOperations != nil:
+		return fmt.Errorf("@moderationOperations contradicts @shareLinkOperations on the same class: a class takes one of them")
+	case set.InvitationOperations != nil:
+		return fmt.Errorf("@moderationOperations contradicts @invitationOperations on the same class: a class takes one of them")
 	case set.UserSessions != nil:
 		return fmt.Errorf("@moderationOperations contradicts @userSessions on the same class: a class takes one of them")
 	case set.UserAdministration != nil:
