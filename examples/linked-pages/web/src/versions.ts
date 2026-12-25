@@ -2,6 +2,7 @@
 // A person names one, looks at one as it was, and restores one.
 import { html, referencedRows, renderRichText } from '@superschematic/richtext/render';
 import { PageViewBodyRichText } from '@schemas/wiki-api-types/validators';
+import { personOf } from '../../server/people.ts';
 import { refusal } from './refusals.ts';
 import type { Version, Wiki } from './wiki.ts';
 
@@ -114,20 +115,22 @@ function button(words: string, label: string, act: () => void): HTMLButtonElemen
   return made;
 }
 
-/** A page as a version has it, in HTML that is safe to show. Nobody writes in it, so it needs no editor. */
+/** A page as a version has it. */
 export async function renderVersion(wiki: Wiki, id: string, version: number): Promise<{ title: string; body: string }> {
   const { data } = await wiki.sdk.page.revisions.getRevision(id, { revision: version });
   const { title, body } = data as { title: string; body?: unknown };
+  return { title, body: await renderBody(wiki, body) };
+}
+
+/** A page's body in HTML that is safe to show. Nobody writes in it, so it needs no editor. */
+export async function renderBody(wiki: Wiki, body: unknown): Promise<string> {
   const spec = PageViewBodyRichText['x-rich-text'];
-  // The version holds the ids of the pages it names, and each has the title it has today.
+  // The body holds the ids of the rows it names, and each has the title or the name it has today.
   const titles = new Map<string, string>();
-  await Promise.all(referencedRows(body, spec).map(async ({ key }) => titles.set(key, await wiki.title(key))));
-  return {
-    title,
-    body: renderRichText(body, {
-      spec,
-      row: ({ key }) => ({ title: titles.get(key) ?? '', url: `#${key}` }),
-      blocks: { PageCard: ({ attrs }) => html`<div class="page-card"><strong>${titles.get(String(attrs['page']))}</strong>${attrs['note']}</div>` },
-    }),
-  };
+  await Promise.all(referencedRows(body, spec).map(async ({ table, key }) => titles.set(key, table === 'Person' ? (personOf(key)?.name ?? 'someone') : await wiki.title(key))));
+  return renderRichText(body, {
+    spec,
+    row: ({ table, key }) => ({ title: titles.get(key) ?? '', ...(table === 'Person' ? {} : { url: `#${key}` }) }),
+    blocks: { PageCard: ({ attrs }) => html`<div class="page-card"><strong>${titles.get(String(attrs['page']))}</strong>${attrs['note']}</div>` },
+  });
 }

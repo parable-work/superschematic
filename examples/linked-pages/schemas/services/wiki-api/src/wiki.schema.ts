@@ -18,16 +18,17 @@ export abstract class PageTitle {
   parentId: Nullable<RefersTo<Identity.UUID, PageTitle>>;
 }
 
-// Whom a page is for. A list may hold the ids of links beside those of people.
+// Whom a page is for. A list may hold the ids of links beside those of
+// people, and is null when it names nobody.
 @source(Page)
 export abstract class PageAudience {
   id: Identity.UUID;
   parentId: Nullable<RefersTo<Identity.UUID, PageTitle>>;
   audience: string;
   audienceEveryone: string;
-  audienceNamed: Identity.UUID[];
-  audienceComment: Identity.UUID[];
-  audienceEdit: Identity.UUID[];
+  audienceNamed: Nullable<Identity.UUID[]>;
+  audienceComment: Nullable<Identity.UUID[]>;
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
 // What the link of a request opens.

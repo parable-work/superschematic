@@ -1,5 +1,5 @@
-// The wiki end to end: the generated server over a SQLite file, and two
-// people in the web page's own editor, each with the generated SDK.
+// The wiki end to end: the generated server over a SQLite file, and its people
+// in the web page's own editor and panels, each with the generated SDK.
 import './dom.ts';
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -7,13 +7,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commentRanges } from '@superschematic/richtext';
+import { parseIdentityUUID } from 'superscalar/scalars';
 import { people } from '../server/people.ts';
 import { startWiki, type Wiki as Server } from '../server/server.ts';
-import { addCard, commentOn, linkTo, openPage, resolveThread, type OpenPage } from '../web/src/editor.ts';
+import { addCard, commentOn, linkTo, mention, openPage, resolveThread, type OpenPage } from '../web/src/editor.ts';
 import { refusal } from '../web/src/refusals.ts';
+import { SharePanel, type Level } from '../web/src/share.ts';
 import { showTrash } from '../web/src/trash.ts';
 import { PageTree } from '../web/src/tree.ts';
 import { Versions, renderVersion } from '../web/src/versions.ts';
+import { openLink, showVisit } from '../web/src/visit.ts';
 import { Wiki } from '../web/src/wiki.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'linked-pages-'));
@@ -21,10 +24,12 @@ const file = join(folder, 'wiki.db');
 let server: Server;
 let ann: Wiki;
 let bob: Wiki;
+/** A guest: somebody from outside. */
+let cara: Wiki;
 
 beforeAll(async () => {
   server = await startWiki({ file, port: 0 });
-  [ann, bob] = people.map(person => new Wiki(server.url, person)) as [Wiki, Wiki];
+  [ann, bob, cara] = people.map(person => new Wiki(server.url, person)) as [Wiki, Wiki, Wiki];
 });
 afterAll(async () => {
   await server.stop();
@@ -481,4 +486,230 @@ test('the trash is emptied after 30 days', async () => {
   await until('the pages gone for good', () => rows() === 0);
   expect(await inTrash('Attic')).toBe(false);
   db.close();
+});
+
+const [, bobId, caraId] = people.map(person => String(parseIdentityUUID(person.id))) as [string, string, string];
+/** A page of Ann's that is hers alone until she shares it. */
+const annsPage = async (title: string, text = 'Words.', parent?: string) =>
+  (await ann.sdk.pages.createPage({ title, parentId: parent as never, body: { type: 'doc', content: [paragraph(text)] } as never })).id;
+const reads = (wiki: Wiki, id: string) => wiki.sdk.pages.getPage(id).then(() => true, () => false);
+/** What the wiki says when it refuses something, by its code. */
+const refused = (asked: Promise<unknown>) => asked.then(() => 'done', error => error.code ?? String(error));
+const link = async (id: string, level: Level) => (await ann.sdk.pageSharing.create(id, { level: level as never })).token;
+
+/** The Share panel of a page as a person has it. */
+async function sharePanel(wiki: Wiki, id: string) {
+  const place = document.body.appendChild(document.createElement('div'));
+  const said: string[] = [];
+  let changes = 0;
+  const panel = new SharePanel({ wiki, id, place, onChange: () => void changes++, say: words => void (words && said.push(words)) });
+  await panel.refresh();
+  const labelled = <T extends HTMLElement>(label: string) => [...place.querySelectorAll<T>('[aria-label]')].find(one => one.getAttribute('aria-label')!.startsWith(label))!;
+  const done = async (act: () => void) => {
+    const before = changes;
+    act();
+    await until('the panel to be done', () => changes > before);
+  };
+  const pick = (label: string, value: string) =>
+    done(() => {
+      const select = labelled<HTMLSelectElement>(label);
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    });
+  const press = (label: string) => done(() => labelled(label).click());
+  return { panel, place, said, labelled, pick, press };
+}
+
+test('a page is its writer\'s alone until they share it', async () => {
+  const id = await annsPage('Diary', 'A marzipan secret.');
+  const shown = await newPage('Shelf', 'Books.');
+  const page = await open(ann, id);
+  select(page, 'secret.', 'after');
+  linkTo(page, shown);
+  await until('the backlink', async () => (await ann.backlinks(shown)).length > 0).finally(() => page.close());
+  await until('the page indexed', async () => (await ann.search('marzipan')).length > 0);
+
+  expect(await refused(bob.sdk.pages.getPage(id))).toBe('not_found');
+  expect((await bob.pages()).some(one => one.id === id)).toBe(false);
+  expect((await bob.pagesIn(null)).some(one => one.id === id)).toBe(false);
+  expect(await bob.search('marzipan')).toEqual([]);
+  expect(await bob.backlinks(shown)).toEqual([]);
+
+  await ann.sdk.pages.sharePage(id, { audience: 'named', audienceNamed: [bobId] as never });
+  expect((await bob.pagesIn(null)).some(one => one.id === id)).toBe(true);
+  expect((await bob.search('marzipan')).map(hit => hit.key)).toEqual([id]);
+  expect((await bob.backlinks(shown)).map(one => one.id)).toEqual([id]);
+  // He may read it, and neither write it nor see whom else it is for.
+  expect(await refused(bob.sdk.pages.updatePage(id, { title: 'Mine' }))).toBe('forbidden');
+  expect(await refused(bob.sdk.pages.getAudience(id))).toBe('not_found');
+});
+
+test('a page inside a private one is shared by itself', async () => {
+  const folder = await annsPage('Salaries');
+  const inside = await annsPage('Bands', 'One to five.', folder);
+  await ann.sdk.pages.sharePage(inside, { audienceNamed: [bobId] as never });
+  expect(await reads(bob, folder)).toBe(false);
+  // It stands at the top of Bob's tree, whose pages above it are not his to see.
+  expect((await bob.pagesIn(null)).map(one => one.id)).toContain(inside);
+  expect(await bob.above(inside)).toEqual([]);
+  // Whoever is let into the folder is let into the page.
+  await ann.sdk.pages.sharePage(folder, { audienceNamed: [caraId] as never });
+  expect(await reads(cara, inside)).toBe(true);
+});
+
+test('a link to read opens one page with nobody signed in', async () => {
+  const id = await annsPage('Invitation', 'Come at eight.');
+  const other = await annsPage('Guest list');
+  const token = await link(id, 'read');
+  const { wiki, page, level } = await openLink(server.url, token);
+  expect([page, level]).toEqual([id, 'read']);
+  expect((await wiki.sdk.pages.listPages()).items.filter(one => one.id === id || one.id === other).map(one => one.id)).toEqual([id]);
+  expect(await reads(wiki, other)).toBe(false);
+
+  const place = document.createElement('div');
+  await showVisit(place, wiki, id, level);
+  expect(place.querySelector('h1')!.textContent).toBe('Invitation');
+  expect(place.textContent).toContain('Come at eight.');
+  expect(place.querySelector('form')).toBeNull();
+  expect(await refused(wiki.sdk.page.comments.post(id, { body: 'Hello' }))).toBe('forbidden');
+  for (const asked of [wiki.sdk.pages.updatePage(id, { title: 'Mine' }), wiki.sdk.pages.getAudience(id), wiki.sdk.pageSharing.list(id), wiki.sdk.pages.listDeletedPages()]) {
+    expect(await refused(asked)).toBe('unauthorized');
+  }
+  await showVisit(place, wiki, other, level);
+  expect(place.textContent).toBe('That page is gone, or is not for you. Someone may have deleted it or taken it back.');
+});
+
+test('a link to comment lets whoever has it comment', async () => {
+  const id = await annsPage('Draft', 'What do you think?');
+  const { wiki, level } = await openLink(server.url, await link(id, 'comment'));
+  const place = document.createElement('div');
+  await showVisit(place, wiki, id, level);
+  place.querySelector('input')!.value = 'I like it.';
+  place.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await until('the comment', () => place.querySelector('li') !== null);
+  expect(place.querySelector('li')!.textContent).toBe('Someone with a link: I like it.');
+  expect((await ann.sdk.page.comments.listMessages(id, {})).items.map(message => message.body)).toEqual(['I like it.']);
+});
+
+test('a link to edit asks for a sign-in, and is accepted once', async () => {
+  const id = await annsPage('Agenda', 'First,');
+  const token = await link(id, 'edit');
+  expect(await refused(openLink(server.url, token))).toBe('sign_in_required');
+  expect(await reads(bob, id)).toBe(false);
+  expect(await openLink(server.url, token, people[1])).toMatchObject({ page: id, level: 'edit' });
+  const page = await open(bob, id);
+  select(page, 'First,', 'after');
+  page.editor.commands.insertContent({ type: 'text', text: ' coffee.' });
+  await until('the row holding it', async () => JSON.stringify((await ann.sdk.pages.getPage(id)).body).includes('coffee.'));
+  page.close();
+  // He is on the page's own list now, so the link's end takes nothing from him.
+  const [made] = await ann.sdk.pageSharing.list(id);
+  await ann.sdk.pageSharing.revoke(id, made!.id);
+  expect(await reads(bob, id)).toBe(true);
+  expect(await refused(openLink(server.url, token, people[2]))).toBe('link_ended');
+});
+
+test('a guest sees the pages that name them, and none that is for everyone', async () => {
+  const id = await newPage('All hands', 'On Friday.');
+  expect(await reads(bob, id)).toBe(true);
+  expect(await reads(cara, id)).toBe(false);
+  await ann.sdk.pages.sharePage(id, { audienceNamed: [caraId] as never });
+  expect(await reads(cara, id)).toBe(true);
+  expect((await cara.pages()).map(one => one.id)).toContain(id);
+  expect(await refused(cara.sdk.pages.updatePage(id, { title: 'Mine' }))).toBe('forbidden');
+});
+
+test('a public page opens for nobody signed in', async () => {
+  const id = await annsPage('Opening hours', 'Nine to five.');
+  const nobody = new Wiki(server.url);
+  expect(await refused(nobody.sdk.site.readPage(id as never))).toBe('not_found');
+  await ann.sdk.pages.sharePage(id, { audience: 'public' });
+  const place = document.createElement('div');
+  await showVisit(place, nobody, id);
+  expect(place.textContent).toBe('Opening hoursNine to five.');
+  expect(await reads(cara, id)).toBe(true);
+  // Everything else still asks who it is.
+  expect(await refused(nobody.sdk.pages.getPage(id))).toBe('unauthorized');
+});
+
+test('the writer hears that a person they mention cannot read the page', async () => {
+  const id = await annsPage('Handover', 'Ask');
+  await ann.sdk.pages.sharePage(id, { audienceNamed: [bobId] as never });
+  let told = 0;
+  const page = await openPage({ wiki: ann, id, place: document.createElement('div'), onUnread: () => void told++ });
+  select(page, 'Ask', 'after');
+  mention(page, bobId);
+  mention(page, caraId);
+  await until('Ann told', () => told > 0);
+  page.close();
+  expect((await ann.mentions(id))!.filter(one => !one.reads).map(one => one.id)).toEqual([caraId]);
+  // Whoever may not edit the page is not told whom it mentions.
+  expect(await bob.mentions(id)).toBeUndefined();
+
+  await until("Bob's notice", async () => (await bob.mentionedIn()).length > 0);
+  expect(await bob.mentionedIn()).toEqual([{ id, title: 'Handover' }]);
+  expect(await cara.mentionedIn()).toEqual([]);
+
+  // Ann shares it from where she was told.
+  const { panel } = await sharePanel(ann, id);
+  const place = document.createElement('ul');
+  panel.showUnread(place, [caraId]);
+  expect(place.textContent).toBe('Cara cannot read this page. Let Cara read it');
+  place.querySelector('button')!.click();
+  await until('Cara reading it', () => reads(cara, id));
+  expect((await ann.mentions(id))!.every(one => one.reads)).toBe(true);
+});
+
+test('the panel shares a page', async () => {
+  const id = await annsPage('Party');
+  const { place, said, labelled, pick, press } = await sharePanel(ann, id);
+  const audience = () => labelled<HTMLSelectElement>('Who this page is for');
+  expect(audience().value).toBe('named');
+  // A page at the top is in no other whose people it could be for.
+  expect([...audience().querySelectorAll('option')].map(option => option.value)).toEqual(['private', 'named', 'read', 'comment', 'edit', 'public']);
+
+  await pick('What Bob may do', 'comment');
+  expect(labelled<HTMLSelectElement>('What Bob may do').value).toBe('comment');
+  expect(await reads(bob, id)).toBe(true);
+  await pick('What Bob may do', '');
+  expect(await reads(bob, id)).toBe(false);
+  await pick('Who this page is for', 'edit');
+  await bob.sdk.pages.updatePage(id, { title: 'Garden party' });
+
+  // The link is shown once, with its token where a browser sends it to no server.
+  await press('Make a link');
+  const [address, token] = labelled<HTMLInputElement>('The new link').value.split('#link=');
+  expect(address).toBe(`${server.url}/`);
+  expect((await openLink(server.url, token!)).page).toBe(id);
+  await press('End the link');
+  expect(place.querySelector('#made')).toBeNull();
+  expect(labelled('End the link')).toBeUndefined();
+  expect(await refused(openLink(server.url, token!))).toBe('link_ended');
+  expect(said).toEqual([]);
+});
+
+test('a page made private is closed to its people and its links', async () => {
+  const id = await annsPage('Surprise');
+  const { place, labelled, pick, press } = await sharePanel(ann, id);
+  await pick('What Bob may do', 'edit');
+  await press('Make a link');
+  const token = labelled<HTMLInputElement>('The new link').value.split('#link=')[1]!;
+  await pick('Who this page is for', 'private');
+  expect(await reads(bob, id)).toBe(false);
+  expect(await refused(openLink(server.url, token))).toBe('link_ended');
+  expect(labelled('End the link')).toBeUndefined();
+  // Naming Cara opens the page to her, and brings nobody back.
+  await pick('What Cara may do', 'read');
+  expect([await reads(cara, id), await reads(bob, id)]).toEqual([true, false]);
+  expect(await refused(openLink(server.url, token))).toBe('link_ended');
+  expect(place.querySelector<HTMLSelectElement>('select')!.value).toBe('named');
+});
+
+test('only its writer shares a page', async () => {
+  const id = await newPage('Rota', 'Bob, then Ann.');
+  const { panel, place } = await sharePanel(bob, id);
+  expect(place.textContent).toBe('Only the person who made this page can share it.');
+  const unread = document.createElement('ul');
+  panel.showUnread(unread, [caraId]);
+  expect(unread.textContent).toBe('Cara cannot read this page. Ask its writer to share it.');
 });

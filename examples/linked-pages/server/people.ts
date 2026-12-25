@@ -1,3 +1,5 @@
+import { parseIdentityUUID } from 'superscalar/scalars';
+
 // Who may use the wiki. A bearer token names a person, which is for a demo
 // alone: a real app puts its own sign-in here.
 export interface Person {
@@ -13,3 +15,6 @@ export const people: readonly Person[] = [
   { id: '22222222-2222-4222-8222-222222222222', name: 'Bob', token: 'bob-token' },
   { id: '33333333-3333-4333-8333-333333333333', name: 'Cara', token: 'cara-token', guest: true },
 ];
+
+/** The person an id names. An id column answers a UUID's short form, and the list above holds the long one. */
+export const personOf = (id: unknown): Person | undefined => people.find(one => one.id === id || parseIdentityUUID(one.id) === id);
