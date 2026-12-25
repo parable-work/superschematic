@@ -500,7 +500,7 @@ describe(`the share operations on ${dialect}`, () => {
     const operation = { type: 'Page', key: 'id', levels: ['read'], operation: 'create' as const };
     const guarded = new Proxy(fails, {
       get: (target, member) =>
-        member === 'as'
+        member === Symbol.for('superschematic.orm.called')
           ? () => ({ withBehaviorCaller: () => ({ transaction: (fn: any) => orm.as({ subject: OWNER, kind: 'user', permissions: [] }).transaction(async (tx: any) => { tx.page.updateOne = async () => { throw Object.assign(new Error('vetoed'), { name: 'VersionConflictError' }); }; return fn(tx); }) }) })
           : Reflect.get(target, member),
     });

@@ -1,7 +1,7 @@
 import type { AccessCaller } from './caller.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import type { RequestContext } from './operation.js';
-import { ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
+import { calledOrm, ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
 import { HttpProblem, conflict, forbidden, notFound, unauthorized } from './problem.js';
 import { SHARE_LINK_TOKEN_PREFIX, type ShareTargetDefinition } from './share.js';
 import { linkEnded, openShareLink, repositoryOfType, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
@@ -178,8 +178,7 @@ async function inShareTransaction<T>(orm: object, type: string, ctx: RequestCont
   const principal = signedIn(ctx);
   try {
     return await coreOperation(() =>
-      (orm as ShareOrm)
-        .as(principal)
+      (calledOrm(orm, principal) as ShareOrm)
         .withBehaviorCaller(behaviorCaller(ctx))
         .transaction(tx => work(tx, vouchedOrm(tx, principal as AccessCaller & { readonly subject: string })))
     );

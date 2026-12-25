@@ -285,4 +285,18 @@ describe(`public=${isPublic} links=${links} on ${dialect}`, () => {
     const { rows: seen } = await orm.withUser(STRANGER).folder.findMany({ audience: { eq: 'everyone' } }, { limit: 10_000 });
     expect(seen).toEqual([]);
   });
+
+  test('an ORM opened as a subject that is no UUID is refused, a guest or not', () => {
+    for (const principal of [{ subject: 'user:guest' }, { subject: 'user:guest', kind: 'user', guest: true }, { subject: 'service:importer', kind: 'service' }]) {
+      expect(() => orm.as(principal)).toThrow(/is no UUID/u);
+    }
+  });
+
+  test('a route\'s caller whose subject is no UUID reads as the member or the guest it is', async () => {
+    const everyones = async (principal: Principal) =>
+      (await orm[Symbol.for('superschematic.orm.called')](principal).folder.findMany({ audience: { eq: 'everyone' } }, { limit: 10_000 })).rows.length;
+    expect(await everyones({ subject: 'service:importer', kind: 'service' })).toBeGreaterThan(0);
+    const guest = await everyones({ subject: 'issuer|guest', kind: 'user', guest: true });
+    if (members) expect(guest).toBe(0);
+  });
 });

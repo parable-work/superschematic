@@ -179,7 +179,7 @@ describe('a read', () => {
   });
 
   // The repositories take it as the caller it is, so a guest or a link is not
-  // read as nobody (#1360); as() records no acting user for a subject that is
+  // read as nobody (#1360); calledOrm records no acting user for a subject that is
   // no id.
   test('a principal whose subject is no id reads as itself, and its behaviors run as it', async () => {
     const { orm, state } = fake('issue', issueColumns, { findOne: () => row });

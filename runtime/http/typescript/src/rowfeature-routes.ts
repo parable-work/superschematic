@@ -1,6 +1,7 @@
 import type { Bucket, ContentBucket } from './bucket.js';
 import type { RequestContext } from './operation.js';
 import { HttpProblem, forbidden, internal, notFound } from './problem.js';
+import { calledOrm } from './orm.js';
 import { uuidValue } from './uuid.js';
 
 /*
@@ -148,8 +149,8 @@ export async function rowFeatureOperation(
   // The repositories as the route's principal, explicitly, so the reads
   // keep to the caller and the writes record them whichever copy of the
   // runtime the repositories were opened with, as a table operation's do
-  // (orm.as): a principal whose subject is no UUID stamps no write.
-  const repositories = (orm as { as(principal: unknown): RowFeatureOrm }).as(ctx.principal ?? null);
+  // (calledOrm): a principal whose subject is no UUID stamps no write.
+  const repositories = calledOrm(orm, ctx.principal ?? null) as RowFeatureOrm;
   const row: RowRefShape = { table: operation.type, key: keyOf(operation, request) };
   const body = bodyOf(request);
   const references = () => {

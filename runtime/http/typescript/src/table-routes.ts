@@ -2,7 +2,7 @@ import { covers, type Principal } from './auth.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
-import type { MergeableRepository, PlainRepository } from './orm.js';
+import { calledOrm, type MergeableRepository, type PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
 import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized, unprocessableEntity } from './problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
@@ -616,8 +616,7 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
   let tenantColumn: string | undefined;
   try {
     return await coreOperation(() =>
-      (orm as OrmShape)
-        .as(ctx.principal ?? null)
+      (calledOrm(orm, ctx.principal ?? null) as OrmShape)
         .withBehaviorCaller(behaviorCaller(ctx))
         .transaction(async tx => {
           const repository = tx[operation.repository];

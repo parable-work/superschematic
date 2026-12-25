@@ -2339,7 +2339,7 @@ export interface OrmMembers<R, X = unknown> {
   readonly actingUser: string | undefined;
   /** The ORM acting as the user id, which stamps createdBy, updatedBy and deletedBy, or as no one for null, wherever it runs. */
   withUser(id: string | null | undefined): this;
-  /** The ORM acting as the principal's subject, or as no one without a principal or for a subject that is no UUID, its reads and writes kept to the principal (D156), wherever it runs. */
+  /** The ORM acting as the principal's subject, or as no one without a principal or for a share link alone, its reads and writes kept to the principal (D156), wherever it runs. */
   as(principal: Actor | null | undefined): this;
   /** The ORM acting as the database's system actor (systemActorOf), for a job's or a worker's writes (D87). */
   asSystem(): this;
@@ -2415,6 +2415,9 @@ export function actsAsLink(orm: object): boolean {
 /** The key an ORM and a transaction hold vouchedOrm's under. */
 const ORM_VOUCHED = Symbol.for('superschematic.orm.vouched');
 
+/** The key an ORM and a transaction hold calledOrm's under. */
+const ORM_CALLED = Symbol.for('superschematic.orm.called');
+
 /** The definition of the database orm, an ORM or a transaction of one, was opened with; undefined for anything else. */
 export function ormDefinition(orm: object): OrmDefinition | undefined {
   return (orm as { [ORM_DEFINITION]?: OrmDefinition })[ORM_DEFINITION];
@@ -2433,6 +2436,20 @@ export function vouchedOrm<T extends object>(orm: T, principal: Actor): T {
   const vouched = (orm as { [ORM_VOUCHED]?: (principal: Actor) => T })[ORM_VOUCHED];
   if (!vouched) throw new TypeError('vouchedOrm: not an ORM the runtime opened');
   return vouched(principal);
+}
+
+/**
+ * orm acting as the caller of a generated route, who may have a subject that
+ * is no UUID, a service's name or another issuer's id: its reads keep to the
+ * caller, a guest or a member (#1360), and it stamps no write. as(principal)
+ * refuses such a subject, which its callers rely on. No package entry
+ * exports it.
+ *
+ * @internal
+ */
+export function calledOrm(orm: object, principal: Actor | null): object {
+  const called = (orm as { [ORM_CALLED]?: (principal: Actor | null) => object })[ORM_CALLED];
+  return called ? called(principal) : (orm as { as(principal: Actor | null): object }).as(principal);
 }
 
 /** The key a repository holds requireSharing's check under, which no table's member takes. */
@@ -2822,7 +2839,8 @@ function viewerOf(orm: OrmDefinition, id: string | null | undefined): Viewer {
 /**
  * The user acting resolves to now. A caller whose subject is no UUID, a
  * custom authenticator's, is no user an audit field can hold, so it binds
- * no one, and neither does a share link alone (#1360).
+ * no one, and neither does a share link alone (#1360); as(principal) still
+ * refuses the first.
  */
 function actingUser(acting: Acting): string | undefined {
   if (acting !== CALLER) return acting;
@@ -8184,14 +8202,18 @@ function userOf(id: string | null | undefined): string | undefined {
 }
 
 /**
- * The user a principal acts as: its subject, or no one for a subject that
- * is no UUID, which no audit field can hold, and for a share link alone,
- * which is nobody (#1360). Its reads keep to the principal whoever it acts
- * as, so a guest whose id is another issuer's is held as a guest.
+ * The user a principal acts as: its subject, or no one for a share link
+ * alone, which is nobody (#1360). A subject that is no UUID is refused, as
+ * withUser refuses it: held as no one it would read every row of a table
+ * without an audience, where its callers take the refusal for reading none.
  */
 function userActing(principal: Actor | null | undefined): string | undefined {
-  if (!principal || principal.kind === 'link' || uuidValue(principal.subject) === undefined) return undefined;
-  return principal.subject;
+  return principal?.kind === 'link' ? undefined : userOf(principal?.subject);
+}
+
+/** The user a route's caller acts as: userActing's, or no one for a subject that is no UUID, which no audit field can hold. */
+function userCalling(principal: Actor | null): string | undefined {
+  return principal && uuidValue(principal.subject) === undefined ? undefined : userActing(principal);
 }
 
 /**
@@ -8259,7 +8281,8 @@ function txOf<R>(
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
     [ORM_DEFINITION]: orm,
     [ORM_ACTS_AS_LINK]: () => linkViewer(viewer),
-    [ORM_VOUCHED]: (principal: Actor) => txOf<R>(orm, base, client, userActing(principal), keys, rules, behaviorCaller, depth, ALL, boundTenant, systemBypass),
+    [ORM_CALLED]: (principal: Actor | null) => txOf<R>(orm, base, client, userCalling(principal), keys, rules, behaviorCaller, depth, accessCallerOf(principal), boundTenant, systemBypass),
+    [ORM_VOUCHED]: (principal: Actor) => txOf<R>(orm, base, client, userCalling(principal), keys, rules, behaviorCaller, depth, ALL, boundTenant, systemBypass),
     [ORM_WAKES]: runner.wakes,
     [ORM_MENTIONS](this: object, type: string, key: unknown) {
       return mentionsFor(this, type, key);
@@ -8453,7 +8476,8 @@ function ormWith<R>(
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
     [ORM_DEFINITION]: orm,
     [ORM_ACTS_AS_LINK]: () => linkViewer(viewer),
-    [ORM_VOUCHED]: (principal: Actor) => ormWith<R>(pool, orm, runtime, userActing(principal), keys, rules, behaviorCaller, ALL, boundTenant, systemBypass),
+    [ORM_CALLED]: (principal: Actor | null) => ormWith<R>(pool, orm, runtime, userCalling(principal), keys, rules, behaviorCaller, accessCallerOf(principal), boundTenant, systemBypass),
+    [ORM_VOUCHED]: (principal: Actor) => ormWith<R>(pool, orm, runtime, userCalling(principal), keys, rules, behaviorCaller, ALL, boundTenant, systemBypass),
     [ORM_MENTIONS](this: object, type: string, key: unknown) {
       return mentionsFor(this, type, key);
     },
