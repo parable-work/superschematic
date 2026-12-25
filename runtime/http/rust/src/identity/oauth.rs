@@ -20,7 +20,7 @@ use crate::ApiError;
 use super::cimd::{default_metadata_fetcher, is_metadata_document_url, ClientMetadataFetcher};
 use super::config::ConfigError;
 use super::errors::{
-    conflict, forbidden, internal, invalid_permissions, no_oauth, not_found, oauth_session_only,
+    conflict, internal, invalid_permissions, no_oauth, not_found, oauth_session_only,
     store_failure, unauthenticated,
 };
 use super::json as idjson;
@@ -1595,30 +1595,7 @@ impl OAuthServer {
                 .await
                 .map_err(store_failure)?;
         }
-        let held = match tenant {
-            Some(tc) => {
-                if service.store().has_tenant_members() {
-                    let is_member = service
-                        .store()
-                        .is_tenant_member(tc.tenant_id(), &user.id)
-                        .await
-                        .map_err(store_failure)?;
-                    if !is_member {
-                        return Err(forbidden("Not a member of this tenant"));
-                    }
-                }
-                service
-                    .store()
-                    .user_roles_in_tenant(tc.tenant_id(), &user.id)
-                    .await
-                    .map_err(store_failure)?
-            }
-            None => service
-                .store()
-                .user_roles(&user.id)
-                .await
-                .map_err(store_failure)?,
-        };
+        let (held, guest) = service.resolve_roles_for_tenant(&user.id, tenant).await?;
         let roles = match &grant.permissions {
             None => held,
             Some(named) => narrow_roles(&held, named),
@@ -1636,6 +1613,7 @@ impl OAuthServer {
             transport: Transport::Bearer,
             signed_in_at: None,
             external: None,
+            guest,
         })
     }
 
