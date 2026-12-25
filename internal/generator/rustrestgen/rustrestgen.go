@@ -154,6 +154,11 @@ type EndpointInfo struct {
 	// it.
 	AccessGrants *AccessGrantsInfo
 
+	// Share is the share link or invitation operation the endpoint is
+	// (#1360), nil for every other: the router's handler runs it through
+	// src/sharing.rs, so its namespace's trait has no method for it.
+	Share *ShareInfo
+
 	// Triage is the triage operation the endpoint is (#746), nil for every
 	// other: the router's handler runs it through Implementations.inbound
 	// (src/triage.rs), and its namespace's trait has no method for it.
@@ -1474,6 +1479,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 				output.moderationOperations = append(output.moderationOperations, endpoint.ModerationOperation())
 			}
 		}
+		// The share operations' handlers run them through the repositories
+		// (#1360): their namespace has no method for them either.
+		if info.Share, err = shareInfo(endpoint, info); err != nil {
+			return nil, err
+		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
 		}
@@ -1766,6 +1776,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
+		{"sharing.tmpl", SharingFile, output.HasShareOperations()},
 		{"triage.tmpl", TriageFile, output.HasTriageOperations()},
 		{"erasure.tmpl", ErasureFile, output.HasErasureOperations()},
 		{"moderation.tmpl", ModerationFile, output.HasModerationOperations()},

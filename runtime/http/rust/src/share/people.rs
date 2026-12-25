@@ -9,7 +9,9 @@ use std::future::Future;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::orm::{Definition, Error, Values};
+use crate::auth::Principal;
+use crate::orm::store::{Db, PgClient};
+use crate::orm::{Definition, Error, Values, ACCESS_TEAM_MEMBERS};
 use crate::tenancy::TenantContext;
 use crate::uuid62::parse_uuid;
 
@@ -168,6 +170,86 @@ pub(crate) async fn standing_of<H: SystemRows>(
         standing.guest |= is_true(&membership, member(definition, members, guest)?);
     }
     Ok(standing)
+}
+
+/// The teams `ids` are members of now, read on `client`: `tenant`'s, a
+/// tenant's teams being read in a transaction (#923).
+async fn teams_on<C: PgClient>(
+    client: Db<'_, C>,
+    definition: &Definition,
+    tenant: Option<&TenantContext>,
+    ids: &[uuid::Uuid],
+) -> Result<Vec<String>, Error> {
+    #[cfg(feature = "postgres")]
+    if let Some(pg) = client.postgres_client() {
+        return match tenant {
+            Some(tenant) => {
+                crate::access::teams::teams_of_tenant(pg, definition, tenant, ids).await
+            }
+            None => crate::access::teams_of(pg, definition, ids).await,
+        };
+    }
+    #[cfg(feature = "sqlite")]
+    if let Some(teams) = client.sqlite_read(|connection| {
+        crate::access::teams::sqlite::teams_of_tenant(connection, definition, tenant, ids)
+    }) {
+        return teams;
+    }
+    let _ = (client, definition, tenant, ids);
+    Ok(Vec::new())
+}
+
+/// `principal` with the teams it is a member of now, on a database with
+/// `@teamMembers` (#735, #1167): read on `client`, in its transaction when
+/// it is one, as [`crate::access::TeamAuthenticator`] reads a caller's on
+/// every call, so a row whose audience names a team is read by its members,
+/// and no longer by one removed from it.
+pub(crate) async fn with_teams_now<C: PgClient>(
+    client: Db<'_, C>,
+    definition: &Definition,
+    tenant: Option<&TenantContext>,
+    mut principal: Principal,
+) -> Result<Principal, Error> {
+    if crate::access::teams::teams_statement(definition).is_err() {
+        return Ok(principal);
+    }
+    let ids = crate::access::team_subjects(&principal);
+    if ids.is_empty() {
+        return Ok(principal);
+    }
+    let scoped = definition
+        .access_table(ACCESS_TEAM_MEMBERS)
+        .is_some_and(|table| table.tenant_scoped);
+    let tenant = tenant.filter(|_| scoped);
+    if scoped && tenant.is_none() {
+        return Ok(principal);
+    }
+    let teams = teams_on(client, definition, tenant, &ids).await?;
+    if !teams.is_empty() {
+        principal.teams = Some(teams);
+    }
+    Ok(principal)
+}
+
+/// The caller `person`, a user's id, would be now: a guest where they are
+/// one, with their teams and no permission. None for somebody who is
+/// disabled, waits for approval or is no member of the tenant.
+pub(crate) async fn reader_of<C: PgClient>(
+    client: Db<'_, C>,
+    definition: &Definition,
+    tenant: Option<&TenantContext>,
+    person: &str,
+) -> Result<Option<Principal>, Error> {
+    let system = client.repositories(definition)?.system_in(tenant);
+    let standing = standing_of(&system, person).await?;
+    if !standing.active {
+        return Ok(None);
+    }
+    let mut reader = Principal::new(person, Vec::<String>::new());
+    reader.guest = standing.guest;
+    with_teams_now(client, definition, tenant, reader)
+        .await
+        .map(Some)
 }
 
 #[cfg(test)]

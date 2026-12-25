@@ -41,8 +41,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{Attachment, BeginFile, FileOnto, FileRef, RowRef};
+use crate::auth::Principal;
 use crate::error::ApiError;
+use crate::orm::store::Store;
 use crate::orm::Error;
+use crate::tenancy::TenantContext;
 use crate::uuid62::parse_uuid;
 
 /// An operation of a `@rowFeatureOperations` set (`ir.RowFeatureOperationNames`).
@@ -71,6 +74,8 @@ pub enum RowFeatureOp {
     FileAttachment,
     /// Removes one of the row's files.
     RemoveAttachment,
+    /// The people the row's documents mention (#1348).
+    Mentions,
 }
 
 impl RowFeatureOp {
@@ -354,6 +359,11 @@ impl Call {
                 })
             }
             RowFeatureOp::RemoveAttachment => Self::RemoveAttachment(file()?),
+            RowFeatureOp::Mentions => {
+                return Err(ApiError::internal(
+                    "row feature operation: mentions reads no reference and no file",
+                ))
+            }
         })
     }
 
@@ -408,16 +418,39 @@ fn bucket_of<'a>(
     })
 }
 
+/// The answer of `mentions` (#1348), which reads the row's documents'
+/// mentions and none of its references or files.
+async fn mentions_of(
+    tables: impl Into<Store>,
+    operation: RowFeatureOperation,
+    principal: Option<Principal>,
+    tenant: Option<&TenantContext>,
+    request: &RowFeatureRequest,
+) -> Result<Value, ApiError> {
+    crate::share::mentions(
+        &tables.into(),
+        operation.table,
+        principal.as_ref(),
+        tenant,
+        &request.key,
+    )
+    .await
+}
+
 #[cfg(feature = "postgres")]
 mod pg {
     use serde_json::{json, Value};
 
-    use super::{answer, bucket_of, held_to, Call, RowFeatureOperation, RowFeatureRequest};
+    use super::{
+        answer, bucket_of, held_to, mentions_of, Call, RowFeatureOp, RowFeatureOperation,
+        RowFeatureRequest,
+    };
     use crate::auth::Principal;
     use crate::error::{chain, ApiError};
-    use crate::orm::postgres::{CoreClient, Repositories, Tables};
+    use crate::orm::postgres::{tenant_to_set, CoreClient, Repositories, Tables};
     use crate::orm::rowfeatures::{AttachmentBucket, AttachmentBucketRef, RowRef};
     use crate::orm::{routes, AccessCaller, Caller, Definition, Error, FieldKeys};
+    use crate::tenancy::TenantContext;
 
     /// Runs `call` of `row` through `repositories`.
     async fn run<C: CoreClient>(
@@ -495,11 +528,15 @@ mod pg {
         definition: &'a Definition,
         principal: Option<&Principal>,
         keys: Option<&'a dyn FieldKeys>,
+        tenant: Option<&TenantContext>,
     ) -> Result<Repositories<'a, C>, Error> {
-        let repositories = Repositories::new(client, definition)?
+        let mut repositories = Repositories::new(client, definition)?
             .acting(routes::acting(principal))
             .with_caller(Caller::of(principal))
             .with_access(AccessCaller::of(principal));
+        if let Some(tenant) = tenant {
+            repositories = repositories.with_tenant(tenant.clone());
+        }
         Ok(match keys {
             Some(keys) => repositories.with_keys(keys),
             None => repositories,
@@ -518,6 +555,10 @@ mod pg {
             request: RowFeatureRequest,
             bucket: Option<AttachmentBucket>,
         ) -> Result<Value, ApiError> {
+            if operation.operation == RowFeatureOp::Mentions {
+                return mentions_of(self.clone(), operation, principal, self.tenant(), &request)
+                    .await;
+            }
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);
             let unreachable = |err: &dyn std::error::Error| {
@@ -528,8 +569,13 @@ mod pg {
             let definition = self.definition()?;
             let bucket = bucket.as_ref().map(AttachmentBucket::as_ref);
             let keys = self.keys().map(|keys| keys.as_ref());
-            if !operation.operation.locks() {
-                let repositories = open(&client, definition, principal.as_ref(), keys)?;
+            let tenant = tenant_to_set(definition, self.tenant());
+            // Row-level security holds a statement to the tenant its
+            // transaction names (#923), so an operation on a tenant's row has
+            // one, which the refusal of a completion commits all the same.
+            let completes = matches!(call, Call::CompleteUpload(_));
+            if !operation.operation.locks() && tenant.is_none() {
+                let repositories = open(&client, definition, principal.as_ref(), keys, None)?;
                 return Ok(run(&repositories, operation, &row, call, bucket).await?);
             }
             let transaction = client
@@ -537,14 +583,19 @@ mod pg {
                 .await
                 .map_err(|err| unreachable(&err))?;
             let answered = {
-                let repositories = open(&transaction, definition, principal.as_ref(), keys)?;
-                run(&repositories, operation, &row, call, bucket).await?
+                let repositories =
+                    open(&transaction, definition, principal.as_ref(), keys, tenant)?;
+                run(&repositories, operation, &row, call, bucket).await
+            };
+            let answered = match answered {
+                Err(err @ Error::Refused(_)) if completes => Err(err),
+                answered => Ok(answered?),
             };
             transaction
                 .commit()
                 .await
                 .map_err(|err| ApiError::internal(format!("commit: {}", chain(&err))))?;
-            Ok(answered)
+            Ok(answered?)
         }
     }
 
@@ -564,7 +615,10 @@ mod sqlite {
 
     use serde_json::{json, Value};
 
-    use super::{answer, bucket_of, held_to, Call, RowFeatureOperation, RowFeatureRequest};
+    use super::{
+        answer, bucket_of, held_to, mentions_of, Call, RowFeatureOp, RowFeatureOperation,
+        RowFeatureRequest,
+    };
     use crate::auth::Principal;
     use crate::error::ApiError;
     use crate::orm::rowfeatures::{AttachmentBucket, AttachmentBucketRef, RowRef};
@@ -661,6 +715,10 @@ mod sqlite {
             request: RowFeatureRequest,
             bucket: Option<AttachmentBucket>,
         ) -> Result<Value, ApiError> {
+            if operation.operation == RowFeatureOp::Mentions {
+                return mentions_of(self.clone(), operation, principal, self.tenant(), &request)
+                    .await;
+            }
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);
             let tables = self.clone();
@@ -674,6 +732,9 @@ mod sqlite {
                         .with_access(AccessCaller::of(principal.as_ref()));
                     if let Some(keys) = tables.keys() {
                         repositories = repositories.with_keys(keys.as_ref());
+                    }
+                    if let Some(tenant) = tables.tenant() {
+                        repositories = repositories.with_tenant(tenant.clone());
                     }
                     let completes = matches!(call, Call::CompleteUpload(_));
                     match run(

@@ -11,13 +11,19 @@ use serde_json::Value;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod links;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod operations;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod people;
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use links::{ShareLinkAuthenticator, LINK_ENDED, SIGN_IN_REQUIRED};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) use operations::mentions;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use operations::{ShareOp, ShareOperation, ShareRequest, Sharing};
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) use people::{may_have_guests, standing_of, SystemRows};
+pub(crate) use people::{may_have_guests, standing_of, with_teams_now, SystemRows};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use people::{PeopleDefinition, PersonStanding};
 

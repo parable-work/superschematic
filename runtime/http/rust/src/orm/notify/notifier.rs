@@ -21,7 +21,7 @@ use super::super::store::{
 };
 use super::super::{
     AccessCaller, Caller, Definition, Error, EventDefinition, FindOptions, OrderBy, Values,
-    WriteOptions, ACCESS_ROLES, ACCESS_TEAM_MEMBERS,
+    WriteOptions, ACCESS_ROLES,
 };
 use super::replies::{ReplyAction, ReplyContext};
 use super::{
@@ -37,8 +37,7 @@ use crate::providers::{
     time as wire_time, ChannelAdapter, OutboundMessage, Providers, RuntimeInterface, WebhookRequest,
 };
 use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
-use crate::share::{may_have_guests, standing_of};
-use crate::tenancy::TenantContext;
+use crate::share::{may_have_guests, standing_of, with_teams_now};
 use crate::worker::WorkerQueue;
 use crate::BoxError;
 
@@ -1440,58 +1439,13 @@ impl Notifier {
         client: Db<'_, C>,
         recipient: &RecipientRef,
     ) -> Result<Principal> {
-        let mut principal = if recipient.principal_kind() == PrincipalKind::User {
+        let principal = if recipient.principal_kind() == PrincipalKind::User {
             self.user_reader(client, recipient).await?
         } else {
             self.reader_of(recipient).await?
         };
-        let definition = self.inner.definition;
-        if crate::access::teams::teams_statement(definition).is_err() {
-            return Ok(principal);
-        }
-        let ids = crate::access::team_subjects(&principal);
-        if ids.is_empty() {
-            return Ok(principal);
-        }
-        let scoped = definition
-            .access_table(ACCESS_TEAM_MEMBERS)
-            .is_some_and(|table| table.tenant_scoped);
-        let tenant = self.store().task_tenant()?.filter(|_| scoped);
-        if scoped && tenant.is_none() {
-            return Ok(principal);
-        }
-        let teams = Self::teams_on(client, definition, tenant.as_ref(), &ids).await?;
-        if !teams.is_empty() {
-            principal.teams = Some(teams);
-        }
-        Ok(principal)
-    }
-
-    /// The teams `ids` are members of, read on `client`: `tenant`'s, a
-    /// tenant's teams being read in a transaction (#923).
-    async fn teams_on<C: PgClient>(
-        client: Db<'_, C>,
-        definition: &Definition,
-        tenant: Option<&TenantContext>,
-        ids: &[uuid::Uuid],
-    ) -> Result<Vec<String>> {
-        #[cfg(feature = "postgres")]
-        if let Some(pg) = client.postgres_client() {
-            return Ok(match tenant {
-                Some(tenant) => {
-                    crate::access::teams::teams_of_tenant(pg, definition, tenant, ids).await?
-                }
-                None => crate::access::teams_of(pg, definition, ids).await?,
-            });
-        }
-        #[cfg(feature = "sqlite")]
-        if let Some(teams) = client.sqlite_read(|connection| {
-            crate::access::teams::sqlite::teams_of_tenant(connection, definition, tenant, ids)
-        }) {
-            return Ok(teams?);
-        }
-        let _ = (client, definition, tenant, ids);
-        Ok(Vec::new())
+        let tenant = self.store().task_tenant()?;
+        Ok(with_teams_now(client, self.inner.definition, tenant.as_ref(), principal).await?)
     }
 
     /// Whether `reader` reads the row `key` of `table` through its table's

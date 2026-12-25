@@ -391,6 +391,38 @@ impl<C: Client> Runner<'_, C> {
         })
     }
 
+    /// Holds the caller to who may change whom the row whose key is `key` is
+    /// shared with, where nothing is changed yet (#1360): a link and an
+    /// invitation share a row as a change of its audience does. A row the
+    /// caller does not see is not found, one it sees and may not write is
+    /// refused at the level it lacks, and on a table with levels the rest is
+    /// what [`Self::require_change`] asks.
+    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
+        self.require_tenant_reach(key, true).await?;
+        let Some(sharing) = self
+            .table
+            .audience
+            .as_ref()
+            .and_then(|audience| audience.sharing.as_ref())
+            .filter(|_| self.plan.session.access.is_some())
+        else {
+            return Ok(());
+        };
+        if self.shares_any(sharing) {
+            return Ok(());
+        }
+        let read = self
+            .plan
+            .holds_values(key, &Values::new(), &[], Some(&sharing.owner), false)?;
+        if self.finds(self.table, &read).await? {
+            return Ok(());
+        }
+        Err(Error::AccessRefused {
+            message: format!("{} {}: {}", self.table.name, text_of(key), sharing.rule()),
+            needs: Some("share"),
+        })
+    }
+
     /// Whether the caller holds the permission that lets it change whom any
     /// row is shared with.
     fn shares_any(&self, sharing: &AudienceSharing) -> bool {

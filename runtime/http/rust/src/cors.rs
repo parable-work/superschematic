@@ -53,8 +53,8 @@ use crate::OperationInfo;
 /// The request headers a site's browser may send an API: what the generated
 /// SDKs send, the end user's token in `Authorization` among them, the key of
 /// an `@idempotent` operation (D140), a share link's token (#1360) and the
-/// client's name and version (D143). A service credential never travels from a browser, so
-/// `Service-Authorization` is not one.
+/// client's name and version (D143). A service credential never travels from
+/// a browser, so `Service-Authorization` is not one.
 pub const ALLOWED_HEADERS: [&str; 6] = [
     "Accept",
     "Authorization",

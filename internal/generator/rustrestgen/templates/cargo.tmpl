@@ -27,7 +27,7 @@ axum = { version = "0.8.9", features = ["json", "matched-path"], optional = true
 http = "1"
 {{- if .HasBehaviors }}
 serde = "{{ rulesSerdeVersion }}"
-{{- else if or .HasDerivers .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}
+{{- else if or .HasDerivers .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasShareOperations }}
 serde = "1.0.228"
 {{- end }}
 serde_json = "1.0.149"

@@ -1171,6 +1171,18 @@ async fn run_{{ .SnakeName }}(
         args,
     )
     .await;
+{{- else if .Share }}
+    // {{ .Share.Type }}'s {{ .Name }} (#1360): run through {{ .Share.Database }}'s repositories,
+    // as the request's caller.
+    let result = crate::sharing::{{ .SnakeName }}(
+        &state.implementations.sharing,
+        ctx.principal.clone(),
+{{- if $.HasTenancy }}
+        ctx.tenant.clone(),
+{{- end }}
+        args,
+    )
+    .await;
 {{- else if .AccessGrants }}
     // The active grants of {{ .AccessGrants.Database }} (#735): the grants the request's caller
     // may see, read through the database's repositories.

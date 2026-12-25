@@ -1125,7 +1125,12 @@ impl<'a> Plan<'a> {
                 fill(&c.changed, &[&column.qualified, &held])?
             ));
         }
-        let mut held = same.join(&c.and);
+        // With no member asked, only an owner has it.
+        let mut held = if same.is_empty() {
+            c.never.clone()
+        } else {
+            same.join(&c.and)
+        };
         // A link its request carries makes nobody the owner (#1360).
         let ids = match (owner, &self.session.access) {
             (Some(_), Some(sees)) => sees.own_ids(),

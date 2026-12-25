@@ -524,7 +524,7 @@ pub struct Handlers {
 
 impl Implementations {
     /// The API's `Implementations`: the handlers the implementation's
-    /// `create` returns{{ if or .Identity .HasServiceCallers .HasBehaviorOperations .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasTriageOperations .HasIdempotent }}, with what the server's entrypoint builds{{ end }}.
+    /// `create` returns{{ if or .Identity .HasServiceCallers .HasBehaviorOperations .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasShareOperations .HasTriageOperations .HasIdempotent }}, with what the server's entrypoint builds{{ end }}.
 {{- if .Identity }}
     ///
     /// `authenticator` is the identity runtime's (D50), which the
@@ -565,6 +565,10 @@ impl Implementations {
     ///
     /// `db` is {{ .AccessGrantsDatabase }}, whose repositories the active grants are
     /// read from (#735): what `Deps.db` holds.
+{{- else if .HasShareOperations }}
+    ///
+    /// `db` is {{ .ShareDatabase }}, whose rows the share operations share
+    /// (#1360): what `Deps.db` holds.
 {{- end }}
 {{- if .HasIdempotent }}
     ///
@@ -573,9 +577,9 @@ impl Implementations {
 {{- end }}
 {{- if .AnyFieldKeys }}
     ///
-    /// `field_keys` are the keys of the `Encrypted<T>` fields of {{ if .TableFieldKeys }}{{ .TableDatabase }}{{ else }}{{ .RowFeatureDatabase }}{{ end }}
+    /// `field_keys` are the keys of the `Encrypted<T>` fields of {{ .Deps.Database }}
     /// (D85), which the repositories seal and open with:
-    /// `{{ if .TableFieldKeys }}tables{{ else }}rowfeatures{{ end }}::field_keys` reads them from the API's config.
+    /// `{{ .FieldKeysModule }}::field_keys` reads them from the API's config.
 {{- end }}
 {{- if .RowFeatureBucket }}
     ///
@@ -625,27 +629,30 @@ impl Implementations {
 {{- end }}
 {{- if .HasIdempotent }}
             idempotency_store: Arc::new({{ .IdempotencyStoreType }}::new(
-                db{{ if or .HasBehaviorOperations .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }},
+                db{{ if or .HasBehaviorOperations .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasShareOperations }}.clone(){{ end }},
                 &crate::IDEMPOTENCY_TABLE,
             )),
 {{- end }}
 {{- if .HasBehaviorOperations }}
-            behaviors: crate::behaviors::Behaviors::new(db{{ if or .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}),
+            behaviors: crate::behaviors::Behaviors::new(db{{ if or .HasTableOperations .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasShareOperations }}.clone(){{ end }}),
 {{- end }}
 {{- if .HasTableOperations }}
-            tables: crate::tables::tables(db{{ if or .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}{{ if .TableFieldKeys }}, {{ if .RowFeatureFieldKeys }}Arc::clone(&field_keys){{ else }}field_keys{{ end }}{{ end }}),
+            tables: crate::tables::tables(db{{ if or .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations .HasShareOperations }}.clone(){{ end }}{{ if .TableFieldKeys }}, {{ if or .RowFeatureFieldKeys .ShareFieldKeys }}Arc::clone(&field_keys){{ else }}field_keys{{ end }}{{ end }}),
 {{- end }}
 {{- if .HasImporters }}
             imports,
 {{- end }}
 {{- if .HasGraphOperations }}
-            graphs: crate::graphs::Graphs::new(db{{ if or .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}),
+            graphs: crate::graphs::Graphs::new(db{{ if or .HasRowFeatureOperations .HasAccessGrantOperations .HasShareOperations }}.clone(){{ end }}),
 {{- end }}
 {{- if .HasRowFeatureOperations }}
-            row_features: crate::rowfeatures::RowFeatures::new(db{{ if .HasAccessGrantOperations }}.clone(){{ end }}{{ if .RowFeatureFieldKeys }}, field_keys{{ end }}{{ if .RowFeatureBucket }}, attachments{{ end }}),
+            row_features: crate::rowfeatures::RowFeatures::new(db{{ if or .HasAccessGrantOperations .HasShareOperations }}.clone(){{ end }}{{ if .RowFeatureFieldKeys }}, {{ if .ShareFieldKeys }}Arc::clone(&field_keys){{ else }}field_keys{{ end }}{{ end }}{{ if .RowFeatureBucket }}, attachments{{ end }}),
 {{- end }}
 {{- if .HasAccessGrantOperations }}
-            access_grants: crate::accessgrants::AccessGrants::new(db),
+            access_grants: crate::accessgrants::AccessGrants::new(db{{ if .HasShareOperations }}.clone(){{ end }}),
+{{- end }}
+{{- if .HasShareOperations }}
+            sharing: crate::sharing::Sharing::new(db{{ if .ShareFieldKeys }}, field_keys{{ end }}),
 {{- end }}
 {{- if .HasTriageOperations }}
             inbound,

@@ -20,7 +20,7 @@ use crate::access::grant_token_hash;
 use crate::auth::{Authenticator, Principal};
 use crate::civil::parse_rfc3339;
 use crate::error::ApiError;
-use crate::orm::store::{in_tenant, Store};
+use crate::orm::store::{in_tenant, Db, PgClient, Store};
 use crate::orm::{Definition, Error, FindOptions, Values};
 use crate::tenancy::{tenant_of, TenantContext};
 
@@ -137,9 +137,40 @@ fn open_link(definition: &Definition, row: &Values, now: SystemTime) -> Option<O
     links.targets.contains(&link.target_type).then_some(link)
 }
 
-/// The open link whose token is `token`, read in `tenant` where the database
-/// keeps a tenant's rows: a link of another tenant is no link here.
-pub(crate) async fn find_open_link(
+/// The open link whose token is `token`, read on `db` in `tenant` where the
+/// database keeps a tenant's rows: a link of another tenant is no link here.
+pub(super) async fn find_open_link_on<C: PgClient>(
+    db: Db<'_, C>,
+    definition: &Definition,
+    tenant: Option<&TenantContext>,
+    token: &str,
+    now: SystemTime,
+) -> Result<Option<OpenLink>, Error> {
+    let Some(links) = definition.share.as_ref().and_then(|s| s.links.as_ref()) else {
+        return Ok(None);
+    };
+    if !is_well_formed(token) {
+        return Ok(None);
+    }
+    let filter = Values::from_iter([(
+        "tokenHash".to_owned(),
+        json!({ "eq": grant_token_hash(token) }),
+    )]);
+    let found = db
+        .repositories(definition)?
+        .system_in(tenant)
+        .table(&links.type_name)?
+        .find_one(Some(&filter), &FindOptions::default())
+        .await;
+    match found {
+        // A tenant's table and no tenant: whose link it is nobody can say.
+        Err(Error::NoTenant(_)) => Ok(None),
+        found => Ok(found?.and_then(|row| open_link(definition, &row, now))),
+    }
+}
+
+/// [`find_open_link_on`] a connection of `store`.
+async fn find_open_link(
     store: &Store,
     tenant: Option<&TenantContext>,
     token: &str,
@@ -149,25 +180,9 @@ pub(crate) async fn find_open_link(
         return Ok(None);
     }
     let definition = store.definition()?;
-    let Some(links) = definition.share.as_ref().and_then(|s| s.links.as_ref()) else {
-        return Ok(None);
-    };
-    let filter = Values::from_iter([(
-        "tokenHash".to_owned(),
-        json!({ "eq": grant_token_hash(token) }),
-    )]);
-    let found = in_tenant!(store, tenant, |db, tenant| {
-        db.repositories(definition)?
-            .system_in(tenant)
-            .table(&links.type_name)?
-            .find_one(Some(&filter), &FindOptions::default())
-            .await
-    });
-    match found {
-        // A tenant's table and no tenant: whose link it is nobody can say.
-        Err(Error::NoTenant(_)) => Ok(None),
-        found => Ok(found?.and_then(|row| open_link(definition, &row, now))),
-    }
+    in_tenant!(store, tenant, |db, tenant| {
+        find_open_link_on(db, definition, tenant, token, now).await
+    })
 }
 
 /// The router's [`Authenticator`] for share links (#1360): a request that

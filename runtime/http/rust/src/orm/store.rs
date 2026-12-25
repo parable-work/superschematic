@@ -653,6 +653,32 @@ impl<'c, C: PgClient> Db<'c, C> {
         Ok(StoreRepositories { db: self, inner })
     }
 
+    /// The rows of a statement that answers one column of text.
+    pub(crate) async fn texts(self, sql: &str, values: &[SqlValue]) -> Result<Vec<String>, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(client) => {
+                let failed = |err| postgres::failure("run a query", &err);
+                let rows = client
+                    .query(sql, &postgres_values(values))
+                    .await
+                    .map_err(failed)?;
+                rows.iter()
+                    .map(|row| row.try_get(0).map_err(failed))
+                    .collect()
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(lite, _) => lite.run(false, |connection| {
+                let failed = |err| sqlite::failure("run a query", &err);
+                let mut statement = connection.prepare_cached(sql).map_err(failed)?;
+                let rows = statement
+                    .query_map(sqlite_values(values).as_slice(), |row| row.get(0))
+                    .map_err(failed)?;
+                rows.collect::<Result<_, _>>().map_err(failed)
+            }),
+        }
+    }
+
     /// The Postgres client the statements run on; `None` on SQLite.
     #[cfg(feature = "postgres")]
     pub(crate) fn postgres_client(self) -> Option<&'c C> {
@@ -1423,6 +1449,22 @@ impl<C: PgClient> StoreRepository<'_, C> {
         options: &WriteOptions,
     ) -> Result<Values, Error> {
         on_table!(self, true, |r| r.update_one(key, update, options))
+    }
+
+    /// Refuses a caller who may not change whom the row whose key is `key`
+    /// is shared with (#1360).
+    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
+        on_table!(self, false, |r| r.require_share(key))
+    }
+
+    /// Refuses a caller who has not what `need` asks of the row whose key is
+    /// `key`.
+    pub(crate) async fn require_reach(
+        &self,
+        key: &Value,
+        need: super::AudienceNeed,
+    ) -> Result<(), Error> {
+        on_table!(self, false, |r| r.require_reach(key, need))
     }
 
     /// Sets the members `update` sets on the live rows `filter` finds.
