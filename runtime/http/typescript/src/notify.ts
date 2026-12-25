@@ -7,7 +7,7 @@ import { quietSecondsAt } from './quiet-hours.js';
 import { createReplyInterpreter, referenceInText } from './reply-interpreter.js';
 import type { AgentTool } from './agents.js';
 import { createLogger, type Logger } from './logger.js';
-import type { EventDefinition, PlainRepository } from './orm.js';
+import { ormTenantScope, type EventDefinition, type PlainRepository } from './orm.js';
 import type { ChannelAdapter, DeliveryState, InboundMessage, OutboundWake, PushPlatform, WakePriority, WebhookRequest } from './providers/channel.js';
 import type { Providers } from './providers/registry.js';
 import type { QueueDefinition } from './queue-core.js';
@@ -1620,6 +1620,13 @@ export function createNotifier(options: NotifierOptions): Notifier {
   };
 
   const handle = async (message: NoticeWork): Promise<void> => {
+    // In no tenant a step finds no route of a tenant's under row-level security,
+    // and would find every tenant's without it, and its event is lost (#923): it
+    // fails instead, and its queue keeps it.
+    const tenants = [parts.inbox, parts.deliveries, parts.routes].map(member => repo(orm, member).def).find(def => def.tenantScoped);
+    if (tenants && ormTenantScope(orm).tenant === undefined) {
+      throw new NotifierError(`the rows of ${tenants.name} are a tenant's, and the ${message.step} step names none; mark the @notifier("dispatch") queue @tenantScoped() as well`);
+    }
     switch (message.step) {
       case 'route':
         return route(message.event as RaisedEvent);
