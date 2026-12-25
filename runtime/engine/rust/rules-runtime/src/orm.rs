@@ -13,7 +13,7 @@ use std::task::{Context, Poll, Waker};
 use serde_json::Value;
 use superschematic_http_runtime::orm::rowfeatures::{RowHost, RowReferencesDefinition, Sql};
 use superschematic_http_runtime::orm::search_tables::ranking::SearchRows;
-use superschematic_http_runtime::orm::{Bound, Error};
+use superschematic_http_runtime::orm::{AccessCaller, Bound, Error};
 use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::values::uuid_of;
@@ -257,6 +257,12 @@ impl RowHost for RowsFor<'_, '_> {
             .reader
             .as_ref()
             .map(|_| self.asking.caller.subject.as_str())
+    }
+
+    fn caller(&self) -> Option<&AccessCaller> {
+        // A publish refuses `public` and `links` (#1360), so nobody here is
+        // a share link and no table keeps the members' id.
+        None
     }
 }
 
