@@ -165,6 +165,9 @@ type SDKOutput struct {
 	// HasExports reports whether an endpoint is an export (#820): the
 	// runtime package then holds ExportRows, which reads one.
 	HasExports bool
+	// HasShareLinks reports whether a share link alone reaches an endpoint
+	// (#1360), which gates SDKConfig.ShareLink.
+	HasShareLinks bool
 	// HasSubscribableEndpoints reports whether an endpoint carries
 	// @subscribable (#696); the SDK then defines SubscribeOptions and
 	// DoSubscribe for SSE live subscriptions.
@@ -734,6 +737,9 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 			if param.ItemIsText {
 				output.ChecksQueryListItems = true
 			}
+		}
+		if endpoint.Operation != nil && endpoint.Operation.OpenToLinks {
+			output.HasShareLinks = true
 		}
 		if converted.Page != nil {
 			output.HasPagedEndpoints = true
