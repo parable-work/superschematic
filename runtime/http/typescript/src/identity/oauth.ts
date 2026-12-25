@@ -1,5 +1,4 @@
 import type { AccessLog } from '../access.js';
-import { currentTenant } from '../tenancy.js';
 import { ClientMetadataError, clientMetadataFetcher, isMetadataDocumentUrl, type ClientMetadataFetcher } from './cimd.js';
 import type { IdentityConfig } from './config.js';
 import {
@@ -30,7 +29,7 @@ import {
 } from './oauth-protocol.js';
 import type { OAuthStore, StoredOAuthClient, StoredOAuthGrant, StoredOAuthRequest } from './oauthstore.js';
 import { effectivePermissions, narrowPermissions, narrowRoles, uncovered, validPermission } from './permissions.js';
-import { isStoreError, type IdentityStore, type StoredRole } from './store.js';
+import { isStoreError, type IdentityStore, type StoredRole, type StoredUser } from './store.js';
 import { hashToken, isOAuthRefreshToken, newOAuthAccessToken, newOAuthRefreshToken, newToken } from './token.js';
 import type { IdentityPrincipal } from './service.js';
 
@@ -93,6 +92,12 @@ export interface OAuthHost {
   readonly config: IdentityConfig;
   readonly now: () => Date;
   readonly random: (size: number) => Uint8Array;
+  /**
+   * Refuses a user who is no active member of the request's tenant, and
+   * answers whether they are a guest (#1360), as the service asks it of a
+   * session's user.
+   */
+  readonly standing: (user: StoredUser) => Promise<boolean>;
   /** The API's permission names, which the scopes are. */
   readonly permissions: () => readonly string[];
   /** Admits a caller holding an administration permission (PERMISSION_* under the prefix), or throws 401 or 403. */
@@ -844,11 +849,7 @@ export class OAuthServer {
     if (now >= grant.expiresAt.getTime()) throw unauthenticated(new Error('the grant has ended'));
     if (user.disabled) throw unauthenticated(new Error('the user is disabled'));
     if (user.pending) throw unauthenticated(new Error('the user waits for approval'));
-    const tenant = currentTenant();
-    if (tenant && this.host.store.hasTenantMembers?.()) {
-      const active = await this.host.store.isTenantMember!(tenant.tenantId, user.id);
-      if (!active) throw identityForbidden('User is not an active member of this tenant');
-    }
+    const guest = await this.host.standing(user);
     const interval = this.host.config.touchIntervalSeconds * 1000;
     if (grant.lastUsedAt === null || now - grant.lastUsedAt.getTime() >= interval) {
       await store.touchGrant(grant.id, new Date(now), new Date(now - interval));
@@ -865,6 +866,7 @@ export class OAuthServer {
       apiKeyId: '',
       oauthGrantId: grant.id,
       transport: 'bearer',
+      ...(guest ? { guest: true } : {}),
     };
   }
 

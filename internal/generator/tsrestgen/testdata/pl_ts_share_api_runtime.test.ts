@@ -62,6 +62,8 @@ let orm: any;
 let app: Hono;
 const lines: string[] = [];
 const tokens: string[] = [];
+/** Makes the hand-written operations fail, for the line the server logs of it. */
+let failing = false;
 
 interface Answer {
   readonly status: number;
@@ -170,7 +172,10 @@ beforeAll(async () => {
     pool = new pg.Pool({ connectionString: url.toString(), options: `-c search_path=${schema},public`, max: 4 });
     orm = createOrm(pool);
   }
-  const count = async () => ({ count: String((await orm.page.findMany({}, { limit: 1000 })).rows.length) });
+  const count = async () => {
+    if (failing) throw new Error('the count failed');
+    return { count: String((await orm.page.findMany({}, { limit: 1000 })).rows.length) };
+  };
   app = new Hono();
   app.route(
     '/',
@@ -179,13 +184,13 @@ beforeAll(async () => {
       {
         authenticate: shareLinkAuthenticator({ orm, inner: callers }),
         orm,
-        logger: createLogger({ level: 'debug', write: line => lines.push(line) }),
+        logger: createLogger({}, { level: 'debug', write: line => lines.push(line) }),
         tenancy: { lookupHost: (host: string) => ({ 'one.test': ONE, 'two.test': TWO })[host] ?? null },
       }
     )
   );
   app.notFound(notFoundHandler());
-  app.onError(errorHandler(undefined, { logger: createLogger({ level: 'debug', write: line => lines.push(line) }) }));
+  app.onError(errorHandler(undefined, { logger: createLogger({}, { level: 'debug', write: line => lines.push(line) }) }));
 });
 
 afterAll(async () => {
@@ -615,7 +620,11 @@ describe(`the share operations on ${dialect}`, () => {
     const page = await newPage('Fails');
     const { token } = await linkTo(`page/${page.id}`, 'read');
     await call('GET', `pages/${page.id}`, { link: token });
+    failing = true;
+    expect((await call('GET', 'pages/count', { link: token })).status).toBe(500);
+    failing = false;
     const log = lines.join('\n');
+    expect(log).toContain('countPages');
     const rows = JSON.stringify((await inOne(() => orm.asSystem().shareLink.findMany({}, { limit: 1000 }))).rows);
     for (const each of tokens) {
       expect(log.includes(each)).toBe(false);
