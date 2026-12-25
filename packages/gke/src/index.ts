@@ -29,6 +29,7 @@ export interface GkeValues {
   readonly namespace: string;
   readonly createNamespace?: boolean;
   readonly namespaceLabels?: Readonly<Record<string, string>>;
+  readonly inCluster?: boolean;
   readonly kubeContext?: string;
   readonly stateUrl?: string;
   readonly stateBucket?: string;
@@ -70,12 +71,15 @@ export interface GkeEmptyDirVolume {
 }
 
 export interface GkeBackgroundSettings {
+  readonly enabled?: boolean;
   readonly cpu?: string;
   readonly cpuLimit?: string;
   readonly memory?: string;
   readonly memoryLimit?: string;
   readonly ephemeralStorage?: string;
   readonly ephemeralStorageLimit?: string;
+  readonly command?: readonly string[];
+  readonly args?: readonly string[];
   readonly runtimeClassName?: string;
   readonly nodeSelector?: Readonly<Record<string, string>>;
   readonly tolerations?: readonly GkeToleration[];
@@ -106,7 +110,19 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly extraPorts?: readonly GkeExtraPort[];
   readonly hostname?: string;
   readonly pathPrefixes?: readonly string[];
+  readonly exactPaths?: readonly string[];
   readonly securityPolicy?: string;
+  readonly backendTimeoutSec?: number;
+}
+
+export interface GkeCronJobSettings extends GkeBackgroundSettings {
+  readonly schedule?: string;
+  readonly suspend?: boolean;
+  readonly concurrencyPolicy?: "Allow" | "Forbid" | "Replace";
+  readonly activeDeadlineSeconds?: number;
+  readonly backoffLimit?: number;
+  readonly successfulJobsHistoryLimit?: number;
+  readonly failedJobsHistoryLimit?: number;
 }
 
 export interface GkeCloudSqlSettings {
@@ -124,7 +140,7 @@ export interface GkeTarget {
   server: GkeDeploymentSettings;
   app: GkeDeploymentSettings;
   worker: GkeBackgroundSettings;
-  job: GkeBackgroundSettings;
+  job: GkeCronJobSettings;
   deriver: GkeBackgroundSettings;
   database: GkeCloudSqlSettings;
   bucket: { readonly location?: string; readonly retentionDays?: number };
