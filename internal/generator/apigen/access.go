@@ -48,6 +48,12 @@ func (o *APIOutput) AudienceParents() bool {
 	return slices.ContainsFunc(o.databaseAudiences(), func(td *ir.TypeDef) bool { return td.Audience.InheritFrom != "" })
 }
 
+// AudienceMembers reports whether a table of the API's database keeps the
+// members' id in its rows' audiences (#1360), which no write may name.
+func (o *APIOutput) AudienceMembers() bool {
+	return slices.ContainsFunc(o.databaseAudiences(), func(td *ir.TypeDef) bool { return td.Audience.Members() })
+}
+
 // SharesByPermission reports whether an @audience of the API's database
 // names the permission that lets a caller share a row it does not own
 // (#1324), which the ORM asks of the request's caller (callerContext).

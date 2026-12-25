@@ -9795,6 +9795,11 @@ func {{ $type }}Proposal(params any) ({{ if $writes.Parent }}parent any, {{ end 
 		}
 	}
 	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return {{ if $writes.Parent }}nil, {{ end }}nil, err
+	}
+	{{- end }}
 	values, err := {{ $type }}Shared(update)
 	return {{ if $writes.Parent }}parent, {{ end }}append(shared, values...), err
 	{{- else }}

@@ -240,7 +240,8 @@ func tableReadError(err error, rows tableRows) error {
 // columns; for a foreign key that names no row, 404 not_found when the
 // column is one of parents, the path's, whose row does not exist, and the
 // body's 400 at the member that sets the column otherwise; and the body's
-// 400 at the member whose column takes no null.
+// 400 at the member whose column takes no null{{ if .AudienceMembers }}, or that names the
+// members' id (#1360){{ end }}.
 func tableWriteError(err error, rows tableRows, parents ...string) error {
 	if errors.Is(err, orm.ErrListLimit) {
 		return UnprocessableEntityError(err.Error(), err).WithCode("unprocessable_entity")
@@ -258,6 +259,13 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 			return NotFoundError(missing.Type, err).WithCode("not_found")
 		}
 		return refuseTableMember(member, "reference", "names no "+missing.Type)
+	}
+	{{- end }}
+	{{- if .AudienceMembers }}
+	var named *orm.MembersNamedError
+	if errors.As(err, &named) {
+		// The members' id as somebody the row is shared with, or its owner.
+		return refuseTableMember(named.Member, "principal", "names the members' id, which is nobody's")
 	}
 	{{- end }}
 	var refused *pgconn.PgError

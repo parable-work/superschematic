@@ -736,6 +736,9 @@ func TestAudience(t *testing.T) {
 				if _, err := db.GetFolderRepository().CreateOne(ctx, input); !strings.Contains(fmt.Sprint(err), "the members' id names nobody") {
 					t.Errorf("a create that names the members' id: %v", err)
 				}
+				if _, err := db.GetFolderRepository().CreateMany(ctx, []*types.Folder{ {Name: "y", Owner: mine}, input}); !strings.Contains(fmt.Sprint(err), "the members' id names nobody") {
+					t.Errorf("creates one of which names the members' id: %v", err)
+				}
 			}
 		}
 	}
@@ -752,6 +755,9 @@ func TestAudience(t *testing.T) {
 		} {
 			if _, err := db.GetFolderRepository().UpdateOne(as, *made.Id, update); !strings.Contains(fmt.Sprint(err), "the members' id names nobody") {
 				t.Errorf("an update that names the members' id: %v", err)
+			}
+			if _, err := db.GetFolderRepository().UpdateMany(system, &FolderFilter{}, update); err == nil || !strings.Contains(err.Error(), "the members' id names nobody") && !strings.Contains(err.Error(), "UpdateMany does not support Add/Remove list operations") {
+				t.Errorf("an update of many that names the members' id: %v", err)
 			}
 		}
 	}

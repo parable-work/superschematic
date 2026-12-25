@@ -28,7 +28,7 @@ import (
 {{- if or .HasBehaviorEndpoints .HasWorkerEvents }}
 	"encoding/json"
 {{- end }}
-{{- if and .HasBehaviorEndpoints .AudienceParents }}
+{{- if and .HasBehaviorEndpoints (or .AudienceParents .AudienceMembers) }}
 	"errors"
 {{- end }}
 {{- if .HasAnyWorkerEvents }}
@@ -239,6 +239,11 @@ func respondBehaviorError(w gohttp.ResponseWriter, r *gohttp.Request, err error)
 {{- if .AudienceParents }}
 	if missing := (*orm.ParentNotFoundError)(nil); errors.As(err, &missing) {
 		err = NotFoundError(missing.Type, err).WithCode("not_found")
+	}
+{{- end }}
+{{- if .AudienceMembers }}
+	if named := (*orm.MembersNamedError)(nil); errors.As(err, &named) {
+		err = BadRequestError(named.Error(), err).WithCode("invalid_input")
 	}
 {{- end }}
 	refusal, ok := rules.AsRefusal(err)
