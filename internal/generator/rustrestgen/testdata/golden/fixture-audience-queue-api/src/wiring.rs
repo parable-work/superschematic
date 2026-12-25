@@ -91,8 +91,8 @@ impl Wired {
             let tables = tables.clone();
             async move {
                 let definition = tables.definition()?;
-                let client = tables.pool().get().await?;
-                resolve_audience(&client, definition, &message).await?;
+                let mut client = tables.pool().get().await?;
+                resolve_audience(&mut client, definition, &message).await?;
                 Ok::<(), BoxError>(())
             }
         };
