@@ -1263,9 +1263,10 @@ export function shareLinkOperations(
  * tool too; and revoke (POST
  * /api/page/{id}/invitations/{invitation}/revoke), each for whoever may
  * change whom the row is shared with. The table is one of the API's database
- * whose @audience has levels, and links too when its rows inherit their
- * audience; the database has an @invitations class. The class needs @auth or
- * @requirePermission.
+ * whose @audience has levels and links, or levels and public when its rows
+ * inherit no audience: on any other, a guest invited to a row for everyone
+ * would see nothing. The database has an @invitations class. The class needs
+ * @auth or @requirePermission.
  *
  * ```ts
  * @invitationOperations(Page)
@@ -1284,9 +1285,12 @@ export function invitationOperations(
  * Lets a request that carries a share link and no other credential reach a
  * hand-written operation (#1360), which otherwise answers it 401. The
  * caller's kind is then link, it holds no permission, and the repositories
- * give it the rows the link opens and no others. Reads of a table whose
- * @audience has links need no mark. Refused beside @publicRoute,
- * @requirePermission and @requireService.
+ * give it the rows the link opens and no others. Generated reads of a table
+ * whose @audience has links need no mark, nor does posting or reacting to a
+ * comment where the link's level admits it. What goes by who wrote it, such
+ * as editing a comment, stays closed: everyone who holds a link is one
+ * caller. Refused beside @publicRoute, @requirePermission and
+ * @requireService.
  */
 export function linkAccess(): MethodDecorator {
   return noopMethodDecorator;
