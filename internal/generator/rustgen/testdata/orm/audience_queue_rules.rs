@@ -128,7 +128,7 @@ async fn on_postgres(pool: &deadpool_postgres::Pool) -> Result<(), Box<dyn std::
         let mut resolved = 0;
         for row in claimed {
             let message = AudienceResolving { child_table: row.get(1), parent_key: row.get(2) };
-            resolved += resolve_audience(client, definition, &message).await?;
+            resolved += resolve_audience(&mut pool.get().await?, definition, &message).await?;
             let id: String = row.get(0);
             client
                 .execute("DELETE FROM audience_resolving_queue WHERE id = $1::text::uuid", &[&id])
