@@ -81,8 +81,14 @@ func newPackageIndex() *packageIndex {
 }
 
 // nameForFile returns the package name owning the file, or "" when no
-// package.json is found.
+// package.json is found. Virtual bundled TypeScript lib paths
+// (bundled:///libs/...) are never owned by an on-disk package.json; without
+// this guard, walking filepath.Dir on a non-absolute bundled:// path reaches
+// "." and reads whatever package.json sits in the current working directory.
 func (p *packageIndex) nameForFile(fileName string) string {
+	if strings.HasPrefix(fileName, "bundled://") {
+		return ""
+	}
 	return p.nameForDir(filepath.Dir(filepath.FromSlash(fileName)))
 }
 
