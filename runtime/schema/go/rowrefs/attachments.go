@@ -597,6 +597,9 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 	if a == nil {
 		return Begun{}, ErrNoDatabase
 	}
+	if err := refuseLink(ctx, a.host); err != nil {
+		return Begun{}, err
+	}
 	if a.writeGuard != nil {
 		var out Begun
 		err := a.writeGuard(ctx, in.To.Table, in.To.Key, "attachments.beginUpload", func(gctx context.Context) error {
@@ -804,6 +807,9 @@ func (a *Attachments) Complete(ctx context.Context, ref FileRef, bucket Bucket) 
 func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, bucket Bucket, opts CompleteOptions) (Attachment, error) {
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
+	}
+	if err := refuseLink(ctx, a.host); err != nil {
+		return Attachment{}, err
 	}
 	if a.writeGuard != nil {
 		var out Attachment
@@ -1115,6 +1121,9 @@ func (a *Attachments) FinishProcessing(ctx context.Context, in FinishProcessingI
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
 	}
+	if err := refuseLink(ctx, a.host); err != nil {
+		return Attachment{}, err
+	}
 	holder, err := a.holderOf(in.Table)
 	if err != nil {
 		return Attachment{}, err
@@ -1310,6 +1319,9 @@ func (a *Attachments) Caption(ctx context.Context, ref FileRef, caption *string)
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
 	}
+	if err := refuseLink(ctx, a.host); err != nil {
+		return Attachment{}, err
+	}
 	if caption != nil && utf8.RuneCountInString(*caption) > 2000 {
 		return Attachment{}, refuse(CodeInvalid, nil, "a caption is a string of at most 2000 characters, or null")
 	}
@@ -1345,6 +1357,9 @@ func (a *Attachments) Detach(ctx context.Context, ref FileRef) error {
 	if a == nil {
 		return ErrNoDatabase
 	}
+	if err := refuseLink(ctx, a.host); err != nil {
+		return err
+	}
 	holder, file, err := a.read(ctx, a.host, ref, "")
 	if err != nil {
 		return err
@@ -1374,6 +1389,9 @@ func (a *Attachments) Detach(ctx context.Context, ref FileRef) error {
 func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error) {
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
+	}
+	if err := refuseLink(ctx, a.host); err != nil {
+		return Attachment{}, err
 	}
 	if err := appRole(in.Role); err != nil {
 		return Attachment{}, err

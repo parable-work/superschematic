@@ -271,6 +271,11 @@ func (r *DocumentRepository) accessWhere(ctx context.Context, filter *DocumentFi
 // is not there. Outside an operation, and for the system actor, every row
 // is.
 func (r *DocumentRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Document"); err != nil {
+			return err
+		}
+	}
 	if !accessHeld(ctx, "Document") {
 		return nil
 	}
@@ -1512,6 +1517,9 @@ func (r *DocumentRepository) pageKeyExists(ctx context.Context, key any) error {
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156)
 func (r *DocumentRepository) CreateOne(ctx context.Context, input *types.Document) (*types.Document, error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return nil, err
+	}
 	if r.tx == nil && accessGranted(ctx) {
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.Document, error) {
 			return (&DocumentRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
@@ -1788,6 +1796,9 @@ func (r *DocumentRepository) scanReturned(row pgx.Row, extra ...any) (*types.Doc
 // Callers must select DocumentSQL.Columns in order; the SQL is run
 // verbatim without appending automatic @audience or soft-delete predicates.
 func (r *DocumentRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Document, error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return nil, err
+	}
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1835,6 +1846,9 @@ func (r *DocumentRepository) UpsertOne(ctx context.Context, input *types.Documen
 // may take more than one statement runs in a transaction of its own when
 // none is open.
 func (r *DocumentRepository) UpsertOneResult(ctx context.Context, input *types.Document, on DocumentUniqueKey, update *DocumentUpdate, opts *UpsertOptions) (UpsertResult[*types.Document], error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return UpsertResult[*types.Document]{}, err
+	}
 	var none UpsertResult[*types.Document]
 	if _, ok := documentUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Document has no unique key %q", string(on))
@@ -2145,6 +2159,9 @@ func (r *DocumentRepository) upsertRow(ctx context.Context, input *types.Documen
 // the statement, and a key over an expression, whose rows the statement's
 // cannot be matched to the inputs by, is refused.
 func (r *DocumentRepository) UpsertMany(ctx context.Context, inputs []*types.Document, on DocumentUniqueKey, update DocumentFields, opts *UpsertOptions) ([]UpsertResult[*types.Document], error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return nil, err
+	}
 	key, ok := documentUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Document has no unique key %q", string(on))
@@ -2520,6 +2537,9 @@ func (r *DocumentRepository) heldOfKey(ctx context.Context, on DocumentUniqueKey
 // inputs' order: a statement of at most 7281 rows, in a transaction of its
 // own when it takes more than one and none is open.
 func (r *DocumentRepository) CreateMany(ctx context.Context, inputs []*types.Document) ([]*types.Document, error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return nil, err
+	}
 	if len(inputs) == 0 {
 		return []*types.Document{}, nil
 	}
@@ -2980,6 +3000,9 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 
 // UpdateMany updates multiple Document records matching the filter
 func (r *DocumentRepository) UpdateMany(ctx context.Context, filter *DocumentFilter, update *DocumentUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return 0, err
+	}
 	if err := r.requireChanges(ctx, update); err != nil {
 		return 0, err
 	}
@@ -3104,6 +3127,9 @@ func (r *DocumentRepository) DeleteOne(ctx context.Context, id types.IdentityUUI
 
 // DeleteMany permanently deletes multiple Document records matching the filter
 func (r *DocumentRepository) DeleteMany(ctx context.Context, filter *DocumentFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Document"); err != nil {
+		return 0, err
+	}
 	// Build WHERE clause
 	var values []interface{}
 	whereClause := r.accessWhere(ctx, filter, &values, 0, true)

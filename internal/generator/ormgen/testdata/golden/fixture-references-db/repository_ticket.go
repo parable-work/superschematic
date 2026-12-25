@@ -1173,6 +1173,11 @@ func (r *TicketRepository) accessWhere(ctx context.Context, filter *TicketFilter
 // is not there. Outside an operation, and for the system actor, every row
 // is.
 func (r *TicketRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+			return err
+		}
+	}
 	if !accessHeld(ctx, "Ticket") {
 		return nil
 	}
@@ -1981,6 +1986,9 @@ func (r *TicketRepository) pageKeyExists(ctx context.Context, key any) error {
 // row is read back. A refusal of the core's is returned as the *rules.Refusal
 // it is.
 func (r *TicketRepository) CreateOne(ctx context.Context, input *TicketCreate) (*types.Ticket, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return nil, err
+	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (*types.Ticket, error) {
 		return (&TicketRepository{tx: tx, txDB: r.database()}).createThroughCore(ctx, input)
 	})
@@ -2056,6 +2064,9 @@ func (r *TicketRepository) scanReturned(row pgx.Row, extra ...any) (*types.Ticke
 // Callers must select TicketSQL.Columns in order; the SQL is run
 // verbatim without appending automatic @audience or soft-delete predicates.
 func (r *TicketRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Ticket, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return nil, err
+	}
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -2431,6 +2442,9 @@ func (r *TicketRepository) heldOfKey(ctx context.Context, on TicketUniqueKey, ke
 // CreateMany inserts multiple Ticket rows, each a create of the behaviors'
 // core (D103), in order, in one transaction.
 func (r *TicketRepository) CreateMany(ctx context.Context, inputs []*TicketCreate) ([]*types.Ticket, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return nil, err
+	}
 	if len(inputs) == 0 {
 		return []*types.Ticket{}, nil
 	}
@@ -2491,6 +2505,9 @@ func (r *TicketRepository) behaviorUpdateOne(ctx context.Context, id types.Ident
 
 // UpdateMany updates multiple Ticket records matching the filter
 func (r *TicketRepository) UpdateMany(ctx context.Context, filter *TicketFilter, update *TicketUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return 0, err
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -2565,6 +2582,9 @@ func (r *TicketRepository) behaviorDeleteOne(ctx context.Context, id types.Ident
 
 // DeleteMany permanently deletes multiple Ticket records matching the filter
 func (r *TicketRepository) DeleteMany(ctx context.Context, filter *TicketFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Ticket"); err != nil {
+		return 0, err
+	}
 	// Build WHERE clause
 	var values []interface{}
 	whereClause := r.accessWhere(ctx, filter, &values, 0, true)

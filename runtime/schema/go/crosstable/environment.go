@@ -861,7 +861,11 @@ func SearchEnvironment(ctx context.Context, index EnvironmentIndex, sources map[
 		slices.Sort(entries)
 		conditions = append(conditions, "si.reach && "+param(entries)+"::text[]")
 	}
-	conditions = append(conditions, audienceConditions("si.audience", "si.agents", caller.Principal, &args)...)
+	var tables []indexedTable
+	for _, db := range selected {
+		tables = append(tables, indexedTables(db.database, db.names, db.defs)...)
+	}
+	conditions = append(conditions, audienceConditions("si.audience", "si.agents", tables, caller.Principal, postgresAudience(&args))...)
 	if request.Scope != nil {
 		conditions = append(conditions, "si.scope = ANY("+param(scopeForms(request.Scope))+"::text[])")
 	}

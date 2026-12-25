@@ -45,6 +45,10 @@ type accessView struct {
 // what it may see. The zero principal is the anonymous caller, who sees
 // only the rows everyone may.
 func WithPrincipal(ctx context.Context, principal access.Principal) context.Context {
+	if access.NamesMembers(principal) {
+		// The members' id is nobody's (#1360): whoever claims it is anonymous.
+		principal = access.Principal{}
+	}
 	ctx = WithCaller(ctx, principal.Subject)
 	return context.WithValue(ctx, accessContextKey, accessView{caller: principal})
 }
@@ -69,6 +73,18 @@ func asSystemAccess(ctx context.Context) context.Context {
 // grant names. A generated table operation answers it 403 forbidden; in a
 // transaction the write rolls back with it.
 var ErrAccessRefused = errors.New("the row is not one the caller's grants reach")
+
+// refuseLinkWrite is the refusal of a write of table by a share link alone
+// (#1360), nil for any other caller: whoever holds a link reads the row it
+// opens and may comment on it, and creates, changes and enqueues nothing,
+// whatever a row's lists say. Every write of the repositories asks it first,
+// so code of the project's own behind @linkAccess() is held to it too.
+func refuseLinkWrite(ctx context.Context, table string) error {
+	if caller, ok := PrincipalOf(ctx); !ok || caller.Kind != access.KindLink {
+		return nil
+	}
+	return fmt.Errorf("%s: a share link alone writes nothing here: %w", table, ErrAccessRefused)
+}
 
 // restoredOutOfReach is err, of the read of a row a restore through the
 // behaviors' core just brought back, as the restore answers it (#1360): a
@@ -113,10 +129,17 @@ var accessTables = map[string]accessTable{
 }
 
 // accessHeld reports whether the reads of table keep to a caller now: an
-// @audience table's, or any table's for a caller with grants.
+// @audience table's, or any table's for a caller with grants and for a share
+// link alone (#1360), which has no row of a table that no link opens.
 func accessHeld(ctx context.Context, table string) bool {
 	caller, ok := PrincipalOf(ctx)
-	return ok && (accessTables[table].effective != "" || caller.Grants != nil)
+	return ok && (accessTables[table].effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
+}
+
+// audience is what the table's definition says of its rows, by which
+// access.Audience decides whom a caller is to them (#1360).
+func (def accessTable) audience() access.Audience {
+	return access.Audience{}
 }
 
 // accessGranted reports whether ctx's caller calls through grants.
@@ -128,6 +151,9 @@ func accessGranted(ctx context.Context) bool {
 // refuseHeldUpsert refuses an upsert of a table whose reads keep to the
 // caller (D156): its update could reach a row the caller does not see.
 func refuseHeldUpsert(ctx context.Context, method, table string) error {
+	if err := refuseLinkWrite(ctx, table); err != nil {
+		return err
+	}
 	if !accessHeld(ctx, table) {
 		return nil
 	}
@@ -175,6 +201,10 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 		return nil
 	}
 	def := accessTables[table]
+	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
+		// A share link alone has no row of a table no link opens (#1360).
+		return []string{"FALSE"}
+	}
 	var out []string
 	if def.effective != "" {
 		out = append(out, audienceCondition(def, caller, args, paramNum, write))
@@ -215,26 +245,22 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 // may see, or with write write (D156): the rows whose effective audience is
 // everyone or holds the caller's id, or for an agent run its own or the id
 // of whom it acts for, and whose agent access lets an agent run read them,
-// or with write write them. A caller with no id that is a UUID sees the
-// rows everyone may.
+// or with write write them. Whose ids they are, the members' among them, and
+// whether a null is for the caller is access.Audience's to say (#1360); a
+// caller with neither has no row.
 func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, write bool) string {
-	// The caller's ids: its own, whom an agent run acts for, and its teams
-	// (#735).
-	subjects := access.AudienceSubjects(caller)
+	whom := def.audience().For(caller)
 	var placeholders []string
-	for _, subject := range subjects {
-		id, err := ParseUserID(subject)
-		if subject == "" || err != nil {
+	for _, text := range whom.IDs {
+		id, err := ParseUserID(text)
+		if err != nil {
 			continue
 		}
 		*paramNum++
 		*args = append(*args, id.ToUUID())
 		placeholders = append(placeholders, fmt.Sprintf("$%d", *paramNum))
 	}
-	parts := []string{def.effective + " IS NULL"}
-	if len(placeholders) > 0 {
-		parts[0] = "(" + def.effective + " IS NULL OR " + def.effective + " && ARRAY[" + strings.Join(placeholders, ", ") + "]::uuid[])"
-	}
+	parts := []string{audiencePart(def.effective, whom.Null(false), len(placeholders) > 0, def.effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]")}
 	if caller.Kind == access.KindAgent {
 		if write {
 			parts = append(parts, def.agents+" = 'followRole'")
@@ -248,6 +274,21 @@ func audienceCondition(def accessTable, caller access.Principal, args *[]any, pa
 		return fmt.Sprintf(def.probe, " WHERE "+text)
 	}
 	return text
+}
+
+// audiencePart is the condition of one resolved column: the rows whose null
+// is for the caller, with null, and with ids those that holds, its condition
+// on the caller's ids, keeps; FALSE with neither.
+func audiencePart(effective string, null, ids bool, holds string) string {
+	switch {
+	case null && ids:
+		return "(" + effective + " IS NULL OR " + holds + ")"
+	case null:
+		return effective + " IS NULL"
+	case ids:
+		return "(" + holds + ")"
+	}
+	return "FALSE"
 }
 
 // withAccess is conditions, a filter's of a read of table whose values

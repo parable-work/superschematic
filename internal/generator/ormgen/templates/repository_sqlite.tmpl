@@ -796,6 +796,11 @@ func (r *{{ $repo }}) record(input *types.{{ .TypeName }}) (sqliteRecord, error)
 // another key made{{ end }}, batch rows at a time, deleted rows among them, and
 // returns how many rows it resealed (D85).
 func (r *{{ $repo }}) Reencrypt(ctx context.Context, batch int) (int, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return 0, err
+	}
+	{{- end }}
 	if batch <= 0 {
 		batch = {{ .DefaultLimit }}
 	}
@@ -1085,6 +1090,11 @@ func (r *{{ $repo }}) accessWhere(ctx context.Context, filter *{{ .TypeName }}Fi
 // requireReach returns ErrNotFound unless the row whose key binds as key
 // is one the operation's caller sees, or with write may write (D156).
 func (r *{{ $repo }}) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+			return err
+		}
+	}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
@@ -1671,6 +1681,11 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *{{ $repo }}) QueryRows(ctx context.Context, query string, args ...any) ([]*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	records, err := {{ $v }}.query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query {{ .TypeName }} rows: %w", err)
@@ -2025,6 +2040,16 @@ func (r *{{ $repo }}) stampCreate(ctx context.Context, input *types.{{ .TypeName
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156){{ end }}
 func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) (*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, input); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -2082,6 +2107,16 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) 
 // CreateMany inserts the rows, in order, each a create of the behaviors'
 // core (D103), in one transaction.
 func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput }}) ([]*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, inputs...); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -2112,6 +2147,16 @@ func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput 
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most {{ .SQLite.BatchRows }}
 // rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
 func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput }}) ([]*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, inputs...); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -2555,6 +2600,11 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Filter, update *{{ .TypeName }}Update) (int, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return 0, err
+	}
+	{{- end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
 	{{- end }}
@@ -2689,6 +2739,11 @@ func (r *{{ $repo }}) deleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, v
 // DeleteMany deletes the live rows filter finds{{ if .HasSoftDelete }}, stamping them deleted{{ end }}, and
 // answers how many.
 func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Filter) (int, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return 0, err
+	}
+	{{- end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	keyErr := filter.bindFieldKeys(r.db.fieldKeys)
 	{{- end }}
@@ -2757,6 +2812,11 @@ func (r *{{ $repo }}) Restore(ctx context.Context, id {{ .PrimaryKeyType }}, pat
 // RestoreIfVersion restores a deleted {{ .TypeName }} only if its current _version
 // matches expectedVersion.
 func (r *{{ $repo }}) RestoreIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	return r.restore(ctx, id, patch, &expectedVersion)
 }
 {{- end }}
@@ -2841,6 +2901,11 @@ func (r *{{ $repo }}) restore(ctx context.Context, id {{ .PrimaryKeyType }}, pat
 
 // HardDeleteOne removes the row whose key is id, deleted or not.
 func (r *{{ $repo }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -2887,6 +2952,21 @@ func (r *{{ $repo }}) UpsertOne(ctx context.Context, input *{{ .CreateInput }}, 
 
 // UpsertOneResult is UpsertOne, and what it did with its row (D89).
 func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update, opts *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return UpsertResult[*types.{{ .TypeName }}]{}, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, input); err != nil {
+		return UpsertResult[*types.{{ .TypeName }}]{}, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return UpsertResult[*types.{{ .TypeName }}]{}, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -2977,6 +3057,16 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 // returns ErrNotFound.{{ end }} Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update {{ .TypeName }}Fields, opts *UpsertOptions) ([]UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, inputs...); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -3900,6 +3990,16 @@ func (r *{{ $repo }}) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error
 // CreateOne creates a {{ .TypeName }} row through the behaviors' core (D103), in a
 // transaction, whose uses initialize the fields they own, and reads it back.
 func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{ if .CreateBehaviors }}, opts ...CreateOptions{{ end }}) (*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, input); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -4189,6 +4289,11 @@ func (r *{{ $repo }}) Restore(ctx context.Context, id {{ .PrimaryKeyType }}, pat
 // RestoreIfVersion restores a deleted {{ .TypeName }} through the behaviors' core only
 // if its current _version matches expectedVersion.
 func (r *{{ $repo }}) RestoreIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	return r.behaviorRestore(ctx, id, patch, &expectedVersion)
 }
 
@@ -4296,6 +4401,21 @@ func (r *{{ $repo }}) UpsertOne(ctx context.Context, input *{{ .CreateInput }}, 
 // updated the row that held the key through the behaviors' core, or left it
 // unchanged (D89, D104, D116).
 func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update, opts *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return UpsertResult[*types.{{ .TypeName }}]{}, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, input); err != nil {
+		return UpsertResult[*types.{{ .TypeName }}]{}, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return UpsertResult[*types.{{ .TypeName }}]{}, err
+	}
+	{{- end }}
 	var none UpsertResult[*types.{{ .TypeName }}]
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
@@ -4339,6 +4459,16 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 // loop inside one SQLite transaction (D89, D104, D116). A refusal or not-found
 // on any input rolls back the entire transaction.
 func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update {{ .TypeName }}Fields, opts *UpsertOptions) ([]UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, inputs...); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
@@ -4582,6 +4712,13 @@ type {{ $ops }} struct{ r *{{ $repo }} }
 // repository's does.
 {{- if .Table }}
 func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, params {{ .Params }}) ({{ .ResultReturn }}, error) {
+	{{- if $.HeldByAccess }}
+	// No link opens a table as a whole (#1360).
+	if err := refuseLinkWrite(ctx, {{ printf "%q" $r.TypeName }}); err != nil {
+		var none {{ .ResultReturn }}
+		return none, err
+	}
+	{{- end }}
 	{{- if $r.TenantScoped }}
 	ctx = o.r.db.tenantCtx(ctx)
 	{{- end }}
@@ -4635,6 +4772,9 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 			return err
 		}
 		{{- if and .Creates $.HeldByAccess }}
+		if err := refuseLinkWrite(ctx, {{ printf "%q" $r.TypeName }}); err != nil {
+			return err
+		}
 		if opts == nil {
 			opts = &rules.ExecuteOptions{}
 		}
@@ -4708,6 +4848,11 @@ func (o {{ $ops }}) View(ctx context.Context, id {{ $r.PrimaryKeyType }}) (map[s
 // RunDeadline runs a due deadline of a {{ $r.TypeName }} row through the behaviors'
 // core (D103) on SQLite, as the Postgres repository's does.
 func (r *{{ $repo }}) RunDeadline(ctx context.Context, deadline types.{{ $r.DeadlineQueue }}, claim *rules.Claim) (*rules.DeadlineRun, error) {
+	{{- if $.HeldByAccess }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" $r.TypeName }}); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	payload, err := json.Marshal({{ .Payload }})
 	if err != nil {
 		return nil, fmt.Errorf("orm: the payload of {{ $r.TypeName }}'s deadline %s.%s: %w", {{ .UseID }}, {{ .Name }}, err)
@@ -4802,8 +4947,14 @@ func (r *{{ $repo }}) requireReach(ctx context.Context, key any, write bool) err
 
 // requireLevel is requireReach for need, a level of the table's @audience.
 // A row a soft delete left is not there for a caller who lacks the level,
-// unless includeDeleted.
+// unless includeDeleted. A share link alone holds no level that writes the
+// row, whatever its lists say (#1360).
 func (r *{{ $repo }}) requireLevel(ctx context.Context, key any, need string, includeDeleted bool) error {
+	if need == accessEdit {
+		if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+			return err
+		}
+	}
 	if !accessHeld(ctx, {{ printf "%q" .TypeName }}) {
 		return nil
 	}
@@ -4906,6 +5057,11 @@ func (r *{{ $repo }}) requireParentKeys(ctx context.Context, keys ...any) error 
 // the row's audience asks beside writing the row, as the Postgres
 // repository's does.
 func (r *{{ $repo }}) requireChange(ctx context.Context, key any, update *{{ .TypeName }}Update{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return err
+	}
+	{{- end }}
 	if _, ok := PrincipalOf(ctx); !ok || update == nil {
 		return nil
 	}
@@ -5005,6 +5161,11 @@ func (r *{{ $repo }}) requireThere(ctx context.Context, key any, deleted bool) e
 // requireChanges is requireChange of an update of many rows, which reads
 // none of them first, as the Postgres repository's.
 func (r *{{ $repo }}) requireChanges(ctx context.Context, update *{{ .TypeName }}Update) error {
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return err
+	}
+	{{- end }}
 	if _, ok := PrincipalOf(ctx); !ok || update == nil {
 		return nil
 	}

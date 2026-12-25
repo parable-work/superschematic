@@ -176,6 +176,11 @@ func (r *FolderRepository) accessWhere(ctx context.Context, filter *FolderFilter
 // is not there. Outside an operation, and for the system actor, every row
 // is.
 func (r *FolderRepository) requireReach(ctx context.Context, key any, write bool) error {
+	if write {
+		if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+			return err
+		}
+	}
 	if !accessHeld(ctx, "Folder") {
 		return nil
 	}
@@ -1209,6 +1214,9 @@ func (r *FolderRepository) pageKeyExists(ctx context.Context, key any) error {
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156)
 func (r *FolderRepository) CreateOne(ctx context.Context, input *types.Folder) (*types.Folder, error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return nil, err
+	}
 	if r.tx == nil && accessGranted(ctx) {
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.Folder, error) {
 			return (&FolderRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
@@ -1465,6 +1473,9 @@ func (r *FolderRepository) scanReturned(row pgx.Row, extra ...any) (*types.Folde
 // Callers must select FolderSQL.Columns in order; the SQL is run
 // verbatim without appending automatic @audience or soft-delete predicates.
 func (r *FolderRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Folder, error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return nil, err
+	}
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1512,6 +1523,9 @@ func (r *FolderRepository) UpsertOne(ctx context.Context, input *types.Folder, o
 // may take more than one statement runs in a transaction of its own when
 // none is open.
 func (r *FolderRepository) UpsertOneResult(ctx context.Context, input *types.Folder, on FolderUniqueKey, update *FolderUpdate, opts *UpsertOptions) (UpsertResult[*types.Folder], error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return UpsertResult[*types.Folder]{}, err
+	}
 	var none UpsertResult[*types.Folder]
 	if _, ok := folderUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Folder has no unique key %q", string(on))
@@ -1807,6 +1821,9 @@ func (r *FolderRepository) upsertRow(ctx context.Context, input *types.Folder, o
 // the statement, and a key over an expression, whose rows the statement's
 // cannot be matched to the inputs by, is refused.
 func (r *FolderRepository) UpsertMany(ctx context.Context, inputs []*types.Folder, on FolderUniqueKey, update FolderFields, opts *UpsertOptions) ([]UpsertResult[*types.Folder], error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return nil, err
+	}
 	key, ok := folderUniqueKeys[on]
 	if !ok {
 		return nil, fmt.Errorf("orm: Folder has no unique key %q", string(on))
@@ -2177,6 +2194,9 @@ func (r *FolderRepository) heldOfKey(ctx context.Context, on FolderUniqueKey, ke
 // inputs' order: a statement of at most 7281 rows, in a transaction of its
 // own when it takes more than one and none is open.
 func (r *FolderRepository) CreateMany(ctx context.Context, inputs []*types.Folder) ([]*types.Folder, error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return nil, err
+	}
 	if len(inputs) == 0 {
 		return []*types.Folder{}, nil
 	}
@@ -2614,6 +2634,9 @@ func (r *FolderRepository) UpdateOne(ctx context.Context, id types.IdentityUUID,
 
 // UpdateMany updates multiple Folder records matching the filter
 func (r *FolderRepository) UpdateMany(ctx context.Context, filter *FolderFilter, update *FolderUpdate) (int, error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return 0, err
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}
@@ -2729,6 +2752,9 @@ func (r *FolderRepository) DeleteOne(ctx context.Context, id types.IdentityUUID)
 
 // DeleteMany permanently deletes multiple Folder records matching the filter
 func (r *FolderRepository) DeleteMany(ctx context.Context, filter *FolderFilter) (int, error) {
+	if err := refuseLinkWrite(ctx, "Folder"); err != nil {
+		return 0, err
+	}
 	// Build WHERE clause
 	var values []interface{}
 	whereClause := r.accessWhere(ctx, filter, &values, 0, true)
