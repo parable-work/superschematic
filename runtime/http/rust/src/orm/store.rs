@@ -193,6 +193,16 @@ impl Store {
             .filter(|_| definition.tables.iter().any(|table| table.tenant_scoped)))
     }
 
+    /// `tenant`, where the database holds a tenant's tables, and none where
+    /// it holds none.
+    pub(crate) fn tenant_to_set<'t>(
+        &self,
+        tenant: Option<&'t TenantContext>,
+    ) -> Result<Option<&'t TenantContext>, Error> {
+        let definition = self.definition()?;
+        Ok(tenant.filter(|_| definition.tables.iter().any(|table| table.tenant_scoped)))
+    }
+
     /// Runs `operation` for `principal` in a transaction of its own
     /// ([`postgres::Tables::serve`], [`sqlite::Tables::serve`]).
     pub(crate) async fn serve(
@@ -234,8 +244,19 @@ macro_rules! in_task_tenant {
     ($store:expr, |$db:ident, $tenant:ident| $read:expr) => {{
         let store: &$crate::orm::store::Store = $store;
         let current = store.task_tenant()?;
+        $crate::orm::store::in_tenant!(store, current.as_ref(), |$db, $tenant| $read)
+    }};
+}
+pub(crate) use in_task_tenant;
+
+/// [`in_task_tenant`], in the tenant `$of` names, which counts where the
+/// database holds a tenant's tables: a request's, where no task has it yet.
+macro_rules! in_tenant {
+    ($store:expr, $of:expr, |$db:ident, $tenant:ident| $read:expr) => {{
+        let store: &$crate::orm::store::Store = $store;
+        let current = store.tenant_to_set($of)?;
         let mut client = store.client().await?;
-        match current.as_ref().filter(|_| !store.is_sqlite()) {
+        match current.filter(|_| !store.is_sqlite()) {
             Some(tenant) => {
                 let tx = client.transaction_in_tenant(tenant).await?;
                 let read = {
@@ -246,13 +267,13 @@ macro_rules! in_task_tenant {
                 read
             }
             None => {
-                let ($db, $tenant) = (client.db(), current.as_ref());
+                let ($db, $tenant) = (client.db(), current);
                 $read
             }
         }
     }};
 }
-pub(crate) use in_task_tenant;
+pub(crate) use in_tenant;
 
 /// A connection of a Postgres pool, or a SQLite file.
 #[allow(clippy::large_enum_variant)]

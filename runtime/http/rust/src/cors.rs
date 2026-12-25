@@ -52,14 +52,15 @@ use crate::OperationInfo;
 
 /// The request headers a site's browser may send an API: what the generated
 /// SDKs send, the end user's token in `Authorization` among them, the key of
-/// an `@idempotent` operation (D140) and the client's name and version
-/// (D143). A service credential never travels from a browser, so
+/// an `@idempotent` operation (D140), a share link's token (#1360) and the
+/// client's name and version (D143). A service credential never travels from a browser, so
 /// `Service-Authorization` is not one.
-pub const ALLOWED_HEADERS: [&str; 5] = [
+pub const ALLOWED_HEADERS: [&str; 6] = [
     "Accept",
     "Authorization",
     "Content-Type",
     "Idempotency-Key",
+    "Share-Link",
     "X-Client-Version",
 ];
 
@@ -681,7 +682,7 @@ mod tests {
         );
         assert_eq!(
             header(&response, "access-control-allow-headers").as_deref(),
-            Some("Accept, Authorization, Content-Type, Idempotency-Key, X-Client-Version")
+            Some("Accept, Authorization, Content-Type, Idempotency-Key, Share-Link, X-Client-Version")
         );
 
         let response = preflight(TRUSTED).await;

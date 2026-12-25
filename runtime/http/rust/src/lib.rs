@@ -221,8 +221,9 @@ pub use error::ApiError;
 #[cfg(feature = "server")]
 pub use handle::handle;
 pub use handle::{
-    block_on, check_service_and_auth, check_service_and_auth_open_to_links, decode_path_captures,
-    match_route, match_route_path, method_not_allowed_response, not_found_response, RouteMatch,
+    block_on, check_service_and_auth, check_service_and_auth_open_to_links, check_service_and_link,
+    decode_path_captures, match_route, match_route_path, method_not_allowed_response,
+    not_found_response, RouteMatch,
 };
 #[cfg(feature = "http-client")]
 pub use http_client::HttpFetcher;

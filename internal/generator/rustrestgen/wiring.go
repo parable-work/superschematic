@@ -109,6 +109,10 @@ type DepsWiring struct {
 	// caller's teams go on its principal, read on every call.
 	Teams bool
 
+	// Links is whether the database holds @shareLinks (#1360): a request's
+	// link is resolved on every call.
+	Links bool
+
 	// McpTasks is the SQL name of the @mcpTasks("tasks") table (#1106),
 	// empty without one, and McpWork the @queue() @mcpTasks("work") class,
 	// whose worker runs each task, with McpWorkConst its descriptor's
@@ -207,6 +211,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	w.Grants = db.AccessGrantsTable() != nil && db.UserRoleTable() != nil
 	w.AccessLog = db.AccessLogTable() != nil
 	w.Teams = db.TeamMembersTable() != nil
+	w.Links = db.ShareLinksTable() != nil
 	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
 		w.ModerationRestrictionsTable = sqlNameOf(restr)
 	}
@@ -226,7 +231,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 			}
 		}
 	}
-	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && w.ModerationRestrictionsTable == "" && w.McpTasks == "" && w.McpEventLog == "" {
+	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && !w.Links && w.ModerationRestrictionsTable == "" && w.McpTasks == "" && w.McpEventLog == "" {
 		return nil
 	}
 	return w
@@ -344,10 +349,10 @@ func (o *APIOutput) Wiring() *DepsWiring {
 
 // WiringAuthenticates reports whether src/wiring.rs wraps the API's
 // authenticator: in the grants' authenticator, the caller's teams (#735),
-// the access log, or each (#610), for both custom-auth and user-model APIs.
+// the share links' (#1360), the access log, or each (#610), for both custom-auth and user-model APIs.
 func (o *APIOutput) WiringAuthenticates() bool {
 	w := o.Wiring()
-	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.AccessLog || w.ModerationRestrictionsTable != "")
+	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.Links || w.AccessLog || w.ModerationRestrictionsTable != "")
 }
 
 // KeepsWire reports whether Wired keeps the implementation's Wire, which it

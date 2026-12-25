@@ -72,6 +72,11 @@ use {{ .RuntimeCrateIdent }}::RouteControls;
 {{- if .HasPrincipalRateLimit }}
 use {{ .RuntimeCrateIdent }}::check_principal_rate_limit;
 {{- end }}
+{{- if .ResolvesLinks }}
+use {{ .RuntimeCrateIdent }}::{
+    check_principal_rate_limit_of, check_service_and_auth_open_to_links, check_service_and_link,
+};
+{{- end }}
 {{- if .HasIdempotent }}
 use {{ .RuntimeCrateIdent }}::idempotency;
 {{- end }}
@@ -994,7 +999,7 @@ async fn run_{{ .SnakeName }}(
     method: &Method,
     request_headers: &HeaderMap,
 {{- end }}
-{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+{{- if and .ExportOf (or .ServiceStep .ReadsCaller) }}
     parts: http::request::Parts,
 {{- end }}
     request_id: Option<&str>,
@@ -1003,23 +1008,23 @@ async fn run_{{ .SnakeName }}(
     // Every row {{ .ExportOf.Name }} lists (#820), read a page at a time as the client
     // takes them, each by the list's own handler.
     let tables = state.implementations.tables.clone();
-{{- if or .ServiceStep .RequiresAuth }}
+{{- if or .ServiceStep .ReadsCaller }}
     let parts = Arc::new(parts);
 {{- if .ServiceStep }}
     let service_authenticator = Arc::clone(&state.implementations.service_authenticator);
 {{- end }}
-{{- if .RequiresAuth }}
+{{- if .ReadsCaller }}
     let authenticator = Arc::clone(&state.implementations.authenticator);
 {{- end }}
 {{- end }}
     {{ $.RuntimeCrateIdent }}::export::export_response(args.page.clone(), request_id, move |page| {
-{{- if or .ServiceStep .RequiresAuth }}
+{{- if or .ServiceStep .ReadsCaller }}
         let later = page.cursor.is_some();
         let (tables, mut ctx, parts) = (tables.clone(), ctx.clone(), Arc::clone(&parts));
 {{- if .ServiceStep }}
         let service_authenticator = Arc::clone(&service_authenticator);
 {{- end }}
-{{- if .RequiresAuth }}
+{{- if .ReadsCaller }}
         let authenticator = Arc::clone(&authenticator);
 {{- end }}
 {{- else }}
@@ -1027,11 +1032,11 @@ async fn run_{{ .SnakeName }}(
 {{- end }}
         let args = {{ .ArgsName }} { page{{ if .ExportOf.HasMoreThanAPage }}, ..args.clone(){{ end }} };
         async move {
-{{- if or .ServiceStep .RequiresAuth }}
+{{- if or .ServiceStep .ReadsCaller }}
             // A page after the first is the caller's as it is now, as a
             // subscription's run is, and no page once it may not read.
             if later {
-                (ctx.service_caller, ctx.principal) = check_service_and_auth(
+                (ctx.service_caller, ctx.principal) = {{ .CallerCheck }}(
                     parts.as_ref(),
 {{- if .ServiceStep }}
                     Some(service_authenticator.as_ref()),
@@ -1040,7 +1045,7 @@ async fn run_{{ .SnakeName }}(
                     None,
                     None,
 {{- end }}
-{{- if .RequiresAuth }}
+{{- if .ReadsCaller }}
                     Some(authenticator.as_ref() as &dyn Authenticator),
                     {{ .RequiredPermsExpr }},
                     Some({{ rustString .Name }}),
@@ -1234,6 +1239,8 @@ async fn handle_{{ .SnakeName }}(
     headers: HeaderMap,
 {{- if .AllowsService }}
     principal: Option<Extension<Principal>>,
+{{- else if .ResolvesLink }}
+    principal: Option<Extension<Principal>>,
 {{- else if .RequiresAuth }}
     Extension(principal): Extension<Principal>,
 {{- end }}
@@ -1255,7 +1262,7 @@ async fn handle_{{ .SnakeName }}(
 {{- if and .Subscribable $.SubscriptionsSSEEnabled }}
     extensions: http::Extensions,
 {{- end }}
-{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+{{- if and .ExportOf (or .ServiceStep .ReadsCaller) }}
     parts: http::request::Parts,
 {{- end }}
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
@@ -1337,6 +1344,9 @@ async fn handle_{{ .SnakeName }}(
 {{- if .AllowsService }}
     // A listed service caller stands in for the end user: no principal.
     ctx.principal = principal.map(|Extension(principal)| principal);
+{{- else if .ResolvesLink }}
+    // The caller a share link lets in, where the request carries one.
+    ctx.principal = principal.map(|Extension(principal)| principal);
 {{- else if .RequiresAuth }}
     ctx.principal = Some(principal);
 {{- end }}
@@ -1396,7 +1406,7 @@ async fn handle_{{ .SnakeName }}(
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-{{- if or .ServiceStep .RequiresAuth }}
+{{- if or .ServiceStep .ReadsCaller }}
         let mut recheck_builder = http::Request::builder()
             .method(method_from_str("{{ .Method }}"))
             .uri(uri.clone());
@@ -1421,7 +1431,7 @@ async fn handle_{{ .SnakeName }}(
                 let recheck_parts = Arc::clone(&recheck_parts);
                 let recheck_client = recheck_client.clone();
                 Box::pin(async move {
-                    let (service_caller, principal) = check_service_and_auth(
+                    let (service_caller, principal) = {{ .CallerCheck }}(
                         recheck_parts.as_ref(),
 {{- if .ServiceStep }}
                         Some(recheck_state.implementations.service_authenticator.as_ref()),
@@ -1430,7 +1440,7 @@ async fn handle_{{ .SnakeName }}(
                         None,
                         None,
 {{- end }}
-{{- if .RequiresAuth }}
+{{- if .ReadsCaller }}
                         Some(recheck_state.implementations.authenticator.as_ref() as &dyn Authenticator),
                         {{ .RequiredPermsExpr }},
                         Some({{ rustString .Name }}),
@@ -1516,7 +1526,7 @@ async fn handle_{{ .SnakeName }}(
         &method,
         &headers,
 {{- end }}
-{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+{{- if and .ExportOf (or .ServiceStep .ReadsCaller) }}
         parts,
 {{- end }}
         request_id.as_deref(),
@@ -1570,8 +1580,8 @@ async fn dispatch_{{ .SnakeName }}(
     raw_params: HashMap<String, String>,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
-{{- if or .ServiceStep .RequiresAuth }}
-    let ({{ if .ServiceStep }}service_caller{{ else }}_service_caller{{ end }}, {{ if or .AllowsService .RequiresAuth .Idempotent (and (gt .RateLimit 0) .PrincipalRateLimit) }}principal{{ else }}_principal{{ end }}) = match check_service_and_auth(
+{{- if or .ServiceStep .ReadsCaller }}
+    let ({{ if .ServiceStep }}service_caller{{ else }}_service_caller{{ end }}, {{ if or .AllowsService .ReadsCaller .Idempotent (and (gt .RateLimit 0) .PrincipalRateLimit) }}principal{{ else }}_principal{{ end }}) = match {{ .CallerCheck }}(
         &parts,
 {{- if .ServiceStep }}
         Some(state.implementations.service_authenticator.as_ref()),
@@ -1580,7 +1590,7 @@ async fn dispatch_{{ .SnakeName }}(
         None,
         None,
 {{- end }}
-{{- if .RequiresAuth }}
+{{- if .ReadsCaller }}
         Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
         {{ .RequiredPermsExpr }},
         Some({{ rustString .Name }}),
@@ -1597,11 +1607,14 @@ async fn dispatch_{{ .SnakeName }}(
     };
 {{- end }}
 {{- if and (gt .RateLimit 0) .PrincipalRateLimit }}
-    if let Some(response) = check_principal_rate_limit(
+    if let Some(response) = check_principal_rate_limit{{ if .OpenToLinks }}_of{{ end }}(
         state.implementations.principal_rate_limit_store.as_ref(),
         {{ rustString .RateLimitBucket }},
         {{ .RateLimit }},
         principal.as_ref(),
+{{- if .OpenToLinks }}
+        &parts.extensions,
+{{- end }}
     )
     .await
     {
@@ -1665,7 +1678,7 @@ async fn dispatch_{{ .SnakeName }}(
 {{- end }}
         let mut ctx = RequestContext::new(method_from_str("{{ .Method }}"), {{ rustString .Path }}.to_string());
         ctx.headers = headers_to_map(&parts.headers);
-{{- if or .AllowsService .RequiresAuth }}
+{{- if or .AllowsService .ReadsCaller }}
         ctx.principal = principal.clone();
 {{- end }}
 {{- if .ServiceStep }}
@@ -1718,7 +1731,7 @@ async fn dispatch_{{ .SnakeName }}(
             &parts.method,
             &parts.headers,
 {{- end }}
-{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+{{- if and .ExportOf (or .ServiceStep .ReadsCaller) }}
             parts.clone(),
 {{- end }}
             request_id.as_deref(),
@@ -1735,7 +1748,7 @@ async fn dispatch_{{ .SnakeName }}(
         {{ .IdempotencyInFlightExpr }},
         &parts,
         &body,
-        {{ if or .ServiceStep .RequiresAuth }}principal.as_ref(){{ else }}None{{ end }},
+        {{ if or .ServiceStep .ReadsCaller }}principal.as_ref(){{ else }}None{{ end }},
         {{ if .ServiceStep }}service_caller.as_ref(){{ else }}None{{ end }},
         execute,
     )
@@ -1813,6 +1826,8 @@ async fn handle_{{ .SnakeName }}(
     State(manual_routes): State<Arc<dyn ManualRoutes>>,
 {{- if .AllowsService }}
     principal: Option<Extension<Principal>>,
+{{- else if .ResolvesLink }}
+    principal: Option<Extension<Principal>>,
 {{- else if .RequiresAuth }}
     Extension(principal): Extension<Principal>,
 {{- end }}
@@ -1847,6 +1862,9 @@ async fn handle_{{ .SnakeName }}(
     ctx.headers = headers_to_map(request.headers());
 {{- if .AllowsService }}
     // A listed service caller stands in for the end user: no principal.
+    ctx.principal = principal.map(|Extension(principal)| principal);
+{{- else if .ResolvesLink }}
+    // The caller a share link lets in, where the request carries one.
     ctx.principal = principal.map(|Extension(principal)| principal);
 {{- else if .RequiresAuth }}
     ctx.principal = Some(principal);

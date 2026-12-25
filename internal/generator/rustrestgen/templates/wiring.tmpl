@@ -710,6 +710,14 @@ impl Wired {
             ModerationAuthenticatorOptions::default(),
         ));
 {{- end }}
+{{- if $w.Links }}
+        // A request's share link is read on every call, outside whatever
+        // keeps a caller for the next (#1360).
+        let wired: Arc<dyn Authenticator> = Arc::new(
+            crate::runtime::share::ShareLinkAuthenticator::new(self.tables.clone())?
+                .with_inner(wired),
+        );
+{{- end }}
 {{- if $w.AccessLog }}
         let wired: Arc<dyn Authenticator> = match access_log_of(&self.tables)? {
             Some(log) => Arc::new(Logged::new(wired, Arc::new(log))),
