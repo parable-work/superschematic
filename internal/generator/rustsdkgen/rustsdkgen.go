@@ -71,6 +71,9 @@ type SDKOutput struct {
 	// HasExports reports whether an operation is an export (#820);
 	// src/runtime.rs then carries ExportRows, and src/lib.rs exports it.
 	HasExports bool
+	// HasShareLinks gates ClientConfig.share_link, for an API some of whose
+	// operations a share link alone reaches (#1360).
+	HasShareLinks bool
 	// HasSubscribableEndpoints reports whether any operation carries
 	// @subscribable (#696); src/subscribe.rs then provides SubscribeOptions
 	// and SubscriptionStream.
@@ -559,6 +562,9 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 
 		converted := convertEndpoint(endpoint, ns.IsScopedNS, ns.ScopeParamName, mapValueSchemas)
 		apiEndpoints[nsName] = append(apiEndpoints[nsName], endpoint)
+		if endpoint.Operation != nil && endpoint.Operation.OpenToLinks {
+			output.HasShareLinks = true
+		}
 		marker := endpoint.BehaviorOperation()
 		if marker != nil {
 			// A behavior operation is a method of its use's member, named

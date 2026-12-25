@@ -8,11 +8,48 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod links;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod mentions;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod operations;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod people;
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use links::{ShareLinkAuthenticator, LINK_ENDED, SIGN_IN_REQUIRED};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) use mentions::{mentioned, person_reads};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use mentions::{Mentioning, MentionsMessage, MentionsTold};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) use operations::mentions as mentions_of;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use operations::{ShareOp, ShareOperation, ShareRequest, Sharing};
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) use people::{may_have_guests, standing_of, with_teams_now, SystemRows};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use people::{PeopleDefinition, PersonStanding};
+
 /// The reserved principal id that stands, in a resolved audience of a table
 /// whose rows may be public or be opened by a link, for every signed-in
 /// caller who is no guest. Such a caller has it among its ids where it reads
 /// a table whose definition says `members`, and nowhere else.
 pub const MEMBERS_PRINCIPAL: &str = "00000000-0000-8000-8000-000000000e01";
+
+/// Whether `id` is [`MEMBERS_PRINCIPAL`], in either form of a UUID.
+pub fn is_members_principal(id: &str) -> bool {
+    crate::uuid62::parse_uuid(id)
+        .is_some_and(|uuid| uuid.hyphenated().to_string() == MEMBERS_PRINCIPAL)
+}
+
+/// Whether a request's headers carry a share link's token, well formed or
+/// not.
+pub fn carries_share_link(headers: &http::HeaderMap) -> bool {
+    headers.contains_key(SHARE_LINK_HEADER)
+}
 
 /// The request header a share link's token travels in.
 pub const SHARE_LINK_HEADER: &str = "share-link";
@@ -234,6 +271,21 @@ pub struct MentionColumns {
     /// None for a table of no tenant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
+}
+
+/// The SQLite definition the compiler writes for the share fixture
+/// `service`, from its golden.
+#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
+pub(crate) fn golden_definition(service: &str) -> crate::orm::Definition {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../../internal/generator/rustgen/testdata/golden/{service}/src/orm.rs"
+    ));
+    let source = std::fs::read_to_string(&path).expect("the golden reads");
+    let (_, json) = source
+        .split_once("pub const SQLITE: &str = r#\"")
+        .expect("the golden holds the definition");
+    let (json, _) = json.split_once("\"#;").expect("the definition ends");
+    crate::orm::Definition::parse(json).expect("the definition reads")
 }
 
 #[cfg(test)]

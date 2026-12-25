@@ -46,6 +46,7 @@ const (
 	RuntimeRuns     = "runs"
 	RuntimeSearch   = "search"
 	RuntimeAudience = "audience"
+	RuntimeMentions = "mentions"
 	RuntimeMcpTasks = "mcptasks"
 	// RuntimeMcpWebhooks is the @mcpEvents("deliveries") queue's: each
 	// message a webhook delivery (#1106).
@@ -96,6 +97,12 @@ type DepsWiring struct {
 	// children again a batch at a time (orm::resolve_audience).
 	Audience []SearchQueue
 
+	// Mentions are the queues of the database's @mentions declarations
+	// (#1348), sorted, whose worker hands the notifier the people a write
+	// added to those a row's documents mention (Notifier::mentioned). The
+	// loader takes @mentions only beside the notifier.
+	Mentions []SearchQueue
+
 	// Calendar is whether a table is a @calendarSource (D152).
 	Calendar bool
 
@@ -108,6 +115,10 @@ type DepsWiring struct {
 	// Teams is whether the database holds @teamMembers (#735): the
 	// caller's teams go on its principal, read on every call.
 	Teams bool
+
+	// Links is whether the database holds @shareLinks (#1360): a request's
+	// link is resolved on every call.
+	Links bool
 
 	// McpTasks is the SQL name of the @mcpTasks("tasks") table (#1106),
 	// empty without one, and McpWork the @queue() @mcpTasks("work") class,
@@ -153,8 +164,8 @@ type DepsWiring struct {
 	ModerationRestrictionsTable string
 }
 
-// SearchQueue is a @searchable declaration's queue, or an @audience
-// declaration's: its class and its descriptor's constant.
+// SearchQueue is a @searchable declaration's queue, or an @audience or a
+// @mentions declaration's: its class and its descriptor's constant.
 type SearchQueue struct {
 	Queue string
 	Const string
@@ -199,6 +210,14 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		}
 	}
 	slices.SortFunc(w.Audience, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
+	if w.Notifier() {
+		for _, td := range db.MentionsTables() {
+			if q := td.Mentions.Queue; q != "" && !slices.ContainsFunc(w.Mentions, func(m SearchQueue) bool { return m.Queue == q }) {
+				w.Mentions = append(w.Mentions, SearchQueue{Queue: q, Const: rustgen.QueueConst(q)})
+			}
+		}
+		slices.SortFunc(w.Mentions, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
+	}
 	for _, td := range db.Types {
 		if td != nil && len(td.CalendarSources) > 0 {
 			w.Calendar = true
@@ -207,6 +226,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	w.Grants = db.AccessGrantsTable() != nil && db.UserRoleTable() != nil
 	w.AccessLog = db.AccessLogTable() != nil
 	w.Teams = db.TeamMembersTable() != nil
+	w.Links = db.ShareLinksTable() != nil
 	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
 		w.ModerationRestrictionsTable = sqlNameOf(restr)
 	}
@@ -226,7 +246,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 			}
 		}
 	}
-	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && w.ModerationRestrictionsTable == "" && w.McpTasks == "" && w.McpEventLog == "" {
+	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && !w.Links && w.ModerationRestrictionsTable == "" && w.McpTasks == "" && w.McpEventLog == "" {
 		return nil
 	}
 	return w
@@ -268,6 +288,8 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 		return RuntimeSearch
 	case slices.ContainsFunc(w.Audience, func(q SearchQueue) bool { return q.Queue == queue }):
 		return RuntimeAudience
+	case slices.ContainsFunc(w.Mentions, func(q SearchQueue) bool { return q.Queue == queue }):
+		return RuntimeMentions
 	case queue == w.McpWork:
 		return RuntimeMcpTasks
 	case queue == w.McpDeliveries:
@@ -288,7 +310,7 @@ func RuntimeQueues(db *ir.Schema) map[string]bool {
 		}
 	}
 	if w != nil {
-		for _, q := range append(slices.Clone(w.Search), w.Audience...) {
+		for _, q := range slices.Concat(w.Search, w.Audience, w.Mentions) {
 			out[q.Queue] = true
 		}
 	}
@@ -344,10 +366,10 @@ func (o *APIOutput) Wiring() *DepsWiring {
 
 // WiringAuthenticates reports whether src/wiring.rs wraps the API's
 // authenticator: in the grants' authenticator, the caller's teams (#735),
-// the access log, or each (#610), for both custom-auth and user-model APIs.
+// the share links' (#1360), the access log, or each (#610), for both custom-auth and user-model APIs.
 func (o *APIOutput) WiringAuthenticates() bool {
 	w := o.Wiring()
-	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.AccessLog || w.ModerationRestrictionsTable != "")
+	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.Links || w.AccessLog || w.ModerationRestrictionsTable != "")
 }
 
 // KeepsWire reports whether Wired keeps the implementation's Wire, which it

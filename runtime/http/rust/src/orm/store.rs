@@ -43,6 +43,7 @@ use crate::access::{ActiveGrantsFilter, IssueGrant, IssuedGrant};
 use crate::auth::Principal;
 use crate::error::ApiError;
 use crate::queue::{QueueDefinition, QueueError};
+use crate::share::SystemRows;
 use crate::tenancy::TenantContext;
 
 #[cfg(feature = "postgres")]
@@ -192,6 +193,16 @@ impl Store {
             .filter(|_| definition.tables.iter().any(|table| table.tenant_scoped)))
     }
 
+    /// `tenant`, where the database holds a tenant's tables, and none where
+    /// it holds none.
+    pub(crate) fn tenant_to_set<'t>(
+        &self,
+        tenant: Option<&'t TenantContext>,
+    ) -> Result<Option<&'t TenantContext>, Error> {
+        let definition = self.definition()?;
+        Ok(tenant.filter(|_| definition.tables.iter().any(|table| table.tenant_scoped)))
+    }
+
     /// Runs `operation` for `principal` in a transaction of its own
     /// ([`postgres::Tables::serve`], [`sqlite::Tables::serve`]).
     pub(crate) async fn serve(
@@ -233,8 +244,19 @@ macro_rules! in_task_tenant {
     ($store:expr, |$db:ident, $tenant:ident| $read:expr) => {{
         let store: &$crate::orm::store::Store = $store;
         let current = store.task_tenant()?;
+        $crate::orm::store::in_tenant!(store, current.as_ref(), |$db, $tenant| $read)
+    }};
+}
+pub(crate) use in_task_tenant;
+
+/// [`in_task_tenant`], in the tenant `$of` names, which counts where the
+/// database holds a tenant's tables: a request's, where no task has it yet.
+macro_rules! in_tenant {
+    ($store:expr, $of:expr, |$db:ident, $tenant:ident| $read:expr) => {{
+        let store: &$crate::orm::store::Store = $store;
+        let current = store.tenant_to_set($of)?;
         let mut client = store.client().await?;
-        match current.as_ref().filter(|_| !store.is_sqlite()) {
+        match current.filter(|_| !store.is_sqlite()) {
             Some(tenant) => {
                 let tx = client.transaction_in_tenant(tenant).await?;
                 let read = {
@@ -245,13 +267,13 @@ macro_rules! in_task_tenant {
                 read
             }
             None => {
-                let ($db, $tenant) = (client.db(), current.as_ref());
+                let ($db, $tenant) = (client.db(), current);
                 $read
             }
         }
     }};
 }
-pub(crate) use in_task_tenant;
+pub(crate) use in_tenant;
 
 /// A connection of a Postgres pool, or a SQLite file.
 #[allow(clippy::large_enum_variant)]
@@ -631,6 +653,32 @@ impl<'c, C: PgClient> Db<'c, C> {
         Ok(StoreRepositories { db: self, inner })
     }
 
+    /// The rows of a statement that answers one column of text.
+    pub(crate) async fn texts(self, sql: &str, values: &[SqlValue]) -> Result<Vec<String>, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(client) => {
+                let failed = |err| postgres::failure("run a query", &err);
+                let rows = client
+                    .query(sql, &postgres_values(values))
+                    .await
+                    .map_err(failed)?;
+                rows.iter()
+                    .map(|row| row.try_get(0).map_err(failed))
+                    .collect()
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(lite, _) => lite.run(false, |connection| {
+                let failed = |err| sqlite::failure("run a query", &err);
+                let mut statement = connection.prepare_cached(sql).map_err(failed)?;
+                let rows = statement
+                    .query_map(sqlite_values(values).as_slice(), |row| row.get(0))
+                    .map_err(failed)?;
+                rows.collect::<Result<_, _>>().map_err(failed)
+            }),
+        }
+    }
+
     /// The Postgres client the statements run on; `None` on SQLite.
     #[cfg(feature = "postgres")]
     pub(crate) fn postgres_client(self) -> Option<&'c C> {
@@ -891,7 +939,38 @@ macro_rules! edit {
     }};
 }
 
+impl<C: PgClient> SystemRows for StoreRepositories<'_, C> {
+    fn definition(&self) -> &Definition {
+        StoreRepositories::definition(self)
+    }
+
+    fn tenant(&self) -> Option<&TenantContext> {
+        self.session().tenant.as_ref()
+    }
+
+    async fn find_system(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
+        let system = Self::of(self)?.system_in(self.session().tenant.as_ref());
+        let found = system
+            .table(table)?
+            .find_one(Some(filter), &FindOptions::default())
+            .await;
+        match found {
+            Err(Error::NoTenant(_)) => Ok(None),
+            found => found,
+        }
+    }
+}
+
 impl<'c, C: PgClient> StoreRepositories<'c, C> {
+    /// Repositories over the same client and keys, with no session.
+    fn of(other: &Self) -> Result<Self, Error> {
+        let mut repositories = other.db.repositories(other.definition())?;
+        if let Some(keys) = other.session().keys {
+            repositories = repositories.with_keys(keys);
+        }
+        Ok(repositories)
+    }
+
     /// The repositories acting as `user` (D87); `None` acts as no one.
     #[must_use]
     pub fn acting(mut self, user: Option<String>) -> Self {
@@ -1370,6 +1449,22 @@ impl<C: PgClient> StoreRepository<'_, C> {
         options: &WriteOptions,
     ) -> Result<Values, Error> {
         on_table!(self, true, |r| r.update_one(key, update, options))
+    }
+
+    /// Refuses a caller who may not change whom the row whose key is `key`
+    /// is shared with (#1360).
+    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
+        on_table!(self, false, |r| r.require_share(key))
+    }
+
+    /// Refuses a caller who has not what `need` asks of the row whose key is
+    /// `key`.
+    pub(crate) async fn require_reach(
+        &self,
+        key: &Value,
+        need: super::AudienceNeed,
+    ) -> Result<(), Error> {
+        on_table!(self, false, |r| r.require_reach(key, need))
     }
 
     /// Sets the members `update` sets on the live rows `filter` finds.

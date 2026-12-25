@@ -12,6 +12,11 @@
 //! had. A retry resolves the rows again from the first, which changes
 //! nothing of a row already resolved.
 //!
+//! A message names no tenant, so on Postgres each batch runs past the row
+//! policies of a database with tenants (#1360): held to them its worker
+//! would resolve no row, and a parent made private would leave its rows
+//! open.
+//!
 //! On Postgres over a client of the pool, and on a SQLite file through
 //! [`sqlite::resolve_audience`], each batch a write of the file of its own,
 //! so the file's other writes run between two batches. A table's
@@ -19,12 +24,12 @@
 //! `RETURNING` answers a row for each row the batch resolved, every one the
 //! same as Postgres's one row, so the first is read.
 
-#[cfg(feature = "postgres")]
-use deadpool_postgres::GenericClient;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "postgres")]
-use super::postgres::failure;
+use super::postgres::{apply_tenant_local, commit, failure};
+#[cfg(feature = "postgres")]
+use super::Session;
 use super::{Definition, Error};
 
 /// How many rows one statement of [`resolve_audience`] resolves.
@@ -71,9 +76,13 @@ fn statement_of<'d>(
 /// how many it resolved: what a worker of an `@audience` queue runs for
 /// each message. A table of `definition` whose `@audience` names no queue,
 /// or none of its tables, is [`Error::Definition`].
+///
+/// It takes the client itself, whose transactions are its own: what lets a
+/// batch past the tenants' policies ends with the batch, and never reaches
+/// a caller's statements.
 #[cfg(feature = "postgres")]
-pub async fn resolve_audience<C: GenericClient + Sync>(
-    client: &C,
+pub async fn resolve_audience(
+    client: &mut deadpool_postgres::Client,
     definition: &Definition,
     message: &AudienceResolving,
 ) -> Result<u64, Error> {
@@ -82,8 +91,8 @@ pub async fn resolve_audience<C: GenericClient + Sync>(
 
 /// [`resolve_audience`] with `batch` rows to a statement.
 #[cfg(feature = "postgres")]
-pub async fn resolve_audience_in<C: GenericClient + Sync>(
-    client: &C,
+pub async fn resolve_audience_in(
+    client: &mut deadpool_postgres::Client,
     definition: &Definition,
     message: &AudienceResolving,
     batch: i64,
@@ -91,8 +100,14 @@ pub async fn resolve_audience_in<C: GenericClient + Sync>(
     let statement = statement_of(definition, message, batch)?;
     let mut after: Option<String> = None;
     let mut resolved: u64 = 0;
+    let system = Session::default().with_system_bypass(true);
     loop {
-        let row = client
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| failure("BEGIN", &err))?;
+        apply_tenant_local(&tx, &system).await?;
+        let row = tx
             .query_one(statement, &[&message.parent_key, &after, &batch])
             .await
             .map_err(|err| {
@@ -101,6 +116,7 @@ pub async fn resolve_audience_in<C: GenericClient + Sync>(
                     &err,
                 )
             })?;
+        commit(tx).await?;
         let n: i64 = row.get("resolved");
         let last: Option<String> = row.get("last");
         resolved += u64::try_from(n).unwrap_or(0);

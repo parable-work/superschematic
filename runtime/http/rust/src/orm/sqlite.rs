@@ -1052,6 +1052,22 @@ impl Repository<'_> {
         finish(self.runner().require_change(key, change))
     }
 
+    /// Refuses a caller who may not change whom the row whose key is `key`
+    /// is shared with, before a link or an invitation is made (#1360).
+    pub(crate) fn require_share(&self, key: &Value) -> Result<(), Error> {
+        finish(self.runner().require_share(key))
+    }
+
+    /// Reads the live row whose key is `key` if the caller has what `need`
+    /// asks of it, and refuses otherwise as a write of it does.
+    pub(crate) fn require_reach(
+        &self,
+        key: &Value,
+        need: crate::orm::AudienceNeed,
+    ) -> Result<(), Error> {
+        finish(self.runner().require_tenant_reach(key, need))
+    }
+
     /// Reads the row whose key is `key` through the behaviors' core as the
     /// repositories' caller (#713), and answers the fields of the use under
     /// `member` each reader reads its own of. A key no live row holds is

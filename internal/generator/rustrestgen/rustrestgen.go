@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -78,7 +79,12 @@ type EndpointInfo struct {
 	// Implementations.authenticator establishes. RequiredPerms is its
 	// @requirePermission list, of which the caller must hold one.
 	// RequireOwnership leaves the ownership check to the implementation.
-	RequiresAuth     bool
+	RequiresAuth bool
+	// OpenToLinks marks a route that needs a caller and lets a share link
+	// with nobody signed in be one (#1360), and ResolvesLink a route that
+	// needs none and resolves the link a request carries.
+	OpenToLinks      bool
+	ResolvesLink     bool
 	RequiredPerms    []string
 	RequireOwnership bool
 	// RateLimit, BodyLimit and Timeout are the route's @rateLimit requests
@@ -148,6 +154,11 @@ type EndpointInfo struct {
 	// (src/accessgrants.rs), and its namespace's trait has no method for
 	// it.
 	AccessGrants *AccessGrantsInfo
+
+	// Share is the share link or invitation operation the endpoint is
+	// (#1360), nil for every other: the router's handler runs it through
+	// src/sharing.rs, so its namespace's trait has no method for it.
+	Share *ShareInfo
 
 	// Triage is the triage operation the endpoint is (#746), nil for every
 	// other: the router's handler runs it through Implementations.inbound
@@ -511,7 +522,7 @@ func (e EndpointInfo) HasPathCaptures() bool {
 // caller, runs the service step, uploads files, or keeps idempotency keys:
 // build_router applies RouteControls to it.
 func (e EndpointInfo) HasControls() bool {
-	return e.RequiresAuth || e.ServiceStep || e.RateLimit > 0 || e.BodyLimit > 0 || len(e.Uploads) > 0 || e.Timeout > 0 || e.Idempotent != nil
+	return e.ReadsCaller() || e.ServiceStep || e.RateLimit > 0 || e.BodyLimit > 0 || len(e.Uploads) > 0 || e.Timeout > 0 || e.Idempotent != nil
 }
 
 // AutonomyClassExpr is the Rust Option<&'static str> expression for the
@@ -607,6 +618,12 @@ func (e EndpointInfo) controlCalls(limits, authenticator, serviceAuthenticator s
 		// the access log records (D156).
 		calls = append(calls, fmt.Sprintf(".operation(%s)", rustString(e.Name)))
 	}
+	if e.OpenToLinks {
+		calls = append(calls, ".open_to_links()")
+	}
+	if e.ResolvesLink {
+		calls = append(calls, fmt.Sprintf(".resolve_link(%s)", authenticator))
+	}
 	if e.RateLimit > 0 && e.PrincipalRateLimit {
 		calls = append(calls, fmt.Sprintf(".principal_rate_limit(%s, %s, %d)", principalStore(serviceAuthenticator), rustString(e.RateLimitBucket), e.RateLimit))
 	}
@@ -695,6 +712,10 @@ type APIOutput struct {
 	// HasAuth reports whether an endpoint, manual ones and the user model's
 	// included, needs a caller: Implementations then has an authenticator.
 	HasAuth bool
+	// ResolvesLinks reports whether a database the API reads keeps share
+	// links (#1360): the routes that need no caller then resolve the one a
+	// request carries, and Implementations has an authenticator for it.
+	ResolvesLinks bool
 	// HasControls reports whether an endpoint, manual ones and the user
 	// model's included, has RouteControls.
 	HasControls bool
@@ -1306,6 +1327,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 	}
 	output.heldDatabases = held
+	for _, database := range databases {
+		output.ResolvesLinks = output.ResolvesLinks || database.ShareLinksTable() != nil
+	}
 	applyTenancy(schema, opts.AuthDB, databases, output)
 	for _, database := range databases {
 		for _, td := range database.Types {
@@ -1367,13 +1391,14 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 		info := endpointInfo(endpoint, output.HasServiceCallers)
 		applyEndpointTenancy(schema, endpoint, &info)
+		output.applyShareLinks(endpoint, &info)
 		if info.PublicRoute && info.PublicAllowTenantGlobalDB {
 			output.PublicGlobalDBAllowed = true
 		}
 		if info.WebhookProvider != "" {
 			webhookProviders[info.WebhookProvider] = struct{}{}
 		}
-		output.HasAuth = output.HasAuth || info.RequiresAuth
+		output.HasAuth = output.HasAuth || info.ReadsCaller()
 		if endpoint.ManualRouteRegistration {
 			output.HasControls = output.HasControls || info.HasControls()
 			output.ManualEndpoints = append(output.ManualEndpoints, info)
@@ -1398,6 +1423,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 		if info.Behavior, err = behaviorInfo(endpoint, info); err != nil {
 			return nil, err
+		}
+		if info.Behavior != nil && tellsMentions(databaseType(output.databases, info.Behavior), info.Behavior) {
+			info.Behavior.TellsMentions = true
+			answer := schema.Types[endpoint.OutputType]
+			info.Behavior.AddsMentions = answer == nil || !slices.ContainsFunc(answer.Fields, func(f *ir.FieldDef) bool { return f.Name == mentionsUnread })
 		}
 		// A table operation's handler serves it from the table's
 		// repository (D106): its namespace has no method for it either.
@@ -1455,6 +1485,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 				output.moderationOperations = append(output.moderationOperations, endpoint.ModerationOperation())
 			}
 		}
+		// The share operations' handlers run them through the repositories
+		// (#1360): their namespace has no method for them either.
+		if info.Share, err = shareInfo(endpoint, info); err != nil {
+			return nil, err
+		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
 		}
@@ -1466,7 +1501,8 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	for _, endpoint := range repeating {
 		info := endpointInfo(endpoint, output.HasServiceCallers)
 		applyEndpointTenancy(schema, endpoint, &info)
-		output.HasAuth = output.HasAuth || info.RequiresAuth
+		output.applyShareLinks(endpoint, &info)
+		output.HasAuth = output.HasAuth || info.ReadsCaller()
 		if err := output.repeated(endpoint, &info); err != nil {
 			return nil, err
 		}
@@ -1746,6 +1782,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
+		{"sharing.tmpl", SharingFile, output.HasShareOperations()},
 		{"triage.tmpl", TriageFile, output.HasTriageOperations()},
 		{"erasure.tmpl", ErasureFile, output.HasErasureOperations()},
 		{"moderation.tmpl", ModerationFile, output.HasModerationOperations()},

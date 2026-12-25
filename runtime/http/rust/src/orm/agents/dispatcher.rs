@@ -69,6 +69,7 @@ use crate::providers::{
     SecretValue,
 };
 use crate::queue::{QueueDefinition, QueueError};
+use crate::share::standing_of;
 use crate::tenancy::{scope_tenant, tenant_of, TenantContext};
 use crate::uuid62::parse_uuid;
 use crate::BoxError;
@@ -3434,6 +3435,18 @@ impl Agents {
         Ok(reaches_of(entries.iter().map(String::as_str)))
     }
 
+    /// Whether a run for a principal reads as a guest (#1360): what the
+    /// person is now, asked at each request, and not what the agent is.
+    async fn for_a_guest(&self, kind: &str, subject: &str) -> Result<bool> {
+        if matches!(kind, "party" | "agent") {
+            return Ok(false);
+        }
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            let system = self.sys(db)?.system_in(tenant);
+            standing_of(&system, subject).await?.guest
+        }))
+    }
+
     /// The principal a run's token resolves to (D158, D183), or none for a
     /// token that is no running run's: kind agent, acting for whom the run
     /// acts for, its permissions the role's narrowed to that principal's,
@@ -3557,6 +3570,7 @@ impl Agents {
             .of_kind(PrincipalKind::Agent)
             .with_grants(reaches);
         if let Some((kind, subject)) = acting_for {
+            principal.guest = self.for_a_guest(&kind, &subject).await?;
             principal = principal.acting_for(ActingFor {
                 kind: Some(match kind.as_str() {
                     "party" => PrincipalKind::Party,

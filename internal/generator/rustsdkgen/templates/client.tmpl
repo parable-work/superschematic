@@ -173,6 +173,15 @@ pub struct ClientConfig {
     /// [`SDKError::client_too_old`] holds the minimum. `None` sends no such
     /// header.
     pub client: Option<ClientIdentity>,
+{{- if .HasShareLinks}}
+    /// The token of a share link (#1360), sent on every call as the
+    /// `Share-Link` header. Without a credential the calls reach what the
+    /// link opens and no more; beside one, what the link opens too. A link
+    /// that ended is answered 403 with the code `link_ended`. Whoever has
+    /// the token has the link, so keep it out of logs. A redirect is sent
+    /// it too: [`HttpClient::new_without_redirects`] follows none.
+    pub share_link: Option<String>,
+{{- end}}
     /// Optional config-level interceptor applied to every outgoing request
     /// after the auth header is attached. Use for header injection that is
     /// constant for the lifetime of the SDK (eg. service identity, scope
@@ -243,6 +252,10 @@ pub struct HttpClientInner {
     transport: Option<Transport>,
     /// The `X-Client-Version` every call sends (D143).
     client_version: Option<HeaderValue>,
+{{- if .HasShareLinks}}
+    /// The `Share-Link` every call sends (#1360).
+    share_link: Option<HeaderValue>,
+{{- end}}
     max_rate_limit_retries: u32,
     json_response_observer: Option<JsonResponseObserver>,
     response_observer: Option<ResponseObserver>,
@@ -423,6 +436,20 @@ impl HttpClient {
             None => None,
         };
         let client_version = config.client.as_ref().map(ClientIdentity::header).transpose()?;
+{{- if .HasShareLinks}}
+        // The error names no part of the token.
+        let share_link = config
+            .share_link
+            .as_deref()
+            .map(|token| {
+                let mut value = HeaderValue::from_str(token).map_err(|_| {
+                    SDKError::config("share_link must be a share link's token, which a header can carry")
+                })?;
+                value.set_sensitive(true);
+                Ok::<_, SDKError>(value)
+            })
+            .transpose()?;
+{{- end}}
 
         Ok(Self {
             inner: Arc::new(HttpClientInner {
@@ -444,6 +471,9 @@ impl HttpClient {
                 request_interceptor: config.request_interceptor,
                 transport: config.transport,
                 client_version,
+{{- if .HasShareLinks}}
+                share_link,
+{{- end}}
                 max_rate_limit_retries: config
                     .max_rate_limit_retries
                     .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
@@ -704,6 +734,11 @@ impl HttpClient {
         if let Some(client_version) = &self.client_version {
             request = request.header("x-client-version", client_version.clone());
         }
+{{- if .HasShareLinks}}
+        if let Some(share_link) = &self.share_link {
+            request = request.header("share-link", share_link.clone());
+        }
+{{- end}}
         match request_options.and_then(|options| options.forward.as_ref()) {
             Some(forward) => {
                 if let Some(token) = forward.bearer_token.as_deref() {
@@ -774,6 +809,13 @@ impl HttpClient {
                 headers.push(("X-Client-Version".to_string(), v.to_string()));
             }
         }
+{{- if .HasShareLinks}}
+        if let Some(share_link) = &self.share_link {
+            if let Ok(token) = share_link.to_str() {
+                headers.push(("Share-Link".to_string(), token.to_string()));
+            }
+        }
+{{- end}}
         if let Some(token) = self.resolve_auth_token().await? {
             if self.auth.auth_header == AUTHORIZATION {
                 headers.push(("Authorization".to_string(), format!("Bearer {token}")));
@@ -1182,6 +1224,11 @@ impl HttpClient {
         if let Some(client_version) = &self.client_version {
             request = request.header("x-client-version", client_version.clone());
         }
+{{- if .HasShareLinks}}
+        if let Some(share_link) = &self.share_link {
+            request = request.header("share-link", share_link.clone());
+        }
+{{- end}}
 
         // A forwarded end user replaces the configured auth: its token, or no
         // Authorization when the request being served has no end user.

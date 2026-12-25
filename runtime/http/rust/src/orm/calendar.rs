@@ -608,6 +608,10 @@ mod pg {
             self.repositories.definition()
         }
 
+        fn session_tenant(&self) -> Option<&crate::tenancy::TenantContext> {
+            self.repositories.session().tenant.as_ref()
+        }
+
         fn now(&self) -> SystemTime {
             self.repositories
                 .session()

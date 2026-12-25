@@ -456,7 +456,7 @@ func (o *APIOutput) DepsExports() string {
 // table operations, graph operations and, on a database whose rows keep
 // to a caller, behavior operations read through (D106, D138, D181).
 func (o *APIOutput) HasDatabaseTypes() bool {
-	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring() || o.HasPublicGlobalDB() || o.HasFilterCopies())
+	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasShareOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring() || o.HasPublicGlobalDB() || o.HasFilterCopies())
 }
 
 // DatabaseTypesDependency is the Cargo.toml dependency on the database's
@@ -485,7 +485,7 @@ func (o *APIOutput) DatabaseTypesDependency() *DependencyCrate {
 // the repositories (BehaviorsHeld, D181), or that builds its database's
 // runtime parts (HasWiring); empty for any other crate.
 func (o *APIOutput) DependencyFeatures(name string) string {
-	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring() && !o.HasPublicGlobalDB() && !o.HasFilterCopies()) {
+	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasShareOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring() && !o.HasPublicGlobalDB() && !o.HasFilterCopies()) {
 		return ""
 	}
 	return `, features = ["` + o.DatabaseDialect() + `"]`
@@ -566,6 +566,10 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 		return err
 	}
 	if err := o.checkAccessGrantsDeps(); err != nil {
+		o.Deps = nil
+		return err
+	}
+	if err := o.checkShareDeps(); err != nil {
 		o.Deps = nil
 		return err
 	}
@@ -747,7 +751,7 @@ func (o *APIOutput) NewSignature() string {
 	if o.HasServiceCallers {
 		params = append(params, "service_authenticator: Arc<dyn ServiceAuthenticator>")
 	}
-	if o.HasBehaviorOperations() || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasIdempotent() {
+	if o.HasBehaviorOperations() || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasShareOperations() || o.HasIdempotent() {
 		params = append(params, "db: "+o.DatabaseType())
 	}
 	if o.AnyFieldKeys() {
@@ -794,10 +798,29 @@ func (o *APIOutput) RowFeatureFieldKeys() bool {
 	return o.HasRowFeatureOperations() && o.Deps != nil && o.Deps.FieldKeys != ""
 }
 
-// AnyFieldKeys reports whether either table operations or row feature
-// operations need the Encrypted<T> field keyring (D85, #723).
-func (o *APIOutput) AnyFieldKeys() bool {
-	return o.TableFieldKeys() || o.RowFeatureFieldKeys()
+// ShareFieldKeys reports whether the router's share operations, which write
+// a row's lists through its repository (#1360), need the keyring.
+func (o *APIOutput) ShareFieldKeys() bool {
+	return o.HasShareOperations() && o.Deps != nil && o.Deps.FieldKeys != ""
+}
+
+// AnyFieldKeys reports whether table operations, row feature operations or
+// share operations need the Encrypted<T> field keyring (D85, #723).
+func (o *APIOutput) AnyFieldKeys() bool { return o.FieldKeysModule() != "" }
+
+// FieldKeysModule is the module of the crate whose field_keys reads the
+// keyring from the API's config: the first of the ones that need it, and
+// empty for an API that needs none.
+func (o *APIOutput) FieldKeysModule() string {
+	switch {
+	case o.TableFieldKeys():
+		return "tables"
+	case o.RowFeatureFieldKeys():
+		return "rowfeatures"
+	case o.ShareFieldKeys():
+		return "sharing"
+	}
+	return ""
 }
 
 // FieldKeysField is the field of EnvConfig that holds the key secret.

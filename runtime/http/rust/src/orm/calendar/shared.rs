@@ -35,6 +35,7 @@ use crate::orm::{
 };
 #[cfg(feature = "server")]
 use crate::response::error_response;
+use crate::share::{standing_of, SystemRows};
 use crate::tenancy::TenantContext;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 #[cfg(feature = "server")]
@@ -56,6 +57,8 @@ pub(super) trait CalendarHost: Sized {
     fn statement_tenant(&self) -> Option<&TenantContext> {
         None
     }
+    /// The tenant the host's session is in (#923).
+    fn session_tenant(&self) -> Option<&TenantContext>;
     /// The time a write stamps: the session's clock, the system's unless
     /// set.
     fn now(&self) -> SystemTime;
@@ -97,6 +100,27 @@ pub(super) trait CalendarHost: Sized {
         grant: &Values,
         now: SystemTime,
     ) -> impl Future<Output = Result<Option<&'static str>, Error>>;
+}
+
+/// A calendar's host as what a person's standing is read through.
+struct HostRows<'h, H>(&'h H);
+
+impl<H: CalendarHost> SystemRows for HostRows<'_, H> {
+    fn definition(&self) -> &Definition {
+        self.0.definition()
+    }
+
+    fn tenant(&self) -> Option<&TenantContext> {
+        self.0.session_tenant()
+    }
+
+    fn find_system(
+        &self,
+        table: &str,
+        filter: &Values,
+    ) -> impl Future<Output = Result<Option<Values>, Error>> {
+        self.0.find_system(table, filter)
+    }
 }
 
 fn eq(value: Value) -> Value {
@@ -580,18 +604,19 @@ pub(super) async fn feed_of_in<H: CalendarHost>(
         })
         .unwrap_or_default();
     let id = text(grant.get("id").unwrap_or(&Value::Null));
+    let holder = grant
+        .get("holder")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut principal = Principal::new(holder, permissions).with_credential(Credential {
+        kind: CredentialKind::Grant,
+        id,
+    });
+    // The feed reads for its holder with no request of theirs, so what they
+    // are is read here, at each fetch (#1360).
+    principal.guest = standing_of(&HostRows(host), holder).await?.guest;
     Ok(Ok(CalendarFeedOf {
-        principal: Principal::new(
-            grant
-                .get("holder")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            permissions,
-        )
-        .with_credential(Credential {
-            kind: CredentialKind::Grant,
-            id,
-        }),
+        principal,
         scope: feed_scope_of(&target_type),
     }))
 }
@@ -758,7 +783,7 @@ pub(super) async fn call_of(
         }
     }
 
-    let principal = settings.authenticator.authenticate(&parts).await?;
+    let principal = crate::auth::person_of_request(settings.authenticator.as_ref(), &parts).await?;
     let Some(principal) = principal else {
         return Ok(Call::Answer(problem(
             StatusCode::UNAUTHORIZED,

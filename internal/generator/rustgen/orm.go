@@ -338,9 +338,47 @@ type ormDefinition struct {
 	// Share is the database's share descriptor (#1360), nil for one with
 	// no share links, no invitations and no @mentions.
 	Share *sharedesc.Descriptor `json:"share,omitempty"`
+	// People says which tables tell what a person is (#1360), who may be
+	// another than the caller: nil where nobody is a guest, no row is
+	// shared with everyone by an id and nobody is mentioned, and in a
+	// database with no users.
+	People *ormPeople `json:"people,omitempty"`
 	// EnvironmentSearch is the environment's search index held by a search
 	// database (#740); Postgres alone, omitted on SQLite.
 	EnvironmentSearch *rustEnvironmentSearch `json:"environmentSearch,omitempty"`
+}
+
+// ormPeople are the types that hold a database's people: the User table
+// with the field that marks a guest, the table that says who is disabled,
+// and the @tenantMembers table with its own field of guests.
+type ormPeople struct {
+	Type        string `json:"type"`
+	Guest       string `json:"guest,omitempty"`
+	Credential  string `json:"credential"`
+	Members     string `json:"members,omitempty"`
+	MemberGuest string `json:"memberGuest,omitempty"`
+}
+
+// peopleOf is schema's people, nil where no read asks what one of them is.
+func peopleOf(schema *ir.Schema, shares bool) *ormPeople {
+	user := schema.UserTable()
+	everyone := slices.ContainsFunc(schema.AudienceTables(), func(td *ir.TypeDef) bool { return td.Audience.Members() })
+	members := schema.TenantMembersTable()
+	if user == nil {
+		return nil
+	}
+	guests := user.User.Guest != "" || members != nil && members.TenantMembers.Guests
+	if !shares && !everyone && !guests {
+		return nil
+	}
+	people := &ormPeople{Type: user.Name, Guest: user.User.Guest, Credential: ir.IdentityCredentialTable}
+	if members != nil {
+		people.Members = members.Name
+		if members.TenantMembers.Guests {
+			people.MemberGuest = ir.TenantMemberGuestField
+		}
+	}
+	return people
 }
 
 type ormActor struct {
@@ -1261,7 +1299,8 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	if postgres.Share, err = sharedesc.Of(schema); err != nil {
 		return nil, err
 	}
-	sqlite.Share = postgres.Share
+	postgres.People = peopleOf(schema, postgres.Share != nil)
+	sqlite.Share, sqlite.People = postgres.Share, postgres.People
 	if postgres.References, postgres.Attachments, err = rowFeaturesOf(schema, tables, repository); err != nil {
 		return nil, err
 	}

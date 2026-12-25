@@ -20,7 +20,7 @@ use super::media_sniff::{
 };
 use super::*;
 use crate::bucket::{content_name, Body, Bucket, ContentBucket, PutOptions, SignedUrlOptions};
-use crate::orm::{epoch_millis, rfc3339_millis, Definition, Error, Values};
+use crate::orm::{epoch_millis, rfc3339_millis, AccessCaller, Definition, Error, Values};
 use crate::providers::{
     reads_media_type, FileInput, FileProcessor, InspectOptions, PreviewOptions, SanitizeOptions,
 };
@@ -157,6 +157,10 @@ pub trait RowHost {
     fn user(&self) -> Option<&str>;
     /// The subject of the caller the reads keep to, when they keep to one.
     fn subject(&self) -> Option<&str>;
+    /// The caller the reads keep to, when they keep to one: whether it is a
+    /// member, whose everyone's rows are, and whether it is a share link
+    /// with nobody signed in, which changes nothing (#1360).
+    fn caller(&self) -> Option<&AccessCaller>;
     /// The active tenant id for `@tenantScoped` sub-tables (#923).
     fn tenant(&self) -> Option<&str> {
         None
@@ -342,7 +346,23 @@ impl<H: RowHost> Host<H> {
         )))
     }
 
+    /// Refuses a statement that changes rows for a share link with nobody
+    /// signed in (#1360). Every statement of the members passes here, so a
+    /// hand-written operation behind `@linkAccess()` changes nothing by one
+    /// either.
+    fn may_run(&self, sql: &str) -> Result<(), Error> {
+        let link = self.inner.caller().is_some_and(AccessCaller::is_link);
+        if !link || sql.trim_start().starts_with("SELECT") {
+            return Ok(());
+        }
+        Err(Error::AccessRefused {
+            message: "a share link changes no reference and no file; sign in to".to_owned(),
+            needs: None,
+        })
+    }
+
     async fn rows(&self, sql: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
+        self.may_run(sql)?;
         self.inner
             .query(&self.inner.sql().statement(sql), args)
             .await
@@ -353,6 +373,7 @@ impl<H: RowHost> Host<H> {
     }
 
     async fn execute(&self, sql: &str, args: &[Value]) -> Result<u64, Error> {
+        self.may_run(sql)?;
         self.inner
             .execute(&self.inner.sql().statement(sql), args)
             .await
@@ -895,10 +916,22 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
             (h.inner.subject(), &target.owner, &target.restricted)
         {
             if holders > visible {
+                // Where everyone is the id of every member, a row that holds
+                // it is shared with everyone for a member, and is restricted
+                // for a guest (#1360).
+                let mut hides = format!("{restricted} IS NOT NULL");
+                if target.members && h.inner.caller().is_some_and(AccessCaller::has_members) {
+                    let everyone = crate::share::MEMBERS_PRINCIPAL;
+                    hides = if sql.sqlite {
+                        format!("({hides} AND NOT EXISTS (SELECT 1 FROM json_each({restricted}) WHERE json_each.value = '{everyone}'))")
+                    } else {
+                        format!("({hides} AND NOT {restricted} && ARRAY['{everyone}']::uuid[])")
+                    };
+                }
                 let own = h
                     .row(
                         &format!(
-                            "SELECT {} AS owner, {restricted} IS NOT NULL AS restricted FROM {} WHERE {} = $1",
+                            "SELECT {} AS owner, {hides} AS restricted FROM {} WHERE {} = $1",
                             sql.text(owner),
                             target.table,
                             target.key

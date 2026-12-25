@@ -36,9 +36,13 @@ pub fn team_subjects(principal: &Principal) -> Vec<uuid::Uuid> {
         PrincipalKind::Agent => principal.acting_for.as_ref().map(|a| a.subject.as_str()),
         _ => None,
     };
-    [Some(principal.subject.as_str()), acting_for]
+    // A share link is a member of nothing, and neither is the id of every
+    // member (#1360).
+    let subject = (!principal.is_link()).then_some(principal.subject.as_str());
+    [subject, acting_for]
         .into_iter()
         .flatten()
+        .filter(|id| !crate::share::is_members_principal(id))
         .filter_map(parse_uuid)
         .collect()
 }

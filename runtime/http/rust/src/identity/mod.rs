@@ -64,6 +64,7 @@ mod directory_store;
 mod errors;
 mod external;
 mod handlers;
+mod invitations;
 mod json;
 mod login_rules;
 mod oauth;
@@ -142,6 +143,7 @@ pub use handlers::{
     OP_REVOKE_USER_OAUTH_GRANT, OP_ROTATE_API_KEY, OP_SEND_EMAIL_CONFIRMATION,
     OP_SET_USER_PASSWORD, OP_UPDATE_ROLE,
 };
+pub use invitations::claim_invitations;
 pub use login_rules::CompiledLoginRules;
 pub use oauth::{
     ApproveOAuthRequestInput, AuthorizeOutcome, ConnectedApp, ConsentSignIn, DenyOAuthRequestInput,
@@ -207,10 +209,10 @@ pub use sql::{Client, ClientError, Conn, Dialect, SqlStore, SqlValue};
 pub use store::{
     login_address, ApiKey, ApiKeyRecord, ExternalSubject, ExternalUserRecord, FirstUser,
     LoginIdentity, LoginIdentityTrust, LoginRecord, NewApiKey, NewRoleProposal, NewSession,
-    NewUser, NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError,
-    StoreTenantHostLookup, StoreTenantKeyLookup, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
-    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
-    ROLE_PROPOSAL_STATUS_PENDING,
+    NewUser, NewUserGrants, OpenInvitation, Role, RoleProposal, Session, SessionRecord, Store,
+    StoreError, StoreTenantHostLookup, StoreTenantKeyLookup, TenantStanding, User, CLAIM_LIMIT,
+    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
+    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 pub use time::{format_rfc3339, format_sqlite, parse_timestamp};
 pub use token::{

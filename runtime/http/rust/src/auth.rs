@@ -63,6 +63,17 @@ pub struct Principal {
     /// How the authenticator verified the principal for this call (D200),
     /// which an Approvals requirement's proof reads. `None` proves nothing.
     pub assurance: Option<Assurance>,
+    /// Whether the principal is a guest (#1360): somebody invited to single
+    /// rows who is no full member, or an agent run that acts for one. What
+    /// `everyone` may see on a table with public rows or share links, a
+    /// guest may not. A runtime adds the flag and never takes it off.
+    pub guest: bool,
+    /// The share links the request resolved (#1360), by their ids: an
+    /// audience that names one admits the principal.
+    /// [`crate::share::ShareLinkAuthenticator`] sets it on every call, from
+    /// the request's own header. Never take it from a client, or keep it in
+    /// a session, a job or an agent run.
+    pub links: Option<Vec<String>>,
 }
 
 /// How an authenticator verified a principal for one call (D200).
@@ -118,6 +129,68 @@ impl Principal {
         self
     }
 
+    /// The principal as a guest (#1360). There is no way back: a runtime
+    /// adds the flag and never takes it off.
+    #[must_use]
+    pub fn as_guest(mut self) -> Self {
+        self.guest = true;
+        self
+    }
+
+    /// Whoever carries the share link `id` and no credential (#1360): its
+    /// subject is the link's id, so everyone who holds one link is one
+    /// caller, with no permission, no team and no role.
+    pub fn share_link(id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            links: Some(vec![id.clone()]),
+            subject: id,
+            kind: PrincipalKind::Link,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the principal is a share link with nobody signed in (#1360).
+    pub fn is_link(&self) -> bool {
+        self.kind == PrincipalKind::Link
+    }
+
+    /// The principal without the links its request carried (#1360): what a
+    /// session, a job, a task or an agent run may keep of it. None for a
+    /// link alone, of which nothing may be kept.
+    pub fn without_links(mut self) -> Option<Self> {
+        if self.is_link() {
+            return None;
+        }
+        self.links = None;
+        Some(self)
+    }
+
+    /// Whether the principal claims an id that stands for every member
+    /// ([`crate::share::MEMBERS_PRINCIPAL`], #1360), as its subject, a team,
+    /// a link or whom it acts for: an authenticator that passes a claimed
+    /// id on would otherwise make a member of anyone.
+    pub fn claims_members(&self) -> bool {
+        let reserved = crate::share::is_members_principal;
+        reserved(&self.subject)
+            || self
+                .acting_for
+                .as_ref()
+                .is_some_and(|acting| reserved(&acting.subject))
+            || self.teams.iter().flatten().any(|team| reserved(team))
+            || self.links.iter().flatten().any(|link| reserved(link))
+    }
+
+    /// The principal, or the 401 of one that claims to be every member
+    /// ([`Principal::claims_members`]).
+    pub fn checked(self) -> Result<Self, ApiError> {
+        if self.claims_members() {
+            tracing::warn!("a caller named the reserved id of every member; refused");
+            return Err(ApiError::unauthorized("Authentication required"));
+        }
+        Ok(self)
+    }
+
     /// The principal as its authenticator verified it for the call (D200).
     #[must_use]
     pub fn with_assurance(mut self, assurance: Assurance) -> Self {
@@ -152,6 +225,8 @@ impl fmt::Debug for Principal {
             .field("grants", &self.grants)
             .field("teams", &self.teams)
             .field("credential", &self.credential)
+            .field("guest", &self.guest)
+            .field("links", &self.links)
             .finish()
     }
 }
@@ -171,16 +246,21 @@ pub enum PrincipalKind {
     Agent,
     /// A runtime provider calling as itself (D159).
     Extension,
+    /// A share link with nobody signed in (#1360): it reads what its link
+    /// opens, and may comment where the link says so.
+    Link,
 }
 
 impl PrincipalKind {
-    /// The kind's wire name: `user`, `party`, `agent` or `extension`.
+    /// The kind's wire name: `user`, `party`, `agent`, `extension` or
+    /// `link`.
     pub fn as_str(self) -> &'static str {
         match self {
             PrincipalKind::User => "user",
             PrincipalKind::Party => "party",
             PrincipalKind::Agent => "agent",
             PrincipalKind::Extension => "extension",
+            PrincipalKind::Link => "link",
         }
     }
 }
@@ -380,7 +460,9 @@ pub fn matched_permissions(
 /// The permission gate for a caller already established: the rule the
 /// router applies to a request's caller (`RouteControls::authorize`), and
 /// an in-process caller to its own (`OperationInfo::admit`). No caller is
-/// 401 "Authentication required"; a caller whose permissions
+/// 401 "Authentication required", and so is a share link with nobody signed
+/// in (#1360), which only an operation open to links admits
+/// ([`admit_open_to_links`]); a caller whose permissions
 /// `authenticator.permits` finds do not satisfy a non-empty `required` is
 /// 403 "Insufficient permissions".
 pub fn admit(
@@ -388,7 +470,25 @@ pub fn admit(
     principal: Option<Principal>,
     required: &[String],
 ) -> Result<Principal, ApiError> {
-    let principal = principal.ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
+    admit_open_to_links(
+        authenticator,
+        principal.filter(|principal| !principal.is_link()),
+        required,
+    )
+}
+
+/// [`admit`] of an operation the build found open to share links (#1360): a
+/// link with nobody signed in passes too. It holds no permission, so an
+/// operation that needs one refuses it 401, as a caller of no credential.
+pub fn admit_open_to_links(
+    authenticator: &dyn Authenticator,
+    principal: Option<Principal>,
+    required: &[String],
+) -> Result<Principal, ApiError> {
+    let principal = principal
+        .filter(|principal| required.is_empty() || !principal.is_link())
+        .ok_or_else(|| ApiError::unauthorized("Authentication required"))?
+        .checked()?;
     if !required.is_empty() && !authenticator.permits(&principal.permissions, required) {
         return Err(ApiError::forbidden("Insufficient permissions"));
     }
@@ -446,9 +546,39 @@ pub(crate) async fn caller_of_request(
     parts: &Parts,
 ) -> Result<Option<Principal>, ApiError> {
     if let Some(TaskPrincipal(principal)) = parts.extensions.get::<TaskPrincipal>() {
-        return Ok(Some(principal.clone()));
+        return principal.clone().checked().map(Some);
     }
-    authenticator.authenticate(parts).await
+    authenticator
+        .authenticate(parts)
+        .await?
+        .map(Principal::checked)
+        .transpose()
+}
+
+/// The caller of a request to a route that no share link alone reaches
+/// (#1360), for a router that is not a generated one and answers its own
+/// 401: none for a link with nobody signed in, as for no credential.
+pub async fn person_of_request(
+    authenticator: &dyn Authenticator,
+    parts: &Parts,
+) -> Result<Option<Principal>, ApiError> {
+    Ok(caller_of_request(authenticator, parts)
+        .await?
+        .filter(|principal| !principal.is_link()))
+}
+
+/// The caller of a request to a public route (#1360): none, as ever, unless
+/// the request carries a share link, which is resolved there as on any other
+/// route, so that it may open its row, and refuses the request when it has
+/// ended.
+pub async fn caller_of_public_request(
+    authenticator: &dyn Authenticator,
+    parts: &Parts,
+) -> Result<Option<Principal>, ApiError> {
+    if !crate::share::carries_share_link(&parts.headers) {
+        return Ok(None);
+    }
+    caller_of_request(authenticator, parts).await
 }
 
 /// Request extension marker inserted by the MCP endpoint when its `CallGate`

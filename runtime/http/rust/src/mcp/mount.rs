@@ -21,7 +21,7 @@ use super::{
 };
 #[cfg(feature = "server")]
 use super::{MCP_MAX_BODY_BYTES, MCP_PATH};
-use crate::handle::check_service_and_auth;
+use crate::handle::{check_service_and_auth, check_service_and_auth_open_to_links};
 #[cfg(feature = "server")]
 use crate::request_id::request_ids;
 use crate::request_id::{request_id_of, stamp_request_id};
@@ -163,9 +163,21 @@ pub struct EndpointOptions {
     /// What runs the endpoint's durable tasks through its routes (#1106):
     /// the endpoint, once built, is what it runs each task's call through.
     pub task_runner: Option<McpRouteTaskRunner>,
+    /// The operations a share link with nobody signed in may call (#1360),
+    /// each as `<namespace>.<name>`: the generated router's, which names
+    /// those whose routes admit one. Any other tool is not offered to a
+    /// link, and an endpoint with none refuses it 401.
+    pub open_to_links: Vec<&'static str>,
 }
 
 impl EndpointOptions {
+    /// The options with the operations a share link may call (#1360).
+    #[must_use]
+    pub fn with_open_to_links(mut self, operations: &[&'static str]) -> Self {
+        self.open_to_links = operations.to_vec();
+        self
+    }
+
     /// The options with the key the endpoint signs its confirmations with.
     #[must_use]
     pub fn with_confirmation_key(mut self, key: impl Into<ConfirmationKey>) -> Self {
@@ -383,19 +395,18 @@ impl DirectEndpoint {
         // A task's principal is an in-process call's, never a request's.
         parts.extensions.remove::<TaskPrincipal>();
         let challenge_header = self.challenge.as_ref().and_then(|f| f(&parts));
-        let auth_result = check_service_and_auth(
-            &parts,
-            self.service_authenticator.as_deref(),
-            None,
-            if self.requires_auth {
-                self.endpoint.authenticator.as_deref()
-            } else {
-                None
-            },
-            &[],
-            None,
-        )
-        .await;
+        let authenticator = if self.requires_auth {
+            self.endpoint.authenticator.as_deref()
+        } else {
+            None
+        };
+        let service = self.service_authenticator.as_deref();
+        let auth_result = if self.endpoint.open_to_links() {
+            check_service_and_auth_open_to_links(&parts, service, None, authenticator, &[], None)
+                .await
+        } else {
+            check_service_and_auth(&parts, service, None, authenticator, &[], None).await
+        };
         let (service, principal) = match auth_result {
             Ok(pair) => pair,
             Err(err) => {
@@ -500,6 +511,7 @@ fn build_endpoint(
             )
         })?;
         entries.push(Entry {
+            open_to_links: options.open_to_links.contains(&tool.operation.as_str()),
             tool,
             operation,
             method,
@@ -669,6 +681,9 @@ impl Mount<'_> {
         }
         if let Some(authenticator) = auth_for_controls {
             controls = controls.authorize(authenticator, &[]);
+            if endpoint.open_to_links() {
+                controls = controls.open_to_links();
+            }
         }
         if let Some(seconds) = options.timeout_seconds.filter(|seconds| *seconds > 0) {
             controls = controls.timeout_seconds(seconds);
@@ -709,6 +724,9 @@ struct Entry {
     tool: RouteTool,
     operation: OperationInfo,
     method: Method,
+    // Whether the operation's route admits a share link with nobody signed
+    // in (#1360).
+    open_to_links: bool,
 }
 
 // A mounted endpoint: what every request to it is served with.
@@ -726,6 +744,14 @@ struct Endpoint {
     // What the transport says about the server, without a request's caller
     // and id.
     server: Options,
+}
+
+impl Endpoint {
+    // Whether a share link with nobody signed in may call some tool of the
+    // endpoint, which then admits it and offers it those alone (#1360).
+    fn open_to_links(&self) -> bool {
+        self.entries.iter().any(|entry| entry.open_to_links)
+    }
 }
 
 // answer serves one request to the endpoint, as the caller its controls
@@ -782,6 +808,7 @@ fn task_caller(
         subject: principal.map(|p| p.subject.clone()).unwrap_or_default(),
         deployable: service.map(|s| s.deployable.clone()),
         permissions: principal.map(|p| p.permissions.clone()).unwrap_or_default(),
+        guest: principal.is_some_and(|p| p.guest),
     }
 }
 
@@ -792,7 +819,9 @@ fn event_permits(
     authenticator: Option<Arc<dyn Authenticator>>,
     principal: Option<&Principal>,
 ) -> super::EventPermits {
-    let held = principal.map(|p| p.permissions.clone());
+    let held = principal
+        .filter(|p| !p.is_link())
+        .map(|p| p.permissions.clone());
     Arc::new(move |required: &[String]| match (&held, &authenticator) {
         (None, _) => false,
         (Some(held), Some(authenticator)) => authenticator.permits(held, required),
@@ -832,6 +861,11 @@ impl RouterTools<'_> {
         if !entry.operation.requires_auth {
             return true;
         }
+        if self.principal.as_ref().is_some_and(Principal::is_link) {
+            // The build opens no operation that needs a permission, and a
+            // link holds none.
+            return entry.open_to_links && entry.operation.permissions.is_empty();
+        }
         self.endpoint
             .authenticator
             .as_ref()
@@ -841,6 +875,12 @@ impl RouterTools<'_> {
                     .admit_end_user(authenticator.as_ref(), self.principal.clone())
                     .is_ok()
             })
+    }
+
+    // The caller of the tools beside the routes', the calendar's and the
+    // search's, which are none of a share link's (#1360).
+    fn person(&self) -> Option<&Principal> {
+        self.principal.as_ref().filter(|p| !p.is_link())
     }
 
     // entry is the tool the caller is offered under name.
@@ -901,7 +941,7 @@ impl ToolSet for RouterTools<'_> {
             .filter(|entry| self.offered(entry))
             .map(|entry| entry.tool.listed())
             .collect();
-        if self.principal.is_some() {
+        if self.person().is_some() {
             tools.extend(self.endpoint.tools.iter().map(|tool| tool.tool()));
         }
         Ok(tools)
@@ -912,7 +952,7 @@ impl ToolSet for RouterTools<'_> {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError> {
-        if let Some(principal) = &self.principal {
+        if let Some(principal) = self.person() {
             if let Some(tool) = self.endpoint.tools.iter().find(|t| t.tool().name == name) {
                 return tool.call(principal, arguments).await;
             }
@@ -979,6 +1019,11 @@ impl ToolSet for RouterTools<'_> {
     }
 
     async fn task_config(&self, name: &str) -> Result<Option<TaskToolConfig>, ToolError> {
+        // A task runs after its request, whose share link may have ended by
+        // then, so a link's call runs in the request (#1360).
+        if self.principal.is_some() && self.person().is_none() {
+            return Ok(None);
+        }
         Ok(self
             .endpoint
             .entries
@@ -1116,6 +1161,7 @@ impl super::McpTaskRunner for McpRouteTaskRunner {
         let principal = (!caller.subject.is_empty()).then(|| Principal {
             subject: caller.subject.clone(),
             permissions: caller.permissions.clone(),
+            guest: caller.guest,
             ..Principal::default()
         });
         // The task's operation key names the route when the row holds one,

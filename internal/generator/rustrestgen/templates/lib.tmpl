@@ -25,6 +25,9 @@ pub mod rowfeatures;
 {{ if .HasAccessGrantOperations -}}
 pub mod accessgrants;
 {{ end -}}
+{{ if .HasShareOperations -}}
+pub mod sharing;
+{{ end -}}
 {{ if .HasTriageOperations -}}
 pub mod triage;
 {{ end -}}

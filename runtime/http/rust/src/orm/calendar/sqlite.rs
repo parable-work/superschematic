@@ -96,6 +96,10 @@ impl CalendarHost for SqliteHost<'_> {
         self.repositories.session().tenant.as_ref()
     }
 
+    fn session_tenant(&self) -> Option<&TenantContext> {
+        self.repositories.session().tenant.as_ref()
+    }
+
     fn now(&self) -> SystemTime {
         self.repositories
             .session()
