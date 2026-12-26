@@ -217,6 +217,9 @@ func (p sdkPrograms) runTypeScript(t *testing.T, root, url string) string {
 	if err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
 	}
+	// The generated ORM's imports resolve to this checkout's HTTP runtime,
+	// which a consumer reads from its dist/.
+	testpaths.BuildHTTPRuntime(t, bun, testpaths.Local(t))
 	install := exec.Command(bun, "install")
 	install.Dir = root
 	if out, err := install.CombinedOutput(); err != nil {
