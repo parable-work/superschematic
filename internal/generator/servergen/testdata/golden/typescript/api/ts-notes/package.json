@@ -46,11 +46,11 @@
     "@schemas/ts-notes-types": "*",
     "@schemas/ts-notes-db-types": "*",
     "@superschematic/http-runtime": "*",
-    "hono": "4.13.8"
+    "hono": "4.13.26"
   },
   "devDependencies": {
     "@types/node": "22.19.9",
-    "hono": "4.13.8",
+    "hono": "4.13.26",
     "typescript": "7.0.2"
   }
 }

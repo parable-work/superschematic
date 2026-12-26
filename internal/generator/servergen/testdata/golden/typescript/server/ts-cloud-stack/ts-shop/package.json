@@ -29,7 +29,7 @@
     "@schemas/ts-shop-api": "workspace:*",
     "@schemas/ts-shop-implementation": "workspace:*",
     "@superschematic/http-runtime": "*",
-    "hono": "4.13.8",
+    "hono": "4.13.26",
     "pg": "8.23.0"
   },
   "devDependencies": {
