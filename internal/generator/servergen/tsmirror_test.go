@@ -37,7 +37,7 @@ const tsMirrorManifest = `{
     "pinned": "file:/opt/packages/pinned",
     "shared": "file:../shared",
     "sibling": "../sibling",
-    "hono": "4.13.8"
+    "hono": "4.13.26"
   },
   "devDependencies": {
     "@schemas/svc-sdk": "workspace:*",
@@ -199,7 +199,7 @@ func TestATypeScriptMirrorHoldsThePackage(t *testing.T) {
     "pinned": "file:/opt/packages/pinned",
     "shared": "file:` + relTo(t, m.Dir, filepath.Join(repoRoot, "typescript", "shared")) + `",
     "sibling": "` + relTo(t, m.Dir, filepath.Join(repoRoot, "typescript", "sibling")) + `",
-    "hono": "4.13.8"
+    "hono": "4.13.26"
   },
   "devDependencies": {
     "@schemas/svc-sdk": "workspace:*",
@@ -257,7 +257,7 @@ func TestATypeScriptMirrorFollowsThePackage(t *testing.T) {
 		}
 	}
 
-	manifest := strings.Replace(tsMirrorManifest, `"hono": "4.13.8"`, `"hono": "4.13.9"`, 1)
+	manifest := strings.Replace(tsMirrorManifest, `"hono": "4.13.26"`, `"hono": "4.13.9"`, 1)
 	if err := os.WriteFile(filepath.Join(source, servergen.TypeScriptPackageFile), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}

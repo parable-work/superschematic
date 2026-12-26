@@ -26,7 +26,7 @@
     "@schemas/fixture-version-graph-db-types": "workspace:*",
     "@superschematic/http-runtime": "*",
     "@superschematic/versiongraph": "*",
-    "hono": "4.13.8",
+    "hono": "4.13.26",
     "pg": "8.23.0"
   },
   "devDependencies": {
