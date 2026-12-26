@@ -157,7 +157,7 @@ const extraPortSchema = `{
 
 const emptyDirVolumeSchema = `{
   "type": "object",
-  "required": ["name", "mountPath"],
+  "required": ["name"],
   "properties": {
     "name": {"type": "string", "minLength": 1},
     "mountPath": {"type": "string", "minLength": 1},
@@ -166,10 +166,98 @@ const emptyDirVolumeSchema = `{
   "additionalProperties": false
 }`
 
+const configMapVolumeSchema = `{
+  "type": "object",
+  "required": ["name", "configMapName"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "configMapName": {"type": "string", "minLength": 1},
+    "mountPath": {"type": "string", "minLength": 1},
+    "subPath": {"type": "string", "minLength": 1},
+    "readOnly": {"type": "boolean"},
+    "optional": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}`
+
+const secretVolumeSchema = `{
+  "type": "object",
+  "required": ["name", "secretName"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "secretName": {"type": "string", "minLength": 1},
+    "mountPath": {"type": "string", "minLength": 1},
+    "subPath": {"type": "string", "minLength": 1},
+    "readOnly": {"type": "boolean"},
+    "optional": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}`
+
+const volumeMountSchema = `{
+  "type": "object",
+  "required": ["name", "mountPath"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "mountPath": {"type": "string", "minLength": 1},
+    "subPath": {"type": "string", "minLength": 1},
+    "readOnly": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}`
+
+const sidecarContainerSchema = `{
+  "type": "object",
+  "required": ["name", "image"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "image": {"type": "string", "minLength": 1},
+    "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "args": {"type": "array", "items": {"type": "string"}},
+    "ports": {"type": "array", "items": ` + extraPortSchema + `},
+    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "readOnlyRootFilesystem": {"type": "boolean"},
+    "env": {"type": "object", "additionalProperties": {"type": "string"}},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "volumeMounts": {"type": "array", "items": ` + volumeMountSchema + `},
+    "readinessPath": {"type": "string", "pattern": "^/"},
+    "readinessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
+    "livenessPath": {"type": "string", "pattern": "^/"},
+    "livenessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
+    "tcpProbePort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]}
+  },
+  "additionalProperties": false
+}`
+
+const ingressPeerSchema = `{
+  "type": "object",
+  "properties": {
+    "namespace": {"type": "string", "minLength": 1},
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+  },
+  "additionalProperties": false
+}`
+
+const ingressRuleSchema = `{
+  "type": "object",
+  "required": ["from"],
+  "properties": {
+    "from": {"type": "array", "minItems": 1, "items": ` + ingressPeerSchema + `},
+    "ports": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1, "maximum": 65535}}
+  },
+  "additionalProperties": false
+}`
+
 const deploymentSettings = `{
   "type": "object",
   "properties": {
     "disabled": {"type": "boolean"},
+    "strategy": {"enum": ["RollingUpdate", "Recreate"]},
     "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -185,7 +273,11 @@ const deploymentSettings = `{
     "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "args": {"type": "array", "items": {"type": "string"}},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "readinessPath": {"type": "string", "pattern": "^/"},
+    "livenessPath": {"type": "string", "pattern": "^/"},
     "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
+    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
     "hostname": {"type": "string", "minLength": 1},
     "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
@@ -203,6 +295,9 @@ const deploymentSettings = `{
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
     "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
+    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
+    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
@@ -236,6 +331,9 @@ const backgroundSettings = `{
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
     "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
+    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
+    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
@@ -276,6 +374,9 @@ const cronJobSettings = `{
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
     "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
+    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
+    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},

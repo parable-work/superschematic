@@ -60,8 +60,18 @@ func containerPortOf(d ir.ResolvedDeployable) int {
 	return defaultContainerPort
 }
 
+func servicePortOf(d ir.ResolvedDeployable) (int, bool) {
+	if p, ok := settingInt(d.Settings, "servicePort"); ok && p >= 1 {
+		return p, true
+	}
+	return servicePort, false
+}
+
 func serviceAddress(ctx registry.PlatformContext) any {
 	v := valuesOf(ctx.Environment)
+	if sp, ok := servicePortOf(ctx.Deployable); ok && sp != servicePort {
+		return resname.Join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain, fmt.Sprintf(":%d", sp))
+	}
 	return resname.Join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain)
 }
 
@@ -152,9 +162,10 @@ func secretName(stack, secret string) string {
 }
 
 type gkePod struct {
-	metadata  map[string]any
-	spec      map[string]any
-	container map[string]any
+	metadata      map[string]any
+	spec          map[string]any
+	container     map[string]any
+	extraSvcPorts []any
 }
 
 func (p gkePod) template() map[string]any {
@@ -609,7 +620,19 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		})
 	}
 
+	// Track declared pod volume names so main container and sidecars can share
+	// volumes without emitting duplicate entries in pod.spec.volumes.
+	volumeSet := map[string]bool{}
+	addVolume := func(name string, vol map[string]any) {
+		if name == "" || volumeSet[name] {
+			return
+		}
+		volumeSet[name] = true
+		volumes = append(volumes, vol)
+	}
+
 	// EmptyDir scratch/spill volumes (e.g. /tmp, /tmp/datafusion-spill, /spill).
+	// mountPath is optional so a volume can be created exclusively for sidecars.
 	if rawVols, ok := d.Settings["emptyDirVolumes"].([]any); ok {
 		for _, item := range rawVols {
 			m, ok := item.(map[string]any)
@@ -617,22 +640,114 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				continue
 			}
 			vName, _ := m["name"].(string)
-			mPath, _ := m["mountPath"].(string)
-			if vName == "" || mPath == "" {
+			if vName == "" {
 				continue
 			}
 			emptyDir := map[string]any{}
 			if sz, ok := m["sizeLimit"].(string); ok && sz != "" {
 				emptyDir["sizeLimit"] = sz
 			}
-			volumes = append(volumes, map[string]any{
+			addVolume(vName, map[string]any{
 				"name":     vName,
 				"emptyDir": emptyDir,
 			})
-			mounts = append(mounts, map[string]any{
+			if mPath, ok := m["mountPath"].(string); ok && mPath != "" {
+				mounts = append(mounts, map[string]any{
+					"name":      vName,
+					"mountPath": mPath,
+				})
+			}
+		}
+	}
+
+	// ConfigMap volumes (optional mountPath for sidecar-only mounts).
+	if rawVols, ok := d.Settings["configMapVolumes"].([]any); ok {
+		for _, item := range rawVols {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			vName, _ := m["name"].(string)
+			cmName, _ := m["configMapName"].(string)
+			if vName == "" || cmName == "" {
+				continue
+			}
+			cmSrc := map[string]any{"name": cmName}
+			if opt, ok := m["optional"].(bool); ok {
+				cmSrc["optional"] = opt
+			}
+			addVolume(vName, map[string]any{
 				"name":      vName,
-				"mountPath": mPath,
+				"configMap": cmSrc,
 			})
+			if mPath, ok := m["mountPath"].(string); ok && mPath != "" {
+				vm := map[string]any{
+					"name":      vName,
+					"mountPath": mPath,
+					"readOnly":  true,
+				}
+				if ro, ok := m["readOnly"].(bool); ok {
+					vm["readOnly"] = ro
+				}
+				if sp, ok := m["subPath"].(string); ok && sp != "" {
+					vm["subPath"] = sp
+				}
+				mounts = append(mounts, vm)
+			}
+		}
+	}
+
+	// Secret volumes (optional mountPath for sidecar-only mounts).
+	if rawVols, ok := d.Settings["secretVolumes"].([]any); ok {
+		for _, item := range rawVols {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			vName, _ := m["name"].(string)
+			secName, _ := m["secretName"].(string)
+			if vName == "" || secName == "" {
+				continue
+			}
+			secSrc := map[string]any{"secretName": secName}
+			if opt, ok := m["optional"].(bool); ok {
+				secSrc["optional"] = opt
+			}
+			addVolume(vName, map[string]any{
+				"name":   vName,
+				"secret": secSrc,
+			})
+			if mPath, ok := m["mountPath"].(string); ok && mPath != "" {
+				vm := map[string]any{
+					"name":      vName,
+					"mountPath": mPath,
+					"readOnly":  true,
+				}
+				if ro, ok := m["readOnly"].(bool); ok {
+					vm["readOnly"] = ro
+				}
+				if sp, ok := m["subPath"].(string); ok && sp != "" {
+					vm["subPath"] = sp
+				}
+				mounts = append(mounts, vm)
+			}
+		}
+	}
+
+	// Extra sidecar containers (for example auth/TLS proxies).
+	var sidecarSvcPorts []any
+	if rawSidecars, ok := d.Settings["extraContainers"].([]any); ok {
+		for _, item := range rawSidecars {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			sc, scSvcPorts := lowerSidecarContainer(m)
+			if sc == nil {
+				continue
+			}
+			containers = append(containers, sc)
+			sidecarSvcPorts = append(sidecarSvcPorts, scSvcPorts...)
 		}
 	}
 
@@ -769,7 +884,271 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		}
 		meta["annotations"] = copied
 	}
-	return out, gkePod{metadata: meta, spec: spec, container: container}, nil
+	return out, gkePod{metadata: meta, spec: spec, container: container, extraSvcPorts: sidecarSvcPorts}, nil
+}
+
+func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
+	cName, _ := m["name"].(string)
+	cImage, _ := m["image"].(string)
+	if cName == "" || cImage == "" {
+		return nil, nil
+	}
+	roRootFS := true
+	if ro, ok := m["readOnlyRootFilesystem"].(bool); ok {
+		roRootFS = ro
+	}
+	sc := map[string]any{
+		"name":  cName,
+		"image": cImage,
+		"securityContext": map[string]any{
+			"allowPrivilegeEscalation": false,
+			"readOnlyRootFilesystem":   roRootFS,
+			"capabilities":             map[string]any{"drop": []any{"ALL"}},
+		},
+	}
+	if cmds, ok := settingStringSlice(m, "command"); ok && len(cmds) > 0 {
+		sc["command"] = cmds
+	}
+	if args, ok := settingStringSlice(m, "args"); ok {
+		sc["args"] = args
+	}
+	requests := map[string]any{}
+	limits := map[string]any{}
+	if v, ok := m["cpu"].(string); ok && v != "" {
+		requests["cpu"] = v
+	}
+	if v, ok := m["memory"].(string); ok && v != "" {
+		requests["memory"] = v
+	}
+	if v, ok := m["cpuLimit"].(string); ok && v != "" {
+		limits["cpu"] = v
+	}
+	if v, ok := m["memoryLimit"].(string); ok && v != "" {
+		limits["memory"] = v
+	}
+	if len(requests) > 0 || len(limits) > 0 {
+		res := map[string]any{}
+		if len(requests) > 0 {
+			res["requests"] = requests
+		}
+		if len(limits) > 0 {
+			res["limits"] = limits
+		}
+		sc["resources"] = res
+	}
+	var cPorts, svcPorts []any
+	if rawPorts, ok := m["ports"].([]any); ok {
+		for _, item := range rawPorts {
+			pm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			pName, _ := pm["name"].(string)
+			cPort, _ := settingInt(pm, "containerPort")
+			sPort, _ := settingInt(pm, "servicePort")
+			if pName == "" || cPort < 1 {
+				continue
+			}
+			cPorts = append(cPorts, map[string]any{"name": pName, "containerPort": cPort, "protocol": "TCP"})
+			if sPort > 0 {
+				svcPorts = append(svcPorts, map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"})
+			}
+		}
+	}
+	if len(cPorts) > 0 {
+		sc["ports"] = cPorts
+	}
+	var scEnvs []any
+	if rawEnv, ok := m["env"].(map[string]any); ok {
+		for _, k := range slices.Sorted(maps.Keys(rawEnv)) {
+			if val, ok := rawEnv[k].(string); ok {
+				scEnvs = append(scEnvs, map[string]any{"name": k, "value": val})
+			}
+		}
+	}
+	if rawSecs, ok := m["existingSecrets"].([]any); ok {
+		for _, item := range rawSecs {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			envName, _ := rm["env"].(string)
+			secName, _ := rm["name"].(string)
+			secKey, _ := rm["key"].(string)
+			if envName == "" || secName == "" || secKey == "" {
+				continue
+			}
+			ref := map[string]any{"name": secName, "key": secKey}
+			if opt, ok := rm["optional"].(bool); ok {
+				ref["optional"] = opt
+			}
+			scEnvs = append(scEnvs, map[string]any{
+				"name":      envName,
+				"valueFrom": map[string]any{"secretKeyRef": ref},
+			})
+		}
+	}
+	if rawCMs, ok := m["existingConfigMaps"].([]any); ok {
+		for _, item := range rawCMs {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			envName, _ := rm["env"].(string)
+			cmName, _ := rm["name"].(string)
+			cmKey, _ := rm["key"].(string)
+			if envName == "" || cmName == "" || cmKey == "" {
+				continue
+			}
+			ref := map[string]any{"name": cmName, "key": cmKey}
+			if opt, ok := rm["optional"].(bool); ok {
+				ref["optional"] = opt
+			}
+			scEnvs = append(scEnvs, map[string]any{
+				"name":      envName,
+				"valueFrom": map[string]any{"configMapKeyRef": ref},
+			})
+		}
+	}
+	if len(scEnvs) > 0 {
+		sc["env"] = scEnvs
+	}
+	if rawMounts, ok := m["volumeMounts"].([]any); ok {
+		var scMounts []any
+		for _, item := range rawMounts {
+			vm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			vName, _ := vm["name"].(string)
+			mPath, _ := vm["mountPath"].(string)
+			if vName == "" || mPath == "" {
+				continue
+			}
+			entry := map[string]any{"name": vName, "mountPath": mPath}
+			if sp, ok := vm["subPath"].(string); ok && sp != "" {
+				entry["subPath"] = sp
+			}
+			if ro, ok := vm["readOnly"].(bool); ok {
+				entry["readOnly"] = ro
+			}
+			scMounts = append(scMounts, entry)
+		}
+		if len(scMounts) > 0 {
+			sc["volumeMounts"] = scMounts
+		}
+	}
+	if tcpPort, hasTCP := m["tcpProbePort"]; hasTCP && tcpPort != nil && tcpPort != "" {
+		sc["readinessProbe"] = map[string]any{
+			"tcpSocket":        map[string]any{"port": tcpPort},
+			"periodSeconds":    5,
+			"timeoutSeconds":   1,
+			"failureThreshold": 3,
+		}
+		sc["livenessProbe"] = map[string]any{
+			"tcpSocket":        map[string]any{"port": tcpPort},
+			"periodSeconds":    10,
+			"timeoutSeconds":   1,
+			"failureThreshold": 3,
+		}
+	} else {
+		if rPath, ok := m["readinessPath"].(string); ok && rPath != "" {
+			rPort := m["readinessPort"]
+			if rPort == nil && len(cPorts) > 0 {
+				rPort = cPorts[0].(map[string]any)["name"]
+			}
+			sc["readinessProbe"] = map[string]any{
+				"httpGet":          map[string]any{"path": rPath, "port": rPort},
+				"periodSeconds":    5,
+				"timeoutSeconds":   2,
+				"failureThreshold": 3,
+			}
+		}
+		if lPath, ok := m["livenessPath"].(string); ok && lPath != "" {
+			lPort := m["livenessPort"]
+			if lPort == nil {
+				lPort = m["readinessPort"]
+			}
+			if lPort == nil && len(cPorts) > 0 {
+				lPort = cPorts[0].(map[string]any)["name"]
+			}
+			sc["livenessProbe"] = map[string]any{
+				"httpGet":          map[string]any{"path": lPath, "port": lPort},
+				"periodSeconds":    15,
+				"timeoutSeconds":   2,
+				"failureThreshold": 3,
+			}
+		}
+	}
+	return sc, svcPorts
+}
+
+func lowerIngressRule(rm map[string]any) map[string]any {
+	rawFrom, ok := rm["from"].([]any)
+	if !ok || len(rawFrom) == 0 {
+		return nil
+	}
+	var from []any
+	for _, item := range rawFrom {
+		pm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		peer := map[string]any{}
+		if ns, ok := pm["namespace"].(string); ok && ns != "" {
+			peer["namespaceSelector"] = map[string]any{
+				"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
+			}
+		}
+		podSel := map[string]any{}
+		if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
+			ml := make(map[string]any, len(rawLabels))
+			for _, k := range slices.Sorted(maps.Keys(rawLabels)) {
+				if v, ok := rawLabels[k].(string); ok {
+					ml[k] = v
+				}
+			}
+			if len(ml) > 0 {
+				podSel["matchLabels"] = ml
+			}
+		}
+		if names, ok := settingStringSlice(pm, "podNames"); ok && len(names) > 0 {
+			podSel["matchExpressions"] = []any{map[string]any{
+				"key":      nameLabel,
+				"operator": "In",
+				"values":   names,
+			}}
+		}
+		if len(podSel) > 0 {
+			peer["podSelector"] = podSel
+		}
+		if len(peer) > 0 {
+			from = append(from, peer)
+		}
+	}
+	if len(from) == 0 {
+		return nil
+	}
+	rule := map[string]any{"from": from}
+	if rawPorts, ok := rm["ports"].([]any); ok && len(rawPorts) > 0 {
+		var ports []any
+		for _, item := range rawPorts {
+			switch pv := item.(type) {
+			case float64:
+				if pv >= 1 {
+					ports = append(ports, map[string]any{"port": int(pv), "protocol": "TCP"})
+				}
+			case int:
+				if pv >= 1 {
+					ports = append(ports, map[string]any{"port": pv, "protocol": "TCP"})
+				}
+			}
+		}
+		if len(ports) > 0 {
+			rule["ports"] = ports
+		}
+	}
+	return rule
 }
 
 func extractCloudSQLInstance(v any) any {
@@ -836,15 +1215,17 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		}
 	}
 	p.container["ports"] = containerPorts
-	if probePath != "" {
+	readyPath := settingString(d.Settings, "readinessPath", probePath)
+	livePath := settingString(d.Settings, "livenessPath", livenessPath)
+	if readyPath != "" {
 		p.container["readinessProbe"] = map[string]any{
-			"httpGet":          map[string]any{"path": probePath, "port": "http"},
+			"httpGet":          map[string]any{"path": readyPath, "port": "http"},
 			"periodSeconds":    5,
 			"timeoutSeconds":   4,
 			"failureThreshold": 2,
 		}
 		p.container["livenessProbe"] = map[string]any{
-			"httpGet":          map[string]any{"path": livenessPath, "port": "http"},
+			"httpGet":          map[string]any{"path": livePath, "port": "http"},
 			"periodSeconds":    15,
 			"timeoutSeconds":   4,
 			"failureThreshold": 3,
@@ -857,16 +1238,20 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	} else if n, ok := d.Settings["minReplicas"]; ok {
 		replicas = n
 	}
+	deploySpec := map[string]any{
+		"replicas": replicas,
+		"selector": map[string]any{"matchLabels": selectorOf(d)},
+		"template": p.template(),
+	}
+	if strat, ok := d.Settings["strategy"].(string); ok && strat != "" {
+		deploySpec["strategy"] = map[string]any{"type": strat}
+	}
 	add(&ir.Resource{
 		ID:   d.Name + ".deployment",
 		Type: kubernetes.TypeDeployment,
 		Properties: map[string]any{
 			"metadata": metadataOf(env, v, d, d.ResourceName),
-			"spec": map[string]any{
-				"replicas": replicas,
-				"selector": map[string]any{"matchLabels": selectorOf(d)},
-				"template": p.template(),
-			},
+			"spec":     deploySpec,
 		},
 	})
 
@@ -936,11 +1321,13 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	if d.Exposed && v.gateway == nil {
 		svcType = "LoadBalancer"
 	}
-	svcPorts := []any{map[string]any{"name": "http", "port": servicePort, "targetPort": "http", "protocol": "TCP"}}
-	if port != servicePort && port != defaultContainerPort {
+	primarySvcPort, explicitSvcPort := servicePortOf(d)
+	svcPorts := []any{map[string]any{"name": "http", "port": primarySvcPort, "targetPort": "http", "protocol": "TCP"}}
+	if !explicitSvcPort && port != servicePort && port != defaultContainerPort {
 		svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("http-%d", port), "port": port, "targetPort": "http", "protocol": "TCP"})
 	}
 	svcPorts = append(svcPorts, extraSvcPorts...)
+	svcPorts = append(svcPorts, p.extraSvcPorts...)
 	add(&ir.Resource{
 		ID:   d.Name + ".service",
 		Type: kubernetes.TypeService,
@@ -954,10 +1341,22 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		},
 	})
 
-	// NetworkPolicy: deny-by-default unless exposed (in-cluster callers add explicit rules).
+	// NetworkPolicy: deny-by-default unless exposed or explicit ingressRules are configured
+	// (in-stack callers add their own per-edge NetworkPolicy resources).
 	ingress := []any{}
 	if d.Exposed {
 		ingress = []any{map[string]any{}}
+	}
+	if rawRules, ok := d.Settings["ingressRules"].([]any); ok {
+		for _, item := range rawRules {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rule := lowerIngressRule(rm); rule != nil {
+				ingress = append(ingress, rule)
+			}
+		}
 	}
 	add(&ir.Resource{
 		ID:    d.Name + ".ingress",
@@ -1003,7 +1402,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				"matches": matches,
 				"backendRefs": []any{map[string]any{
 					"name": d.ResourceName,
-					"port": servicePort,
+					"port": primarySvcPort,
 				}},
 			}},
 		}
@@ -1024,9 +1423,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				}},
 			},
 		})
-		hcPath := livenessPath
-		if probePath != "" {
-			hcPath = probePath
+		hcPath := livePath
+		if readyPath != "" {
+			hcPath = readyPath
 		}
 		add(&ir.Resource{
 			ID:        d.Name + ".healthcheck",
