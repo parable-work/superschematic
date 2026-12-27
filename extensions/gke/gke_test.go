@@ -909,3 +909,76 @@ func TestGKESidecarsProbesServicePortStrategyAndIngressRules(t *testing.T) {
 		t.Fatalf("ingress rules len = %d, want 3: %v", len(rules), rules)
 	}
 }
+
+func TestGKEWorkloadDeduplicatesEnvAndExistingSecretsOverrideBindingSecret(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "settings-api", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "settings-api-stack",
+		Deploy: []ir.ServiceRef{api},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "acme-staging",
+				"region":    "us-east1",
+				"cluster":   "acme-staging-cluster",
+				"namespace": "settings-api",
+			},
+			Settings: []*ir.DeployableSettings{{
+				Of: ir.DeployableRef{Service: &api},
+				Env: map[string]ir.EnvValue{
+					"PORT": {Value: 8098},
+				},
+				Values: map[string]any{
+					"port": 8098,
+					"existingSecrets": []any{
+						map[string]any{
+							"env":      "JWT_PRIVATE_KEY",
+							"name":     "settings-api-jwt",
+							"key":      "private-key",
+							"optional": true,
+						},
+					},
+				},
+			}},
+		}},
+	}
+	services := []stack.Service{{
+		Name:       "settings-api",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageTypeScript,
+		Operations: []stack.Operation{{Name: "Health.check"}},
+		Config: &stack.Config{
+			Type: "SettingsApiConfig",
+			Fields: []stack.ConfigField{
+				{Name: "PORT"},
+				{Name: "JWT_PRIVATE_KEY", Secret: true},
+			},
+		},
+	}}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(Staging): %v", err)
+	}
+	dep := env.Resources.Resource("settings-api.deployment")
+	mainC := dep.Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	envs := mainC["env"].([]any)
+	seen := map[string]map[string]any{}
+	for _, raw := range envs {
+		m := raw.(map[string]any)
+		name := m["name"].(string)
+		if _, dup := seen[name]; dup {
+			t.Fatalf("duplicate env var %q in container env: %v", name, envs)
+		}
+		seen[name] = m
+	}
+	jwtEnv, ok := seen["JWT_PRIVATE_KEY"]
+	if !ok {
+		t.Fatalf("missing JWT_PRIVATE_KEY env var: %v", envs)
+	}
+	ref := jwtEnv["valueFrom"].(map[string]any)["secretKeyRef"].(map[string]any)
+	if ref["name"] != "settings-api-jwt" || ref["key"] != "private-key" {
+		t.Fatalf("JWT_PRIVATE_KEY secretKeyRef = %v, want settings-api-jwt/private-key", ref)
+	}
+}

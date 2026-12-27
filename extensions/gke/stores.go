@@ -358,7 +358,62 @@ func storedSecretName(env *ir.ResolvedEnvironment, id string) string {
 	return env.Stack + "-" + strings.ReplaceAll(id, ".", "-")
 }
 
+func hasExistingEnvRef(settings map[string]any, key, envName string) bool {
+	raw, ok := settings[key].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := m["env"].(string); name == envName {
+			return true
+		}
+	}
+	return false
+}
+
+// secretProvidedByExistingK8s reports whether every enabled reader of secret id
+// already binds the secret's environment variable from a pre-existing Kubernetes
+// Secret or ConfigMap (existingSecrets / existingConfigMaps). When true, the
+// secret is managed outside GCP Secret Manager and stack plan/deploy does not
+// need Secret Manager permissions for it.
+func secretProvidedByExistingK8s(env *ir.ResolvedEnvironment, id string) bool {
+	if env == nil {
+		return false
+	}
+	var target *ir.StackSecret
+	for _, s := range env.Secrets {
+		if s.ID == id {
+			target = s
+			break
+		}
+	}
+	if target == nil || target.Field == "" || len(target.Readers) == 0 {
+		return false
+	}
+	for _, reader := range target.Readers {
+		dep := env.Deployable(reader)
+		if dep == nil {
+			return false
+		}
+		if disabled, _ := dep.Settings["disabled"].(bool); disabled {
+			continue
+		}
+		if !hasExistingEnvRef(dep.Settings, "existingSecrets", target.Field) &&
+			!hasExistingEnvRef(dep.Settings, "existingConfigMaps", target.Field) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s secretStore) Exists(ctx context.Context, env *ir.ResolvedEnvironment, id string) (bool, error) {
+	if secretProvidedByExistingK8s(env, id) {
+		return true, nil
+	}
 	v, err := envValues(env)
 	if err != nil {
 		return false, err

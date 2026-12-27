@@ -518,6 +518,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			},
 		})
 	}
+	// Deduplicate env entries by name (last writer wins, preserving first-seen
+	// order) so explicit bindings and existingSecrets/existingConfigMaps cleanly
+	// supersede baseEnv defaults or generated Secret Manager refs.
+	envs = dedupeEnvVars(envs)
 
 	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
 	img := v.imageRepository + "/" + kebab(d.Name)
@@ -1638,4 +1642,28 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	attachK8sProvider(v, cronRes)
 	out.Resources = append(out.Resources, cronRes)
 	return out, nil
+}
+
+func dedupeEnvVars(envs []any) []any {
+	out := make([]any, 0, len(envs))
+	seen := make(map[string]int, len(envs))
+	for _, item := range envs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name == "" {
+			out = append(out, item)
+			continue
+		}
+		if idx, exists := seen[name]; exists {
+			out[idx] = item
+			continue
+		}
+		seen[name] = len(out)
+		out = append(out, item)
+	}
+	return out
 }

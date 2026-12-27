@@ -342,3 +342,72 @@ func TestGKEStatePrefixDoesNotDoubleSuperschematic(t *testing.T) {
 		t.Fatalf("manifest written to %v, want key %q (no doubled superschematic/ prefix)", fc.objects, wantKey)
 	}
 }
+
+func TestGKESecretStoreSkipsCloudWhenProvidedByExistingK8sSecret(t *testing.T) {
+	fc := newFakeCloud()
+	reg, err := generator.Assemble(
+		registry.DefaultNaming(),
+		gcp.Extension{Cloud: fc},
+		kubernetes.Extension{},
+		gke.Extension{GCP: gcp.Extension{Cloud: fc}},
+		pulumiStub{},
+	)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	target, _ := reg.Target(gke.Target)
+	env := &ir.ResolvedEnvironment{
+		Stack:       "settings-api-stack",
+		Environment: "Staging",
+		Target:      gke.Target,
+		Values: map[string]any{
+			"project":   "acme-staging",
+			"region":    "us-east1",
+			"cluster":   "acme-staging-cluster",
+			"namespace": "settings-api",
+		},
+		Deployables: []*ir.ResolvedDeployable{
+			{
+				Name: "settings-api",
+				Settings: map[string]any{
+					"existingSecrets": []any{
+						map[string]any{
+							"env":  "SETTINGS_API_JWT_PRIVATE_KEY",
+							"name": "settings-api-jwt",
+							"key":  "private-key",
+						},
+					},
+				},
+			},
+			{
+				Name: "disabled-reader",
+				Settings: map[string]any{
+					"disabled": true,
+				},
+			},
+		},
+		Secrets: []*ir.StackSecret{
+			{
+				ID:      "SettingsApiConfig.SETTINGS_API_JWT_PRIVATE_KEY",
+				Field:   "SETTINGS_API_JWT_PRIVATE_KEY",
+				Readers: []string{"settings-api", "disabled-reader"},
+			},
+			{
+				ID:      "SettingsApiConfig.UNBOUND_CLOUD_SECRET",
+				Field:   "UNBOUND_CLOUD_SECRET",
+				Readers: []string{"settings-api"},
+			},
+		},
+	}
+
+	// K8s existingSecrets-backed secret must report Exists=true without touching GCP Secret Manager.
+	ok, err := target.Secrets.Exists(context.Background(), env, "SettingsApiConfig.SETTINGS_API_JWT_PRIVATE_KEY")
+	if err != nil || !ok {
+		t.Fatalf("Exists(existingSecrets-backed) = %v, %v; want true, nil", ok, err)
+	}
+	// Unbound secret still falls through to GCP Secret Manager (false when absent).
+	ok, err = target.Secrets.Exists(context.Background(), env, "SettingsApiConfig.UNBOUND_CLOUD_SECRET")
+	if err != nil || ok {
+		t.Fatalf("Exists(unbound) = %v, %v; want false, nil", ok, err)
+	}
+}
