@@ -1,7 +1,7 @@
 # @schemas/fixture-payments-api-api
 
 Generated TypeScript API server for the `fixture-payments-api` schema. Built on
-`@superschematic/http-runtime` and Hono 4.13.8.
+`@superschematic/http-runtime` and Hono 4.13.26.
 
 **Do not edit manually.** Regenerate it by building the `fixture-payments-api` schema.
 

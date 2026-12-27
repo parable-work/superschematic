@@ -26,7 +26,7 @@
     "@schemas/fixture-agents-db-types": "workspace:*",
     "@superschematic/http-runtime": "*",
     "@superschematic/rules": "*",
-    "hono": "4.13.8",
+    "hono": "4.13.26",
     "pg": "8.23.0"
   },
   "devDependencies": {

@@ -26,7 +26,7 @@
     "@schemas/ts-ledger-db-types": "workspace:*",
     "@schemas/ts-ledger-implementation": "workspace:*",
     "@superschematic/http-runtime": "*",
-    "hono": "4.13.8",
+    "hono": "4.13.26",
     "pg": "8.23.0"
   },
   "devDependencies": {

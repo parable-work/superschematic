@@ -15,9 +15,11 @@
 #   scripts/go-test-shard.sh --shards         # print the shards' names
 #
 # The shards:
-#   sqlmigrate, loader, generators-rust, generators, cli
+#   sqlmigrate, loader, generators-rust, generators-servergen,
+#   generators, cli
 #             the root module's tests under the directories named below;
-#             generators has what generator-N and generators-rust leave;
+#             generators has what generator-N, generators-rust and
+#             generators-servergen leave;
 #   generator-1 .. generator-N
 #             the tests of the one package internal/generator, dealt out
 #             among GENERATOR_PARTS shards in the order go test -list
@@ -52,10 +54,12 @@ MODULES="ir runtime/schema/go runtime/http/go runtime/migrate/go extensions/gcp 
 # past go test's ninety minutes in the release candidate of 23935c028
 # (#1150), its tests having doubled in the two weeks before. A shard is a
 # runner of its own, with its own cores and its own target directory, so
-# the generator packages run in four: internal/generator in
+# the generator packages run in five: internal/generator in
 # GENERATOR_PARTS parts; rustgen, rustrestgen and rustsdkgen, whose tests
-# are mostly cargo builds, in generators-rust; and the rest of
-# internal/generator/... in generators. cli has a shard of its own: its
+# are mostly cargo builds, in generators-rust; servergen, the longest of
+# the others, in generators-servergen, since beside them it took fifty-eight
+# minutes on one runner and passed the ninety on a slower one; and the
+# rest of internal/generator/... in generators. cli has a shard of its own: its
 # stack dev tests wait a fixed time for the servers they build with
 # cargo build --release, and beside servergen and ormgen on four cores
 # TestStackDevRunsARustServer ran out of its ten minutes.
@@ -67,7 +71,7 @@ generator_shards() {
   for i in $(seq 1 "$GENERATOR_PARTS"); do echo "generator-$i"; done
 }
 
-NAMED="sqlmigrate loader $(generator_shards | tr '\n' ' ')generators-rust generators cli"
+NAMED="sqlmigrate loader $(generator_shards | tr '\n' ' ')generators-rust generators-servergen generators cli"
 SHARDS="$NAMED modules rest"
 
 # patterns prints a named shard's package patterns in the root module.
@@ -77,6 +81,7 @@ patterns() {
     loader) echo "./loader/... ./registry/... ./internal/loader/... ./internal/registry/..." ;;
     generator-*) echo "$GENERATOR_PACKAGE" ;;
     generators-rust) echo "./internal/generator/rustgen/... ./internal/generator/rustrestgen/... ./internal/generator/rustsdkgen/..." ;;
+    generators-servergen) echo "./internal/generator/servergen/..." ;;
     generators) echo "./internal/generator/..." ;;
     cli) echo "./cli/..." ;;
     *) return 1 ;;
@@ -98,7 +103,8 @@ pattern_packages() {
 }
 
 # named_packages prints a named shard's packages. generators is what its
-# patterns match less what generator-N and generators-rust take.
+# patterns match less what generator-N, generators-rust and
+# generators-servergen take.
 named_packages() {
   if [ "$1" != "generators" ]; then
     pattern_packages "$1"
@@ -106,7 +112,7 @@ named_packages() {
   fi
   local all carved
   all="$(pattern_packages generators)" || return 1
-  carved="$(pattern_packages generator-1 && pattern_packages generators-rust)" || return 1
+  carved="$(pattern_packages generator-1 && pattern_packages generators-rust && pattern_packages generators-servergen)" || return 1
   comm -23 <(echo "$all" | LC_ALL=C sort -u) <(echo "$carved" | LC_ALL=C sort -u)
 }
 

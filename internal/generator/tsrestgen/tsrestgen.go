@@ -50,7 +50,7 @@ const (
 	// HonoVersion pins the Hono the generated package is checked against; it
 	// must match the runtime's peer range. The naming file's
 	// typescript.hono_version names another for a generated manifest.
-	HonoVersion = "4.13.8"
+	HonoVersion = "4.13.26"
 	// TypeScriptVersion pins the compiler the generated package is checked with.
 	TypeScriptVersion = tsutil.TypeScriptVersion
 )
