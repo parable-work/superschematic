@@ -66,8 +66,66 @@ export interface GkeExtraPort {
 
 export interface GkeEmptyDirVolume {
   readonly name: string;
-  readonly mountPath: string;
+  readonly mountPath?: string;
   readonly sizeLimit?: string;
+}
+
+export interface GkeConfigMapVolume {
+  readonly name: string;
+  readonly configMapName: string;
+  readonly mountPath?: string;
+  readonly subPath?: string;
+  readonly readOnly?: boolean;
+  readonly optional?: boolean;
+}
+
+export interface GkeSecretVolume {
+  readonly name: string;
+  readonly secretName: string;
+  readonly mountPath?: string;
+  readonly subPath?: string;
+  readonly readOnly?: boolean;
+  readonly optional?: boolean;
+}
+
+export interface GkeVolumeMount {
+  readonly name: string;
+  readonly mountPath: string;
+  readonly subPath?: string;
+  readonly readOnly?: boolean;
+}
+
+export interface GkeSidecarContainer {
+  readonly name: string;
+  readonly image: string;
+  readonly command?: readonly string[];
+  readonly args?: readonly string[];
+  readonly ports?: readonly GkeExtraPort[];
+  readonly cpu?: string;
+  readonly cpuLimit?: string;
+  readonly memory?: string;
+  readonly memoryLimit?: string;
+  readonly readOnlyRootFilesystem?: boolean;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly existingSecrets?: readonly GkeExistingEnvRef[];
+  readonly existingConfigMaps?: readonly GkeExistingEnvRef[];
+  readonly volumeMounts?: readonly GkeVolumeMount[];
+  readonly readinessPath?: string;
+  readonly readinessPort?: string | number;
+  readonly livenessPath?: string;
+  readonly livenessPort?: string | number;
+  readonly tcpProbePort?: string | number;
+}
+
+export interface GkeIngressPeer {
+  readonly namespace?: string;
+  readonly podLabels?: Readonly<Record<string, string>>;
+  readonly podNames?: readonly string[];
+}
+
+export interface GkeIngressRule {
+  readonly from: readonly GkeIngressPeer[];
+  readonly ports?: readonly number[];
 }
 
 export interface GkeBackgroundSettings {
@@ -93,6 +151,9 @@ export interface GkeBackgroundSettings {
   readonly podAnnotations?: Readonly<Record<string, string>>;
   readonly podNameEnv?: string;
   readonly emptyDirVolumes?: readonly GkeEmptyDirVolume[];
+  readonly configMapVolumes?: readonly GkeConfigMapVolume[];
+  readonly secretVolumes?: readonly GkeSecretVolume[];
+  readonly extraContainers?: readonly GkeSidecarContainer[];
   readonly existingSecrets?: readonly GkeExistingEnvRef[];
   readonly existingConfigMaps?: readonly GkeExistingEnvRef[];
   readonly cloudSqlConnections?: readonly GkeCloudSqlConnection[];
@@ -101,6 +162,7 @@ export interface GkeBackgroundSettings {
 }
 
 export interface GkeDeploymentSettings extends GkeBackgroundSettings {
+  readonly strategy?: "RollingUpdate" | "Recreate";
   readonly replicas?: number;
   readonly minReplicas?: number;
   readonly maxReplicas?: number;
@@ -108,7 +170,11 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly minAvailable?: number | string;
   readonly maxUnavailable?: number | string;
   readonly port?: number;
+  readonly servicePort?: number;
+  readonly readinessPath?: string;
+  readonly livenessPath?: string;
   readonly extraPorts?: readonly GkeExtraPort[];
+  readonly ingressRules?: readonly GkeIngressRule[];
   readonly hostname?: string;
   readonly pathPrefixes?: readonly string[];
   readonly exactPaths?: readonly string[];

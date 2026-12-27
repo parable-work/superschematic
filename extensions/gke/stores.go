@@ -103,7 +103,11 @@ func secretsProviderOf(v values) string {
 
 func prefixedObject(prefix, rel string) string {
 	if prefix != "" {
-		return prefix + "/" + rel
+		p := strings.Trim(prefix, "/")
+		if p == "superschematic" || strings.HasSuffix(p, "/superschematic") {
+			rel = strings.TrimPrefix(rel, "superschematic/")
+		}
+		return p + "/" + rel
 	}
 	return rel
 }

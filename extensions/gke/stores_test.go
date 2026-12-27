@@ -306,3 +306,39 @@ func TestGKEProviderAndCreateNamespace(t *testing.T) {
 		t.Fatalf("collector.deployment DependsOn = %v, want gke.namespace", dep.DependsOn)
 	}
 }
+
+func TestGKEStatePrefixDoesNotDoubleSuperschematic(t *testing.T) {
+	fc := newFakeCloud()
+	reg, err := generator.Assemble(
+		registry.DefaultNaming(),
+		gcp.Extension{Cloud: fc},
+		kubernetes.Extension{},
+		gke.Extension{GCP: gcp.Extension{Cloud: fc}},
+		pulumiStub{},
+	)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	target, _ := reg.Target(gke.Target)
+	env := &ir.ResolvedEnvironment{
+		Stack:       "settings-api-stack",
+		Environment: "Staging",
+		Target:      gke.Target,
+		Values: map[string]any{
+			"project":     "acme-staging",
+			"region":      "us-east1",
+			"cluster":     "acme-staging-cluster",
+			"namespace":   "settings-api",
+			"stateBucket": "acme-pulumi-state",
+			"statePrefix": "superschematic",
+		},
+	}
+	run := registry.Run{Environment: env}
+	if err := target.State.WriteManifest(context.Background(), run, []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("WriteManifest: %v", err)
+	}
+	wantKey := "acme-pulumi-state/superschematic/manifests/settings-api-stack/Staging.json"
+	if _, ok := fc.objects[wantKey]; !ok {
+		t.Fatalf("manifest written to %v, want key %q (no doubled superschematic/ prefix)", fc.objects, wantKey)
+	}
+}

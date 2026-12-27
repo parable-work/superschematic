@@ -765,3 +765,147 @@ func TestGKEInClusterProviderAndExactPathTimeout(t *testing.T) {
 		t.Fatalf("unexpected securityPolicy in %v", bpDef)
 	}
 }
+
+func TestGKESidecarsProbesServicePortStrategyAndIngressRules(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "settings-api", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "settings-api-stack",
+		Deploy: []ir.ServiceRef{api},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "acme-staging",
+				"region":    "us-east1",
+				"cluster":   "acme-staging-cluster",
+				"namespace": "settings-api",
+			},
+			Settings: []*ir.DeployableSettings{{
+				Of: ir.DeployableRef{Service: &api},
+				Values: map[string]any{
+					"strategy":      "Recreate",
+					"replicas":      1,
+					"port":          8098,
+					"servicePort":   8098,
+					"readinessPath": "/api/ready",
+					"livenessPath":  "/api/health",
+					"emptyDirVolumes": []any{
+						map[string]any{"name": "tmp", "mountPath": "/tmp"},
+						map[string]any{"name": "tls-proxy-cache"},
+					},
+					"configMapVolumes": []any{
+						map[string]any{"name": "settings-secrets", "configMapName": "settings-api-secrets", "mountPath": "/etc/settings-api/secrets"},
+						map[string]any{"name": "oauth2-proxy-config", "configMapName": "settings-api-oauth2-proxy-config"},
+						map[string]any{"name": "tls-proxy-config", "configMapName": "settings-api-tls-proxy-config"},
+					},
+					"secretVolumes": []any{
+						map[string]any{"name": "tls-certs", "secretName": "settings-api-tls"},
+					},
+					"extraContainers": []any{
+						map[string]any{
+							"name":  "oauth2-proxy",
+							"image": "quay.io/oauth2-proxy/oauth2-proxy:v7.6.0",
+							"args":  []any{"--config=/etc/oauth2-proxy/oauth2-proxy.cfg"},
+							"ports": []any{map[string]any{"name": "staff", "containerPort": 4180}},
+							"cpu":   "10m", "cpuLimit": "100m", "memory": "32Mi", "memoryLimit": "64Mi",
+							"existingSecrets": []any{
+								map[string]any{"env": "OAUTH2_PROXY_CLIENT_ID", "name": "settings-api-oauth2-proxy", "key": "client-id"},
+							},
+							"volumeMounts": []any{
+								map[string]any{"name": "oauth2-proxy-config", "mountPath": "/etc/oauth2-proxy", "readOnly": true},
+							},
+							"readinessPath": "/ping",
+							"livenessPath":  "/ping",
+						},
+						map[string]any{
+							"name":  "tls-proxy",
+							"image": "nginxinc/nginx-unprivileged:1.25-alpine",
+							"ports": []any{map[string]any{"name": "https", "containerPort": 8443, "servicePort": 443}},
+							"volumeMounts": []any{
+								map[string]any{"name": "tls-certs", "mountPath": "/etc/nginx/ssl", "readOnly": true},
+								map[string]any{"name": "tls-proxy-config", "mountPath": "/etc/nginx/nginx.conf", "subPath": "nginx.conf", "readOnly": true},
+								map[string]any{"name": "tls-proxy-cache", "mountPath": "/var/cache/nginx"},
+							},
+							"tcpProbePort": "https",
+						},
+					},
+					"ingressRules": []any{
+						map[string]any{
+							"from":  []any{map[string]any{"namespace": "acme-apps", "podNames": []any{"web-api", "query-layer"}}},
+							"ports": []any{8098},
+						},
+						map[string]any{
+							"from":  []any{map[string]any{"namespace": "vpn-gateway"}},
+							"ports": []any{8098, 8443},
+						},
+						map[string]any{
+							"from": []any{map[string]any{"namespace": "kube-system", "podLabels": map[string]any{"k8s-app": "kube-dns"}}},
+						},
+					},
+				},
+			}},
+		}},
+	}
+	services := []stack.Service{
+		{Name: "settings-api", Kind: ir.SchemaKindAPI, Language: registry.APILanguageTypeScript, Operations: []stack.Operation{{Name: "Settings.get"}}},
+	}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(Staging): %v", err)
+	}
+
+	// Deployment strategy, probes, volumes, and 3 containers.
+	dep := env.Resources.Resource("settings-api.deployment")
+	if dep == nil {
+		t.Fatal("missing settings-api.deployment")
+	}
+	dspec := dep.Properties["spec"].(map[string]any)
+	if strat, ok := dspec["strategy"].(map[string]any); !ok || strat["type"] != "Recreate" {
+		t.Fatalf("strategy = %v, want Recreate", dspec["strategy"])
+	}
+	pspec := dspec["template"].(map[string]any)["spec"].(map[string]any)
+	containers := pspec["containers"].([]any)
+	if len(containers) != 3 {
+		t.Fatalf("containers len = %d, want 3 (main + oauth2-proxy + tls-proxy)", len(containers))
+	}
+	mainC := containers[0].(map[string]any)
+	if mainC["readinessProbe"].(map[string]any)["httpGet"].(map[string]any)["path"] != "/api/ready" {
+		t.Fatalf("readinessProbe = %v", mainC["readinessProbe"])
+	}
+	if mainC["livenessProbe"].(map[string]any)["httpGet"].(map[string]any)["path"] != "/api/health" {
+		t.Fatalf("livenessProbe = %v", mainC["livenessProbe"])
+	}
+	mainMounts := mainC["volumeMounts"].([]any)
+	if len(mainMounts) != 2 {
+		t.Fatalf("main volumeMounts len = %d, want 2 (/tmp + /etc/settings-api/secrets): %v", len(mainMounts), mainMounts)
+	}
+	vols := pspec["volumes"].([]any)
+	if len(vols) != 6 {
+		t.Fatalf("pod volumes len = %d, want 6: %v", len(vols), vols)
+	}
+	tlsC := containers[2].(map[string]any)
+	if tlsC["name"] != "tls-proxy" || tlsC["readinessProbe"].(map[string]any)["tcpSocket"].(map[string]any)["port"] != "https" {
+		t.Fatalf("tls-proxy container = %+v", tlsC)
+	}
+
+	// Service exposes explicit primary port 8098 and sidecar port 443 -> https.
+	svc := env.Resources.Resource("settings-api.service")
+	ports := svc.Properties["spec"].(map[string]any)["ports"].([]any)
+	if len(ports) != 2 {
+		t.Fatalf("service ports len = %d, want 2 (8098 + 443): %v", len(ports), ports)
+	}
+	if fmt.Sprint(ports[0].(map[string]any)["port"]) != "8098" || fmt.Sprint(ports[1].(map[string]any)["port"]) != "443" {
+		t.Fatalf("service ports = %v", ports)
+	}
+	if gotAddr := env.Deployable("settings-api").Address; gotAddr != "http://settings-api.settings-api.svc.cluster.local:8098" {
+		t.Fatalf("service address = %v, want :8098", gotAddr)
+	}
+
+	// NetworkPolicy includes all 3 cross-namespace ingress rules.
+	np := env.Resources.Resource("settings-api.ingress")
+	rules := np.Properties["spec"].(map[string]any)["ingress"].([]any)
+	if len(rules) != 3 {
+		t.Fatalf("ingress rules len = %d, want 3: %v", len(rules), rules)
+	}
+}
