@@ -1950,6 +1950,9 @@ superschematic stack deploy Preview --param pr=123 --expect plan.json --allow 'd
 | `--acknowledgments` | none | a directory of committed acknowledgments, as `stack plan` takes it |
 | `--expect` | none | a plan `stack plan --out` wrote: refuse migration plans other than its |
 | `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents, and for a deploy or a build each build context, site and bundle, from it, and run no Bun, install or build |
+| `--repo` | git `origin` remote | source repository URL recorded in the deploy manifest's provenance |
+| `--commit` | git `HEAD` | source git commit SHA recorded in the deploy manifest's provenance |
+| `--release-version` | none | release version label recorded in the deploy manifest's provenance |
 
 ### `stack destroy <environment>`
 
@@ -2001,6 +2004,36 @@ resources by node ID and output name, leaving out secret ones.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--out` | stdout | write the outputs file to this path; put it beside the environment's `environment.json` for the bindings generator |
+
+### `stack status <environment>`
+
+Read the run's live deploy manifest and deploy lock from the target's state store without acquiring a lock or mutating any cloud resource. Returns `deployed: false` when the run was never deployed, or the manifest status (`deploying`, `deployed`, `failed`), provenance (source repo, commit, release version, and pinned imported bundles), running image/site/bundle/host digests, database migration status, and lock holder.
+
+```
+superschematic stack status Staging
+superschematic stack status Production --format json --outputs
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--format` | `text` | print the status as `text` or `json` |
+| `--out` | none | write the status JSON to this path |
+| `--outputs` | false | also read applied `outputs.json` from the provisioner |
+
+### `stack topology [services-root]`
+
+Inspect a schema services root and emit a deterministic JSON manifest describing every `Stack` service, its environments (with `extends` inheritance resolved), cross-stack `uses` bindings, `Tasks` services, exported services and task sections, and pinned `[imports.*]` entries from `superschematic.lock`. A forge or control plane reads the committed file (for example `ci/stacks.json`) directly from Git without running the compiler.
+
+```
+superschematic stack topology ./schemas/services --out ci/stacks.json
+superschematic stack topology ./schemas/services --out ci/stacks.json --check
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--out` | stdout | write the topology JSON to this path |
+| `--check` | false | write nothing; fail when `--out` is missing or differs from the rendered topology |
+| `--naming` | `<services-root>/../superschematic.toml` | path to the naming file |
 
 ## `identity bootstrap [<db-service-dir>]`
 

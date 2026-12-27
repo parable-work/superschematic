@@ -56,6 +56,10 @@ type Manifest struct {
 	// Time is when the manifest was written.
 	Time time.Time `json:"time"`
 
+	// Provenance records the source repository, commit, release version, and
+	// imported bundle pins that this deploy applied.
+	Provenance *DeployProvenance `json:"provenance,omitempty"`
+
 	// Resolved is the resolved environment the deploy applied, before its
 	// images were pinned.
 	Resolved *ir.ResolvedEnvironment `json:"resolved"`
@@ -95,6 +99,52 @@ type Manifest struct {
 	// Hosts holds the release digest each managed BYO host deployable
 	// (ArtifactHost, e.g. `tailscale.host`) last rolled out, by deployable.
 	Hosts map[string]string `json:"hosts,omitempty"`
+}
+
+// DeployProvenance records the source repository, commit, release version, and
+// imported bundle pins active when a deploy ran.
+type DeployProvenance struct {
+	Repo    string                       `json:"repo,omitempty"`
+	Commit  string                       `json:"commit,omitempty"`
+	Version string                       `json:"version,omitempty"`
+	Imports map[string]*ImportProvenance `json:"imports,omitempty"`
+}
+
+// ImportProvenance records one imported upstream bundle pin active when a
+// deploy ran.
+type ImportProvenance struct {
+	Kind          string `json:"kind,omitempty"`
+	Source        string `json:"source,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	Tag           string `json:"tag,omitempty"`
+	Rev           string `json:"rev,omitempty"`
+	Digest        string `json:"digest,omitempty"`
+	ContentSHA256 string `json:"contentSha256,omitempty"`
+}
+
+// Clone returns a deep copy of p, or nil when p is nil or completely empty.
+func (p *DeployProvenance) Clone() *DeployProvenance {
+	if p == nil {
+		return nil
+	}
+	if p.Repo == "" && p.Commit == "" && p.Version == "" && len(p.Imports) == 0 {
+		return nil
+	}
+	out := &DeployProvenance{
+		Repo:    p.Repo,
+		Commit:  p.Commit,
+		Version: p.Version,
+	}
+	if len(p.Imports) > 0 {
+		out.Imports = make(map[string]*ImportProvenance, len(p.Imports))
+		for _, alias := range slices.Sorted(maps.Keys(p.Imports)) {
+			if imp := p.Imports[alias]; imp != nil {
+				copied := *imp
+				out.Imports[alias] = &copied
+			}
+		}
+	}
+	return out
 }
 
 // AppliedSchema is the schema one DB service's database holds, as the
@@ -269,7 +319,7 @@ func readManifest(ctx context.Context, store registry.StateStore, run registry.R
 // the artifact of a deployable that runs code, a server's, a job's, a
 // worker's, a runner's, a deriver's or an app's (D78), only when it is
 // still of its kind.
-func nextManifest(prev *Manifest, run registry.Run, digests map[string]string) *Manifest {
+func nextManifest(prev *Manifest, run registry.Run, digests map[string]string, provenance *DeployProvenance) *Manifest {
 	env := run.Environment
 	m := &Manifest{
 		Version:     ManifestVersion,
@@ -278,6 +328,7 @@ func nextManifest(prev *Manifest, run registry.Run, digests map[string]string) *
 		Run:         run.Name(),
 		Parameters:  maps.Clone(run.Parameters),
 		Status:      StatusDeploying,
+		Provenance:  provenance.Clone(),
 		Resolved:    env,
 		Services:    maps.Clone(digests),
 	}

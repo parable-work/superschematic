@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
+	"github.com/parable-work/superschematic/internal/imports"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
@@ -50,6 +52,7 @@ func init() {
 		newStackDeployCmd,
 		newStackDestroyCmd,
 		newStackOutputsCmd,
+		newStackStatusCmd,
 		newStackUnlockCmd,
 	)
 }
@@ -1071,6 +1074,7 @@ func newStackDeployCmd(a *app) *cobra.Command {
 	var images, sites, bundles []string
 	var expect string
 	var noBuild bool
+	var repo, commit, releaseVersion string
 	cmd := &cobra.Command{
 		Use:   "deploy <environment>",
 		Short: "Deploy an environment in deploy order",
@@ -1176,16 +1180,17 @@ removes.`,
 			ctx, stop := interruptible(cmd)
 			defer stop()
 			m, err := stackdeploy.Deploy(ctx, stackdeploy.DeployOptions{
-				Options:  c.options(cmd, params),
-				Images:   imgs,
-				Sites:    files,
-				Bundles:  bundled,
-				Sources:  src,
-				Planner:  c.planner(),
-				Services: digests,
-				Gate:     g,
-				Expected: expected,
-				Prompter: terminalPrompter(cmd),
+				Options:    c.options(cmd, params),
+				Images:     imgs,
+				Sites:      files,
+				Bundles:    bundled,
+				Sources:    src,
+				Planner:    c.planner(),
+				Services:   digests,
+				Provenance: c.provenance(ctx, repo, commit, releaseVersion),
+				Gate:       g,
+				Expected:   expected,
+				Prompter:   terminalPrompter(cmd),
 			})
 			if err != nil {
 				return err
@@ -1202,6 +1207,9 @@ removes.`,
 	cmd.Flags().StringArrayVar(&bundles, "bundle", nil, "the bundle a server, job or worker runs, published before: <deployable>=sha256:<digest> (repeatable)")
 	cmd.Flags().StringVar(&expect, "expect", "", "a plan stack plan --out wrote: refuse migration plans other than its")
 	cmd.Flags().BoolVar(&noBuild, "no-build", false, "build no image, no site and no bundle: take each from --image, --site, --bundle or the manifest")
+	cmd.Flags().StringVar(&repo, "repo", "", "source repository URL recorded in the deploy manifest's provenance (default: git origin remote when in a git checkout)")
+	cmd.Flags().StringVar(&commit, "commit", "", "source git commit SHA recorded in the deploy manifest's provenance (default: git HEAD when in a git checkout)")
+	cmd.Flags().StringVar(&releaseVersion, "release-version", "", "release version label recorded in the deploy manifest's provenance")
 	return cmd
 }
 
@@ -1402,6 +1410,234 @@ applied resources, by node ID and output name, leaving out secret ones.
 	flags.register(cmd, true)
 	cmd.Flags().StringVar(&out, "out", "", "write the outputs file to this path in place of stdout")
 	return cmd
+}
+
+// --- status ---
+
+func newStackStatusCmd(a *app) *cobra.Command {
+	flags := &stackFlags{}
+	var format, out string
+	var includeOutputs bool
+	cmd := &cobra.Command{
+		Use:   "status <environment>",
+		Short: "Read the live deploy manifest and lock status of an environment run",
+		Long: `status reads the run's current deploy manifest and deploy lock from the
+target's state store without acquiring a lock or mutating any cloud resource.
+With --format json, it prints a machine-readable status document including
+provenance (source commit, release version, and imported bundle pins),
+running image/site/bundle/host digests, database migration status, and lock
+state. Pass --outputs to also fetch outputs.json from the provisioner.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if format != "text" && format != "json" {
+				return fmt.Errorf("--format %q: want text or json", format)
+			}
+			params, err := parseParams(flags.params)
+			if err != nil {
+				return err
+			}
+			c, err := openDeployContext(cmd, a, flags, args[0], false)
+			if err != nil {
+				return err
+			}
+			defer c.close()
+			result, err := stackdeploy.ReadStatus(cmd.Context(), stackdeploy.StatusOptions{
+				Options:        c.options(cmd, params),
+				IncludeOutputs: includeOutputs,
+			})
+			if err != nil {
+				return err
+			}
+			data, err := json.MarshalIndent(result, "", "  ")
+			if err != nil {
+				return err
+			}
+			data = append(data, '\n')
+			if out != "" {
+				if err := os.WriteFile(out, data, 0o644); err != nil {
+					return fmt.Errorf("writing --out: %w", err)
+				}
+			}
+			w := cmd.OutOrStdout()
+			if format == "json" {
+				_, err = w.Write(data)
+				return err
+			}
+			return writeStatusText(w, result)
+		},
+	}
+	flags.register(cmd, true)
+	cmd.Flags().StringVar(&format, "format", "text", "print the status as text or json")
+	cmd.Flags().StringVar(&out, "out", "", "write the status JSON to this path")
+	cmd.Flags().BoolVar(&includeOutputs, "outputs", false, "also read applied outputs.json from the provisioner")
+	return cmd
+}
+
+func writeStatusText(w io.Writer, r *stackdeploy.StatusResult) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Status of %s (%s / %s, target %s)\n", r.Run, r.Stack, r.Environment, r.Target)
+	if !r.Deployed {
+		b.WriteString("State: not deployed\n")
+	} else {
+		fmt.Fprintf(&b, "State: %s", r.Status)
+		if r.Step != "" {
+			fmt.Fprintf(&b, " (step: %s)", r.Step)
+		}
+		if r.Time != nil {
+			fmt.Fprintf(&b, " at %s", r.Time.Format("2006-01-02T15:04:05Z"))
+		}
+		b.WriteByte('\n')
+		if r.Error != "" {
+			fmt.Fprintf(&b, "Error: %s\n", r.Error)
+		}
+	}
+	if r.Provenance != nil {
+		b.WriteString("\nProvenance:\n")
+		if r.Provenance.Version != "" {
+			fmt.Fprintf(&b, "  version: %s\n", r.Provenance.Version)
+		}
+		if r.Provenance.Commit != "" {
+			fmt.Fprintf(&b, "  commit:  %s\n", r.Provenance.Commit)
+		}
+		if r.Provenance.Repo != "" {
+			fmt.Fprintf(&b, "  repo:    %s\n", r.Provenance.Repo)
+		}
+		for _, alias := range slices.Sorted(maps.Keys(r.Provenance.Imports)) {
+			imp := r.Provenance.Imports[alias]
+			if imp == nil {
+				continue
+			}
+			ref := imp.Tag
+			if ref == "" {
+				ref = imp.Rev
+			}
+			if ref == "" {
+				ref = imp.Digest
+			}
+			fmt.Fprintf(&b, "  import %s: %s (%s)\n", alias, imp.Source, ref)
+		}
+	}
+	if len(r.Images) > 0 {
+		b.WriteString("\nImages:\n")
+		for _, dep := range slices.Sorted(maps.Keys(r.Images)) {
+			fmt.Fprintf(&b, "  %s: %s\n", dep, r.Images[dep])
+		}
+	}
+	if len(r.Sites) > 0 {
+		b.WriteString("\nSites:\n")
+		for _, site := range slices.Sorted(maps.Keys(r.Sites)) {
+			fmt.Fprintf(&b, "  %s: %s\n", site, r.Sites[site])
+		}
+	}
+	if len(r.Bundles) > 0 {
+		b.WriteString("\nBundles:\n")
+		for _, dep := range slices.Sorted(maps.Keys(r.Bundles)) {
+			fmt.Fprintf(&b, "  %s: %s\n", dep, r.Bundles[dep])
+		}
+	}
+	if len(r.Hosts) > 0 {
+		b.WriteString("\nHosts:\n")
+		for _, dep := range slices.Sorted(maps.Keys(r.Hosts)) {
+			fmt.Fprintf(&b, "  %s: %s\n", dep, r.Hosts[dep])
+		}
+	}
+	if len(r.Databases) > 0 {
+		b.WriteString("\nDatabases:\n")
+		for _, db := range slices.Sorted(maps.Keys(r.Databases)) {
+			for _, svc := range slices.Sorted(maps.Keys(r.Databases[db])) {
+				ds := r.Databases[db][svc]
+				if ds == nil {
+					continue
+				}
+				fmt.Fprintf(&b, "  %s/%s (%s): %s", db, svc, ds.Dialect, ds.Hash)
+				if ds.PendingPhase != "" {
+					fmt.Fprintf(&b, " [pending %s %s]", ds.PendingPhase, ds.PendingPlanHash)
+				}
+				b.WriteByte('\n')
+			}
+		}
+	}
+	if r.Lock != nil {
+		fmt.Fprintf(&b, "\nLock: held by %s\n", r.Lock)
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// provenance builds deploy provenance from explicit flags, best-effort git
+// metadata of the repository root, and active imported bundle locks.
+func (c *deployContext) provenance(ctx context.Context, repo, commit, releaseVersion string) *stackdeploy.DeployProvenance {
+	repoRoot := c.project.repositoryRoot()
+	if repo == "" {
+		repo = gitOriginURL(ctx, repoRoot)
+	}
+	if commit == "" {
+		commit = gitHeadSHA(ctx, repoRoot)
+	}
+	impMap := map[string]*stackdeploy.ImportProvenance{}
+	if c.project.imports != nil && len(c.project.imports.resolved) > 0 {
+		for _, alias := range slices.Sorted(maps.Keys(c.project.imports.resolved)) {
+			res := c.project.imports.resolved[alias]
+			if res == nil {
+				continue
+			}
+			entry := &stackdeploy.ImportProvenance{
+				Kind:          res.Lock.Kind,
+				Source:        res.Lock.Source,
+				Tag:           res.Lock.Tag,
+				Rev:           res.Lock.Rev,
+				Digest:        res.Lock.Digest,
+				ContentSHA256: res.Lock.ContentSHA256,
+			}
+			if res.Bundle != nil {
+				if entry.Repo == "" {
+					entry.Repo = res.Bundle.Source.Repo
+				}
+				if entry.Tag == "" {
+					entry.Tag = res.Bundle.Source.Tag
+				}
+				if entry.Rev == "" {
+					entry.Rev = res.Bundle.Source.Rev
+				}
+			}
+			impMap[alias] = entry
+		}
+	} else if lf, err := imports.ReadLockFile(c.project.schemasRoot); err == nil && lf != nil {
+		for _, alias := range slices.Sorted(maps.Keys(lf.Imports)) {
+			le := lf.Imports[alias]
+			impMap[alias] = &stackdeploy.ImportProvenance{
+				Kind:          le.Kind,
+				Source:        le.Source,
+				Tag:           le.Tag,
+				Rev:           le.Rev,
+				Digest:        le.Digest,
+				ContentSHA256: le.ContentSHA256,
+			}
+		}
+	}
+	p := &stackdeploy.DeployProvenance{
+		Repo:    repo,
+		Commit:  commit,
+		Version: releaseVersion,
+		Imports: impMap,
+	}
+	return p.Clone()
+}
+
+func gitOriginURL(ctx context.Context, dir string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func gitHeadSHA(ctx context.Context, dir string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // --- the terminal ---
