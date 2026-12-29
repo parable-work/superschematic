@@ -1172,3 +1172,100 @@ func TestGKEConfigMapsHostAliasesEgressSidecarUserAndKubernetesSecretsMode(t *te
 		t.Fatalf("egress[2] (DNS) = %v", r2)
 	}
 }
+
+func TestGKEWorkloadImageAndResourceNameOverrides(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "billing-worker", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "workers-stack",
+		Deploy: []ir.ServiceRef{api},
+		Expose: []ir.DeployableRef{{Service: &api}},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":         "acme-staging",
+				"region":          "us-east1",
+				"cluster":         "acme-staging-cluster",
+				"namespace":       "acme-apps",
+				"imageRepository": "gcr.io/acme-registry",
+				"gateway": map[string]any{
+					"name":      "acme-gateway",
+					"namespace": "acme-apps",
+				},
+			},
+			Settings: []*ir.DeployableSettings{
+				{
+					Of: ir.DeployableRef{Service: &api},
+					Values: map[string]any{
+						"image":        "gcr.io/acme-registry/shared-api",
+						"resourceName": "acme-apps-billing-worker",
+						"port":         8090,
+						"servicePort":  8090,
+						"hostname":     "billing.staging.acme.example",
+					},
+				},
+				{
+					Of: ir.DeployableRef{Service: &api, Job: "ReconcileSweep"},
+					Values: map[string]any{
+						"image":        "us-east1-docker.pkg.dev/acme-registry/jobs/staging",
+						"resourceName": "acme-reconcile-sweep",
+						"schedule":     "*/15 * * * *",
+					},
+				},
+			},
+		}},
+	}
+	services := []stack.Service{{
+		Name:       "billing-worker",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageGo,
+		Operations: []stack.Operation{{Name: "Billing.ping"}},
+		Jobs:       []ir.Job{{Name: "ReconcileSweep", Schedule: "0 * * * *"}},
+	}}
+
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(Staging): %v", err)
+	}
+
+	// Deployment, Service, ServiceAccount, HTTPRoute, and serviceAddress use resourceName override.
+	dep := env.Resources.Resource("billing-worker.deployment")
+	if dep == nil {
+		t.Fatal("missing billing-worker.deployment")
+	}
+	if got := dep.Properties["metadata"].(map[string]any)["name"]; got != "acme-apps-billing-worker" {
+		t.Fatalf("deployment metadata.name = %v, want acme-apps-billing-worker", got)
+	}
+	c0 := dep.Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if got := c0["image"]; got != "gcr.io/acme-registry/shared-api" {
+		t.Fatalf("deployment container image = %v, want gcr.io/acme-registry/shared-api", got)
+	}
+
+	svc := env.Resources.Resource("billing-worker.service")
+	if got := svc.Properties["metadata"].(map[string]any)["name"]; got != "acme-apps-billing-worker" {
+		t.Fatalf("service metadata.name = %v, want acme-apps-billing-worker", got)
+	}
+	if got := env.Deployable("billing-worker").Address; got != "http://acme-apps-billing-worker.acme-apps.svc.cluster.local:8090" {
+		t.Fatalf("serviceAddress = %v, want acme-apps-billing-worker:8090", got)
+	}
+
+	route := env.Resources.Resource("billing-worker.httproute")
+	routeObj := route.Properties["objs"].([]any)[0].(map[string]any)
+	if got := routeObj["metadata"].(map[string]any)["name"]; got != "acme-apps-billing-worker-route" {
+		t.Fatalf("HTTPRoute name = %v, want acme-apps-billing-worker-route", got)
+	}
+
+	// CronJob uses both image and resourceName overrides.
+	cj := env.Resources.Resource("billing-worker-reconcile-sweep.cronjob")
+	if cj == nil {
+		t.Fatal("missing billing-worker-reconcile-sweep.cronjob")
+	}
+	if got := cj.Properties["metadata"].(map[string]any)["name"]; got != "acme-reconcile-sweep" {
+		t.Fatalf("cronjob metadata.name = %v, want acme-reconcile-sweep", got)
+	}
+	cjC0 := cj.Properties["spec"].(map[string]any)["jobTemplate"].(map[string]any)["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if got := cjC0["image"]; got != "us-east1-docker.pkg.dev/acme-registry/jobs/staging" {
+		t.Fatalf("cronjob container image = %v, want us-east1-docker.pkg.dev/acme-registry/jobs/staging", got)
+	}
+}

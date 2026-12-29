@@ -49,7 +49,11 @@ func kebab(s string) string {
 }
 
 func workloadResourceName(ctx registry.PlatformContext) any {
-	return resname.Suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
+	base := kebab(ctx.Deployable.Name)
+	if override, ok := ctx.Deployable.Settings["resourceName"].(string); ok && override != "" {
+		base = override
+	}
+	return resname.Suffixed(ctx.Environment, base, "-")
 }
 
 func containerPortOf(d ir.ResolvedDeployable) int {
@@ -606,6 +610,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
 	img := v.imageRepository + "/" + kebab(d.Name)
+	if override, ok := d.Settings["image"].(string); ok && override != "" {
+		img = override
+	}
 	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
 		img = d.Prebuilt.Image
 	}
