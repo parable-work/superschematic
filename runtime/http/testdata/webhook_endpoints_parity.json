@@ -3380,6 +3380,24 @@
       }
     },
     {
+      "name": "an older one sent again leaves it where it was: lastSeq never goes back",
+      "at": "2026-08-01T12:00:00Z",
+      "endpoint": {
+        "endpoint": true,
+        "callbackPath": "/tickets",
+        "secret": "whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0",
+        "expiresAt": "9999-12-31T00:00:00Z",
+        "lastSeq": 5
+      },
+      "delivery": {"eventName": "ticket.changed", "cursor": "4", "state": "ready", "attempts": 0},
+      "answer": {"status": 204},
+      "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
+      "want": {
+        "delivery": {"state": "done", "attempts": 1},
+        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5}
+      }
+    },
+    {
       "name": "both secrets sign during a rotation, the new one first",
       "at": "2026-08-01T12:00:00Z",
       "endpoint": {
