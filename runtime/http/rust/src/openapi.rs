@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::mcp::EndpointOptions;
+use crate::mcp::{EndpointOptions, WebhookEndpointHandler};
 use crate::{RateLimits, RouteGate};
 
 /// The `info.version` a served document states when the service sets none,
@@ -57,6 +57,12 @@ pub struct RouterOptions {
     /// the store of its confirmations (D93). A router of an API with it
     /// off reads none of it.
     pub mcp: EndpointOptions,
+    /// What serves the operations of an API's `@webhookEndpointOperations`
+    /// set (#821): `mcp::WebhookEndpoints` over the API's database, which a
+    /// generated server gives it, or a project's own. An API without the
+    /// set reads none of it; one with it answers each of its operations
+    /// with a 500 until it is given one.
+    pub webhook_endpoints: Option<Arc<dyn WebhookEndpointHandler>>,
     /// What holds direct HTTP route calls made by an agent run token to the
     /// run's autonomy policy by each route's `@autonomy` (D158, #622).
     pub route_gate: Option<Arc<dyn RouteGate>>,
@@ -85,6 +91,10 @@ impl fmt::Debug for RouterOptions {
             .field("rate_limits", &self.rate_limits)
             .field("transport", &self.transport)
             .field("mcp", &self.mcp)
+            .field(
+                "webhook_endpoints",
+                &self.webhook_endpoints.as_ref().map(|_| ".."),
+            )
             .field("route_gate", &self.route_gate.as_ref().map(|_| ".."))
             .field("min_client_versions", &self.min_client_versions)
             .field("subscriptions", &self.subscriptions)
@@ -108,8 +118,14 @@ impl PartialEq for RouterOptions {
             (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
             _ => false,
         };
+        let same_endpoints = match (&self.webhook_endpoints, &other.webhook_endpoints) {
+            (None, None) => true,
+            (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+            _ => false,
+        };
         same_gate
             && same_sink
+            && same_endpoints
             && self.serve_openapi == other.serve_openapi
             && self.openapi_version == other.openapi_version
             && self.openapi_base_url == other.openapi_base_url
@@ -132,6 +148,7 @@ impl Default for RouterOptions {
             rate_limits: RateLimits::new(),
             transport: true,
             mcp: EndpointOptions::default(),
+            webhook_endpoints: None,
             route_gate: None,
             min_client_versions: crate::client_version::Minimums::default(),
             subscriptions: crate::subscribe::SubscriptionHub::new(),

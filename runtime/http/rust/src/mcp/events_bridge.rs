@@ -301,7 +301,7 @@ impl McpEventBridge {
     /// database says, cover one the event requires.
     async fn permits(
         &self,
-        host: &RoutedHost<'_, '_>,
+        audience: &impl Audience,
         def: &EventDefinition,
         subscriber: &EventSubscriber,
     ) -> Result<bool, BoxError> {
@@ -316,7 +316,7 @@ impl McpEventBridge {
         let mut held = subscriber.permissions.clone();
         if subscriber.kind.is_empty() || subscriber.kind == "user" {
             let user = RecipientRef::user(subscriber.subject.as_str());
-            if let Some(current) = host.current_permissions(&user).await? {
+            if let Some(current) = audience.current_permissions(&user).await? {
                 held = narrow_task_permissions(&held, &current);
             }
         }
@@ -329,7 +329,8 @@ impl McpEventBridge {
     #[allow(clippy::too_many_arguments)]
     async fn fan_out(
         &self,
-        host: &RoutedHost<'_, '_>,
+        db: Db<'_, PoolTransaction<'_>>,
+        audience: &impl Audience,
         deliveries: &QueueDefinition,
         def: &EventDefinition,
         row: &LogRow,
@@ -338,14 +339,14 @@ impl McpEventBridge {
         tenant: Option<&str>,
     ) -> Result<(), BoxError> {
         for (id, recorded, filter) in
-            live_subscriptions(host.db(), &self.sql, &def.name, now_ms, tenant).await?
+            live_subscriptions(db, &self.sql, &def.name, now_ms, tenant).await?
         {
             let subscriber = EventSubscriber::parse(&recorded);
-            if !self.permits(host, def, &subscriber).await? {
+            if !self.permits(audience, def, &subscriber).await? {
                 continue;
             }
             let reader = recipient_of(&subscriber);
-            if !host
+            if !audience
                 .reads(reader.as_ref(), &row.subject_table, &row.subject_key)
                 .await?
             {
@@ -374,12 +375,100 @@ impl McpEventBridge {
             };
             // A tenant's deliveries queue stamps the delivery with the
             // task's tenant, the occurrence's (#923).
-            host.db()
-                .enqueue(deliveries, &message, Duration::ZERO)
+            db.enqueue(deliveries, &message, Duration::ZERO)
                 .await
                 .map_err(|err| format!("mcp: enqueue a webhook delivery: {err}"))?;
         }
         Ok(())
+    }
+
+    /// Appends the occurrence `row`, whose payload is `data`, through `db`
+    /// in its transaction, in `tenant`, and fans it out to its webhook
+    /// subscriptions among `audience`: nothing when the log has it already.
+    pub(super) async fn occur(
+        &self,
+        db: Db<'_, PoolTransaction<'_>>,
+        audience: &impl Audience,
+        row: LogRow,
+        data: Value,
+        now: u64,
+        tenant: Option<&str>,
+    ) -> Result<(), BoxError> {
+        let append = self.set.append_of(&row.name, now);
+        let (seq, appended) = append_on(db, &self.sql, &row, &append, tenant).await?;
+        if !appended {
+            return Ok(());
+        }
+        let (Some(deliveries), Some(def)) =
+            (self.deliveries.as_ref(), self.set.definition(&row.name))
+        else {
+            return Ok(());
+        };
+        if self.sql.live.is_none()
+            || !def
+                .delivery_modes
+                .iter()
+                .any(|mode| mode == EVENT_DELIVERY_WEBHOOK)
+        {
+            return Ok(());
+        }
+        let row = LogRow { seq, ..row };
+        let occurrence = EventOccurrence {
+            data,
+            ..row.occurrence()
+        };
+        debug_assert_eq!(occurrence.timestamp, rfc3339_ms(row.created_at_ms));
+        self.fan_out(
+            db,
+            audience,
+            deliveries,
+            def,
+            &row,
+            &occurrence,
+            now,
+            tenant,
+        )
+        .await
+    }
+}
+
+/// Who a fan-out reaches, as the database knows them: what a user may do
+/// now, and whether a reader reads a row.
+#[async_trait]
+pub(super) trait Audience: Sync {
+    /// The permissions `user` holds now, or `None` where the database says
+    /// nothing of them.
+    async fn current_permissions(
+        &self,
+        user: &RecipientRef,
+    ) -> Result<Option<Vec<String>>, BoxError>;
+
+    /// Whether `reader`, or the anonymous caller, reads the row `key` of
+    /// `table`.
+    async fn reads(
+        &self,
+        reader: Option<&RecipientRef>,
+        table: &str,
+        key: &str,
+    ) -> Result<bool, BoxError>;
+}
+
+#[async_trait]
+impl Audience for RoutedHost<'_, '_> {
+    async fn current_permissions(
+        &self,
+        user: &RecipientRef,
+    ) -> Result<Option<Vec<String>>, BoxError> {
+        Ok(RoutedHost::current_permissions(self, user).await?)
+    }
+
+    async fn reads(
+        &self,
+        reader: Option<&RecipientRef>,
+        table: &str,
+        key: &str,
+    ) -> Result<bool, BoxError> {
+        Ok(RoutedHost::reads(self, reader, table, key).await?)
     }
 }
 
@@ -454,32 +543,7 @@ impl McpEventBridge {
                 payload: Some(data.to_string()),
                 created_at_ms: at,
             };
-            let append = self.set.append_of(&source.name, now);
-            let (seq, appended) = append_on(host.db(), &self.sql, &row, &append, tenant).await?;
-            if !appended {
-                continue;
-            }
-            let (Some(deliveries), Some(def)) =
-                (self.deliveries.as_ref(), self.set.definition(&source.name))
-            else {
-                continue;
-            };
-            if self.sql.live.is_none()
-                || !def
-                    .delivery_modes
-                    .iter()
-                    .any(|mode| mode == EVENT_DELIVERY_WEBHOOK)
-            {
-                continue;
-            }
-            let row = LogRow { seq, ..row };
-            let occurrence = EventOccurrence {
-                data,
-                ..row.occurrence()
-            };
-            debug_assert_eq!(occurrence.timestamp, rfc3339_ms(at));
-            self.fan_out(host, deliveries, def, &row, &occurrence, now, tenant)
-                .await?;
+            self.occur(host.db(), host, row, data, now, tenant).await?;
         }
         Ok(())
     }

@@ -133,6 +133,33 @@ pub struct McpEventSubscriptionColumns {
     pub updated_at: &'static str,
 }
 
+/// The columns an `@mcpEvents("subscriptions", { endpoints: true })` table
+/// has besides, of the rows that are webhook endpoints registered over REST
+/// (#821).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct McpWebhookEndpointColumns {
+    pub endpoint: &'static str,
+    pub owner: &'static str,
+    pub description: &'static str,
+    pub disabled_at: &'static str,
+    pub disabled_reason: &'static str,
+    pub previous_secret: &'static str,
+    pub previous_secret_until: &'static str,
+}
+
+impl McpWebhookEndpointColumns {
+    /// The columns as the loader names them.
+    pub const DEFAULT: McpWebhookEndpointColumns = McpWebhookEndpointColumns {
+        endpoint: "endpoint",
+        owner: "owner",
+        description: "description",
+        disabled_at: "disabled_at",
+        disabled_reason: "disabled_reason",
+        previous_secret: "previous_secret",
+        previous_secret_until: "previous_secret_until",
+    };
+}
+
 /// An `@mcpEvents("subscriptions")` table: its class, which its sealed
 /// secret is bound to, its SQL name and its columns'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +171,9 @@ pub struct McpEventSubscriptionTable {
     /// subscription belongs to the tenant it was made at, and takes that
     /// tenant's occurrences alone (#1166). `None` for the deployment's.
     pub tenant: Option<&'static str>,
+    /// The columns of the webhook endpoints the table holds beside MCP
+    /// clients' subscriptions (#821); `None` for one that holds none.
+    pub endpoints: Option<McpWebhookEndpointColumns>,
 }
 
 impl McpEventSubscriptionTable {
@@ -164,6 +194,7 @@ impl McpEventSubscriptionTable {
             updated_at: "updated_at",
         },
         tenant: None,
+        endpoints: None,
     };
 }
 
@@ -292,7 +323,7 @@ fn internal(operation: &str, err: impl std::fmt::Display) -> EventError {
     }
 }
 
-fn quote(identifier: &str) -> String {
+pub(super) fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
@@ -361,7 +392,8 @@ pub(super) struct Statements {
     /// callback URL, secret, expires at, last seq, created at, updated
     /// at.
     subscribe: Option<String>,
-    /// A subscription's `callerSubject`: id.
+    /// A subscription's `callerSubject`, but not a webhook endpoint's
+    /// (#821), which ends through its own operations: id.
     subscriber: Option<String>,
     /// Deletes a subscription: id.
     unsubscribe: Option<String>,
@@ -422,8 +454,12 @@ impl Statements {
         });
         let subscriber = subscriptions.map(|s| {
             let sc = &s.columns;
+            let client = s
+                .endpoints
+                .map(|e| format!(" AND NOT {}", q(e.endpoint)))
+                .unwrap_or_default();
             d.bind(format!(
-                "SELECT {} FROM {} WHERE {} = {uuid}{sub_and}",
+                "SELECT {} FROM {} WHERE {} = {uuid}{client}{sub_and}",
                 q(sc.caller_subject),
                 q(s.table),
                 q(sc.id),
@@ -738,8 +774,6 @@ impl SqlEventSet {
         (self.clock)()
     }
 
-    // Read by the deliveries worker, with the http-client feature.
-    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
     /// Whether the set's database is Postgres.
     pub(super) fn on_postgres(&self) -> bool {
         self.db.postgres()
@@ -789,15 +823,45 @@ impl SqlEventSet {
         &self.match_filter
     }
 
-    // Read by the deliveries worker, with the http-client feature.
-    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
+    /// Whether the set's authorizer lets `caller` see an event at all.
+    pub(super) fn offers(&self, caller: &str, def: &EventDefinition) -> bool {
+        (self.authorize)(caller, def)
+    }
+
+    /// The definitions, in the API's order.
+    pub(super) fn definitions(&self) -> impl Iterator<Item = &EventDefinition> {
+        self.order.iter().filter_map(|name| self.defs.get(name))
+    }
+
+    /// The log's table.
+    pub(super) fn log_table(&self) -> &McpEventLogTable {
+        &self.log
+    }
+
+    /// The policy a callback URL is checked against.
+    pub(super) fn target_policy(&self) -> &WebhookPolicy {
+        &self.webhook_policy
+    }
+
+    /// A connection of the set's database, whose transactions run on
+    /// either dialect.
+    pub(super) async fn client(&self) -> Result<crate::orm::store::StoreClient, crate::orm::Error> {
+        use crate::orm::store::StoreClient;
+        match &self.db {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pool) => pool.get().await.map(StoreClient::Postgres).map_err(|err| {
+                crate::orm::Error::Database(format!("the database is unreachable: {err}"))
+            }),
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(file) => Ok(StoreClient::Sqlite(Arc::clone(file))),
+        }
+    }
+
     /// The subscriptions' table, when the set keeps them.
     pub(super) fn subscriptions_table(&self) -> Option<&McpEventSubscriptionTable> {
         self.subscriptions.as_ref()
     }
 
-    // Read by the deliveries worker, with the http-client feature.
-    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
     /// The database's field keys, which seal and open a subscription's
     /// secret.
     pub(super) fn field_keys(&self) -> Option<&Arc<dyn FieldKeys>> {
@@ -812,7 +876,7 @@ impl SqlEventSet {
     ) -> Result<&EventDefinition, EventError> {
         let unknown = || EventError::invalid_params(format!("Unknown event: {name:?}"));
         let def = self.defs.get(name).ok_or_else(unknown)?;
-        if !(self.authorize)(caller, def) {
+        if !self.offers(caller, def) {
             return Err(unknown());
         }
         if !def.delivery_modes.iter().any(|m| m == mode) {
@@ -1037,10 +1101,8 @@ impl EventSet for SqlEventSet {
 
     async fn list(&self, caller: &str) -> Result<Vec<EventDefinition>, EventError> {
         Ok(self
-            .order
-            .iter()
-            .filter_map(|name| self.defs.get(name))
-            .filter(|def| (self.authorize)(caller, def))
+            .definitions()
+            .filter(|def| self.offers(caller, def))
             .cloned()
             .collect())
     }
