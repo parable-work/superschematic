@@ -138,6 +138,29 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 }
 
 func validateCompositeValue(schema *ir.Schema, externalEnums map[string]*ir.EnumDef, ref ir.TypeRef, value any, path string) error {
+	if ref.IsMap {
+		members, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s must be an object", path)
+		}
+		// The value of Record<string, T[]> is T[].
+		memberRef := ref
+		memberRef.IsMap = false
+		for _, key := range slices.Sorted(maps.Keys(members)) {
+			member, at := members[key], fmt.Sprintf("%s[%q]", path, key)
+			if schema.Scalars[ref.Name].IsAnyJSON() {
+				// Null is a value inside a map, as in a validator.
+				if _, isList := member.([]any); ref.IsArray && !isList {
+					return fmt.Errorf("%s must be an array", at)
+				}
+				continue
+			}
+			if err := validateCompositeValue(schema, externalEnums, memberRef, member, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if ref.IsArray {
 		items, ok := value.([]any)
 		if !ok {
@@ -177,6 +200,15 @@ func validateCompositeValue(schema *ir.Schema, externalEnums map[string]*ir.Enum
 	}
 
 	if scalar, ok := schema.Scalars[ref.Name]; ok {
+		// The catalog gives a scalar that holds any JSON value the string
+		// primitive. Null is a missing value of a field and of a list's element,
+		// as in a validator.
+		if scalar.IsAnyJSON() {
+			if value == nil {
+				return fmt.Errorf("%s must not be null", path)
+			}
+			return nil
+		}
 		return validateCompositeScalar(scalar, value, path)
 	}
 	if enum, ok := schema.Enums[ref.Name]; ok {
@@ -417,6 +449,28 @@ var decimalDefaultPattern = regexp.MustCompile(`^[+-]?([0-9]+)(?:\.([0-9]+))?$`)
 // pattern, range, decimal-digit and dimension rules apply to every innermost
 // element, as every validator applies them (D12, amended; D84).
 func validateCompositeFieldConstraints(rules ir.ValueRules, ref ir.TypeRef, value any, path string) error {
+	if ref.IsMap {
+		// The list bounds hold the number of a map's entries, and the value
+		// rules each of its values.
+		members, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		if rules.ValidateListMin != nil && len(members) < *rules.ValidateListMin {
+			return fmt.Errorf("%s must contain at least %d entries", path, *rules.ValidateListMin)
+		}
+		if rules.ValidateListMax != nil && len(members) > *rules.ValidateListMax {
+			return fmt.Errorf("%s must contain at most %d entries", path, *rules.ValidateListMax)
+		}
+		memberRef := ref
+		memberRef.IsMap = false
+		for _, key := range slices.Sorted(maps.Keys(members)) {
+			if err := validateCompositeFieldConstraints(rules.Element(), memberRef, members[key], fmt.Sprintf("%s[%q]", path, key)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if ref.IsArray {
 		items, ok := value.([]any)
 		if !ok {

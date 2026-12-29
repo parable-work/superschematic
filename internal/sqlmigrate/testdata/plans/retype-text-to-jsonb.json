@@ -1,7 +1,8 @@
 {
   "dialect": "postgres",
+  "expanded": "7628bb4c13f4fda1ab018a07d133c295fa118edd4698cdeea0eaa8f66e0fc208",
   "from": "cda5125c7b04237066c7fd13f0a2c0c8670c07d7f87da94e782ea5a5c076140f",
-  "hash": "4157e4e0e966bd4580144855e9a58f9c1acd6f9012ba5e38cd455740e273d24d",
+  "hash": "d4b84abdd34c6335e7708222a5a820a4c5f3d59f47b0bc5cf67d47934cc9293a",
   "service": "shop-db",
   "steps": [
     {
@@ -33,9 +34,43 @@
       ],
       "subject": "table/order/column/ship_to",
       "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (jsonb_typeof(ship_to) = 'object') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_ship_to of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_ship_to'; END IF; END $$",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_ship_to CHECK (jsonb_typeof(ship_to) = 'object') NOT VALID"
+      ],
+      "subject": "table/order/constraint/ck_order_ship_to",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order/constraint/ck_order_ship_to",
+          "reason": "Order.shipTo gets a CHECK in the database: validating ck_order_ship_to fails when a row of order holds anything but a JSON object.",
+          "subject": "table/order/constraint/ck_order_ship_to"
+        }
+      ],
+      "index": 3,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_ship_to",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (jsonb_typeof(ship_to) = 'object') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_ship_to of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_ship_to'; END IF; END $$",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_ship_to CHECK (jsonb_typeof(ship_to) = 'object') NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_ship_to; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_ship_to; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_ship_to of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_ship_to'; END $$"
+      ],
+      "subject": "table/order/constraint/ck_order_ship_to",
+      "transactional": false
     }
   ],
-  "to": "7628bb4c13f4fda1ab018a07d133c295fa118edd4698cdeea0eaa8f66e0fc208",
+  "to": "37976433f846cd1a067f02cdb8479dec1da6d795628ecfe7a7393a06c20616b6",
   "toModel": null,
   "version": 1
 }

@@ -1,0 +1,347 @@
+{
+  "dialect": "postgres",
+  "extensions": [
+    "pgcrypto"
+  ],
+  "service": "fixture-json-kinds-db",
+  "tables": [
+    {
+      "checks": [
+        {
+          "column": "signs",
+          "json": "object",
+          "name": "ck_depot_signs"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Depot.id",
+          "type": "UUID"
+        },
+        {
+          "name": "signs",
+          "origin": "Depot.signs",
+          "type": "JSONB"
+        },
+        {
+          "default": "'{}'",
+          "name": "changes",
+          "origin": "Depot.changes",
+          "type": "JSONB[]"
+        }
+      ],
+      "comment": "A depot, whose signs are a scalar that is an object, and whose changes are a\nnative array of JSON values, which is no JSON list.",
+      "kind": "entity",
+      "name": "depot",
+      "origin": "Depot",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "depot_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "address",
+          "json": "object",
+          "name": "ck_parcel_address"
+        },
+        {
+          "column": "former",
+          "json": "object",
+          "name": "ck_parcel_former"
+        },
+        {
+          "column": "grid",
+          "json": "array",
+          "name": "ck_parcel_grid"
+        },
+        {
+          "column": "labels",
+          "json": "object",
+          "name": "ck_parcel_labels"
+        },
+        {
+          "column": "limits",
+          "json": "object",
+          "name": "ck_parcel_limits"
+        },
+        {
+          "column": "marks",
+          "json": "array",
+          "name": "ck_parcel_marks"
+        },
+        {
+          "column": "notes",
+          "json": "object",
+          "name": "ck_parcel_notes"
+        },
+        {
+          "column": "rules",
+          "json": "array",
+          "name": "ck_parcel_rules"
+        },
+        {
+          "column": "seen",
+          "json": "array",
+          "name": "ck_parcel_seen"
+        },
+        {
+          "column": "steps",
+          "json": "array",
+          "listMax": 3,
+          "listMin": 1,
+          "name": "ck_parcel_steps"
+        },
+        {
+          "column": "stops",
+          "json": "array",
+          "name": "ck_parcel_stops"
+        },
+        {
+          "column": "tags",
+          "json": "array",
+          "name": "ck_parcel_tags"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Parcel.id",
+          "type": "UUID"
+        },
+        {
+          "name": "tags",
+          "origin": "Parcel.tags",
+          "type": "JSONB"
+        },
+        {
+          "name": "stops",
+          "origin": "Parcel.stops",
+          "type": "JSONB"
+        },
+        {
+          "name": "grid",
+          "origin": "Parcel.grid",
+          "type": "JSONB"
+        },
+        {
+          "name": "marks",
+          "nullable": true,
+          "origin": "Parcel.marks",
+          "type": "JSONB"
+        },
+        {
+          "name": "steps",
+          "origin": "Parcel.steps",
+          "type": "JSONB"
+        },
+        {
+          "name": "labels",
+          "origin": "Parcel.labels",
+          "type": "JSONB"
+        },
+        {
+          "name": "address",
+          "origin": "Parcel.address",
+          "type": "JSONB"
+        },
+        {
+          "name": "former",
+          "nullable": true,
+          "origin": "Parcel.former",
+          "type": "JSONB"
+        },
+        {
+          "name": "notes",
+          "nullable": true,
+          "origin": "Parcel.notes",
+          "type": "JSONB"
+        },
+        {
+          "name": "payload",
+          "origin": "Parcel.payload",
+          "type": "JSONB"
+        },
+        {
+          "name": "extra",
+          "nullable": true,
+          "origin": "Parcel.extra",
+          "type": "JSONB"
+        },
+        {
+          "default": "'[\"weigh\",\"seal\"]'::jsonb",
+          "name": "rules",
+          "origin": "Parcel.rules",
+          "type": "JSONB"
+        },
+        {
+          "default": "'{\"height\":3,\"weight\":20}'::jsonb",
+          "name": "limits",
+          "origin": "Parcel.limits",
+          "type": "JSONB"
+        },
+        {
+          "default": "'[]'::jsonb",
+          "name": "seen",
+          "origin": "Parcel.seen",
+          "type": "JSONB"
+        }
+      ],
+      "comment": "A parcel on its way: lists, objects, values of any kind, and defaults that\nthe columns hold too.",
+      "kind": "entity",
+      "name": "parcel",
+      "origin": "Parcel",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "parcel_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "labels",
+          "json": "object",
+          "name": "ck_parcel_left_queue_labels"
+        },
+        {
+          "column": "rules",
+          "json": "array",
+          "name": "ck_parcel_left_queue_rules"
+        },
+        {
+          "column": "signs",
+          "json": "object",
+          "name": "ck_parcel_left_queue_signs"
+        },
+        {
+          "column": "stops",
+          "json": "array",
+          "name": "ck_parcel_left_queue_stops"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "type": "UUID"
+        },
+        {
+          "name": "parcel_id",
+          "origin": "ParcelLeft.parcelId",
+          "type": "UUID"
+        },
+        {
+          "name": "stops",
+          "origin": "ParcelLeft.stops",
+          "type": "JSONB"
+        },
+        {
+          "name": "labels",
+          "origin": "ParcelLeft.labels",
+          "type": "JSONB"
+        },
+        {
+          "name": "signs",
+          "origin": "ParcelLeft.signs",
+          "type": "JSONB"
+        },
+        {
+          "default": "'[\"sign\"]'::jsonb",
+          "name": "rules",
+          "origin": "ParcelLeft.rules",
+          "type": "JSONB"
+        },
+        {
+          "default": "'ready'",
+          "name": "state",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "attempts",
+          "type": "INTEGER"
+        },
+        {
+          "default": "CURRENT_TIMESTAMP",
+          "name": "due_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "claim_expires_at",
+          "nullable": true,
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "claim_token",
+          "nullable": true,
+          "type": "UUID"
+        },
+        {
+          "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "default": "CURRENT_TIMESTAMP",
+          "name": "created_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "default": "CURRENT_TIMESTAMP",
+          "name": "updated_at",
+          "type": "TIMESTAMPTZ"
+        }
+      ],
+      "comment": "Sent when a parcel leaves, with what its driver reads.",
+      "indexes": [
+        {
+          "columns": [
+            "claim_expires_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_parcel_left_queue_claim_expires_at",
+          "where": "state = 'claimed'"
+        },
+        {
+          "columns": [
+            "due_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_parcel_left_queue_due_at",
+          "where": "state = 'ready'"
+        },
+        {
+          "columns": [
+            "updated_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_parcel_left_queue_updated_at",
+          "where": "state = 'done'"
+        }
+      ],
+      "kind": "entity",
+      "name": "parcel_left_queue",
+      "origin": "ParcelLeft",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "parcel_left_queue_pkey"
+      }
+    }
+  ],
+  "version": 1
+}

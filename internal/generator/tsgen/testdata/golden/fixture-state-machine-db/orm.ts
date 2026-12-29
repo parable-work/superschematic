@@ -133,7 +133,7 @@ export const ticketTable: TableDefinition = {
     { name: "review", column: "review", field: "review", qualified: "ticket.review", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "escalation", column: "escalation", field: "escalation", qualified: "ticket.escalation", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
     { name: "accountStatus", column: "account_status", field: "accountStatus", qualified: "ticket.account_status", required: true, default: "active", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"] },
-    { name: "signOff", column: "sign_off", field: "signOff", qualified: "ticket.sign_off", json: true },
+    { name: "signOff", column: "sign_off", field: "signOff", qualified: "ticket.sign_off", json: true, jsonKind: "object" },
     { name: "updatedAt", column: "updated_at", field: "updatedAt", qualified: "ticket.updated_at", timestamp: true, required: true, audit: "updatedAt", filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
   ],
   statements: {

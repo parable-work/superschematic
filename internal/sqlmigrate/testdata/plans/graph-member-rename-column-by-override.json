@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "49888f02ffb81c5217753ac9e29e00a5fbf03621c8566b97dadb9daac1b46601",
-  "hash": "711fe23a7a0e51b65788bfafe6e2318434450640b65c3b1983d10315bc7f6edc",
+  "from": "b09af077de7d121d44a7dfcb6e182768b9a459249e4f5b7f3b015bbfb44cbe05",
+  "hash": "6b9a8095dd453826eb402b8bfbd441cfd9f9dffbd3ab9e5fad9c9531064e2654",
   "service": "fixture-version-graph-db",
   "steps": [
     {
@@ -109,7 +109,7 @@
       "transactional": true
     }
   ],
-  "to": "ac0e4cc7f8318e22b00b87a683429e7b35f672ee27d71e691658258245037ba6",
+  "to": "4b98137639ccdf5e76e8cf886b9208175d7a31eca6a89bf4c68e8d0b76403221",
   "toModel": null,
   "version": 1
 }

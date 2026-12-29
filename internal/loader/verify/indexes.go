@@ -366,7 +366,7 @@ func (t *tableIndexes) value(column string) sqlutil.IndexValue {
 	if enum == nil {
 		enum = t.in.ExternalEnums[fd.TypeRef.Name]
 	}
-	check, _ := sqlutil.ColumnCheck(fd, column, typ, enum, t.schema.Scalars[fd.TypeRef.Name])
+	check, _ := sqlutil.ColumnCheck(fd, column, typ, enum, t.schema.Scalars[fd.TypeRef.Name], "")
 	return sqlutil.IndexValueOf(typ, check.In, check.MaxLength, !own.Required)
 }
 

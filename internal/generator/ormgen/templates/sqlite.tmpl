@@ -522,6 +522,13 @@ type sqliteColumn struct {
 	// default a required enum takes when unset.
 	key, auto, zeroUnset bool
 	enumDefault         string
+{{- if .HasSQLiteEmpties }}
+	// empty is the JSON of an empty list or map, [] or {}, for a column that
+	// holds that kind of JSON alone, which stores a nil one so; required is
+	// one that a create stores so when it is unset.
+	empty    string
+	required bool
+{{- end }}
 	// references is the table a to-one relation's column points at, and
 	// probe the read of whether a row of it holds a key.
 	references, probe string
@@ -989,7 +996,14 @@ func (t *sqliteTable) cellsOf(record sqliteRecord) ([]string, []any, error) {
 			raw, set = json.RawMessage(strconv.Quote(c.enumDefault)), true
 		}
 		if !set || sqliteIsNull(raw) {
+{{- if .HasSQLiteEmpties }}
+			if c.empty == "" || !c.required {
+				continue
+			}
+			raw = json.RawMessage(c.empty)
+{{- else }}
 			continue
+{{- end }}
 		}
 		if (c.zeroUnset && sqliteZeroTime(raw)) || ((c.key || c.relationKey != "") && c.uuid && sqliteZeroUUID(raw)) {
 			continue
@@ -1049,6 +1063,11 @@ func (t *sqliteTable) arg(value any, column int) (any, error) {
 		bare.relationKey = ""
 		c = &bare
 	}
+{{- if .HasSQLiteEmpties }}
+	if c.empty != "" && sqliteIsNull(raw) {
+		raw = json.RawMessage(c.empty)
+	}
+{{- end }}
 	v, err := sqliteCellOf(raw, c)
 	if err != nil {
 		return nil, fmt.Errorf("%s.%s: %w", t.typeName, c.member, err)

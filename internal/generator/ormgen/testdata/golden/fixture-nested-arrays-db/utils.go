@@ -297,12 +297,12 @@ func marshalJSONFieldValue(value any) (any, error) {
 }
 
 // marshalArrayOfArraysFieldValue converts an array of arrays (T[][]) into
-// the form pgx sends to its JSONB column. A nil outer list is JSON null, as
-// every other nil JSON field value is. A nil inner list is written as [],
-// because inner lists are never null.
+// the form pgx sends to its JSONB column, which holds no JSON null: a nil
+// outer list is written as []. So is a nil inner list, because inner lists
+// are never null.
 func marshalArrayOfArraysFieldValue[T any](value [][]T) (any, error) {
 	if value == nil {
-		return marshalJSONFieldValue(value)
+		return []byte("[]"), nil
 	}
 	lists := make([][]T, len(value))
 	for i, list := range value {

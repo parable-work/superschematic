@@ -603,6 +603,24 @@ enum's members and `Validate`'s bounds are its column's `CHECK`
 
 An enum's values are a wire contract beyond its check (#647). The model
 records each enum the service uses, with its values and where it is used:
+A database whose plan was made before its JSON columns were held to a kind
+([JSON columns](/superschematic/guides/database-tables/#json-columns)) gets
+a check on each list and map, without a change of the schema. The generated
+code of earlier versions wrote JSON's `null` for a required list or map
+without a value, which the check refuses. So the hazard names it, with the
+statement that repairs those rows:
+
+```sql
+UPDATE parcel SET tags = '[]' WHERE tags = 'null';
+```
+
+An object that has members its type requires needs them there, in place of
+`{}`.
+
+The plan does not run it: a `@versioned` table records every write, and a
+`@fenced` field counts them, so the write is yours to make. Run it before
+`contract`, when no server of the previous version is left.
+
 a column, a JSON or list payload, a queue message, a `@versioned` or a
 version graph's content, a declared query's params or row, a projection.
 A change of its values is a step with no SQL, subject `enum/<Name>`, that

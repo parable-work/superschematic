@@ -335,8 +335,9 @@ type ForeignKey struct {
 }
 
 // Check is a CHECK constraint over one column (D83): the values an enum
-// column holds, the bounds and pattern of a scalar or Validate rule, or a
-// 1D list's length and enum-element rules, ANDed. The dialect renders its
+// column holds, the bounds and pattern of a scalar or Validate rule, a 1D
+// list's length and enum-element rules, or the kind of JSON the column's
+// type says, ANDed. The dialect renders its
 // predicate (sqlutil.Check.Expression / SQLiteExpression).
 type Check struct {
 	Name   string `json:"name"`
@@ -358,6 +359,11 @@ type Check struct {
 	// ListMin and ListMax bound a 1D list column's element count.
 	ListMin *int `json:"listMin,omitempty"`
 	ListMax *int `json:"listMax,omitempty"`
+	// JSON is the one kind of JSON value a JSON column holds, "array" or
+	// "object". The models of earlier versions hold none.
+	JSON sqlutil.JSONKind `json:"json,omitempty"`
+	// JSONAsText says that the column is of Postgres's type JSON, not JSONB.
+	JSONAsText bool `json:"jsonAsText,omitempty"`
 	// Variant holds a variant field's JSON column to the member its
 	// sibling column names (D149), which each dialect renders its own way.
 	Variant *sqlutil.VariantCheck `json:"variant,omitempty"`
@@ -380,7 +386,7 @@ func (c *Check) spec() sqlutil.Check {
 	return sqlutil.Check{
 		Column: c.Column, In: c.In, ElementsIn: c.ElementsIn,
 		Min: c.Min, Max: c.Max, MinLength: c.MinLength, MaxLength: c.MaxLength,
-		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, Variant: c.Variant, Row: c.Row,
+		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, JSON: c.JSON, JSONAsText: c.JSONAsText, Variant: c.Variant, Row: c.Row,
 	}
 }
 
@@ -392,7 +398,7 @@ func sameRule(a, b *Check) bool {
 	return slices.Equal(a.In, b.In) && slices.Equal(a.ElementsIn, b.ElementsIn) &&
 		eqF(a.Min, b.Min) && eqF(a.Max, b.Max) &&
 		eqI(a.MinLength, b.MinLength) && eqI(a.MaxLength, b.MaxLength) &&
-		a.Pattern == b.Pattern &&
+		a.Pattern == b.Pattern && a.JSON == b.JSON && a.JSONAsText == b.JSONAsText &&
 		eqI(a.ListMin, b.ListMin) && eqI(a.ListMax, b.ListMax) &&
 		reflect.DeepEqual(a.Variant, b.Variant) && sameRowCheck(a.Row, b.Row)
 }

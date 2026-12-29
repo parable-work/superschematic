@@ -74,8 +74,8 @@ func scalarColumn(field *ir.FieldDef, columnType string) bool {
 //   - an optional field: its column defaults to NULL, which the ORMs write
 //     for a value left unset, and the Go ORM leaves an optional zero out of
 //     an insert;
-//   - a key, a list, a map, a JSON value of a declared type or an
-//     Encrypted<T> field;
+//   - a key, a native list, one JSON value of a class or an Encrypted<T>
+//     field;
 //   - a column whose type is not text, a boolean or a number, such as a
 //     UUID, a time or a duration, whose stored form is not the form V is
 //     written in.
@@ -87,9 +87,20 @@ func scalarColumn(field *ir.FieldDef, columnType string) bool {
 // a canonical hyphenated UUID literal. anyJSON says the field's type is a
 // scalar that holds any JSON value (ir.ScalarDef.IsAnyJSON): a single
 // required one's V is JSON text, and its JSONB column's DEFAULT the value
-// it parses to, '[]'::jsonb (#1055).
-func ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool) (string, bool) {
+// it parses to, '[]'::jsonb (#1055). A list or a map that a JSON column holds
+// (kind, JSONKindOf) has its default the same way, its keys sorted.
+func ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool, kind JSONKind) (string, bool) {
 	isSetDefaultRel := field.Relation != nil && field.Relation.OnDelete == "SET DEFAULT"
+	if kind != "" && (field.TypeRef.IsArray || field.TypeRef.IsMap) {
+		if field.Default == nil || !field.Required {
+			return "", false
+		}
+		value, err := JSONKindDefault(*field.Default, kind, field.ValidateListMin, field.ValidateListMax)
+		if err != nil {
+			return "", false
+		}
+		return QuoteLiteral(value) + jsonCast(columnType), true
+	}
 	if anyJSON && field.Default != nil && field.Required && !field.Key && !field.EncryptedAtRest &&
 		!field.TypeRef.IsArray && !field.TypeRef.IsMap {
 		if cast := jsonCast(columnType); cast != "" {
@@ -196,9 +207,9 @@ func isListColumn(field *ir.FieldDef, columnType string) bool {
 
 // Check is the CHECK constraint a field gives its column (D83): the values
 // its enum allows, the bounds and pattern of its Validate rules and scalar,
-// or a 1D list's length and enum-element rules. A field has at most one; its
-// rules are ANDed. NULL passes every check, so a nullable column stays
-// nullable.
+// a 1D list's length and enum-element rules, or the kind of JSON its type
+// says. A field has at most one; its rules are ANDed. NULL passes every
+// check, so a nullable column stays nullable.
 type Check struct {
 	// Column is the column's name.
 	Column string
@@ -220,8 +231,13 @@ type Check struct {
 	// omitted on SQLite, which has no built-in REGEXP function).
 	Pattern string
 	// ListMin and ListMax bound a 1D list column's element count (Validate
-	// listMin and listMax).
+	// listMin and listMax), a JSON list's too.
 	ListMin, ListMax *int
+	// JSON is the one kind of JSON value a JSON column holds (JSONKindOf).
+	// JSON's null is another, which the check refuses. JSONAsText is a column
+	// of Postgres's type JSON, which keeps the text, and none of JSONB.
+	JSON       JSONKind
+	JSONAsText bool
 	// Variant holds a variant field's JSON column to the member its sibling
 	// column names (D149); its predicate differs by dialect.
 	Variant *VariantCheck
@@ -235,11 +251,19 @@ type Check struct {
 // enum, nil when its type is none), a scalar number column's bounds
 // (Validate intersected with scalar.Minimum/Maximum), a scalar text
 // column's length bounds and Postgres-safe pattern (Validate intersected
-// with scalar.MinLength/MaxLength and scalar.Pattern), or a 1D non-JSONB
-// list column's listMin/listMax and enum-element membership. ok is false
-// when the column has none: a nested list, a map, a JSONB value, an
+// with scalar.MinLength/MaxLength and scalar.Pattern), a 1D non-JSONB
+// list column's listMin/listMax and enum-element membership, or the kind of
+// JSON a JSON column holds (kind, JSONKindOf) with a list's listMin/listMax.
+// ok is false when the column has none: a column of any JSON value, an
 // Encrypted<T> field, or a column with no expressible rules.
-func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef, scalar *ir.ScalarDef) (Check, bool) {
+func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef, scalar *ir.ScalarDef, kind JSONKind) (Check, bool) {
+	if kind != "" {
+		c := Check{Column: column, JSON: kind, JSONAsText: jsonCast(columnType) == "::json"}
+		if field.TypeRef.IsArray && !field.TypeRef.IsMap {
+			c.ListMin, c.ListMax = copyIntPtr(field.ValidateListMin), copyIntPtr(field.ValidateListMax)
+		}
+		return c, true
+	}
 	if isListColumn(field, columnType) {
 		c := Check{
 			Column:  column,
@@ -630,8 +654,9 @@ func EnumValues(enum *ir.EnumDef) []string {
 // Expression renders the check's predicate for Postgres, without CHECK and
 // its parentheses, with the column quoted by quote: `status IN ('a', 'b')`,
 // `rating >= 1 AND rating <= 5`, `length(title) <= 100`, `code ~ '^[a-z]+$'`,
-// `cardinality(tags) >= 1 AND tags <@ ARRAY['a', 'b']::text[]`. length()
-// counts characters in Postgres and SQLite alike.
+// `cardinality(tags) >= 1 AND tags <@ ARRAY['a', 'b']::text[]`,
+// `jsonb_typeof(steps) = 'array'`. length() counts characters in Postgres
+// and SQLite alike.
 func (c Check) Expression(quote func(string) string) string {
 	if c.Variant != nil {
 		return c.Variant.expression(postgresVariant, c.Column, quote)
@@ -640,6 +665,9 @@ func (c Check) Expression(quote func(string) string) string {
 		return c.Row.expression(postgresRowCheck, quote)
 	}
 	col := quote(c.Column)
+	if c.JSON != "" {
+		return jsonKindCheck(col, c)
+	}
 	if len(c.In) > 0 {
 		values := make([]string, len(c.In))
 		for i, v := range c.In {
@@ -693,6 +721,9 @@ func (c Check) SQLiteExpression(quote func(string) string) string {
 		return c.Row.expression(sqliteRowCheck, quote)
 	}
 	col := quote(c.Column)
+	if c.JSON != "" {
+		return sqliteJSONKindCheck(col, c.JSON, c.ListMin, c.ListMax)
+	}
 	if len(c.In) > 0 {
 		values := make([]string, len(c.In))
 		for i, v := range c.In {

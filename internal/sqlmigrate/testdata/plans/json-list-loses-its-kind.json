@@ -1,0 +1,21 @@
+{
+  "dialect": "postgres",
+  "from": "7d70c86b8c4dc4c095bb9d20fe95ca9c0d56a8348e30d99aa70c5a64153b1e11",
+  "hash": "a3ddfbb1c43db4900c30a61ec4df2850556e97fce71dce8a86a9aa4daf68be34",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_extras"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": true
+    }
+  ],
+  "to": "2502619fedfcf45c3363136ca52185f023cb88de9fc18b2389f414bf62302a3a",
+  "toModel": null,
+  "version": 1
+}

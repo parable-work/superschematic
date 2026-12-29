@@ -137,7 +137,7 @@ func TestReadDatabaseRoundTrip(t *testing.T) {
 	// a @fenced counter's triggers (D119), a variant field's check (D149)
 	// and a table's @check declarations.
 	for _, name := range []string{
-		"shop-db", "types-db", "fixture-ddl-db", "fixture-index-keys-db", "fixture-ledger-db", "fixture-optimistic-db", "fixture-queue-db",
+		"shop-db", "types-db", "fixture-ddl-db", "fixture-index-keys-db", "fixture-json-kinds-db", "fixture-ledger-db", "fixture-optimistic-db", "fixture-queue-db",
 		"fixture-user-model-db", "fixture-users-db", "fixture-list-defaults-db", "fixture-nested-arrays-db",
 		"fixture-tracker-db", "fixture-vault-db", "fixture-state-machine-db", "fixture-fenced-db",
 		"fixture-variant-field-db", "fixture-checks-db",

@@ -261,7 +261,8 @@ type ColumnClass struct {
 	JSONLike          bool
 
 	// JSON is a value the column holds as JSONB: a @jsonField field or
-	// type, a map, a list of lists, or a single Generic.JSON.
+	// type, a map, a list of lists, or a single scalar that is JSON
+	// (Generic.JSON, Generic.StringMap).
 	JSON bool
 	// List is a list the column holds as a native Postgres array.
 	List bool
@@ -307,6 +308,8 @@ func ClassifyColumn(f *ir.FieldDef, schema *ir.Schema, scalar ScalarClass, isSca
 	jsonPayload := target != nil && target.JsonField
 	explicitJSONNull := isScalar && ref.Name == "Generic.JSON" && !ref.IsArray && !ref.IsMap
 	stored := isScalar && !ref.IsMap && !f.JsonField && !ref.IsArrayOfArrays
+	// One value of a scalar that is an object or a list (Generic.StringMap).
+	structured := stored && !ref.IsArray && traits.StructuredJSON != "" && jsonCast(scalar.SQLType) != ""
 	class := ColumnClass{
 		UUIDLike:          traits.IsUUIDLike,
 		DateTimeLike:      traits.IsDateTimeLike,
@@ -317,7 +320,7 @@ func ClassifyColumn(f *ir.FieldDef, schema *ir.Schema, scalar ScalarClass, isSca
 		FloatLike:         traits.IsFloatLike || ref.Name == codegen.PrimitiveNumber,
 		BoolLike:          traits.IsBooleanLike || ref.Name == codegen.PrimitiveBoolean,
 		JSONLike:          traits.IsJSONLike || traits.IsObjectLike || ref.IsMap,
-		JSON:              f.JsonField || ref.IsMap || ref.IsArrayOfArrays || jsonPayload || explicitJSONNull || isUnion,
+		JSON:              f.JsonField || ref.IsMap || ref.IsArrayOfArrays || jsonPayload || explicitJSONNull || structured || isUnion,
 		Point:             stored && strings.EqualFold(scalar.SQLType, "POINT"),
 		Interval:          stored && strings.EqualFold(scalar.SQLType, "INTERVAL"),
 		Vector:            stored && ref.Name == ir.VectorScalarName && f.ValidateDimensions != nil,
@@ -740,6 +743,10 @@ type ColumnModel struct {
 	// for a list of lists, a map and a @jsonField value (D83), a list its
 	// element's type with []. Empty for a column the generator adds.
 	Type string
+	// JSONKind is the one kind of JSON value the column holds, "" for a
+	// column of no or of any JSON value (JSONKindOf). JSON's null is no value
+	// of a column that has one.
+	JSONKind JSONKind
 	// Filter is the kind of the column's filter: FilterNone for a column
 	// the filter holds no condition on, deletedBy among them.
 	Filter FilterKind
@@ -1463,6 +1470,7 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 			Class:         class,
 			Type:          ColumnType(schema, f, sqlTypes),
 		}
+		c.JSONKind = JSONKindOf(f, c.Type, scalar.Traits.StructuredJSON, isScalar, class.Enum || class.Union)
 		if AuditField(f.Name) {
 			c.Audit = f.Name
 		}

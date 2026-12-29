@@ -288,6 +288,13 @@ func checkedSeedValue(col *Column, c *Check, dialect seeds) (string, bool) {
 	if c == nil {
 		return "", false
 	}
+	if c.JSON != "" {
+		text := c.JSON.Empty()
+		if c.ListMin != nil && *c.ListMin > 0 {
+			text = "[1" + strings.Repeat(", 1", *c.ListMin-1) + "]"
+		}
+		return dialect.checked(col, text, false), true
+	}
 	if c.ListMin != nil || c.ListMax != nil || len(c.ElementsIn) > 0 {
 		count := 0
 		if c.ListMin != nil && *c.ListMin > 0 {
@@ -453,7 +460,12 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 			if !ok || newCol == nil || newCol.Type != col.Type || newCol.Element != col.Element {
 				continue
 			}
-			conds = append(conds, fmt.Sprintf("%s %s %s", q(newCol.Name), dialect.same, v))
+			column := q(newCol.Name)
+			if col.Type == "JSON" {
+				// Postgres compares no two values of this type.
+				column, v = column+"::text", v+"::text"
+			}
+			conds = append(conds, fmt.Sprintf("%s %s %s", column, dialect.same, v))
 		}
 		checks = append(checks, seedCheck{
 			Name: "row of " + table.Name + " survives",

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -193,8 +194,35 @@ func sortedChecks(m map[string]*Check) []*Check {
 // contract, whether the column had another check before or none, so the
 // plan from the model between the phases says the same.
 func checkAddReason(t *Table, c *Check) string {
-	return fmt.Sprintf("%s gets a CHECK in the database: validating %s fails when a row of %s holds %s.",
-		checkWhat(t, c), c.Name, t.Name, checkBreach(c))
+	return fmt.Sprintf("%s gets a CHECK in the database: validating %s fails when a row of %s holds %s.%s",
+		checkWhat(t, c), c.Name, t.Name, checkBreach(c), jsonNullRepair(t, c))
+}
+
+// jsonNullRepair is what checkAddReason says of the check of a column's kind
+// of JSON over rows the generated code wrote: a required list or map without
+// a value was JSON's null, which the check refuses. The plan does not run the
+// statement by itself, since a @versioned or a @fenced table has rules of its
+// own for every write. "" for any other check.
+func jsonNullRepair(t *Table, c *Check) string {
+	col := columnNamed(t, c.Column)
+	if c.JSON == "" || col == nil || col.Nullable {
+		return ""
+	}
+	const wrote = " The generated code of earlier versions wrote JSON's null for one without a value: "
+	if c.ListMin != nil && *c.ListMin > 0 {
+		return wrote + "give those rows a list first."
+	}
+	name := sqlutil.QuoteIdentifier(c.Column)
+	text := name
+	if col.Type == "JSON" {
+		// Postgres compares no two values of this type.
+		text += "::text"
+	}
+	run := fmt.Sprintf("run UPDATE %s SET %s = '%s' WHERE %s = 'null' first", sqlutil.QuoteIdentifier(t.Name), name, c.JSON.Empty(), text)
+	if c.JSON == sqlutil.JSONObject {
+		return wrote + run + ", with the members that its type requires in place of {}."
+	}
+	return wrote + run + "."
 }
 
 // checkWhat names the field a check holds to its rule, or the @check
@@ -217,6 +245,18 @@ func checkBreach(c *Check) string {
 	}
 	if len(c.In) > 0 {
 		return "a value other than " + strings.Join(quoted(c.In), ", ")
+	}
+	switch {
+	case c.JSON == sqlutil.JSONObject:
+		return "anything but a JSON object"
+	case c.JSON == sqlutil.JSONArray && c.ListMin != nil && c.ListMax != nil:
+		return fmt.Sprintf("anything but a JSON list of %d to %d elements", *c.ListMin, *c.ListMax)
+	case c.JSON == sqlutil.JSONArray && c.ListMin != nil:
+		return fmt.Sprintf("anything but a JSON list of %d or more elements", *c.ListMin)
+	case c.JSON == sqlutil.JSONArray && c.ListMax != nil:
+		return fmt.Sprintf("anything but a JSON list of at most %d elements", *c.ListMax)
+	case c.JSON == sqlutil.JSONArray:
+		return "anything but a JSON list"
 	}
 	if c.ListMin != nil || c.ListMax != nil || len(c.ElementsIn) > 0 {
 		var parts []string

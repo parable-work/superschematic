@@ -223,7 +223,11 @@ A list and a map take one default each, the empty one:
 that leaves the key out then reads as an empty list or an empty map in
 all four languages, in the type's decoder and in the validating parse. A
 map without the default is read as before: Go leaves it nil, and
-TypeScript, Python and Rust refuse a payload without it.
+TypeScript, Python and Rust refuse a payload without it. A list or a map
+that a DB table holds in a `JSONB` column may declare another one,
+`Default<JsonField<string[]>, '["weigh", "seal"]'>`: it is the column's
+`DEFAULT`, which a row that leaves the column out takes, and no decoder
+fills it in.
 
 A `Generic.JSON` field's `V` is the JSON of its default, and the default
 is the value that text parses to, in all four languages:

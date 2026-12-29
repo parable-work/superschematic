@@ -233,6 +233,24 @@ func refuse{{ .TypeName }}UpdateDocuments(update *{{ .TypeName }}Update) error {
 }
 {{- end }}
 
+{{- if and .HasJSONDefaults (not .Released) }}
+
+// fill{{ .TypeName }}Defaults gives each list and map that row leaves nil its
+// schema default, as an unset enum takes its own.
+func fill{{ .TypeName }}Defaults(row *types.{{ .TypeName }}) error {
+	{{- range .Fields }}
+	{{- if .JSONDefault }}
+	if row.{{ toGoName .Name }} == nil {
+		if err := unmarshalJSONFieldValue([]byte({{ printf "%q" .JSONDefault }}), &row.{{ toGoName .Name }}); err != nil {
+			return fmt.Errorf("the default of {{ $.TypeName }}.{{ .Name }}: %w", err)
+		}
+	}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+{{- end }}
+
 {{- if .Versioned }}
 
 func decode{{ .TypeName }}HistoryData(raw []byte) (*types.{{ .TypeName }}, error) {
@@ -3788,6 +3806,11 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
+	{{- if .HasJSONDefaults }}
+	if err := fill{{ .TypeName }}Defaults(input); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	// Set audit fields
 	{{- range .Fields }}
 	{{- if eq .Name "createdBy" }}
@@ -3884,7 +3907,7 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	paramNum++
 	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 	{{- if .IsJSONField }}
-	jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(input.{{ toGoName .Name }})
+	jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 	}
@@ -3929,7 +3952,7 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			{{- if .IsJSONField }}
-			jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(input.{{ toGoName .Name }})
+			jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
 			if err != nil {
 				return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 			}
@@ -4553,6 +4576,11 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
+	{{- if .HasJSONDefaults }}
+	if err := fill{{ .TypeName }}Defaults(input); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	// Set audit fields
 	{{- range .Fields }}
 	{{- if eq .Name "createdBy" }}
@@ -4659,7 +4687,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	paramNum++
 	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 	{{- if .IsJSONField }}
-	jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(input.{{ toGoName .Name }})
+	jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 	}
@@ -4704,7 +4732,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 			paramNum++
 			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 			{{- if .IsJSONField }}
-			jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(input.{{ toGoName .Name }})
+			jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
 			if err != nil {
 				return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 			}
@@ -4803,7 +4831,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		compareCurrent = append(compareCurrent, {{ goRawString .SQL.Compared }})
 		compareNext = append(compareNext, fmt.Sprintf({{ goRawString .SQL.CompareParam }}, paramNum))
 		{{- if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(*update.{{ toGoName .Name }})
+		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 		}
@@ -5095,6 +5123,13 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 	for i, input := range inputs {
 		if err := refuse{{ .TypeName }}Documents(input); err != nil {
 			return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
+		}
+	}
+	{{- end }}
+	{{- if .HasJSONDefaults }}
+	for _, input := range inputs {
+		if err := fill{{ .TypeName }}Defaults(input); err != nil {
+			return nil, err
 		}
 	}
 	{{- end }}
@@ -6110,6 +6145,13 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*types.{{ .TypeNa
 		}
 	}
 	{{- end }}
+	{{- if .HasJSONDefaults }}
+	for _, input := range inputs {
+		if err := fill{{ .TypeName }}Defaults(input); err != nil {
+			return nil, err
+		}
+	}
+	{{- end }}
 
 	// Set audit fields
 	{{- range .Fields }}
@@ -6588,7 +6630,7 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
 		{{- end }}
 		{{- else if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(*update.{{ toGoName .Name }})
+		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 		}
@@ -6972,7 +7014,7 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf({{ goRawString .SQL.Set }}, paramNum))
 		{{- if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(*update.{{ toGoName .Name }})
+		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
 		if err != nil {
 			return 0, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 		}
@@ -7707,7 +7749,7 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 		{
 			cell := batchInsertCell{column: `{{ .QuotedDBName }}`, set: true}
 			{{- if .IsJSONField }}
-			jsonValue, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(input.{{ toGoName .Name }})
+			jsonValue, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
 			if err != nil {
 				return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 			}
@@ -7751,7 +7793,7 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 			if !reflect.ValueOf(input.{{ toGoName .Name }}).IsZero() {
 			{{- end }}
 				{{- if .IsJSONField }}
-				jsonValue, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(input.{{ toGoName .Name }})
+				jsonValue, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
 				if err != nil {
 					return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 				}
@@ -8500,6 +8542,11 @@ func (r *{{ .Name }}) upsertInputs(ctx context.Context, inputs []*{{ .TypeName }
 	rows := make([]*types.{{ .TypeName }}, 0, len(inputs))
 	for _, input := range inputs {
 		row := input.row()
+		{{- if .HasJSONDefaults }}
+		if err := fill{{ .TypeName }}Defaults(row); err != nil {
+			return nil, err
+		}
+		{{- end }}
 		{{ if .OwnedFields }}owned{{ else }}_{{ end }}, err := rules.PrepareCreate(ctx, host, {{ printf "%q" .TypeName }}, r.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: r.createKey(row){{ if .Preconditions }}, ExecuteOptions: rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}{{ end }}})
 		if err != nil {
 			return nil, err
@@ -8544,10 +8591,15 @@ func (r *{{ .Name }}) applyPreparedOwned(row *types.{{ .TypeName }}, owned rules
 {{- end }}
 
 {{- /*
-behaviorStamps sets row's createdBy and updatedBy from the context, as
-CreateOne stamps its input.
+behaviorStamps sets row's createdBy and updatedBy from the context, and its
+unset lists and maps to their defaults, as CreateOne does with its input.
 */}}
 {{- define "behaviorStamps" }}
+	{{- if .HasJSONDefaults }}
+	if err := fill{{ .TypeName }}Defaults(row); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- range .Fields }}
 	{{- if eq .Name "createdBy" }}
 	{{- if .GoPointer }}
@@ -8588,7 +8640,7 @@ FieldAt) as CreateOne's insert binds it.
 {{- $v := .Member }}
 {{- with .Field }}
 	{{- if .IsJSONField }}
-	jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}({{ $v }})
+	jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall $v }}
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 	}
@@ -8632,7 +8684,7 @@ field to, as UpdateOne's statement binds it.
 */}}
 {{- define "behaviorUpdateValue" }}
 		{{- if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(*update.{{ toGoName .Name }})
+		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 		}

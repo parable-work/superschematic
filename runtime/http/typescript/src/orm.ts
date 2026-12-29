@@ -247,6 +247,8 @@ export interface TableColumn extends RowField {
   readonly field: string;
   /** The column qualified by its table, as a condition and an order name it. */
   readonly qualified: string;
+  /** The one kind of JSON value a JSON column holds, which its CHECK holds it to: null is no value of it. Unset for a column of any JSON value. */
+  readonly jsonKind?: 'array' | 'object';
   /** The primary key. */
   readonly key?: boolean;
   /** A column the database fills unless a write sets it (AutoGenerate). */
@@ -4953,8 +4955,8 @@ class TableRepository implements PlainRepository<Values> {
 
   /**
    * Whether a create writes the column, and what: the member when set, else
-   * its default, as Go writes an unset enum's. null sets a required JSON
-   * column to the JSON null.
+   * its default, as Go writes an unset enum's. null sets a required column of
+   * any JSON value to the JSON null.
    */
   private insertValue(input: Values, column: TableColumn): { set: boolean; value?: unknown } {
     const value = input[column.name];
@@ -8180,9 +8182,9 @@ class TableRepository implements PlainRepository<Values> {
   }
 }
 
-/** Whether null is a value of the column: the JSON null, in a JSON column that may not be SQL NULL. */
+/** Whether null is a value of the column: the JSON null, in a column of any JSON value that may not be SQL NULL. */
 function jsonNull(column: TableColumn): boolean {
-  return Boolean((column.json || column.jsonText) && column.required && !column.refuse);
+  return Boolean((column.json || column.jsonText) && column.required && !column.refuse && !column.jsonKind);
 }
 
 /** Whether update sets a field of a table of columns, a column an update sets (setClauses'): any but the key, the audit fields and internal metadata. */

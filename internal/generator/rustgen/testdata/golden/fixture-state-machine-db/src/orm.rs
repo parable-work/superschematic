@@ -612,7 +612,8 @@ pub const POSTGRES: &str = r#"{
           "column": "sign_off",
           "field": "signOff",
           "qualified": "ticket.sign_off",
-          "json": true
+          "json": true,
+          "jsonKind": "object"
         },
         {
           "name": "updatedAt",
@@ -949,7 +950,8 @@ pub const SQLITE: &str = r#"{
           "column": "sign_off",
           "field": "signOff",
           "qualified": "ticket.sign_off",
-          "json": true
+          "json": true,
+          "jsonKind": "object"
         },
         {
           "name": "updatedAt",

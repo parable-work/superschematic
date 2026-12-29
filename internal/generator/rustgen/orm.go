@@ -705,6 +705,7 @@ type ormColumn struct {
 	Field               string          `json:"field"`
 	Qualified           string          `json:"qualified"`
 	JSON                bool            `json:"json,omitempty"`
+	JSONKind            string          `json:"jsonKind,omitempty"`
 	RichText            json.RawMessage `json:"richText,omitempty"`
 	List                bool            `json:"list,omitempty"`
 	UUID                bool            `json:"uuid,omitempty"`
@@ -1603,18 +1604,18 @@ func writtenDefault(c sqlutil.ColumnModel, policy sqlutil.DDLPolicy) (json.RawMe
 	if c.Def == nil || c.Default == nil || c.DefaultsToNow() {
 		return nil, false
 	}
-	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON); !core {
+	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON, c.JSONKind); !core {
 		return nil, false
 	}
-	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON); carried {
+	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON, c.JSONKind); carried {
 		return nil, false
 	}
 	if sqlutil.IsTextType(c.Type) {
 		text, err := json.Marshal(*c.Default)
 		return text, err == nil
 	}
-	// A boolean or a number, which ColumnDefault takes only as JSON writes
-	// it.
+	// A boolean, a number, a list or a map, which ColumnDefault takes only as
+	// JSON writes it.
 	literal := json.RawMessage(*c.Default)
 	return literal, json.Valid(literal)
 }
@@ -1683,6 +1684,9 @@ func rustORMColumn(c sqlutil.ColumnModel, info *TypeInfo, uuidType string, keyTy
 	// A list of a JSON scalar is a list each element of which is JSON.
 	if !column.Encrypted && cl.AnyJSON && c.IsArray() && !cl.JSON {
 		column.JSON = true
+	}
+	if column.JSON {
+		column.JSONKind = string(c.JSONKind)
 	}
 	// An unset enum's default is written by the insert, as the Go ORM
 	// writes it; any other default is the column's own.

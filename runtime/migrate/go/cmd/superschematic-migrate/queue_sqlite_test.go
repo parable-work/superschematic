@@ -199,11 +199,12 @@ VALUES
 }
 
 // TestQueueListsAnUnreadableRowOnSQLite: a dead message whose JSON column
-// holds no JSON, which SQLite's text can hold and Postgres's JSONB cannot,
-// is listed with that column's text, and the listing of the others does
-// not fail over it.
+// holds no JSON, which SQLite's text can hold from before the column's check
+// on the kind of its JSON and Postgres's JSONB cannot, is listed with that
+// column's text, and the listing of the others does not fail over it.
 func TestQueueListsAnUnreadableRowOnSQLite(t *testing.T) {
-	dbURL := sqliteQueueDB(t, testdb.SQLite, `INSERT INTO order_placed_queue
+	dbURL := sqliteQueueDB(t, testdb.SQLite, `PRAGMA ignore_check_constraints = ON;
+INSERT INTO order_placed_queue
   (id, order_id, placed_at, priority, quantity, ship_to, tags, state, attempts, updated_at)
 VALUES ('`+deadID+`', '00000000-0000-4000-8000-0000000000c1', `+sqliteAt("+0 seconds")+`, 'low', 1, '{"line1":"1 Main St"', '["a"]', 'dead', 4, `+sqliteAt("-1 hours")+`)`)
 	i := invoke(t, nil, "queue", "--queue", sqliteQueueDocument(t, "dead"), "--database-url", dbURL).expect(t, exitOK)

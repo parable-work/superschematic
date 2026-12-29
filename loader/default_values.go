@@ -20,11 +20,11 @@ import (
 // the load, as a composite default does, so a schema cannot build with a
 // value every runtime would refuse. Lengths count code points (D14,
 // amended); a list default is a JSON array whose elements are each checked
-// (D12, amended).
+// (D12, amended), and a map default a JSON object whose members are.
 //
 // It runs after the scalars are hydrated, so a catalog scalar's rules
-// apply. A default of a type that has no literal form (an object, a union,
-// a map) is not checked; the generators do not emit one either.
+// apply. A default of a type that has no literal form (an object or a
+// union) is not checked; the generators do not emit one either.
 func validateDefaultValues(schema *ir.Schema, externalEnums map[string]*ir.EnumDef) error {
 	var errs []error
 	check := func(owner string, ref ir.TypeRef, rules ir.ValueRules, text string) {
@@ -114,23 +114,24 @@ func validateDefaultValue(schema *ir.Schema, externalEnums map[string]*ir.EnumDe
 
 // defaultValue reads the IR's default text as the JSON value it stands for:
 // the text of a string, a scalar with the string primitive or an enum; a
-// number or a boolean for those primitives; a JSON array for a list. ok is
-// false for a value the loader cannot check here: a map, a single object or
-// union, which has no literal form, and a list of a type the schema imports
-// but does not define.
+// number or a boolean for those primitives; a JSON array for a list and a
+// JSON object for a map. ok is false for a value the loader cannot check
+// here: a single object or union, which has no literal form, and a list or a
+// map of a type the schema imports but does not define.
 func defaultValue(schema *ir.Schema, externalEnums map[string]*ir.EnumDef, ref ir.TypeRef, text string) (any, bool, error) {
-	if ref.IsMap {
-		return nil, false, nil
-	}
-	if ref.IsArray {
+	if ref.IsMap || ref.IsArray {
 		value, err := decodeJSONText(text)
 		items, isList := value.([]any)
-		if err != nil || !isList {
+		members, isMap := value.(map[string]any)
+		switch {
+		case ref.IsMap && (err != nil || !isMap):
+			return nil, false, fmt.Errorf("default must be a JSON object")
+		case !ref.IsMap && (err != nil || !isList):
 			return nil, false, fmt.Errorf("default must be a JSON array")
 		}
 		_, isType := schema.Types[ref.Name]
 		_, isUnion := schema.Unions[ref.Name]
-		if len(items) > 0 && !isType && !isUnion && !literalType(schema, externalEnums, ref.Name) {
+		if len(items)+len(members) > 0 && !isType && !isUnion && !literalType(schema, externalEnums, ref.Name) {
 			return nil, false, nil
 		}
 		return value, true, nil

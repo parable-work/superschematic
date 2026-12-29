@@ -243,6 +243,7 @@ var {{ $v }} = &sqliteTable{
 		{{- if .Binary }}, binary: true{{ end }}
 		{{- if .JSON }}, json: true{{ end }}
 		{{- if .JSONNull }}, jsonNull: true{{ end }}
+		{{- if .Empty }}, empty: {{ printf "%q" .Empty }}{{ if .Required }}, required: true{{ end }}{{ end }}
 		{{- if .Document }}, document: {{ .Document }}{{ end }}
 		{{- if .List }}, list: true{{ end }}
 		{{- if .Key }}, key: true{{ end }}
@@ -1998,9 +1999,17 @@ ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
 {{- end }}
 {{- if not .Released }}
 
-// stampCreate sets the audit fields of who wrote input, as the Postgres
+// stampCreate sets the audit fields of who wrote input
+{{- if .HasJSONDefaults }}, and its unset lists and
+// maps to their defaults
+{{- end }}, as the Postgres
 // repository's CreateOne does.
 func (r *{{ $repo }}) stampCreate(ctx context.Context, input *types.{{ .TypeName }}) error {
+	{{- if .HasJSONDefaults }}
+	if err := fill{{ .TypeName }}Defaults(input); err != nil {
+		return err
+	}
+	{{- end }}
 	{{- with .SQLite.CreatedBy }}
 	{{- if .GoPointer }}
 	if HasUserID(ctx) {

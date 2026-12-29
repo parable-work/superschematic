@@ -556,7 +556,7 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 			Name: check.Name, Column: check.Column,
 			In: append([]string(nil), spec.In...), ElementsIn: append([]string(nil), spec.ElementsIn...),
 			Min: spec.Min, Max: spec.Max, MinLength: spec.MinLength, MaxLength: spec.MaxLength,
-			Pattern: spec.Pattern, ListMin: spec.ListMin, ListMax: spec.ListMax,
+			Pattern: spec.Pattern, ListMin: spec.ListMin, ListMax: spec.ListMax, JSON: spec.JSON, JSONAsText: spec.JSONAsText,
 			Variant: spec.Variant, Row: spec.Row,
 		})
 	}

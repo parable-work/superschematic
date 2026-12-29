@@ -472,6 +472,9 @@ type ORMColumn struct {
 	Given    bool
 	Audit    string
 	Relation string
+	// JSONKind is the one kind of JSON value a JSON column holds, "array" or
+	// "object", and "" for any (sqlutil.JSONKindOf).
+	JSONKind string
 	// Default is the JSON of the schema's default, which a create that
 	// leaves the member unset writes; empty without one.
 	Default string
@@ -1172,6 +1175,9 @@ func ormColumn(c sqlutil.ColumnModel, info *TypeInfo, known map[string]bool, uui
 	if column.JSON && strings.EqualFold(c.Type, "TEXT") {
 		column.JSON, column.JSONText = false, true
 	}
+	if column.JSON || column.JSONText {
+		column.JSONKind = string(c.JSONKind)
+	}
 	// The codec reads a column one way: an Encrypted<T> envelope (D85), a
 	// vector's text, a NUMERIC's canonical text (D84), JSON text or a JSON
 	// value. Two would decode it twice, so a column that would take two is
@@ -1209,6 +1215,13 @@ func ormColumn(c sqlutil.ColumnModel, info *TypeInfo, known map[string]bool, uui
 				column.Default = literal
 			}
 		}
+		// The decoders know the empty default of a list or a map alone, and
+		// a JSON column's DEFAULT holds any.
+		if column.Default == "" && c.JSONKind != "" && c.Default != nil && (c.IsArray() || c.Def.TypeRef.IsMap) {
+			// Verification refuses a default that is no JSON of the kind.
+			text, _ := sqlutil.JSONKindDefault(*c.Default, c.JSONKind, c.Def.ValidateListMin, c.Def.ValidateListMax)
+			column.Default = jsonExpression(text)
+		}
 	}
 	if column.Type == "" {
 		return column, fmt.Errorf("column %s has no TypeScript type", c.Name)
@@ -1218,6 +1231,16 @@ func ormColumn(c sqlutil.ColumnModel, info *TypeInfo, known map[string]bool, uui
 		column.FilterType += " & NullFilter"
 	}
 	return column, nil
+}
+
+// jsonExpression is text, a JSON value, as a TypeScript expression: the text
+// itself, but for one with a member __proto__, which an object literal takes
+// for the object's prototype.
+func jsonExpression(text string) string {
+	if strings.Contains(text, `"__proto__"`) {
+		return "JSON.parse(" + jsonQuote(text) + ")"
+	}
+	return text
 }
 
 // codecPaths are the codec's own decode paths a column takes (pgcodec's
@@ -1670,6 +1693,9 @@ func (c ORMColumn) Flags() string {
 	}
 	flag(c.JSON, "json")
 	flag(c.JSONText, "jsonText")
+	if c.JSONKind != "" {
+		b.WriteString(", jsonKind: " + jsonQuote(c.JSONKind))
+	}
 	flag(c.List, "list")
 	flag(c.UUID, "uuid")
 	flag(c.Timestamp, "timestamp")

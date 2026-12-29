@@ -2,6 +2,7 @@ package ormgen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -126,6 +127,11 @@ type SQLiteColumn struct {
 	JSON      bool
 	JSONNull  bool
 	List      bool
+	// Empty is the JSON of an empty list or map, "[]" or "{}", for a column
+	// that holds that kind of JSON alone (Field.JSONContainer), and Required
+	// says that a create stores it for one left unset.
+	Empty    string
+	Required bool
 
 	// Document is the types package's variable that checks what a RichText
 	// column is written (#1348), "" for any other.
@@ -348,6 +354,9 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 			column.Auto = f.IsAuditTimestamp || f.IsInternalMetadata
 			column.ZeroUnset = f.DefaultsToNow
 			column.JSONNull = f.PreservesExplicitJSONNull && f.IsRequired
+			if f.JSONContainer() {
+				column.Empty, column.Required = f.JSONKind.Empty(), f.IsRequired
+			}
 			if f.IsRichText {
 				column.Document = repo.RichTextVar(*f)
 			}
@@ -602,6 +611,14 @@ func (o *ORMOutput) SQLiteRefused() []Repository {
 // dialect: sqlite.go and a sqlite_<table>.go per repository are written.
 func (o *ORMOutput) HasSQLiteRepositories() bool {
 	return o.SQLite && len(o.Repositories) > 0
+}
+
+// HasSQLiteEmpties reports whether a repository on SQLite has a column that
+// stores a nil list or map as empty (SQLiteColumn.Empty).
+func (o *ORMOutput) HasSQLiteEmpties() bool {
+	return slices.ContainsFunc(o.Repositories, func(repo Repository) bool {
+		return repo.SQLite != nil && slices.ContainsFunc(repo.SQLite.Columns, func(c SQLiteColumn) bool { return c.Empty != "" })
+	})
 }
 
 // HasSQLiteVersionedRepositories reports whether any repository served on

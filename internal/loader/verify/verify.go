@@ -440,6 +440,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkSeedRoles(schema, in, r)
 	checkSeedRows(schema, in, r)
 	checkRelationSetDefault(schema, in, r)
+	checkJSONDefaults(schema, r)
 	checkRawSQL(schema, r)
 	checkQueries(schema, r)
 	checkSearchColumns(schema, r)

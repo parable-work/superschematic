@@ -88,6 +88,7 @@ var corpus = []roundtripFixture{
 	// as the type's mergeable member.
 	{name: "fixture-merge-db", dir: tsFixtures + "/fixture-merge-db", native: FormatTS},
 	{name: "fixture-index-keys-db", dir: tsFixtures + "/fixture-index-keys-db", native: FormatTS},
+	{name: "fixture-json-kinds-db", dir: tsFixtures + "/fixture-json-kinds-db", native: FormatTS},
 	{name: "fixture-index-include-db", dir: tsFixtures + "/fixture-index-include-db", native: FormatTS},
 	// The user model's traits (D50): every format writes User and
 	// UserRole, and the JSON-native schema's tables share the traits'

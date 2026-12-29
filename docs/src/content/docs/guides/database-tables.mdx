@@ -83,7 +83,7 @@ The field's type decides its column:
 
 A field is `NOT NULL` unless it is `Nullable<T>`. A required array column
 defaults to the empty array `'{}'`, whatever its element type, and a
-required `JSONB` column has no default.
+required `JSONB` column has no default but the one its field declares.
 
 A `Temporal.LocalDateTime` is a wall date-time: a date and a time of day
 with no zone, the nine o'clock an appointment keeps when the clocks
@@ -115,8 +115,15 @@ held to them:
   leaves such a field unset writes the same value; a Go create writes the
   row's own, which `New<Type>()` starts at the default. An optional
   field's column defaults to `NULL`, which the ORMs write for an unset
-  value; a UUID, a time, a map or a value of a `@jsonField` type keeps its
+  value; a UUID, a time or one value of a `@jsonField` type keeps its
   default in the decoders alone, since `V` is written in the wire form.
+- A list or a map in a `JSONB` column has its default the same way:
+  `Default<Record<string, number>, '{"weight": 20}'>` is `limits JSONB
+  DEFAULT '{"weight":20}'::jsonb NOT NULL`, its keys sorted. The build
+  refuses one of another kind than the column's, or a list of a length that
+  `listMin` and `listMax` leave out. The decoders know the empty list and
+  the empty map alone
+  ([Defaults](/superschematic/guides/modeling-types/#defaults)).
 - A required date, time or timestamp has no default, so an import or a
   script that leaves out a posting date fails `NOT NULL` rather than
   record today. Its column takes the time of the insert only when it is an
@@ -146,8 +153,10 @@ held to them:
   an enum is held to its members (`col <@ ARRAY[...]::text[]`) on
   Postgres.
 
-A check is named `ck_<table>_<column>`, and `NULL` passes it. A map, a
-list of lists and a JSON value get neither a default nor a check. A project whose
+- A `JSONB` column whose type says one kind of JSON holds that kind alone
+  ([JSON columns](#json-columns)).
+
+A check is named `ck_<table>_<column>`, and `NULL` passes it. A project whose
 databases another compiler built can turn the checks and the
 `Default<T, V>` defaults off, and give every required date, time or
 timestamp the time of the insert, in the naming file's
@@ -1380,6 +1389,28 @@ it as a `SecretValue`.
 A ciphertext uses a random nonce and compares with nothing. When a table
 needs exact equality lookups (`eq`, `in`, and `isNull`) on an
 `Encrypted<T>` field, mark the field `@blindIndex`:
+
+The database holds such a column to the kind of JSON its type says, so a
+list never becomes an object, whoever writes the row:
+
+| The field's type | The column's `CHECK` |
+| --- | --- |
+| `JsonField<T[]>`, a list of a `@jsonField` type, a list of lists | `jsonb_typeof(col) = 'array'`, and a list's `listMin` and `listMax` as its length |
+| a map, `Generic.StringMap`, one value of a `@jsonField` type | `jsonb_typeof(col) = 'object'` |
+| `Generic.JSON`, and a `JsonField<T>` of one text or number | none: it may be anything, or the validators judge it |
+
+SQLite asks `json_type` and `json_array_length`. JSON's `null` is none of
+these kinds, so the check refuses it. An optional field without a value is
+SQL's `NULL`, which passes. A required list or map without one is stored as
+empty by the Go ORM, `[]` for a `nil` list and `{}` for a `nil` map, as the
+API sends it, and the TypeScript and Rust repositories refuse `null` as they
+refuse a missing value. A list whose `listMin` is over zero has no empty
+value to store, so the database refuses a `nil` one. In a `Generic.JSON`
+column JSON's `null` stays a value.
+
+A database that an earlier compiler made gets these checks in its next
+plan's `contract` phase
+([Defaults and checks](/superschematic/reference/migrations/#defaults-and-checks)).
 
 - The DDL and migration planner add a nullable companion `<col>_bidx TEXT`
   column and a B-tree index `idx_<table>_<col>_bidx` on Postgres and

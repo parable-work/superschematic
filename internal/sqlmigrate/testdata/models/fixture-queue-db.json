@@ -294,6 +294,11 @@
           "max": 9007199254740991,
           "min": -9007199254740991,
           "name": "ck_order_placed_queue_quantity"
+        },
+        {
+          "column": "ship_to",
+          "json": "object",
+          "name": "ck_order_placed_queue_ship_to"
         }
       ],
       "columns": [

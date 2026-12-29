@@ -1,0 +1,46 @@
+{
+  "dialect": "postgres",
+  "expanded": "45a39581da084b394d1796710810193be3364d47b333790dc6960a3354b10714",
+  "from": "45a39581da084b394d1796710810193be3364d47b333790dc6960a3354b10714",
+  "hash": "16d69a65a59bb7fa50d9423b90d33f8335dc976656f5979d127b1272695c6218",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (jsonb_typeof(extras) = 'object') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_extras CHECK (jsonb_typeof(extras) = 'object') NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_extras",
+          "reason": "OrderLine.extras gets a CHECK in the database: validating ck_order_line_extras fails when a row of order_line holds anything but a JSON object.",
+          "subject": "table/order_line/constraint/ck_order_line_extras"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_extras",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (jsonb_typeof(extras) = 'object') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_extras CHECK (jsonb_typeof(extras) = 'object') NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_extras; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_extras; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": false
+    }
+  ],
+  "to": "768f4e9c691cb6cd98906da4577bf1ca97c667d80b7530d6f5599e8da3c8b83d",
+  "toModel": null,
+  "version": 1
+}

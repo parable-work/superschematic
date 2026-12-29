@@ -316,7 +316,7 @@ func (r *CheckoutRepository) createKey(row *types.Checkout) string {
 func (r *CheckoutRepository) createColumns(row *types.Checkout) (map[string]any, error) {
 	columns := map[string]any{}
 	columns["title"] = row.Title
-	jsonValueLines, err := marshalJSONFieldValue(row.Lines)
+	jsonValueLines, err := marshalJSONContainerFieldValue(row.Lines, "[]")
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 	}
@@ -360,7 +360,7 @@ func (r *CheckoutRepository) updateColumns(ctx context.Context, update *Checkout
 		columns["title"] = *update.Title
 	}
 	if update.Lines != nil {
-		jsonValueLines, err := marshalJSONFieldValue(*update.Lines)
+		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 		}
@@ -1950,7 +1950,7 @@ func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkou
 	fields = append(fields, `lines`)
 	paramNum++
 	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	jsonValueLines, err := marshalJSONFieldValue(input.Lines)
+	jsonValueLines, err := marshalJSONContainerFieldValue(input.Lines, "[]")
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 	}
@@ -2021,7 +2021,7 @@ func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkou
 		setClauses = append(setClauses, fmt.Sprintf(`lines = $%d`, paramNum))
 		compareCurrent = append(compareCurrent, `checkout.lines`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		jsonValueLines, err := marshalJSONFieldValue(*update.Lines)
+		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 		}
@@ -2162,7 +2162,7 @@ func (r *CheckoutRepository) upsertBatches(ctx context.Context, inputs []*types.
 			// Required field: lines
 			{
 				cell := batchInsertCell{column: `lines`, set: true}
-				jsonValue, err := marshalJSONFieldValue(input.Lines)
+				jsonValue, err := marshalJSONContainerFieldValue(input.Lines, "[]")
 				if err != nil {
 					return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 				}
@@ -2482,7 +2482,7 @@ func (r *CheckoutRepository) UpdateMany(ctx context.Context, filter *CheckoutFil
 	if update.Lines != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`lines = $%d`, paramNum))
-		jsonValueLines, err := marshalJSONFieldValue(*update.Lines)
+		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
 		if err != nil {
 			return 0, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 		}

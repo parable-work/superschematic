@@ -76,7 +76,8 @@ CREATE TABLE order_placed_queue (
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_order_placed_queue_priority CHECK (priority IN ('low', 'high')),
   CONSTRAINT ck_order_placed_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
-  CONSTRAINT ck_order_placed_queue_note CHECK (length(note) <= 200)
+  CONSTRAINT ck_order_placed_queue_note CHECK (length(note) <= 200),
+  CONSTRAINT ck_order_placed_queue_ship_to CHECK (jsonb_typeof(ship_to) = 'object')
 );
 
 COMMENT ON TABLE order_placed_queue IS 'Placed when an order is: the worker that fulfils orders handles it.';

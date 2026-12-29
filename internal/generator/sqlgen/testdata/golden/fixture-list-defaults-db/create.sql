@@ -22,7 +22,9 @@ CREATE TABLE tasting (
   opened_at JSONB NOT NULL,
   bottled_at JSONB NOT NULL,
   notes JSONB DEFAULT '[]'::jsonb NOT NULL,
-  scoring JSONB DEFAULT '{"scale":[1,2.5],"blind":true,"by":null,"rule":"one as two"}'::jsonb NOT NULL
+  scoring JSONB DEFAULT '{"scale":[1,2.5],"blind":true,"by":null,"rule":"one as two"}'::jsonb NOT NULL,
+  CONSTRAINT ck_tasting_flights CHECK (jsonb_typeof(flights) = 'array'),
+  CONSTRAINT ck_tasting_opened_at CHECK (jsonb_typeof(opened_at) = 'object')
 );
 
 COMMENT ON TABLE tasting IS 'A tasting whose required columns hold temporal values. A required

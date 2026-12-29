@@ -439,7 +439,8 @@ func createdBy(statement string) (kind, name string, body []sqlToken, ok bool) {
 // checks take (sqlutil.Check.SQLiteExpression), over one of columns: col IN
 // ('a', 'b'), or col >= n, col <= n, length(col) >= n, length(col) <= n,
 // json_array_length(col) >= n and json_array_length(col) <= n joined by
-// AND, each at most once (without mixing value, length and list operands).
+// AND, each at most once (without mixing value, length and list operands),
+// or json_type(col) = 'array' or 'object', the first with a list's bounds.
 // ok is false for any other predicate, which the model has no form of. The
 // check's column is spelled as columns spells it.
 func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
@@ -477,7 +478,20 @@ func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
 	)
 	check = &Check{}
 	seenKind := operandNone
-	for _, term := range splitTop(tokens, func(t sqlToken) bool { return t.is("AND") }) {
+	terms := splitTop(tokens, func(t sqlToken) bool { return t.is("AND") })
+	if len(terms) > 0 {
+		term := unwrap(terms[0])
+		if len(term) == 6 && term[0].is("json_type") && term[1].punct("(") && term[3].punct(")") && term[4].punct("=") && term[5].kind == sqlString {
+			name, ok := column(term[2])
+			kind := sqlutil.JSONKind(term[5].value)
+			if !ok || kind.Empty() == "" || kind != sqlutil.JSONArray && len(terms) > 1 {
+				return nil, false
+			}
+			check.Column, check.JSON = name, kind
+			seenKind, terms = operandListLength, terms[1:]
+		}
+	}
+	for _, term := range terms {
 		term = unwrap(term)
 		kind := operandNumber
 		switch {

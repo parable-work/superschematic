@@ -1223,6 +1223,10 @@ pub struct Column {
     pub qualified: String,
     /// The column holds its value as JSON.
     pub json: bool,
+    /// The one kind of JSON value a JSON column holds, `array` or `object`,
+    /// which its CHECK holds it to: null is no value of it. `None` for a
+    /// column of any JSON value.
+    pub json_kind: Option<String>,
     /// A RichText field's documents (#1348), which a create and an update
     /// are held to. Its null is SQL NULL, no document.
     pub rich_text: Option<RichTextColumn>,
@@ -1317,10 +1321,10 @@ impl RichTextColumn {
 }
 
 impl Column {
-    /// Whether a null written to the column is the JSON null: a JSON
-    /// column that takes no NULL.
+    /// Whether a null written to the column is the JSON null: a column of
+    /// any JSON value that takes no NULL.
     fn json_null(&self) -> bool {
-        self.json && self.required && self.rich_text.is_none()
+        self.json && self.required && self.rich_text.is_none() && self.json_kind.is_none()
     }
 
     /// Whether the column holds a list of UUIDs (not JSON or encrypted),

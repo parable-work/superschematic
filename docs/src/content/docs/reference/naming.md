@@ -1107,17 +1107,18 @@ DDL gives no default is one an insert must write.
 
 Default: `on`
 
-`on` gives an enum column the `CHECK` of its members' values, and a
-number or text column the `CHECK` of its `Validate` bounds. `off` gives no
-column a `CHECK`, so the generated validators alone hold those rules. Any
-other value fails the load.
+`on` gives an enum column the `CHECK` of its members' values, a number or
+text column the `CHECK` of its `Validate` bounds, and a JSON column the
+`CHECK` of the kind of JSON its type says. `off` gives no column a `CHECK`,
+so the generated validators alone hold those rules. Any other value fails
+the load.
 
 ### `sql.column_defaults`
 
 Default: `on`
 
 `on` gives a required field's column the `DEFAULT` of its `Default<T, V>`
-when `V` is text, a number, a boolean or an enum member. `off` gives it
+when `V` is text, a number, a boolean, an enum member or JSON. `off` gives it
 none, so the decoders fill the default in, and the Rust ORM writes it
 into each insert that leaves the member unset, as it writes an enum's.
 `Default<T, "now">` is a `DEFAULT` under either value. Any other value

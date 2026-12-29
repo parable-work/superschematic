@@ -105,6 +105,11 @@
           }
         },
         {
+          "column": "note",
+          "json": "object",
+          "name": "ck_grant_note"
+        },
+        {
           "column": "",
           "name": "ck_grant_personal",
           "row": {

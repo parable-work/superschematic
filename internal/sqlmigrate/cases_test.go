@@ -757,6 +757,41 @@ var planCases = []planCase{
 		after: func(s *ir.Schema) {
 			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"code", "total"}})
 		}},
+	// A column of any JSON value whose type now says a kind, as every column
+	// of a list or a map was before its table held it to one. The generated
+	// code wrote JSON's null for a list without a value, which the plan's
+	// hazard says how to repair, and the case repairs before the plan.
+	{name: "json-list-gets-its-kind",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: anyJSON, Required: true}) },
+		after:  func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true}) },
+		rows: extraRows{
+			seed:   []string{"UPDATE order_line SET extras = 'null'", jsonNullRepairStatement},
+			checks: []seedCheck{{Name: "the JSON null is an empty list", SQL: "SELECT count(*) = 1 FROM order_line WHERE extras = '[]'"}},
+		}},
+	{name: "json-map-gets-its-kind",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: anyJSON}) },
+		after:  func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: ir.TypeRef{Name: "string", IsMap: true}}) }},
+	{name: "json-list-gets-bounds",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true}) },
+		after: func(s *ir.Schema) {
+			rules := ir.ValueRules{ValidateListMin: intPtr(1), ValidateListMax: intPtr(5)}
+			addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true, ValueRules: rules})
+		}},
+	// Postgres's type JSON keeps the text of a value and compares no two.
+	{name: "json-text-gets-its-kind", noSQLite: "sqlite has one type for both",
+		before: func(s *ir.Schema) { keepExtrasAsText(s, anyJSON.Name, ir.JSONSchemaAnyType) },
+		after:  func(s *ir.Schema) { keepExtrasAsText(s, "Shop.Extras", ir.JSONSchemaObjectType) },
+		rows: extraRows{
+			seed:   []string{"UPDATE order_line SET extras = 'null'", "UPDATE order_line SET extras = '{}' WHERE extras::text = 'null'"},
+			checks: []seedCheck{{Name: "the JSON null is an empty object", SQL: "SELECT count(*) = 1 FROM order_line WHERE extras::text = '{}'"}},
+		}},
+	{name: "json-list-loses-its-kind",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true}) },
+		after:  func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: anyJSON, Required: true}) }},
+	{name: "add-json-list-with-a-default", after: func(s *ir.Schema) {
+		def := `["wrap", "note"]`
+		addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true, Default: &def})
+	}},
 	{name: "count-deleted-rows",
 		before: func(s *ir.Schema) { uniqueSKU(s, false) },
 		after:  func(s *ir.Schema) { uniqueSKU(s, true) }},
@@ -1685,6 +1720,32 @@ func addShippingAddress(s *ir.Schema, ref ir.TypeRef) {
 // addOrderIndex adds an index to Order beside its own.
 func addOrderIndex(s *ir.Schema, idx ir.IndexDef) {
 	typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, idx)
+}
+
+var (
+	anyJSON  = ir.TypeRef{Name: "Generic.JSON"}
+	jsonList = ir.TypeRef{Name: "string", IsArray: true}
+)
+
+// jsonNullRepairStatement is what the hazard of json-list-gets-its-kind says
+// to run first, which TestAJSONNullIsNamedWithItsRepair holds it to.
+const jsonNullRepairStatement = "UPDATE order_line SET extras = '[]' WHERE extras = 'null'"
+
+// addExtras gives OrderLine the JSON column extras, a field as f says.
+func addExtras(s *ir.Schema, f ir.FieldDef) {
+	if s.Scalars == nil {
+		s.Scalars = map[string]*ir.ScalarDef{}
+	}
+	s.Scalars[anyJSON.Name] = &ir.ScalarDef{Name: anyJSON.Name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "JSONB", "json_schema": ir.JSONSchemaAnyType}}
+	f.Name = "extras"
+	addField(s, "OrderLine", &f)
+}
+
+// keepExtrasAsText gives OrderLine the column extras of Postgres's type JSON,
+// of the scalar name, whose value is a holds.
+func keepExtrasAsText(s *ir.Schema, name, holds string) {
+	addExtras(s, ir.FieldDef{TypeRef: ir.TypeRef{Name: name}, Required: true})
+	s.Scalars[name] = &ir.ScalarDef{Name: name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "JSON", "json_schema": holds}}
 }
 
 // uniqueSKU gives OrderLine a deletedAt and a unique index over its sku, which
