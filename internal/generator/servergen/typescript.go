@@ -283,6 +283,10 @@ type TypeScriptApp struct {
 	Package string
 	Module  string
 	Dir     string
+
+	// APIField is the config field of the http edge from the app to its
+	// API's own server (#1394), empty for an app that does not call it.
+	APIField string
 }
 
 // TypeScriptServer is a planned TypeScript entrypoint, what the templates
@@ -1298,7 +1302,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		}
 		s.Kind = "app"
 		s.Package = n.NpmAppPackage(in.Stack, in.Server)
-		s.App = &TypeScriptApp{AppInfo: *info, Package: in.App.Implementation.Package}
+		s.App = &TypeScriptApp{AppInfo: *info, Package: in.App.Implementation.Package, APIField: ownAPIField(info.CallsAPI, o.SchemaName, in.Naming)}
 		if in.ImplementationRoot != "" {
 			if rel, err := filepath.Rel(in.ImplementationRoot, in.App.Implementation.Dir); err == nil {
 				s.App.Dir = filepath.ToSlash(rel)
@@ -2268,6 +2272,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	}
 	if len(s.Clients) > 0 {
 		out = append(out, "serviceCredentialFor")
+	}
+	if s.App != nil && s.App.APIField != "" {
+		out = append(out, "loadService")
 	}
 	if s.Loopback != nil {
 		out = append(out, "loopbackServiceAuth", "type Loopback")

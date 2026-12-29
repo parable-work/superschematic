@@ -31,7 +31,7 @@ exactly as a server does.
 {{- if .Clients }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/serviceauth"
 {{- end }}
-{{- if or (anyPostgres .Databases) .Clients }}
+{{- if or (anyPostgres .Databases) .Clients .CallsOwnAPI }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/stackconfig"
 {{- end }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/telemetry"

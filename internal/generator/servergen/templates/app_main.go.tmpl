@@ -94,6 +94,13 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("service authenticator of {{ $api.Service }}: %w", err)
 	}
 {{- end }}
+{{- if .App.APIField }}
+	// {{ $api.Service }}'s own server, which the app calls over HTTP (#1394).
+	{{ $api.Var }}Endpoint, err := stackconfig.LoadService({{ quote .App.APIField }})
+	if err != nil {
+		return fmt.Errorf("endpoint of {{ $api.Service }}: %w", err)
+	}
+{{- end }}
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -110,6 +117,9 @@ func run(logger *zap.Logger) error {
 {{- end }}
 {{- if $api.ServiceAuth }}
 		ServiceAuthenticator: {{ $api.Var }}ServiceAuthenticator,
+{{- end }}
+{{- if .App.APIField }}
+		API: {{ $api.Var }}Endpoint,
 {{- end }}
 		Addr: addr,
 {{- if $api.MCPConfirmationKey }}

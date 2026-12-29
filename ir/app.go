@@ -34,6 +34,13 @@ type App struct {
 	// Set to false for non-HTTP companion controllers/daemons (such as a fleet
 	// controller) that run as a Deployment with no Service or probes.
 	HTTP *bool `json:"http,omitempty" yaml:"http,omitempty"`
+
+	// CallsAPI gives the app an http edge of its own to the server of the
+	// API that declares it (#1394), beside the edges it takes from the API:
+	// a front door that serves a site and passes `/api` on reaches the API
+	// with a service credential, so the stack need not expose the API. An
+	// API's `calls` never names the API itself, so only its app can say so.
+	CallsAPI bool `json:"callsApi,omitempty" yaml:"callsApi,omitempty"`
 }
 
 // IsHTTP reports whether the app serves HTTP traffic (defaults to true when

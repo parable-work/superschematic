@@ -1514,6 +1514,8 @@ export type AppOptions = {
   readonly readiness?: string;
   /** Whether the app serves HTTP traffic (default `true`). Set `false` for non-HTTP companion daemons or controllers (such as a Kubernetes controller) that deploy without a Service or HTTP probes. */
   readonly http?: boolean;
+  /** Whether the app calls its own API's server over HTTP (default `false`), as a front door that serves a site and passes `/api` on does. The stack then gives the app an edge to that server, with a service credential of the app's own, so the API need not be exposed, and the app's parts hold the server's endpoint as `api` (`API` in Go). */
+  readonly callsApi?: boolean;
 };
 
 /**

@@ -145,6 +145,54 @@ func TestAppServesItsAPIsCallersAndIdentity(t *testing.T) {
 	}
 }
 
+// TestAppCallsItsAPI: an app that declares callsApi has an http edge of its
+// own to its API's server, beside the edges it takes from the API (#1394):
+// the edge's value fills the field named after the API, the server's
+// callers field lists the app, and the server stays internal. An app that
+// declares nothing has no such edge.
+func TestAppCallsItsAPI(t *testing.T) {
+	s, _ := appShop()
+	services := stacktest.AllowServiceShop()
+	orders := service(services, "shop-orders")
+	orders.Language = registry.APILanguageRust
+	orders.Apps = []ir.App{{Name: "Backoffice", CallsAPI: true}, {Name: "Kiosk"}}
+	orders.Jobs, orders.Workers = nil, nil
+	services = stacktest.WithoutBuckets(services)
+	env := mustResolve(t, assemble(t), s, services, "Staging")
+	d := env.Deployable(backofficeApp)
+	if got := refNames(d.Calls); got != "shop-api,shop-orders" {
+		t.Errorf("calls = %s, want its API's, shop-api, and its API, shop-orders", got)
+	}
+	const id = "http:shop-orders-backoffice->shop-orders"
+	var edge *ir.Edge
+	for _, e := range env.Edges {
+		if e.ID == id {
+			edge = e
+		}
+		if e.From == "shop-orders-kiosk" && e.Kind == ir.EdgeHTTP && e.To != "shop-api" {
+			t.Errorf("shop-orders-kiosk, which does not declare callsApi, has the edge %s", e.ID)
+		}
+	}
+	if edge == nil || edge.To != "Orders" || edge.Field != "SHOP_ORDERS_SERVICE" || edge.Connector != stacktest.AppHTTPConnector {
+		t.Fatalf("edge %s = %+v, want one to Orders by %s into SHOP_ORDERS_SERVICE", id, edge, stacktest.AppHTTPConnector)
+	}
+	if got := bindings(d); !strings.Contains(got, "SHOP_ORDERS_SERVICE=derived:"+id) {
+		t.Errorf("bindings = %s, want SHOP_ORDERS_SERVICE of the edge", got)
+	}
+	server := env.Deployable("Orders")
+	if server.Exposed {
+		t.Errorf("Orders is exposed, want it internal behind its app")
+	}
+	for _, b := range server.Bindings {
+		if b.Field == "SHOP_ORDERS_CALLERS" && !slices.Contains(b.Edges, id) {
+			t.Errorf("shop-orders' callers field reaches %v, want the app's edge among them", b.Edges)
+		}
+		if b.Field == "SHOP_ORDERS_SERVICE" {
+			t.Errorf("the API's server binds SHOP_ORDERS_SERVICE, which only its app reads")
+		}
+	}
+}
+
 // TestAppSettings: a setting turns the app off, which is in the
 // environment, with its edges, and runs nothing; Preview inherits
 // Staging's.

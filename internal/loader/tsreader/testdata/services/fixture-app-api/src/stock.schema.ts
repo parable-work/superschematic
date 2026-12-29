@@ -18,3 +18,7 @@ export abstract class Backoffice {}
 // A kiosk of the project's own, ready once its program answers /readyz.
 @app({ readiness: "/readyz" })
 export abstract class Kiosk {}
+
+// The site's front door, which passes /api on to the API's server.
+@app({ http: true, callsApi: true })
+export abstract class Door {}

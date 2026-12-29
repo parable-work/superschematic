@@ -55,6 +55,7 @@ export interface AgentsDef {
 }
 
 export interface App {
+  callsApi?: boolean;
   comment?: string;
   extensions?: string[];
   http?: boolean;

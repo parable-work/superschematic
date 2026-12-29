@@ -11,7 +11,7 @@
 // and serves until it returns.
 
 package {{ toPackageName .SchemaName }}
-{{- if or .Auth.Identity (and .IsPublic (not .Auth.Identity)) .HasServiceCallers }}
+{{- if or .Auth.Identity (and .IsPublic (not .Auth.Identity)) .HasServiceCallers .AppsCallAPI }}
 
 import (
 {{- if and .IsPublic (not .Auth.Identity) }}
@@ -22,6 +22,9 @@ import (
 {{- end }}
 {{- if .HasServiceCallers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/serviceauth"
+{{- end }}
+{{- if .AppsCallAPI }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/stackconfig"
 {{- end }}
 )
 {{- end }}
@@ -46,6 +49,14 @@ type {{ .Parts }} struct {
 	// ServiceAuthenticator verifies calling services against the API's
 	// callers field (D37).
 	ServiceAuthenticator serviceauth.Authenticator
+{{- end }}
+{{- if .CallsAPI }}
+	// API is where the app calls the API's own server over HTTP, and the
+	// source of the service credential it sends (callsApi, #1394). Build the
+	// credential once, with API.Credential.TokenSource, which keeps the token
+	// until it is due, and send it in each of API.Credential.HeaderNames.
+	// Credential is nil where the server asks for none.
+	API stackconfig.Service
 {{- end }}
 	// Addr is the address the app listens on: every interface, at the port
 	// $PORT names, :8080 when it is unset.

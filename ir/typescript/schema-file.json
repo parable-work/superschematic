@@ -52,6 +52,10 @@
     "App": {
       "additionalProperties": false,
       "properties": {
+        "callsApi": {
+          "default": false,
+          "type": "boolean"
+        },
         "comment": {
           "default": "",
           "type": "string"

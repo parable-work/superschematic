@@ -526,6 +526,16 @@ type RustApp struct {
 	Lib   string
 	Alias string
 	Dir   string
+
+	// APIField is the config field of the http edge from the app to its
+	// API's own server (#1394), empty for an app that does not call it.
+	APIField string
+}
+
+// EndpointLet is main.rs's statement that reads the endpoint of the app's
+// own API, service, which the app calls over HTTP (#1394).
+func (a *RustApp) EndpointLet(service string) string {
+	return rustLet("endpoint", "stackconfig::load_service("+rustString(a.APIField)+")", "map_err(|err| format!(\"endpoint of "+service+": {err}\"))?")
 }
 
 // RustAPI is a served API in main.rs.
@@ -1131,7 +1141,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such app", in.Stack, in.Server, in.App.Name, o.SchemaName)
 		}
 		s.Kind = "app"
-		s.App = &RustApp{AppInfo: *info, Crate: in.App.Implementation.Crate, Lib: in.App.Implementation.Lib}
+		s.App = &RustApp{AppInfo: *info, Crate: in.App.Implementation.Crate, Lib: in.App.Implementation.Lib, APIField: ownAPIField(info.CallsAPI, o.SchemaName, in.Naming)}
 		if in.ImplementationRoot != "" {
 			if rel, err := filepath.Rel(in.ImplementationRoot, in.App.Implementation.Dir); err == nil {
 				s.App.Dir = filepath.ToSlash(rel)
@@ -1729,9 +1739,10 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 	if len(s.Files) > 0 {
 		features["sqlite"] = true
 	}
-	if len(s.Clients) > 0 {
+	if len(s.Clients) > 0 || (s.App != nil && s.App.APIField != "") {
 		// A callee's credential may be a Google ID token, which the
-		// runtime asks the metadata server for.
+		// runtime asks the metadata server for, and so may that of an
+		// app's own API (#1394).
 		features["http-client"] = true
 	}
 	switch {
@@ -2667,12 +2678,14 @@ func (s *RustServer) memoryStoreUses(runtime string) []string {
 }
 
 // stackconfigUses are what main.rs names from the HTTP runtime's
-// stackconfig: the module itself for a client's credential source and a
-// bucket's connection, Service for a client, and Database for a pool.
+// stackconfig: the module itself for a client's credential source, a
+// bucket's connection and an app's endpoint of its own API (#1394), Service
+// for a client, and Database for a pool.
 func (s *RustServer) stackconfigUses() []string {
 	var items []string
 	loadsDB := slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.LoadFromEnv })
-	if len(s.Clients) > 0 || len(s.Buckets) > 0 || loadsDB {
+	callsOwnAPI := s.App != nil && s.App.APIField != ""
+	if len(s.Clients) > 0 || len(s.Buckets) > 0 || loadsDB || callsOwnAPI {
 		items = append(items, "self")
 	}
 	if len(s.Clients) > 0 {

@@ -23,6 +23,8 @@ operationSets:
         serviceCallers: { mode: allow }
 # The app, which builds the API's Deps, identity service, service
 # authenticator and implementations as its server does, and hands them to
-# its program's serve.
+# its program's serve, with the endpoint of its API's server, which it
+# calls (#1394).
 apps:
   - name: Backoffice
+    callsApi: true

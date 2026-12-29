@@ -1303,7 +1303,10 @@ func (r *resolver) dropUnplaced() {
 // resolveCalls gives each server the APIs it calls: the union of the
 // `calls` of the APIs it serves. A call to an API the same server serves
 // stays a call, to the server's own address. A job calls what its API
-// calls (D52), and a site what its Site service calls (D55).
+// calls (D52), and a site what its Site service calls (D55). An app calls
+// what its API calls (D78), and its API itself when it declares so
+// (ir.App.CallsAPI, #1394): the app is a deployable of its own, so the
+// call reaches the API's server as another deployable's does.
 func (r *resolver) resolveCalls() {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
@@ -1318,6 +1321,10 @@ func (r *resolver) resolveCalls() {
 					continue // collectMembers reported a bad handle
 				}
 				seen[ref.Name] = true
+				d.res.Calls = append(d.res.Calls, ir.ServiceRef{Name: svc.Name, Kind: svc.Kind})
+			}
+			if svc := r.services[served.Name]; d.app != nil && d.app.CallsAPI && !seen[svc.Name] {
+				seen[svc.Name] = true
 				d.res.Calls = append(d.res.Calls, ir.ServiceRef{Name: svc.Name, Kind: svc.Kind})
 			}
 		}
