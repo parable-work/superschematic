@@ -10,7 +10,9 @@ import (
 // run the operations of @webhookEndpointOperations (#821): the routes, the
 // deliverer that signs with a rotated secret too, and events/unsubscribe,
 // which leaves an endpoint alone. A language joins once all of it is built.
-var webhookEndpointServers = map[string]bool{}
+var webhookEndpointServers = map[string]bool{
+	APILanguageGo: true,
+}
 
 // checkWebhookEndpointsServed refuses an API server that would route the
 // operations of a @webhookEndpointOperations set (#821) to nothing: one of a

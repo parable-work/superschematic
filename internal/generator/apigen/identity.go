@@ -42,7 +42,7 @@ import (
 // (UnservedTableOperations); one the loader did not fill is an error that
 // names it.
 func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
-	identity, behavior, table, graph, rowFeature, grants, shares, triage, erasureOps, moderation, imports := false, false, false, false, false, false, false, false, false, false, false
+	identity, behavior, table, graph, rowFeature, grants, shares, triage, erasureOps, moderation, webhookEndpoints, imports := false, false, false, false, false, false, false, false, false, false, false, false
 	for _, endpoint := range output.Endpoints {
 		identity = identity || endpoint.IdentityOperation != ""
 		behavior = behavior || endpoint.BehaviorOperation() != nil
@@ -54,9 +54,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		triage = triage || endpoint.TriageOperation() != nil
 		erasureOps = erasureOps || endpoint.ErasureOperation() != nil
 		moderation = moderation || endpoint.ModerationOperation() != nil
+		webhookEndpoints = webhookEndpoints || endpoint.WebhookEndpointOperation() != nil
 		imports = imports || endpoint.ImportOperation() != nil
 	}
-	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !shares && !triage && !erasureOps && !moderation && !imports {
+	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !shares && !triage && !erasureOps && !moderation && !webhookEndpoints && !imports {
 		filterCopies, err := planFilterCopies(output)
 		if err != nil {
 			return nil, err
@@ -106,6 +107,13 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			return nil, err
 		}
 	}
+	// The webhook endpoints' operations go to WebhookEndpoints, and
+	// webhook_endpoints.go serves them (#821).
+	if webhookEndpoints {
+		if err := output.checkWebhookEndpoints(); err != nil {
+			return nil, err
+		}
+	}
 	var tables *tablePlan
 	if table {
 		var err error
@@ -135,6 +143,7 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.TriageEndpoints = nil
 	view.ErasureEndpoints = nil
 	view.ModerationEndpoints = nil
+	view.WebhookEndpoints = nil
 	view.RepeatedEndpoints = nil
 	view.ImporterEndpoints = nil
 	view.Graphs = graphs
@@ -161,6 +170,8 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			view.ErasureEndpoints = append(view.ErasureEndpoints, endpoint)
 		case endpoint.ModerationOperation() != nil:
 			view.ModerationEndpoints = append(view.ModerationEndpoints, endpoint)
+		case endpoint.WebhookEndpointOperation() != nil:
+			view.WebhookEndpoints = append(view.WebhookEndpoints, endpoint)
 		case endpoint.ImportOperation() != nil:
 			view.ImporterEndpoints = append(view.ImporterEndpoints, endpoint)
 		case endpoint.BehaviorOperation() != nil:
@@ -227,6 +238,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	}
 	// And the moderation operations' (#931).
 	for _, endpoint := range view.ModerationEndpoints {
+		view.summarizeRoute(endpoint)
+	}
+	// And the webhook endpoints' (#821).
+	for _, endpoint := range view.WebhookEndpoints {
 		view.summarizeRoute(endpoint)
 	}
 	// And the importers' (#820).

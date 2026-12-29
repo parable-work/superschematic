@@ -86,6 +86,15 @@ type GoMCPEvents struct {
 	Subscriptions       string
 	SubscriptionType    string
 	SubscriptionColumns map[string]string
+	// Endpoints is true when the subscriptions also hold the webhook
+	// endpoints another system registers over REST
+	// (@mcpEvents("subscriptions", { endpoints: true }), #821). Registers is
+	// true when this API serves their operations, a set of
+	// @webhookEndpointOperations, whose managePermission is
+	// ManagePermission: mcp.go then has MCPWebhookEndpoints.
+	Endpoints        bool
+	Registers        bool
+	ManagePermission string
 	// FieldKeys is the field of the API's EnvConfig that holds the keys a
 	// webhook's signing secret is sealed with: Deps.FieldKeys, set when
 	// Subscriptions is.
@@ -155,6 +164,22 @@ func (e GoMCPEvent) PermitEndpoint() EndpointInfo {
 	return EndpointInfo{Name: e.Name, RequiresAuth: e.RequiresAuth, RequiredPerms: e.Permissions}
 }
 
+// ManageEndpoint is the webhook endpoints' managePermission as the auth
+// provider's routePermissions snippet reads a route (#821).
+func (e *GoMCPEvents) ManageEndpoint() EndpointInfo {
+	return EndpointInfo{RequiresAuth: true, RequiredPerms: []string{e.ManagePermission}}
+}
+
+// permits reports whether mcp.go runs the auth provider's routePermissions
+// snippet for the event set: for an event's Permits, or for who manages the
+// webhook endpoints (#821).
+func (e *GoMCPEvents) permits() bool {
+	if e == nil {
+		return false
+	}
+	return e.ManagePermission != "" || slices.ContainsFunc(e.Events, func(ev GoMCPEvent) bool { return len(ev.Permissions) > 0 })
+}
+
 // Sealed reports whether the event set seals webhook secrets: the API's
 // MCPEventStore then takes the field keys.
 func (e *GoMCPEvents) Sealed() bool { return e != nil && e.Subscriptions != "" && e.FieldKeys != "" }
@@ -185,6 +210,9 @@ func (e *GoMCPEvents) Literal() string {
 	out := "runtimemcp.EventTables{" + tableMembers("Log", e.Log, "LogColumns", e.LogColumns)
 	if e.Subscriptions != "" {
 		out += ", " + tableMembers("Subscriptions", e.Subscriptions, "SubscriptionColumns", e.SubscriptionColumns) + ", SubscriptionType: " + strconv.Quote(e.SubscriptionType)
+		if e.Endpoints {
+			out += ", Endpoints: true"
+		}
 	}
 	if e.Deliveries != "" {
 		out += ", " + tableMembers("Deliveries", e.Deliveries, "DeliveryColumns", e.DeliveryColumns)
@@ -221,6 +249,10 @@ func (m *GoMCP) EventsBridged() bool { return m != nil && m.Events.Bridged() }
 // EventsWebhooks reports whether mcp.go holds the webhook deliveries'
 // handler.
 func (m *GoMCP) EventsWebhooks() bool { return m != nil && m.Events != nil && m.Events.Webhooks() }
+
+// EventsRegister reports whether mcp.go holds the service of the webhook
+// endpoints' operations (#821).
+func (m *GoMCP) EventsRegister() bool { return m != nil && m.Events != nil && m.Events.Registers }
 
 // HasStores reports whether mcp.go builds a durable task or event set.
 func (m *GoMCP) HasStores() bool { return m.Tasks != nil || m.Events != nil }
@@ -268,7 +300,7 @@ func (t GoMCPTool) Checked() bool { return true }
 
 // ProviderPermits reports whether any tool emits the auth provider's
 // routePermissions snippet (in Permits, ServicePermits, or CheckHandlers,
-// or an event's Permits),
+// an event's Permits, or who manages the webhook endpoints),
 // whose imports mcp.go then takes.
 func (m *GoMCP) ProviderPermits() bool {
 	for _, tool := range m.Tools {
@@ -276,31 +308,19 @@ func (m *GoMCP) ProviderPermits() bool {
 			return true
 		}
 	}
-	if m.Events != nil {
-		for _, ev := range m.Events.Events {
-			if len(ev.Permissions) > 0 {
-				return true
-			}
-		}
-	}
-	return false
+	return m.Events.permits()
 }
 
 // WithEventPermits is o as the auth provider's routesImports snippet reads
-// it in mcp.go: with HasPermissionEndpoints also when only an event's
-// Permits run the provider's routePermissions (#1106).
+// it in mcp.go: with HasPermissionEndpoints also when only the event set
+// runs the provider's routePermissions (#1106).
 func (o *APIOutput) WithEventPermits() *APIOutput {
-	if o.HasPermissionEndpoints || o.MCP == nil || o.MCP.Events == nil {
+	if o.HasPermissionEndpoints || o.MCP == nil || !o.MCP.Events.permits() {
 		return o
 	}
-	for _, ev := range o.MCP.Events.Events {
-		if len(ev.Permissions) > 0 {
-			c := *o
-			c.HasPermissionEndpoints = true
-			return &c
-		}
-	}
-	return o
+	c := *o
+	c.HasPermissionEndpoints = true
+	return &c
 }
 
 // HasServicePermits reports whether any tool has a service clause checked in

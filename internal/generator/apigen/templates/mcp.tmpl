@@ -25,7 +25,7 @@ package {{ toPackageName .SchemaName }}
 {{- $served := and .Deps.Wiring .Deps.Wiring.CrossTables }}
 {{- $bridged := $m.EventsBridged }}
 import (
-{{- if or $served $bridged }}
+{{- if or $served $bridged $m.EventsRegister }}
 	"context"
 {{- end }}
 {{- if $m.HasStores }}
@@ -137,15 +137,7 @@ func MCPEventStore(db *sql.DB, dialect runtimemcp.Dialect{{ if .Sealed }}, field
 {{- end }}
 {{- if .HasAccess }}
 	if opts.AuthorizeEvent == nil {
-		opts.AuthorizeEvent = runtimemcp.AuthorizeEventsBy(map[string]runtimemcp.EventAccess{
-{{- range .Events }}
-{{- if or .RequiresAuth .Permissions }}
-			{{ printf "%q" .Name }}: {RequiresAuth: {{ .RequiresAuth }}{{ if .Permissions }}, Permissions: []string{ {{- range $i, $p := .Permissions }}{{ if $i }}, {{ end }}{{ printf "%q" $p }}{{ end -}} }, Permits: []func(gohttp.Handler) gohttp.Handler{
-{{- authSnippet "routePermissions" .PermitEndpoint }}
-			}{{ end }}},
-{{- end }}
-{{- end }}
-		})
+		opts.AuthorizeEvent = {{ if .Registers }}mcpEventAuthorizer(){{ else }}{{ template "mcpEventAuthorizer" . }}{{ end }}
 	}
 {{- end }}
 {{- if .Sealed }}
@@ -161,6 +153,59 @@ func MCPEventStore(db *sql.DB, dialect runtimemcp.Dialect{{ if .Sealed }}, field
 {{- end }}
 	return runtimemcp.NewSQLEventStore(db, opts)
 }
+{{- if .Registers }}
+{{- if .HasAccess }}
+
+// mcpEventAuthorizer is which events a request's caller may see, by each
+// event's access: the event store's, and the webhook endpoints'.
+func mcpEventAuthorizer() func(context.Context, string, runtimemcp.EventDefinition) bool {
+	return {{ template "mcpEventAuthorizer" . }}
+}
+{{- end }}
+
+// MCPWebhookEndpoints is the service the operations of
+// @webhookEndpointOperations run through (#821), over the tables and the
+// events of MCPEventStore: another system registers a URL over REST for an
+// event that offers webhook delivery, and the deliveries worker signs and
+// sends what it is sent. db is the handle of {{ .Database }} on dialect, and
+// fieldKeys seal and open each endpoint's signing secret. The server sets
+// opts.WebhookPolicy to the policy it loads at start, and the service as
+// Config.WebhookEndpoints.
+func MCPWebhookEndpoints(db *sql.DB, dialect runtimemcp.Dialect, fieldKeys string, opts runtimemcp.WebhookEndpointsOptions) (*runtimemcp.WebhookEndpoints, error) {
+	defs, err := runtimemcp.ParseEventDefinitions(mcpEvents)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := fieldcrypt.ParseKeys(fieldKeys)
+	if err != nil {
+		return nil, err
+	}
+	opts.Dialect, opts.Tables, opts.Definitions = dialect, MCPEventTables, defs
+{{- if .HasAccess }}
+	if opts.AuthorizeEvent == nil {
+		opts.AuthorizeEvent = mcpEventAuthorizer()
+	}
+{{- end }}
+{{- if .ManagePermission }}
+	if opts.Manage == nil {
+		opts.Manage = &runtimemcp.EventAccess{Permissions: []string{ {{- printf "%q" .ManagePermission -}} }, Permits: []func(gohttp.Handler) gohttp.Handler{
+{{- authSnippet "routePermissions" .ManageEndpoint }}
+		}}
+	}
+{{- end }}
+	if opts.SealSecret == nil {
+		opts.SealSecret = func(row, field, secret string) (string, error) {
+			return keys.Seal(fieldcrypt.Cell{Table: {{ printf "%q" .SubscriptionType }}, Field: field, Row: row}, secret)
+		}
+	}
+	if opts.OpenSecret == nil {
+		opts.OpenSecret = func(row, field, sealed string) (string, error) {
+			return keys.Open(fieldcrypt.Cell{Table: {{ printf "%q" .SubscriptionType }}, Field: field, Row: row}, sealed)
+		}
+	}
+	return runtimemcp.NewWebhookEndpoints(db, opts)
+}
+{{- end }}
 {{- if .Bridge }}
 
 // mcpEventAccess is each event's access as the bridge checks a webhook
@@ -236,6 +281,13 @@ func MCPWebhookDeliveries(db *sql.DB, dialect runtimemcp.Dialect, fieldKeys stri
 			return keys.Open(fieldcrypt.Cell{Table: {{ printf "%q" .SubscriptionType }}, Field: "secret", Row: row}, sealed)
 		}
 	}
+{{- if .Endpoints }}
+	if opts.OpenPreviousSecret == nil {
+		opts.OpenPreviousSecret = func(row, sealed string) (string, error) {
+			return keys.Open(fieldcrypt.Cell{Table: {{ printf "%q" .SubscriptionType }}, Field: "previousSecret", Row: row}, sealed)
+		}
+	}
+{{- end }}
 	return runtimemcp.NewWebhookDeliveries(db, opts)
 }
 {{- end }}
@@ -589,4 +641,16 @@ func mcpServed[T any](result *T, problem *crosstable.Problem, err error) (any, *
 	}
 	return result, nil, nil
 }
+{{- end }}
+
+{{- /* mcpEventAuthorizer is the check of which events a caller may see: each event's access, with the auth provider's permission checks. Its data is the event set. */ -}}
+{{- define "mcpEventAuthorizer" }}runtimemcp.AuthorizeEventsBy(map[string]runtimemcp.EventAccess{
+{{- range .Events }}
+{{- if or .RequiresAuth .Permissions }}
+			{{ printf "%q" .Name }}: {RequiresAuth: {{ .RequiresAuth }}{{ if .Permissions }}, Permissions: []string{ {{- range $i, $p := .Permissions }}{{ if $i }}, {{ end }}{{ printf "%q" $p }}{{ end -}} }, Permits: []func(gohttp.Handler) gohttp.Handler{
+{{- authSnippet "routePermissions" .PermitEndpoint }}
+			}{{ end }}},
+{{- end }}
+{{- end }}
+		})
 {{- end }}
