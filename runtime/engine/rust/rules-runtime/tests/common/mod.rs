@@ -568,6 +568,18 @@ fn lines(revision: &str, note: bool) -> Value {
 /// new config at its next request; the same documents again move nothing;
 /// and a publish that adds a column is a migration as before.
 pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
+    config_only(open, binaries, false);
+}
+
+/// The same publishes by a server whose role may read the record and not
+/// write it, as D46's grants leave one beside a job (#1320): the runner
+/// takes the plan of no step, and the publish answers `migrated` true.
+/// Everything else is as it is where the server writes the record.
+pub fn config_only_publish_by_runner(open: Open<'_>, binaries: &Binaries) {
+    config_only(open, binaries, true);
+}
+
+fn config_only(open: Open<'_>, binaries: &Binaries, by_runner: bool) {
     let clock = Clock::now();
     let mut runtime = host(open, binaries, &clock);
     let first = runtime
@@ -605,7 +617,7 @@ pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
 
     let published = runtime.publish(&moved).expect("the revision publishes");
     assert_eq!(published["applied"], true, "{published}");
-    assert_eq!(published["migrated"], false, "{published}");
+    assert_eq!(published["migrated"], by_runner, "{published}");
     assert_eq!(published["versions"], json!({"Line": 2, "Project": 1}));
     assert_eq!(revision(&mut runtime), (json!(2), json!("2")));
     // The other server follows a publish that moved no model.
@@ -619,7 +631,7 @@ pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
 
     // The same documents again change nothing.
     let again = runtime.publish(&moved).expect("the same documents");
-    assert_eq!(again["migrated"], false, "{again}");
+    assert_eq!(again["migrated"], by_runner, "{again}");
     assert_eq!(again["changed"], json!([]), "{again}");
     assert_eq!(again["stale"], json!([]), "{again}");
     assert_eq!(again["versions"], json!({"Line": 2, "Project": 1}));
