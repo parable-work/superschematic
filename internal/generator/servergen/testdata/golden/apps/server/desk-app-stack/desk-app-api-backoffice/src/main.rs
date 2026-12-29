@@ -31,7 +31,7 @@ use std::sync::Arc;
 use superschematic_http_runtime::identity::{PostgresPool, Store};
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::postgres::{self, Pool};
-use superschematic_http_runtime::stackconfig::Database;
+use superschematic_http_runtime::stackconfig::{self, Database};
 use superschematic_http_runtime::telemetry::{self, Defaults};
 use superschematic_http_runtime::{IdentityAuthenticator, JwtServiceAuthenticator};
 
@@ -128,9 +128,14 @@ async fn run() -> Result<(), Failure> {
         Arc::new(desk_app_api_service_authenticator),
     );
 
+    // desk-app-api's own server, which the app calls over HTTP (#1394).
+    let endpoint = stackconfig::load_service("DESK_APP_API_SERVICE")
+        .map_err(|err| format!("endpoint of desk-app-api: {err}"))?;
+
     let parts = desk_app_api_api::apps::BackofficeParts {
         deps: desk_app_api_deps,
         implementations: desk_app_api_implementations,
+        api: endpoint,
         addr: SocketAddr::from(([0, 0, 0, 0], port)),
         mcp_confirmation_key: None,
     };

@@ -108,6 +108,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 {{- if $api.Callers }}
     authenticateService,
 {{- end }}
+{{- if .App.APIField }}
+    // {{ $api.Service }}'s own server, which the app calls over HTTP (#1394).
+    api: configure({{ tsQuote $api.Service }}, () => loadService({{ tsQuote .App.APIField }})),
+{{- end }}
     port,
     addr,
     signal,

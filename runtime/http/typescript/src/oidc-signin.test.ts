@@ -529,6 +529,51 @@ describe('oidc sign-in into built-in sessions', () => {
     expect((await signIn(identity, { options: { resolveUser: failing } })).answer.status).toBe(500);
   });
 
+  it('sends a refused browser to refusalReturnTo with why, and starts no session', async () => {
+    const { identity, issued } = await builtInUsers();
+    const refusalReturnTo = '/sign-in';
+    const flows: readonly (readonly [string, Flow])[] = [
+      ['signin_error=invalid_request', { callback: r => r.query.delete('state') }],
+      ['signin_error=invalid_state', { callback: r => r.query.set('state', 'other') }],
+      ['signin_error=authorization_failed', { callback: r => r.query.set('error', 'access_denied') }],
+      ['signin_error=authentication_failed', { claims: { nonce: 'other' } }],
+      ['signin_error=access_denied&signin_reason=no_email', { claims: { email: undefined } }],
+      ['signin_error=access_denied&signin_reason=email_not_verified', { claims: { email_verified: false } }],
+      ['signin_error=access_denied&signin_reason=domain_not_allowed', { claims: { hd: 'other.test' } }],
+      ['signin_error=access_denied&signin_reason=no_user', { claims: { email: 'nobody@acme.test' } }],
+      ['signin_error=access_denied&signin_reason=disabled', { claims: { email: 'gone@acme.test' } }],
+      ['signin_error=access_denied&signin_reason=pending_approval', { claims: { email: 'waits@acme.test' } }],
+      ['signin_error=access_denied&signin_reason=no_user', { options: { resolveUser: () => Promise.reject(forbidden()) } }],
+      ['signin_error=access_denied&signin_reason=no_user', { options: { resolveUser: () => '00000000-0000-4000-8000-000000000000' } }],
+    ];
+    for (const [query, flow] of flows) {
+      const { answer } = await signIn(identity, { ...flow, options: { ...flow.options, refusalReturnTo } });
+      expect([query, answer.status, answer.headers.get('location')]).toEqual([query, 302, `/sign-in?${query}`]);
+      expect(answer.headers.get('cache-control')).toBe('no-store');
+      expect(answer.headers.getSetCookie().some(cookie => cookie.startsWith('oidc_session_tx=;'))).toBe(true);
+      expect(sessionOf(answer)).toBeUndefined();
+    }
+    expect(issued).toEqual([]);
+    expect((await signIn(identity, { returnTo: '/reports', options: { refusalReturnTo } })).answer.headers.get('location')).toBe('/reports');
+    const failing = () => Promise.reject(new HttpProblem(500, 'the database is away'));
+    expect((await signIn(identity, { options: { resolveUser: failing, refusalReturnTo } })).answer.status).toBe(500);
+  });
+
+  it("puts a refusal's parameters in the query the page of refusalReturnTo reads", async () => {
+    const { identity } = await builtInUsers();
+    for (const [refusalReturnTo, location] of [
+      ['/', '/?signin_error=invalid_state'],
+      ['/app?lang=en', '/app?lang=en&signin_error=invalid_state'],
+      ['/#/sign-in', '/#/sign-in?signin_error=invalid_state'],
+      ['/?lang=en#/sign-in?tab=1', '/?lang=en#/sign-in?tab=1&signin_error=invalid_state'],
+      ['/#!/sign-in', '/#!/sign-in?signin_error=invalid_state'],
+      ['/app#sign-in', '/app?signin_error=invalid_state#sign-in'],
+    ] as const) {
+      const { answer } = await signIn(identity, { callback: r => r.query.set('state', 'other'), options: { refusalReturnTo } });
+      expect(answer.headers.get('location')).toBe(location);
+    }
+  });
+
   it('lets resolveUser create the user, without allowedDomains too', async () => {
     const { identity, store, service } = await builtInUsers();
     const resolveUser: OidcSignInRoutesOptions['resolveUser'] = async claims =>
@@ -552,8 +597,10 @@ describe('oidc sign-in into built-in sessions', () => {
 
   it('answers 503 while the issuer cannot be read', async () => {
     const { identity } = await builtInUsers();
-    const app = createOidcSignInRoutes({ ...GOOGLE_OPTIONS, sessionSecret: SESSION_SECRET, identity, fetchKeys: () => Promise.reject(new Error('away')) });
-    expect((await app.request('/login')).status).toBe(503);
+    const options = { ...GOOGLE_OPTIONS, sessionSecret: SESSION_SECRET, identity, fetchKeys: () => Promise.reject(new Error('away')) };
+    for (const extra of [{}, { refusalReturnTo: '/sign-in' }]) {
+      expect((await createOidcSignInRoutes({ ...options, ...extra }).request('/login')).status).toBe(503);
+    }
   });
 
   it('refuses to build without what it needs', async () => {
@@ -568,6 +615,10 @@ describe('oidc sign-in into built-in sessions', () => {
     expect(build({ allowedDomains: [], resolveUser: () => null })).toThrow('allowedDomains');
     expect(build({ allowedDomains: ['@acme.test'] })).toThrow('no domain');
     expect(build({ allowedDomains: [''] })).toThrow('no domain');
+    for (const refusalReturnTo of ['', 'sign-in', 'https://evil.example', '//evil.example', '/\\evil.example']) {
+      expect(build({ refusalReturnTo })).toThrow('refusalReturnTo');
+    }
+    expect(build({ refusalReturnTo: '/#/sign-in' })).not.toThrow();
     expect(build({ sessionSecret: undefined })).toThrow('sessionSecret');
     expect(build({ sessionSecret: 'short' })).toThrow('16 characters');
     expect(build({ redirectUri: undefined })).toThrow('redirectUri');

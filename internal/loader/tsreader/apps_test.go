@@ -9,21 +9,24 @@ import (
 )
 
 // TestAppsAreNoTypes: each @app class of an API is an app of it, in
-// declaration order, with its comment, the extensions it names and the
-// readiness path it declares (#654), and no type of the schema (D78).
+// declaration order, with its comment, the extensions it names, the
+// readiness path it declares (#654) and whether it calls its own API's
+// server (#1394), and no type of the schema (D78).
 func TestAppsAreNoTypes(t *testing.T) {
 	schema, _, err := LoadService("testdata/services/fixture-app-api")
 	if err != nil {
 		t.Fatal(err)
 	}
+	served := true
 	want := []*ir.App{
 		{Name: "Backoffice", Comment: "The staff's console over the stock, with its pages.", Extensions: []string{"topcoat"}},
 		{Name: "Kiosk", Comment: "A kiosk of the project's own, ready once its program answers /readyz.", Readiness: "/readyz"},
+		{Name: "Door", Comment: "The site's front door, which passes /api on to the API's server.", HTTP: &served, CallsAPI: true},
 	}
 	if !reflect.DeepEqual(schema.Apps, want) {
 		t.Errorf("Apps = %+v, want %+v", schema.Apps, want)
 	}
-	for _, name := range []string{"Backoffice", "Kiosk"} {
+	for _, name := range []string{"Backoffice", "Kiosk", "Door"} {
 		if schema.Types[name] != nil {
 			t.Errorf("app %s is a type", name)
 		}

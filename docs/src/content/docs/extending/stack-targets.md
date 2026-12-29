@@ -76,6 +76,11 @@ checkout.
   the parameter, so each member gets a name of its own.
 - `AddressOf` returns how an edge reaches the deployable, usually an
   output of one of its nodes. It sees the resource name.
+- `ServiceAudience`, for a server platform, returns the audience your
+  connectors' service credentials for the server carry, so that a
+  [caller from outside the stack](/superschematic/guides/stacks/#callers-from-outside-the-stack)
+  is held to the same one. It references no output of the server's own
+  nodes. Without it, each such caller names its `audience`.
 - `PublicAddressOf`, for an exposed deployable, returns where a browser
   reaches it from outside the environment: a site edge derives the API's
   from it, and so does the generic connector. A site platform must have

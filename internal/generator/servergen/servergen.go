@@ -303,6 +303,25 @@ type GoApp struct {
 	apigen.AppInfo
 	Package string
 	Import  string
+
+	// APIField is the config field of the http edge from the app to its
+	// API's own server (#1394), empty for an app that does not call it.
+	APIField string
+}
+
+// CallsOwnAPI reports whether the entrypoint is of an app that calls its
+// API's own server over HTTP (#1394).
+func (s *Server) CallsOwnAPI() bool { return s.App != nil && s.App.APIField != "" }
+
+// ownAPIField is the config field of the http edge from an app to the server
+// of its own API, api, when the app calls it (#1394), and empty otherwise.
+// The API's EnvConfig holds no such field, since the API does not call
+// itself, so the app's entrypoint reads it.
+func ownAPIField(calls bool, api string, n naming.Naming) string {
+	if !calls {
+		return ""
+	}
+	return n.OrDefault().DerivedFields.FieldNames().Field(ir.EdgeHTTP, api)
 }
 
 // ServerDir is where the entrypoint of server in stack is written; a job's
@@ -1168,7 +1187,7 @@ func Plan(in Input) (*Server, error) {
 			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such @app", in.Stack, in.Server, in.App.Name, o.SchemaName)
 		}
 		s.Kind, s.Binary = "app", "app"
-		s.App = &GoApp{AppInfo: *info, Import: in.App.Implementation.Import}
+		s.App = &GoApp{AppInfo: *info, Import: in.App.Implementation.Import, APIField: ownAPIField(info.CallsAPI, o.SchemaName, in.Naming)}
 	case len(in.APIs) == 0:
 		return nil, fmt.Errorf("stack %s: server %s serves no API", in.Stack, in.Server)
 	default:

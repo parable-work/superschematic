@@ -1249,7 +1249,25 @@ export interface OidcSignInRoutesOptions extends OidcVerifierOptions {
    * address, and nobody is created. Google needs it or allowedDomains.
    */
   readonly resolveUser?: (claims: OidcSignInClaims) => Promise<string | null | undefined> | string | null | undefined;
+  /**
+   * The path on this origin a browser goes to when the callback refuses the
+   * sign-in, such as `/sign-in` or `/#/sign-in`, with `signin_error` set to
+   * the refusal's `error` and, for `access_denied`, `signin_reason` to an
+   * OidcRefusalReason. The parameters join the query of the path, or of the
+   * route a hash router reads when the fragment begins with a slash. Left
+   * out, a refusal is answered as JSON. `/login` always answers one so.
+   */
+  readonly refusalReturnTo?: string;
 }
+
+/**
+ * Why the callback refused a person whom the issuer signed in, as
+ * `signin_reason` says it: the account has no address, the issuer did not
+ * verify it, its domain is not in allowedDomains, no user is theirs, or the
+ * identity service refuses that user a session, because they wait for
+ * approval or, for any other reason, as disabled.
+ */
+export type OidcRefusalReason = 'no_email' | 'email_not_verified' | 'domain_not_allowed' | 'no_user' | 'pending_approval' | 'disabled';
 
 export const GOOGLE_ISSUER_URL = 'https://accounts.google.com';
 
@@ -1288,6 +1306,15 @@ function checkDomains(domains: readonly string[] | undefined): ReadonlySet<strin
   );
 }
 
+/** refusalReturnTo with what was refused, where the page it names reads its query. */
+function refusalLocation(target: string, error: string, reason: OidcRefusalReason | undefined): string {
+  const params = new URLSearchParams({ signin_error: error, ...(reason === undefined ? {} : { signin_reason: reason }) });
+  const hash = target.indexOf('#');
+  if (hash < 0) return withQuery(target, params);
+  const [page, fragment] = [target.slice(0, hash), target.slice(hash + 1)];
+  return /^!?\//u.test(fragment) ? `${page}#${withQuery(fragment, params)}` : `${withQuery(page, params)}#${fragment}`;
+}
+
 /**
  * Mounts the Hono routes that sign a person in at an issuer and start a
  * session of the project's own identity service, for a project that keeps
@@ -1296,7 +1323,7 @@ function checkDomains(domains: readonly string[] | undefined): ReadonlySet<strin
  *   cookie, then a 302 to the issuer)
  * - `GET /callback` (checks the state, exchanges the code, verifies the ID
  *   token, finds the user, sets the service's session cookie, then a 302 to
- *   the login's `return_to`)
+ *   the login's `return_to`, or to refusalReturnTo when it refuses)
  *
  * The issuer's access token is neither read nor kept.
  */
@@ -1322,20 +1349,29 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
   const txCookieName = `${options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME}_tx`;
   const cookieSecure = options.cookieSecure ?? secureRedirect;
   const defaultReturnTo = options.defaultReturnTo ?? '/';
+  const { refusalReturnTo } = options;
+  if (refusalReturnTo !== undefined && sanitizeReturnTo(refusalReturnTo, '') === '') {
+    throw new Error(`oidc: refusalReturnTo is ${JSON.stringify(refusalReturnTo)}, which is no path on this origin, such as "/sign-in"`);
+  }
 
-  const refuse = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string) =>
+  const answer = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string) =>
     c.json({ error, error_description: description }, status);
-  const denied = (c: Context, description: string) => refuse(c, 403, 'access_denied', description);
-  const unavailable = (c: Context) => refuse(c, 503, 'service_unavailable', 'The identity provider is unavailable');
+  /** Refuses the callback, which a browser is at because the issuer sent it there. */
+  const refuse = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string, reason?: OidcRefusalReason) =>
+    refusalReturnTo === undefined ? answer(c, status, error, description) : c.redirect(refusalLocation(refusalReturnTo, error, reason), 302);
+  const denied = (c: Context, description: string, reason?: OidcRefusalReason) => refuse(c, 403, 'access_denied', description, reason);
+  const notHere = (c: Context, reason: OidcRefusalReason) => denied(c, 'The account may not sign in here', reason);
+  const UNAVAILABLE = [503, 'service_unavailable', 'The identity provider is unavailable'] as const;
+  const refusesUser = (error: unknown): error is HttpProblem => error instanceof HttpProblem && [401, 403, 404].includes(error.status);
 
   /** Why the claims' account may not sign in, whoever its user is, or null. */
-  function refusal(claims: OidcTokenClaims): string | null {
-    if (claims.email === undefined || !/^[^\s@]+@[^\s@]+$/u.test(claims.email)) return 'The account has no email address';
+  function refusal(claims: OidcTokenClaims): readonly [string, OidcRefusalReason] | null {
+    if (claims.email === undefined || !/^[^\s@]+@[^\s@]+$/u.test(claims.email)) return ['The account has no email address', 'no_email'];
     // The boolean alone, as externalCallerOf reads it.
-    if (claims.raw.email_verified !== true) return 'The email address of the account is not verified';
+    if (claims.raw.email_verified !== true) return ['The email address of the account is not verified', 'email_not_verified'];
     if (!domains) return null;
     const domain = google ? stringClaim(claims.raw, 'hd') : claims.email.slice(claims.email.lastIndexOf('@') + 1);
-    return domain !== undefined && domains.has(domain.toLowerCase()) ? null : 'The domain of the account is not allowed';
+    return domain !== undefined && domains.has(domain.toLowerCase()) ? null : ['The domain of the account is not allowed', 'domain_not_allowed'];
   }
 
   const app = new Hono();
@@ -1346,7 +1382,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
     try {
       issuer = await verifier.endpoints();
     } catch {
-      return unavailable(c);
+      return answer(c, ...UNAVAILABLE);
     }
     const tx: LoginTransaction = {
       state: randomBase64Url(24),
@@ -1400,21 +1436,27 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
       if (typeof idToken !== 'string') throw unauthorized('The token endpoint answered no ID token');
       claims = await verifier.verifySignInToken(idToken, tx.nonce);
     } catch (error) {
-      if (error instanceof HttpProblem && error.status === 503) return unavailable(c);
+      if (error instanceof HttpProblem && error.status === 503) return refuse(c, ...UNAVAILABLE);
       if (error instanceof HttpProblem && error.status === 403) return denied(c, error.message);
       return refuse(c, 401, 'authentication_failed', "The identity provider's answer did not verify");
     }
 
     const reason = refusal(claims);
-    if (reason !== null) return denied(c, reason);
+    if (reason !== null) return denied(c, ...reason);
+    let userId: string | null | undefined;
+    try {
+      userId = await resolveUser(claims as OidcSignInClaims);
+    } catch (error) {
+      if (!refusesUser(error)) throw error;
+    }
+    if (!userId) return notHere(c, 'no_user');
     let session: { readonly token: string };
     try {
-      const userId = await resolveUser(claims as OidcSignInClaims);
-      if (!userId) return denied(c, 'The account may not sign in here');
       session = await identity.issueSession(userId, 'cookie');
     } catch (error) {
-      if (error instanceof HttpProblem && [401, 403, 404].includes(error.status)) return denied(c, 'The account may not sign in here');
-      throw error;
+      if (!refusesUser(error)) throw error;
+      if (error.status === 404) return notHere(c, 'no_user');
+      return notHere(c, error.code === 'pending_approval' ? 'pending_approval' : 'disabled');
     }
     c.header('set-cookie', identity.sessionCookie(session.token), { append: true });
     return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);

@@ -18,6 +18,7 @@ import {
   type IdentityRoute,
   type SqlIdentityStore,
 } from './index';
+import { oauthBaseOf } from './oauth-hono';
 import { MINUTE, at, databaseKinds, type TestDatabase } from './fixture.testing';
 
 /*
@@ -516,3 +517,13 @@ for (const kind of databaseKinds) {
     });
   });
 }
+
+test('the public base without a publicBaseUrl is the request\'s own, https where the proxy that ended TLS says so', () => {
+  const service = { config: { oauth: { publicBaseUrl: '' } } } as unknown as IdentityService;
+  const base = (url: string, headers: Record<string, string> = {}) => oauthBaseOf(service, new Request(url, { headers }));
+  expect(base('http://localhost:8080/oauth/token')).toBe('http://localhost:8080');
+  expect(base('https://notes.example/oauth/token', { 'x-forwarded-proto': 'http' })).toBe('https://notes.example');
+  expect(base('http://notes-abc.a.run.app/oauth/token', { 'x-forwarded-proto': 'https' })).toBe('https://notes-abc.a.run.app');
+  expect(base('http://notes.example/oauth/token', { 'x-forwarded-proto': 'HTTPS, http', 'x-forwarded-prefix': '/api/notes' })).toBe('https://notes.example/api/notes');
+  expect(base('http://notes.example/oauth/token', { 'x-forwarded-proto': 'gopher' })).toBe('http://notes.example');
+});

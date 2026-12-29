@@ -58,5 +58,5 @@ Read this when authoring API operations, pagination/filters, subscriptions, queu
 
 ## Apps and Topcoat
 
-- Custom HTTP programs/back-offices over an API use `@app` on an empty API class (implemented at `apps/{app}`, receiving `Deps` and implementations via `serve(parts)` / `Serve(ctx, parts)`). Expose it in `@stack` and set `readiness: "/readyz"`.
+- Custom HTTP programs/back-offices over an API use `@app` on an empty API class (implemented at `apps/{app}`, receiving `Deps` and implementations via `serve(parts)` / `Serve(ctx, parts)`). Expose it in `@stack` and set `readiness: "/readyz"`. `@app({ callsApi: true })` gives it an edge to its own API's server, whose URL and service credential the parts hold as `api` (`API` in Go).
 - `@app({ extensions: ["topcoat"] })` builds with `superschematic-topcoat`; `<service>_with_parts` serves pages alone while `_with_parts_and_api` also mounts the JSON API.

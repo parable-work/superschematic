@@ -816,7 +816,8 @@ deployment's part: `oauth.publicBaseUrl`, the URL the API is reached at
 from outside, such as `https://app.example.com/api/notes`. The protected
 resource is its `/api/mcp` and the issuer is it, so a client sees the URL
 the person typed, not the one the server sees behind a site's proxy.
-Without it the server answers for the request's own host and the
+Without it the server answers for the request's own host, with the scheme
+`X-Forwarded-Proto` names when a proxy ended TLS, and the
 `X-Forwarded-Prefix` a site's proxy sends.
 
 ### Sign people in to consent
@@ -919,7 +920,11 @@ The TypeScript and Rust servers implement the full OAuth 2.1 authorization
 server and MCP challenge; the Go identity runtime resolves `oat_` access
 tokens on bearer requests, while the Go OAuth authorization server endpoints
 are not built yet. When a stack puts an OAuth API on a site's origin, stack
-lowering fills `oauth.publicBaseUrl` from the site's origin, and `stack dev`,
+lowering fills `oauth.publicBaseUrl` from the site's origin, or, for an
+exposed API on no site's origin, from its host under the environment's
+domain. An API reached at its `run.app` URL has it left out, since only the
+deploy tells that URL, and answers for the request's own host; to pin it,
+set `<API>_IDENTITY` in the environment's `env`. `stack dev`,
 Cloudflare sites, and GCP sites route the site's root `/.well-known` discovery
 paths to the API. Claude reaches the server from `160.79.104.0/21`, discovery
 included: no WAF rule may block it.

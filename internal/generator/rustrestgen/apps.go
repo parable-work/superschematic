@@ -33,10 +33,13 @@ const ServeFunc = "serve"
 const AppsModule = "apps"
 
 // AppInfo is an app of the API: its @app class, Name, and Parts, the
-// struct of src/apps.rs its program's serve takes.
+// struct of src/apps.rs its program's serve takes. CallsAPI is whether the
+// app calls its API's own server over HTTP (#1394): its parts then hold the
+// server's endpoint.
 type AppInfo struct {
-	Name  string
-	Parts string
+	Name     string
+	Parts    string
+	CallsAPI bool
 }
 
 // PartsName is the struct of the app's parts: its name in Pascal case and
@@ -50,7 +53,7 @@ func appsOf(schema *ir.Schema) []AppInfo {
 		if app == nil {
 			continue
 		}
-		info := AppInfo{Name: app.Name}
+		info := AppInfo{Name: app.Name, CallsAPI: app.CallsAPI}
 		info.Parts = info.PartsName()
 		apps = append(apps, info)
 	}
@@ -62,6 +65,12 @@ func appsOf(schema *ir.Schema) []AppInfo {
 // writes src/apps.rs. Its parts hold the API's Deps, so an API crate
 // without them declares none.
 func (o *APIOutput) HasApps() bool { return o.Deps != nil && len(o.Apps) > 0 }
+
+// AppsCallAPI reports whether an app of the API calls the API's own server
+// over HTTP (#1394).
+func (o *APIOutput) AppsCallAPI() bool {
+	return slices.ContainsFunc(o.Apps, func(a AppInfo) bool { return a.CallsAPI })
+}
 
 // App returns the app named name, or nil.
 func (o *APIOutput) App(name string) *AppInfo {

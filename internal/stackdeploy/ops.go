@@ -86,10 +86,36 @@ type PlanResult struct {
 	// contract phase, as the environment's settings say (D52, amended).
 	Jobs []string `json:"jobs,omitempty"`
 
+	// ExternalCallers are the callers from outside the stack that its
+	// servers admit (#1409), by server, API and name: who a deploy lets in.
+	ExternalCallers []ExternalCallerNote `json:"externalCallers,omitempty"`
+
 	// Lock is the run's deploy lock when a deploy or a destroy held it as
 	// the plan read the manifest: what it plans from may change when that
 	// one ends (D46, amended).
 	Lock *registry.DeployLock `json:"lock,omitempty"`
+}
+
+// ExternalCallerNote names a caller from outside the stack that a server
+// admits to an API.
+type ExternalCallerNote struct {
+	Server string `json:"server"`
+	API    string `json:"api"`
+	ir.ResolvedExternalCaller
+}
+
+// externalCallers are the callers from outside the stack that env's servers
+// admit.
+func externalCallers(env *ir.ResolvedEnvironment) []ExternalCallerNote {
+	var out []ExternalCallerNote
+	for _, d := range env.Deployables {
+		for _, b := range d.Bindings {
+			for _, c := range b.ExternalCallers {
+				out = append(out, ExternalCallerNote{Server: d.Name, API: b.CallersOf, ResolvedExternalCaller: *c})
+			}
+		}
+	}
+	return out
 }
 
 // PendingNote names a migration phase a failed deploy left part-way.
@@ -186,7 +212,7 @@ func Plan(ctx context.Context, o PlanOptions) (*PlanResult, error) {
 	if err != nil && !errors.As(err, &acks) {
 		return nil, err
 	}
-	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: unallowed, Jobs: deployJobs(s.env), Lock: held}
+	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: unallowed, Jobs: deployJobs(s.env), ExternalCallers: externalCallers(s.env), Lock: held}
 	if acks != nil {
 		out.Unmatched = acks.Problems
 	}

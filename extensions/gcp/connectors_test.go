@@ -296,6 +296,72 @@ func TestHTTPConnectorInternalCallee(t *testing.T) {
 	}
 }
 
+// TestExternalCallers checks a caller from outside the stack on Cloud Run
+// (#1409): its service account is one more caller of Google's issuer, for
+// the custom audience the server's own callers send, and it is granted the
+// invoker role on an internal server, whose invoker check would turn it
+// away, and not on an exposed one, whose check is off.
+func TestExternalCallers(t *testing.T) {
+	const member = "chronicle@crm-prod.iam.gserviceaccount.com"
+	admit := func(s *ir.Stack) *ir.Stack {
+		s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{
+			Of:              stacktest.Of(stacktest.ShopAPI),
+			ExternalCallers: []*ir.ExternalCaller{{Name: "chronicle", Issuer: ir.GoogleIssuer, Subject: member, Serves: []ir.ServiceRef{stacktest.ShopOrders}}},
+		})
+		return s
+	}
+	const grant = "shop-api.run-invoker.external.chronicle"
+	for _, tc := range []struct {
+		name    string
+		stack   *ir.Stack
+		granted bool
+	}{{"exposed", shop(), false}, {"internal", internalShop(), true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := resolve(t, assemble(t), admit(tc.stack), stacktest.RequireServiceShop(), "Staging")
+			issuers := binding(t, env, "shop-api", "SHOP_API_CALLERS").Value.(map[string]any)["issuers"].([]any)
+			if len(issuers) != 1 {
+				t.Fatalf("issuers = %s, want Google's alone", mustJSON(t, issuers))
+			}
+			issuer := issuers[0].(map[string]any)
+			wantJSON(t, "audience", issuer["audience"], `"//run.googleapis.com/projects/acme-staging/locations/us-east1/services/shop-api"`)
+			if got, want := mustJSON(t, issuer["callers"]), `{"deployable":"external:chronicle","serves":["shop-orders"],"subject":"`+member+`"}`; !strings.Contains(got, want) {
+				t.Errorf("callers = %s, want %s among them", got, want)
+			}
+			if !tc.granted {
+				if env.Resources.Resource(grant) != nil {
+					t.Errorf("%s grants the invoker role on an exposed server, whose check is off", grant)
+				}
+				return
+			}
+			wantJSON(t, "invoker grant", node(t, env, grant).Properties,
+				`{"location":"us-east1","member":"serviceAccount:`+member+`","name":{"$output":{"resource":"shop-api.service","name":"name"}},"project":"acme-staging","role":"roles/run.invoker"}`)
+		})
+	}
+}
+
+// TestOAuthOnRunApp checks an OAuth API on an exposed server with no domain
+// (#1385): its public URL is the run.app URL its own service outputs, which
+// the service's config does not hold, so the graph has no cycle.
+func TestOAuthOnRunApp(t *testing.T) {
+	s := shop()
+	for _, env := range s.Environments {
+		env.Domain, env.DNS = "", nil
+	}
+	services := stacktest.AcmeShop()
+	for i := range services {
+		if services[i].Name == "shop-api" {
+			services[i].Identity, services[i].OAuth = true, true
+		}
+	}
+	env := resolve(t, assemble(t), s, services, "Staging")
+	wantJSON(t, "public address", env.Deployable("shop-api").PublicAddress, `{"$output":{"resource":"shop-api.service","name":"uri"}}`)
+	for _, b := range env.Deployable("shop-api").Bindings {
+		if b.IdentityOf == "shop-api" {
+			t.Errorf("identity config = %s, want none", mustJSON(t, b.Value))
+		}
+	}
+}
+
 // TestExposedWithoutDomain checks that an exposed server in an environment
 // without a domain is reached at its run.app URL: it takes all traffic,
 // and there is no load balancer and no record.

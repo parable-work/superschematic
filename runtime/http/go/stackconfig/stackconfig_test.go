@@ -1,6 +1,9 @@
 package stackconfig
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -123,5 +126,35 @@ func TestLoadMemoryStoreFromTheEnvironment(t *testing.T) {
 	t.Setenv("SHOP_CACHE_MEMORY_STORE_URL", "redis://user:secret@10.1.2.3:6379")
 	if _, err := LoadMemoryStore("SHOP_CACHE_MEMORY_STORE"); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("err = %v; want a refusal that does not echo the URL", err)
+	}
+}
+
+// TestCredentialTokenSource: a credential gives the runtime's source for
+// what it names, none for an endpoint that asks for none, and an error for a
+// source the runtime does not ship.
+func TestCredentialTokenSource(t *testing.T) {
+	var none *Credential
+	if source, err := none.TokenSource(); source != nil || err != nil {
+		t.Errorf("no credential gives %v, %v; want no source and no error", source != nil, err)
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("the-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := (&Credential{Source: SourceTokenFile, TokenFile: file}).TokenSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := source(context.Background(), false); err != nil || token != "the-token" {
+		t.Errorf("token = %q, %v; want the file's", token, err)
+	}
+	if source, err := (&Credential{Source: SourceGoogleIDToken, Audience: "https://orders.example"}).TokenSource(); source == nil || err != nil {
+		t.Errorf("a google-id-token credential gives %v, %v; want a source", source != nil, err)
+	}
+	if _, err := (&Credential{Source: SourceSignedToken, Key: "no key", Issuer: "door", Audience: "orders"}).TokenSource(); err == nil {
+		t.Error("a signed-token credential with no key passes, want an error")
+	}
+	if _, err := (&Credential{Source: "kerberos"}).TokenSource(); err == nil || !strings.Contains(err.Error(), `"kerberos" is not one the runtime ships`) {
+		t.Errorf("source kerberos = %v, want it refused", err)
 	}
 }

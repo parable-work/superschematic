@@ -9,9 +9,9 @@
 //   export async function serve(parts: <App>Parts): Promise<void>
 //
 // and serves until it returns.
-{{- if or .ChecksEndUsers .HasServiceCallers }}
+{{- if .AppsRuntimeTypes }}
 
-import type { {{ if .ChecksEndUsers }}Authenticator{{ if .HasServiceCallers }}, {{ end }}{{ end }}{{ if .HasServiceCallers }}ServiceAuthenticator{{ end }} } from '{{ .RuntimePackage }}';
+import type { {{ join .AppsRuntimeTypes ", " }} } from '{{ .RuntimePackage }}';
 {{- end }}
 {{- if .Identity }}
 import type { IdentityService } from '{{ .RuntimePackage }}/identity';
@@ -39,6 +39,16 @@ export interface {{ .Parts }} {
 {{- if $.HasServiceCallers }}
   /** The service authenticator that verifies calling services (D37). */
   readonly authenticateService: ServiceAuthenticator;
+{{- end }}
+{{- if .CallsAPI }}
+  /**
+   * Where the app calls the API's own server over HTTP, and the source of the
+   * service credential it sends (callsApi, #1394). Build the credential once,
+   * with the HTTP runtime's serviceCredentialFor(parts.api.credential), which
+   * keeps the token until it is due, and send it in each of its headers. The
+   * credential is absent where the server asks for none.
+   */
+  readonly api: Service;
 {{- end }}
   /** The port the app listens on: $PORT, 8080 when it is unset. */
   readonly port: number;

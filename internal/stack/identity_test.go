@@ -273,4 +273,25 @@ func TestOAuthPublicBaseURLPopulatedInIdentityConfig(t *testing.T) {
 	if b == nil || b.Value != `{"oauth":{"publicBaseUrl":"https://shop-api.staging.acme.dev"}}` {
 		t.Fatalf("exposed OAuth binding = %+v, want shop-api public address", b)
 	}
+
+	// 5. Without a domain the public address is an output of the server's
+	// own node, which its config cannot hold: the runtime answers for each
+	// request's host, and the environment may name the URL itself (#1385).
+	s5 := stacktest.Shop()
+	s5.Environments[0].Domain, s5.Environments[0].DNS = "", nil
+	env = mustResolve(t, assemble(t), s5, services4, "Staging")
+	if addr, ok := env.Deployable("shop-api").PublicAddress.(ir.Output); !ok || addr.Resource != "shop-api.service" {
+		t.Fatalf("shop-api's public address = %+v, want an output of its own node", env.Deployable("shop-api").PublicAddress)
+	}
+	if b := identityOf(env, "shop-api", "shop-api"); b != nil {
+		t.Errorf("OAuth binding without a domain = %+v, want none", b)
+	}
+	s5.Environments[0].Settings = append(s5.Environments[0].Settings, &ir.DeployableSettings{
+		Of:  stacktest.Of(stacktest.ShopAPI),
+		Env: map[string]ir.EnvValue{"SHOP_API_IDENTITY": {Value: explicit}},
+	})
+	env = mustResolve(t, assemble(t), s5, services4, "Staging")
+	if b := identityOf(env, "shop-api", "shop-api"); b == nil || b.Value != explicit {
+		t.Errorf("explicit OAuth binding without a domain = %+v, want %s", b, explicit)
+	}
 }

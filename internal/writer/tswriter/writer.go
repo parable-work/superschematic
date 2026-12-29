@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -317,8 +318,9 @@ func (e *emitter) emitDocument() {
 }
 
 // emitApp renders an app as the class the reader reads it from (D78):
-// `@app({ extensions: ["<extension>", ...], readiness: "<path>" })` on an
-// abstract class with no members, or `@app()` when it sets neither.
+// `@app({ extensions: ["<extension>", ...], readiness: "<path>", http:
+// false, callsApi: true })` on an abstract class with no members, each
+// option where the app sets it, or `@app()` when it sets none.
 func (e *emitter) emitApp(app *ir.App) {
 	if app == nil {
 		return
@@ -329,6 +331,12 @@ func (e *emitter) emitApp(app *ir.App) {
 	}
 	if app.Readiness != "" {
 		options = append(options, "readiness: "+quote(app.Readiness))
+	}
+	if app.HTTP != nil {
+		options = append(options, "http: "+strconv.FormatBool(*app.HTTP))
+	}
+	if app.CallsAPI {
+		options = append(options, "callsApi: true")
 	}
 	args := ""
 	if len(options) > 0 {

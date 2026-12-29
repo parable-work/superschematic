@@ -249,6 +249,12 @@ type settings struct {
 	models       map[string]string
 	modelsFrom   map[string]string
 	dailyCostCap *int64
+
+	// externalCallers are a server's callers from outside the stack by
+	// name (#1409), the later environment of the chain over the earlier,
+	// and callersFrom names the environment that set each.
+	externalCallers map[string]*ir.ExternalCaller
+	callersFrom     map[string]string
 }
 
 // effectiveEnv is an environment with its parents' values merged in.
@@ -910,6 +916,9 @@ func (r *resolver) applySettings() {
 				r.fail(CodeInvalidSettings, "%s sets models or dailyCostCapMicros on %s %s; only a deriver takes them, named beside its API's handle with `deriver` (#651)", where, d.res.Kind, d.res.Name)
 				continue
 			}
+			if !r.applyExternalCallers(where, env.Name, d, entry) {
+				continue
+			}
 			if r.applyAppSettings(where, env.Name, d, entry) || r.applyDeriverSettings(where, env.Name, d, entry) || r.applyWorkerSettings(where, env.Name, d, entry) || r.applyMemoryStoreSettings(where, env.Name, d, entry) {
 				continue
 			}
@@ -1303,7 +1312,10 @@ func (r *resolver) dropUnplaced() {
 // resolveCalls gives each server the APIs it calls: the union of the
 // `calls` of the APIs it serves. A call to an API the same server serves
 // stays a call, to the server's own address. A job calls what its API
-// calls (D52), and a site what its Site service calls (D55).
+// calls (D52), and a site what its Site service calls (D55). An app calls
+// what its API calls (D78), and its API itself when it declares so
+// (ir.App.CallsAPI, #1394): the app is a deployable of its own, so the
+// call reaches the API's server as another deployable's does.
 func (r *resolver) resolveCalls() {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
@@ -1318,6 +1330,10 @@ func (r *resolver) resolveCalls() {
 					continue // collectMembers reported a bad handle
 				}
 				seen[ref.Name] = true
+				d.res.Calls = append(d.res.Calls, ir.ServiceRef{Name: svc.Name, Kind: svc.Kind})
+			}
+			if svc := r.services[served.Name]; d.app != nil && d.app.CallsAPI && !seen[svc.Name] {
+				seen[svc.Name] = true
 				d.res.Calls = append(d.res.Calls, ir.ServiceRef{Name: svc.Name, Kind: svc.Kind})
 			}
 		}
@@ -1632,6 +1648,14 @@ func cloneDeployable(d *ir.ResolvedDeployable) ir.ResolvedDeployable {
 			copied := *b
 			copied.Value = deepCopy(b.Value)
 			copied.Edges = slices.Clone(b.Edges)
+			if b.ExternalCallers != nil {
+				copied.ExternalCallers = make([]*ir.ResolvedExternalCaller, len(b.ExternalCallers))
+				for j, caller := range b.ExternalCallers {
+					cp := *caller
+					cp.Serves = slices.Clone(caller.Serves)
+					copied.ExternalCallers[j] = &cp
+				}
+			}
 			if b.Peer != nil {
 				cp := *b.Peer
 				copied.Peer = &cp

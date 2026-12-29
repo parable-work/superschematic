@@ -199,17 +199,24 @@ type LiteralOf<F> = F extends { readonly __brand: string }
 /** What one field takes: a literal of its unwrapped type, a peer endpoint for strings, or a parameter. */
 type EnvValueOf<F> = LiteralOf<F> | (F extends string ? PeerRef : never) | Parameter;
 
+/** The secrets of config type C whose names an identity config field's pattern would take. */
+type IdentityNamedSecret<C> = Extract<Exclude<keyof C, SettableField<C>>, `${string}_IDENTITY`>;
+
 /**
  * The `env` of a server whose config, its `@envVars` class, is C: each
  * field but a `Secret<T>` one, with `Default<T, V>` unwrapped to T, plus
- * the built-in `MIN_CLIENT_VERSIONS` setting for APIs with `clientVersions`.
- * A handle with no config type (C unknown) takes any field.
+ * the built-in `MIN_CLIENT_VERSIONS` setting for APIs with `clientVersions`
+ * and `<API>_IDENTITY`, the identity config of an API over the user model
+ * as JSON. The resolver refuses the identity config of an API the server
+ * does not serve. A handle with no config type (C unknown) takes any field.
  */
 export type EnvOf<C> = unknown extends C
   ? { readonly [field: string]: EnvLiteral | Parameter | PeerRef }
   : { readonly [K in SettableField<C>]?: EnvValueOf<Unwrap<NonNullable<C[K]>>> } & {
       readonly MIN_CLIENT_VERSIONS?: string | Parameter;
-    };
+    } & {
+      readonly [identity: `${string}_IDENTITY`]: EnvLiteral | Parameter | PeerRef;
+    } & { readonly [K in IdentityNamedSecret<C>]?: never };
 
 /**
  * The settings a target gives a deployable kind. With no target named, as
@@ -229,9 +236,37 @@ export type ValuesOf<T> = [T] extends [TargetName]
     : {}
   : never;
 
+/**
+ * A caller from outside the stack that a server admits to its operations
+ * under `@requireService` or `@allowService` (#1409): a service of another
+ * stack or another cloud project. The server verifies the caller's
+ * credential, in `Service-Authorization`, as it does that of a caller the
+ * stack deploys.
+ */
+export type ExternalCaller = {
+  /** The caller's name in the stack, in lower-case words joined by hyphens: how the plan lists it, and the server's logs as `external:<name>`. A later environment of the chain replaces its parent's caller of the same name. */
+  readonly name: string;
+  /** The API it calls. Needed when the server serves several with such operations. */
+  readonly to?: ServiceHandle<"API">;
+  /** The credential's `iss`: `https://accounts.google.com` for a Google service account. */
+  readonly issuer: string;
+  /** The identity the credential names: with Google's issuer, the service account's email. */
+  readonly subject: string;
+  /** The credential's `aud`; the audience of the server's own callers unless set, where the target's servers have one. */
+  readonly audience?: string;
+  /** The APIs the caller counts as a server of, which an operation's `from` is checked against. Without them it reaches only operations that name no `from`. */
+  readonly serves?: readonly ServiceHandle<"API">[];
+  /** Where an issuer other than Google publishes its keys. */
+  readonly jwksUrl?: string;
+  /** The algorithms accepted of an issuer other than Google; RS256 unless set. */
+  readonly algorithms?: readonly ("RS256" | "ES256" | "EdDSA")[];
+  /** The claim of an issuer other than Google that names the caller; `sub` unless set. */
+  readonly subjectClaim?: string;
+};
+
 /** What a settings element is, by its `of`, before excess keys are refused. */
 type ElementOf<T, Of> = { readonly of: Of; readonly platform?: string } & (Of extends ServiceHandle<"API", infer C>
-  ? { readonly env?: EnvOf<C> } & SettingsOf<T, "server">
+  ? { readonly env?: EnvOf<C>; readonly externalCallers?: readonly ExternalCaller[] } & SettingsOf<T, "server">
   : Of extends ServiceHandle<"DB">
     ? { readonly dialect?: "postgres" | "sqlite" } & SettingsOf<T, "database">
     : Of extends ServiceHandle<"Site">
@@ -241,7 +276,7 @@ type ElementOf<T, Of> = { readonly of: Of; readonly platform?: string } & (Of ex
         : Of extends ServiceHandle<"MemoryStore">
           ? MemoryStoreRun & SettingsOf<T, "memoryStore">
           : Of extends DeployableClass
-            ? { readonly env?: EnvOf<unknown>; readonly dialect?: "postgres" | "sqlite" } & (SettingsOf<T, "server"> | SettingsOf<T, "database">)
+            ? { readonly env?: EnvOf<unknown>; readonly dialect?: "postgres" | "sqlite"; readonly externalCallers?: readonly ExternalCaller[] } & (SettingsOf<T, "server"> | SettingsOf<T, "database">)
             : never);
 
 /**

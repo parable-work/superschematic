@@ -19,7 +19,9 @@ import (
 // field with no issuers, so its server starts and refuses every service
 // credential. A call within one server stays on loopback with the
 // server's own loopback credential, which its server accepts beside the
-// field (section 9.9), so it adds no entry.
+// field (section 9.9), so it adds no entry. A caller from outside the
+// stack, which no edge gives, is an entry its server's settings declare
+// (external_callers.go, #1409), merged with the edges'.
 
 // hasServiceClause reports whether an operation of svc has a service
 // clause, its own or its set's.
@@ -58,7 +60,7 @@ func (r *resolver) checkCallersFields(d *deployable, callers map[string]string, 
 			}
 		}
 		if _, set := d.settings.env[name]; set {
-			r.fail(CodeUnknownEnvKey, "environment %s sets env %s on %s %s, the callers field of %s, which the http edges to %s derive", d.settings.envFrom[name], name, d.res.Kind, d.res.Name, api, api)
+			r.fail(CodeUnknownEnvKey, "environment %s sets env %s on %s %s, the callers field of %s, which the http edges to %s derive; name a caller from outside the stack in the externalCallers of its settings", d.settings.envFrom[name], name, d.res.Kind, d.res.Name, api, api)
 			refused[name] = true
 		}
 	}
@@ -66,12 +68,14 @@ func (r *resolver) checkCallersFields(d *deployable, callers map[string]string, 
 }
 
 // callersBindings binds each callers field of server or app d to the http edges
-// to its API from other servers, whose values connectEdges merges.
+// to its API from other servers, whose values connectEdges merges, and to
+// the callers from outside the stack its settings declare.
 func (r *resolver) callersBindings(d *deployable, callers map[string]string) []*ir.Binding {
 	var out []*ir.Binding
+	external := r.externalCallers(d, callers)
 	for _, name := range slices.Sorted(maps.Keys(callers)) {
 		api := callers[name]
-		b := &ir.Binding{Field: name, Source: ir.BindingDerived, CallersOf: api}
+		b := &ir.Binding{Field: name, Source: ir.BindingDerived, CallersOf: api, ExternalCallers: external[api]}
 		for _, id := range slices.Sorted(maps.Keys(r.edges)) {
 			e := r.edges[id]
 			if e.res.Kind == ir.EdgeHTTP && e.res.Service.Name == api && e.res.To == d.res.Name && e.res.From != d.res.Name {
@@ -114,7 +118,8 @@ func checkCallee(e *edge, callee any) error {
 }
 
 // fillCallers sets the value of each callers field: the entries the
-// connectors of its edges gave, merged by issuer. callees holds each
+// connectors of its edges gave and those of its callers from outside the
+// stack, merged by issuer. callees holds each
 // edge's entry, and connected the edges whose connector ran.
 func (r *resolver) fillCallers(callees map[string]any, connected map[string]bool) {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
@@ -133,7 +138,15 @@ func (r *resolver) fillCallers(callees map[string]any, connected map[string]bool
 					}
 					continue
 				}
-				entries = append(entries, callerEntry{edge: id, issuer: callee.(map[string]any)})
+				entries = append(entries, callerEntry{from: "edge " + id, issuer: callee.(map[string]any)})
+			}
+			for _, c := range b.ExternalCallers {
+				entry, ok := r.externalCallerEntry(r.deployables[name], b, c)
+				if !ok {
+					missing = true
+					continue
+				}
+				entries = append(entries, entry)
 			}
 			if missing {
 				continue
@@ -151,20 +164,22 @@ func (r *resolver) fillCallers(callees map[string]any, connected map[string]bool
 	}
 }
 
-// callerEntry is the issuer an edge's connector gave the callee.
+// callerEntry is an issuer of a callers field with the callers from vouches
+// for: what an edge's connector gave the callee, or a caller from outside
+// the stack.
 type callerEntry struct {
-	edge   string
+	from   string
 	issuer map[string]any
 }
 
-// mergeCallers merges the entries of a callers field's edges into its
+// mergeCallers merges the entries of a callers field into its
 // value: one issuer per issuer the entries name, its callers the union of
 // theirs. Two entries that name one issuer must agree on everything but
 // their callers, and two callers with one subject must be one deployable.
 // The issuers are sorted by issuer, and each one's callers by deployable.
 func mergeCallers(entries []callerEntry) (map[string]any, error) {
 	type merged struct {
-		edge    string
+		from    string
 		rest    string
 		issuer  map[string]any
 		callers []any
@@ -180,10 +195,10 @@ func mergeCallers(entries []callerEntry) (map[string]any, error) {
 		key := describe(entry.issuer["issuer"])
 		m, ok := byIssuer[key]
 		if !ok {
-			m = &merged{edge: entry.edge, rest: describe(rest), issuer: rest}
+			m = &merged{from: entry.from, rest: describe(rest), issuer: rest}
 			byIssuer[key] = m
 		} else if describe(rest) != m.rest {
-			return nil, fmt.Errorf("edges %s and %s give the issuer %s two ways: %s and %s", m.edge, entry.edge, key, m.rest, describe(rest))
+			return nil, fmt.Errorf("%s and %s give the issuer %s two ways: %s and %s", m.from, entry.from, key, m.rest, describe(rest))
 		}
 		for _, c := range entry.issuer["callers"].([]any) {
 			caller := c.(map[string]any)

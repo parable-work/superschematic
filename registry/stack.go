@@ -244,6 +244,17 @@ type PlatformSpec struct {
 	// usually references an output of one of the deployable's nodes.
 	AddressOf func(PlatformContext) any
 
+	// ServiceAudience returns the audience a service credential for the
+	// server carries, a string or a value that references the
+	// environment's parameters: what the platform's connectors give the
+	// server's callers of the stack, and what a caller from outside it
+	// (ir.ExternalCaller) carries unless its declaration names another. It
+	// sees what AddressOf sees, and references no output of the server's
+	// own nodes, whose callers field holds it. Nil, or a nil result, has
+	// each such declaration name its audience. Only a server platform sets
+	// it.
+	ServiceAudience func(PlatformContext) any
+
 	// PublicAddressOf returns where a browser reaches the deployable from
 	// outside the environment when it is exposed: an https URL of its
 	// host under the environment's domain, or of a host the platform gives
@@ -1000,6 +1011,9 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 	}
 	if spec.NoQueueClaims != "" && spec.Kind != ir.DeployableDatabase {
 		return fmt.Errorf("registry: %s platform %q says why no worker claims a queue on it; only a database platform places a queue", spec.Kind, spec.Name)
+	}
+	if spec.ServiceAudience != nil && spec.Kind != ir.DeployableServer {
+		return fmt.Errorf("registry: %s platform %q gives its deployables a service audience; only a server platform verifies a service credential", spec.Kind, spec.Name)
 	}
 	if spec.WakesWorkers && spec.Kind != ir.DeployableWorker {
 		return fmt.Errorf("registry: %s platform %q says its workers take a wake; only a worker platform runs a worker (D151)", spec.Kind, spec.Name)

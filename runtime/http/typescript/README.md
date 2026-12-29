@@ -368,7 +368,8 @@ Its entry points:
   and `/me` routes as a Hono app; `OidcSessionCipher`, AES-256-GCM over
   WebCrypto; `extractOidcAccessToken`; `createOidcSignInRoutes`, `/login`
   and `/callback` that start a session of the project's own identity
-  service, with `googleOidc` for Google; and `createOidcSignIn`, which an
+  service, with `googleOidc` for Google and `refusalReturnTo` for the page
+  a refused browser goes to; and `createOidcSignIn`, which an
   identity service takes as `signIn` to keep the issuer's users in the
   project's `User` table, and with `directory` to let the issuer's
   directory alone create them, by `mountScimRoutes` and `syncDirectory` of

@@ -14,6 +14,8 @@
 
 use std::net::SocketAddr;
 
+use superschematic_http_runtime::stackconfig::Service;
+
 use crate::deps::Deps;
 use crate::interfaces::Implementations;
 
@@ -27,6 +29,12 @@ pub struct BackofficeParts {
     /// authenticator of its end users, and the service
     /// authenticator that verifies its callers.
     pub implementations: Implementations,
+    /// Where the app calls the API's own server over HTTP, and the source of
+    /// the service credential it sends (callsApi, #1394). Build the source once,
+    /// with the HTTP runtime's `stackconfig::credential_source`, which keeps the
+    /// token until it is due, and send it in each of the credential's
+    /// `header_names`. The credential is `None` where the server asks for none.
+    pub api: Service,
     /// The address the app listens on: every interface, at the port $PORT
     /// names, 8080 when it is unset.
     pub addr: SocketAddr,

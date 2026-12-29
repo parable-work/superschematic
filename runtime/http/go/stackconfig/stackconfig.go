@@ -35,6 +35,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 )
 
 // Database is a database connection: exactly one of URL and CloudSQL.
@@ -158,6 +160,27 @@ func (m MemoryStore) Enabled() bool {
 // TLS reports whether the URL is rediss.
 func (m MemoryStore) TLS() bool {
 	return strings.HasPrefix(m.URL, "rediss://")
+}
+
+// TokenSource returns the source of the credential's tokens, over the
+// runtime's sources (section 9.6 of docs/stack-model.md): a Google ID token
+// for its audience, the token in its file, or a token signed with its key as
+// its issuer, for its audience. It is nil for a nil Credential, an endpoint
+// that asks for none. A source keeps its token until it is due, so a caller
+// builds one per endpoint, not one per request.
+func (c *Credential) TokenSource(opts ...serviceauth.Option) (serviceauth.TokenSource, error) {
+	if c == nil {
+		return nil, nil
+	}
+	switch c.Source {
+	case SourceGoogleIDToken:
+		return serviceauth.GoogleIDToken(c.Audience, opts...), nil
+	case SourceTokenFile:
+		return serviceauth.TokenFile(c.TokenFile, opts...), nil
+	case SourceSignedToken:
+		return serviceauth.SignedToken([]byte(c.Key), c.Issuer, c.Issuer, c.Audience, opts...)
+	}
+	return nil, fmt.Errorf("service credential source %q is not one the runtime ships", c.Source)
 }
 
 // HeaderNames returns the headers the credential travels in.

@@ -567,6 +567,55 @@ type DeployableSettings struct {
 	// It is one or more. Only an element whose `of` names a deriver sets
 	// it.
 	DailyCostCapMicros *int64 `json:"dailyCostCapMicros,omitempty" yaml:"dailyCostCapMicros,omitempty"`
+
+	// ExternalCallers are callers from outside the stack that a server
+	// admits to its APIs' operations with a service clause (#1409): a
+	// service of another stack or of another cloud project, whose
+	// credential the server verifies as it does that of a caller an edge
+	// gives it. An environment's list merges over its parent's, caller by
+	// caller by name. Only an element whose `of` names a server sets it.
+	ExternalCallers []*ExternalCaller `json:"externalCallers,omitempty" yaml:"externalCallers,omitempty"`
+}
+
+// ExternalCaller is one caller from outside the stack: the identity its
+// service credential names, and the issuer that vouches for it. Google's
+// issuer (GoogleIssuer) needs nothing more, and another names where it
+// publishes its keys.
+type ExternalCaller struct {
+	// Name names the caller in the stack, its plan and the server's logs,
+	// where it is ExternalCallerDeployable(Name).
+	Name string `json:"name" yaml:"name"`
+
+	// To is the API the caller calls: one the server serves whose
+	// operations have a service clause. Unset, it is the only such API.
+	To *ServiceRef `json:"to,omitempty" yaml:"to,omitempty"`
+
+	// Issuer is the `iss` of the caller's credentials.
+	Issuer string `json:"issuer" yaml:"issuer"`
+
+	// Subject is the identity the credential names: a Google service
+	// account's email, or the SubjectClaim's value of another issuer.
+	Subject string `json:"subject" yaml:"subject"`
+
+	// Audience is the credential's `aud`. Unset, it is the audience the
+	// server's platform gives it (registry.PlatformSpec.ServiceAudience).
+	Audience string `json:"audience,omitempty" yaml:"audience,omitempty"`
+
+	// Serves are the APIs the caller counts as a server of, which an
+	// operation's `from` is checked against. Unset, it serves none, so it
+	// reaches only the operations whose clause names no `from`.
+	Serves []ServiceRef `json:"serves,omitempty" yaml:"serves,omitempty"`
+
+	// JWKSURL is where an issuer other than Google publishes its keys.
+	JWKSURL string `json:"jwksUrl,omitempty" yaml:"jwksUrl,omitempty"`
+
+	// Algorithms are the signing algorithms accepted of an issuer other
+	// than Google; RS256 unless set.
+	Algorithms []string `json:"algorithms,omitempty" yaml:"algorithms,omitempty"`
+
+	// SubjectClaim is the claim of an issuer other than Google that names
+	// the caller; `sub` unless set.
+	SubjectClaim string `json:"subjectClaim,omitempty" yaml:"subjectClaim,omitempty"`
 }
 
 // EnvValue is the value an environment gives one config field: a literal,

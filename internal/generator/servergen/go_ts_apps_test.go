@@ -79,6 +79,7 @@ func TestGoAppBuildAndScaffold(t *testing.T) {
 		"type BackofficeParts struct",
 		"Identity *identity.Service",
 		"ServiceAuthenticator serviceauth.Authenticator",
+		"API stackconfig.Service",
 		"Addr string",
 	} {
 		if !strings.Contains(string(appsGo), want) {
@@ -117,6 +118,8 @@ func TestGoAppBuildAndScaffold(t *testing.T) {
 		"BackofficeParts{",
 		"Identity:",
 		"ServiceAuthenticator:",
+		`stackconfig.LoadService("DESK_APP_API_SERVICE")`,
+		"API:",
 		"backoffice.Serve(ctx, parts)",
 	} {
 		if !strings.Contains(string(mainGo), want) {
@@ -224,6 +227,7 @@ func TestTypeScriptAppBuildAndMirror(t *testing.T) {
 		"export interface BackofficeParts",
 		"readonly identity: IdentityService;",
 		"readonly authenticateService: ServiceAuthenticator;",
+		"readonly api: Service;",
 		"export type BackofficeServe = (parts: BackofficeParts) => Promise<void> | void;",
 	} {
 		if !strings.Contains(string(appsTS), want) {

@@ -306,6 +306,8 @@ func (e *Extension) Register(r *registry.Registry) error {
 			AddressOf: func(ctx registry.PlatformContext) any {
 				return ir.Output{Resource: ctx.Deployable.Name + ".service", Name: "url"}
 			},
+			// What connectHTTP gives a caller of the stack.
+			ServiceAudience: func(ctx registry.PlatformContext) any { return ctx.Deployable.ResourceName },
 			PublicAddressOf: func(ctx registry.PlatformContext) any {
 				return publicAddress(ctx, ctx.Deployable.Name+".service")
 			},

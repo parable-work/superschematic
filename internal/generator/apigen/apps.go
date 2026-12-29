@@ -41,6 +41,10 @@ type AppInfo struct {
 	// Parts is the struct in apps.go that holds what the app's entrypoint
 	// hands its Serve: BackofficeParts.
 	Parts string
+
+	// CallsAPI is whether the app calls its API's own server over HTTP
+	// (#1394): its parts then hold the server's endpoint.
+	CallsAPI bool
 }
 
 // PartsName is the name of the struct in apps.go that holds the app's parts.
@@ -59,8 +63,9 @@ func appsOf(schema *ir.Schema) []AppInfo {
 			continue
 		}
 		apps = append(apps, AppInfo{
-			Name:  app.Name,
-			Parts: goutil.GoPublicIdentifier(app.Name) + "Parts",
+			Name:     app.Name,
+			Parts:    goutil.GoPublicIdentifier(app.Name) + "Parts",
+			CallsAPI: app.CallsAPI,
 		})
 	}
 	slices.SortFunc(apps, func(a, b AppInfo) int { return strings.Compare(a.Name, b.Name) })
@@ -70,6 +75,12 @@ func appsOf(schema *ir.Schema) []AppInfo {
 // HasApps reports whether the API declares an app, for which WriteAPI writes
 // apps.go.
 func (o *APIOutput) HasApps() bool { return len(o.Apps) > 0 }
+
+// AppsCallAPI reports whether an app of the API calls the API's own server
+// over HTTP (#1394).
+func (o *APIOutput) AppsCallAPI() bool {
+	return slices.ContainsFunc(o.Apps, func(a AppInfo) bool { return a.CallsAPI })
+}
 
 // App returns the API's app named name, or nil when it declares none.
 func (o *APIOutput) App(name string) *AppInfo {

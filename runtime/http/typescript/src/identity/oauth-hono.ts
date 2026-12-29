@@ -43,7 +43,18 @@ const MAX_BODY_BYTES = 16 * 1024;
 
 /** The API's public base for a request: the config's publicBaseUrl, or the request's own (oauth-protocol.ts's publicBaseOf). */
 export function oauthBaseOf(service: IdentityService, request: Request): string {
-  return publicBaseOf(service.config.oauth.publicBaseUrl, request.url, requestHost(request), request.headers.get('x-forwarded-prefix'));
+  return publicBaseOf(service.config.oauth.publicBaseUrl, `${requestScheme(request)}://x/`, requestHost(request), request.headers.get('x-forwarded-prefix'));
+}
+
+/**
+ * The scheme a client reached the API by: https for a request that came
+ * over TLS, or that a proxy which ends TLS, as Cloud Run's does, says did
+ * in X-Forwarded-Proto, as the Go and Rust runtimes read it.
+ */
+function requestScheme(request: Request): 'http' | 'https' {
+  if (new URL(request.url).protocol === 'https:') return 'https';
+  const [first = ''] = (request.headers.get('x-forwarded-proto') ?? '').split(',');
+  return first.trim().toLowerCase() === 'https' ? 'https' : 'http';
 }
 
 /**

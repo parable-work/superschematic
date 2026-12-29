@@ -122,6 +122,7 @@ func TestWriteAPIApps(t *testing.T) {
 			},
 			wantAbsent: []string{
 				"readonly authenticate:",
+				"readonly api:",
 			},
 		},
 	}

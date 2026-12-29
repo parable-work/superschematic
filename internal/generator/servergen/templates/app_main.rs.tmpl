@@ -229,10 +229,16 @@ async fn run() -> Result<(), Failure> {
         .validate_implementations()
         .map_err(|err| format!("implementation of {{ rustFormatText $api.Service }}: {err}"))?;
 {{- end }}
-
+{{ if .App.APIField }}
+    // {{ $api.Service }}'s own server, which the app calls over HTTP (#1394).
+{{ .App.EndpointLet $api.Service }}
+{{ end }}
     let parts = {{ $api.Alias }}::apps::{{ .App.Parts }} {
         deps: {{ $api.Deps }},
         implementations: {{ $api.Implementations }},
+{{- if .App.APIField }}
+        api: endpoint,
+{{- end }}
         addr: SocketAddr::from(([0, 0, 0, 0], port)),
         mcp_confirmation_key: {{ if $api.MCPConfirmationKey }}Some({{ $api.MCPConfirmationKey }}.clone()){{ else }}None{{ end }},
     };

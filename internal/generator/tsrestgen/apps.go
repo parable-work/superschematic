@@ -38,6 +38,10 @@ type AppInfo struct {
 	// Parts is the interface in apps.ts that holds what the app's entrypoint
 	// hands its serve: BackofficeParts.
 	Parts string
+
+	// CallsAPI is whether the app calls its API's own server over HTTP
+	// (#1394): its parts then hold the server's endpoint.
+	CallsAPI bool
 }
 
 // PartsName is the name of the interface in apps.ts that holds the app's
@@ -60,8 +64,9 @@ func AppsOf(schema *ir.Schema) []AppInfo {
 			continue
 		}
 		apps = append(apps, AppInfo{
-			Name:  app.Name,
-			Parts: tsutil.ToClassName(app.Name) + "Parts",
+			Name:     app.Name,
+			Parts:    tsutil.ToClassName(app.Name) + "Parts",
+			CallsAPI: app.CallsAPI,
 		})
 	}
 	slices.SortFunc(apps, func(a, b AppInfo) int { return strings.Compare(a.Name, b.Name) })
@@ -74,6 +79,28 @@ func (o *APIOutput) Apps() []AppInfo { return o.Deps.Apps }
 // HasApps reports whether the API declares an app, for which WriteAPI writes
 // apps.ts and index.ts re-exports it.
 func (o *APIOutput) HasApps() bool { return len(o.Deps.Apps) > 0 }
+
+// AppsCallAPI reports whether an app of the API calls the API's own server
+// over HTTP (#1394).
+func (o *APIOutput) AppsCallAPI() bool {
+	return slices.ContainsFunc(o.Deps.Apps, func(a AppInfo) bool { return a.CallsAPI })
+}
+
+// AppsRuntimeTypes are the types apps.ts imports from the HTTP runtime's main
+// entry.
+func (o *APIOutput) AppsRuntimeTypes() []string {
+	var out []string
+	if o.ChecksEndUsers() {
+		out = append(out, "Authenticator")
+	}
+	if o.HasServiceCallers {
+		out = append(out, "ServiceAuthenticator")
+	}
+	if o.AppsCallAPI() {
+		out = append(out, "Service")
+	}
+	return out
+}
 
 // App returns the API's app named name, or nil when it declares none.
 func (o *APIOutput) App(name string) *AppInfo {

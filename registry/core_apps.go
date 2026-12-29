@@ -33,7 +33,7 @@ func appDecorator() DecoratorSpec {
 	}
 }
 
-// appOf reads @app({ extensions, readiness }) on td.
+// appOf reads @app({ extensions, readiness, http, callsApi }) on td.
 func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 	if len(td.Fields) > 0 {
 		return nil, fmt.Errorf("@app class %s has fields; an app's program is the project's own crate, so its class holds none", td.Name)
@@ -42,7 +42,7 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 		return nil, fmt.Errorf("@app class %s extends or implements another class; an app's class declares the app and nothing else", td.Name)
 	}
 	if len(args) > 1 {
-		return nil, fmt.Errorf("@app takes one options object: { extensions, readiness }")
+		return nil, fmt.Errorf("@app takes one options object: { extensions, readiness, http, callsApi }")
 	}
 	app := &ir.App{Name: td.Name, Comment: td.Comment}
 	if len(args) == 0 || args[0] == nil {
@@ -50,7 +50,7 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 	}
 	obj, ok := args[0].(map[string]any)
 	if !ok {
-		return nil, ArgErrorf(0, "@app takes an options object: { extensions, readiness }")
+		return nil, ArgErrorf(0, "@app takes an options object: { extensions, readiness, http, callsApi }")
 	}
 	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		value := obj[key]
@@ -79,8 +79,14 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 				return nil, ArgErrorf(0, "@app http is a boolean (true for an HTTP app, false for a non-HTTP companion daemon)")
 			}
 			app.HTTP = &b
+		case "callsApi":
+			b, ok := value.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@app callsApi is a boolean (true for an app that calls its own API's server over HTTP)")
+			}
+			app.CallsAPI = b
 		default:
-			return nil, ArgErrorf(0, "@app has no option %q; it takes extensions, readiness and http", key)
+			return nil, ArgErrorf(0, "@app has no option %q; it takes extensions, readiness, http and callsApi", key)
 		}
 	}
 	if err := CheckApp(app); err != nil {

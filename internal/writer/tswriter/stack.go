@@ -145,8 +145,8 @@ func (e *emitter) environmentLiteral(name string, env *ir.EnvironmentDecl) strin
 // a deriver's or an app's name beside its API's handle, platform, a job's
 // schedule, timeZone, enabled and onDeploy, a worker's and a deriver's
 // instances, concurrency and enabled, a deriver's models and
-// dailyCostCapMicros (#651), an app's enabled, env, and the platform
-// settings in every other key.
+// dailyCostCapMicros (#651), an app's enabled, a server's externalCallers
+// (#1409), env, and the platform settings in every other key.
 func (e *emitter) settingsLiteral(owner string, settings *ir.DeployableSettings) string {
 	parts := []string{"of: " + e.deployableRef(owner+" of", settings.Of)}
 	if settings.Of.Job != "" {
@@ -204,9 +204,16 @@ func (e *emitter) settingsLiteral(owner string, settings *ir.DeployableSettings)
 	if settings.DailyCostCapMicros != nil {
 		parts = append(parts, fmt.Sprintf("dailyCostCapMicros: %d", *settings.DailyCostCapMicros))
 	}
+	if len(settings.ExternalCallers) > 0 {
+		callers := make([]string, len(settings.ExternalCallers))
+		for i, c := range settings.ExternalCallers {
+			callers[i] = e.externalCallerLiteral(c)
+		}
+		parts = append(parts, "externalCallers: ["+strings.Join(callers, ", ")+"]")
+	}
 	for _, key := range slices.Sorted(maps.Keys(settings.Values)) {
 		switch key {
-		case "of", "job", "worker", "deriver", "app", "platform", "env", "schedule", "timeZone", "enabled", "onDeploy", "instances", "concurrency":
+		case "of", "job", "worker", "deriver", "app", "platform", "env", "externalCallers", "schedule", "timeZone", "enabled", "onDeploy", "instances", "concurrency":
 			e.failf("%s: a platform setting named %q has no TypeScript form; the element's own key takes it", owner, key)
 			continue
 		}
@@ -223,6 +230,35 @@ func (e *emitter) settingsLiteral(owner string, settings *ir.DeployableSettings)
 			env = append(env, propertyName(field)+": "+valueLiteral(value.Value))
 		}
 		parts = append(parts, "env: "+objectLiteral(env))
+	}
+	return objectLiteral(parts)
+}
+
+// externalCallerLiteral renders a caller from outside the stack (#1409).
+func (e *emitter) externalCallerLiteral(c *ir.ExternalCaller) string {
+	parts := []string{"name: " + quote(c.Name)}
+	if c.To != nil {
+		parts = append(parts, "to: "+e.handle(*c.To))
+	}
+	parts = append(parts, "issuer: "+quote(c.Issuer), "subject: "+quote(c.Subject))
+	if c.Audience != "" {
+		parts = append(parts, "audience: "+quote(c.Audience))
+	}
+	if len(c.Serves) > 0 {
+		parts = append(parts, "serves: "+e.handles(c.Serves))
+	}
+	if c.JWKSURL != "" {
+		parts = append(parts, "jwksUrl: "+quote(c.JWKSURL))
+	}
+	if len(c.Algorithms) > 0 {
+		algorithms := make([]string, len(c.Algorithms))
+		for i, alg := range c.Algorithms {
+			algorithms[i] = quote(alg)
+		}
+		parts = append(parts, "algorithms: ["+strings.Join(algorithms, ", ")+"]")
+	}
+	if c.SubjectClaim != "" {
+		parts = append(parts, "subjectClaim: "+quote(c.SubjectClaim))
 	}
 	return objectLiteral(parts)
 }
