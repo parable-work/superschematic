@@ -725,23 +725,7 @@ func TestTheTypeScriptDockerfileBuildsAnImageThatServes(t *testing.T) {
 	if err != nil {
 		t.Skipf("bun not available: %v", err)
 	}
-	local := testpaths.Local(t)
-	repo := testpaths.RepoRoot(t)
-	repoRoot := t.TempDir()
-	// The checkouts, with what a checkout builds, which the host's install
-	// copies and the ignore file leaves out of the image's context.
-	copyTree(t, local.HTTPRuntimeTypeScript, filepath.Join(repoRoot, "runtime", "http", "typescript"))
-	copyTree(t, filepath.Join(repo, "third_party", "superscalar", "crates"), filepath.Join(repoRoot, "third_party", "superscalar", "crates"))
-	copyTree(t, local.ScalarTypeScript, filepath.Join(repoRoot, "third_party", "superscalar", "bindings", "typescript"))
-	for _, file := range []string{"Cargo.toml", "Cargo.lock"} {
-		data, err := os.ReadFile(filepath.Join(repo, "third_party", "superscalar", file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(repoRoot, "third_party", "superscalar", file), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	repoRoot := typeScriptDockerRepo(t)
 	f := loadTypeScriptFixture(t)
 	// ts-shop's package depends on ts-db's TypeScript types, for the
 	// message its worker handles (D53), and both implementations on
@@ -770,10 +754,34 @@ func TestTheTypeScriptDockerfileBuildsAnImageThatServes(t *testing.T) {
 	serveTypeScriptImage(t, repoRoot, filepath.Join(servergen.ServerDir(other, tsCloudStack, "ts-shop"), servergen.DockerFile))
 }
 
-// serveTypeScriptImage builds the image of ts-shop's Dockerfile from the
-// context a deploy writes out of repoRoot, runs it with its database and
-// its callee unreachable, and checks it serves and stops cleanly.
-func serveTypeScriptImage(t *testing.T, repoRoot, dockerfile string) {
+// typeScriptDockerRepo is a repository root holding the checkouts every
+// TypeScript image builds from, superscalar's and the HTTP runtime's, as
+// the fixture's [paths] name them, with what a checkout builds, which the
+// host's install copies and the ignore file leaves out of the image's
+// context.
+func typeScriptDockerRepo(t *testing.T) string {
+	t.Helper()
+	local := testpaths.Local(t)
+	repo := testpaths.RepoRoot(t)
+	repoRoot := t.TempDir()
+	copyTree(t, local.HTTPRuntimeTypeScript, filepath.Join(repoRoot, "runtime", "http", "typescript"))
+	copyTree(t, filepath.Join(repo, "third_party", "superscalar", "crates"), filepath.Join(repoRoot, "third_party", "superscalar", "crates"))
+	copyTree(t, local.ScalarTypeScript, filepath.Join(repoRoot, "third_party", "superscalar", "bindings", "typescript"))
+	for _, file := range []string{"Cargo.toml", "Cargo.lock"} {
+		data, err := os.ReadFile(filepath.Join(repo, "third_party", "superscalar", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoRoot, "third_party", "superscalar", file), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repoRoot
+}
+
+// buildTypeScriptImage builds the image of dockerfile from the context a
+// deploy writes out of repoRoot, and removes it when the test ends.
+func buildTypeScriptImage(t *testing.T, repoRoot, dockerfile string) string {
 	t.Helper()
 	archive := filepath.Join(t.TempDir(), "context.tar.gz")
 	file, err := os.Create(archive)
@@ -799,7 +807,61 @@ func serveTypeScriptImage(t *testing.T, repoRoot, dockerfile string) {
 		t.Fatalf("docker build: %v\n%s", err, buildTail(output))
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rmi", "-f", image).Run() })
+	return image
+}
 
+// containerLogs reads a container's logs when a failure prints them, as a
+// started server's output is read.
+type containerLogs struct{ container string }
+
+func (l containerLogs) String() string {
+	out, _ := exec.Command("docker", "logs", l.container).CombinedOutput()
+	return string(out)
+}
+
+// startedContainer is the server container runs, whose port 8080 is
+// published, once it answers /healthz.
+func startedContainer(t *testing.T, container string) *started {
+	t.Helper()
+	s := &started{base: "http://" + firstLine(docker(t, "port", container, "8080/tcp")), out: containerLogs{container}}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp, err := http.Get(s.base + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return s
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the container did not answer /healthz: %v\n%s", err, s.out)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// stopsTypeScriptContainer checks that the server container runs is a
+// non-root user's, and that docker stop ends it cleanly.
+func stopsTypeScriptContainer(t *testing.T, container string) {
+	t.Helper()
+	if user := docker(t, "exec", container, "id", "-un"); user != "bun" {
+		t.Errorf("the server runs as %s, want the non-root user bun", user)
+	}
+	docker(t, "stop", container)
+	if code := docker(t, "inspect", "-f", "{{.State.ExitCode}}", container); code != "0" {
+		t.Errorf("the container exited %s on docker stop:\n%s", code, docker(t, "logs", container))
+	}
+	if logs := docker(t, "logs", container); !strings.Contains(logs, `"msg":"stopped"`) {
+		t.Errorf("the container did not log its graceful stop:\n%s", logs)
+	}
+}
+
+// serveTypeScriptImage builds the image of ts-shop's Dockerfile from the
+// context a deploy writes out of repoRoot, runs it with its database and
+// its callee unreachable, and checks it serves and stops cleanly.
+func serveTypeScriptImage(t *testing.T, repoRoot, dockerfile string) {
+	t.Helper()
+	image := buildTypeScriptImage(t, repoRoot, dockerfile)
 	args := []string{"run", "-d", "-p", "127.0.0.1::8080", "-e", "TS_DB_DATABASE_URL=postgres://shop@127.0.0.1:9/ts_db?connect_timeout=1"}
 	for _, v := range variables(t, "TS_PRICING_SERVICE", ir.ServiceEndpoint{URL: "http://127.0.0.1:9"}) {
 		args = append(args, "-e", v)
@@ -811,37 +873,10 @@ func serveTypeScriptImage(t *testing.T, repoRoot, dockerfile string) {
 	}
 	container := docker(t, append(args, image)...)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
-	address := docker(t, "port", container, "8080/tcp")
-	if i := strings.Index(address, "\n"); i >= 0 {
-		address = address[:i]
-	}
-	s := &started{base: "http://" + address, out: &strings.Builder{}}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		resp, err := http.Get(s.base + "/healthz")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the container did not answer /healthz: %v\n%s", err, docker(t, "logs", container))
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	s := startedContainer(t, container)
 	s.expect(t, http.MethodGet, "/api/me/cart", http.StatusUnauthorized)
 	s.expect(t, http.MethodGet, "/readyz", http.StatusServiceUnavailable, `"unavailable":["ts-db"]`)
-	if user := docker(t, "exec", container, "id", "-un"); user != "bun" {
-		t.Errorf("the server runs as %s, want the non-root user bun", user)
-	}
-	docker(t, "stop", container)
-	if code := docker(t, "inspect", "-f", "{{.State.ExitCode}}", container); code != "0" {
-		t.Errorf("the container exited %s on docker stop:\n%s", code, docker(t, "logs", container))
-	}
-	if logs := docker(t, "logs", container); !strings.Contains(logs, `"msg":"stopped"`) {
-		t.Errorf("the container did not log its graceful stop:\n%s", logs)
-	}
+	stopsTypeScriptContainer(t, container)
 }
 
 // TestTypeScriptRoutesAcrossAPIs: two APIs a TypeScript server serves

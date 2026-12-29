@@ -307,14 +307,19 @@ func formulasWorkersBuild(t *testing.T, f fixture) formulasWorkersBuilt {
 	t.Helper()
 	return formulasWorkersBuiltOf(t, f, formulasWorkersFixture{
 		order: formulasServerOrder, stack: formulasServerStack, api: formulasServerAPI,
-		implementation: func(t *testing.T, scaffold string) string {
-			t.Helper()
-			if !strings.Contains(scaffold, formulasServerScaffoldAuthenticator) {
-				t.Fatalf("the scaffold has no %s:\n%s", formulasServerScaffoldAuthenticator, scaffold)
-			}
-			return strings.Replace(scaffold, formulasServerScaffoldAuthenticator, formulasServerAuthenticator, 1)
-		},
+		implementation: formulasWorkersImplementation,
 	})
+}
+
+// formulasWorkersImplementation is the implementation of
+// fixture-formulas-api given its scaffold: it knows the callers of
+// formulasServerAuthenticator.
+func formulasWorkersImplementation(t *testing.T, scaffold string) string {
+	t.Helper()
+	if !strings.Contains(scaffold, formulasServerScaffoldAuthenticator) {
+		t.Fatalf("the scaffold has no %s:\n%s", formulasServerScaffoldAuthenticator, scaffold)
+	}
+	return strings.Replace(scaffold, formulasServerScaffoldAuthenticator, formulasServerAuthenticator, 1)
 }
 
 // formulasWorkersBuiltOf builds f with this checkout's packages, writes
@@ -460,25 +465,32 @@ func TestTypeScriptFormulasServerSettlesOnSQLite(t *testing.T) {
 	// the DB kind lists postgres too, for the Go ORM it always generates.
 	formulasServerServes(t, []any{"sqlite", "postgres"}, func(t *testing.T, bun, _ string, f fixture, _ string) string {
 		t.Helper()
-		model, err := sqlmigrate.BuildModel(f.schemas[formulasServerDB], sqlgen.Options{SchemaName: formulasServerDB}, sqlmigrate.SQLite)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ddl, err := sqlmigrate.CreateSQL(model)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := t.TempDir()
-		script := filepath.Join(dir, "apply.ts")
-		if err := os.WriteFile(script, []byte("import { Database } from 'bun:sqlite';\nconst [file, sql] = process.argv.slice(2);\nconst db = new Database(file, { create: true });\ndb.exec(sql);\ndb.close();\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		file := filepath.Join(dir, "formulas_db.sqlite")
-		if output, err := exec.Command(bun, script, file, ddl).CombinedOutput(); err != nil {
-			t.Fatalf("apply the SQLite DDL: %v\n%s", err, output)
-		}
-		return "sqlite:" + filepath.ToSlash(file)
+		return "sqlite:" + filepath.ToSlash(formulasWorkersSQLiteFile(t, bun, f))
 	})
+}
+
+// formulasWorkersSQLiteFile makes a SQLite file of fixture-formulas-db from
+// the DDL of f's schema, in a directory of its own, with Bun's SQLite.
+func formulasWorkersSQLiteFile(t *testing.T, bun string, f fixture) string {
+	t.Helper()
+	model, err := sqlmigrate.BuildModel(f.schemas[formulasServerDB], sqlgen.Options{SchemaName: formulasServerDB}, sqlmigrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl, err := sqlmigrate.CreateSQL(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "apply.ts")
+	if err := os.WriteFile(script, []byte("import { Database } from 'bun:sqlite';\nconst [file, sql] = process.argv.slice(2);\nconst db = new Database(file, { create: true });\ndb.exec(sql);\ndb.close();\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "formulas_db.sqlite")
+	if output, err := exec.Command(bun, script, file, ddl).CombinedOutput(); err != nil {
+		t.Fatalf("apply the SQLite DDL: %v\n%s", err, output)
+	}
+	return file
 }
 
 // TestTypeScriptFormulasServerSettlesOnPostgres (#1314): the same over
