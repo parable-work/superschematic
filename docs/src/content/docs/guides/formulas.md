@@ -593,9 +593,16 @@ package in its build stage, and
 builds it before it installs the workspace, so a pull request type-checks
 the server against it.
 
-A server, a job or a worker that an environment places on Cloudflare
-Workers is refused over such a database: a Workers bundle carries no
-evaluator yet. Run it in a container, or name a function for the field.
+A server, a job or a worker that an environment places on
+[Cloudflare Workers](/superschematic/guides/stacks/#deploy-to-cloudflare) runs the
+same sources. Its bundle carries the engine as a WebAssembly module of its
+own, `superschematic_formulas_quickjs.wasm`, 735 kB of the 64 MiB
+Cloudflare allows a Worker. An isolate makes one evaluator, on its first
+request or firing, and keeps it. The step budget and the memory limit are
+the ones every host has. A source at its limit holds 32 MiB of the 128 MB
+Cloudflare gives an isolate, and a source that loops uses the Worker's CPU
+time until its budget stops it, about 0.3 seconds on a laptop. A Worker
+whose database has no such formula carries no engine.
 
 Repositories you open yourself take the evaluator the same way:
 `createOrm(pool, { formulas: evaluator })`, with `formulasCaller` for

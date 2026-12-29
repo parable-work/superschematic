@@ -71,6 +71,7 @@ import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 import type { Pool } from 'pg';
 {{- end }}
 {{- template "ts-orm-imports" . }}
+{{- template "ts-workers-formulas-imports" . }}
 import * as {{ $api.Module }} from '{{ $api.Package }}';
 {{- if or .Worker.Behavior.NeedsWorkers .Worker.Behavior.HasHostSinks (and .Worker.Behavior.BuildsDeps $api.Runtime) }}
 import * as {{ $api.Impl }} from '{{ $api.ImplPackage }}';
@@ -128,6 +129,7 @@ installQueueWakes(env);
 configure({{ tsQuote $api.Service }}, () => {{ $api.Module }}.{{ $api.ConfigLoader }}(stackEnvOf(env)));
 {{- end }}
 {{- end }}
+{{- template "ts-workers-formulas-isolate" . }}
 
 export default {
   async scheduled(controller: ScheduledController, _env: unknown, ctx: ExecutionContext): Promise<void> {
@@ -229,6 +231,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
 {{- end }}
 {{- end }}
 {{- template "ts-workers-memory-stores" . }}
+{{- template "ts-workers-formulas" . }}
 {{- if .Worker.Behavior.BuildsDeps }}
 
   // {{ $api.Service }}'s {{ if and .Worker.Behavior.HasHostSinks (not .Worker.Behavior.NeedsWorkers) (not .Worker.Behavior.Notifies) }}Deps, from which the host's dispatcher of its event sinks is built (#1096).{{ else if .Worker.Behavior.Notifies }}{{ if .Worker.Behavior.NeedsWorkers }}Workers, built from its {{ end }}Deps, with the notifier wired (D104, #713).{{ else }}Workers, built from its Deps, whose methods take the
@@ -245,7 +248,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
 
   // {{ $api.Service }}'s behavior worker {{ .Worker.Name }}: {{ .Worker.Behavior.Table }}'s queues, run
   // through {{ $db.Service }}'s repositories.
-  const orm = {{ $db.ORM }}({{ $db.Var }}{{ if $api.ORMFieldKeys }}, { fieldKeys: {{ $api.ORMFieldKeys }} }{{ end }});
+  const orm = {{ $db.ORM }}({{ $db.Var }}{{ template "ts-orm-options" $api }});
   const queues = {{ $api.Module }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, orm, {{ if .Worker.Behavior.NeedsWorkers }}workers, {{ end }}{{ if .Worker.Behavior.Notifies }}{{ $api.Deps }}.notifier, {{ end }}{{ if .Worker.Behavior.HasHostSinks }}sinks, {{ end }}logger.child({ api: {{ tsQuote $api.Service }} }));
   logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queues: queues.map(queue => queue.name), concurrency, drainSeconds, tickSeconds, ...on });
   const firing = await runFiring(

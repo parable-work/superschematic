@@ -21,8 +21,9 @@
 // field's error.
 //
 // The engine is engine/quickjs.wasm, which the Rust crate's tool makes from
-// quickjs-wasi's. This entry imports nothing, so it bundles for Workers. It
-// takes the engine from its caller; ./node reads the package's own.
+// quickjs-wasi's. This entry imports nothing and takes the engine from
+// its caller; ./node reads the package's own, and ./workerd is given it as
+// a module of the Worker's.
 
 /** A value JSON writes. */
 export type Json = null | boolean | number | string | Json[] | { [member: string]: Json };
@@ -75,7 +76,7 @@ export type StripTypes = (source: string) => {
 };
 
 export interface EvaluatorOptions {
-  /** The engine: this package's engine/quickjs.wasm, as bytes or compiled. ./node reads it; a Worker imports it as @superschematic/formulas/engine.wasm. */
+  /** The engine: this package's engine/quickjs.wasm, as bytes or compiled. ./node reads it, and ./workerd imports it. */
   readonly wasm: BufferSource | WebAssembly.Module;
   /** Reads TypeScript sources: see StripTypes. */
   readonly stripTypes?: StripTypes;

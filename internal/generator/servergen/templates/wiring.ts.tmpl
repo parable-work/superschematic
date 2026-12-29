@@ -137,6 +137,40 @@ formulas: {{ .Formulas }}, formulasCaller: { subject: {{ tsQuote .FormulasSubjec
 {{- end }}
 {{- end }}
 
+{{- /*
+The formula evaluator of a Workers entrypoint (#1314). An isolate serves
+many requests and firings, and a job's and a worker's entry builds its Deps
+at each, so the evaluator is the isolate's and not the build's:
+ts-workers-formulas-isolate declares it at the module's top, made on the
+isolate's first use of it, and ts-workers-formulas takes it where an entry
+builds its Deps. Its engine is the bundle's own WebAssembly module, which
+@superschematic/formulas's ./workerd entry imports
+(ts-workers-formulas-imports).
+*/ -}}
+{{- define "ts-workers-formulas-isolate" }}
+{{- if .Formulas }}
+
+/**
+ * The evaluator of the Formulas fields that give their source (#1314), made
+ * on the isolate's first use of it and kept for the isolate: one engine,
+ * QuickJS in the WebAssembly module the bundle carries beside main.js, with
+ * the step and heap limits a source has on every host. A source may be
+ * TypeScript, whose types are taken out and not checked.
+ */
+const {{ .FormulasIsolate }} = perIsolate(() => openFormulaEvaluator({ stripTypes: stripTypeScriptTypes }));
+{{- end }}
+{{- end }}
+
+{{- define "ts-workers-formulas" }}
+{{- if .Formulas }}
+
+  // The isolate's formula evaluator (#1314): the repositories settle a
+  // row's sources with it after the write that left the row stale, in the
+  // write's transaction through Hyperdrive and in a second batch on D1.
+  const {{ .Formulas }} = await {{ .FormulasIsolate }}();
+{{- end }}
+{{- end }}
+
 {{- define "ts-orm-imports" -}}
 {{- range .Databases }}
 {{- if .ORM }}
@@ -156,8 +190,24 @@ import { {{ .Facade }}{{ if ne .Facade .Class }} as {{ .Class }}{{ end }} } from
 {{- if .VersionGraphPool }}
 import { pgPool as {{ .VersionGraphPool }} } from '{{ .Naming.VersionGraphNpmPackage }}/postgres';
 {{- end }}
+{{- end }}
+
+{{- /*
+The formula evaluator's imports (#1314), after ts-orm-imports':
+ts-formulas-imports for an entrypoint Bun or Node runs, whose evaluator
+reads its engine from disk, and ts-workers-formulas-imports for a Workers
+entrypoint, whose evaluator's engine is a module of the bundle.
+*/ -}}
+{{- define "ts-formulas-imports" -}}
 {{- if .Formulas }}
 import { openFormulaEvaluator } from '{{ .Naming.FormulasNpmPackage }}/node';
+import { stripTypeScriptTypes } from '{{ .Naming.HTTPRuntimeNpmPackage }}/formulas';
+{{- end }}
+{{- end }}
+
+{{- define "ts-workers-formulas-imports" -}}
+{{- if .Formulas }}
+import { openFormulaEvaluator } from '{{ .Naming.FormulasNpmPackage }}/workerd';
 import { stripTypeScriptTypes } from '{{ .Naming.HTTPRuntimeNpmPackage }}/formulas';
 {{- end }}
 {{- end }}

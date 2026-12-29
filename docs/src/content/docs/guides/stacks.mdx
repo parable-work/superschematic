@@ -2583,6 +2583,11 @@ when their digest is new. The Worker is three nodes: the `worker`, in
 infrastructure; a `workerVersion` per rollout, which uploads `main.js`,
 `main.js.map` and `superscalar_wasm_bg.wasm` from beside the program, each with
 its pinned SHA-256; and a `workersDeployment` that sends it all traffic.
+A version carries one more WebAssembly module for each of these its
+database has: `superschematic_rules_wasm.wasm` when a table composes a
+behavior, `superschematic_versiongraph.wasm` when it declares a version
+graph, and `superschematic_formulas_quickjs.wasm` when a
+[formula gives its source](/superschematic/guides/formulas/#give-a-formula-its-source).
 `--bundle shop-storefront=sha256:...` rolls the server back to an earlier
 bundle with no build.
 
@@ -2620,7 +2625,7 @@ many: the storefront's carts live per isolate, and so does every rate
 limit there, login's among them. `bundle.ts` bundles for
 workerd with Bun, and fails on a `node:` import other than
 `node:async_hooks`, Bun's global, or a WebAssembly module other than
-superscalar's; `bun bundle.ts --check`,
+the ones the version carries; `bun bundle.ts --check`,
 which the generated CI's `check` runs, bundles into a temporary
 directory. A Worker's name over 63 characters is shortened as gcp's are,
 to a prefix and seven hex digits of the SHA-256 of the whole name (D97),
