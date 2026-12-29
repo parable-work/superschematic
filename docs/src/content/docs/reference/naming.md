@@ -163,6 +163,16 @@ archive through cgo: a release's archives tarball holds it and its header
 (`CGO_LDFLAGS=-L<dir>/lib`), and in a checkout `scripts/rules-archive.sh`
 builds it where cargo is (D82).
 
+### `formulas_go_module`
+
+Default: `github.com/parable-work/superschematic/runtime/formulas/go`
+
+Go module path of the formula evaluator (#1314), which runs a Formulas
+field's source in a sandbox. A generated Go server, job or worker requires
+it when its database has a formula that gives its source
+([Give a formula its source](/superschematic/guides/formulas/#give-a-formula-its-source)).
+The module is Go alone and links no archive.
+
 ### `versiongraph_rust_crate`
 
 Default: `superschematic-versiongraph-engine`
@@ -668,6 +678,18 @@ Unset, each requires the module's pinned version, as a release's build
 does, whose archives tarball holds the archive; a build from a checkout
 (one that sets `scalar_go`) then writes such a server no Dockerfile and
 says why.
+
+### `paths.formulas_go`
+
+Default: unset. This repository's own file sets `runtime/formulas/go`.
+
+Directory of the formula evaluator's Go module (#1314). With this key set,
+a generated Go server, job or worker whose database has a formula that
+[gives its source](/superschematic/guides/formulas/#give-a-formula-its-source)
+replaces the module with the checkout, and its image's build context holds
+it. Unset, the entrypoint requires the module's pinned version, as a
+release's build does; a build from a checkout (one that sets `scalar_go`)
+then writes such a server no Dockerfile and says why.
 
 ### `paths.versiongraph_typescript`
 

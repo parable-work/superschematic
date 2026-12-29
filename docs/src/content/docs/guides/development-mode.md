@@ -182,9 +182,10 @@ they stand. `describe` lists them under `computed`.
   and a formula field that is `required` is refused at define. A formula
   that [gives its source](/superschematic/guides/formulas/#give-a-formula-its-source)
   is defined only on a host with an evaluator, which settles such fields
-  in the write's transaction: the TypeScript host given `formulas`, and
-  the Rust one given `with_formulas`. `superschematic-dev` has one when it
-  is built with the `formulas` feature.
+  in the write's transaction: the TypeScript host given `formulas`, the
+  Rust one given `with_formulas`, and the Go one given
+  `ServeOptions.Formulas`. `superschematic-dev` has one when it is built
+  with the `formulas` feature.
 - Provenance's `inReview` is an owned field of each row, which a list
   filters on as `Provenance.inReview`.
 - Blueprint's create stamps a row of the child type per step of its
