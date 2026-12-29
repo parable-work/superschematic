@@ -3,6 +3,7 @@ package servergen_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -393,7 +395,41 @@ func formulasServerSettles(t *testing.T, s *started) {
 	if recomputed.Data.Halved == nil || *recomputed.Data.Halved != 1.5 {
 		t.Errorf("halved after recompute = %s, want 1.5 from its source: %s", formulasServerValue(recomputed.Data.Halved), answer)
 	}
+	formulasCheckServedForms(t, s)
 	s.stop(t)
+}
+
+// formulasCheckServedForms writes and reads a stay of the server s, whose
+// sources read and give what a store holds in a form of its own: each
+// value reaches its source as the source's types say, and its answer the
+// column (#1314).
+func formulasCheckServedForms(t *testing.T, s *started) {
+	t.Helper()
+	type stay struct {
+		Data map[string]any `json:"data"`
+	}
+	held := func(what string, got stay, want map[string]any) {
+		t.Helper()
+		for _, name := range slices.Sorted(maps.Keys(want)) {
+			value := got.Data[name]
+			// Each language writes an instant in a text of its own.
+			if at, err := time.Parse(time.RFC3339, fmt.Sprint(value)); err == nil {
+				value = at.UTC().Format(time.RFC3339Nano)
+			}
+			if value != want[name] {
+				t.Errorf("%s holds %s = %v, want %v: %v\n%s", what, name, value, want[name], got.Data, s.out.String())
+			}
+		}
+	}
+	var created, read, updated stay
+	callJSON(t, s, "ada", http.MethodPost, "/api/stays", `{"checkIn": "2026-03-01T15:00:00Z", "nights": 2}`, &created)
+	want := map[string]any{"checkOut": "2026-03-03T15:00:00Z"}
+	held("the create's answer", created, want)
+	path := fmt.Sprintf("/api/stays/%v", created.Data["id"])
+	callJSON(t, s, "ada", http.MethodGet, path, "", &read)
+	held("the stay read back", read, want)
+	callJSON(t, s, "ada", http.MethodPatch, path, `{"nights": 3}`, &updated)
+	held("the update's answer", updated, map[string]any{"checkOut": "2026-03-04T15:00:00Z"})
 }
 
 // TestTypeScriptFormulasServerSettlesOnSQLite (#1314): the generated

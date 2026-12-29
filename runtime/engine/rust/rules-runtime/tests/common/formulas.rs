@@ -153,7 +153,8 @@ pub fn sources(open: Open<'_>, binaries: &Binaries) {
 /// one that does not compile is: the field, why, and where in the source. One
 /// that does not compile is refused once, in the evaluator's words. What a
 /// source is held to is what this host hands it: the text of a date-time and
-/// a decimal as a number.
+/// a decimal as a number. A date-time it gives is text too, held as the row
+/// gives one, and text that is none fails its field alone.
 pub fn source_types(open: Open<'_>, binaries: &Binaries) {
     let clock = Clock::now();
     let mut runtime = host(open, binaries, &clock).with_formulas(evaluator());
@@ -163,9 +164,12 @@ pub fn source_types(open: Open<'_>, binaries: &Binaries) {
                 {"name": "Constants", "implements": true, "config": {"fields": ["room"]}},
                 formulas(json!({"fields": {
                     "label": {"from": ["at", "nights"], "source": label},
+                    "noon": {"from": ["at"], "source": "({ at }) => `${at.slice(0, 10)}T12:00+01:00`"},
+                    "roomAt": {"from": ["room"], "source": "({ room = '' }) => room"},
                     "cost": {"from": ["rate", "nights"], "source": cost}}}))],
             "fields": [super::key(), required("at", "Temporal.DateTime"), required("rate", "Generic.Decimal"),
-                field("nights", "number"), field("room", "string"), field("label", "string"), field("cost", "number")]
+                field("nights", "number"), field("room", "string"), field("label", "string"), field("cost", "number"),
+                field("noon", "Temporal.DateTime"), field("roomAt", "Temporal.DateTime")]
         }}));
         stays["scalars"]["Generic.Decimal"] = json!({"name": "Generic.Decimal", "languagePrimitive": "number", "typeMappings": {"sql": "NUMERIC"}});
         Publish::of(vec![stays])
@@ -218,10 +222,20 @@ pub fn source_types(open: Open<'_>, binaries: &Binaries) {
     let stay = create(
         &mut runtime,
         "Stay",
-        json!({"at": "2026-03-04T05:06:07.000Z", "rate": 12.5, "nights": 2}),
+        json!({"at": "2026-03-04T05:06:07.000Z", "rate": 12.5, "nights": 2, "room": "blue"}),
     );
-    assert_eq!(stay["label"], "2026-03-04", "{stay}");
-    assert_eq!(stay["cost"], json!(25), "{stay}");
+    for stay in [stay.clone(), get(&mut runtime, "Stay", &id_of(&stay))] {
+        assert_eq!(stay["label"], "2026-03-04", "{stay}");
+        assert_eq!(stay["cost"], json!(25), "{stay}");
+        assert_eq!(stay["noon"], "2026-03-04T11:00:00.000Z", "{stay}");
+        assert_eq!(stay["roomAt"], Value::Null, "{stay}");
+        assert_eq!(stay["formulasStale"], json!([]), "{stay}");
+        assert_eq!(
+            stay["formulasErrors"],
+            json!({"roomAt": {"class": "invalid", "message": "expected a date-time of a year from 1 to 9999"}}),
+            "{stay}"
+        );
+    }
 }
 
 /// A publish that moves a source answers first. The host that published

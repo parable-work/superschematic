@@ -126,6 +126,7 @@
 //! `staleFormulas` with `all`, which reads every row.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -145,6 +146,7 @@ use crate::ordered::{OrderedConfig, NAME as ORDERED, POSITION};
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
 use crate::rollups::{number_json, number_of, MAX_ROLLUP_READ};
 use crate::schema::{self, Issues};
+use crate::timers::parse_date_time;
 use crate::values;
 
 /// The behavior's name, as its declaration has it.
@@ -190,6 +192,10 @@ const MAX_REVISION: usize = 64;
 const MAX_LIMIT: i64 = 100;
 const MAX_CLASS: usize = 64;
 const MAX_MESSAGE: usize = 2000;
+
+/// The instants a row of any store holds, and the wire's date-time text
+/// writes: those of the years 1 to 9999, in epoch milliseconds.
+const INSTANTS: RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
 
 /// The most rows a set reads of the table that points at the row, as a
 /// rollup reads them: past it the set has no value, and a field that reads
@@ -257,6 +263,8 @@ pub struct FormulaField {
     pub output: Value,
     /// The field's IR type's name, which a refusal of its value names.
     pub type_name: String,
+    /// Whether its values are instants, which `output` says the form of.
+    pub date_time: bool,
 }
 
 /// An input a path of to-one relations reaches (#1315): `customer.tier`,
@@ -648,6 +656,7 @@ impl FormulasConfig {
                 overridable: entry.get("overridable") == Some(&Value::Bool(true)),
                 output,
                 type_name: spec.type_name.clone(),
+                date_time: spec.date_time,
             });
         }
         if let Some(unread) = sets
@@ -2722,7 +2731,7 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         }
         // The field's function failed, an input gave it no value, or its
         // type refuses the value: it settles with the error and no value.
-        let error = if let Some(input) = field
+        let outcome = if let Some(input) = field
             .from
             .iter()
             .find(|input| gave_none(field, input, &own, &settled))
@@ -2732,29 +2741,28 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
             } else {
                 format!("{input}, which it reads, failed")
             };
-            Some(json!({
+            Err(json!({
                 "class": INPUT_CLASS,
                 "message": message,
                 "input": input,
             }))
         } else if let Some(error) = errors.get(name) {
-            Some(error.clone())
+            Err(error.clone())
         } else if let Some(value) = given.get(name) {
-            output_issues(name, &field.type_name, &field.output, value)
-                .first()
-                .map(|issue| json!({"class": INVALID_CLASS, "message": issue.message}))
+            taken(field, value)
+                .map_err(|message| json!({"class": INVALID_CLASS, "message": message}))
         } else {
             stale.push(name);
             continue;
         };
-        let value = match &error {
-            Some(_) => None,
-            None => given.get(name).filter(|value| !value.is_null()),
+        let (value, error) = match outcome {
+            Ok(value) => (value, None),
+            Err(error) => (None, Some(error)),
         };
-        if !values::equal(own.get(name), value) {
-            patch.insert(name.to_owned(), value.cloned().unwrap_or(Value::Null));
+        if !values::equal(own.get(name), value.as_ref()) {
+            patch.insert(name.to_owned(), value.clone().unwrap_or(Value::Null));
             match value {
-                Some(value) => own.insert(name.to_owned(), value.clone()),
+                Some(value) => own.insert(name.to_owned(), value),
                 None => own.remove(name),
             };
         }
@@ -2790,6 +2798,46 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
     settled.retain(|name, _| config.field(name).is_some());
     cx.set(SETTLED, Value::Object(settled))?;
     Ok(result)
+}
+
+// taken is a value a function gave as its field's row will hold it, None
+// for null, or why the field's type refuses it.
+fn taken(field: &FormulaField, value: &Value) -> Result<Option<Value>, String> {
+    let issues = output_issues(&field.name, &field.type_name, &field.output, value);
+    if let Some(issue) = issues.into_iter().next() {
+        return Err(issue.message);
+    }
+    if value.is_null() {
+        return Ok(None);
+    }
+    if !field.date_time {
+        return Ok(Some(value.clone()));
+    }
+    match instant_of(value) {
+        Some(instant) => Ok(Some(instant)),
+        None => Err("expected a date-time of a year from 1 to 9999".to_owned()),
+    }
+}
+
+// instant_of is a date-time a function gave in the form its host holds
+// one: whole epoch milliseconds, a fraction dropped as JavaScript's Date
+// and the adapters drop it, or its ISO text. A field settled under any
+// other form would read back as another value than the one what reads it
+// was settled under. None for one no row holds, whose write would fail.
+fn instant_of(value: &Value) -> Option<Value> {
+    let held = |ms: &i64| INSTANTS.contains(ms);
+    match value {
+        Value::Number(ms) => ms
+            .as_f64()
+            .map(|ms| ms.trunc() as i64)
+            .filter(held)
+            .map(Value::from),
+        Value::String(text) => parse_date_time(text)
+            .filter(held)
+            .and_then(civil::iso_of)
+            .map(Value::from),
+        _ => None,
+    }
 }
 
 // recompute gives overridden fields back to their functions: each one's

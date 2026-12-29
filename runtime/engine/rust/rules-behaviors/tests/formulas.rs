@@ -594,6 +594,81 @@ fn a_value_the_fields_type_refuses_settles_as_an_error() {
     );
 }
 
+/// A date-time a function gives is held as its host holds one (#1314):
+/// whole epoch milliseconds in a generated server, its ISO text in runtime
+/// mode, so that what reads the field is settled under what the row reads
+/// back as. One no row can hold fails its field, and not the write.
+#[test]
+fn a_date_time_is_settled_as_its_host_holds_one() {
+    let spec = |kind: &str| {
+        let field = |name: &str| FieldSpec::date_time(name, "Temporal.DateTime");
+        TypeSpec::new("Line")
+            .with_field(field("sentAt"))
+            .with_field(field("dueAt").with_schema(json!({"type": [kind, "null"]})))
+            .with_field(field("remindAt").with_schema(json!({"type": [kind, "null"]})))
+            .with(UseSpec::on_type(
+                USE,
+                json!({"permission": "lines.compute", "fields": {
+                    "dueAt": {"from": ["sentAt"], "function": "lines.due"},
+                    "remindAt": {"from": ["dueAt"], "function": "lines.remind"}
+                }}),
+            ))
+    };
+    let settled = |kind: &str, sent: Value, due: Value, remind: Value| {
+        let mut host = Host::new(core(), [spec(kind)]);
+        changed(host.create("Line", &alice(), T0, "l1", json!({"sentAt": sent})));
+        let listed = pending(&mut host, "l1");
+        let answer = settle(
+            &mut host,
+            "l1",
+            json!({"basis": listed["basis"], "values": {"dueAt": due, "remindAt": remind}}),
+        );
+        let row = Value::Object(host.row("Line", "l1").own.clone());
+        assert_eq!(read(&host, "l1")["stale"], json!([]), "{kind}: {row}");
+        (answer, row, read(&host, "l1")["errors"].clone())
+    };
+
+    let (answer, row, _) = settled(
+        "number",
+        json!(T0),
+        json!(T0 as f64 + 1.75),
+        json!(253_402_300_799_999_i64),
+    );
+    assert_eq!(answer["settled"], json!(["dueAt", "remindAt"]), "{answer}");
+    assert_eq!(row["dueAt"], json!(T0 + 1), "{row}");
+    assert_eq!(row["remindAt"], json!(253_402_300_799_999_i64), "{row}");
+
+    let (answer, row, _) = settled(
+        "string",
+        json!("2026-03-01T00:00:00.000Z"),
+        json!("2026-03-08"),
+        json!("2026-03-08T09:30:00+01:00"),
+    );
+    assert_eq!(answer["settled"], json!(["dueAt", "remindAt"]), "{answer}");
+    assert_eq!(row["dueAt"], json!("2026-03-08T00:00:00.000Z"), "{row}");
+    assert_eq!(row["remindAt"], json!("2026-03-08T08:30:00.000Z"), "{row}");
+
+    for (kind, sent, due) in [
+        ("number", json!(T0), json!(253_402_300_800_000_i64)),
+        ("number", json!(T0), json!(-1e300)),
+        ("string", json!("2026-03-01T00:00:00.000Z"), json!("soon")),
+        (
+            "string",
+            json!("2026-03-01T00:00:00.000Z"),
+            json!("+010000-01-01"),
+        ),
+    ] {
+        let (answer, row, errors) = settled(kind, sent.clone(), due.clone(), sent);
+        assert_eq!(answer["failed"], json!(["dueAt", "remindAt"]), "{answer}");
+        assert_eq!(row.get("dueAt"), None, "{row}");
+        assert_eq!(
+            errors["dueAt"],
+            json!({"class": "invalid", "message": "expected a date-time of a year from 1 to 9999"}),
+            "{due}"
+        );
+    }
+}
+
 /// A formula field is its function's: a create that gives one a value and
 /// an update that would change one are refused at the field.
 #[test]

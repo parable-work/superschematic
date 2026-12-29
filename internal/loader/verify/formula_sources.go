@@ -302,13 +302,19 @@ func (t sourceTypes) enum(name string) *ir.EnumDef {
 }
 
 // answer is the type of a value a settle takes for a formula field: what
-// the field's output (behaviorlayout.DerivedOutput) holds it to.
+// the field's output holds it to, which a generated server has of
+// behaviorlayout.FormulaOutput. The handler's (derived_output,
+// runtime/engine/rust/rules-handler) is the same but for an instant, which
+// it takes as it gives one.
 func (t sourceTypes) answer(td *ir.TypeDef, field string) string {
+	if fd := fieldNamedIn(td, field); fd != nil && t.host == RuntimeHost && behaviorlayout.ConvertOf(fd.TypeRef.Name) == behaviorlayout.ConvertEpochMillis {
+		return t.value(fd.TypeRef.Name)
+	}
 	var output struct {
 		Type json.RawMessage `json:"type"`
 		Enum []*string       `json:"enum"`
 	}
-	if json.Unmarshal(behaviorlayout.DerivedOutput(t.schema, td, field), &output) != nil {
+	if json.Unmarshal(behaviorlayout.FormulaOutput(t.schema, td, field), &output) != nil {
 		return "any"
 	}
 	if len(output.Enum) > 0 {
@@ -335,9 +341,8 @@ func (t sourceTypes) answer(td *ir.TypeDef, field string) string {
 		return "boolean"
 	}
 	// A scalar that is a number is one here whatever its name, as the
-	// handler's output of it is (derived_output,
-	// runtime/engine/rust/rules-handler), though DerivedOutput knows a
-	// number by its name alone: an answer is of the field's type.
+	// handler's output of it is, though FormulaOutput knows a number by its
+	// name alone: an answer is of the field's type.
 	if fd := fieldNamedIn(td, field); fd != nil {
 		if scalar := t.schema.Scalars[fd.TypeRef.Name]; scalar != nil && scalar.LanguagePrimitive == ir.LanguageNumber {
 			return "number"
