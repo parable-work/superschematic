@@ -25,6 +25,12 @@ Read this before editing `@stack` definitions, running `stack dev`, deploying to
 
 - To let a service of another stack or cloud project call an `@requireService` or `@allowService` operation, add `externalCallers: [{ name, issuer, subject, serves?, to?, audience? }]` to the server's element in the environment's `settings` (for a Google service account, `issuer: "https://accounts.google.com"` and its email as `subject`). Never set `<API>_CALLERS` in `env`; the build writes it.
 
+## Calls to another stack's API
+
+- To call an API another stack deploys, name it in the environment's `uses: { <alias>: { services, stack, environment, audience? } }` (or `url` in place of `stack` and `environment`). Set `audience` to the one that server accepts (on gcp `//run.googleapis.com/projects/<project>/locations/<region>/services/<service>`), and the generated client sends the service credential; do not write token code.
+- The other stack must admit each calling workload in its `externalCallers`, by the workload's service account email (`<workload>@<project>.iam.gserviceaccount.com`). A server and its jobs and workers have one each.
+- With no `audience` the calls carry no service credential. Only gcp makes one: any other target refuses `audience`, so leave it out of a local environment.
+
 ## Target-specific conventions
 
 - **Custom images (D144):** add OS packages or custom build steps via `images: [{ of, packages?, extend? }]` in `@stack` (`extend` points to a project Dockerfile built on the generated image) — never edit a generated Dockerfile.

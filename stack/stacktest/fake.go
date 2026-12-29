@@ -308,6 +308,10 @@ func (e *Extension) Register(r *registry.Registry) error {
 			},
 			// What connectHTTP gives a caller of the stack.
 			ServiceAudience: func(ctx registry.PlatformContext) any { return ctx.Deployable.ResourceName },
+			// The same source, for an API outside the stack.
+			ExternalCredential: func(_ registry.PlatformContext, audience string) *ir.ServiceCredential {
+				return &ir.ServiceCredential{Source: ir.CredentialGoogleIDToken, Audience: audience}
+			},
 			PublicAddressOf: func(ctx registry.PlatformContext) any {
 				return publicAddress(ctx, ctx.Deployable.Name+".service")
 			},

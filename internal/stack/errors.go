@@ -29,7 +29,9 @@ const (
 
 	// CodeUnrealizable is a deployable its platform cannot realize: a
 	// language or dialect the platform does not run, a platform of another
-	// deployable kind, or a target with no platform for the kind.
+	// deployable kind, or a target with no platform for the kind; or a
+	// `uses` entry's audience, which no platform that calls its services
+	// makes a credential for.
 	CodeUnrealizable Code = "unrealizable"
 
 	// CodeNoConnector is an edge no connector realizes between the two

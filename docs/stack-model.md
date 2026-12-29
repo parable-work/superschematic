@@ -866,6 +866,10 @@ registers a `PlatformSpec`:
 - `ServiceAudience`, for a server platform, the audience a service
   credential for the server carries, which a caller from outside the stack
   carries too unless its declaration names another (section 9.2, #1409);
+- `ExternalCredential`, for a platform that runs code, the service
+  credential a deployable on it sends an API outside the stack, for the
+  audience the environment's `uses` entry names (section 9.2). Without
+  one, resolution refuses the audience;
 - `PublicAddressOf`, where a browser reaches an exposed deployable from
   outside the environment, beside `AddressOf`, where an edge inside it
   does (D55). Resolution asks it for each exposed deployable and records
@@ -4727,6 +4731,37 @@ still takes internal traffic alone, so a caller in another project's
 network needs the server exposed. The embedded target, whose callers' keys
 the process makes as it starts, refuses them.
 
+**Calls to an API outside the stack.** The other half is the calling
+stack's. An environment's `uses` names an API another stack serves, by that
+stack and environment or by a `url`, and each deployable that calls the API
+gets an edge to it, whose connector `environment.json` names `external`.
+No connector joins the two, since the callee is no deployable here: the
+core composes the edge's `ServiceEndpoint` from the entry, and the caller's
+platform gives its credential (`PlatformSpec.ExternalCredential`) for the
+entry's `audience`. The platform must have an identity of its own for the
+deployable, which the other stack can admit by name; a key pair, which an
+edge hands to both sides, needs both sides in one graph. So:
+
+- **gcp** gives every Cloud Run workload a Google ID token for the
+  audience, `source: google-id-token`, as an edge inside the stack does.
+  The subject is the workload's service account, and each server, job,
+  worker, deriver and app has one of its own, so the callee's
+  `externalCallers` name each that calls. The token always travels in
+  `X-Serverless-Authorization` as well as `Service-Authorization`: whether
+  the callee's invoker check is on is the other stack's to know, and the
+  check admits the same token, whose audience is the callee's custom one.
+- **Every other platform** gives none, and resolution refuses the
+  `audience` (`unrealizable`), naming the caller and its platform. It also
+  refuses an `audience` on an entry only sites call: a browser sends no
+  service credential.
+- **An entry with no `audience`** sends no service credential, and a plan
+  says so for each call (`externalCalls`). Nothing derives one from the
+  other stack's name. Its audience is its platform's to give, which the
+  caller's resolution does not see: the callee may be on a platform that
+  has none, or be deployed from a build that exports none, and an output
+  the other stack lacks fails the caller's deploy rather than its
+  resolution. An API that reads no service credential needs none.
+
 | Connector | Issuer | Keys | Audience | Caller |
 | --- | --- | --- | --- | --- |
 | local | the caller's deployable | the `publicJwk` outputs of the edge's two key slots' key pairs | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
@@ -4789,8 +4824,9 @@ invoker check is on, which is every server that is not exposed:
   copy in `Service-Authorization` instead.
 - An exposed server's invoker check is off, because browsers call it. There
   Cloud Run checks nothing, and its documentation does not say what it does
-  to `X-Serverless-Authorization`, so callers do not send it and the
-  application ignores it.
+  to `X-Serverless-Authorization`, so callers of the stack do not send it
+  and the application ignores it. A caller of an API outside the stack
+  cannot tell, so it sends both.
 
 So the application verifies again on Cloud Run: on an internal server it
 checks what the platform already checked, at the cost of one header; on an

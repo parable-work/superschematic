@@ -255,6 +255,17 @@ type PlatformSpec struct {
 	// it.
 	ServiceAudience func(PlatformContext) any
 
+	// ExternalCredential returns the service credential a deployable here
+	// sends an API outside the stack, for audience, the one the
+	// environment's `uses` entry names (ir.StackUse.Audience). The callee
+	// is another stack's, so the credential comes from an identity the
+	// platform gives the deployable, which that stack admits by name
+	// (ir.ExternalCaller), and not from a key an edge would hand both
+	// sides. It sees what AddressOf sees, and the Address. Nil, or a nil
+	// result, says the platform makes none, and resolution refuses the
+	// entry's audience. Only a platform that runs code sets it.
+	ExternalCredential func(ctx PlatformContext, audience string) *ir.ServiceCredential
+
 	// PublicAddressOf returns where a browser reaches the deployable from
 	// outside the environment when it is exposed: an https URL of its
 	// host under the environment's domain, or of a host the platform gives
@@ -1014,6 +1025,9 @@ func (r *Registry) RegisterPlatform(spec PlatformSpec) error {
 	}
 	if spec.ServiceAudience != nil && spec.Kind != ir.DeployableServer {
 		return fmt.Errorf("registry: %s platform %q gives its deployables a service audience; only a server platform verifies a service credential", spec.Kind, spec.Name)
+	}
+	if spec.ExternalCredential != nil && !spec.Kind.RunsCode() {
+		return fmt.Errorf("registry: %s platform %q gives its deployables a credential for an API outside the stack; only a server, job, worker, deriver or app platform calls one", spec.Kind, spec.Name)
 	}
 	if spec.WakesWorkers && spec.Kind != ir.DeployableWorker {
 		return fmt.Errorf("registry: %s platform %q says its workers take a wake; only a worker platform runs a worker (D151)", spec.Kind, spec.Name)

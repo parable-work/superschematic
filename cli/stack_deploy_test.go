@@ -851,3 +851,18 @@ Callers from outside the stack, which the environment's settings admit:
   crm calls shop-api on shop-api as run@crm.iam.gserviceaccount.com, vouched for by https://accounts.google.com, as a server of shop-orders, shop-stock
 `)
 }
+
+// TestPlanTextNamesExternalCalls: a plan's text says which calls leave the
+// stack, and whether each carries a service credential.
+func TestPlanTextNamesExternalCalls(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, writePlanText(&buf, "Staging", &stackdeploy.PlanResult{Run: "Staging", ExternalCalls: []stackdeploy.ExternalCallNote{
+		{Caller: "web-api", API: "billing-api", Use: "billing", URL: "https://billing.example"},
+		{Caller: "web-api", API: "pods-api", Use: "pods", Stack: "pods-stack", Environment: "Production", Audience: "pods-prod"},
+	}}))
+	assert.Contains(t, buf.String(), `
+Calls to APIs outside the stack, which the environment's uses name:
+  web-api calls billing-api at https://billing.example, with no service credential, since uses.billing names no audience
+  web-api calls pods-api at Production of stack pods-stack, with a service credential for pods-prod
+`)
+}
