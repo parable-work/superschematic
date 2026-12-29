@@ -84,7 +84,7 @@ By making a contribution to this project, I certify that:
 | [`runtime/dataplane/`](runtime/dataplane/) | The Cranelift data-plane JIT (Rust), with a Go cgo binding behind the `dataplane_cgo` build tag and a Python binding; `make dataplane-archive` stages its static archive |
 | [`runtime/tasks/`](runtime/tasks/) | `superschematic-tasks`, a Rust crate of the task file's and the plan's types, their strict decoders, and the work hash and output digests (#1140) |
 | [`runtime/tasks-runner/`](runtime/tasks-runner/) | `superschematic-tasks-runner`, an optional CI runner that claims a forge's checks and runs Tasks in pods or on its host, and the schemas of the HTTP contracts it calls (#1151); no Go module links it, and its [README](runtime/tasks-runner/README.md) says how to build it |
-| [`runtime/formulas/`](runtime/formulas/) | `@superschematic/formulas`: the sandboxed evaluator a host runs a Formulas field's JavaScript or TypeScript source in (#1314). `runtime/engine/rust/formulas` is the same evaluator for a Rust host, over the same engine, which `make formulas-engine` makes |
+| [`runtime/formulas/`](runtime/formulas/) | `@superschematic/formulas`: the sandboxed evaluator a host runs a Formulas field's JavaScript or TypeScript source in (#1314). `runtime/formulas/go` is the same evaluator for a Go host, on wazero with no cgo, and `runtime/engine/rust/formulas` for a Rust host, over the same engine, which `make formulas-engine` makes |
 | [`runtime/richtext/`](runtime/richtext/) | `@superschematic/richtext`: binds a ProseMirror or Tiptap editor to a RichText field's draft, and renders its document to HTML (#1348) |
 | [`runtime/rules-handler/`](runtime/rules-handler/) | `@superschematic/rules-handler`: development mode's request handler for a TypeScript server (D117) |
 | [`tasks/`](tasks/) | The shape of the task file and of the plan (D203), with their JSON Schemas: what a Tasks service's build writes and `tasks plan` prints, which a forge reads |
@@ -95,11 +95,13 @@ By making a contribution to this project, I certify that:
 | [`scripts/`](scripts/) | The build and release scripts: superscalar's and the Rust cores' static archives, release archives and tags, and the scrub check |
 | [`superschematic.toml`](superschematic.toml) | The default naming file, every key written out |
 
-The repository has twenty-one Go modules (`GO_MODULES` in the Makefile):
+The repository has twenty-four Go modules (`GO_MODULES` in the Makefile):
 the root (the compiler), `ir`, `runtime/schema/go`, `runtime/http/go`,
 `runtime/versiongraph/go`, `runtime/rules/go` (the behaviors' core's
-binding and adapter, D103), `runtime/migrate/go` (the migration runner),
-`extensions/gcp`, `extensions/cloudflare`, `extensions/tailscale`,
+binding and adapter, D103), `runtime/rules-handler/go` (development mode's
+handler, D117), `runtime/formulas/go` (the formula evaluator, #1314),
+`runtime/migrate/go` (the migration runner), `extensions/gcp`,
+`extensions/gke`, `extensions/cloudflare`, `extensions/tailscale`,
 `extensions/embedded`, `extensions/resolvers`, `extensions/keyauth`,
 `extensions/lake`, `extensions/oidc`, `extensions/kubernetes`,
 `extensions/workerd`, `extensions/pulumi`, `extensions/topcoat`,
@@ -309,7 +311,7 @@ agent or a bot with write access counts.
 | `make catalog-check`  | The committed TypeScript and Python scalar catalogs match the pinned superscalar, and the TypeScript one's value classes match the graph descriptor's rule, and the docs' scalar page matches the pinned superscalar |
 | `make schema-file-types-check` | The committed schema-file JSON Schema and TypeScript types in `ir/typescript` match the IR |
 | `make behaviors-check` | The copies of the core's behavior declarations in the behaviors' core's crate (`runtime/engine/rust/rules-behaviors/declarations`) match the core registry; `make behaviors` rewrites them |
-| `make formulas-engine-check` | `engine/quickjs.wasm`, which the TypeScript and the Rust evaluator of a formula's source both run, is what the crate's tool makes from the module `quickjs-wasi` ships; `make formulas-engine` rewrites it |
+| `make formulas-engine-check` | `engine/quickjs.wasm`, which the TypeScript, the Rust and the Go evaluator of a formula's source all run, is what the crate's tool makes from the module `quickjs-wasi` ships; `make formulas-engine` rewrites it |
 | `make build`          | `go build ./...` in the Go modules, then `bin/superschematic`, the installed binary (`cmd/superschematic`: the core with the official extensions linked) |
 | `make cli`            | `bin/superschematic` and `bin/superschematic-migrate` alone, over superscalar's archive, built or, with no `cargo` on `PATH`, prebuilt ([Without Rust](#without-rust)) |
 | `make cli-smoke`      | `bin/superschematic-core`, the core with no extension linked (`internal/cmd/superschematic-core`, never shipped), builds the DB, API and General fixtures |
@@ -544,7 +546,7 @@ PyPI distributions (`superschematic-schema-runtime`, and
 `superschematic-versiongraph-python`, which are not published, and
 `superschematic-migrate`, `superschematic-dataplane-jit`,
 `superschematic-tasks` and `superschematic-tasks-runner`, which release.yml
-does not publish) and the twenty-one Go modules all carry the SemVer
+does not publish) and the twenty-four Go modules all carry the SemVer
 version in `versions.env`, and `scripts/bump_version.py` is the only thing
 that writes it. `bump_version.py check` fails when any site disagrees; CI
 runs it on every pull request and the release workflow runs it before
@@ -553,7 +555,7 @@ building anything. `0.0.0` means unreleased.
 The Go modules are versioned by tags, one per module because each is its own
 module: `vX.Y.Z` (root), `ir/vX.Y.Z`, `runtime/schema/go/vX.Y.Z`,
 `runtime/http/go/vX.Y.Z`, `runtime/versiongraph/go/vX.Y.Z`,
-`runtime/rules/go/vX.Y.Z`,
+`runtime/rules/go/vX.Y.Z`, `runtime/formulas/go/vX.Y.Z`,
 `runtime/migrate/go/vX.Y.Z`, `extensions/<name>/vX.Y.Z` for each of
 `gcp`, `cloudflare`, `tailscale`, `embedded`, `resolvers`, `keyauth`,
 `lake`, `oidc`, `kubernetes`, `workerd`, `pulumi` and `topcoat`,
@@ -619,6 +621,7 @@ A release is three steps, each started by a person. For the first release,
    `runtime/http/go/v0.1.0-alpha.1`,
    `runtime/versiongraph/go/v0.1.0-alpha.1`,
    `runtime/rules/go/v0.1.0-alpha.1`,
+   `runtime/formulas/go/v0.1.0-alpha.1`,
    `runtime/migrate/go/v0.1.0-alpha.1` and the extension and
    `cmd/superschematic` tags on the same commit. `release.yml` runs
    the full CI and builds the CLI (`cmd/superschematic`, the core with the
@@ -645,7 +648,8 @@ A release is three steps, each started by a person. For the first release,
 
 After the release, `go get github.com/parable-work/superschematic@v0.1.0-alpha.1`
 (and `.../ir@`, `.../runtime/schema/go@`, `.../runtime/http/go@`,
-`.../runtime/versiongraph/go@`, `.../runtime/rules/go@`, `.../runtime/migrate/go@`,
+`.../runtime/versiongraph/go@`, `.../runtime/rules/go@`, `.../runtime/formulas/go@`,
+`.../runtime/migrate/go@`,
 `.../extensions/gcp@`, `.../extensions/pulumi@` and
 `.../extensions/topcoat@` at the same version) resolves, so a downstream
 distribution can link the official extensions. The migration runner needs no cgo. The other Go modules

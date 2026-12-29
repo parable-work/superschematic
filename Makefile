@@ -28,7 +28,7 @@ export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 # scripts/rules-archive.sh (make rules-archive) stages.
 export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell scripts/versiongraph-archive.sh --print) $(shell scripts/rules-archive.sh --print)
 
-GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/rules-handler/go runtime/migrate/go extensions/gcp extensions/gke extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
+GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/rules-handler/go runtime/formulas/go runtime/migrate/go extensions/gcp extensions/gke extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -239,7 +239,7 @@ behaviors-check:
 	go run ./internal/tools/behaviorclasses -check examples/acme-schematic/ext
 	go run ./internal/cmd/superschematic-core behaviors --out $(RULES_RUST_DECLARATIONS) --check
 
-# The engine both evaluators of a formula's source run (#1314), which a tool
+# The engine every evaluator of a formula's source runs (#1314), which a tool
 # of runtime/engine/rust/formulas makes from the module quickjs-wasi ships
 # at the version runtime/formulas/typescript pins. CI fails when the
 # committed file is not what the tool makes.
