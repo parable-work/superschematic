@@ -115,10 +115,14 @@ func TestPlBuildShareOperations(t *testing.T) {
 		"PageLinks.list":         "GET page/{id}/links page_list_links",
 		"PageLinks.revoke":       "POST page/{id}/links/{link}/revoke -",
 		"PageLinks.accept":       "POST page/links/accept -",
+		"PageLinks.opened":       "GET page/links/opened -",
 		"PageInvitations.invite": "POST page/{id}/invitations -",
 		"PageInvitations.list":   "GET page/{id}/invitations page_list_invitations",
 		"PageInvitations.revoke": "POST page/{id}/invitations/{invitation}/revoke -",
 		"PageFeatures.mentions":  "GET page/{id}/mentions page_mentions",
+		"PageFeatures.access":    "GET page/{id}/access page_access",
+		"NoteFeatures.access":    "GET note/{id}/access note_access",
+		"NoteLinks.opened":       "GET note/links/opened -",
 	} {
 		if routes[name] != want {
 			t.Errorf("%s = %q, want %q", name, routes[name], want)
@@ -150,11 +154,11 @@ func TestPlBuildOpenToLinks(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
-		"Notes.getNote", "Notes.listNotes",
+		"NoteFeatures.access", "NoteLinks.opened", "Notes.getNote", "Notes.listNotes",
 		"PageActions.commentsGetMessage", "PageActions.commentsListEdits", "PageActions.commentsListMessages", "PageActions.commentsListPinned",
 		"PageActions.commentsListReactions", "PageActions.commentsPost", "PageActions.commentsReact", "PageActions.commentsView",
 		"PageActions.treeAncestors", "PageActions.treeSubtree",
-		"PageFeatures.backlinks", "PageFeatures.references",
+		"PageFeatures.access", "PageFeatures.backlinks", "PageFeatures.references", "PageLinks.opened",
 		"Pages.countPages", "Pages.exportPages", "Pages.getPage", "Pages.listPages",
 	}
 	if !slices.Equal(got, want) {

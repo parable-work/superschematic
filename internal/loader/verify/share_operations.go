@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	"github.com/parable-work/superschematic/internal/loader/shareops"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -236,7 +237,8 @@ func checkShareNames(schema *ir.Schema, planned []plannedShareSet, r *Result) {
 			return !shareops.IsOrigin(td.Origin)
 		}
 		if ed := schema.Enums[name]; ed != nil {
-			return !shareops.IsOrigin(ed.Origin)
+			// The levels are a @rowFeatureOperations set's too (#1400).
+			return !shareops.IsOrigin(ed.Origin) && !rowfeatureops.IsShareLevels(ed)
 		}
 		return schema.Unions[name] != nil || schema.Scalars[name] != nil || schema.Inputs[name] != nil
 	}

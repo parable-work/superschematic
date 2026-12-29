@@ -66,8 +66,7 @@ imports are the people, the links and the notifier's
 
 ## Declare the API
 
-The build serves every operation but one, `openedLink`, which tells a visitor
-which page their link opens:
+The build serves every operation, so the wiki has no handler of its own:
 
 <Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// A page's own operations" to="export abstract class PageTimers {}" />
 
@@ -75,8 +74,9 @@ which page their link opens:
 deleted ones and restores them. `PageActions` serves what the page's
 behaviors do: the draft, its stream, the comments, the versions, and the
 moves and copies of the tree. `PageLinks` serves the pages that a page links
-to, those that link to it, and the people it mentions. `PageSharing` serves the
-links that open a page to somebody else, and `Site` a public page for anyone.
+to, those that link to it, the people it mentions, and what the caller may do
+with it. `PageSharing` serves the links that open a page to somebody else, and
+`Site` a public page for anyone.
 `PageTimers` is the worker that empties the trash and
 deletes old versions.
 
@@ -87,7 +87,7 @@ repositories, the router and a TypeScript SDK.
 
 The server opens a SQLite file and mounts the generated router on it:
 
-<Snippet example="linked-pages" file="server/server.ts" from="// The streams of the drafts" to="buildRouter({ pages }, { authenticate, orm, subscriptions })" />
+<Snippet example="linked-pages" file="server/server.ts" from="// The streams of the drafts" to="buildRouter({}, { authenticate, orm, subscriptions })" />
 
 Three things run beside the router:
 
@@ -129,14 +129,17 @@ discards the draft. The binding then shows the server's document.
 ## Show the pages as a tree
 
 The sidebar lists the pages at the top, and the pages inside a page when a
-person opens it. Each is one list, filtered by `parentId`. It comes in the
-order people gave the pages, because `Page` has a `rank`. A second list, of
-the pages inside any of those, tells which of them get an arrow:
+person opens it. Each is one list. It comes in the order people gave the
+pages, because `Page` has a `rank`. A second list, of the pages inside any of
+those, tells which of them get an arrow:
 
 <Snippet example="linked-pages" file="web/src/wiki.ts" from="/** The pages inside a page" to="return ancestors.map" />
 
-A person may read a page inside one they may not read. It has no place in their
-tree under that one, so the sidebar shows it at the top.
+The pages inside a page are filtered by `parentId`, and those at the top by
+`within`, a [filter through the relation](/superschematic/guides/api-routes/#filters-through-relations)
+to the page above. A person may read a page inside one they may not read.
+`within` finds no page above it for them, so it stands at the top of their tree,
+while its `parentId` stays what it is.
 
 `ancestors` gives the pages above a page. They stand over its title, and the
 sidebar opens them when someone follows a link.

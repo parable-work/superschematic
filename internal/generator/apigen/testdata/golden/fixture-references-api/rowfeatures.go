@@ -11,7 +11,8 @@
 // hears how many rows it cannot see point at it. A route that names one of
 // the row's files reads it first, and a file of another row is the 404 of
 // one that is not there. A refusal of the declaration's rules is the 422 of
-// its code.
+// its code. What the caller may do with a row (#1400) is its repository's to
+// say.
 
 package fixturereferencesapi
 

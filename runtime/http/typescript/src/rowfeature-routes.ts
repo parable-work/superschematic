@@ -1,4 +1,5 @@
 import type { Bucket, ContentBucket } from './bucket.js';
+import { behaviorCaller, type BehaviorCaller } from './behavior-routes.js';
 import type { RequestContext } from './operation.js';
 import { HttpProblem, forbidden, internal, notFound } from './problem.js';
 import { calledOrm } from './orm.js';
@@ -35,7 +36,9 @@ invalid, media_type, too_large, row_full, not_pending, expired,
 not_uploaded, mismatch, not_ready and the rest; and the repositories'
 NotFoundError the 404. The people a row's documents mention (#1348) are read
 by a caller who may edit the row: one who only reads it is the 403 of the
-repositories' AccessRefusedError. Any other error is the server's own.
+repositories' AccessRefusedError. What the caller may do with the row
+(#1400) is asked by whoever reads it, a share link alone among them. Any
+other error is the server's own.
 
 It imports nothing from pg or the repositories, so the main entry stays
 free of them: it takes the repositories as a value, by the shape of what
@@ -56,7 +59,8 @@ export type RowFeatureOperationName =
   | 'captionAttachment'
   | 'fileAttachment'
   | 'removeAttachment'
-  | 'mentions';
+  | 'mentions'
+  | 'access';
 
 /** A row feature operation as the generated router carries it: the table, its key's path parameter and the operation. */
 export interface RowFeatureOperation {
@@ -106,6 +110,26 @@ interface RowFeatureOrm {
 
 /** The key the repositories hold the read of a row's mentions under (orm.ts), whichever copy of the runtime opened them. */
 const ORM_MENTIONS = Symbol.for('superschematic.orm.mentions');
+
+/** The key they hold the read of their caller's access to a row under (orm.ts). */
+const ORM_ACCESS = Symbol.for('superschematic.orm.access');
+
+/**
+ * What the caller of orm, repositories opened for one (calledOrm), may do
+ * with type's row key (#1400): the last of the table's levels it holds, and
+ * whether it may change whom the row is shared with. caller is whose
+ * permissions the @audience's sharePermission is asked of. A row it does not
+ * see is the repositories' NotFoundError. No package entry exports it.
+ *
+ * @internal
+ */
+export async function rowAccess(orm: object, caller: BehaviorCaller, type: string, key: string): Promise<{ readonly level: string; readonly shares: boolean }> {
+  type Access = (type: string, key: string) => Promise<{ readonly level: string; readonly shares: boolean }>;
+  const repositories = (orm as { withBehaviorCaller(caller: BehaviorCaller): { [ORM_ACCESS]?: Access } }).withBehaviorCaller(caller);
+  const access = repositories[ORM_ACCESS];
+  if (!access) throw new Error(`row feature operation: the repositories read no access, which ${type}'s access runs through`);
+  return access.call(repositories, type, key);
+}
 
 type Values = Readonly<Record<string, unknown>>;
 
@@ -210,6 +234,8 @@ export async function rowFeatureOperation(
         if (!mentions) throw new Error(`row feature operation: the repositories read no mentions, which ${operation.type}'s mentions runs through`);
         return await mentions.call(repositories, operation.type, row.key);
       }
+      case 'access':
+        return await rowAccess(repositories, behaviorCaller(ctx), operation.type, row.key);
     }
   } catch (error) {
     throw problemOf(operation, error);

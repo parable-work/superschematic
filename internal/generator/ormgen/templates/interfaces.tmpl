@@ -68,6 +68,9 @@ type ReadOnly{{ .TypeName }}RepositoryInterface interface {
 type {{ .TypeName }}RepositoryInterface interface {
 	GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts *{{ .TypeName }}GetOptions) (*types.{{ .TypeName }}, error)
 	GetManyByIDs(ctx context.Context, ids []{{ .LookupKeyType }}) (map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, error)
+	{{- if .HasLevels }}
+	AccessOf(ctx context.Context, id {{ .PrimaryKeyType }}) (RowAccess, error)
+	{{- end }}
 	{{- if .Versioned }}
 	GetVersion(ctx context.Context, id {{ .PrimaryKeyType }}, version int64) (*types.{{ .TypeName }}, error)
 	GetVersions(ctx context.Context, keys []VersionKey[{{ .PrimaryKeyType }}]) ([]*types.{{ .TypeName }}, error)
@@ -392,6 +395,13 @@ type NoOp{{ .Name }} struct{}
 func (r *NoOp{{ .Name }}) GetOne(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}GetOptions) (*types.{{ .TypeName }}, error) {
 	return nil, ErrNotFound
 }
+
+{{- if .HasLevels }}
+
+func (r *NoOp{{ .Name }}) AccessOf(_ context.Context, _ {{ .PrimaryKeyType }}) (RowAccess, error) {
+	return RowAccess{}, ErrNotFound
+}
+{{- end }}
 
 func (r *NoOp{{ .Name }}) GetManyByIDs(_ context.Context, _ []{{ .LookupKeyType }}) (map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, error) {
 	return map[{{ .LookupKeyType }}]*types.{{ .TypeName }}{}, nil

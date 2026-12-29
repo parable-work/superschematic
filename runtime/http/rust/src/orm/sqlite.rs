@@ -1058,6 +1058,11 @@ impl Repository<'_> {
         finish(self.runner().require_share(key))
     }
 
+    /// What the caller may do with the live row whose key is `key` (#1400).
+    pub(crate) fn access(&self, key: &Value) -> Result<crate::orm::RowAccess, Error> {
+        finish(self.runner().access(key))
+    }
+
     /// Reads the live row whose key is `key` if the caller has what `need`
     /// asks of it, and refuses otherwise as a write of it does.
     pub(crate) fn require_reach(

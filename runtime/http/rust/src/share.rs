@@ -24,7 +24,7 @@ pub(crate) use mentions::{mentioned, person_reads};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use mentions::{Mentioning, MentionsMessage};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) use operations::mentions as mentions_of;
+pub(crate) use operations::{access as access_of, mentions as mentions_of};
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use operations::{ShareOp, ShareOperation, ShareRequest, Sharing};
 

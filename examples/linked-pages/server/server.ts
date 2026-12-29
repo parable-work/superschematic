@@ -8,7 +8,7 @@
 import { Database } from 'bun:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
-import { attachSqliteSubscriptions, behaviorSignalHook, createSubscriptionHub, notFound, type Principal, type RequestContext } from '@superschematic/http-runtime';
+import { attachSqliteSubscriptions, behaviorSignalHook, createSubscriptionHub, type Principal, type RequestContext } from '@superschematic/http-runtime';
 import { createNotifier, indexSearch, notifierRoutes, searchRoutes, shareLinkAuthenticator } from '@superschematic/http-runtime/d1';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { claimsOver, openSqlite, workerQueueOf } from '@superschematic/http-runtime/sqlite';
@@ -80,16 +80,8 @@ export async function startWiki(options: { file: string; port: number }): Promis
   // sign-in is the link, which reaches what the build opened to links.
   const signedIn = Object.assign(async (ctx: RequestContext) => callerOf(ctx.headers), { readsAuthorization: true });
   const authenticate = shareLinkAuthenticator({ orm, inner: signedIn });
-  // The one operation of wiki-api that the build does not serve by itself.
-  const pages = {
-    async openedLink(_args: unknown, { principal }: RequestContext) {
-      const id = principal?.links?.[0] as IdentityUUID | undefined;
-      const link = id ? await orm.asSystem().shareLink.findOne({ id: { eq: id } }) : null;
-      if (!link) throw notFound('The request carries no link');
-      return { page: link.targetId, level: link.level };
-    },
-  };
-  app.route('/', buildRouter({ pages }, { authenticate, orm, subscriptions }));
+  // The build serves every operation of wiki-api by itself.
+  app.route('/', buildRouter({}, { authenticate, orm, subscriptions }));
   app.get('/', () => new Response(Bun.file(`${root}/web/index.html`)));
   app.get('/style.css', () => new Response(Bun.file(`${root}/web/style.css`)));
   app.get('/main.js', () => new Response(Bun.file(`${root}/web/dist/main.js`)));

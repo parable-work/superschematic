@@ -4,7 +4,8 @@
 //! loader adds for its @shareLinkOperations and @invitationOperations sets,
 //! which run through the repositories of {{ .ShareDatabase }}, with no method of an
 //! implementation. Whoever may change whom a row is shared with runs them,
-//! and any signed-in person accepts a link whose token they hold. A row the
+//! and any signed-in person accepts a link whose token they hold. What the
+//! link of a request opens is told to whoever sends it (#1401). A row the
 //! caller does not see is the 404 of one that is not there (the HTTP
 //! runtime's share::Sharing).
 {{- if or .ShareFieldKeys (eq .DatabaseDialect "sqlite") }}
@@ -67,10 +68,15 @@ pub(crate) async fn {{ .SnakeName }}(
 {{- if $.HasTenancy }}
     tenant: Option<TenantContext>,
 {{- end }}
+{{- if $s.Bearer }}
+    link: Option<&str>,
+{{- end }}
+{{- if .HasArgs }}
     args: {{ .ArgsName }},
+{{- end }}
 ) -> Result<{{ .OutputRustType }}, ApiError> {
     let operation = ShareOperation::new("{{ $s.Type }}", ShareOp::{{ $s.Variant }});
-    let request = ShareRequest::default();
+    let request = ShareRequest::default(){{ if $s.Bearer }}.with_link(link){{ end }};
 {{- if $s.KeyField }}
     let request = request.with_key(&args.{{ $s.KeyField }})?;
 {{- end }}

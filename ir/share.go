@@ -272,7 +272,8 @@ func validateShare(td *TypeDef) []error {
 //
 // Whoever may change whom the row is shared with (its owner, or an editor
 // with the @audience's sharePermission) runs them. A share link's accept is
-// for any signed-in person who holds the token.
+// for any signed-in person who holds the token, and opened for whoever sends
+// one, a link alone among them.
 
 // OriginShareLinkOperations and OriginInvitationOperations are the Origins
 // of what the loader adds for the two sets, so the schema writer writes the
@@ -293,11 +294,14 @@ const (
 	// ShareLinkOpAccept adds the signed-in caller to the list of the row a
 	// link of the level edit opens.
 	ShareLinkOpAccept = "accept"
+	// ShareLinkOpOpened answers which row the link the request carries
+	// opens, and at which level (#1401).
+	ShareLinkOpOpened = "opened"
 )
 
 // ShareLinkOperationNames are the operations of a @shareLinkOperations set,
 // in the order the loader adds them.
-var ShareLinkOperationNames = []string{ShareLinkOpCreate, ShareLinkOpList, ShareLinkOpRevoke, ShareLinkOpAccept}
+var ShareLinkOperationNames = []string{ShareLinkOpCreate, ShareLinkOpList, ShareLinkOpRevoke, ShareLinkOpAccept, ShareLinkOpOpened}
 
 // The operations of an @invitationOperations set.
 const (
@@ -379,7 +383,8 @@ type ShareLinkOperation struct {
 	Database string `json:"database" yaml:"database"`
 
 	// Type is the table's type name and Key its @key field, the route's
-	// path parameter that names the row (accept has none).
+	// path parameter that names the row (accept and opened have none: the
+	// link names it).
 	Type string `json:"type" yaml:"type"`
 	Key  string `json:"key" yaml:"key"`
 

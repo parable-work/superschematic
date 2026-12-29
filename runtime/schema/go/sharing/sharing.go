@@ -31,8 +31,8 @@ type Row map[string]any
 
 // Host is the database as a Store runs through it: the generated ORM's
 // database, or a transaction of it. A statement reads every row of the
-// context's tenant; Reads, MayEdit, MayShare and Change keep to the context's
-// caller.
+// context's tenant; Reads, Level, MayEdit, MayShare and Change keep to the
+// context's caller.
 type Host interface {
 	Dialect() string
 	Query(ctx context.Context, sql string, args ...any) ([]Row, error)
@@ -58,6 +58,9 @@ type Host interface {
 	// change of whom the row is shared with asks: each answers a caller who
 	// reads the row and may not with the ORM's refusal.
 	Reads(ctx context.Context, typeName, key string) error
+	// Level is the last level ctx's caller holds on the row, and NotFound's
+	// error for one it does not see.
+	Level(ctx context.Context, typeName, key string) (string, error)
 	MayEdit(ctx context.Context, typeName, key string) error
 	MayShare(ctx context.Context, typeName, key string) error
 	// Change writes change to the row through its repository.
@@ -102,6 +105,9 @@ var (
 	// malformed, revoked, past its end, another tenant's, or of a row links
 	// no longer open. Nothing tells them apart.
 	ErrLinkEnded = errors.New("the share link has ended")
+	// ErrNoLink is the refusal to say what the link of a request opens that
+	// carries none.
+	ErrNoLink = errors.New("the request carries no share link")
 	// ErrSignInRequired is the refusal of an operation that takes a person to
 	// a caller who is nobody or a link alone.
 	ErrSignInRequired = errors.New("sign in to share a row")
@@ -164,6 +170,12 @@ func (s *Store) ending(endsAt *time.Time) (any, error) {
 // the system, and holds the row for the transaction: false for one that is
 // gone or deleted.
 func (s *Store) lockTarget(ctx context.Context, h Host, typeName, key string) (audience string, there bool, err error) {
+	return s.readTarget(ctx, h, typeName, key, words(h).forUpdate())
+}
+
+// readTarget is lockTarget with rest, the end of its statement, in place of
+// the lock.
+func (s *Store) readTarget(ctx context.Context, h Host, typeName, key, rest string) (audience string, there bool, err error) {
 	target, ok := s.def.Targets[typeName]
 	if !ok {
 		return "", false, nil
@@ -180,7 +192,7 @@ func (s *Store) lockTarget(ctx context.Context, h Host, typeName, key string) (a
 	if target.DeletedAt != "" {
 		where += " AND " + quoted(target.DeletedAt) + " IS NULL"
 	}
-	rows, err := h.Query(h.System(ctx), "SELECT "+quoted(target.Audience)+" AS audience FROM "+quoted(target.Table)+" WHERE "+where+w.forUpdate(), q.args...)
+	rows, err := h.Query(h.System(ctx), "SELECT "+quoted(target.Audience)+" AS audience FROM "+quoted(target.Table)+" WHERE "+where+rest, q.args...)
 	if err != nil || len(rows) == 0 {
 		return "", false, err
 	}

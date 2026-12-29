@@ -3,7 +3,6 @@ package apigen
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -190,7 +189,8 @@ func (o *APIOutput) checkRowFeatures() error {
 // RowFeatureCall is what the endpoint's method of rowfeatures.go hands
 // the runtime, as Go: the operation's call of References() or
 // Attachments(), over row, the row the path names, and file, the file it
-// names, and body, the input decoded into the runtime's shape.
+// names, and body, the input decoded into the runtime's shape; or for the
+// caller's access, of the table's repository.
 func (e EndpointInfo) RowFeatureCall() string {
 	op := e.RowFeatureOperation()
 	if op == nil {
@@ -221,8 +221,18 @@ func (e EndpointInfo) RowFeatureCall() string {
 		return "r.removeAttachment(ctx, ref)"
 	case ir.RowOpMentions:
 		return "r.mentions(ctx, row)"
+	case ir.RowOpAccess:
+		return "r.db.Get" + op.Type + "Repository().AccessOf(ctx, " + e.RowFeatureKeyParam() + ")"
 	}
 	return ""
+}
+
+// RowFeatureNamesRow reports whether the endpoint's call takes the row as a
+// reference names it, by its table and its key's text: every one but the read
+// of the caller's access, which its repository takes the key itself for.
+func (e EndpointInfo) RowFeatureNamesRow() bool {
+	op := e.RowFeatureOperation()
+	return op != nil && op.Operation != ir.RowOpAccess
 }
 
 // RowFeatureNamesFile reports whether the endpoint's route names one of
@@ -292,6 +302,10 @@ func (e EndpointInfo) RowFeatureDoc() string {
 	if op == nil {
 		return ""
 	}
+	through := map[string]string{
+		ir.RowFeatureReferences: "references", ir.RowFeatureBacklinks: "references", ir.RowFeatureAttachments: "attachments",
+		ir.RowFeatureMentions: "sharing", ir.RowFeatureAccess: "repositories",
+	}[op.Feature()]
 	return fmt.Sprintf("It runs %s's %s (#723) through the %s of the ORM of %s, as the request's caller, through the method of rowfeatures.go that serves it: no implementation method serves it.",
-		op.Type, op.Operation, strings.ToLower(map[string]string{ir.RowFeatureReferences: "References", ir.RowFeatureBacklinks: "References", ir.RowFeatureAttachments: "Attachments"}[op.Feature()]), op.Database)
+		op.Type, op.Operation, through, op.Database)
 }

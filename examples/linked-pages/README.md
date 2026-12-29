@@ -10,7 +10,7 @@ everyone. The page's body is a `RichText` field (#1348), and the pages are a
 | Path | What it is |
 |---|---|
 | `schemas/services/wiki-db` | DB, on SQLite: `Page`, whose body people edit together (`Collaborative`), whose links are its references (`@references`), which has comments (`Comments`) and versions (`Revisions`), is searched (`@searchable`), and is a `Tree` in people's own order (`Ordered`) with a trash; whom a page is for (`@audience`) and the people it mentions (`@mentions`); and `PageCard`, a block of the wiki's own (`@block`). `people.schema.ts` has the people, the links that open pages (`@shareLinks`) and the notifier's tables |
-| `schemas/services/wiki-api` | API, served in TypeScript: the build serves every operation but `openedLink` |
+| `schemas/services/wiki-api` | API, served in TypeScript: the build serves every operation |
 | `server/server.ts` | The server: the generated router over a SQLite file, the search route, the inbox, share links around the sign-in, the worker that keeps the search index, empties the trash, deletes old versions and tells people of a mention, and the web page's files |
 | `server/people.ts` | The three people who may use it, by bearer token. Cara is a guest. A real app has a sign-in here |
 | `web/src/editor.ts` | One page in an editor: the SDK's session, the binding of `@superschematic/richtext`, Tiptap, and how a link and a card are drawn |

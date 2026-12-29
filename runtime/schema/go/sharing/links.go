@@ -370,6 +370,46 @@ func (s *Store) AcceptLink(ctx context.Context, typeName, token string) (Link, e
 	return link, err
 }
 
+// Opened is link, which a request of ctx carries and ResolveLink answered, as
+// it opens a row of typeName now (#1401): Level is what it lets its bearer do
+// with the row. The answer is about the link, so it is one for everyone who
+// sends it, whoever is signed in beside it. A link of an earlier level than
+// edit is asked as itself, so one whose row is gone, private, or no longer
+// names it has ended, as one that was revoked; a link of the level edit opens
+// the row to whoever accepts it, which a private or deleted row lets nobody
+// do. A link of another table's row has ended too, as it has to AcceptLink.
+func (s *Store) Opened(ctx context.Context, typeName string, link Link) (Link, error) {
+	if s == nil || s.def.Links == nil {
+		return Link{}, ErrNoDatabase
+	}
+	if link.TargetType != typeName {
+		return Link{}, ErrLinkEnded
+	}
+	if link.Level == levelEdit {
+		if caller, ok := s.host.Caller(ctx); !ok || caller.Subject == "" || caller.Kind == access.KindLink {
+			return Link{}, ErrSignInRequired
+		}
+		audience, there, err := s.readTarget(ctx, s.host, typeName, link.TargetID, "")
+		if err != nil {
+			return Link{}, err
+		}
+		if !there || audience == audiencePrivate {
+			return Link{}, ErrLinkEnded
+		}
+		return link, nil
+	}
+	alone := s.host.As(ctx, access.Principal{Subject: link.ID, Kind: access.KindLink, Links: []string{link.ID}})
+	level, err := s.host.Level(alone, typeName, link.TargetID)
+	if err != nil {
+		if s.host.IsNotFound(err) {
+			err = ErrLinkEnded
+		}
+		return Link{}, err
+	}
+	link.Level = level
+	return link, nil
+}
+
 // names reports whether id owns the row, and whether the row's own list of
 // level holds it.
 func (s *Store) names(ctx context.Context, h Host, typeName, key, level, id string) (owns, listed bool, err error) {

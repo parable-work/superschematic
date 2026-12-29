@@ -1,6 +1,6 @@
 import { Identity, Temporal } from "superscalar";
 import { Nullable, RichText } from "@superschematic/schema";
-import { Authenticated, FilterBy, HttpMethod, RefersTo, auth, behaviorOperations, behaviorWorker, linkAccess, paginated, publicRoute, rest, rowFeatureOperations, shareLinkOperations, source, tableOperation } from "@superschematic/api";
+import { Authenticated, FilterBy, HttpMethod, RefersTo, auth, behaviorOperations, behaviorWorker, paginated, publicRoute, rest, rowFeatureOperations, shareLinkOperations, source, tableOperation } from "@superschematic/api";
 import { Page } from "@schemas/wiki-db";
 
 @source(Page)
@@ -29,12 +29,6 @@ export abstract class PageAudience {
   audienceNamed: Nullable<Identity.UUID[]>;
   audienceComment: Nullable<Identity.UUID[]>;
   audienceEdit: Nullable<Identity.UUID[]>;
-}
-
-// What the link of a request opens.
-export abstract class OpenedLink {
-  page: Identity.UUID;
-  level: string;
 }
 
 // A page in the trash.
@@ -79,11 +73,12 @@ export abstract class RestorePageInput {
 // A page's own operations, which the build serves.
 export class Pages extends Authenticated {
   // Pages in the order people set. filter[parentId]=<id> keeps those under
-  // one page, and filter[parentId][isNull]=true those at the top.
+  // one page. filter[within][isNull]=true keeps those under no page this
+  // caller may read, which stand at the top for them.
   @rest(HttpMethod.GET, "pages")
   @paginated({ defaultLimit: 100 })
   @tableOperation()
-  listPages(where: FilterBy<PageTitle, ["parentId"]>): PageTitle[] {
+  listPages(where: FilterBy<PageTitle, ["parentId"], { within: "parent.id" }>): PageTitle[] {
     throw new Error("schema declaration only");
   }
 
@@ -115,13 +110,6 @@ export class Pages extends Authenticated {
   @rest(HttpMethod.PATCH, "pages/{id}/audience")
   @tableOperation({ by: ["createdBy"] })
   sharePage(id: Identity.UUID, input: SharePageInput): PageAudience {
-    throw new Error("schema declaration only");
-  }
-
-  // Code of the wiki's own that a link may reach with nobody signed in.
-  @rest(HttpMethod.GET, "opened-link")
-  @linkAccess()
-  openedLink(): OpenedLink {
     throw new Error("schema declaration only");
   }
 
@@ -165,14 +153,14 @@ export class Site {
 @auth
 export abstract class PageActions {}
 
-// The pages a page links to, those that link to it, and the people it
-// mentions, each with whether they may read it.
-@rowFeatureOperations(Page, { operations: ["references", "backlinks", "mentions"] })
+// The pages a page links to, those that link to it, the people it mentions,
+// each with whether they may read it, and what the caller may do with it.
+@rowFeatureOperations(Page, { operations: ["references", "backlinks", "mentions", "access"] })
 @auth
 export abstract class PageLinks {}
 
-// The links that open a page: its writer makes, lists and ends them, and a
-// person who has one accepts it.
+// The links that open a page: its writer makes, lists and ends them, whoever
+// has one is told what it opens, and a person accepts it.
 @shareLinkOperations(Page)
 @auth
 export abstract class PageSharing {}

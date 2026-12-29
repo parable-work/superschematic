@@ -37,7 +37,8 @@
 //! there for the caller the 404. A change of a row's references or files
 //! needs what an update of the row needs, and a filing of the row it files
 //! onto too: the 403 of a caller who reads the row and lacks that level
-//! names it (#1324).
+//! names it (#1324). What the caller may do with the row (#1400) is answered
+//! to whoever reads it, a share link alone among them.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,8 @@ pub enum RowFeatureOp {
     RemoveAttachment,
     /// The people the row's documents mention (#1348).
     Mentions,
+    /// What the caller may do with the row (#1400).
+    Access,
 }
 
 impl RowFeatureOp {
@@ -362,10 +365,11 @@ impl Call {
                 })
             }
             RowFeatureOp::RemoveAttachment => Self::RemoveAttachment(file()?),
-            RowFeatureOp::Mentions => {
-                return Err(ApiError::internal(
-                    "row feature operation: mentions reads no reference and no file",
-                ))
+            RowFeatureOp::Mentions | RowFeatureOp::Access => {
+                return Err(ApiError::internal(format!(
+                    "row feature operation: {:?} reads no reference and no file",
+                    operation.operation
+                )))
             }
         })
     }
@@ -421,23 +425,26 @@ fn bucket_of<'a>(
     })
 }
 
-/// The answer of `mentions` (#1348), which reads the row's documents'
-/// mentions and none of its references or files.
-async fn mentions_of(
+/// The answer of `mentions` (#1348) and of `access` (#1400), which read what
+/// the row says of people and none of its references or files; none for every
+/// other operation.
+async fn people_of(
     tables: impl Into<Store>,
     operation: RowFeatureOperation,
-    principal: Option<Principal>,
+    principal: Option<&Principal>,
     tenant: Option<&TenantContext>,
     request: &RowFeatureRequest,
-) -> Result<Value, ApiError> {
-    crate::share::mentions_of(
-        &tables.into(),
-        operation.table,
-        principal.as_ref(),
-        tenant,
-        &request.key,
-    )
-    .await
+) -> Option<Result<Value, ApiError>> {
+    let (table, key) = (operation.table, request.key.as_str());
+    match operation.operation {
+        RowFeatureOp::Mentions => {
+            Some(crate::share::mentions_of(&tables.into(), table, principal, tenant, key).await)
+        }
+        RowFeatureOp::Access => {
+            Some(crate::share::access_of(&tables.into(), table, principal, tenant, key).await)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -445,8 +452,7 @@ mod pg {
     use serde_json::{json, Value};
 
     use super::{
-        answer, bucket_of, held_to, mentions_of, Call, RowFeatureOp, RowFeatureOperation,
-        RowFeatureRequest,
+        answer, bucket_of, held_to, people_of, Call, RowFeatureOperation, RowFeatureRequest,
     };
     use crate::auth::Principal;
     use crate::error::{chain, ApiError};
@@ -558,9 +564,15 @@ mod pg {
             request: RowFeatureRequest,
             bucket: Option<AttachmentBucket>,
         ) -> Result<Value, ApiError> {
-            if operation.operation == RowFeatureOp::Mentions {
-                return mentions_of(self.clone(), operation, principal, self.tenant(), &request)
-                    .await;
+            let of_people = people_of(
+                self.clone(),
+                operation,
+                principal.as_ref(),
+                self.tenant(),
+                &request,
+            );
+            if let Some(answered) = of_people.await {
+                return answered;
             }
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);
@@ -619,8 +631,7 @@ mod sqlite {
     use serde_json::{json, Value};
 
     use super::{
-        answer, bucket_of, held_to, mentions_of, Call, RowFeatureOp, RowFeatureOperation,
-        RowFeatureRequest,
+        answer, bucket_of, held_to, people_of, Call, RowFeatureOperation, RowFeatureRequest,
     };
     use crate::auth::Principal;
     use crate::error::ApiError;
@@ -718,9 +729,15 @@ mod sqlite {
             request: RowFeatureRequest,
             bucket: Option<AttachmentBucket>,
         ) -> Result<Value, ApiError> {
-            if operation.operation == RowFeatureOp::Mentions {
-                return mentions_of(self.clone(), operation, principal, self.tenant(), &request)
-                    .await;
+            let of_people = people_of(
+                self.clone(),
+                operation,
+                principal.as_ref(),
+                self.tenant(),
+                &request,
+            );
+            if let Some(answered) = of_people.await {
+                return answered;
             }
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);

@@ -989,6 +989,11 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().require_share(key).await
     }
 
+    /// What the caller may do with the live row whose key is `key` (#1400).
+    pub(crate) async fn access(&self, key: &Value) -> Result<crate::orm::RowAccess, Error> {
+        self.runner().access(key).await
+    }
+
     /// Reads the live row whose key is `key` if the caller has what `need`
     /// asks of it, and refuses otherwise as a write of it does.
     pub(crate) async fn require_reach(

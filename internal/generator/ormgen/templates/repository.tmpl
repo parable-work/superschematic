@@ -9477,6 +9477,24 @@ func (r *{{ .Name }}) requireLevel(ctx context.Context, key any, need string, in
 	}
 	return ErrNotFound
 }
+
+// AccessOf is what the operation's caller may do with the live row whose key
+// is id (#1400): the last level of the table they hold on it, and whether
+// they may change whom it is shared with. It returns ErrNotFound for a row
+// they do not see. Outside an operation, and for the system actor, that is
+// everything.
+func (r *{{ .Name }}) AccessOf(ctx context.Context, id {{ .PrimaryKeyType }}) (RowAccess, error) {
+	key := {{ if .PrimaryKeyIsUUID }}id.ToUUID(){{ else }}id{{ end }}
+	return rowAccess(ctx, {{ printf "%q" .TypeName }}, func(need string) (bool, error) {
+		return r.reachesRow(ctx, key, need)
+	}, func() error {
+		{{- if .AudienceWrites.Shared }}
+		return r.requireShare(ctx, key, []accessValue{ {changes: true} }{{ if .HasSoftDelete }}, false{{ end }})
+		{{- else }}
+		return nil
+		{{- end }}
+	})
+}
 {{- end }}
 
 {{- define "rowHolds" }}

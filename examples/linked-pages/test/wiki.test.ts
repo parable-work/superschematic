@@ -544,6 +544,8 @@ test('a page is its writer\'s alone until they share it', async () => {
   expect((await bob.search('marzipan')).map(hit => hit.key)).toEqual([id]);
   expect((await bob.backlinks(shown)).map(one => one.id)).toEqual([id]);
   // Bob may read it, and neither write it nor see whom else it is for.
+  expect(await bob.sdk.pageLinks.access(id)).toEqual({ level: 'read' as never, shares: false });
+  expect(await ann.sdk.pageLinks.access(id)).toEqual({ level: 'edit' as never, shares: true });
   expect(await refused(bob.sdk.pages.updatePage(id, { title: 'Mine' }))).toBe('forbidden');
   expect(await refused(bob.sdk.pages.getAudience(id))).toBe('not_found');
 });
@@ -555,6 +557,7 @@ test('a page inside a private one is shared by itself', async () => {
   expect(await reads(bob, folder)).toBe(false);
   // It stands at the top of Bob's tree, since the page above it is not for Bob.
   expect((await bob.pagesIn(null)).map(one => one.id)).toContain(inside);
+  expect((await ann.pagesIn(null)).map(one => one.id)).not.toContain(inside);
   expect(await bob.above(inside)).toEqual([]);
   // Whoever is let into the folder is let into the page.
   await ann.sdk.pages.sharePage(folder, { audienceNamed: [caraId] as never });

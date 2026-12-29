@@ -4988,6 +4988,24 @@ func (r *{{ $repo }}) requireLevel(ctx context.Context, key any, need string, in
 	}
 	return ErrNotFound
 }
+
+// AccessOf is what the operation's caller may do with the live row whose key
+// is id (#1400), as the Postgres repository's says it.
+func (r *{{ $repo }}) AccessOf(ctx context.Context, id {{ .PrimaryKeyType }}) (RowAccess, error) {
+	key, err := {{ lowerFirst .TypeName }}SQLite.keyArg(id)
+	if err != nil {
+		return RowAccess{}, err
+	}
+	return rowAccess(ctx, {{ printf "%q" .TypeName }}, func(need string) (bool, error) {
+		return r.reachesRow(ctx, key, need)
+	}, func() error {
+		{{- if .AudienceWrites.Shared }}
+		return r.requireShare(ctx, key, []accessValue{ {changes: true} }{{ if .HasSoftDelete }}, false{{ end }})
+		{{- else }}
+		return nil
+		{{- end }}
+	})
+}
 {{- end }}
 
 {{- define "sqliteRowHolds" }}

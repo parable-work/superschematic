@@ -11,7 +11,9 @@
 //   - an operation of a row's behavior that behaviorOperations lists and
 //     whose level on the table is read or comment, a behavior's view of the
 //     row, and a batch of one;
-//   - a read of a row's references, backlinks and files.
+//   - a read of a row's references, backlinks and files, and of what the
+//     caller may do with the row;
+//   - the read of the row a request's link opens.
 //
 // It leaves out what a link can never pass, so such a request learns at the
 // door that it needs a person: an operation that checks a permission, which
@@ -124,9 +126,11 @@ func open(api *ir.Schema, set *ir.OperationSet, op *ir.FieldDef, db *ir.Schema, 
 			return false
 		}
 		switch of.RowFeatureOperation.Operation {
-		case ir.RowOpReferences, ir.RowOpBacklinks, ir.RowOpAttachments, ir.RowOpDownload:
+		case ir.RowOpReferences, ir.RowOpBacklinks, ir.RowOpAttachments, ir.RowOpDownload, ir.RowOpAccess:
 			return true
 		}
+	case of.ShareLinkOperation != nil:
+		return of.ShareLinkOperation.Operation == ir.ShareLinkOpOpened && linked(db, of.ShareLinkOperation.Type)
 	}
 	return false
 }

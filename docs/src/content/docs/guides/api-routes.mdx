@@ -612,7 +612,9 @@ to the rows the repositories hold the caller to (D156), an `@audience`
 table's rows the caller is in the audience of, and for a party or an
 agent run the rows its grants reach. A document whose folder the caller
 cannot see matches no filter by the folder's name, and is among those of
-no folder, so no filter tells a caller a hidden row is there.
+no folder, so no filter tells a caller a hidden row is there. A path to the
+key of a row's own parent (`{ within: "parent.id" }`) so finds the top of a
+tree as the caller sees it ([Read the tree](/superschematic/guides/tree/#read-the-tree)).
 
 A list the build serves (`@tableOperation`) reads each path through the
 table's relations, the repositories' filter of the related table under
@@ -5534,8 +5536,9 @@ export abstract class NoteOperations {}
 
 The build adds to the set each operation the table offers: a `@references`
 table its references, a table a reference may point at its backlinks, and
-an `@attachments` table its files, and a `@mentions` table the people its
-documents mention. `operations` narrows the set,
+an `@attachments` table its files, a `@mentions` table the people its
+documents mention, and a table whose `@audience` has `levels` what the caller
+may do with a row. `operations` narrows the set,
 `permissions` replaces the class's `@requirePermission` for one operation,
 and `bucket` names the API's bucket that holds the files, its one bucket
 unless set.
@@ -5553,6 +5556,7 @@ unless set.
 | `fileAttachment` | `POST issue/{id}/files/{file}/file` | `RowAttachmentFileInput`: `to`, `move`, `role` | `RowAttachment`, the file on the other row | |
 | `removeAttachment` | `DELETE issue/{id}/files/{file}` | | `true` | |
 | `mentions` | `GET issue/{id}/mentions` | | `RowMention[]`: the `id` of each person and whether they may read the row (`reads`), for whoever may edit it ([Tell the people a page mentions](/superschematic/guides/sharing/#tell-the-people-a-page-mentions)) | `issue_mentions` |
+| `access` | `GET issue/{id}/access` | | `RowAccess`: the last `level` the caller holds on the row, and whether they may share it (`shares`), for whoever may read it ([Ask what somebody may do](/superschematic/guides/sharing/#ask-what-somebody-may-do)) | `issue_access` |
 
 Every route is below `/api`, and every type is added once to the API,
 shared by every set. The SDK methods sit in the set's namespace,

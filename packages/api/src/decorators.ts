@@ -1099,7 +1099,8 @@ export type RowFeatureOperationName =
   | "captionAttachment"
   | "fileAttachment"
   | "removeAttachment"
-  | "mentions";
+  | "mentions"
+  | "access";
 
 /** The options of a @rowFeatureOperations set (#723). */
 export type RowFeatureOperationsOptions = {
@@ -1133,9 +1134,11 @@ export type RowFeatureOperationsOptions = {
  * references, one a reference may point at its backlinks, and an
  * @attachments table its files, which a browser uploads straight to the
  * bucket through a URL the begin signs; a @mentions table lists the people
- * its documents mention, to whoever may edit the row (#1348). The table is a class of the API's
- * database, imported from that service's package, and an API serves a table
- * from one such class. The class's @auth, @requirePermission and
+ * its documents mention, to whoever may edit the row (#1348); and a table
+ * whose @audience has levels answers what the caller may do with the row, GET
+ * /api/issue/{id}/access, to whoever reads it (#1400). The table is a class of
+ * the API's database, imported from that service's package, and an API serves
+ * a table from one such class. The class's @auth, @requirePermission and
  * @publicRoute, its service clause, rate limit, body limit and timeout apply
  * to every route it serves.
  *
@@ -1235,9 +1238,11 @@ export type ShareOperationsOptions = {
  * Serves the share links of a table's rows (#1360), on a class with no
  * members. superschematic adds create (POST /api/page/{id}/links), which
  * answers the link and, once, its token; list (GET), an MCP tool too; revoke
- * (POST /api/page/{id}/links/{link}/revoke); and accept (POST
+ * (POST /api/page/{id}/links/{link}/revoke); accept (POST
  * /api/page/links/accept), with which a signed-in person who holds a link
- * joins the row's list. The first three are for whoever may change whom the
+ * joins the row's list; and opened (GET /api/page/links/opened), which
+ * answers the row the request's link opens, and at which level, to whoever
+ * sends it (#1401). The first three are for whoever may change whom the
  * row is shared with: its owner, or an editor with the @audience's
  * sharePermission. The table is one of the API's database whose @audience has
  * links. The class needs @auth or @requirePermission; its service clause,

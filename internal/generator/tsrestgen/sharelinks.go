@@ -16,7 +16,7 @@ type ShareRoute struct {
 	// Set is the set that serves the operation.
 	Set string
 	// Database is the API's database, Type the table and Key its key, a
-	// path parameter of every operation but accept, and Levels the levels
+	// path parameter of every operation but accept and opened, and Levels the levels
 	// the table's @audience lists.
 	Database string
 	Type     string

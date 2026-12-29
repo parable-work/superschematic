@@ -209,7 +209,8 @@ is a visible tool when it reads, or adds a reference (#723): `Issue`'s
 `references`, `backlinks`, `attachments` and `addReference` are the tools
 `issue_references`, `issue_backlinks`, `issue_attachments` and
 `issue_add_reference`, each run as its caller, so an agent's reads keep to
-what it may read. The rest, a reference's removal and a file's upload,
+what it may read. `mentions` and `access` are tools too, on a table that
+offers them. The rest, a reference's removal and a file's upload,
 completion, download, filing and removal, stay routes: their `@mcp` is
 hidden with the reason, since a file's bytes go to and from the bucket
 through a signed URL, which no tool call carries.

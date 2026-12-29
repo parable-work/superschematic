@@ -34,7 +34,17 @@ type (
 	linkAloneKey struct{}
 	// nobodyKey marks a request that may go on with no credential.
 	nobodyKey struct{}
+	// shareLinkKey holds the open link of a request, whoever its caller is.
+	shareLinkKey struct{}
 )
+
+// ShareLink is the share link ctx's request carries, which
+// ShareLinkAuthenticator resolved, and false for a request with none. It says
+// nothing of who is calling: that is GetCaller, a link alone among them.
+func ShareLink(ctx context.Context) (sharing.Link, bool) {
+	link, ok := ctx.Value(shareLinkKey{}).(sharing.Link)
+	return link, ok
+}
 
 // NobodyAdmitted reports whether an auth step lets a request with no
 // credential through with no caller, where it would answer 401: the request
@@ -105,7 +115,7 @@ func ShareLinkAuthenticator(links ShareLinks, inner func(http.Handler) http.Hand
 				response.Error(w, http.StatusInternalServerError, "Internal server error")
 				return
 			}
-			ctx := context.WithValue(r.Context(), nobodyKey{}, true)
+			ctx := context.WithValue(context.WithValue(r.Context(), shareLinkKey{}, link), nobodyKey{}, true)
 			if GetCaller(ctx).Kind == access.KindLink {
 				// An earlier check of this request, or the MCP endpoint
 				// whose tool's call it is, took it as a link's.

@@ -74,10 +74,11 @@ func (db *NoOpDatabase) Sharing() *sharing.Store { return nil }
 func (tx *NoOpTx) Sharing() *sharing.Store { return nil }
 
 // sharedRepository is a repository as Sharing reads and shares its rows, a
-// row by its key's text: it reads it, may edit it, may share it and shares
-// it as the caller of ctx.
+// row by its key's text: it reads it, holds a level on it, may edit it, may
+// share it and shares it as the caller of ctx.
 type sharedRepository interface {
 	sharedReads(ctx context.Context, key string) error
+	sharedLevel(ctx context.Context, key string) (string, error)
 	sharedMayEdit(ctx context.Context, key string) error
 	sharedMayShare(ctx context.Context, key string) error
 	sharedChange(ctx context.Context, key string, change sharing.Change) error
@@ -358,6 +359,21 @@ func (r *{{ .Name }}) sharedReads(ctx context.Context, key string) error {
 {{- end }}
 }
 
+// sharedLevel is the last level ctx's caller holds on the live row of key,
+// and ErrNotFound for a row they do not see.
+func (r *{{ .Name }}) sharedLevel(ctx context.Context, key string) (string, error) {
+{{- if .Table.Levels }}
+	id, ok := sharedKey[{{ .Table.PrimaryKeyType }}](key)
+	if !ok {
+		return "", ErrNotFound
+	}
+	held, err := r.AccessOf(ctx, id)
+	return held.Level, err
+{{- else }}
+	return "", ErrNotFound
+{{- end }}
+}
+
 // sharedMayEdit is sharedReads, and the refusal of a caller who reads the
 // row and may not edit it.
 func (r *{{ .Name }}) sharedMayEdit(ctx context.Context, key string) error {
@@ -484,6 +500,14 @@ func (h {{ .Host }}) Reads(ctx context.Context, typeName, key string) error {
 		return err
 	}
 	return repository.sharedReads(ctx, key)
+}
+
+func (h {{ .Host }}) Level(ctx context.Context, typeName, key string) (string, error) {
+	repository, err := h.repository(typeName)
+	if err != nil {
+		return "", err
+	}
+	return repository.sharedLevel(ctx, key)
 }
 
 func (h {{ .Host }}) MayEdit(ctx context.Context, typeName, key string) error {

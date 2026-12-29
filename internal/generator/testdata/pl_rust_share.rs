@@ -576,17 +576,37 @@ async fn every_caller_reads_what_the_audiences_say() {
                 }
                 continue;
             }
-            let list = world.ask(&caller, "GET", "/api/pages?limit=100", None).await;
-            assert_eq!(list.status, 200, "{name}: {}", list.text);
-            let mut listed = texts(&list.data()["items"], "title");
-            let mut cursor = list.data()["next"].as_str().map(str::to_owned);
-            while let Some(after) = cursor {
-                let next = world.ask(&caller, "GET", &format!("/api/pages?limit=100&cursor={after}"), None).await;
-                assert_eq!(next.status, 200, "{name}: {}", next.text);
-                listed.extend(texts(&next.data()["items"], "title"));
-                cursor = next.data()["next"].as_str().map(str::to_owned);
+            assert_eq!(as_set(world.pages(&caller, "").await), want, "{name}: the list");
+            // Through its parent (#1402): under one the caller reads, and at
+            // the top of what it reads.
+            let under = |at: usize| rows[at].parent.filter(|parent| may(PAGE, &rows, &caller, *parent, 0));
+            for (filter, inside) in [("true", false), ("false", true)] {
+                let want = titles(&rows, |at| may(PAGE, &rows, &caller, at, 0) && under(at).is_some() == inside);
+                let filter = format!("&filter%5Bwithin%5D%5BisNull%5D={filter}");
+                assert_eq!(as_set(world.pages(&caller, &filter).await), want, "{name}: the list by {filter}");
             }
-            assert_eq!(as_set(listed), want, "{name}: the list");
+            for parent in (0..rows.len()).step_by(7) {
+                let want = titles(&rows, |at| may(PAGE, &rows, &caller, at, 0) && under(at) == Some(parent));
+                let filter = format!("&filter%5Bwithin%5D={}", rows[parent].id);
+                assert_eq!(as_set(world.pages(&caller, &filter).await), want, "{name}: the list under {parent}");
+            }
+            // What the link opens is one answer, whoever sends it (#1401).
+            let opened = world.ask(&caller, "GET", "/api/page/links/opened", None).await;
+            match caller.link {
+                None => assert_eq!(opened.status, 404, "{name}: no link: {}", opened.text),
+                Some(link) => {
+                    let alone = Caller::nobody().with_link(link);
+                    match (0..2).rev().find(|level| may(PAGE, &rows, &alone, 0, *level)) {
+                        None => assert_eq!((opened.status.as_u16(), opened.code().as_str()), (403, "link_ended"), "{name}: {}", opened.text),
+                        Some(level) => assert_eq!(
+                            opened.data(),
+                            json!({ "targetType": "Page", "targetId": wire(&rows[0].id), "level": LEVELS[level] }),
+                            "{name}: {}",
+                            opened.text
+                        ),
+                    }
+                }
+            }
             let count = world.ask(&caller, "GET", "/api/pages/count", None).await;
             assert_eq!(count.data()["count"], want.len() + 1, "{name}: the count: {}", count.text);
             let export = world.ask(&caller, "GET", "/api/pages/export-pages", None).await;
@@ -616,6 +636,18 @@ async fn every_caller_reads_what_the_audiences_say() {
                 assert_eq!(got.status, if holds(0) { 200 } else { 404 }, "{of}: {}", got.text);
                 let view = world.ask(&caller, "GET", &format!("/api/page/{}/comments/view", row.id), None).await;
                 assert_eq!(view.status, if holds(0) { 200 } else { 404 }, "{of}: the comments: {}", view.text);
+                // What the caller may do with the page (#1400).
+                let access = world.ask(&caller, "GET", &format!("/api/page/{}/access", row.id), None).await;
+                match (0..3).rev().find(|level| holds(*level) && !(caller.alone() && *level == 2)) {
+                    None => assert_eq!(access.status, 404, "{of}: the access: {}", access.text),
+                    Some(level) => {
+                        let owns = caller.principal.as_ref().is_some_and(|principal| {
+                            principal.subject == row.owner || principal.acting_for.as_ref().is_some_and(|person| person.subject == row.owner)
+                        });
+                        let want = json!({ "level": LEVELS[level], "shares": level == 2 && owns });
+                        assert_eq!(access.data(), want, "{of}: the access: {}", access.text);
+                    }
+                }
                 let agent = caller.principal.as_ref().is_some_and(|p| p.kind == PrincipalKind::Agent);
                 if agent {
                     continue;
@@ -730,6 +762,16 @@ async fn tables_with_fewer_options() {
                 assert_eq!(as_set(found), want, "{name}: findMany of {type_name}");
                 assert_eq!(as_set(asked), want, "{name}: a query of {type_name}");
             }
+            // A table with no level between reading and writing (#1400).
+            for (at, row) in notes.iter().enumerate() {
+                let got = world.ask(&caller, "GET", &format!("/api/note/{}/access", row.id), None).await;
+                let level = [0, 2].into_iter().rev().find(|level| may(NOTE, &notes, &caller, at, *level) && !(caller.alone() && *level == 2));
+                match level {
+                    _ if caller.principal.is_none() && caller.link.is_none() => assert_eq!(got.status, 401, "{name}: {}", got.text),
+                    None => assert_eq!(got.status, 404, "{name}: note {at}: {}", got.text),
+                    Some(level) => assert_eq!(got.data()["level"], LEVELS[level], "{name}: note {at}: {}", got.text),
+                }
+            }
             for (path, kind, rows) in [("notes", NOTE, &notes), ("boards", BOARD, &boards)] {
                 let list = world.ask(&caller, "GET", &format!("/api/{path}?limit=100"), None).await;
                 if caller.principal.is_none() && (caller.link.is_none() || path == "boards") {
@@ -826,6 +868,21 @@ impl World {
     async fn holding(&self, link: &str, method: &str, path: &str, body: Option<Value>) -> Answer {
         self.send("one.test", None, Some(link), method, path, body).await
     }
+
+    /// The titles of every page a caller lists by `filter`, page by page.
+    async fn pages(&self, caller: &Caller, filter: &str) -> Vec<String> {
+        let mut titles = Vec::new();
+        let mut after = String::new();
+        loop {
+            let got = self.ask(caller, "GET", &format!("/api/pages?limit=100{filter}{after}"), None).await;
+            assert_eq!(got.status, 200, "{}: {filter}: {}", caller.name, got.text);
+            titles.extend(texts(&got.data()["items"], "title"));
+            match got.data()["next"].as_str() {
+                Some(cursor) => after = format!("&cursor={cursor}"),
+                None => return titles,
+            }
+        }
+    }
 }
 
 /// A link alone over every route of the API (section 14.3): the open ones
@@ -842,6 +899,7 @@ async fn a_link_alone_reaches_the_open_routes() {
             "PageCommentsGetMessage", "PageCommentsListEdits", "PageCommentsListMessages", "PageCommentsListPinned",
             "PageCommentsListReactions", "PageCommentsPost", "PageCommentsReact", "PageCommentsView",
             "PageTreeAncestors", "PageTreeSubtree", "PageFeaturesBacklinks", "PageFeaturesReferences",
+            "PageFeaturesAccess", "NoteFeaturesAccess", "PageLinksOpened", "NoteLinksOpened",
             "PagesCountPages", "PagesExportPages", "PagesGetPage", "PagesListPages", "SiteSitePage",
         ]
         .into();
@@ -955,7 +1013,7 @@ async fn a_link_that_opens_nothing() {
             ("of another tenant", "two.test", &good),
         ] {
             for who in [None, Some(someone.as_str())] {
-                for path in ["pages", &format!("pages/{key}"), &format!("site/pages/{key}")] {
+                for path in ["pages", &format!("pages/{key}"), &format!("site/pages/{key}"), "page/links/opened"] {
                     let got = world.send(host, who, Some(link), "GET", &format!("/api/{path}"), None).await;
                     assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{why}: {path}: {}", got.text);
                     let mut said = got.json();
@@ -986,6 +1044,8 @@ async fn a_link_that_opens_nothing() {
         let private = Some(json!({ "audience": "private" }));
         assert_eq!(world.ask(&pages.owner, "PATCH", &format!("/api/pages/{key}"), private).await.status, 200);
         assert_eq!(world.holding(&good, "GET", &format!("/api/pages/{key}"), None).await.status, 404);
+        let got = world.holding(&good, "GET", "/api/page/links/opened", None).await;
+        assert_eq!((got.status.as_u16(), got.code().as_str()), (403, "link_ended"), "{}", got.text);
         for token in [good, revoked_token, ended_token, other_table, edit] {
             assert!(!logged(&token), "a token was logged");
         }
@@ -1082,6 +1142,14 @@ async fn whoever_may_share_a_page_runs_its_operations() {
             let invitation = listed.data()[0]["id"].as_str().unwrap().to_owned();
             let path = at(&format!("invitations/{invitation}/revoke"));
             asked(&world.ask(&caller, "POST", &path, Some(json!({}))).await, "revoking an invitation");
+            // Who may share the page is told so (#1400).
+            let access = world.ask(&caller, "GET", &at("access"), None).await;
+            match want {
+                200 | 403 => assert_eq!(access.data()["shares"], want == 200, "{name}: the access: {}", access.text),
+                // The link is another page's.
+                401 if caller.alone() => assert_eq!(access.status, 404, "{name}: the access: {}", access.text),
+                _ => assert_eq!(access.status, want, "{name}: the access: {}", access.text),
+            }
             // Whom the page mentions is for those who may edit it.
             let mentions = world.ask(&caller, "GET", &at("mentions"), None).await;
             let edits = [id("a", 20), id("a", 30), id("a", 31), id("a", 34)];
@@ -1159,6 +1227,26 @@ async fn a_links_life() {
             let path = "/api/page/links/accept";
             let guest = Caller::guest("a guest", &id("a", 41));
             assert_eq!(world.holding(&token, "POST", path, accept(&token)).await.code(), "sign_in_required");
+            // What it opens is told to a person who has not accepted it, and
+            // to its page's owner, and accepts nothing (#1401).
+            let opened = "/api/page/links/opened";
+            assert_eq!(world.holding(&token, "GET", opened, None).await.code(), "sign_in_required");
+            for who in [&guest, &pages.owner] {
+                let who = credential(who.principal.as_ref().unwrap());
+                let got = world.send("one.test", Some(&who), Some(&token), "GET", opened, None).await;
+                assert_eq!(got.data(), json!({ "targetType": "Page", "targetId": wire(&key), "level": "edit" }), "{audience}: {}", got.text);
+                let got = world.send("one.test", Some(&who), Some(&token), "GET", "/api/note/links/opened", None).await;
+                assert_eq!(got.code(), "link_ended", "{audience}: another table's: {}", got.text);
+                for (sql, back) in [
+                    ("audience = 'private'", format!("audience = '{named}'")),
+                    ("deleted_at = '2020-01-01T00:00:00.000Z'", "deleted_at = NULL".to_owned()),
+                ] {
+                    world.store.exec(&format!("UPDATE page SET {sql} WHERE id = '{key}'")).await;
+                    let got = world.send("one.test", Some(&who), Some(&token), "GET", opened, None).await;
+                    assert_eq!(got.code(), "link_ended", "{audience}: {sql}: {}", got.text);
+                    world.store.exec(&format!("UPDATE page SET {back} WHERE id = '{key}'")).await;
+                }
+            }
             assert_eq!(world.ask(&Caller::nobody(), "POST", path, accept(&token)).await.status, 401);
             // Only a person accepts, whomever an agent's run acts for and
             // whatever it sends.

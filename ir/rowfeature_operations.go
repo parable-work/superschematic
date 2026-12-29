@@ -14,8 +14,9 @@ package ir
 // (Schema.Database), and fills the set with one operation for each of
 // [RowFeatureOperationNames] the table offers: those of a @references
 // table's references, the backlinks of a table a reference may point at,
-// those of an @attachments table's files, and the mentions of a @mentions
-// table's documents (#1348). Each has Origin
+// those of an @attachments table's files, the mentions of a @mentions
+// table's documents (#1348), and what the caller may do with a row of a
+// table whose @audience lists levels (#1400). Each has Origin
 // OriginRowFeatures and FieldDef.RowFeatureOperation set, and the loader
 // adds the types and enums they take and return, each named Row...,
 // with the same Origin. The OpenAPI document, the SDKs, the permission
@@ -77,6 +78,10 @@ const (
 	// RowOpMentions lists the people the row's documents mention, each with
 	// whether they may read the row (#1348).
 	RowOpMentions = "mentions"
+	// RowOpAccess answers what the caller may do with the row: the last
+	// level of the table they hold on it, and whether they may change whom
+	// it is shared with (#1400).
+	RowOpAccess = "access"
 )
 
 // RowFeatureOperationNames are the operations a @rowFeatureOperations set
@@ -86,7 +91,7 @@ var RowFeatureOperationNames = []string{
 	RowOpReferences, RowOpAddReference, RowOpRemoveReference, RowOpBacklinks,
 	RowOpAttachments, RowOpBeginUpload, RowOpCompleteUpload, RowOpDownload,
 	RowOpCaptionAttachment, RowOpFileAttachment, RowOpRemoveAttachment,
-	RowOpMentions,
+	RowOpMentions, RowOpAccess,
 }
 
 // The features a row feature operation runs on.
@@ -100,6 +105,8 @@ const (
 	// RowFeatureMentions is the people a @mentions table's documents
 	// mention.
 	RowFeatureMentions = "mentions"
+	// RowFeatureAccess is the levels a table's @audience lists.
+	RowFeatureAccess = "access"
 )
 
 // RowFeatureOf is the feature the operation op runs on, "" for none.
@@ -113,6 +120,8 @@ func RowFeatureOf(op string) string {
 		return RowFeatureAttachments
 	case RowOpMentions:
 		return RowFeatureMentions
+	case RowOpAccess:
+		return RowFeatureAccess
 	}
 	return ""
 }
@@ -121,8 +130,8 @@ func RowFeatureOf(op string) string {
 type RowFeatureOperationsConfig struct {
 	// Type is the table whose references and files the set serves, by its
 	// name as the API imports it: a table of the API's database
-	// (Schema.Database) marked @references or @attachments, or one a
-	// reference may point at.
+	// (Schema.Database) marked @references, @attachments or @mentions, one
+	// whose @audience lists levels, or one a reference may point at.
 	Type string `json:"type" yaml:"type"`
 
 	// Operations narrows the set to the operations it lists, each one of
@@ -186,7 +195,8 @@ type RowFeatureOperation struct {
 }
 
 // Feature is the feature the operation runs on: RowFeatureReferences,
-// RowFeatureBacklinks, RowFeatureAttachments or RowFeatureMentions.
+// RowFeatureBacklinks, RowFeatureAttachments, RowFeatureMentions or
+// RowFeatureAccess.
 func (o *RowFeatureOperation) Feature() string {
 	if o == nil {
 		return ""
