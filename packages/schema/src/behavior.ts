@@ -390,7 +390,7 @@ export interface DerivedConfig {
 
 /** One derived field of a Derived config. */
 export interface DerivedField {
-  /** The own top-level fields the value is derived from, never the field itself or another derived field. */
+  /** What the value is derived from, never the field itself or another derived field: own top-level fields, and a field of a row a path of to-one relations reaches (customer.tier). */
   readonly from: readonly string[];
   /** What the model is asked, given the inputs: at most 4000 characters. */
   readonly instruction: string;

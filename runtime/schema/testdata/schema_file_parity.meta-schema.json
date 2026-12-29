@@ -1792,7 +1792,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "from": {
-                          "description": "The own top-level fields the value is derived from, never the field itself or another derived field.",
+                          "description": "What the value is derived from, never the field itself or another derived field: own top-level fields, and a field of a row a path of to-one relations reaches (customer.tier).",
                           "items": {
                             "minLength": 1,
                             "type": "string"

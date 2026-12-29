@@ -304,7 +304,7 @@ export type DependenciesConfigSchema = {
 export type DerivedConfigSchema = {
   /** The derived fields, by own top-level field. */
   readonly fields: { readonly [key: string]: {
-    /** The own top-level fields the value is derived from, never the field itself or another derived field. */
+    /** What the value is derived from, never the field itself or another derived field: own top-level fields, and a field of a row a path of to-one relations reaches (customer.tier). */
     readonly from: readonly string[];
     /** What the model is asked, given the inputs. */
     readonly instruction: string;
