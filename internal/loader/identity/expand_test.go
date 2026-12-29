@@ -192,12 +192,12 @@ func TestExpandAddsTheContractTables(t *testing.T) {
 	}
 
 	grant := schema.Types[ir.IdentityRoleGrantTable]
-	wantIndex := []ir.IndexDef{{Keys: []string{"user", "role"}, Unique: true, Name: "user_role", Origin: ir.OriginIdentity}}
+	wantIndex := []ir.IndexDef{{Keys: ir.IndexKeys("user", "role"), Unique: true, Name: "user_role", Origin: ir.OriginIdentity}}
 	if !reflect.DeepEqual(grant.Indexes, wantIndex) {
 		t.Errorf("UserRoleGrant indexes = %+v, want %+v", grant.Indexes, wantIndex)
 	}
 	session := schema.Types[ir.IdentitySessionTable]
-	wantSessionIndex := []ir.IndexDef{{Keys: []string{"user"}, Name: "user", Origin: ir.OriginIdentity}}
+	wantSessionIndex := []ir.IndexDef{{Keys: ir.IndexKeys("user"), Name: "user", Origin: ir.OriginIdentity}}
 	if !reflect.DeepEqual(session.Indexes, wantSessionIndex) {
 		t.Errorf("Session indexes = %+v, want %+v", session.Indexes, wantSessionIndex)
 	}
@@ -210,7 +210,7 @@ func TestExpandAddsTheContractTables(t *testing.T) {
 	if indexes := schema.Types[ir.IdentityOAuthGrantTable].Indexes; !reflect.DeepEqual(indexes, wantSessionIndex) {
 		t.Errorf("OAuthGrant indexes = %+v, want one on its user, %+v", indexes, wantSessionIndex)
 	}
-	wantTokenIndex := []ir.IndexDef{{Keys: []string{"grant"}, Name: "grant", Origin: ir.OriginIdentity}}
+	wantTokenIndex := []ir.IndexDef{{Keys: ir.IndexKeys("grant"), Name: "grant", Origin: ir.OriginIdentity}}
 	if indexes := schema.Types[ir.IdentityOAuthTokenTable].Indexes; !reflect.DeepEqual(indexes, wantTokenIndex) {
 		t.Errorf("OAuthToken indexes = %+v, want one on its grant, %+v", indexes, wantTokenIndex)
 	}
@@ -434,7 +434,7 @@ func TestExpandExternalIdentity(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("fields = %+v\nwant %+v", got, want)
 	}
-	if len(td.Indexes) != 2 || !td.Indexes[0].Unique || !slices.Equal(td.Indexes[0].Keys, []string{"issuer", "subject"}) || !slices.Equal(td.Indexes[1].Keys, []string{"user"}) {
+	if len(td.Indexes) != 2 || !td.Indexes[0].Unique || !td.Indexes[0].OverFields("issuer", "subject") || !td.Indexes[1].OverFields("user") {
 		t.Errorf("indexes = %+v, want a unique (issuer, subject) and one on user", td.Indexes)
 	}
 }

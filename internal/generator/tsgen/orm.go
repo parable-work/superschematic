@@ -505,6 +505,9 @@ type ORMUniqueKey struct {
 	Rows       string
 	Held       string
 	Expression bool
+	// Batch is what an upsertMany asks of a key of several parts
+	// (sqlutil.UniqueKeyBatch); nil for any other.
+	Batch *sqlutil.UniqueKeyBatch
 }
 
 // Tuple is the key's TypeScript type, a readonly tuple of its fields.
@@ -875,7 +878,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			table.Columns = append(table.Columns, column)
 		}
 		for _, k := range t.UniqueKeys {
-			table.UniqueKeys = append(table.UniqueKeys, ORMUniqueKey{Name: k.Name, Fields: k.Fields, Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression})
+			table.UniqueKeys = append(table.UniqueKeys, ORMUniqueKey{Name: k.Name, Fields: k.Fields, Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression, Batch: k.Batch()})
 		}
 		if err := ormRelations(&table, t, owned); err != nil {
 			return nil, err
@@ -1737,6 +1740,17 @@ func (k ORMUniqueKey) Definition() string {
 	}
 	if k.Expression {
 		out += ", expression: true"
+	}
+	if k.Batch != nil {
+		out += ", batch: { key: " + jsonQuote(k.Batch.Key) + ", eval: " + jsonQuote(k.Batch.Eval) + ", rows: " + jsonQuote(k.Batch.Rows)
+		if len(k.Batch.Types) > 0 {
+			types := make([]string, len(k.Batch.Types))
+			for i, typ := range k.Batch.Types {
+				types[i] = jsonQuote(typ)
+			}
+			out += ", types: [" + strings.Join(types, ", ") + "]"
+		}
+		out += " }"
 	}
 	return out + " }"
 }

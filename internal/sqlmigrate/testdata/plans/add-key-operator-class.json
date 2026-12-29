@@ -1,0 +1,24 @@
+{
+  "dialect": "postgres",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "46f2fbc572b097f31fd1ed7993df871304c53b5b18457bae9b2151bef5fb4602",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_code_start"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_order_code_start ON \"order\" USING BTREE (customer_id, (lower(code)) text_pattern_ops)"
+      ],
+      "subject": "table/order/index/idx_order_code_start",
+      "transactional": false
+    }
+  ],
+  "to": "5e1262c8b0cc905c196ab44bd0c8627b8d06501dc5660447a6437b0d66fd5688",
+  "toModel": null,
+  "version": 1
+}

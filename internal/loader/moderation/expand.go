@@ -127,17 +127,17 @@ func reportFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("resolvedBy", "string", "Moderator subject who resolved, dismissed, or escalated the report."),
 	}, []ir.IndexDef{
 		{
-			Keys:   []string{"scopeId", "targetType", "targetId", "reporterId"},
+			Keys:   ir.IndexKeys("scopeId", "targetType", "targetId", "reporterId"),
 			Unique: true,
 			Name:   "open_report",
 			Where:  "status = 'open'",
 		},
 		{
-			Keys: []string{"scopeId", "status", "createdAt"},
+			Keys: ir.IndexKeys("scopeId", "status", "createdAt"),
 			Name: "queue",
 		},
 		{
-			Keys: []string{"targetType", "targetId", "status"},
+			Keys: ir.IndexKeys("targetType", "targetId", "status"),
 			Name: "target",
 		},
 	}
@@ -160,7 +160,7 @@ func restrictionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("revokedAt", dateTimeScalar, "When the restriction was revoked early; null while active."),
 	}, []ir.IndexDef{
 		{
-			Keys: []string{"scopeId", "principalId", "revokedAt", "expiresAt"},
+			Keys: ir.IndexKeys("scopeId", "principalId", "revokedAt", "expiresAt"),
 			Name: "active_principal",
 		},
 	}
@@ -184,11 +184,11 @@ func auditFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("enforcedAt", dateTimeScalar, "When the decision was committed and enforced."), fielddef.Now()),
 	}, []ir.IndexDef{
 		{
-			Keys: []string{"scopeId", "targetType", "targetId", "enforcedAt"},
+			Keys: ir.IndexKeys("scopeId", "targetType", "targetId", "enforcedAt"),
 			Name: "target",
 		},
 		{
-			Keys: []string{"restrictedPrincipalId", "enforcedAt"},
+			Keys: ir.IndexKeys("restrictedPrincipalId", "enforcedAt"),
 			Name: "principal",
 		},
 	}

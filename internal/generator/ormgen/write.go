@@ -69,6 +69,12 @@ func (r RepositoryOutput) SearchQueueOf(typeName string) string {
 	return r.SearchQueues[typeName]
 }
 
+// MergeReachesInto is ORMOutput.MergesReachInto of the repository's own merge
+// on SQLite.
+func (r RepositoryOutput) MergeReachesInto() bool {
+	return r.SQLite != nil && mergeReachesInto(r.SQLite.Merge)
+}
+
 // HasMergeSearchWakes reports whether any SQLite merge step targets a table
 // with a SearchQueue.
 func (r RepositoryOutput) HasMergeSearchWakes() bool {

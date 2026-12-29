@@ -195,8 +195,8 @@ func referencesTable(td *ir.TypeDef) *ir.TypeDef {
 			{Name: ir.RefAddedAtField, Description: "When it was added.", TypeRef: ir.TypeRef{Name: dateTimeScalar}, Required: true, Default: now()},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{rowField, ir.RefTargetTableField, ir.RefTargetKeyField, ir.RefRoleField}, Unique: true, Name: "target_role", Origin: origin},
-			{Keys: []string{ir.RefTargetTableField, ir.RefTargetKeyField}, Name: "target", Origin: origin},
+			{Keys: ir.IndexKeys(rowField, ir.RefTargetTableField, ir.RefTargetKeyField, ir.RefRoleField), Unique: true, Name: "target_role", Origin: origin},
+			{Keys: ir.IndexKeys(ir.RefTargetTableField, ir.RefTargetKeyField), Name: "target", Origin: origin},
 		},
 	}
 	for _, fd := range sub.Fields {
@@ -243,8 +243,8 @@ func attachmentsTable(td *ir.TypeDef) *ir.TypeDef {
 			{Name: ir.AttPreviewObjectField, Description: "The object that holds its preview; null until made.", TypeRef: ir.TypeRef{Name: "string"}},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{rowField}, Name: "row", Origin: origin},
-			{Keys: []string{ir.AttObjectKeyField}, Name: "object", Origin: origin},
+			{Keys: ir.IndexKeys(rowField), Name: "row", Origin: origin},
+			{Keys: ir.IndexKeys(ir.AttObjectKeyField), Name: "object", Origin: origin},
 		},
 	}
 	if td.Attachments.HasMediaFeatures() {
@@ -288,7 +288,7 @@ func mentionsTable(td *ir.TypeDef) *ir.TypeDef {
 			{Name: ir.MentionRemovedAtField, Description: "When a write took it out; null while a document of the row holds it.", TypeRef: ir.TypeRef{Name: dateTimeScalar}},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{rowField, ir.MentionPersonField}, Unique: true, Name: "person", Origin: origin},
+			{Keys: ir.IndexKeys(rowField, ir.MentionPersonField), Unique: true, Name: "person", Origin: origin},
 		},
 	}
 	for _, fd := range sub.Fields {

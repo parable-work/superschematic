@@ -105,10 +105,19 @@ type Table struct {
 
 // Index represents a database index.
 type Index struct {
-	Name    string
+	Name string
+	// Columns are the columns the index's keys read, each once, in the keys'
+	// order: the keys themselves, unless Keys says more.
 	Columns []string
-	Type    string // BTREE, GIST, GIN, BRIN, HNSW, IVFFLAT
-	Unique  bool
+	// Keys are the index's keys, in order, when one of them is an
+	// expression or in descending order; nil when each is one of Columns.
+	Keys   []IndexKey
+	Type   string // BTREE, GIST, GIN, BRIN, HNSW, IVFFLAT
+	Unique bool
+
+	// Include are the columns the index keeps beside its keys, which
+	// INCLUDE lists.
+	Include []string
 
 	// NullsNotDistinct writes NULLS NOT DISTINCT: nulls collide in the
 	// unique index (@index's nullsNotDistinct, D125).
@@ -116,15 +125,12 @@ type Index struct {
 
 	// Where is an optional partial-index predicate (without the WHERE
 	// keyword): @index's where, and "deleted_at IS NULL" for unique indexes
-	// on soft-deletable tables.
+	// on soft-deletable tables that do not count deleted rows.
 	Where string
 
-	// Opclass is the operator class every element is indexed with (@index's
-	// ops); empty is the method's default.
+	// Opclass is the operator class each of Columns is indexed with
+	// (@index's ops); empty is the method's default. Keys have their own.
 	Opclass string
-	// Expression is the raw expression the index covers instead of Columns
-	// (@index's expression); Columns are then the columns of its keys.
-	Expression string
 	// InTransaction is set by @index's concurrently: false: a migration plan
 	// builds the index inside its step's transaction.
 	InTransaction bool
@@ -132,35 +138,51 @@ type Index struct {
 	// efConstruction and lists, D84), "m = 16, ef_construction = 64", or
 	// empty for the method's defaults.
 	With string
-	// LeadTenant is set on a tenant-scoped unique expression index so
-	// Elements emits ("tenant_id", (<expression>)) (#923).
-	LeadTenant bool
+}
+
+// IndexKey is one key of an index: a column, or an expression over the
+// table's columns.
+type IndexKey struct {
+	// Column is the key's column, quoted; "" for an expression.
+	Column     string
+	Expression string
+	// Opclass is the key's operator class; "" is the method's default.
+	Opclass string
+	// Desc orders the key from its highest value to its lowest, and
+	// NullsLast puts the rows that have none at the end, where a generated
+	// list has them (D112). Postgres begins a descending key with them.
+	Desc      bool
+	NullsLast bool
+}
+
+// KeyList is the index's keys, in order, whether or not one is more than its
+// column.
+func (idx Index) KeyList() []IndexKey {
+	if len(idx.Keys) > 0 {
+		return idx.Keys
+	}
+	keys := make([]IndexKey, len(idx.Columns))
+	for i, column := range idx.Columns {
+		keys[i] = IndexKey{Column: column, Opclass: idx.Opclass}
+	}
+	return keys
 }
 
 // Elements is the index's element list as CREATE INDEX writes it inside its
-// parentheses: each column, or the expression in parentheses, followed by
-// the operator class when there is one.
+// parentheses: each column, or expression in parentheses, followed by its
+// operator class when there is one, and by its order when it descends.
 func (idx Index) Elements() string {
-	elements := idx.Columns
-	if idx.Expression != "" {
-		expr := "(" + idx.Expression + ")"
-		if idx.Opclass != "" {
-			expr += " " + idx.Opclass
-		}
-		if idx.LeadTenant {
-			return tenantIDQuoted + ", " + expr
-		}
-		return expr
+	keys := idx.KeyList()
+	elements := make([]string, len(keys))
+	for i, key := range keys {
+		elements[i] = sqlutil.IndexElement(key.Column, key.Expression, key.Opclass, key.Desc, key.NullsLast)
 	}
-	out := make([]string, len(elements))
-	for i, element := range elements {
-		out[i] = element
-		if idx.Opclass != "" {
-			out[i] += " " + idx.Opclass
-		}
-	}
-	return strings.Join(out, ", ")
+	return strings.Join(elements, ", ")
 }
+
+// IncludeList is the columns the index keeps beside its keys, as CREATE INDEX
+// lists them.
+func (idx Index) IncludeList() string { return strings.Join(idx.Include, ", ") }
 
 // Check is a CHECK constraint over one column: the values the field's enum
 // allows, or the bounds of its Validate rules (D83).
@@ -1261,48 +1283,15 @@ func convertTypeToTable(
 				Columns: []string{sqlutil.QuoteIdentifier(bidxCol)},
 				Type:    "BTREE",
 			},
-			keys: []string{bidxCol},
+			keys: ir.IndexKeys(bidxCol),
 		})
 	}
 	for _, idx := range typeDef.Indexes {
-		if len(idx.Keys) == 0 {
-			return table, fmt.Errorf("type %s declares an @index with no keys", typeDef.Name)
+		index, err := convertIndex(&table, typeDef, idx)
+		if err != nil {
+			return table, err
 		}
-
-		indexColumns := make([]string, 0, len(idx.Keys))
-		indexTypes := make([]string, 0, len(idx.Keys))
-		indexKeys := make([]string, 0, len(idx.Keys))
-
-		for _, key := range idx.Keys {
-			indexCol := fieldColumn(&table, key)
-			if indexCol == nil {
-				return table, fmt.Errorf("@index key %q of type %s names no column of table %s", key, typeDef.Name, table.Name)
-			}
-			indexColumns = append(indexColumns, indexCol.QuotedName)
-			indexTypes = append(indexTypes, indexCol.Type)
-			indexKeys = append(indexKeys, key)
-		}
-
-		method := strings.ToUpper(idx.Method)
-		if method == "" {
-			method = determineIndexType(indexTypes)
-		}
-		pending = append(pending, pendingIndex{
-			index: Index{
-				Columns:          indexColumns,
-				Type:             method,
-				Unique:           idx.Unique,
-				NullsNotDistinct: idx.NullsNotDistinct,
-				Where:            indexPredicate(idx, typeDef, table.Columns, indexColumns),
-				Opclass:          idx.Ops,
-				Expression:       idx.Expression,
-				InTransaction:    idx.Concurrently != nil && !*idx.Concurrently,
-				With:             sqlutil.IndexWith(idx),
-			},
-			keys:   indexKeys,
-			name:   idx.Name,
-			origin: idx.Origin,
-		})
+		pending = append(pending, pendingIndex{index: index, keys: idx.Keys, name: idx.Name, origin: idx.Origin})
 	}
 	indexes, err := assignIndexNames(typeDef, pending)
 	if err != nil {
@@ -1311,6 +1300,66 @@ func convertTypeToTable(
 	table.Indexes = indexes
 
 	return table, nil
+}
+
+// convertIndex builds the index that idx declares on table, typeDef's, but
+// for its name.
+func convertIndex(table *Table, typeDef *ir.TypeDef, idx ir.IndexDef) (Index, error) {
+	if len(idx.Keys) == 0 {
+		return Index{}, fmt.Errorf("type %s declares an @index with no keys", typeDef.Name)
+	}
+	column := func(role, field string) (*Column, error) {
+		col := fieldColumn(table, field)
+		if col == nil {
+			return nil, fmt.Errorf("@index %s %q of type %s names no column of table %s", role, field, typeDef.Name, table.Name)
+		}
+		return col, nil
+	}
+	out := Index{
+		Unique:           idx.Unique,
+		NullsNotDistinct: idx.NullsNotDistinct,
+		Opclass:          idx.Ops,
+		InTransaction:    idx.Concurrently != nil && !*idx.Concurrently,
+		With:             sqlutil.IndexWith(idx),
+	}
+	var types []string
+	more := false
+	for _, key := range idx.Keys {
+		built := IndexKey{Expression: key.Expression, Opclass: key.Ops, Desc: key.Desc, NullsLast: key.Desc}
+		if built.Opclass == "" {
+			built.Opclass = idx.Ops
+		}
+		for _, field := range key.Reads() {
+			col, err := column("key", field)
+			if err != nil {
+				return Index{}, err
+			}
+			if !slices.Contains(out.Columns, col.QuotedName) {
+				out.Columns = append(out.Columns, col.QuotedName)
+				types = append(types, col.Type)
+			}
+			if key.Expression == "" {
+				built.Column, built.NullsLast = col.QuotedName, key.Desc && col.Nullable
+			}
+		}
+		more = more || key.Expression != "" || key.Desc
+		out.Keys = append(out.Keys, built)
+	}
+	if more {
+		out.Opclass = "" // Each key has its own.
+	} else {
+		out.Keys = nil
+	}
+	for _, field := range idx.Include {
+		col, err := column("include", field)
+		if err != nil {
+			return Index{}, err
+		}
+		out.Include = append(out.Include, col.QuotedName)
+	}
+	out.Type = sqlutil.IndexMethod(idx, types)
+	out.Where = indexPredicate(idx, typeDef, table.Columns, out.Columns)
+	return out, nil
 }
 
 func collectCompositeDefaults(schema *ir.Schema, dependencies map[string]*ir.Schema) (map[string]*ir.CompositeDefaultDef, error) {
@@ -1353,9 +1402,10 @@ func indexPredicate(idx ir.IndexDef, typeDef *ir.TypeDef, columns []Column, inde
 // "deleted_at IS NULL", its column as @column names it (D85), so
 // soft-deleted tombstones do not permanently occupy the unique slot.
 // Non-unique indexes, tables without deletedAt, and indexes that key on
-// deletedAt itself get no predicate.
+// deletedAt itself get no predicate, and neither do those that count deleted
+// rows (includeDeleted).
 func uniqueIndexPredicate(idx ir.IndexDef, typeDef *ir.TypeDef, columns []Column, indexColumns []string) string {
-	if !idx.Unique || sqlutil.FieldNamed(typeDef, sqlutil.AuditDeletedAt) == nil {
+	if !idx.Unique || idx.IncludeDeleted || sqlutil.FieldNamed(typeDef, sqlutil.AuditDeletedAt) == nil {
 		return ""
 	}
 	deletedAt := columnNamed(Table{Columns: columns}, sqlutil.AuditColumnIn(typeDef, sqlutil.AuditDeletedAt))
@@ -1592,12 +1642,13 @@ func applyTenantScoping(table *Table, typeDef *ir.TypeDef, tenantTable *ir.TypeD
 		if !idx.Unique {
 			continue
 		}
-		if idx.Expression != "" {
-			idx.LeadTenant = true
+		if first := idx.KeyList()[0]; first.Column != "" && sqlutil.Unquote(first.Column) == ir.TenantIDColumn {
+			continue
 		}
-		if len(idx.Columns) == 0 || sqlutil.Unquote(idx.Columns[0]) != ir.TenantIDColumn {
-			idx.Columns = append([]string{tenantIDQuoted}, idx.Columns...)
+		if len(idx.Keys) > 0 {
+			idx.Keys = append([]IndexKey{{Column: tenantIDQuoted}}, idx.Keys...)
 		}
+		idx.Columns = append([]string{tenantIDQuoted}, idx.Columns...)
 	}
 
 	// Upgrade to-one FKs targeting another @tenantScoped table to composite
@@ -1726,8 +1777,10 @@ func collectExtensions(tables []Table, historyTables []HistoryTable, usedScalars
 	}
 	for _, table := range tables {
 		for _, idx := range table.Indexes {
-			if ext, ok := opclassExtensions[strings.ToLower(idx.Opclass)]; ok {
-				add(ext)
+			for _, key := range idx.KeyList() {
+				if ext, ok := opclassExtensions[strings.ToLower(key.Opclass)]; ok {
+					add(ext)
+				}
 			}
 		}
 	}
@@ -1799,24 +1852,6 @@ func needsBtreeGist(sqlType string) bool {
 	return !gistNativeTypes[base]
 }
 
-// determineIndexType picks the index access method based on column types.
-func determineIndexType(columnTypes []string) string {
-	for _, colType := range columnTypes {
-		baseType := strings.ToLower(strings.TrimSuffix(colType, "[]"))
-
-		// GIST for hierarchical data (ltree) and geometric types.
-		if baseType == "ltree" || baseType == "point" || baseType == "geography" || baseType == "geometry" {
-			return "GIST"
-		}
-
-		// GIN for JSONB, arrays, and full-text search.
-		if baseType == "jsonb" || baseType == "tsvector" || strings.HasSuffix(colType, "[]") {
-			return "GIN"
-		}
-	}
-	return "BTREE"
-}
-
 // fieldColumn returns table's column that stores its type's field, by the
 // column's origin, which @column does not change (D85); else the column a
 // field of that name has without @column (sqlutil.IndexKeyMatches); else
@@ -1840,7 +1875,7 @@ const postgresIdentifierLimit = sqlutil.PostgresIdentifierLimit
 
 type pendingIndex struct {
 	index Index
-	keys  []string
+	keys  []ir.IndexKey
 	name  string
 	// origin is the expansion that added the index (ir.IndexDef.Origin),
 	// "" for the author's own.
@@ -1912,7 +1947,7 @@ func assignIndexNames(typeDef *ir.TypeDef, pending []pendingIndex) ([]Index, err
 		if prev, dup := seen[name]; dup {
 			return nil, fmt.Errorf(
 				"indexes on %s over (%s) and (%s) both generate the name %q; give one a purpose name: @index([...], { name: 'purpose' })",
-				tableName, strings.Join(pending[prev].keys, ", "), strings.Join(p.keys, ", "), name)
+				tableName, sqlutil.IndexKeyList(pending[prev].keys), sqlutil.IndexKeyList(p.keys), name)
 		}
 		seen[name] = i
 		p.index.Name = name

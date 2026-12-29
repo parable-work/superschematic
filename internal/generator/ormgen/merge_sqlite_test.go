@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,26 +85,43 @@ func TestMergeableTablesHaveRepositoriesOnSQLite(t *testing.T) {
 // delete rows of a @versioned table, whose tombstones record their actor
 // on Postgres alone, has no merge on SQLite (sqlutil.SQLiteMergePlanOf),
 // so the merged table's repository there refuses every call, naming why,
-// as TypeScript's and Rust's builds refuse it.
+// as TypeScript's and Rust's builds refuse it. A row that is stamped
+// deleted instead is no such delete, and a deleted row that a unique index
+// holds too (includeDeleted), which the merge removes, is one.
 func TestSQLiteMergeRefusesVersionedCollisionDelete(t *testing.T) {
-	output, err := mergeSQLiteOutput(t, func(schema *ir.Schema) {
-		dl := schema.Types["DocumentLabel"]
-		dl.Versioned = true
-		dl.Fields = append(dl.Fields, &ir.FieldDef{Name: "updatedBy", TypeRef: ir.TypeRef{Name: "Identity.UUID"}})
-	})
-	if err != nil {
-		t.Fatalf("generate %s: %v", mergeSQLiteFixture, err)
+	versioned := func(schema *ir.Schema, name string) *ir.TypeDef {
+		td := schema.Types[name]
+		td.Versioned = true
+		td.Fields = append(td.Fields, &ir.FieldDef{Name: "updatedBy", TypeRef: ir.TypeRef{Name: "Identity.UUID"}})
+		return td
 	}
-	for _, repo := range output.Repositories {
-		if repo.TypeName != "Label" {
-			continue
-		}
-		if repo.SQLite == nil || !strings.Contains(repo.SQLite.Refusal, "deletes rows of a @versioned table") || repo.SQLite.Merge != nil {
-			t.Fatalf("Label on SQLite = %+v, want the refusal of a merge that deletes a @versioned table's rows", repo.SQLite)
-		}
-		return
+	for _, tc := range []struct {
+		name    string
+		edit    func(*ir.Schema)
+		refused bool
+	}{
+		{"a row its key refuses", func(schema *ir.Schema) { versioned(schema, "DocumentLabel") }, true},
+		{"a row that is stamped deleted", func(schema *ir.Schema) { versioned(schema, "Subscription") }, false},
+		{"a deleted row a unique index holds", func(schema *ir.Schema) { versioned(schema, "Subscription").Indexes[0].IncludeDeleted = true }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output, err := mergeSQLiteOutput(t, tc.edit)
+			if err != nil {
+				t.Fatalf("generate %s: %v", mergeSQLiteFixture, err)
+			}
+			i := slices.IndexFunc(output.Repositories, func(repo Repository) bool { return repo.TypeName == "Label" })
+			if i < 0 || output.Repositories[i].SQLite == nil {
+				t.Fatal("no Label repository on SQLite")
+			}
+			label := output.Repositories[i].SQLite
+			if refused := strings.Contains(label.Refusal, "deletes rows of a @versioned table") && label.Merge == nil; refused != tc.refused {
+				t.Fatalf("Label's merge on SQLite is refused: %t (%q), want %t", refused, label.Refusal, tc.refused)
+			}
+			if !tc.refused && (label.Refusal != "" || label.Merge == nil) {
+				t.Fatalf("Label has no merge on SQLite: %q", label.Refusal)
+			}
+		})
 	}
-	t.Fatal("no Label repository")
 }
 
 // TestMergeIntoOnSQLite holds the Go repositories' MergeInto on a SQLite
@@ -157,6 +175,8 @@ var mergeAccessSQLiteORMCases = []string{
 	"a user who may not write a note on the label merged away merges neither, naming the notes, and writes nothing",
 	"a user who may not write a board that holds the label merged away merges neither, naming the boards, and writes nothing",
 	"a merge outside any operation repoints the rows no caller is held to",
+	"a user who may not write a pin that was taken off the label that stays merges neither, naming the pins, and writes nothing",
+	"a pin that was taken off the label that stays asks nothing of the caller when no pin meets it",
 	"a party merges two labels only when its grants reach the notes on the one merged away",
 	"a party whose grants reach both brands merges one into the other",
 	"a user who may write both private brands merges one into the other",

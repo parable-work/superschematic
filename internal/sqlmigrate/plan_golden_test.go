@@ -125,6 +125,10 @@ var modelFixtures = []string{
 	filepath.Join(sqlgenFixtures, "fixture-variant-field-db"),
 	// A table's @check declarations.
 	filepath.Join(sqlgenFixtures, "fixture-checks-db"),
+	// Indexes whose keys say more than a column, on both dialects and on
+	// Postgres alone.
+	filepath.Join(sqlgenFixtures, "fixture-index-keys-db"),
+	filepath.Join(sqlgenFixtures, "fixture-index-include-db"),
 	// Rows a table holds from its first migration on (#625).
 	filepath.Join(sqlgenFixtures, "fixture-seed-rows-db"),
 	vectorsFixture,

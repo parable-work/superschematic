@@ -105,7 +105,7 @@ func TestWritersSkipIdentityTables(t *testing.T) {
 	}
 	account := expanded.Types["Account"]
 	account.Fields = append(account.Fields, &ir.FieldDef{Name: "probeField", TypeRef: ir.TypeRef{Name: "string"}, Origin: ir.OriginIdentity})
-	account.Indexes = append(account.Indexes, ir.IndexDef{Keys: []string{"probeField"}, Name: "probe_index", Origin: ir.OriginIdentity})
+	account.Indexes = append(account.Indexes, ir.IndexDef{Keys: ir.IndexKeys("probeField"), Name: "probe_index", Origin: ir.OriginIdentity})
 
 	for _, format := range []Format{FormatTS, FormatJSON, FormatYAML} {
 		t.Run(string(format), func(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -131,6 +132,8 @@ type differ struct {
 	// seeds are the new history tables of tables that become versioned, by
 	// source table.
 	seeds map[string]*change
+	// names are the relations of both versions, once relations collects them.
+	names *pgNamespace
 	// empty is set when the plan starts from an empty database.
 	empty bool
 
@@ -681,9 +684,6 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 // over a generated column that is dropped and added again goes with it, so
 // it is created again.
 func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) {
-	key := func(idx *Index, columns []string) string {
-		return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%s|%s|%s", strings.Join(columns, ","), idx.Method, idx.Opclass, idx.Unique, idx.NullsNotDistinct, idx.LeadTenant, idx.Where, idx.Expression, idx.With)
-	}
 	regenerated := func(columns []string) bool {
 		for _, col := range columns {
 			if d.regenerated[tt.Name+"."+col] {
@@ -692,14 +692,14 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 		}
 		return false
 	}
-	fromByKey := map[string]*Index{}
+	fromByDefinition := map[string]*Index{}
 	fromByName := map[string]*Index{}
 	for _, idx := range ft.Indexes {
-		columns := mapColumns(idx.Columns)
-		if regenerated(columns) {
+		renamed := idx.renamed(mapColumns)
+		if regenerated(renamed.holds()) {
 			continue
 		}
-		if vectorRetyped(ft, tt, idx.Columns, columns) {
+		if vectorRetyped(ft, tt, idx.Columns, renamed.Columns) {
 			// Its operator class is the old type's, which Postgres
 			// cannot rebuild the index with once the column is retyped:
 			// drop it before the column changes, and build the new
@@ -710,16 +710,16 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 			})
 			continue
 		}
-		fromByKey[key(idx, columns)] = idx
+		fromByDefinition[renamed.definition()] = idx
 		fromByName[idx.Name] = idx
 	}
 	var unmatched []*Index
 	for _, idx := range tt.Indexes {
-		if regenerated(idx.Columns) {
+		if regenerated(idx.holds()) {
 			unmatched = append(unmatched, idx)
 			continue
 		}
-		fromIdx := fromByKey[key(idx, idx.Columns)]
+		fromIdx := fromByDefinition[idx.definition()]
 		if fromIdx == nil || fromByName[fromIdx.Name] == nil {
 			unmatched = append(unmatched, idx)
 			continue
@@ -737,18 +737,26 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 			op: opCreateIndex, phase: Expand, subject: indexSubject(tt.Name, idx.Name),
 			table: tt.Name, index: idx, partitioned: tt.PartitionBy != "",
 		}
-		if fromIdx := fromByName[idx.Name]; fromIdx != nil && !regenerated(idx.Columns) {
+		fromIdx := fromByName[idx.Name]
+		if fromIdx != nil && !regenerated(idx.holds()) {
 			delete(fromByName, idx.Name)
 			c.op = opReplaceIndex
+			c.building, c.leaving = d.relations().workName(idx.Name, "new"), d.relations().workName(idx.Name, "old")
 		}
 		d.add(c)
 		switch {
 		case idx.Unique && tt.Queue != nil && slices.Equal(idx.Columns, tt.Queue.Columns()):
 			queueKeyHazards(c, tt, idx)
+		case idx.Unique && idx.leavesOutDeleted(ft, tt, fromIdx, mapColumns):
+			c.addHazard(HazardCompat, "", fmt.Sprintf(
+				"%s becomes unique among live rows alone: an upsert by it fails in servers built from the previous version, whose ON CONFLICT names the whole index.", idx.uniqueOver(tt)))
 		case idx.Unique:
-			what := uniqueWhat(tt, idx.Columns)
+			what := idx.uniqueOver(tt)
 			c.addHazard(HazardCompat, "", fmt.Sprintf(
 				"%s becomes unique: servers built from the previous version may write duplicates.", what))
+			if idx.countsDeleted(ft, tt, fromIdx) {
+				what += ", deleted rows among them"
+			}
 			c.addHazard(HazardDataDependent, "", fmt.Sprintf(
 				"Building the unique index fails when %s holds duplicate values of %s.", tt.Name, what))
 		}
@@ -760,6 +768,47 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 			table: tt.Name, index: fromByName[name],
 		})
 	}
+}
+
+// sqlWords finds the words of a SQL text, as every name in it is.
+var sqlWords = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_$]*`)
+
+// relations are the names of the relations of both versions.
+func (d *differ) relations() *pgNamespace {
+	if d.names == nil {
+		d.names = newPGNamespace()
+		for _, t := range slices.Concat(d.from.Tables, d.to.Tables) {
+			d.names.relation(t.Name)
+			for _, p := range t.Partitions {
+				d.names.relation(p.Name)
+			}
+			if t.PrimaryKey != nil {
+				d.names.relation(t.PrimaryKey.Name)
+			}
+			for _, u := range t.Uniques {
+				d.names.relation(u.Name)
+			}
+			for _, idx := range t.Indexes {
+				d.names.relation(idx.Name)
+			}
+		}
+		// What a view or a piece of raw SQL makes has its name in the text. It is
+		// that word, between quotes, or the same in small letters without them,
+		// and Postgres cuts both.
+		var texts []string
+		for _, v := range slices.Concat(d.from.Views, d.to.Views) {
+			d.names.relation(v.Name)
+			texts = append(texts, v.Definition...)
+		}
+		for _, raw := range slices.Concat(d.from.RawSQL, d.to.RawSQL) {
+			texts = append(texts, raw.Statements...)
+		}
+		for _, word := range sqlWords.FindAllString(strings.Join(texts, "\n"), -1) {
+			d.names.relation(clipUTF8(word, namedataLen-1))
+			d.names.relation(clipUTF8(strings.ToLower(word), namedataLen-1))
+		}
+	}
+	return d.names
 }
 
 // vectorRetyped reports whether one of an index's columns, fromColumns in

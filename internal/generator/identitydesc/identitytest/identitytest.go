@@ -167,7 +167,7 @@ func Schema(tb testing.TB, opts Options) *ir.Schema {
 			at(ir.IdentityOAuthGrantLastUsedAtField, false),
 			at(ir.IdentityOAuthGrantRevokedAtField, false),
 		},
-		Indexes: []ir.IndexDef{{Keys: []string{ir.IdentityOAuthGrantUserField}, Name: "user"}},
+		Indexes: []ir.IndexDef{{Keys: ir.IndexKeys(ir.IdentityOAuthGrantUserField), Name: "user"}},
 	})
 	add(&ir.TypeDef{
 		Name: ir.IdentityOAuthCodeTable,
@@ -200,7 +200,7 @@ func Schema(tb testing.TB, opts Options) *ir.Schema {
 			at(ir.IdentityOAuthTokenUsedAtField, false),
 			at(ir.IdentityOAuthTokenRevokedAtField, false),
 		},
-		Indexes: []ir.IndexDef{{Keys: []string{ir.IdentityOAuthTokenGrantField}, Name: "grant"}},
+		Indexes: []ir.IndexDef{{Keys: ir.IndexKeys(ir.IdentityOAuthTokenGrantField), Name: "grant"}},
 	})
 
 	if opts.Roles {
@@ -224,7 +224,7 @@ func Schema(tb testing.TB, opts Options) *ir.Schema {
 				relation(ir.IdentityRoleGrantRoleField, role.Name, false),
 				{Name: ir.IdentityRoleGrantGrantedAtField, TypeRef: ir.TypeRef{Name: DateTime}, Required: true},
 			},
-			Indexes: []ir.IndexDef{{Keys: []string{ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField}, Unique: true}},
+			Indexes: []ir.IndexDef{{Keys: ir.IndexKeys(ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField), Unique: true}},
 		})
 	}
 

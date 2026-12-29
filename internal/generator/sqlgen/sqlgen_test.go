@@ -22,7 +22,7 @@ const fixturesDir = "../../loader/tsreader/testdata/services"
 // against their golden copies. Regenerate with:
 // go test ./internal/generator/sqlgen -run TestWriteDDLGolden -update
 func TestWriteDDLGolden(t *testing.T) {
-	for _, svc := range []string{"fixture-db", "fixture-nested-arrays-db", "fixture-version-graph-db", "fixture-graph-columns-db", "fixture-optimistic-db", "fixture-list-defaults-db", "fixture-user-model-db", "fixture-queue-db", "fixture-ddl-db", "fixture-vault-db", "fixture-naming-db", "fixture-vectors-db", "fixture-queries-db", "fixture-workflow-db", "fixture-timers-db", "fixture-reactions-db", "fixture-approvals-db", "fixture-agents-db", "fixture-seats-db", "fixture-schedules-db", "fixture-steps-db", "fixture-state-machine-db", "fixture-fenced-db", "fixture-variant-field-db", "fixture-blueprint-db", "fixture-seed-rows-db", "fixture-recurrence-db", "fixture-comments-inbox-db", "fixture-ordered-db", "fixture-pt-tree-db", "fixture-share-db", "fixture-share-plain-db", "fixture-webhook-endpoints-db"} {
+	for _, svc := range []string{"fixture-db", "fixture-nested-arrays-db", "fixture-version-graph-db", "fixture-graph-columns-db", "fixture-optimistic-db", "fixture-list-defaults-db", "fixture-user-model-db", "fixture-queue-db", "fixture-ddl-db", "fixture-vault-db", "fixture-naming-db", "fixture-vectors-db", "fixture-queries-db", "fixture-workflow-db", "fixture-timers-db", "fixture-reactions-db", "fixture-approvals-db", "fixture-agents-db", "fixture-seats-db", "fixture-schedules-db", "fixture-steps-db", "fixture-state-machine-db", "fixture-fenced-db", "fixture-variant-field-db", "fixture-blueprint-db", "fixture-seed-rows-db", "fixture-recurrence-db", "fixture-comments-inbox-db", "fixture-ordered-db", "fixture-pt-tree-db", "fixture-share-db", "fixture-share-plain-db", "fixture-webhook-endpoints-db", "fixture-index-keys-db", "fixture-index-include-db"} {
 		t.Run(svc, func(t *testing.T) {
 			schema, err := loader.LoadService(filepath.Join(fixturesDir, svc))
 			if err != nil {
@@ -657,9 +657,9 @@ func TestSoftDeleteUniqueIndexPredicate(t *testing.T) {
 			{Name: "deletedAt", TypeRef: ir.TypeRef{Name: "string"}},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"connectorId", "verificationType"}, Unique: true},
-			{Keys: []string{"connectorId"}},
-			{Keys: []string{"verificationType", "deletedAt"}, Unique: true},
+			{Keys: ir.IndexKeys("connectorId", "verificationType"), Unique: true},
+			{Keys: ir.IndexKeys("connectorId")},
+			{Keys: ir.IndexKeys("verificationType", "deletedAt"), Unique: true},
 		},
 	}
 	schema.Types["HardTable"] = &ir.TypeDef{
@@ -670,7 +670,7 @@ func TestSoftDeleteUniqueIndexPredicate(t *testing.T) {
 			{Name: "slug", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"slug"}, Unique: true},
+			{Keys: ir.IndexKeys("slug"), Unique: true},
 		},
 	}
 
@@ -750,7 +750,7 @@ func TestUnbuildableIndexFails(t *testing.T) {
 				{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
 				{Name: "slug", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
 			},
-			Indexes: []ir.IndexDef{{Keys: tc.keys}},
+			Indexes: []ir.IndexDef{{Keys: ir.IndexKeys(tc.keys...)}},
 		}
 		_, err := Generate(schema, Options{SchemaName: "synthetic"})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -776,7 +776,7 @@ func TestIndexWithoutTableFails(t *testing.T) {
 		schema.Types["Address"] = &ir.TypeDef{Name: "Address", Role: ir.RoleDBTable, JsonField: true, Fields: []*ir.FieldDef{
 			{Name: "createdAt", TypeRef: str, Required: true},
 		}}
-		schema.Types[typ].Indexes = []ir.IndexDef{{Keys: []string{"createdAt"}}}
+		schema.Types[typ].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("createdAt")}}
 		_, err := Generate(schema, Options{SchemaName: "synthetic"})
 		want := "type " + typ + " declares an @index but gets no table"
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -799,8 +799,8 @@ func TestDetermineIndexType(t *testing.T) {
 		{[]string{"geography"}, "GIST"},
 	}
 	for _, tc := range cases {
-		if got := determineIndexType(tc.types); got != tc.want {
-			t.Errorf("determineIndexType(%v) = %q, want %q", tc.types, got, tc.want)
+		if got := sqlutil.IndexMethod(ir.IndexDef{}, tc.types); got != tc.want {
+			t.Errorf("IndexMethod(%v) = %q, want %q", tc.types, got, tc.want)
 		}
 	}
 }
@@ -839,7 +839,7 @@ func TestIndexNameKeepsDerivedNamesUnchanged(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := indexName(&ir.TypeDef{SQLName: tt.tableName}, pendingIndex{keys: tt.keys, index: Index{Unique: tt.unique}})
+			got, err := indexName(&ir.TypeDef{SQLName: tt.tableName}, pendingIndex{keys: ir.IndexKeys(tt.keys...), index: Index{Unique: tt.unique}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -857,7 +857,7 @@ func TestIndexNameKeepsDerivedNamesUnchanged(t *testing.T) {
 // packing or hashing, and that the failure names the remedy.
 func TestIndexNameRejectsOverlongDerivedName(t *testing.T) {
 	_, err := indexName(&ir.TypeDef{SQLName: "ingestion_parent_output_groups"}, pendingIndex{
-		keys:  []string{"workUnitId", "parentTap", "childTap", "groupDigest"},
+		keys:  ir.IndexKeys("workUnitId", "parentTap", "childTap", "groupDigest"),
 		index: Index{Unique: true},
 	})
 	if err == nil {
@@ -922,8 +922,8 @@ func TestIndexNameRejectsUnusablePurposeNames(t *testing.T) {
 // are equal because the derived form ignores uniqueness.
 func TestAssignIndexNamesRejectsCollision(t *testing.T) {
 	_, err := assignIndexNames(&ir.TypeDef{Name: "Jobs"}, []pendingIndex{
-		{keys: []string{"tenantId"}, index: Index{}},
-		{keys: []string{"tenantId"}, index: Index{Unique: true}},
+		{keys: ir.IndexKeys("tenantId"), index: Index{}},
+		{keys: ir.IndexKeys("tenantId"), index: Index{Unique: true}},
 	})
 	if err == nil {
 		t.Fatal("expected colliding index names to fail the build")
@@ -938,10 +938,10 @@ func TestAssignIndexNamesRejectsCollision(t *testing.T) {
 // once each one carries a purpose.
 func TestAssignIndexNamesOnIngestionParentOutputGroups(t *testing.T) {
 	indexes, err := assignIndexNames(&ir.TypeDef{Name: "IngestionParentOutputGroups"}, []pendingIndex{
-		{keys: []string{"workUnitId", "parentTap", "childTap", "groupDigest"}, index: Index{Unique: true}, name: "digest"},
-		{keys: []string{"workUnitId", "parentTap", "childTap"}, index: Index{}, name: "edge"},
-		{keys: []string{"id", "workUnitId", "tenantId", "childTap"}, index: Index{Unique: true}, name: "child_identity"},
-		{keys: []string{"id", "workUnitId", "tenantId", "parentTap", "childTap"}, index: Index{Unique: true}, name: "identity"},
+		{keys: ir.IndexKeys("workUnitId", "parentTap", "childTap", "groupDigest"), index: Index{Unique: true}, name: "digest"},
+		{keys: ir.IndexKeys("workUnitId", "parentTap", "childTap"), index: Index{}, name: "edge"},
+		{keys: ir.IndexKeys("id", "workUnitId", "tenantId", "childTap"), index: Index{Unique: true}, name: "child_identity"},
+		{keys: ir.IndexKeys("id", "workUnitId", "tenantId", "parentTap", "childTap"), index: Index{Unique: true}, name: "identity"},
 	})
 	if err != nil {
 		t.Fatal(err)

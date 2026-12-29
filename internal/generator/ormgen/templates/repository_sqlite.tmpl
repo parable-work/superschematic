@@ -3527,6 +3527,9 @@ var {{ lowerFirst .TypeName }}SQLiteMergeSteps = []mergeStep{
 		{{- if and $.HeldByAccess .Reach }}
 		reachType: {{ printf "%q" .Reach.Type }},
 		reachRows: {{ goRawString .Reach.Rows }},
+		{{- if .Reach.Into }}
+		reachInto: true,
+		{{- end }}
 		{{- end }}
 		{{- if $sq := $.SearchQueueOf .Source }}
 		searchQueue: {{ printf "%q" $sq }},
@@ -3624,6 +3627,11 @@ func (r *{{ $repo }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 				continue
 			}
 			args := []any{fromKey}
+			{{- if $.MergeReachesInto }}
+			if step.reachInto {
+				args = append(args, intoKey)
+			}
+			{{- end }}
 			conditions := sqliteAccessConditions(ctx, step.reachType, &args, true)
 			if len(conditions) == 0 {
 				continue

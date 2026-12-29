@@ -406,7 +406,7 @@ func (e *emitter) defaultLiteral(fd *ir.FieldDef, owner string) string {
 }
 
 // enumMember renders the member of the enum named base that value serializes
-// to, as a reference: Kind.Package. role names what holds it, for a refusal.
+// to, as a reference: Kind.Album. role names what holds it, for a refusal.
 func (e *emitter) enumMember(base, value, owner, role string) string {
 	if enum := e.lookupEnum(base); enum != nil {
 		if member := enum.MemberSerializedAs(value); member != nil {

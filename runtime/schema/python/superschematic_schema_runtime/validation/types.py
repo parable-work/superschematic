@@ -183,8 +183,20 @@ class FieldDef:
 
 
 @dataclass
+class IndexExpression:
+    """A key of an index that is an expression over the table's columns."""
+
+    fields: list[str]
+    expression: str
+    ops: str | None = None
+    desc: bool = False
+
+
+@dataclass
 class IndexDef:
-    keys: list[str] = field(default_factory=list)
+    """An index. Each key is a field's name, after "-" in descending order, or an expression."""
+
+    keys: list[str | IndexExpression] = field(default_factory=list)
     unique: bool = False
 
 
@@ -273,6 +285,7 @@ __all__ = [
     "FileUploadConfig",
     "ImageConstraints",
     "IndexDef",
+    "IndexExpression",
     "Import",
     "MiddlewareConfig",
     "OperationSet",

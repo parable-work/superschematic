@@ -90,7 +90,7 @@ func TestCheckViolationOnDIALECT(t *testing.T) {SETUP
 	createdFor := types.TemporalDateTime(time.Date(2025, 6, 1, 9, 0, 0, 0, time.UTC))
 	grant := func(approver *types.Member) *types.Grant {
 		return &types.Grant{
-			Scope: "workspace", Requester: types.Member{Id: ada.Id}, Approver: &types.Member{Id: approver.Id}, CreatedFor: createdFor,
+			Scope: "team", Requester: types.Member{Id: ada.Id}, Approver: &types.Member{Id: approver.Id}, CreatedFor: createdFor,
 		}
 	}
 	broke := func(err error, name string, fields ...string) {

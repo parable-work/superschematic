@@ -417,8 +417,17 @@ export interface UniqueKeyDefinition {
   readonly rows?: string;
   /** An expression key's read of the row that holds one input's value of it, $1 on its columns' values (D105); absent for a key over columns. */
   readonly held?: string;
-  /** A unique index over an expression, whose rows an upsert cannot match to its inputs by their columns. */
+  /** A unique index with an expression among its keys, whose rows an upsert cannot match to its inputs by their columns. */
   readonly expression?: boolean;
+  /**
+   * What upsertMany asks about a batch of inputs on a key of several parts,
+   * one of them an expression: key, a text that holds a row's value of each
+   * part, null when one is; eval, that text of each tuple %s, an input's
+   * place and its columns' values, each cast to its type of types on
+   * Postgres; and rows, the row that holds each tuple's value of the key.
+   * Absent for a key over one expression, whose held says them all.
+   */
+  readonly batch?: { readonly key: string; readonly eval: string; readonly rows: string; readonly types?: readonly string[] };
 }
 
 /** A to-one relation of another table that points at a table: the filter member that probes for it. */
@@ -465,11 +474,12 @@ export interface MergeStep {
    * SELECT 1 FROM that table WHERE a condition that takes the key of the row
    * merged away as $1, which the conditions of the caller's write of type's
    * rows are added to. A merge for a caller refuses, before it writes, when
-   * one of them is a row the caller may not write. Absent for a step whose
-   * rows are the merged rows' own: an Aliased use's, and the pairs of a
-   * @manyToMany the table declares.
+   * one of them is a row the caller may not write. With into, rows takes
+   * the key of the row that stays as $2: the step removes deleted rows that
+   * reference it. Absent for a step whose rows are the merged rows' own: an
+   * Aliased use's, and the pairs of a @manyToMany the table declares.
    */
-  readonly reach?: { readonly type: string; readonly rows: string };
+  readonly reach?: { readonly type: string; readonly rows: string; readonly into?: boolean };
 }
 
 /** What mergeInto of a table that implements Mergeable runs (D147), written at build time from the schema's relations and unique indexes. */
@@ -6823,8 +6833,8 @@ class TableRepository implements PlainRepository<Values> {
         // The conditions are written by the repository of the step's
         // table, which keeps to the same caller; the read runs here.
         const held = repo.peerOfType(step.reach.type);
-        const values: unknown[] = [from];
-        const conditions = held.accessConditions(values, 1, true);
+        const values: unknown[] = step.reach.into ? [from, into] : [from];
+        const conditions = held.accessConditions(values, values.length, true);
         if (conditions.length === 0) continue;
         const writable = fill(this.group, conditions.join(this.clauses.and));
         const { rows } = await run(runner, `${step.reach.rows} AND NOT COALESCE(${writable}, FALSE) LIMIT 1`, values);
@@ -8191,9 +8201,10 @@ interface ParsedExpressionKey {
 /**
  * Derives the SQL expression, Postgres parameter cast types, batched
  * evaluation SQL, and batched ordinality lookup SQL from sqlutil's
- * UniqueKeyDefinition.held query (D105).
+ * UniqueKeyDefinition.held query (D105), or takes them from its batch.
  */
 function parseExpressionKey(def: TableDefinition, name: string, key: UniqueKeyDefinition, keyColumns: readonly TableColumn[], dialect: 'postgres' | 'sqlite'): ParsedExpressionKey {
+  if (key.batch) return { exprSQL: key.batch.key, colTypes: key.batch.types, evalSQL: key.batch.eval, rowsSQL: key.batch.rows };
   const held = key.held;
   if (!held) {
     throw new Error(`orm: ${def.name}'s unique key ${name}, over an expression, has no read of the row that holds it; regenerate the types package`);

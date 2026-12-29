@@ -106,7 +106,6 @@ func TestReadDatabaseByHand(t *testing.T) {
 	}{
 		{Drop{Kind: DropView, Name: "missing"}, "--drop view:missing: the file holds no view missing"},
 		{Drop{Kind: DropTrigger, Name: "order_totals"}, "--drop trigger:order_totals: the file holds no trigger order_totals"},
-		{Drop{Kind: DropIndex, Name: "order_by_total"}, "--drop index:order_by_total: the index is the schema's own, and the plan decides what becomes of it"},
 		{byHandDrops[0], "--drop view:order_totals is given twice"},
 	} {
 		if _, err := ReadDatabase(in, schema, nil, append(append([]Drop(nil), byHandDrops...), tc.drop)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -301,16 +300,15 @@ func formsSchema() *Model {
 func TestReadDatabaseForms(t *testing.T) {
 	schema, in := formsSchema(), readInspection(t, "forms")
 
-	// What the schema's raw SQL creates is the raw SQL's: only the index
-	// and the virtual table nothing declares stop the read.
+	// What the schema's raw SQL creates is the raw SQL's: only the virtual
+	// table nothing declares stops the read.
 	_, err := ReadDatabase(in, schema, nil, nil)
 	if err == nil {
 		t.Fatal("a file with objects no model holds reads")
 	}
 	for _, want := range []string{
-		"the file holds 2 objects the model has no form of",
-		"\n  index child_kind_title on child\n", "\n  virtual table stray_fts\n",
-		"\n  --drop index:child_kind_title", "\n  --drop virtual-table:stray_fts",
+		"the file holds 1 object the model has no form of",
+		"\n  virtual table stray_fts\n", "\n  --drop virtual-table:stray_fts",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q:\n%v", want, err)
@@ -326,7 +324,7 @@ func TestReadDatabaseForms(t *testing.T) {
 		t.Errorf("dropping what the raw SQL creates: %v", err)
 	}
 
-	db, err := ReadDatabase(in, schema, nil, []Drop{{Kind: DropVirtualTable, Name: "stray_fts"}, {Kind: DropIndex, Name: "child_kind_title"}})
+	db, err := ReadDatabase(in, schema, nil, []Drop{{Kind: DropVirtualTable, Name: "stray_fts"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +333,6 @@ func TestReadDatabaseForms(t *testing.T) {
 		drops = append(drops, step.Op+" "+step.Subject+": "+strings.Join(step.Statements, "; "))
 	}
 	if want := []string{
-		`dropIndex table/child/index/child_kind_title: DROP INDEX "child_kind_title"`,
 		`dropTable table/stray_fts: DROP TABLE "stray_fts"`,
 	}; !reflect.DeepEqual(drops, want) {
 		t.Errorf("drops = %q, want %q", drops, want)
@@ -403,8 +400,10 @@ func TestReadDatabaseForms(t *testing.T) {
 		t.Errorf("child.foreignKeys = %s", describe(child.ForeignKeys))
 	}
 	if want := []*Index{
-		// A descending key is its column.
-		{Name: "child_by_parent", Columns: []string{"parent_id"}, Method: "BTREE"},
+		// A key keeps its direction where the schema's index has the other one.
+		{Name: "child_by_parent", Columns: []string{"parent_id"}, Method: "BTREE", Keys: []IndexKey{{Column: "parent_id", Desc: true}}},
+		// A column, and an expression over another.
+		{Name: "child_kind_title", Columns: []string{"kind", "title"}, Method: "BTREE", Keys: []IndexKey{{Column: "kind"}, {Expression: "lower(title)"}}},
 		// The schema's index, by its predicate and expression, in the schema's spelling.
 		{Name: "child_title_lower", Columns: []string{"title"}, Method: "BTREE", Unique: true, Where: "kind = 'a'", Expression: "LOWER(title)", InTransaction: true},
 		// One key in another collation is an expression.
@@ -475,8 +474,7 @@ func TestReadDatabaseForms(t *testing.T) {
 		ops[string(step.Phase)+" "+step.Op+" "+step.Subject] = true
 	}
 	for _, want := range []string{
-		"expand dropIndex table/child/index/child_kind_title", "expand dropTable table/stray_fts",
-		"expand copyTable table/child", "expand runRawSQL rawSql/titles", "expand runRawSQL rawSql/seed",
+		"expand dropTable table/stray_fts", "expand copyTable table/child", "expand runRawSQL rawSql/titles", "expand runRawSQL rawSql/seed",
 		"contract dropTable table/kv", "contract dropTable table/seq", "contract dropTable table/strict_log",
 	} {
 		if !ops[want] {
@@ -678,13 +676,17 @@ func TestParseSQLiteTable(t *testing.T) {
 // TestParseSQLiteIndex: the key list and the predicate are read as
 // written.
 func TestParseSQLiteIndex(t *testing.T) {
-	for sql, want := range map[string][2]string{
-		`CREATE UNIQUE INDEX "i" ON "t" ((lower(label)))`:           {"(lower(label))", ""},
-		`CREATE INDEX i ON t (a, b DESC) WHERE a IS NOT NULL`:       {"a, b DESC", "a IS NOT NULL"},
-		"CREATE INDEX [on] ON t(\n  a\n)\nwhere (b = ')' or c) ;\n": {"a", "(b = ')' or c)"},
+	for sql, want := range map[string]struct {
+		keys  []string
+		where string
+	}{
+		`CREATE UNIQUE INDEX "i" ON "t" ((lower(label)))`:           {[]string{"(lower(label))"}, ""},
+		`CREATE INDEX i ON t (a, b DESC) WHERE a IS NOT NULL`:       {[]string{"a", "b DESC"}, "a IS NOT NULL"},
+		`CREATE INDEX i ON t (a, (substr(b, 1, 2)) DESC, ',')`:      {[]string{"a", "(substr(b, 1, 2)) DESC", "','"}, ""},
+		"CREATE INDEX [on] ON t(\n  a\n)\nwhere (b = ')' or c) ;\n": {[]string{"a"}, "(b = ')' or c)"},
 	} {
 		keys, where, err := parseSQLiteIndex(sql)
-		if err != nil || keys != want[0] || where != want[1] {
+		if err != nil || !slices.Equal(keys, want.keys) || where != want.where {
 			t.Errorf("parseSQLiteIndex(%s) = %q, %q, %v", sql, keys, where, err)
 		}
 	}
@@ -724,15 +726,14 @@ func TestParseDrop(t *testing.T) {
 	for value, want := range map[string]Drop{
 		"trigger:order_audit": {Kind: DropTrigger, Name: "order_audit"},
 		"view:a:b":            {Kind: DropView, Name: "a:b"},
-		"index:i":             {Kind: DropIndex, Name: "i"},
 		"virtual-table:fts":   {Kind: DropVirtualTable, Name: "fts"},
 	} {
 		if got, err := ParseDrop(value); err != nil || got != want || got.String() != value {
 			t.Errorf("ParseDrop(%s) = %+v, %v", value, got, err)
 		}
 	}
-	for _, value := range []string{"order_audit", "table:order", "view:", ":x", "Trigger:x"} {
-		if _, err := ParseDrop(value); err == nil || !strings.Contains(err.Error(), "want <kind>:<name>, the kind one of trigger, view, index and virtual-table") {
+	for _, value := range []string{"order_audit", "table:order", "index:i", "view:", ":x", "Trigger:x"} {
+		if _, err := ParseDrop(value); err == nil || !strings.Contains(err.Error(), "want <kind>:<name>, the kind one of trigger, view and virtual-table") {
 			t.Errorf("ParseDrop(%s): %v", value, err)
 		}
 	}

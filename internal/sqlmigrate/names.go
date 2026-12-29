@@ -100,6 +100,22 @@ func (ns *pgNamespace) relation(name string) {
 	ns.relations[name] = true
 }
 
+// workName is a name for an index while a step is at work: name with label at
+// its end, or the first of label2, label3, ... that no relation has. It is
+// taken from then on.
+func (ns *pgNamespace) workName(name, label string) string {
+	for n := 1; ; n++ {
+		numbered := label
+		if n > 1 {
+			numbered += strconv.Itoa(n)
+		}
+		if free := makeObjectName(name, "", numbered); !ns.relations[free] {
+			ns.relation(free)
+			return free
+		}
+	}
+}
+
 // chooseConstraintIndexName is the name Postgres gives the index of an
 // unnamed primary key ("<table>_pkey") or unique constraint
 // ("<table>_<columns>_key"): the first of label, label1, label2, ... that no

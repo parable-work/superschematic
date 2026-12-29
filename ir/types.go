@@ -1133,8 +1133,9 @@ func (t TypeRef) ArrayDepth() int {
 
 // IndexDef represents a database index on a type.
 type IndexDef struct {
-	// Keys lists field names in index order.
-	Keys []string `json:"keys" yaml:"keys"`
+	// Keys are the index's keys, in its order: each a field, in ascending
+	// or descending order, or an expression over the table's columns.
+	Keys []IndexKey `json:"keys" yaml:"keys"`
 
 	// Unique controls whether the index is unique.
 	Unique bool `json:"unique,omitempty" yaml:"unique,omitempty"`
@@ -1154,17 +1155,23 @@ type IndexDef struct {
 	Method string `json:"method,omitempty" yaml:"method,omitempty"`
 
 	// Ops is the operator class every key is indexed with ("gin_trgm_ops",
-	// "text_pattern_ops"). Empty is the method's default for each column.
+	// "text_pattern_ops"). Empty is the method's default for each column. An
+	// expression's key may name one of its own instead (IndexKey.Ops).
 	Ops string `json:"ops,omitempty" yaml:"ops,omitempty"`
 
 	// Where makes the index partial: a raw SQL predicate, without WHERE, over
 	// the table's column names.
 	Where string `json:"where,omitempty" yaml:"where,omitempty"`
 
-	// Expression indexes a raw SQL expression over the table's column names
-	// ("lower(email)") instead of the keys' columns. The keys then name the
-	// fields the expression reads, and the index's default name.
-	Expression string `json:"expression,omitempty" yaml:"expression,omitempty"`
+	// Include lists fields whose values the index keeps beside its keys, so
+	// that a read of these alone takes them from the index. They take no
+	// part in its order, or in what a unique index holds apart.
+	Include []string `json:"include,omitempty" yaml:"include,omitempty" jsonschema:"minItems=1,uniqueItems=true"`
+
+	// IncludeDeleted makes a unique index of a table with deletedAt hold the
+	// deleted rows too, so that no other row takes the value of one. Without
+	// it the index holds the live rows alone.
+	IncludeDeleted bool `json:"includeDeleted,omitempty" yaml:"includeDeleted,omitempty"`
 
 	// Concurrently false builds the index, on a table a migration plan does
 	// not create, inside the plan step's transaction, which blocks writes to
@@ -1197,14 +1204,6 @@ const (
 
 // IndexMethods lists every IndexDef.Method value.
 var IndexMethods = []string{IndexMethodBTree, IndexMethodGIN, IndexMethodGIST, IndexMethodBRIN, IndexMethodHNSW, IndexMethodIVFFlat}
-
-// HasTableOptions reports whether the index sets an option only a table's
-// index has (D83): a method, an operator class, a predicate, an expression,
-// the concurrency of its build or a vector method's parameter (D84).
-func (idx IndexDef) HasTableOptions() bool {
-	return idx.Method != "" || idx.Ops != "" || idx.Where != "" || idx.Expression != "" || idx.Concurrently != nil ||
-		idx.M != nil || idx.EFConstruction != nil || idx.Lists != nil
-}
 
 // RawSQLDef is a piece of raw SQL a DB service declares (@rawSql, D83):
 // statements its create.sql runs after the objects the schema declares,

@@ -76,8 +76,8 @@ func multiTenantMigrateSchema(scopeProject bool) *ir.Schema {
 			{Name: "tags", TypeRef: ir.TypeRef{Name: "Tag", IsArray: true}, ManyToMany: true},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"code", "slug"}, Unique: true, Name: "code_slug"},
-			{Keys: []string{"slug"}, Unique: true, Name: "slug_lower", Expression: "lower(slug)"},
+			{Keys: ir.IndexKeys("code", "slug"), Unique: true, Name: "code_slug"},
+			{Keys: []ir.IndexKey{{Fields: []string{"slug"}, Expression: "lower(slug)"}}, Unique: true, Name: "slug_lower"},
 		},
 	}
 	schema.Types["Issue"] = &ir.TypeDef{

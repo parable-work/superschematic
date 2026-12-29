@@ -100,6 +100,10 @@ or its only type. A document may also be the type itself, with `name`,
   does, so add the decorator when you publish there. A store in which an
   earlier release published such a type answers no request about rows
   until a version without it is published.
+- A unique index that holds the deleted rows too (`includeDeleted`) is refused
+  at define, in runtime mode too: a unique value is looked for among the live
+  rows
+  ([Database tables](/superschematic/guides/database-tables/#a-unique-index-and-deleted-rows)).
 - A type that declares `@searchable`, `@references` or `@attachments` is
   refused at define, since each keeps tables of its own beside the rows.
   Add the decorator when you publish to runtime mode.

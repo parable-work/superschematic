@@ -432,7 +432,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkEnvVarsTypes(schema, r)
 	checkDerivedFields(schema, in, r)
 	checkIndexTables(schema, r)
-	checkIndexKeys(schema, r)
+	checkIndexKeys(schema, in, r)
 	checkIndexOptions(schema, r)
 	checkVectorColumns(schema, r)
 	checkDefaultNow(schema, r)

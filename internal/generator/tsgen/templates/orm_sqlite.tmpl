@@ -171,7 +171,7 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
         repoint: { sql: {{jsonString .Repoint.SQL}}{{if .Repoint.Actor}}, actor: {{jsonString .Repoint.Actor}}{{end}} },
 {{- with .Reach}}
-        reach: { type: {{jsonString .Type}}, rows: {{jsonString .Rows}} },
+        reach: { type: {{jsonString .Type}}, rows: {{jsonString .Rows}}{{if .Into}}, into: true{{end}} },
 {{- end}}
       },
 {{- end}}

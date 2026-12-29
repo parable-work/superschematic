@@ -250,7 +250,7 @@ func addProductEmbedding(s *ir.Schema, dimensions int) {
 	s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString}
 	addField(s, "Product", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dimensions}})
 	m, ef := 16, 64
-	typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: []string{"embedding"}, Method: ir.IndexMethodHNSW, Ops: "vector_cosine_ops", M: &m, EFConstruction: &ef}}
+	typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("embedding"), Method: ir.IndexMethodHNSW, Ops: "vector_cosine_ops", M: &m, EFConstruction: &ef}}
 }
 
 // addProductHalfvecEmbedding is addProductEmbedding stored as
@@ -458,10 +458,10 @@ var planCases = []planCase{
 
 	// Indexes and unique fields.
 	{name: "add-index", after: func(s *ir.Schema) {
-		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: []string{"sku"}}}
+		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku")}}
 	}},
 	{name: "add-unique-index", after: func(s *ir.Schema) {
-		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: []string{"sku"}, Unique: true, Name: "sku"}}
+		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku"), Unique: true, Name: "sku"}}
 	}},
 	{name: "drop-index", after: func(s *ir.Schema) { typeNamed(s, "Order").Indexes = nil }},
 	{name: "add-unique", after: func(s *ir.Schema) { fieldNamed(s, "Order", "code").Unique = true }},
@@ -710,19 +710,77 @@ var planCases = []planCase{
 
 	// Richer indexes (D83).
 	{name: "add-expression-index", after: func(s *ir.Schema) {
-		typeNamed(s, "Customer").Indexes = []ir.IndexDef{{Keys: []string{"email"}, Name: "email_lower", Expression: "lower(email)"}}
+		typeNamed(s, "Customer").Indexes = []ir.IndexDef{{Keys: []ir.IndexKey{{Fields: []string{"email"}, Expression: "lower(email)"}}, Name: "email_lower"}}
 	}},
 	{name: "add-index-in-transaction", after: func(s *ir.Schema) {
 		no := false
-		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: []string{"sku"}, Concurrently: &no}}
+		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku"), Concurrently: &no}}
 	}},
 	{name: "add-partial-brin-index", noSQLite: "sqlite has no BRIN index", after: func(s *ir.Schema) {
 		typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes,
-			ir.IndexDef{Keys: []string{"placedAt"}, Method: ir.IndexMethodBRIN, Where: "total > 0"})
+			ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Method: ir.IndexMethodBRIN, Where: "total > 0"})
 	}},
 	{name: "add-opclass-index", noSQLite: "sqlite has no operator classes", after: func(s *ir.Schema) {
-		typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: []string{"title"}, Name: "title_trgm", Method: ir.IndexMethodGIN, Ops: "gin_trgm_ops"}}
+		typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Name: "title_trgm", Method: ir.IndexMethodGIN, Ops: "gin_trgm_ops"}}
 	}},
+
+	// Keys that say more than a column: one in descending order, an
+	// expression beside others, columns kept beside them, and a unique index
+	// that holds the deleted rows too.
+	{name: "add-descending-index", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("customer", "-reference", "-id")})
+	}},
+	{name: "change-index-direction",
+		before: func(s *ir.Schema) {
+			typeNamed(s, "Order").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("customer", "placedAt"), Name: "recent"}}
+		},
+		after: func(s *ir.Schema) {
+			typeNamed(s, "Order").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("customer", "-placedAt"), Name: "recent"}}
+		}},
+	{name: "add-expression-key-index", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Unique: true, Name: "customer_code", Keys: []ir.IndexKey{
+			{Field: "customer"}, {Fields: []string{"code"}, Expression: "lower(code)"}, {Fields: []string{"note"}, Expression: "length(note)", Desc: true},
+		}})
+	}},
+	{name: "add-key-operator-class", noSQLite: "sqlite has no operator classes", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Name: "code_start", Keys: []ir.IndexKey{
+			{Field: "customer"}, {Fields: []string{"code"}, Expression: "lower(code)", Ops: "text_pattern_ops"},
+		}})
+	}},
+	{name: "add-include-index", noSQLite: "sqlite keeps no columns beside an index's keys", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("customer", "-placedAt"), Include: []string{"code", "total"}})
+	}},
+	{name: "change-include-index", noSQLite: "sqlite keeps no columns beside an index's keys",
+		before: func(s *ir.Schema) {
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"code"}})
+		},
+		after: func(s *ir.Schema) {
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"code", "total"}})
+		}},
+	{name: "count-deleted-rows",
+		before: func(s *ir.Schema) { uniqueSKU(s, false) },
+		after:  func(s *ir.Schema) { uniqueSKU(s, true) }},
+	{name: "stop-counting-deleted-rows",
+		before: func(s *ir.Schema) { uniqueSKU(s, true) },
+		after:  func(s *ir.Schema) { uniqueSKU(s, false) }},
+	// The database renames the columns inside an index with the table's, so
+	// the plan builds none of these again.
+	{name: "rename-indexed-column",
+		before: func(s *ir.Schema) { emailIndexes(s, "email", "email") },
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "Customer", "email").Name = "contactEmail"
+			emailIndexes(s, "contactEmail", "contact_email")
+		},
+		renames: []Rename{{From: "customer.email", To: "customer.contact_email"}}},
+	{name: "rename-included-column", noSQLite: "sqlite keeps no columns beside an index's keys",
+		before: func(s *ir.Schema) {
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"note"}})
+		},
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "Order", "note").Name = "remark"
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"remark"}})
+		},
+		renames: []Rename{{From: "order.note", To: "order.remark"}}},
 
 	// Vectors and decimals (D84). The convergence Postgres has no pgvector,
 	// so the vector cases are not applied to it; TestVectorPlansOnPostgres
@@ -1624,11 +1682,36 @@ func addShippingAddress(s *ir.Schema, ref ir.TypeRef) {
 	addField(s, "Order", &ir.FieldDef{Name: "shipTo", TypeRef: ref})
 }
 
+// addOrderIndex adds an index to Order beside its own.
+func addOrderIndex(s *ir.Schema, idx ir.IndexDef) {
+	typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, idx)
+}
+
+// uniqueSKU gives OrderLine a deletedAt and a unique index over its sku, which
+// holds the deleted rows too when deleted is set.
+func uniqueSKU(s *ir.Schema, deleted bool) {
+	addField(s, "OrderLine", &ir.FieldDef{Name: "deletedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}})
+	typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku"), Unique: true, IncludeDeleted: deleted}}
+}
+
+// emailIndexes gives Customer three indexes that read its email, the field
+// named field and its column named column: one over an expression alone, one
+// with it beside another key, and one in descending order.
+func emailIndexes(s *ir.Schema, field, column string) {
+	lower := ir.IndexKey{Fields: []string{field}, Expression: "lower(" + column + ")"}
+	longest := ir.IndexKey{Fields: []string{field, "name"}, Expression: "length(" + column + " || ' email ' || name)", Desc: true}
+	typeNamed(s, "Customer").Indexes = []ir.IndexDef{
+		{Keys: []ir.IndexKey{lower}, Name: "lower"},
+		{Keys: []ir.IndexKey{{Field: "name"}, lower, longest}, Name: "name_lower"},
+		{Keys: ir.IndexKeys("-"+field, "name"), Name: "from_z"},
+	}
+}
+
 // renameCustomerToBuyer renames Order.customer, which a foreign key, an
 // index and the projection's join read.
 func renameCustomerToBuyer(s *ir.Schema) {
 	fieldNamed(s, "Order", "customer").Name = "buyer"
-	typeNamed(s, "Order").Indexes[0].Keys = []string{"buyer", "placedAt"}
+	typeNamed(s, "Order").Indexes[0].Keys = ir.IndexKeys("buyer", "placedAt")
 	typeNamed(s, "OrderSummary").Projection.Joins[0].On[0].Right = "base.buyer"
 }
 

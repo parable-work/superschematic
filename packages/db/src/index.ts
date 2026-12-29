@@ -31,6 +31,8 @@ export type {
   EnqueueWrite,
   GraphMemberOptions,
   GraphParent,
+  IndexExpression,
+  IndexKey,
   IndexMethod,
   IndexOptions,
   NotifyChangesOptions,

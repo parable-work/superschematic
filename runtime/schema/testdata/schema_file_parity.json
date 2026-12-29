@@ -1602,6 +1602,97 @@
       "error": "an enum member title that ends a comment: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/EnumFile'\n- at '/values/0/title': 'not' failed"
     },
     {
+      "name": "index keys in both orders and over expressions",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [\n\t\t{\"name\": \"ref\", \"typeRef\": {\"name\": \"Identity.UUID\"}, \"required\": true}, {\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}, {\"name\": \"editedAt\", \"typeRef\": {\"name\": \"Temporal.DateTime\"}}],\n\t\t\"indexes\": [\n\t\t\t{\"keys\": [\"ref\", \"-editedAt\", \"-id\"]},\n\t\t\t{\"keys\": [\"ref\", {\"fields\": [\"name\"], \"expression\": \"lower(name)\", \"ops\": \"text_pattern_ops\", \"desc\": true}], \"include\": [\"name\", \"editedAt\"]},\n\t\t\t{\"keys\": [{\"fields\": [], \"expression\": \"TRUE\"}], \"unique\": true, \"includeDeleted\": true, \"name\": \"one_article\"}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Article\":{\"fields\":[{\"name\":\"ref\",\"required\":true,\"typeRef\":{\"name\":\"Identity.UUID\"}},{\"name\":\"name\",\"typeRef\":{\"name\":\"String\"}},{\"name\":\"editedAt\",\"typeRef\":{\"name\":\"Temporal.DateTime\"}}],\"indexes\":[{\"keys\":[\"ref\",\"-editedAt\",\"-id\"]},{\"include\":[\"name\",\"editedAt\"],\"keys\":[\"ref\",{\"desc\":true,\"expression\":\"lower(name)\",\"fields\":[\"name\"],\"ops\":\"text_pattern_ops\"}]},{\"includeDeleted\":true,\"keys\":[{\"expression\":\"TRUE\",\"fields\":[]}],\"name\":\"one_article\",\"unique\":true}],\"name\":\"Article\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "zero values of an index",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}],\n\t\t\"indexes\": [{\"keys\": [\"name\", {\"fields\": [\"name\"], \"expression\": \"lower(name)\", \"desc\": false}], \"unique\": false, \"includeDeleted\": false, \"where\": \"\", \"name\": \"\", \"ops\": \"\", \"method\": \"\"}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Article\":{\"fields\":[{\"name\":\"name\",\"typeRef\":{\"name\":\"String\"}}],\"indexes\":[{\"keys\":[\"name\",{\"expression\":\"lower(name)\",\"fields\":[\"name\"]}]}],\"name\":\"Article\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "an index that includes no field",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [\"name\"], \"include\": []}]}",
+      "accept": false,
+      "error": "an index that includes no field: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/include': minItems: got 0, want 1"
+    },
+    {
+      "name": "an index that includes a field twice",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [\"name\"], \"include\": [\"name\", \"name\"]}]}",
+      "accept": false,
+      "error": "an index that includes a field twice: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/include': items at 0 and 1 are equal"
+    },
+    {
+      "name": "an index key of a minus sign alone",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [\"-\"]}]}",
+      "accept": false,
+      "error": "an index key of a minus sign alone: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': '-' does not match pattern '^-?[^-]'\n  - at '/indexes/0/keys/0': got string, want object"
+    },
+    {
+      "name": "an index key of two minus signs",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [\"--name\"]}]}",
+      "accept": false,
+      "error": "an index key of two minus signs: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': '--name' does not match pattern '^-?[^-]'\n  - at '/indexes/0/keys/0': got string, want object"
+    },
+    {
+      "name": "an empty index key",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [\"\"]}]}",
+      "accept": false,
+      "error": "an empty index key: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': '' does not match pattern '^-?[^-]'\n  - at '/indexes/0/keys/0': got string, want object"
+    },
+    {
+      "name": "a number as an index key",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [1]}]}",
+      "accept": false,
+      "error": "a number as an index key: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': got number, want string\n  - at '/indexes/0/keys/0': got number, want object"
+    },
+    {
+      "name": "an expression key without its fields",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [{\"expression\": \"lower(name)\"}]}]}",
+      "accept": false,
+      "error": "an expression key without its fields: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': got object, want string\n  - at '/indexes/0/keys/0': missing property 'fields'"
+    },
+    {
+      "name": "an expression key without its expression",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [{\"fields\": [\"name\"]}]}]}",
+      "accept": false,
+      "error": "an expression key without its expression: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': got object, want string\n  - at '/indexes/0/keys/0': missing property 'expression'"
+    },
+    {
+      "name": "an expression key of an empty expression",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [{\"fields\": [\"name\"], \"expression\": \"\"}]}]}",
+      "accept": false,
+      "error": "an expression key of an empty expression: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': got object, want string\n  - at '/indexes/0/keys/0/expression': minLength: got 0, want 1"
+    },
+    {
+      "name": "an expression key with another word",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [{\"fields\": [\"name\"], \"expression\": \"lower(name)\", \"nulls\": \"first\"}]}]}",
+      "accept": false,
+      "error": "an expression key with another word: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/indexes/0/keys/0': 'oneOf' failed, none matched\n  - at '/indexes/0/keys/0': got object, want string\n  - at '/indexes/0/keys/0': additional properties 'nulls' not allowed"
+    },
+    {
+      "name": "an expression for a whole index",
+      "registry": "core",
+      "input": "{\"name\": \"Article\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"name\", \"typeRef\": {\"name\": \"String\"}}], \"indexes\": [{\"keys\": [\"name\"], \"expression\": \"lower(name)\"}]}",
+      "accept": false,
+      "error": "an expression for a whole index: type \"Article\": an index has no member expression: an expression is one of the index's keys, so write its keys as [{\"fields\":[\"name\"],\"expression\":\"lower(name)\"}], which makes the same index"
+    },
+    {
       "name": "checks of a type",
       "registry": "core",
       "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [\n\t\t{\"name\": \"kind\", \"typeRef\": {\"name\": \"String\"}}, {\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}, {\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}, {\"name\": \"paid\", \"typeRef\": {\"name\": \"Boolean\"}},\n\t\t{\"name\": \"startsAt\", \"typeRef\": {\"name\": \"Temporal.DateTime\"}}, {\"name\": \"endsAt\", \"typeRef\": {\"name\": \"Temporal.DateTime\"}}],\n\t\t\"checks\": [\n\t\t\t{\"name\": \"ends_after\", \"require\": {\"endsAt\": {\"gt\": {\"field\": \"startsAt\"}}}, \"message\": \"A booking ends after it starts.\"},\n\t\t\t{\"name\": \"group_price\", \"when\": {\"kind\": \"group\", \"anyOf\": [{\"paid\": false}, {\"seats\": {\"between\": [10, {\"field\": \"price\"}]}}]},\n\t\t\t \"require\": {\"allOf\": [{\"price\": {\"in\": [1.0, 2.50, 1E2, -0]}}, {\"kind\": {\"isNull\": false}}], \"hasValue\": {\"exactlyOne\": [\"seats\", \"price\"], \"allOrNone\": [\"startsAt\", \"endsAt\"]}}, \"message\": \"Choose a price.\"}]}",

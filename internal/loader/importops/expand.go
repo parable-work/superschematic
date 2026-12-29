@@ -491,10 +491,11 @@ func unique(table *ir.TypeDef, key []string) bool {
 		}
 	}
 	for _, idx := range table.Indexes {
-		if !idx.Unique || idx.Expression != "" || len(idx.Keys) != len(key) {
+		fields, all := idx.FieldKeys()
+		if !idx.Unique || !all || len(fields) != len(key) {
 			continue
 		}
-		if !slices.ContainsFunc(idx.Keys, func(field string) bool { return !named[member(field)] && !named[field] }) {
+		if !slices.ContainsFunc(fields, func(field string) bool { return !named[member(field)] && !named[field] }) {
 			return true
 		}
 	}

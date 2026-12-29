@@ -508,6 +508,8 @@ type ormMergeStep struct {
 type ormMergeReach struct {
 	Type string `json:"type"`
 	Rows string `json:"rows"`
+	// Into reports that Rows takes the key of the row that stays too.
+	Into bool `json:"into,omitempty"`
 }
 
 // ormMergeStatement is a merge's statement, its actor "uuid" for a
@@ -541,7 +543,7 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel) *ormMerge 
 	for _, step := range plan.Steps {
 		s := ormMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Repoint: statement(step.Source, step.Repoint)}
 		if step.Reach != nil {
-			s.Reach = &ormMergeReach{Type: step.Reach.Type, Rows: step.Reach.Rows}
+			s.Reach = &ormMergeReach{Type: step.Reach.Type, Rows: step.Reach.Rows, Into: step.Reach.Into}
 		}
 		for _, before := range step.Before {
 			s.Before = append(s.Before, statement(step.Source, before))
@@ -735,6 +737,9 @@ type ormUniqueKey struct {
 	Rows       string `json:"rows,omitempty"`
 	Held       string `json:"held,omitempty"`
 	Expression bool   `json:"expression,omitempty"`
+	// Batch is what an upsert_many asks of a key of several parts, the
+	// runtime's orm::UniqueKeyBatch; nil for any other.
+	Batch *sqlutil.UniqueKeyBatch `json:"batch,omitempty"`
 }
 
 type ormReference struct {
@@ -1223,7 +1228,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		info.Parties = info.Parties || onPostgres.Party != nil || onPostgres.Conversations != ""
 		info.Agents = info.Agents || onPostgres.Agents != ""
 		for _, k := range t.UniqueKeys {
-			onPostgres.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression}
+			onPostgres.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression, Batch: k.Batch()}
 		}
 		postgres.Tables = append(postgres.Tables, onPostgres)
 		if opts.SQLite {
@@ -1268,7 +1273,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				}
 				for _, k := range t.UniqueKeys {
 					k = k.SQLite()
-					onSQLite.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression}
+					onSQLite.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression, Batch: k.Batch()}
 				}
 				// The calendar and search read the same tables on SQLite
 				// (#615), the search's words in the FTS5 table beside the

@@ -42,7 +42,7 @@ func checkArraysOfArrays(schema *ir.Schema, r *Result) {
 			}
 		}
 		for _, idx := range td.Indexes {
-			for _, key := range idx.Keys {
+			for _, key := range idx.Reads() {
 				if nested[key] && hasTable(td, bases) {
 					r.errorf(td.Owner, "%s: @index key %q is an array of arrays, which cannot be an index column", td.Name, key)
 				}

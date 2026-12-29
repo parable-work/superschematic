@@ -1102,19 +1102,19 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
     // Each unique index, by own fields.
     if let Some(indexes) = type_def.get("indexes").and_then(Value::as_array) {
         for (index, entry) in indexes.iter().enumerate() {
+            // The holders of a unique key are read among the live rows alone,
+            // and a store of rows keeps no deleted one.
+            if entry.get("includeDeleted").and_then(Value::as_bool) == Some(true) {
+                issues.push(SchemaIssue::new(
+                    format!("{at}/indexes/{index}/includeDeleted"),
+                    "an index that holds the deleted rows too is not served in development and runtime mode yet: a table with one needs the build's own database and server",
+                ));
+                continue;
+            }
             if entry.get("unique").and_then(Value::as_bool) != Some(true) {
                 continue;
             }
-            let keys: Vec<String> = entry
-                .get("keys")
-                .and_then(Value::as_array)
-                .map(|keys| {
-                    keys.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let (keys, expression) = index_fields(entry);
             let unknown: Vec<&String> = keys
                 .iter()
                 .filter(|name| {
@@ -1139,10 +1139,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             let unique = Unique {
                 fields: keys,
                 predicate,
-                expression: entry
-                    .get("expression")
-                    .and_then(Value::as_str)
-                    .is_some_and(|sql| !sql.trim().is_empty()),
+                expression,
             };
             if !uniques.contains(&unique) {
                 uniques.push(unique);
@@ -1169,6 +1166,41 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             .filter(|member| type_def.get(*member).is_some_and(|value| !value.is_null()))
             .collect(),
     })
+}
+
+/// The fields an index's keys read, each once in the keys' order, and
+/// whether one of the keys is an SQL expression. A key is a field's name,
+/// after a minus sign in descending order, or an expression with the fields
+/// it reads. A document an earlier version published holds the expression
+/// beside the keys, which then name the fields it reads.
+fn index_fields(index: &Value) -> (Vec<String>, bool) {
+    let mut fields: Vec<String> = Vec::new();
+    let mut expression = index.get("expression").is_some();
+    for key in index
+        .get("keys")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let read: Vec<&str> = match key {
+            Value::String(name) => vec![name.strip_prefix('-').unwrap_or(name)],
+            _ => {
+                expression = true;
+                key.get("fields")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect()
+            }
+        };
+        for name in read {
+            if !fields.iter().any(|held| held == name) {
+                fields.push(name.to_owned());
+            }
+        }
+    }
+    (fields, expression)
 }
 
 #[cfg(test)]
@@ -1459,6 +1491,66 @@ mod tests {
             "{}",
             refusal.message
         );
+    }
+
+    /// A unique index is held by the fields its keys read, in either order
+    /// and in an expression; one that reads no field, or one of no such
+    /// name, is refused at its keys.
+    #[test]
+    fn a_unique_index_is_read_by_the_fields_of_its_keys() {
+        let document = |keys: Value| {
+            json!({
+                "name": "Entry",
+                "fields": [
+                    {"name": "account", "typeRef": {"name": "string"}},
+                    {"name": "title", "typeRef": {"name": "string"}}
+                ],
+                "indexes": [{"keys": keys, "unique": true}]
+            })
+        };
+        let lower = json!({"fields": ["title"], "expression": "lower(title)", "desc": true});
+        let length = json!({"fields": ["title"], "expression": "length(title)"});
+        for (keys, fields, expression) in [
+            (json!(["account", "-title"]), vec!["account", "title"], false),
+            (json!(["account", lower, length]), vec!["account", "title"], true),
+        ] {
+            let model = read(&document(keys), &declarations()).expect("the document reads");
+            let want = Unique {
+                fields: fields.into_iter().map(str::to_owned).collect(),
+                predicate: None,
+                expression,
+            };
+            assert_eq!(model.uniques, [want]);
+        }
+        // As an earlier version published it.
+        let mut stored = document(json!(["title"]));
+        stored["indexes"][0]["expression"] = json!("lower(title)");
+        let model = read(&stored, &declarations()).expect("the document reads");
+        assert!(model.uniques[0].expression, "{:?}", model.uniques);
+        stored["indexes"][0]["includeDeleted"] = json!(true);
+        for unique in [true, false] {
+            stored["indexes"][0]["unique"] = json!(unique);
+            let refusal = read(&stored, &declarations()).expect_err("refused");
+            assert_eq!(refusal.code, Code::InvalidSchema);
+            assert!(
+                refusal.message.contains("holds the deleted rows too"),
+                "{}",
+                refusal.message
+            );
+        }
+        for keys in [
+            json!([{"fields": [], "expression": "TRUE"}]),
+            json!(["-name"]),
+            json!([{"fields": ["name"], "expression": "lower(name)"}]),
+        ] {
+            let refusal = read(&document(keys), &declarations()).expect_err("refused");
+            assert_eq!(refusal.code, Code::InvalidSchema);
+            assert!(
+                refusal.message.contains("a unique index names one or more"),
+                "{}",
+                refusal.message
+            );
+        }
     }
 
     #[test]

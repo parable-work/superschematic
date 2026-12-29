@@ -5,7 +5,7 @@ import { AutoGenerate, Relation, key } from "@superschematic/db";
 // Whose access a grant is.
 export enum GrantScope {
   Personal = "personal",
-  Workspace = "workspace"
+  Team = "team"
 }
 
 // Someone who asks for access or approves it.
@@ -57,7 +57,7 @@ export abstract class Period {
   name: "shared",
   when: { scope: { ne: GrantScope.Personal } },
   require: { member: { isNull: true } },
-  message: "Access for the Workspace belongs to no single person."
+  message: "Access for the team belongs to no single person."
 })
 @check<Grant>({
   name: "closing",

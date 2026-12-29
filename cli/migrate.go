@@ -220,7 +220,7 @@ Examples:
 	cmd.Flags().StringArrayVar(&flags.fromDocuments, "from-documents", nil, "a previous schema document to compare Behaviors with --from <model.json> (repeatable)")
 	cmd.Flags().StringVar(&flags.timerSnapshot, "timer-snapshot", "", "JSON file of pending timers to count when comparing Behaviors")
 	cmd.Flags().StringVar(&flags.fromDatabase, "from-database", "", "the previous version: a SQLite file built by hand, read into a model (with --dialect sqlite)")
-	cmd.Flags().StringArrayVar(&flags.drops, "drop", nil, "an object of the --from-database file that a model has no form of, for the plan to drop first: trigger:<name>, view:<name>, index:<name> or virtual-table:<name> (repeatable)")
+	cmd.Flags().StringArrayVar(&flags.drops, "drop", nil, "an object of the --from-database file that a model has no form of, for the plan to drop first: trigger:<name>, view:<name> or virtual-table:<name> (repeatable)")
 	cmd.Flags().StringArrayVar(&flags.renames, "rename", nil, "a rename: old=new for a table, oldTable.oldColumn=newTable.newColumn for a column (repeatable)")
 	cmd.Flags().StringArrayVar(&flags.readers, "reader", nil, "an API or General service directory outside the schemas root whose @source views read the database (repeatable)")
 	cmd.Flags().StringVar(&flags.dialect, "dialect", string(sqlmigrate.Postgres), "the database dialect: postgres or sqlite")

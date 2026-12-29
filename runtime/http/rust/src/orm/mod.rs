@@ -718,6 +718,10 @@ pub struct MergeReach {
     /// that takes the key of the row merged away first, which the
     /// conditions of the caller's write of the table's rows are added to.
     pub rows: String,
+    /// `rows` takes the key of the row that stays second: the step removes
+    /// deleted rows that reference it.
+    #[serde(default)]
+    pub into: bool,
 }
 
 /// One statement of a merge (D147): its SQL, and how it takes the acting
@@ -1345,8 +1349,28 @@ pub struct UniqueKey {
     /// An expression key's read of the row that holds one input's value
     /// of it, its parameters the key's columns' values in order.
     pub held: String,
-    /// A unique index over an expression.
+    /// A unique index with an expression among its keys.
     pub expression: bool,
+    /// What an `upsert_many` asks about a batch of inputs on a key of
+    /// several parts, one of them an expression; none for a key over one
+    /// expression, whose `held` says it all.
+    pub batch: Option<UniqueKeyBatch>,
+}
+
+/// The statements of an `upsert_many` on a key of several parts.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct UniqueKeyBatch {
+    /// A text that holds a row's value of each part of the key, null when
+    /// one is.
+    pub key: String,
+    /// That text of each tuple `%s`: an input's place, and its columns'
+    /// values.
+    pub eval: String,
+    /// The row that holds each tuple's value of the key.
+    pub rows: String,
+    /// The type each value of a tuple is cast to; empty on SQLite.
+    pub types: Vec<String>,
 }
 
 /// A to-one relation of another table that points at a table: the filter

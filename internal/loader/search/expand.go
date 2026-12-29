@@ -146,10 +146,10 @@ func indexTable(owner string, fold bool) *ir.TypeDef {
 			{Name: ir.SearchIndexedAtField, Description: "When its text was last indexed.", TypeRef: ir.TypeRef{Name: dateTimeScalar}, Required: true, Default: text(codegen.DefaultNow)},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{ir.SearchSourceTableField, ir.SearchSourceKeyField}, Unique: true, Name: "source", Origin: ir.OriginSearch},
-			{Keys: []string{ir.SearchTitleField, ir.SearchBodyField, ir.SearchCommentsField, ir.SearchFilesField}, Name: "words", Method: ir.IndexMethodGIN, Expression: ir.SearchDocumentIn(config, ""), Origin: ir.OriginSearch},
-			{Keys: []string{ir.SearchAudienceField}, Name: "audience", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
-			{Keys: []string{ir.SearchScopeField}, Name: "scope", Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.SearchSourceTableField, ir.SearchSourceKeyField), Unique: true, Name: "source", Origin: ir.OriginSearch},
+			{Keys: []ir.IndexKey{{Fields: []string{ir.SearchTitleField, ir.SearchBodyField, ir.SearchCommentsField, ir.SearchFilesField}, Expression: ir.SearchDocumentIn(config, "")}}, Name: "words", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.SearchAudienceField), Name: "audience", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.SearchScopeField), Name: "scope", Origin: ir.OriginSearch},
 		},
 	}
 	for _, fd := range td.Fields {

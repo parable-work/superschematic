@@ -72,7 +72,7 @@ func TestIdempotencyKeysTableIsExpanded(t *testing.T) {
 	if !byName["id"].Key || !byName["lookup"].Unique || !byName["lookup"].Required || byName["status"].Required || byName["body"].Required || !byName["expiresAt"].Required {
 		t.Errorf("the key, the unique lookup or the optional answer are not as declared: %+v", byName)
 	}
-	if len(table.Indexes) != 1 || strings.Join(table.Indexes[0].Keys, ",") != "expiresAt" {
+	if len(table.Indexes) != 1 || strings.Join(table.Indexes[0].Reads(), ",") != "expiresAt" {
 		t.Errorf("indexes = %+v", table.Indexes)
 	}
 

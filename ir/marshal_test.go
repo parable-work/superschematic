@@ -48,7 +48,7 @@ func representativeTypeDef() *TypeDef {
 				Comment: "Computed from first + last name.",
 			},
 		},
-		Indexes: []IndexDef{{Keys: []string{"tenant"}, Unique: false}},
+		Indexes: []IndexDef{{Keys: IndexKeys("tenant"), Unique: false}},
 	}
 }
 
@@ -227,7 +227,7 @@ func TestVersionGraphIRRoundTrip(t *testing.T) {
 			{Name: "entityKey", TypeRef: TypeRef{Name: "Identity.UUID"}, Origin: OriginVersionGraph},
 			{Name: "sequence", TypeRef: TypeRef{Name: "Generic.Int64"}, DistinctNull: true, Origin: OriginVersionGraph},
 		},
-		Indexes: []IndexDef{{Keys: []string{"entityKey", "ref"}, Unique: true, Origin: OriginVersionGraph}},
+		Indexes: []IndexDef{{Keys: IndexKeys("entityKey", "ref"), Unique: true, Origin: OriginVersionGraph}},
 	}
 	generated := &TypeDef{Name: "CookbookRef", Role: RoleDBTable, Origin: OriginVersionGraph}
 	whole := &TypeDef{Name: "Note", Role: RoleDBTable, Versioned: true, GraphMember: &GraphMemberConfig{Graph: "Recipe", ConflictUnit: ConflictUnitMember}}
@@ -264,7 +264,7 @@ func TestVersionGraphIRRoundTrip(t *testing.T) {
 
 	for _, v := range []any{
 		FieldDef{Name: "title", TypeRef: TypeRef{Name: "string"}},
-		IndexDef{Keys: []string{"title"}},
+		IndexDef{Keys: IndexKeys("title")},
 		EnumDef{Name: "Status", Values: []EnumValueDef{{Name: "Open"}}},
 		PruneReference{Table: "t", KeyColumn: "k", VersionColumn: "v"},
 	} {

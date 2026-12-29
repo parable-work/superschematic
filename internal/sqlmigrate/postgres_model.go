@@ -544,14 +544,11 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 		})
 	}
 	for _, idx := range t.Indexes {
-		columns, err := unquote(idx.Columns)
+		index, err := indexOf(idx, unquote)
 		if err != nil {
 			return nil, err
 		}
-		table.Indexes = append(table.Indexes, &Index{
-			Name: idx.Name, Columns: columns, Method: idx.Type, Opclass: idx.Opclass, Unique: idx.Unique, NullsNotDistinct: idx.NullsNotDistinct, Where: idx.Where,
-			Expression: idx.Expression, InTransaction: idx.InTransaction, With: idx.With, LeadTenant: idx.LeadTenant,
-		})
+		table.Indexes = append(table.Indexes, index)
 	}
 	for _, check := range t.Checks {
 		spec := check.Spec

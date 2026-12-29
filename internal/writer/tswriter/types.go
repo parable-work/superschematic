@@ -198,10 +198,6 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		fmt.Fprintf(&e.body, "@%s({})\n", e.use("trait"))
 	}
 	for _, idx := range def.Indexes {
-		keys := make([]string, len(idx.Keys))
-		for i, k := range idx.Keys {
-			keys[i] = quote(k)
-		}
 		var options []string
 		if idx.Unique {
 			options = append(options, "unique: true")
@@ -210,11 +206,17 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 			options = append(options, "nullsNotDistinct: true")
 		}
 		for _, opt := range []struct{ key, value string }{
-			{"name", idx.Name}, {"method", idx.Method}, {"ops", idx.Ops}, {"where", idx.Where}, {"expression", idx.Expression},
+			{"name", idx.Name}, {"method", idx.Method}, {"ops", idx.Ops}, {"where", idx.Where},
 		} {
 			if opt.value != "" {
 				options = append(options, opt.key+": "+quote(opt.value))
 			}
+		}
+		if len(idx.Include) > 0 {
+			options = append(options, "include: "+stringListLiteral(idx.Include))
+		}
+		if idx.IncludeDeleted {
+			options = append(options, "includeDeleted: true")
 		}
 		if idx.Concurrently != nil {
 			options = append(options, fmt.Sprintf("concurrently: %t", *idx.Concurrently))
@@ -234,7 +236,7 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		case len(options) > 0:
 			opts = ", { " + strings.Join(options, ", ") + " }"
 		}
-		fmt.Fprintf(&e.body, "@%s<%s>([%s]%s)\n", e.use("index"), def.Name, strings.Join(keys, ", "), opts)
+		fmt.Fprintf(&e.body, "@%s<%s>(%s%s)\n", e.use("index"), def.Name, idx.KeyLabel(), opts)
 	}
 	for _, raw := range def.RawSQL {
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("rawSql"), rawSQLArgs(raw))

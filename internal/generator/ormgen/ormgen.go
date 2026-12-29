@@ -349,6 +349,16 @@ func (o *ORMOutput) HasMergeSearchWakes() bool {
 	return false
 }
 
+// MergesReachInto reports whether a merge step of the schema removes deleted
+// rows that reference the row that stays (sqlutil.MergeReach.Into).
+func (o *ORMOutput) MergesReachInto() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool { return mergeReachesInto(r.Merge) })
+}
+
+func mergeReachesInto(plan *sqlutil.MergePlan) bool {
+	return plan != nil && slices.ContainsFunc(plan.Steps, func(step sqlutil.MergeStep) bool { return step.Reach != nil && step.Reach.Into })
+}
+
 // HasMergeSearchWakesFor reports whether any merge step of repo targets a
 // table with a SearchQueue.
 func (o *ORMOutput) HasMergeSearchWakesFor(repo Repository) bool {

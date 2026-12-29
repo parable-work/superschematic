@@ -13,7 +13,7 @@
       ],
       "values": [
         "personal",
-        "workspace"
+        "team"
       ]
     }
   ],
@@ -172,7 +172,7 @@
           "column": "scope",
           "in": [
             "personal",
-            "workspace"
+            "team"
           ],
           "name": "ck_grant_scope"
         },

@@ -391,9 +391,20 @@ left out, in Go, TypeScript and Rust, on Postgres and on SQLite.
 ## Indexes
 
 `@index<T>(keys, options?)` on the class adds an index over the listed
-fields, in order. A relation field indexes its foreign key column.
-`{ unique: true }` makes it unique, and `name` names it. A key that names
-no field fails the build. The other options shape the index:
+keys, in order. A key is a field, a field in descending order (`"-"` before
+its name, as in `sortBy`), or [an expression](#an-expression-as-a-key):
+
+```ts
+@index<Article>(["space", "-editedAt", "-id"])
+@index<Article>(["space", { fields: ["title"], expression: "lower(title)" }], { unique: true, name: "space_title" })
+```
+
+A relation field indexes its foreign key column. `{ unique: true }` makes the
+index unique, and `name` names it. Without a name it is
+`idx_<table>_<columns>`, with `_desc` after a column whose key descends:
+`idx_article_space_edited_at_desc_id_desc`. A key that names no field fails
+the build, and so does a field that is a key twice. The other options shape
+the index:
 
 | Option | What it does |
 | --- | --- |
@@ -402,26 +413,113 @@ no field fails the build. The other options shape the index:
 | `m`, `efConstruction` | an `hnsw` index's links per vector (2 to 100, 16 unless set) and candidates per vector while it builds (4 to 1000, at least twice `m`, 64 unless set) |
 | `lists` | an `ivfflat` index's lists (1 to 32768, 100 unless set) |
 | `where` | makes the index partial: a SQL predicate over the table's columns, without `WHERE`. On a unique index of a soft-deletable table it is ANDed with `deleted_at IS NULL` |
-| `expression` | indexes a SQL expression over the table's columns, such as `lower(email)`, in place of the keys' columns; the keys name the fields it reads and give the index its default name |
+| `include` | fields whose values the index keeps [beside its keys](#values-beside-the-keys) |
+| `includeDeleted` | a unique index of a table with `deletedAt` [holds the deleted rows too](#a-unique-index-and-deleted-rows) |
 | `nullsNotDistinct` | on a unique index, nulls collide: two rows whose keys are both null conflict, as Postgres's `NULLS NOT DISTINCT` does. Without it a unique index takes any number of rows with a null key. It needs `unique: true`, and the sqlite dialect refuses it (D125) |
 | `concurrently` | how a migration plan builds the index on a table that holds rows: `true`, the default, builds it concurrently, outside a transaction; `false` builds it inside the step's transaction, which blocks writes while it builds |
 
-`where` and `expression` are SQL, written once for every dialect the
-service lists, and hold one expression each. SQLite takes an expression
-and a predicate, and refuses a method other than BTREE and an operator
-class.
+`where` is SQL, written once for every dialect the service lists, and holds
+one expression. SQLite takes a predicate, a descending key and an expression,
+and refuses a method other than BTREE, an operator class and `include`.
 
 <Snippet file="schemas/services/shop-db/src/orders.schema.ts" symbol="Review" />
 
 <Snippet file="testdata/generated/sql/shop-db/create.sql" from="CREATE INDEX idx_order_customer_placed_at" to="idx_review_search_trgm" />
 
-`one_per_author` is unique only among rows that are not deleted: on a
-table with `deletedAt`, a unique index leaves deleted rows out.
+### The order of a list
 
 A [page](#pages) reads fastest with an index over the columns its filter
 compares for equality, then its sort's column, then the key: the index
 holds the page's rows in its order, from the cursor's on.
-`idx_order_customer_placed_at` serves a shopper's orders by `placedAt`.
+`idx_order_customer_placed_at` serves a shopper's orders by `placedAt`, and
+serves them from the newest too, since a database reads an index backwards.
+
+A key in descending order is for two lists that this does not serve. One
+sorts by a field that may have no value: a generated list ends with those
+rows either way, so the index of a list that descends says so, and holds
+them last (`DESC NULLS LAST` on Postgres, which else begins with them). The
+other sorts by several fields in different directions. A list ends its order
+with the key, in the direction of the last field, so its index does too:
+`["space", "-editedAt", "-id"]`. A method that keeps no order, such as
+`gin`, takes no descending key.
+
+### An expression as a key
+
+`{ fields, expression }` is a key whose value is what a SQL expression makes
+of the row's columns: `lower(title)` finds and holds apart titles without
+regard to case. It stands beside other keys, or alone. `ops` names the
+operator class of this key alone, and `desc: true` puts it in descending
+order.
+
+`fields` lists exactly the fields whose columns the expression reads, and the
+build holds the two to each other. An expression names a column as the
+database does (`space_id`, not `space`), without quotes. It may hold:
+
+- columns, texts in single quotes, numbers, `TRUE` and `FALSE`;
+- calls of functions, `lower(title)`;
+- `CAST(value AS text)`, and no other cast;
+- the operators `||`, `->` and `->>`, and parentheses.
+
+Any other SQL of an index belongs in [`@rawSql`](#raw-sql), which names its
+databases. Postgres takes a function that always gives the same answer
+(`IMMUTABLE`), one of your own among them, and refuses any other when it
+makes the index. For a service that lists `sqlite`, the build takes SQLite's
+own functions of that kind. One difference stays: SQLite's `lower` and
+`upper` change the letters a to z alone.
+
+An expression may read no column. `TRUE` is one value for every row, so this
+index lets a space have one open run at a time:
+
+```ts
+@index<ImportRun>(["space", { fields: [], expression: "TRUE" }], { unique: true, name: "one_open", where: "open" })
+```
+
+An index with such an expression needs a `name`.
+
+An upsert is keyed by the fields the keys read, each once, in their order:
+`upsertOne(input, ["space", "title"], update)`.
+
+### Values beside the keys
+
+`include` keeps the values of more fields in the index (Postgres's
+`INCLUDE`), so that a list of titles is read from the index alone:
+
+```ts
+@index<Article>(["author", "-editedAt"], { include: ["title", "state"] })
+```
+
+They take no part in the index's order or in what is unique. A `btree` or
+`gist` index takes them. A list, a map, JSON, a document, a vector, a
+`Secret<T>` or an `Encrypted<T>` is none of them, and neither is a key.
+
+Postgres refuses a row whose entry in the index has more than 2704 bytes,
+its keys and these values together. The build adds up the longest entry, a
+text's `maxLength` at four bytes a character. It refuses the index when that
+is more, and warns when a text has no `maxLength` or a key is an expression,
+since it then cannot tell.
+
+### A unique index and deleted rows
+
+On a table with `deletedAt`, a unique index leaves deleted rows out, so
+another row may take the value of a deleted one. `one_per_author` above is
+unique among the reviews that are not deleted.
+
+`includeDeleted: true` makes the index hold every row until it is removed for
+good, for a value that is used once: a request's token, an invitation's
+address.
+
+- A create with a value that a deleted row holds conflicts, as with a live
+  one.
+- An upsert that meets a deleted row changes nothing and fails with
+  `NotFoundError` (Go: `ErrNotFound`).
+- A restore never meets another row with the row's value, unless its patch
+  sets another value.
+- A [merge](#merging-rows) that would give two rows one value removes the one
+  that pointed at the row merged away, for good. When only the other one is
+  deleted, it removes that one.
+
+It needs `unique: true` and a table with `deletedAt`, and takes no `where`: a
+deleted row that left the condition would give its value free.
 
 ## Rows held to a rule
 
@@ -1873,12 +1971,14 @@ one, `mergeInto`:
    unique key of their table would refuse once they referenced `into`: a
    document that carries both labels keeps the one that pointed at
    `into`. It checks the primary key, a `@unique` relation and each
-   unique `@index`, one over an `expression` that reads the relation's
+   unique `@index`, one with an expression that reads the relation's
    column too, each with its `where` and its `nullsNotDistinct`. Where the
    referencing table deletes softly and the index holds live rows alone,
    the row is stamped deleted, with `deletedBy`, as its own delete would
-   stamp it. Anywhere else it is removed. A pair of a join table that
-   would repeat is removed.
+   stamp it. Anywhere else it is removed. An index that holds
+   [deleted rows too](#a-unique-index-and-deleted-rows) never costs a live
+   row for a deleted one: the deleted row that references `into` is removed.
+   A pair of a join table that would repeat is removed.
 3. Repoints every other row that references `from` to `into`, deleted
    rows among them, stamping `updatedAt`, and `updatedBy` when a user
    acts, where the referencing table keeps them.
@@ -1959,12 +2059,12 @@ So must every row the merge would repoint or delete. A note on `from`
 that someone else keeps private, or a board of theirs that carries
 `from`, is a row the caller would change without being able to see it.
 Before it writes, with both rows locked, the merge reads each relation's
-rows that reference `from` against the conditions of the caller's write
-of their table. At the first it may not write, it refuses and writes
-nothing: `ErrMergeOutOfReach` in Go, and code `out_of_reach` of a
-`MergeError` in TypeScript and of `Error::Merge` in Rust. The refusal names
-the table and carries no key or field of the row; a merge route answers
-it 403.
+rows that reference `from`, and the deleted ones of `into` that it would
+remove, against the conditions of the caller's write of their table. At the
+first it may not write, it refuses and writes nothing:
+`ErrMergeOutOfReach` in Go, and code `out_of_reach` of a `MergeError` in
+TypeScript and of `Error::Merge` in Rust. The refusal names the table and
+carries no key or field of the row; a merge route answers it 403.
 
 - A pair of a `ManyToMany`'s join table is its declaring row's: a merge
   of a label checks the boards whose `Board.labels` hold it. The pairs

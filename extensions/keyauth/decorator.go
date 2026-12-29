@@ -142,8 +142,8 @@ func fillPublicKeyBindingFields(schema *ir.Schema, td *ir.TypeDef) {
 		},
 	}
 	td.Indexes = append(td.Indexes,
-		ir.IndexDef{Name: "pubkey", Keys: []string{"pubkey"}, Unique: true, Origin: OriginKeyAuth},
-		ir.IndexDef{Name: "principal_id", Keys: []string{"principal_id"}, Origin: OriginKeyAuth},
+		ir.IndexDef{Name: "pubkey", Keys: ir.IndexKeys("pubkey"), Unique: true, Origin: OriginKeyAuth},
+		ir.IndexDef{Name: "principal_id", Keys: ir.IndexKeys("principal_id"), Origin: OriginKeyAuth},
 	)
 	if schema != nil {
 		if schema.Scalars == nil {

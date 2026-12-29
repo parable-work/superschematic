@@ -171,10 +171,10 @@ func TestExpandTenantMembersWithAndWithoutUserTable(t *testing.T) {
 		if len(td.Indexes) != 2 {
 			t.Fatalf("Membership indexes = %+v, want 2", td.Indexes)
 		}
-		if !td.Indexes[0].Unique || !reflect.DeepEqual(td.Indexes[0].Keys, []string{"tenant", "user"}) || td.Indexes[0].Origin != ir.OriginTenancy {
+		if !td.Indexes[0].Unique || !td.Indexes[0].OverFields("tenant", "user") || td.Indexes[0].Origin != ir.OriginTenancy {
 			t.Errorf("index[0] = %+v", td.Indexes[0])
 		}
-		if td.Indexes[1].Unique || !reflect.DeepEqual(td.Indexes[1].Keys, []string{"user"}) || td.Indexes[1].Origin != ir.OriginTenancy {
+		if td.Indexes[1].Unique || !td.Indexes[1].OverFields("user") || td.Indexes[1].Origin != ir.OriginTenancy {
 			t.Errorf("index[1] = %+v", td.Indexes[1])
 		}
 	})

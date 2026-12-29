@@ -515,6 +515,27 @@ var parityInputs = []struct{ name, registry, input string }{
 	{"an enum member title with a DEL", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "a\u007fb"}]}`},
 	{"an enum member title with a comment's end", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "a */ b"}]}`},
 	{"an enum member title that ends a comment", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "*/"}]}`},
+	// The keys of an index: a field's name, one in descending order, and an
+	// expression, each written as it was read.
+	{"index keys in both orders and over expressions", "core", `{"name": "Article", "role": "DBTable", "fields": [
+		{"name": "ref", "typeRef": {"name": "Identity.UUID"}, "required": true}, {"name": "name", "typeRef": {"name": "String"}}, {"name": "editedAt", "typeRef": {"name": "Temporal.DateTime"}}],
+		"indexes": [
+			{"keys": ["ref", "-editedAt", "-id"]},
+			{"keys": ["ref", {"fields": ["name"], "expression": "lower(name)", "ops": "text_pattern_ops", "desc": true}], "include": ["name", "editedAt"]},
+			{"keys": [{"fields": [], "expression": "TRUE"}], "unique": true, "includeDeleted": true, "name": "one_article"}]}`},
+	{"zero values of an index", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}],
+		"indexes": [{"keys": ["name", {"fields": ["name"], "expression": "lower(name)", "desc": false}], "unique": false, "includeDeleted": false, "where": "", "name": "", "ops": "", "method": ""}]}`},
+	{"an index that includes no field", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["name"], "include": []}]}`},
+	{"an index that includes a field twice", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["name"], "include": ["name", "name"]}]}`},
+	{"an index key of a minus sign alone", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["-"]}]}`},
+	{"an index key of two minus signs", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["--name"]}]}`},
+	{"an empty index key", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [""]}]}`},
+	{"a number as an index key", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [1]}]}`},
+	{"an expression key without its fields", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"expression": "lower(name)"}]}]}`},
+	{"an expression key without its expression", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"fields": ["name"]}]}]}`},
+	{"an expression key of an empty expression", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"fields": ["name"], "expression": ""}]}]}`},
+	{"an expression key with another word", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"fields": ["name"], "expression": "lower(name)", "nulls": "first"}]}]}`},
+	{"an expression for a whole index", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["name"], "expression": "lower(name)"}]}`},
 	// The conditions of a check: a field maps to a value or to its tests,
 	// and the groups stand beside the fields.
 	{"checks of a type", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [

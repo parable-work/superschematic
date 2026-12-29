@@ -143,8 +143,8 @@ func checkRichTextField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, base
 		refuse("takes no Validate<T, C>", "a document has rules of its own, and its limits are 32 blocks deep and 20000 nodes; drop Validate")
 	}
 	for _, idx := range td.Indexes {
-		if slices.Contains(idx.Keys, fd.Name) && idx.Unique {
-			refuse("cannot be a key of a unique index", "two documents are compared by no index; drop it from @index(["+strings.Join(idx.Keys, ", ")+"])")
+		if slices.Contains(idx.Reads(), fd.Name) && idx.Unique {
+			refuse("cannot be a key of a unique index", "two documents are compared by no index; drop it from "+indexLabel(idx))
 			break
 		}
 	}

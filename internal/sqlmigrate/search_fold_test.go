@@ -19,7 +19,7 @@ func unfolded(s *ir.Schema) {
 	index.RawSQL = nil
 	for i := range index.Indexes {
 		if index.Indexes[i].Name == "words" {
-			index.Indexes[i].Expression = ir.SearchDocument("")
+			index.Indexes[i].Keys[0].Expression = ir.SearchDocument("")
 		}
 	}
 }

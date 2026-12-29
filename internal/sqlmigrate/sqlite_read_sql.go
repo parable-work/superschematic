@@ -336,9 +336,9 @@ func (def *sqliteTableSQL) clauses(sql string, item []sqlToken, column string, c
 }
 
 // parseSQLiteIndex reads the two parts of a CREATE INDEX statement that
-// PRAGMA index_xinfo does not answer: the key list as written, and the
+// PRAGMA index_xinfo does not answer: each key as written, and the
 // predicate after WHERE, or "".
-func parseSQLiteIndex(sql string) (keys, where string, err error) {
+func parseSQLiteIndex(sql string) (keys []string, where string, err error) {
 	tokens := lexSQLite(sql)
 	on := -1
 	for i, t := range tokens {
@@ -359,9 +359,13 @@ func parseSQLiteIndex(sql string) (keys, where string, err error) {
 		end = closing(tokens, open)
 	}
 	if end < 0 {
-		return "", "", fmt.Errorf("its statement is no CREATE INDEX with a key list: %s", sql)
+		return nil, "", fmt.Errorf("its statement is no CREATE INDEX with a key list: %s", sql)
 	}
-	keys = strings.TrimSpace(sql[tokens[open].end:tokens[end].start])
+	for _, key := range splitTop(tokens[open+1:end], func(t sqlToken) bool { return t.punct(",") }) {
+		if len(key) > 0 {
+			keys = append(keys, sql[key[0].start:key[len(key)-1].end])
+		}
+	}
 	if end+1 < len(tokens) && tokens[end+1].is("WHERE") {
 		where = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(sql[tokens[end+1].end:]), ";"))
 	}

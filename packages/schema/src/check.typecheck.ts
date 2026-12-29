@@ -14,7 +14,7 @@ type Relation<T> = T & { readonly __relation: true };
 
 enum Scope {
   Personal = "personal",
-  Workspace = "workspace",
+  Team = "team",
 }
 
 abstract class Member {
@@ -44,7 +44,7 @@ const unknown: CheckField<Grant> = "approvers";
 const noKey: CheckField<Grant> = "noteId";
 
 // A value is a member of the field's enum, a text, a number or a boolean.
-const member: CheckValue<Grant["scope"]> = Scope.Workspace;
+const member: CheckValue<Grant["scope"]> = Scope.Team;
 const moment: CheckValue<Grant["startsAt"]> = "2026-12-25T09:00:00Z";
 const count: CheckValue<Grant["seats"]> = 3;
 const hidden: CheckValue<Grant["hidden"]> = Scope.Personal;

@@ -31,10 +31,10 @@ func TestReleasedTable(t *testing.T) {
 			{Name: "updatedBy", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"rank"}},
-			{Keys: []string{"heading"}, Unique: true, Name: "heading"},
-			{Keys: []string{"recipe", "rank"}},
-			{Keys: []string{"scratch"}},
+			{Keys: ir.IndexKeys("rank")},
+			{Keys: ir.IndexKeys("heading"), Unique: true, Name: "heading"},
+			{Keys: ir.IndexKeys("recipe", "rank")},
+			{Keys: ir.IndexKeys("scratch")},
 		},
 	}
 	schema.Types["Step"] = &ir.TypeDef{
@@ -85,9 +85,9 @@ func TestReleasedTable(t *testing.T) {
 		t.Error("the released copy keeps a conflict unit, or cleared the member's")
 	}
 	wantIndexes := []ir.IndexDef{
-		{Keys: []string{"recipe", "entityKey"}, Unique: true, Name: "root_entity"},
-		{Keys: []string{"rank"}},
-		{Keys: []string{"heading"}, Unique: true, Name: "heading"},
+		{Keys: ir.IndexKeys("recipe", "entityKey"), Unique: true, Name: "root_entity"},
+		{Keys: ir.IndexKeys("rank")},
+		{Keys: ir.IndexKeys("heading"), Unique: true, Name: "heading"},
 	}
 	if !reflect.DeepEqual(released.Indexes, wantIndexes) {
 		t.Fatalf("PartReleased has indexes %+v, want %+v", released.Indexes, wantIndexes)

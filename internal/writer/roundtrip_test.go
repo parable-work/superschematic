@@ -87,6 +87,8 @@ var corpus = []roundtripFixture{
 	// The Mergeable trait (D147): every format writes it, the data forms
 	// as the type's mergeable member.
 	{name: "fixture-merge-db", dir: tsFixtures + "/fixture-merge-db", native: FormatTS},
+	{name: "fixture-index-keys-db", dir: tsFixtures + "/fixture-index-keys-db", native: FormatTS},
+	{name: "fixture-index-include-db", dir: tsFixtures + "/fixture-index-include-db", native: FormatTS},
 	// The user model's traits (D50): every format writes User and
 	// UserRole, and the JSON-native schema's tables share the traits'
 	// names, so the TypeScript leg imports them under an alias.
@@ -283,7 +285,7 @@ func TestTSWriterRoundTripsProjectionOptions(t *testing.T) {
 		}
 	}
 	pref := schema.Types["Preference"]
-	pref.Indexes = append(pref.Indexes, ir.IndexDef{Keys: []string{"account", "slotKey"}, Name: "one_slot", Unique: true, NullsNotDistinct: true})
+	pref.Indexes = append(pref.Indexes, ir.IndexDef{Keys: ir.IndexKeys("account", "slotKey"), Name: "one_slot", Unique: true, NullsNotDistinct: true})
 	// The TS writer has no form for a default on Generic.Int64; the fixture's
 	// revision default is not what this test is about.
 	for _, fd := range pref.Fields {

@@ -756,8 +756,9 @@ export interface ImportsDef {
 export interface IndexDef {
   concurrently?: boolean;
   efConstruction?: number;
-  expression?: string;
-  keys: string[];
+  include?: string[];
+  includeDeleted?: boolean;
+  keys: IndexKey[];
   lists?: number;
   m?: number;
   method?: string;
@@ -767,6 +768,22 @@ export interface IndexDef {
   unique?: boolean;
   where?: string;
 }
+
+/**
+ * A key of an index that is an expression over the table's columns.
+ */
+export interface IndexExpression {
+  desc?: boolean;
+  expression: string;
+  fields: string[];
+  ops?: string;
+}
+
+/**
+ * A key of an index: a field's name, after a minus sign for descending order,
+ * or an expression over the table's columns.
+ */
+export type IndexKey = string | IndexExpression;
 
 export interface InvitationOperationsConfig {
   path?: string;

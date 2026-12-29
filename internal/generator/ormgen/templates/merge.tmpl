@@ -99,6 +99,11 @@ type mergeStep struct {
 	// the merged rows' own (sqlutil.MergeStep.Reach).
 	reachType string
 	reachRows string
+	{{- if .MergesReachInto }}
+	// reachInto reports that reachRows takes the key of the row that stays
+	// as $2: the step removes deleted rows that reference it.
+	reachInto bool
+	{{- end }}
 	{{- end }}
 	{{- if .HasMergeSearchWakes }}
 	searchQueue string
@@ -136,6 +141,9 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 		{{- if and $.HeldByAccess .Reach }}
 		reachType: {{ printf "%q" .Reach.Type }},
 		reachRows: {{ goRawString .Reach.Rows }},
+		{{- if .Reach.Into }}
+		reachInto: true,
+		{{- end }}
 		{{- end }}
 		{{- if $sq := $.SearchQueueOf .Source }}
 		searchQueue: {{ printf "%q" $sq }},
@@ -233,7 +241,14 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 				continue
 			}
 			args := []any{fromKey}
+			{{- if $.MergesReachInto }}
+			if step.reachInto {
+				args = append(args, intoKey)
+			}
+			paramNum := len(args)
+			{{- else }}
 			paramNum := 1
+			{{- end }}
 			conditions := accessConditions(ctx, step.reachType, &args, &paramNum, true)
 			if len(conditions) == 0 {
 				continue

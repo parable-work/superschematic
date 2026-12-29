@@ -171,6 +171,10 @@ func generateDefinition(reg *registry.Registry, profiled bool) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := replaceIndexKeyDef(defs); err != nil {
+		return nil, err
+	}
+
 	// After every pass that reads a definition's properties, and before
 	// the single-definition forms copy them.
 	if profiled {
@@ -332,6 +336,37 @@ func replaceCheckDefs(defs map[string]any) error {
 	}
 	for _, name := range []string{"in", "notIn"} {
 		props[name] = map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": map[string]any{"oneOf": value}, "default": []any{}}
+	}
+	return nil
+}
+
+// replaceIndexKeyDef writes the $defs of an index's key, which is a field's
+// name, after a minus sign in descending order, or an expression's object
+// (ir.IndexKey). The reflector sees the Go struct, which its own JSON does
+// not look like.
+func replaceIndexKeyDef(defs map[string]any) error {
+	if _, ok := defs["IndexKey"]; !ok {
+		return fmt.Errorf("the reflected schema has no $defs/IndexKey")
+	}
+	defs["IndexKey"] = map[string]any{
+		"oneOf": []any{
+			map[string]any{"type": "string", "pattern": "^-?[^-]"},
+			map[string]any{"$ref": "#/$defs/IndexExpression"},
+		},
+		"description": "A key of an index: a field's name, after a minus sign for descending order, or an expression over the table's columns.",
+	}
+	defs["IndexExpression"] = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"fields", "expression"},
+		"properties": map[string]any{
+			"fields": map[string]any{
+				"type": "array", "uniqueItems": true, "items": map[string]any{"type": "string"},
+				"description": "The fields whose columns the expression reads, each once; none for one that reads none.",
+			},
+			"expression": map[string]any{"type": "string", "minLength": 1, "description": "The SQL expression whose value the key is, over the table's column names."},
+			"ops":        map[string]any{"type": "string", "minLength": 1, "description": "The operator class of this key alone."},
+			"desc":       map[string]any{"type": "boolean", "default": false, "description": "Orders the key from its highest value to its lowest."},
+		},
+		"description": "A key of an index that is an expression over the table's columns.",
 	}
 	return nil
 }

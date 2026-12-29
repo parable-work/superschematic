@@ -47,7 +47,7 @@ describe.skipIf(!available)('a row that breaks a @check', () => {
     await db?.drop();
   });
 
-  const grant = (approverId: string) => ({ scope: 'workspace', requesterId: ada, approverId, createdFor }) as never;
+  const grant = (approverId: string) => ({ scope: 'team', requesterId: ada, approverId, createdFor }) as never;
 
   test('a create that breaks a check names it', async () => {
     const refused = await thrown(orm.grant.createOne(grant(ada)));
@@ -64,7 +64,7 @@ describe.skipIf(!available)('a row that breaks a @check', () => {
   test('a raw statement and a transaction name it too', async () => {
     const held = await orm.grant.createOne(grant(ben));
     const text = 'UPDATE "grant" SET approver_id = requester_id WHERE scope = $1';
-    expect(await thrown(orm.query(onSQLite ? sqliteText(text) : text, ['workspace']))).toMatchObject(second);
+    expect(await thrown(orm.query(onSQLite ? sqliteText(text) : text, ['team']))).toMatchObject(second);
     expect(await thrown(orm.transaction(tx => tx.grant.updateOne(held.id, { approverId: ada } as never)))).toMatchObject(second);
     expect((await orm.grant.getOne(held.id))?.approverId as unknown).toBe(ben);
   });

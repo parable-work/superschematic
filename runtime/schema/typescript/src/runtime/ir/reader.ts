@@ -219,7 +219,9 @@ function parseIRIndexes(raw: unknown): IndexDef[] {
       continue;
     }
     indexes.push({
-      keys: asStringArray(indexRaw.keys),
+      keys: Array.isArray(indexRaw.keys)
+        ? indexRaw.keys.filter((key): key is IndexDef['keys'][number] => typeof key === 'string' || isObject(key))
+        : [],
       unique: asBoolean(indexRaw.unique),
     });
   }

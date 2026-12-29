@@ -15,7 +15,7 @@ func TestSeedRowsKeyOfRelations(t *testing.T) {
 			{Name: "code", TypeRef: TypeRef{Name: "string"}, Required: true},
 		},
 		Indexes: []IndexDef{
-			{Keys: []string{"region", "code"}, Unique: true, Name: "region_code"},
+			{Keys: IndexKeys("region", "code"), Unique: true, Name: "region_code"},
 		},
 	}
 

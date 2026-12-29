@@ -835,6 +835,14 @@ fn targeted_behavior_reads_answer_as_development_mode() {
 }
 
 #[test]
+fn a_unique_index_of_every_key_is_enforced() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::parity::unique_indexes_of_every_key(&opener(file("unique-keys")), &binaries);
+}
+
+#[test]
 fn partial_unique_indexes_and_audit_actors_are_enforced_and_stamped() {
     let Some(binaries) = binaries() else {
         return skipped();

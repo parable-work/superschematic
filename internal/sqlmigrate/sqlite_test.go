@@ -89,14 +89,14 @@ func refusedSchemas(t *testing.T) []struct {
 			"OrderSummary is a projection (report.order_summary), which the sqlite dialect does not support"},
 		{"GIN index", shop(func(s *ir.Schema) {
 			addField(s, "Order", &ir.FieldDef{Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsArray: true}})
-			typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, ir.IndexDef{Keys: []string{"tags"}})
+			typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, ir.IndexDef{Keys: ir.IndexKeys("tags")})
 		}), "the index idx_order_tags of Order is a GIN index, which the sqlite dialect does not support"},
 		{"nullsNotDistinct", shop(func(s *ir.Schema) {
-			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: []string{"id"}, Name: "one", Unique: true, NullsNotDistinct: true}}
+			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("id"), Name: "one", Unique: true, NullsNotDistinct: true}}
 		}), "the index uq_label_one of Label makes nulls collide (nullsNotDistinct), which the sqlite dialect does not support"},
 		{"GIST index", shop(func(s *ir.Schema) {
 			addField(s, "Label", &ir.FieldDef{Name: "path", TypeRef: scalar(s, "LTREE")})
-			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: []string{"path"}}}
+			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("path")}}
 		}), "the index idx_label_path of Label is a GIST index, which the sqlite dialect does not support"},
 		{"a check of decimals", shop(func(s *ir.Schema) {
 			s.Scalars[ir.DecimalScalarName] = &ir.ScalarDef{Name: ir.DecimalScalarName, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
@@ -131,7 +131,7 @@ func TestSQLiteHoldsVectorsAsJSONText(t *testing.T) {
 		addField(s, "Label", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Required: true, ValueRules: rules})
 		addField(s, "Label", &ir.FieldDef{Name: "half", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Halfvec: true, ValueRules: rules})
 		addField(s, "Label", &ir.FieldDef{Name: "sections", TypeRef: ir.TypeRef{Name: ir.VectorScalarName, IsArray: true}, ValueRules: rules})
-		typeNamed(s, "Label").Indexes = append(typeNamed(s, "Label").Indexes, ir.IndexDef{Keys: []string{"embedding"}, Method: "hnsw", Ops: "vector_cosine_ops"})
+		typeNamed(s, "Label").Indexes = append(typeNamed(s, "Label").Indexes, ir.IndexDef{Keys: ir.IndexKeys("embedding"), Method: "hnsw", Ops: "vector_cosine_ops"})
 	}))
 	model, err := BuildModel(s, sqlgen.Options{SchemaName: "shop-db"}, SQLite)
 	if err != nil {

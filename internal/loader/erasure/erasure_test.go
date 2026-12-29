@@ -129,7 +129,7 @@ func TestExpandFillsPipelineTablesAndIndexes(t *testing.T) {
 	leases := s.Types["ServingWriteLease"]
 	foundLeaseIdx := false
 	for _, idx := range leases.Indexes {
-		if idx.Name == "root_expiry" && slices.Equal(idx.Keys, []string{"rootType", "rootId", "expiresAt"}) {
+		if idx.Name == "root_expiry" && idx.OverFields("rootType", "rootId", "expiresAt") {
 			foundLeaseIdx = true
 		}
 	}

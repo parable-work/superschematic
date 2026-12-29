@@ -84,7 +84,7 @@ var sqliteOnlyCases = []planCase{
 		fieldNamed(s, "Order", "placedAt").Required = false
 		addField(s, "Order", &ir.FieldDef{Name: "shippedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true, Default: nowDefault()})
 		addField(s, "Order", &ir.FieldDef{Name: "discount", TypeRef: int64Ref})
-		typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, ir.IndexDef{Keys: []string{"reference"}})
+		typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, ir.IndexDef{Keys: ir.IndexKeys("reference")})
 		fieldNamed(s, "Order", "note").Required = true
 		dropField(s, "Order", "code")
 	}},
@@ -405,7 +405,7 @@ func sqliteTypesSchema() *ir.Schema {
 func sqliteModelFixtures(t *testing.T) map[string]*ir.Schema {
 	t.Helper()
 	fixtures := map[string]*ir.Schema{"types-db": sqliteTypesSchema()}
-	for _, name := range []string{"fixture-list-defaults-db", "fixture-nested-arrays-db", "fixture-user-model-db", "fixture-queue-db", "fixture-ddl-db", "fixture-state-machine-db", "fixture-fenced-db", "fixture-access-db", "fixture-references-db", "fixture-search-db", "fixture-notifications-db", "fixture-parties-db", "fixture-agent-runs-db", "fixture-variant-field-db", "fixture-vectors-db", "fixture-share-db", "fixture-share-plain-db", richDeriveFixture} {
+	for _, name := range []string{"fixture-list-defaults-db", "fixture-nested-arrays-db", "fixture-user-model-db", "fixture-queue-db", "fixture-ddl-db", "fixture-index-keys-db", "fixture-state-machine-db", "fixture-fenced-db", "fixture-access-db", "fixture-references-db", "fixture-search-db", "fixture-notifications-db", "fixture-parties-db", "fixture-agent-runs-db", "fixture-variant-field-db", "fixture-vectors-db", "fixture-share-db", "fixture-share-plain-db", richDeriveFixture} {
 		fixtures[name] = planCase{base: sqlgenFixtures + "/" + name}.load(t, nil)
 	}
 	fixtures["shop-db"] = planCase{}.load(t, sqliteShop)

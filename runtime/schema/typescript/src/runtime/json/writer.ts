@@ -379,7 +379,7 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (typeDef.indexes.length > 0) {
       typeOut['x-indexes'] = typeDef.indexes.map(index => ({
-        keys: [...index.keys],
+        keys: [...index.keys] as unknown as JsonValue,
         unique: index.unique,
       }));
     }
@@ -418,7 +418,7 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (inputDef.indexes.length > 0) {
       inputOut['x-indexes'] = inputDef.indexes.map(index => ({
-        keys: [...index.keys],
+        keys: [...index.keys] as unknown as JsonValue,
         unique: index.unique,
       }));
     }

@@ -16,7 +16,7 @@ import (
 // a soft-deletable table's live rows, so that Postgres infers the index.
 func TestUpsertConflictTargetsInferTheirIndexes(t *testing.T) {
 	checked := map[string]bool{}
-	for _, fixture := range []string{"fixture-ddl-db", "fixture-ledger-db", "fixture-db", "fixture-user-model-db"} {
+	for _, fixture := range []string{"fixture-ddl-db", "fixture-ledger-db", "fixture-db", "fixture-user-model-db", "fixture-index-keys-db"} {
 		schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture))
 		if err != nil {
 			t.Fatalf("load %s: %v", fixture, err)
@@ -44,7 +44,7 @@ func TestUpsertConflictTargetsInferTheirIndexes(t *testing.T) {
 				}
 			}
 			for _, decl := range td.Indexes {
-				name := strings.Join(decl.Keys, ",")
+				name := strings.Join(decl.Reads(), ",")
 				if !decl.Unique || full[name] {
 					continue // a key a full unique constraint holds first
 				}
@@ -60,10 +60,11 @@ func TestUpsertConflictTargetsInferTheirIndexes(t *testing.T) {
 				if key == nil {
 					t.Fatalf("%s: %s has no unique key %s", fixture, model.Type, name)
 				}
-				want := "(" + strings.Join(idx.Columns, ", ") + ")"
-				if idx.Expression != "" {
-					want = "((" + idx.Expression + "))"
+				var elements []string
+				for _, key := range idx.KeyList() {
+					elements = append(elements, sqlutil.IndexElement(key.Column, key.Expression, "", false, false))
 				}
+				want := "(" + strings.Join(elements, ", ") + ")"
 				if idx.Where != "" {
 					want += " WHERE " + idx.Where
 				}
@@ -74,8 +75,9 @@ func TestUpsertConflictTargetsInferTheirIndexes(t *testing.T) {
 			}
 		}
 	}
-	// An expression, a where, and the live rows of a soft-deletable table.
-	for _, want := range []string{"fixture-ddl-db: uq_category_label_lower", "fixture-ddl-db: uq_line_item_external", "fixture-ledger-db: uq_entry_external"} {
+	// An expression, alone, beside a column and over none, a where, the live
+	// rows of a soft-deletable table and all of them.
+	for _, want := range []string{"fixture-ddl-db: uq_category_label_lower", "fixture-index-keys-db: uq_article_space_title", "fixture-index-keys-db: idx_import_request_space_token", "fixture-index-keys-db: uq_import_run_one_open", "fixture-index-keys-db: uq_keyword_word_kind", "fixture-ddl-db: uq_line_item_external", "fixture-ledger-db: uq_entry_external"} {
 		if !checked[want] {
 			t.Errorf("checked %v, not %s", checked, want)
 		}

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	ir "github.com/parable-work/superschematic/ir"
 )
 
 // sqliteDialect plans for SQLite. Its ALTER TABLE renames a table or a
@@ -321,15 +320,7 @@ func sqliteIndexSQL(table string, idx *Index) string {
 	if idx.Unique {
 		s += "UNIQUE "
 	}
-	elements := qsList(idx.Columns)
-	if idx.Expression != "" {
-		if idx.LeadTenant {
-			elements = qs(ir.TenantIDColumn) + ", (" + idx.Expression + ")"
-		} else {
-			elements = "(" + idx.Expression + ")"
-		}
-	}
-	s += "INDEX " + qs(idx.Name) + " ON " + qs(table) + " (" + elements + ")"
+	s += "INDEX " + qs(idx.Name) + " ON " + qs(table) + " (" + idx.keysSQL(qs) + ")"
 	if idx.Where != "" {
 		s += " WHERE " + idx.Where
 	}

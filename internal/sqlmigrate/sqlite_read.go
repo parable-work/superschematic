@@ -187,12 +187,11 @@ func DiffDatabase(db *Database, to *Model, opts Options) (*Plan, error) {
 const (
 	DropTrigger      = "trigger"
 	DropView         = "view"
-	DropIndex        = "index"
 	DropVirtualTable = "virtual-table"
 )
 
 // DropKinds lists the kinds a Drop names.
-var DropKinds = []string{DropTrigger, DropView, DropIndex, DropVirtualTable}
+var DropKinds = []string{DropTrigger, DropView, DropVirtualTable}
 
 // Drop names an object of a file for the plan to drop (--drop
 // <kind>:<name>).
@@ -216,13 +215,13 @@ func ParseDrop(value string) (Drop, error) {
 type databaseObject struct {
 	// kind is the Drop kind that names it.
 	kind, name string
-	// table is the table or view a trigger is on, or an index's table.
+	// table is the table or view a trigger is on.
 	table string
 }
 
 func (o databaseObject) String() string {
 	switch o.kind {
-	case DropTrigger, DropIndex:
+	case DropTrigger:
 		return o.kind + " " + o.name + " on " + o.table
 	case DropVirtualTable:
 		return "virtual table " + o.name
@@ -242,11 +241,6 @@ func (o databaseObject) step() *Step {
 		step.Statements = []string{"DROP TRIGGER " + qs(o.name)}
 		gone = fmt.Sprintf("Dropping trigger %s of %s removes it for good", o.name, o.table)
 		relies = fmt.Sprintf("rely on trigger %s of %s", o.name, o.table)
-	case DropIndex:
-		step.Op, step.Subject = string(opDropIndex), indexSubject(o.table, o.name)
-		step.Statements = []string{"DROP INDEX " + qs(o.name)}
-		gone = fmt.Sprintf("Dropping index %s of %s removes it for good, with what it keeps unique", o.name, o.table)
-		relies = fmt.Sprintf("rely on index %s of %s", o.name, o.table)
 	case DropView:
 		step.Op, step.Subject = string(opDropView), "view/"+o.name
 		step.Statements = []string{"DROP VIEW " + qs(o.name)}
@@ -629,12 +623,10 @@ func (r *databaseReader) table(t *InspectedTable) (*Table, error) {
 			unmodeled = append(unmodeled, r.inlineUnique(table, peer, ix))
 		case r.rawSQLMakes(objectIndex, ix.Name):
 		default:
-			index, ok, err := r.index(t, ix, collation)
+			index, err := r.index(t, ix, collation)
 			switch {
 			case err != nil:
 				return nil, fmt.Errorf("index %s: %w", ix.Name, err)
-			case !ok:
-				r.unmodeled = append(r.unmodeled, databaseObject{kind: DropIndex, name: ix.Name, table: t.Name})
 			case r.isConstraint(t, peer, index):
 				table.Uniques = append(table.Uniques, &Constraint{Name: index.Name, Columns: index.Columns})
 			default:
@@ -678,7 +670,7 @@ func (r *databaseReader) inlineUnique(table, peer *Table, ix InspectedIndex) str
 			}
 		}
 		for _, idx := range peer.Indexes {
-			if idx.Unique && idx.Where == "" && idx.Expression == "" && strings.Join(idx.Columns, ",") == want {
+			if idx.Unique && idx.Where == "" && idx.overColumns() && strings.Join(idx.Columns, ",") == want {
 				table.Indexes = append(table.Indexes, &Index{Name: ix.Name, Columns: columns, Method: "BTREE", Unique: true})
 				break
 			}
@@ -688,57 +680,75 @@ func (r *databaseReader) inlineUnique(table, peer *Table, ix InspectedIndex) str
 }
 
 // index reads an index CREATE INDEX made. PRAGMA index_xinfo gives its
-// keys. An index all of whose keys are columns in their columns' own
-// collations is over those columns; a descending key reads as the column,
-// since the index holds the same rows and keeps the same values unique. An
-// index of one key that is anything else is an expression index over that
-// key as its statement writes it, without the parentheses create.sql
-// writes around an expression. An index of several keys, one of them an
-// expression or in another collation, is none the model has a form of:
-// ok is false, and the index is dropped by name or not at all. A partial
-// index's predicate is in its statement alone.
-func (r *databaseReader) index(t *InspectedTable, ix InspectedIndex, collation map[string]string) (index *Index, ok bool, err error) {
-	index = &Index{Name: ix.Name, Columns: []string{}, Method: "BTREE", Unique: ix.Unique}
-	plain := true
-	for _, key := range ix.Keys {
-		if key.Column == "" || !strings.EqualFold(key.Collation, collation[key.Column]) {
-			plain = false
-		}
-		index.Columns = append(index.Columns, key.Column)
+// keys: each a column in its column's own collation, or anything else, which
+// is an expression as the index's statement writes it, without the
+// parentheses create.sql writes around one. A partial index's predicate is
+// in its statement alone. A descending key reads as its column when the
+// schema's index has the same keys and none that descends, since the two
+// hold the same rows and keep the same values unique.
+func (r *databaseReader) index(t *InspectedTable, ix InspectedIndex, collation map[string]string) (*Index, error) {
+	index := &Index{Name: ix.Name, Columns: []string{}, Method: "BTREE", Unique: ix.Unique}
+	ofColumn := func(key InspectedIndexKey) bool {
+		return key.Column != "" && strings.EqualFold(key.Collation, collation[key.Column])
 	}
-	if !plain && len(ix.Keys) != 1 {
-		return nil, false, nil
-	}
-	if !plain || ix.Partial {
-		keys, where, err := parseSQLiteIndex(ix.SQL)
-		if err != nil {
-			return nil, false, err
+	var texts []string
+	if ix.Partial || slices.ContainsFunc(ix.Keys, func(key InspectedIndexKey) bool { return !ofColumn(key) }) {
+		var err error
+		if texts, index.Where, err = parseSQLiteIndex(ix.SQL); err != nil {
+			return nil, err
 		}
-		index.Where = where
-		if !plain {
-			index.Expression, index.Columns = keyExpression(keys), []string{}
-			seen := map[string]bool{}
-			for _, tok := range lexSQLite(index.Expression) {
-				if tok.kind != sqlWord && tok.kind != sqlName {
-					continue
-				}
-				for _, c := range t.Columns {
-					if strings.EqualFold(c.Name, tok.value) && !seen[c.Name] {
-						seen[c.Name] = true
-						index.Columns = append(index.Columns, c.Name)
-					}
-				}
+		if len(texts) != len(ix.Keys) {
+			return nil, fmt.Errorf("its statement has %d keys, and the index %d: %s", len(texts), len(ix.Keys), ix.SQL)
+		}
+	}
+	keys := make([]IndexKey, len(ix.Keys))
+	read := func(column string) {
+		if !slices.Contains(index.Columns, column) {
+			index.Columns = append(index.Columns, column)
+		}
+	}
+	more := false
+	for i, key := range ix.Keys {
+		keys[i].Desc = key.Descending
+		if ofColumn(key) {
+			keys[i].Column = key.Column
+			read(key.Column)
+		} else {
+			keys[i].Expression = keyExpression(texts[i])
+			for _, column := range namedIn(t, keys[i].Expression) {
+				read(column)
+			}
+		}
+		more = more || key.Descending || keys[i].Expression != ""
+	}
+	if more {
+		index.setKeys(keys)
+	}
+	if peer := r.peerIndex(t.Name, index); peer != nil {
+		name := index.Name
+		index = peer.renamed(func(columns []string) []string { return r.fileColumnNames(t.Name, columns) })
+		index.Name = name
+	}
+	return index, nil
+}
+
+// namedIn are the columns of t that expression names, each once.
+func namedIn(t *InspectedTable, expression string) []string {
+	var out []string
+	for _, tok := range lexSQLite(expression) {
+		if tok.kind != sqlWord && tok.kind != sqlName {
+			continue
+		}
+		for _, c := range t.Columns {
+			if strings.EqualFold(c.Name, tok.value) && !slices.Contains(out, c.Name) {
+				out = append(out, c.Name)
 			}
 		}
 	}
-	if peer := r.peerIndex(t.Name, index); peer != nil {
-		index.Where, index.Expression, index.InTransaction = peer.Where, peer.Expression, peer.InTransaction
-		index.Columns = r.fileColumnNames(t.Name, peer.Columns)
-	}
-	return index, true, nil
+	return out
 }
 
-// keyExpression is the expression of an index's one key, as its statement
+// keyExpression is the expression of one key of an index, as its statement
 // writes the key: without a trailing ASC or DESC, and without the one pair
 // of parentheses around all of it that create.sql writes an expression in.
 func keyExpression(key string) string {
@@ -763,12 +773,13 @@ func (r *databaseReader) peerIndex(table string, index *Index) *Index {
 	if peer == nil {
 		return nil
 	}
+	renamed := index.renamed(func(columns []string) []string { return r.peerColumnNames(table, columns) })
 	var found *Index
 	for _, idx := range peer.Indexes {
-		same := idx.Unique == index.Unique && sameSQL(idx.Where, index.Where) && sameSQL(idx.Expression, index.Expression)
-		if same && index.Expression == "" {
-			same = strings.Join(idx.Columns, ",") == strings.Join(r.peerColumnNames(table, index.Columns), ",")
-		}
+		same := idx.Unique == index.Unique && sameSQL(idx.Where, index.Where) &&
+			slices.EqualFunc(idx.keyList(), renamed.keyList(), func(a, b IndexKey) bool {
+				return a.Column == b.Column && sameSQL(a.Expression, b.Expression) && a.Desc == b.Desc
+			})
 		if same && (found == nil || idx.Name == index.Name) {
 			found = idx
 		}
@@ -782,7 +793,7 @@ func (r *databaseReader) peerIndex(table string, index *Index) *Index {
 // constraint over the same columns, and either it has the index's name or
 // no index of the schema's table has.
 func (r *databaseReader) isConstraint(t *InspectedTable, peer *Table, index *Index) bool {
-	if peer == nil || !index.Unique || index.Where != "" || index.Expression != "" {
+	if peer == nil || !index.Unique || index.Where != "" || !index.overColumns() {
 		return false
 	}
 	want := strings.Join(r.peerColumnNames(t.Name, index.Columns), ",")
@@ -1170,13 +1181,13 @@ func (r *databaseReader) sameNames(m *Model) []error {
 
 // dropSteps checks the drops against the objects of the file the model
 // has no form of, and returns the steps that drop them: triggers, then
-// views, then indexes, then virtual tables, each by name. Every such object must be
+// views, then virtual tables, each by name. Every such object must be
 // named, since a plan that left one would leave the file holding what no
 // model records; and a drop must name one, since the plan itself decides
 // what becomes of everything else.
 func (r *databaseReader) dropSteps(drops []Drop) ([]*Step, error) {
 	unmodeled := r.unmodeled
-	order := map[string]int{DropTrigger: 0, DropView: 1, DropIndex: 2, DropVirtualTable: 3}
+	order := map[string]int{DropTrigger: 0, DropView: 1, DropVirtualTable: 2}
 	sort.SliceStable(unmodeled, func(i, j int) bool {
 		a, b := unmodeled[i], unmodeled[j]
 		if a.kind != b.kind {
@@ -1202,7 +1213,7 @@ func (r *databaseReader) dropSteps(drops []Drop) ([]*Step, error) {
 		if found {
 			continue
 		}
-		kind := map[string]string{DropTrigger: objectTrigger, DropView: objectView, DropIndex: objectIndex, DropVirtualTable: objectVirtualTable}[drop.Kind]
+		kind := map[string]string{DropTrigger: objectTrigger, DropView: objectView, DropVirtualTable: objectVirtualTable}[drop.Kind]
 		if _, held := r.holds[kind][strings.ToLower(drop.Name)]; held {
 			errs = append(errs, fmt.Errorf("sqlmigrate: --drop %s: the %s is the schema's own, and the plan decides what becomes of it", drop, kind))
 			continue

@@ -774,6 +774,12 @@ func (c ColumnModel) IsArray() bool {
 	return c.Def != nil && c.Def.TypeRef.IsArray
 }
 
+// IgnoresCase reports whether the column compares texts without their case:
+// a CITEXT column, which is NOCASE on SQLite.
+func (c ColumnModel) IgnoresCase() bool {
+	return sqlTypeBase(c.SQLType()) == "CITEXT"
+}
+
 // IsIDList reports whether the column holds a list of ids: a list of a
 // UUID-like scalar in a native array, which a row rule may name and holds
 // the caller in where the list holds its id (#735).
@@ -803,9 +809,14 @@ type UniqueKey struct {
 	Conflict string
 	Keep     string
 
-	// Expression is a unique @index over an expression, whose rows an
-	// upsert cannot match to its inputs by their columns (D89).
+	// Expression is a unique @index with an expression among its keys, whose
+	// rows an upsert cannot match to its inputs by their columns (D89).
 	Expression bool
+	// Several is a key of an expression and more: fields, or another
+	// expression. Its statements over a batch are ExpressionSQL, ExprEval and
+	// ExprRows, which Held does not hold, as it does those of a key over one
+	// expression.
+	Several bool
 	// Rows reads the rows that hold the keys of the tuples %s, each of the
 	// key's columns in order, among the rows the key's index holds: the
 	// rows an upsert left as they were, which RETURNING leaves out: one
@@ -813,9 +824,9 @@ type UniqueKey struct {
 	// for an expression key.
 	Rows string
 	// Held reads the row that holds an expression key's value of one
-	// input, among the rows the key's index holds: the expression over the
-	// input's values of the key's columns, $1 on in their order, each cast
-	// to its column's type, as the index evaluates it over the row's. It
+	// input, among the rows the key's index holds: the index's keys over the
+	// input's values of the columns they read, $1 on in their order, each
+	// cast to its column's type, as the index evaluates them over the row's. It
 	// is the row an upsert that sets no field leaves as it was and reads
 	// back (D105). Empty for a key over columns, whose Rows reads it.
 	Held string
@@ -832,12 +843,13 @@ type UniqueKey struct {
 	// ExpressionSQL is the unique @index's SQL expression (e.g. "lower(label)"),
 	// or "" for a key over columns. An expression-key UpsertMany returns
 	// CAST((ExpressionSQL) AS TEXT) beside UpsertInserted so returned rows
-	// match inputs by evaluated key.
+	// match inputs by evaluated key. Of a key of several parts it is a text
+	// that holds each, and null when one of them is.
 	ExpressionSQL string
 	// ColumnTypes are the Postgres SQL types of Columns, in order, used to
 	// cast parameters in batched VALUES tuples for expression-key lookups.
 	ColumnTypes []string
-	// ExprEval evaluates the index expression over a batch of VALUES tuples %s,
+	// ExprEval evaluates ExpressionSQL over a batch of VALUES tuples %s,
 	// each "(ord, CAST($i AS T1), ...)", returning (_ss_ord, _upsert_key).
 	// Empty for a key over columns.
 	ExprEval string
@@ -846,18 +858,44 @@ type UniqueKey struct {
 	// table's columns followed by _ss_ord. Empty for a key over columns.
 	ExprRows string
 
-	// SQLiteExprEval and SQLiteExprRows are ExprEval and ExprRows on SQLite,
-	// where %s holds "(ord, ?i, ...)" tuples without Postgres casts.
-	SQLiteExprEval string
-	SQLiteExprRows string
+	// SQLiteExpressionSQL, SQLiteExprEval and SQLiteExprRows are
+	// ExpressionSQL, ExprEval and ExprRows on SQLite, where %s holds
+	// "(ord, ?i, ...)" tuples without Postgres casts.
+	SQLiteExpressionSQL string
+	SQLiteExprEval      string
+	SQLiteExprRows      string
 }
 
-// SQLite is the key as a repository on SQLite reads it: Rows, Held, ExprEval
-// and ExprRows are their SQLite forms.
+// SQLite is the key as a repository on SQLite reads it: Rows, Held,
+// ExpressionSQL, ExprEval and ExprRows are their SQLite forms.
 func (k UniqueKey) SQLite() UniqueKey {
 	k.Rows, k.Held = k.SQLiteRows, k.SQLiteHeld
-	k.ExprEval, k.ExprRows = k.SQLiteExprEval, k.SQLiteExprRows
+	k.ExpressionSQL, k.ExprEval, k.ExprRows = k.SQLiteExpressionSQL, k.SQLiteExprEval, k.SQLiteExprRows
+	k.ColumnTypes = nil
 	return k
+}
+
+// UniqueKeyBatch is what an upsert of many rows asks about a batch of them on
+// a key of several parts (UniqueKey.Several), whose parts no runtime could
+// take from Held: ExpressionSQL, ExprEval and ExprRows, and the types its
+// tuples cast each value to, none on SQLite.
+type UniqueKeyBatch struct {
+	Key   string   `json:"key"`
+	Eval  string   `json:"eval"`
+	Rows  string   `json:"rows"`
+	Types []string `json:"types,omitempty"`
+}
+
+// Batch is the key's batch, nil for a key over columns or one expression.
+func (k UniqueKey) Batch() *UniqueKeyBatch {
+	if !k.Several {
+		return nil
+	}
+	batch := &UniqueKeyBatch{Key: k.ExpressionSQL, Eval: k.ExprEval, Rows: k.ExprRows}
+	if tenant := len(k.ColumnTypes) - len(k.Fields); tenant >= 0 {
+		batch.Types = k.ColumnTypes[tenant:]
+	}
+	return batch
 }
 
 // Reference is a to-one relation of another table, Source, through its
@@ -1640,39 +1678,11 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 		key.Rows = "SELECT " + table.columnList() + " FROM " + table.Quoted + " WHERE " + key.Conflict + " IN (%s)"
 		key.SQLiteRows = "SELECT " + table.columnList() + " FROM " + table.Quoted + " WHERE " + key.Conflict + " IN (VALUES %s)"
 		if idx != nil {
-			if idx.Expression != "" {
-				if table.TenantScoped {
-					key.Conflict = "(" + QuoteIdentifier(ir.TenantIDColumn) + ", (" + idx.Expression + "))"
-				} else {
-					key.Conflict = "((" + idx.Expression + "))"
-				}
-				key.Expression, key.Rows, key.SQLiteRows = true, "", ""
-				key.ExpressionSQL = idx.Expression
-				// The expression reads the key's columns (ir.IndexDef), so
-				// over a row of the input's values under the table's name
-				// and theirs it is the input's value of the key.
-				key.Held = "SELECT " + table.columnList() + " FROM " + table.Quoted +
-					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (VALUES (" + strings.Join(casts, ", ") + ")) AS " + table.Quoted + " (" + strings.Join(exprQuoted, ", ") + "))"
-				key.SQLiteHeld = "SELECT " + table.columnList() + " FROM " + table.Quoted +
-					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (SELECT " + strings.Join(named, ", ") + ") AS " + table.Quoted + ")"
-
-				// Batched expression evaluation and lookup by ordinality for
-				// UpsertMany on an expression key (D105).
-				pgAliasCols := "_ss_ord, " + strings.Join(exprQuoted, ", ")
-				key.ExprEval = "SELECT _ss_ord, CAST((" + idx.Expression + ") AS TEXT) AS _upsert_key FROM (VALUES %s) AS " + table.Quoted + " (" + pgAliasCols + ")"
-				key.ExprRows = "WITH _ss_eval AS (SELECT _ss_ord, (" + idx.Expression + ") AS _ss_key FROM (VALUES %s) AS " + table.Quoted + " (" + pgAliasCols + ")) SELECT " + table.qualifiedColumnList() + ", _ss_eval._ss_ord FROM _ss_eval JOIN " + table.Quoted + " ON (" + idx.Expression + ") = _ss_eval._ss_key"
-
-				sqliteCols := make([]string, 0, len(exprQuoted)+1)
-				sqliteCols = append(sqliteCols, "column1 AS _ss_ord")
-				for i, qcol := range exprQuoted {
-					sqliteCols = append(sqliteCols, fmt.Sprintf("column%d AS %s", i+2, qcol))
-				}
-				sqliteFrom := "(SELECT " + strings.Join(sqliteCols, ", ") + " FROM (VALUES %s)) AS " + table.Quoted
-				key.SQLiteExprEval = "SELECT _ss_ord, CAST((" + idx.Expression + ") AS TEXT) AS _upsert_key FROM " + sqliteFrom
-				key.SQLiteExprRows = "WITH _ss_eval AS (SELECT _ss_ord, (" + idx.Expression + ") AS _ss_key FROM " + sqliteFrom + ") SELECT " + table.qualifiedColumnList() + ", _ss_eval._ss_ord FROM _ss_eval JOIN " + table.Quoted + " ON (" + idx.Expression + ") = _ss_eval._ss_key"
+			if _, all := idx.FieldKeys(); !all {
+				table.expressionKey(&key, idx, casts, named, exprQuoted)
 			}
 			live := ""
-			if table.SoftDelete && !deletedAt {
+			if table.SoftDelete && !deletedAt && !idx.IncludeDeleted {
 				live = table.AuditQuoted(AuditDeletedAt) + " IS NULL"
 			}
 			if predicate := IndexPredicate(idx.Where, live); predicate != "" {
@@ -1717,13 +1727,116 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 		}
 	}
 	for i := range td.Indexes {
-		if idx := &td.Indexes[i]; idx.Unique && len(idx.Keys) > 0 {
-			if err := add(append([]string(nil), idx.Keys...), idx); err != nil {
+		// An index whose keys read no field has none an upsert could name.
+		if idx := &td.Indexes[i]; idx.Unique && len(idx.Reads()) > 0 {
+			if err := add(idx.Reads(), idx); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return keys, nil
+}
+
+// indexElements are the keys of an index of the table as its CREATE INDEX
+// and a conflict target name them, without an operator class or a direction:
+// a field's column, and an expression in parentheses.
+func (t *TableModel) indexElements(idx *ir.IndexDef) []string {
+	elements := make([]string, len(idx.Keys))
+	for i, key := range idx.Keys {
+		if key.Expression != "" {
+			elements[i] = "(" + key.Expression + ")"
+		} else if column := t.columnOfKey(key.Field); column != nil {
+			elements[i] = QuoteIdentifier(column.Name)
+		}
+	}
+	return elements
+}
+
+// expressionKey writes the statements of the unique key of an index that has
+// an expression among its keys. Each evaluates the keys over a row of an
+// input's values, under the table's name and theirs: casts are its
+// parameters on Postgres, named those on SQLite, and quoted the columns.
+func (t *TableModel) expressionKey(key *UniqueKey, idx *ir.IndexDef, casts, named, quoted []string) {
+	elements := t.indexElements(idx)
+	target := elements
+	if t.TenantScoped && elements[0] != QuoteIdentifier(ir.TenantIDColumn) {
+		target = append([]string{QuoteIdentifier(ir.TenantIDColumn)}, elements...)
+	}
+	key.Conflict = "(" + strings.Join(target, ", ") + ")"
+	key.Expression, key.Several = true, len(elements) > 1 || idx.NullsNotDistinct
+	key.Rows, key.SQLiteRows = "", ""
+	key.ExpressionSQL, key.SQLiteExpressionSQL = idx.Keys[0].Expression, idx.Keys[0].Expression
+	parts, names := elements[0], []string{"_ss_key"}
+	if key.Several {
+		key.ExpressionSQL, key.SQLiteExpressionSQL = t.keyTexts(idx, elements)
+		parts, names = "("+strings.Join(elements, ", ")+")", make([]string, len(elements))
+		for i := range elements {
+			names[i] = fmt.Sprintf("_ss_key%d", i+1)
+		}
+	}
+
+	evaluated := make([]string, len(elements))
+	for i, element := range elements {
+		evaluated[i] = element + " AS " + names[i]
+	}
+	// same holds a row's keys to those of an input's row, _ss_eval.
+	same := func(equal string) string {
+		terms := make([]string, len(elements))
+		for i, element := range elements {
+			terms[i] = element + equal + "_ss_eval." + names[i]
+		}
+		return strings.Join(terms, " AND ")
+	}
+	equal, sqliteEqual := " = ", " = "
+	held := "SELECT " + t.columnList() + " FROM " + t.Quoted + " WHERE "
+	input := "(VALUES (" + strings.Join(casts, ", ") + ")) AS " + t.Quoted + " (" + strings.Join(quoted, ", ") + ")"
+	sqliteInput := "(SELECT " + strings.Join(named, ", ") + ") AS " + t.Quoted
+	if idx.NullsNotDistinct {
+		// Two empty values are one key here, and = says nothing of them.
+		equal, sqliteEqual = " IS NOT DISTINCT FROM ", " IS "
+		of := "EXISTS (SELECT 1 FROM (SELECT " + strings.Join(evaluated, ", ") + " FROM "
+		key.Held = held + of + input + ") AS _ss_eval WHERE " + same(equal) + ")"
+		key.SQLiteHeld = held + of + sqliteInput + ") AS _ss_eval WHERE " + same(sqliteEqual) + ")"
+	} else {
+		of := parts + " = (SELECT " + strings.Join(elements, ", ") + " FROM "
+		key.Held, key.SQLiteHeld = held+of+input+")", held+of+sqliteInput+")"
+	}
+
+	// Batched expression evaluation and lookup by ordinality for UpsertMany
+	// on an expression key (D105).
+	batch := func(text, from, equal string) (eval, rows string) {
+		return "SELECT _ss_ord, CAST((" + text + ") AS TEXT) AS _upsert_key FROM " + from,
+			"WITH _ss_eval AS (SELECT _ss_ord, " + strings.Join(evaluated, ", ") + " FROM " + from + ") SELECT " + t.qualifiedColumnList() +
+				", _ss_eval._ss_ord FROM _ss_eval JOIN " + t.Quoted + " ON " + same(equal)
+	}
+	key.ExprEval, key.ExprRows = batch(key.ExpressionSQL, "(VALUES %s) AS "+t.Quoted+" (_ss_ord, "+strings.Join(quoted, ", ")+")", equal)
+	columns := []string{"column1 AS _ss_ord"}
+	for i, column := range quoted {
+		columns = append(columns, fmt.Sprintf("column%d AS %s", i+2, column))
+	}
+	key.SQLiteExprEval, key.SQLiteExprRows = batch(key.SQLiteExpressionSQL, "(SELECT "+strings.Join(columns, ", ")+" FROM (VALUES %s)) AS "+t.Quoted, sqliteEqual)
+}
+
+// keyTexts are the expressions, on Postgres and on SQLite, of a text that
+// holds a row's value of every key of an index, whatever the values hold,
+// and is null when one of them is: such a row conflicts with none, but for an
+// index that holds two nulls for one value. A column that ignores case is held
+// in lower case.
+func (t *TableModel) keyTexts(idx *ir.IndexDef, elements []string) (postgres, sqlite string) {
+	values, present, quoted := slices.Clone(elements), make([]string, len(elements)), make([]string, len(elements))
+	for i, key := range idx.Keys {
+		if column := t.columnOfKey(key.Field); key.Expression == "" && column != nil && column.IgnoresCase() {
+			values[i] = "lower(CAST(" + values[i] + " AS text))"
+		}
+		present[i] = elements[i] + " IS NOT NULL"
+		quoted[i] = "quote(" + values[i] + ")"
+	}
+	postgres, sqlite = "CAST(ROW("+strings.Join(values, ", ")+") AS text)", strings.Join(quoted, " || ',' || ")
+	if idx.NullsNotDistinct {
+		return postgres, sqlite
+	}
+	when := "CASE WHEN " + strings.Join(present, " AND ") + " THEN "
+	return when + postgres + " END", when + sqlite + " END"
 }
 
 // IndexPredicate is the predicate of a partial index, as sqlgen writes it

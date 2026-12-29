@@ -24,9 +24,9 @@ func ddlSchema() *ir.Schema {
 			{Name: "deletedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"postedAt"}, Method: ir.IndexMethodBRIN},
-			{Keys: []string{"body"}, Name: "body_trgm", Method: ir.IndexMethodGIN, Ops: "gin_trgm_ops"},
-			{Keys: []string{"slug"}, Name: "live_slug", Unique: true, Where: "slug <> ''"},
+			{Keys: ir.IndexKeys("postedAt"), Method: ir.IndexMethodBRIN},
+			{Keys: ir.IndexKeys("body"), Name: "body_trgm", Method: ir.IndexMethodGIN, Ops: "gin_trgm_ops"},
+			{Keys: ir.IndexKeys("slug"), Name: "live_slug", Unique: true, Where: "slug <> ''"},
 		},
 		RawSQL: []ir.RawSQLDef{
 			{ID: "note_words", Up: "CREATE OR REPLACE FUNCTION note_words(t text) RETURNS int AS $$ SELECT array_length(regexp_split_to_array(t, '\\s+'), 1) $$ LANGUAGE sql IMMUTABLE", After: ir.RawSQLAfterTables},

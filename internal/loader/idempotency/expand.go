@@ -24,7 +24,7 @@ const keyField = "id"
 // expiresIndex indexes the table by when each row expires, so the sweep of
 // expired rows reads no other.
 func expiresIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{ir.IdempotencyExpiresAtField}, Name: "expires", Origin: ir.OriginIdempotency}
+	return ir.IndexDef{Keys: ir.IndexKeys(ir.IdempotencyExpiresAtField), Name: "expires", Origin: ir.OriginIdempotency}
 }
 
 // fields are what the expansion adds, in column order.

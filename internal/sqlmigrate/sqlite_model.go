@@ -364,8 +364,24 @@ func sqliteRefusals(out *sqlgen.DDLOutput, types map[string]string) error {
 			if idx.Type != "BTREE" {
 				refuse("the index %s of %s is a %s index", idx.Name, t.OriginalName, idx.Type)
 			}
-			if idx.Opclass != "" {
-				refuse("the index %s of %s names the operator class %s", idx.Name, t.OriginalName, idx.Opclass)
+			var opclasses []string
+			for _, key := range idx.KeyList() {
+				if key.Opclass != "" && !slices.Contains(opclasses, key.Opclass) {
+					opclasses = append(opclasses, key.Opclass)
+					refuse("the index %s of %s names the operator class %s", idx.Name, t.OriginalName, key.Opclass)
+				}
+				if key.Expression == "" {
+					continue
+				}
+				expression, err := sqlutil.ParseIndexExpression(key.Expression)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("sqlmigrate: the index %s of %s is over %s, which %w", idx.Name, t.OriginalName, key.Expression, err))
+				} else if why := expression.SQLiteRefusal(); why != "" {
+					errs = append(errs, fmt.Errorf("sqlmigrate: the sqlite dialect takes no index over %s, as the index %s of %s is: it %s", key.Expression, idx.Name, t.OriginalName, why))
+				}
+			}
+			if len(idx.Include) > 0 {
+				refuse("the index %s of %s keeps columns beside its keys (include)", idx.Name, t.OriginalName)
 			}
 			if idx.NullsNotDistinct {
 				refuse("the index %s of %s makes nulls collide (nullsNotDistinct)", idx.Name, t.OriginalName)
@@ -446,6 +462,13 @@ func sqliteTable(t *Table) error {
 			continue
 		}
 		col.Type, col.Default, col.Holds, col.Element = sqlite, def, sqliteHolds(pg), sqliteElement(pg)
+	}
+	// A descending key ends with the rows that have no value by itself, and
+	// SQLite takes no NULLS LAST in an index.
+	for _, idx := range t.Indexes {
+		for i := range idx.Keys {
+			idx.Keys[i].NullsLast = false
+		}
 	}
 	// Drop Postgres-only check predicates (patterns and enum-list membership)
 	// and any check left empty after dropping them.

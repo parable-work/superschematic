@@ -157,6 +157,29 @@ function parseRequiredSet(definition: JsonObject): Set<string> {
   return new Set(values);
 }
 
+/** The keys of an index: each a field's name, after "-" in descending order, or an expression's object. */
+function asIndexKeys(value: unknown, path: string): IndexDef['keys'] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map(key => {
+    if (typeof key === "string") {
+      return key;
+    }
+    if (isObject(key) && typeof key.expression === "string") {
+      return {
+        fields: asStringArray(key.fields, `${path}[].fields`),
+        expression: key.expression,
+        ...(typeof key.ops === "string" ? { ops: key.ops } : {}),
+        ...(key.desc === true ? { desc: true } : {}),
+      };
+    }
+    throw new Error(
+      `runtime schema parse error: expected a field's name or an expression at ${path}`,
+    );
+  });
+}
+
 function parseIndexes(definition: JsonObject): IndexDef[] {
   const indexesRaw = definition["x-indexes"];
   if (!Array.isArray(indexesRaw)) {
@@ -168,7 +191,7 @@ function parseIndexes(definition: JsonObject): IndexDef[] {
       continue;
     }
     indexes.push({
-      keys: asStringArray(indexRaw.keys, "definition.x-indexes[].keys"),
+      keys: asIndexKeys(indexRaw.keys, "definition.x-indexes[].keys"),
       unique: asBoolean(indexRaw.unique),
     });
   }

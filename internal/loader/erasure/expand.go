@@ -128,13 +128,13 @@ func requestFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional(ir.ErasureRequestCompletedAtField, dateTimeScalar, "When the request reached deleted."),
 	}, []ir.IndexDef{
 		{
-			Keys:   []string{ir.ErasureRequestRootTypeField, ir.ErasureRequestRootIDField},
+			Keys:   ir.IndexKeys(ir.ErasureRequestRootTypeField, ir.ErasureRequestRootIDField),
 			Unique: true,
 			Name:   ir.ErasureActiveRootIndex,
 			Where:  "stage NOT IN ('aborted', 'deleted')",
 		},
 		{
-			Keys: []string{ir.ErasureRequestStageField, ir.ErasureRequestUpdatedAtField},
+			Keys: ir.IndexKeys(ir.ErasureRequestStageField, ir.ErasureRequestUpdatedAtField),
 			Name: "stage",
 		},
 	}
@@ -163,12 +163,12 @@ func manifestFields(requestsTable *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required(ir.ErasureManifestCreatedAtField, dateTimeScalar, "When this chunk was written."), fielddef.Now()),
 	}, []ir.IndexDef{
 		{
-			Keys:   []string{ir.ErasureManifestRequestField, ir.ErasureManifestStoreKindField, ir.ErasureManifestChunkSeqField},
+			Keys:   ir.IndexKeys(ir.ErasureManifestRequestField, ir.ErasureManifestStoreKindField, ir.ErasureManifestChunkSeqField),
 			Unique: true,
 			Name:   "request_chunk",
 		},
 		{
-			Keys: []string{ir.ErasureManifestRequestField, ir.ErasureManifestPurgedAtField},
+			Keys: ir.IndexKeys(ir.ErasureManifestRequestField, ir.ErasureManifestPurgedAtField),
 			Name: "request_unpurged",
 		},
 	}
@@ -186,7 +186,7 @@ func servingLeaseFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required(ir.ErasureLeaseCreatedAtField, dateTimeScalar, "When the lease was acquired."), fielddef.Now()),
 	}, []ir.IndexDef{
 		{
-			Keys: []string{ir.ErasureLeaseRootTypeField, ir.ErasureLeaseRootIDField, ir.ErasureLeaseExpiresAtField},
+			Keys: ir.IndexKeys(ir.ErasureLeaseRootTypeField, ir.ErasureLeaseRootIDField, ir.ErasureLeaseExpiresAtField),
 			Name: "root_expiry",
 		},
 	}

@@ -98,7 +98,7 @@ func uncopiedFields(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool {
 		if !index.Unique {
 			continue
 		}
-		for _, name := range index.Keys {
+		for _, name := range index.Reads() {
 			indexed[name] = true
 		}
 	}

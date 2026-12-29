@@ -14,6 +14,7 @@
 package versiongraph
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -50,7 +51,7 @@ var ReleasedFields = []string{"entityKey", "commit", "sequence"}
 
 // releasedIndex is unique per root and entity: the slot a release writes.
 func releasedIndex(rootField string) ir.IndexDef {
-	return ir.IndexDef{Keys: []string{rootField, "entityKey"}, Unique: true, Name: "root_entity"}
+	return ir.IndexDef{Keys: ir.IndexKeys(rootField, "entityKey"), Unique: true, Name: "root_entity"}
 }
 
 // The indexes the expansion adds: a ref's name is unique per root, a
@@ -60,26 +61,26 @@ func releasedIndex(rootField string) ir.IndexDef {
 // (entityKey, ref). Each call returns fresh key slices, so no schema shares
 // them.
 func refIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"root", "name"}, Unique: true, Name: "root_name"}
+	return ir.IndexDef{Keys: ir.IndexKeys("root", "name"), Unique: true, Name: "root_name"}
 }
 
 func commitIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"root", "sequence"}, Unique: true, Name: "root_sequence"}
+	return ir.IndexDef{Keys: ir.IndexKeys("root", "sequence"), Unique: true, Name: "root_sequence"}
 }
 
 func patchIndexes() []ir.IndexDef {
 	return []ir.IndexDef{
-		{Keys: []string{"commit", "entityKind", "entityKey"}, Unique: true, Name: "entity"},
-		{Keys: []string{"entityId", "entityVersion"}, Name: "entity_version"},
+		{Keys: ir.IndexKeys("commit", "entityKind", "entityKey"), Unique: true, Name: "entity"},
+		{Keys: ir.IndexKeys("entityId", "entityVersion"), Name: "entity_version"},
 	}
 }
 
 func releaseIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"root"}, Unique: true, Name: "root"}
+	return ir.IndexDef{Keys: ir.IndexKeys("root"), Unique: true, Name: "root"}
 }
 
 func memberIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"entityKey", "ref"}, Unique: true, Name: "entity_ref", Origin: ir.OriginVersionGraph}
+	return ir.IndexDef{Keys: ir.IndexKeys("entityKey", "ref"), Unique: true, Name: "entity_ref", Origin: ir.OriginVersionGraph}
 }
 
 // GeneratedIndex is an index the expansion adds: the type whose table
@@ -296,12 +297,12 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 	indexes := []ir.IndexDef{releasedIndex(rootField)}
 	for _, idx := range member.Indexes {
 		carried := idx.Origin == "" && len(idx.Keys) > 0
-		for _, key := range idx.Keys {
-			carried = carried && content[key]
+		for _, field := range slices.Concat(idx.Reads(), idx.Include) {
+			carried = carried && content[field]
 		}
 		if carried {
 			copied := idx
-			copied.Keys = append([]string(nil), idx.Keys...)
+			copied.Keys = slices.Clone(idx.Keys)
 			indexes = append(indexes, copied)
 		}
 	}

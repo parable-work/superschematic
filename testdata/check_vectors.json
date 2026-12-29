@@ -53,7 +53,7 @@
     {"say": "none, where one has to be", "check": {"require": {"hasValue": {"exactlyOne": ["a", "b", "c"]}}}, "value": {}, "holds": false},
     {"say": "both words, and both hold", "check": {"require": {"hasValue": {"exactlyOne": ["a", "b"], "allOrNone": ["n", "m"]}}}, "value": {"a": "Ada"}, "holds": true},
     {"say": "both words, and the second does not hold", "check": {"require": {"hasValue": {"exactlyOne": ["a", "b"], "allOrNone": ["n", "m"]}}}, "value": {"a": "Ada", "n": 1}, "holds": false},
-    {"say": "when it doesn't apply, anything goes", "check": {"when": {"scope": {"eq": "personal"}}, "require": {"a": {"isNull": false}}}, "value": {"scope": "workspace"}, "holds": true},
+    {"say": "when it doesn't apply, anything goes", "check": {"when": {"scope": {"eq": "personal"}}, "require": {"a": {"isNull": false}}}, "value": {"scope": "team"}, "holds": true},
     {"say": "when nobody chose, it doesn't apply", "check": {"when": {"scope": {"eq": "personal"}}, "require": {"a": {"isNull": false}}}, "value": {}, "holds": true},
     {"say": "when it applies", "check": {"when": {"scope": {"eq": "personal"}}, "require": {"a": {"isNull": false}}}, "value": {"scope": "personal"}, "holds": false},
     {"say": "when nobody chose, and it says \"not equal\"", "check": {"when": {"scope": {"ne": "personal"}}, "require": {"a": {"isNull": true}}}, "value": {"a": "Ada"}, "holds": false},

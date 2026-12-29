@@ -646,12 +646,16 @@ impl<'a> Plan<'a> {
         &self,
         reach: &super::MergeReach,
         from: &Value,
+        into: &Value,
     ) -> Result<Option<Statement>, Error> {
         if self.session.access.is_none() {
             return Ok(None);
         }
         let table = self.definition.table(&reach.table)?;
         let mut args = vec![self.key(from)?];
+        if reach.into {
+            args.push(self.key(into)?);
+        }
         let conditions = self.access_conditions(table, &mut args, true)?;
         if conditions.is_empty() {
             return Ok(None);
@@ -4198,13 +4202,22 @@ impl<'a> Plan<'a> {
     }
 
     /// Derives the SQL expression, Postgres cast types, batched evaluation
-    /// query, and batched ordinality lookup query from `key.held` (D105).
+    /// query, and batched ordinality lookup query from `key.held` (D105), or
+    /// takes them from `key.batch`.
     fn parse_expression_key(
         &self,
         name: &str,
         key: &UniqueKey,
         key_columns: &[&Column],
     ) -> Result<ParsedExpressionKey, Error> {
+        if let Some(batch) = &key.batch {
+            return Ok(ParsedExpressionKey {
+                expr_sql: batch.key.clone(),
+                col_types: (!batch.types.is_empty()).then(|| batch.types.clone()),
+                eval_sql: batch.eval.clone(),
+                rows_sql: batch.rows.clone(),
+            });
+        }
         let held = &key.held;
         if held.is_empty() {
             return Err(Error::Definition(format!(

@@ -33,8 +33,17 @@ export interface RelationDef {
   field: string;
 }
 
+/** A key of an index that is an expression over the table's columns. */
+export interface IndexExpression {
+  fields: string[];
+  expression: string;
+  ops?: string;
+  desc?: boolean;
+}
+
 export interface IndexDef {
-  keys: string[];
+  /** Each a field's name, after "-" in descending order, or an expression. */
+  keys: (string | IndexExpression)[];
   unique: boolean;
 }
 

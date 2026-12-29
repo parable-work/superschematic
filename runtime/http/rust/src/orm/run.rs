@@ -2324,7 +2324,7 @@ impl<C: Client> Runner<'_, C> {
             let Some(reach) = &step.reach else {
                 continue;
             };
-            let Some(read) = self.plan.merge_reach(reach, from)? else {
+            let Some(read) = self.plan.merge_reach(reach, from, into)? else {
                 continue;
             };
             if self.scalar(&read).await?.is_some() {

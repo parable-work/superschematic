@@ -334,34 +334,6 @@ type ForeignKey struct {
 	SetNullColumns []string `json:"setNullColumns,omitempty"`
 }
 
-// Index is one index that is not a constraint's.
-type Index struct {
-	Name    string   `json:"name"`
-	Columns []string `json:"columns"`
-	// Method is the access method: "BTREE", "GIN", "GIST".
-	Method string `json:"method"`
-	// Opclass is the operator class every column is indexed with
-	// ("gin_trgm_ops"); empty means the default.
-	Opclass string `json:"opclass,omitempty"`
-	Unique  bool   `json:"unique,omitempty"`
-	// NullsNotDistinct makes nulls collide in a unique index (D125).
-	NullsNotDistinct bool `json:"nullsNotDistinct,omitempty"`
-	// Where is a partial index's predicate, without WHERE.
-	Where string `json:"where,omitempty"`
-	// Expression is the raw expression the index covers instead of its
-	// columns, which are then the columns of its keys (D83).
-	Expression string `json:"expression,omitempty"`
-	// InTransaction builds the index, on a table the plan does not create,
-	// inside its step's transaction rather than concurrently (D83).
-	InTransaction bool `json:"inTransaction,omitempty"`
-	// With are a vector index's storage parameters, "m = 16,
-	// ef_construction = 64" (D84); empty for the method's defaults.
-	With string `json:"with,omitempty"`
-	// LeadTenant is set when a tenant-scoped unique expression index leads
-	// with tenant_id before the expression (#923).
-	LeadTenant bool `json:"leadTenant,omitempty"`
-}
-
 // Check is a CHECK constraint over one column (D83): the values an enum
 // column holds, the bounds and pattern of a scalar or Validate rule, or a
 // 1D list's length and enum-element rules, ANDed. The dialect renders its

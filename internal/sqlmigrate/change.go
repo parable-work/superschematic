@@ -241,6 +241,10 @@ type change struct {
 	// onDuplicate keeps, so the build finds none it refuses.
 	dedupe *QueueKey
 
+	// building and leaving are the names that a replaced index's successor and
+	// the index itself have on their way.
+	building, leaving string
+
 	// backfill is set on the creation of an @enqueueOnChange trigger with
 	// backfill on a table the previous model has (D88), or on a trigger or
 	// trigger-function replacement whose When predicate changed with

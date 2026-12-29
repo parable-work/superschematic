@@ -553,9 +553,7 @@ func (d *differ) renamedConstraint(prevTable string, c *Constraint) *Constraint 
 }
 
 func (d *differ) renamedIndex(prevTable string, idx *Index) *Index {
-	out := *idx
-	out.Columns = d.renamedColumns(prevTable, idx.Columns)
-	return &out
+	return idx.renamed(func(columns []string) []string { return d.renamedColumns(prevTable, columns) })
 }
 
 func (d *differ) renamedFK(prevTable string, fk *ForeignKey) *ForeignKey {

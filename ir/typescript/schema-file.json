@@ -8081,13 +8081,22 @@
         "efConstruction": {
           "type": "integer"
         },
-        "expression": {
-          "default": "",
-          "type": "string"
+        "include": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "includeDeleted": {
+          "default": false,
+          "type": "boolean"
         },
         "keys": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/IndexKey"
           },
           "type": "array"
         },
@@ -8126,6 +8135,52 @@
         "keys"
       ],
       "type": "object"
+    },
+    "IndexExpression": {
+      "additionalProperties": false,
+      "description": "A key of an index that is an expression over the table's columns.",
+      "properties": {
+        "desc": {
+          "default": false,
+          "description": "Orders the key from its highest value to its lowest.",
+          "type": "boolean"
+        },
+        "expression": {
+          "description": "The SQL expression whose value the key is, over the table's column names.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "fields": {
+          "description": "The fields whose columns the expression reads, each once; none for one that reads none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "ops": {
+          "description": "The operator class of this key alone.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "fields",
+        "expression"
+      ],
+      "type": "object"
+    },
+    "IndexKey": {
+      "description": "A key of an index: a field's name, after a minus sign for descending order, or an expression over the table's columns.",
+      "oneOf": [
+        {
+          "pattern": "^-?[^-]",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/IndexExpression"
+        }
+      ]
     },
     "InvitationOperationsConfig": {
       "additionalProperties": false,

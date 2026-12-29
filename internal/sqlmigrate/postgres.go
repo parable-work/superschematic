@@ -337,32 +337,14 @@ func indexSQL(table string, idx *Index, concurrently bool) string {
 	if concurrently {
 		b.WriteString("CONCURRENTLY ")
 	}
-	columns := make([]string, len(idx.Columns))
-	for i, col := range idx.Columns {
-		columns[i] = q(col)
-	}
-	if idx.Expression != "" {
-		expr := "(" + idx.Expression + ")"
-		if idx.Opclass != "" {
-			expr += " " + idx.Opclass
-		}
-		if idx.LeadTenant {
-			columns = []string{q(ir.TenantIDColumn), expr}
-		} else {
-			columns = []string{expr}
-		}
-	} else {
-		for i := range columns {
-			if idx.Opclass != "" {
-				columns[i] += " " + idx.Opclass
-			}
-		}
-	}
 	method := idx.Method
 	if method == "" {
 		method = "BTREE"
 	}
-	fmt.Fprintf(&b, "%s ON %s USING %s (%s)", q(idx.Name), q(table), method, strings.Join(columns, ", "))
+	fmt.Fprintf(&b, "%s ON %s USING %s (%s)", q(idx.Name), q(table), method, idx.keysSQL(q))
+	if len(idx.Include) > 0 {
+		b.WriteString(" INCLUDE (" + quoteList(idx.Include) + ")")
+	}
 	if idx.NullsNotDistinct {
 		b.WriteString(" NULLS NOT DISTINCT")
 	}
@@ -378,7 +360,10 @@ func indexSQL(table string, idx *Index, concurrently bool) string {
 // index creates or replaces an index. On a table the previous version has
 // it is built concurrently, outside a transaction, except on a partitioned
 // table, where Postgres cannot, and for an index that declares
-// concurrently: false (D83).
+// concurrently: false (D83). One that replaces another is built under a name
+// of its own. Once it stands the two change names in one statement, and then
+// the old one goes. So whatever stops the step, an index of the name is there,
+// and what it holds unique stays so.
 func (postgresDialect) index(c *change) *Step {
 	name := q(c.index.Name)
 	if c.created || c.partitioned || c.index.InTransaction {
@@ -396,16 +381,26 @@ func (postgresDialect) index(c *change) *Step {
 		}
 		return step
 	}
-	var statements []string
-	if c.op == opReplaceIndex {
-		statements = append(statements, "DROP INDEX CONCURRENTLY IF EXISTS "+name)
-	}
+	var statements, recovery []string
 	if c.dedupe != nil {
 		statements = append(statements, dedupeSQL(c.table, c.dedupe, "now()", q))
 	}
-	step := stepFor(c, append(statements, indexSQL(c.table, c.index, true))...)
+	built := *c.index
+	if c.op == opReplaceIndex {
+		built.Name = c.building
+	}
+	statements = append(statements, indexSQL(c.table, &built, true))
+	recovery = append(recovery, "DROP INDEX CONCURRENTLY IF EXISTS "+q(built.Name))
+	if c.op == opReplaceIndex {
+		dropOld := "DROP INDEX CONCURRENTLY IF EXISTS " + q(c.leaving)
+		statements = append(statements,
+			doSQL("BEGIN ALTER INDEX IF EXISTS "+name+" RENAME TO "+q(c.leaving)+"; ALTER INDEX "+q(built.Name)+" RENAME TO "+name+"; END"),
+			dropOld)
+		recovery = append(recovery, dropOld)
+	}
+	step := stepFor(c, statements...)
 	step.Transactional = false
-	step.Recovery = []string{"DROP INDEX CONCURRENTLY IF EXISTS " + name}
+	step.Recovery = recovery
 	return step
 }
 
