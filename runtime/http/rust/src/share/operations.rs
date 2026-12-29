@@ -3,10 +3,11 @@
 //! `@rowFeatureOperations` (#1360, #1348): what a generated router's
 //! handlers run, with no method of an implementation, over either dialect.
 //!
-//! Whoever may change whom a row is shared with runs them all but `accept`
-//! and `mentions`. A row the caller does not see is the 404 of one that is
-//! not there, one it sees and may not share is 403, and only then is what
-//! was asked looked at, so an answer says no more than a read of the row.
+//! Whoever may change whom a row is shared with runs them all but `accept`,
+//! `opened`, `mentions` and `access`. A row the caller does not see is the 404
+//! of one that is not there, one it sees and may not share is 403, and only
+//! then is what was asked looked at, so an answer says no more than a read of
+//! the row.
 //!
 //! An operation that writes runs in one transaction, which holds the row
 //! from its first statement: a refused write of the row's list leaves no
@@ -17,7 +18,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::links::{find_open_link_on, link_ended, new_token};
+use super::links::{find_open_link_on, link_ended, new_token, sign_in_required, OpenLink};
 use super::mentions::{mentioned, person_reads};
 use super::ShareTarget;
 use crate::access::grant_token_hash;
@@ -48,6 +49,8 @@ pub enum ShareOp {
     RevokeLink,
     /// Takes the caller into the list of the row an `edit` link opens.
     AcceptLink,
+    /// What the link a request carries opens (#1401).
+    OpenedLink,
     /// Invites an address to the row.
     Invite,
     /// The row's invitations.
@@ -79,10 +82,12 @@ impl ShareOperation {
 pub struct ShareRequest {
     key: Option<String>,
     named: Option<String>,
+    link: Option<String>,
     body: Value,
 }
 
-// The body of an accept is a link's token, which no log holds.
+// The body of an accept and the link of a request are a link's token, which
+// no log holds.
 impl std::fmt::Debug for ShareRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShareRequest")
@@ -115,6 +120,13 @@ impl ShareRequest {
     pub fn with_named(mut self, id: &impl Serialize) -> Result<Self, ApiError> {
         self.named = Some(text_of(id)?);
         Ok(self)
+    }
+
+    /// The request with the token its `Share-Link` header holds, if any.
+    #[must_use]
+    pub fn with_link(mut self, token: Option<&str>) -> Self {
+        self.link = token.map(|token| token.trim().to_owned());
+        self
     }
 
     /// The request with its body, the operation's input.
@@ -172,6 +184,9 @@ impl Sharing {
         request: &ShareRequest,
     ) -> Result<Value, ApiError> {
         let store = &self.store;
+        if operation.operation == ShareOp::OpenedLink {
+            return opened(store, operation, principal, tenant, request.link.as_deref()).await;
+        }
         // Asked before the token is looked at, and before a subject that is
         // no user's id is refused as nobody's: a list names people, and whom
         // an agent's run acts for did not choose it (#1360).
@@ -257,7 +272,8 @@ impl<'d> OfTable<'d> {
             ShareOp::CreateLink
             | ShareOp::ListLinks
             | ShareOp::RevokeLink
-            | ShareOp::AcceptLink => Kept::Links,
+            | ShareOp::AcceptLink
+            | ShareOp::OpenedLink => Kept::Links,
             ShareOp::Invite | ShareOp::ListInvitations | ShareOp::RevokeInvitation => {
                 Kept::Invitations
             }
@@ -344,11 +360,25 @@ fn as_caller<'c, C: PgClient>(
     caller: SignedIn<'_>,
     tenant: Option<&TenantContext>,
 ) -> Result<StoreRepositories<'c, C>, Error> {
+    Ok(
+        as_principal(db, store, definition, Some(caller.principal), tenant)?
+            .acting(Some(caller.subject())),
+    )
+}
+
+/// The repositories keeping to what `principal` sees, whoever it is: a share
+/// link alone and nobody too.
+fn as_principal<'c, C: PgClient>(
+    db: Db<'c, C>,
+    store: &'c Store,
+    definition: &'c Definition,
+    principal: Option<&Principal>,
+    tenant: Option<&TenantContext>,
+) -> Result<StoreRepositories<'c, C>, Error> {
     let mut repositories = db
         .repositories(definition)?
-        .acting(Some(caller.subject()))
-        .with_caller(Caller::of(Some(caller.principal)))
-        .with_access(AccessCaller::of(Some(caller.principal)));
+        .with_caller(Caller::of(principal))
+        .with_access(AccessCaller::of(principal));
     if let Some(tenant) = tenant {
         repositories = repositories.with_tenant(tenant.clone());
     }
@@ -459,9 +489,12 @@ impl<'w, 't> Work<'w, 't> {
             ShareOp::RevokeLink => self.revoke_link(&key, request).await,
             ShareOp::Invite => self.invite(&key, &audience, request).await,
             ShareOp::RevokeInvitation => self.revoke_invitation(&key, request).await,
-            ShareOp::AcceptLink | ShareOp::ListLinks | ShareOp::ListInvitations => Err(
-                ApiError::internal("share operation: a list runs in no transaction of its own"),
-            ),
+            ShareOp::AcceptLink
+            | ShareOp::OpenedLink
+            | ShareOp::ListLinks
+            | ShareOp::ListInvitations => Err(ApiError::internal(
+                "share operation: a read runs in no transaction of its own",
+            )),
         }
     }
 
@@ -498,6 +531,7 @@ impl<'w, 't> Work<'w, 't> {
             target,
             key,
             self.tenant.map(TenantContext::tenant_id),
+            true,
         );
         if target.uuid && parse_uuid(key).is_none() {
             return Ok(None);
@@ -874,13 +908,14 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// The read of the live row `key` of `target`, its own audience, which on
-/// Postgres holds the row; a SQLite transaction holds the file.
-pub(super) fn held_row_sql(
+/// The read of the live row `key` of `target`, its own audience, which with
+/// `hold` holds the row on Postgres; a SQLite transaction holds the file.
+fn held_row_sql(
     sqlite: bool,
     target: &ShareTarget,
     key: &str,
     tenant: Option<&str>,
+    hold: bool,
 ) -> (String, Vec<SqlValue>) {
     let bound = |n: usize, uuid: bool| match (sqlite, uuid) {
         (true, _) => format!("?{n}"),
@@ -910,10 +945,101 @@ pub(super) fn held_row_sql(
     if let Some(deleted) = &target.deleted_at {
         sql.push_str(&format!(" AND {} IS NULL", quote(deleted)));
     }
-    if !sqlite {
+    if hold && !sqlite {
         sql.push_str(" FOR UPDATE");
     }
     (sql, values)
+}
+
+/// Which row the link whose token a request carries opens, and what the link
+/// lets its bearer do with it now (#1401). The answer is about the link, so it
+/// is one for everyone who sends it, whoever is signed in beside it: what the
+/// caller may do is the row's [`access`]. A link of the level `read` or
+/// `comment` is asked as itself, so one whose row is gone, private, or no
+/// longer names it is 403 `link_ended`, as one that was revoked. A link of the
+/// level `edit` opens the row to whoever accepts it, which a private or
+/// deleted row lets nobody do. A link of another table's row is `link_ended`
+/// too, as it is to accept.
+async fn opened(
+    store: &Store,
+    operation: ShareOperation,
+    principal: Option<&Principal>,
+    tenant: Option<&TenantContext>,
+    token: Option<&str>,
+) -> Result<Value, ApiError> {
+    let token = token.ok_or_else(|| ApiError::not_found("This request carries no link"))?;
+    let definition = store.definition()?;
+    let of = OfTable::new(definition, operation)?;
+    let signed_in = principal.is_some_and(|principal| !principal.is_link());
+    in_tenant!(store, tenant, |db, tenant| {
+        opened_on(db, store, &of, signed_in, tenant, token).await
+    })
+}
+
+async fn opened_on<C: PgClient>(
+    db: Db<'_, C>,
+    store: &Store,
+    of: &OfTable<'_>,
+    signed_in: bool,
+    tenant: Option<&TenantContext>,
+    token: &str,
+) -> Result<Value, ApiError> {
+    let OpenLink {
+        id,
+        target_type,
+        target_id,
+        mut level,
+    } = find_open_link_on(db, of.definition, tenant, token, SystemTime::now())
+        .await?
+        .filter(|link| link.target_type == of.table.name)
+        .ok_or_else(link_ended)?;
+    if level == "edit" {
+        if !signed_in {
+            return Err(sign_in_required());
+        }
+        let (sql, values) = held_row_sql(
+            store.is_sqlite(),
+            of.target,
+            &target_id,
+            tenant.map(TenantContext::tenant_id),
+            false,
+        );
+        let audience = db.texts(&sql, &values).await?.into_iter().next();
+        if audience.is_none_or(|audience| audience == "private") {
+            return Err(link_ended());
+        }
+    } else {
+        let alone = Principal::share_link(id);
+        let held = as_principal(db, store, of.definition, Some(&alone), tenant)?
+            .table(&of.table.name)?
+            .access(&Value::String(target_id.clone()))
+            .await;
+        level = match held {
+            Err(Error::NotFound(_)) => return Err(link_ended()),
+            held => held?.level.as_str().to_owned(),
+        };
+    }
+    Ok(json!({ "targetType": target_type, "targetId": target_id, "level": level }))
+}
+
+/// The answer of a row's `access` (#1400): what `principal`, whoever it is,
+/// may do with it. A row it does not see is not found.
+pub(crate) async fn access(
+    store: &Store,
+    table: &str,
+    principal: Option<&Principal>,
+    tenant: Option<&TenantContext>,
+    key: &str,
+) -> Result<Value, ApiError> {
+    let definition = store.definition()?;
+    let row = Value::String(key.to_owned());
+    Ok(in_tenant!(store, tenant, |db, tenant| {
+        let held = as_principal(db, store, definition, principal, tenant)?
+            .table(table)?
+            .access(&row)
+            .await?;
+        json!({ "level": held.level.as_str(), "shares": held.shares })
+    }))
 }
 
 /// The answer of a row's `mentions` (#1348): each person its documents

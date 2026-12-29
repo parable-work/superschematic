@@ -3,7 +3,8 @@
 // The links and invitations of {{ .SchemaName }}'s rows (#1360): the routes the
 // loader adds for its @shareLinkOperations and @invitationOperations sets,
 // which run through Sharing() of the ORM of {{ .Deps.Database }} as the request's caller,
-// with no implementation method. Nobody and a link alone are answered 401; a
+// with no implementation method. Nobody and a link alone are answered 401, but
+// by opened, which says what the link of a request opens (#1401); a
 // row the caller does not see is the 404 of one that is not there; one they
 // see and may not share is 403 forbidden; and a link or an invitation of
 // another row is 404. Only the answer that makes a link holds its token.
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	runtimeapperror "{{ $.Naming.HTTPRuntimeGoModule }}/apperror"
+{{- if .ServesShareLinks }}
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
 	"{{ $.Naming.SchemaRuntimeGoModule }}/sharing"
 	orm "{{ .Deps.ORMModule }}"
 	types "{{ .TypesModule }}"
@@ -145,6 +149,13 @@ func (r *{{ .ShareRoutes }}) {{ .ShortImplName }}(ctx context.Context{{- range .
 {{- else if eq $op.Operation "revoke" }}
 	revoked, err := r.db.Sharing().RevokeLink(ctx, {{ printf "%q" $op.Type }}, shareText({{ $op.Key }}), shareText(link))
 	return shareResult[{{ .GoResultType }}](shareLinkView(revoked), err)
+{{- else if eq $op.Operation "opened" }}
+	link, ok := runtimesession.ShareLink(ctx)
+	if !ok {
+		return shareResult[{{ .GoResultType }}](nil, sharing.ErrNoLink)
+	}
+	link, err := r.db.Sharing().Opened(ctx, {{ printf "%q" $op.Type }}, link)
+	return shareResult[{{ .GoResultType }}](map[string]any{"targetType": link.TargetType, "targetId": link.TargetID, "level": link.Level}, err)
 {{- else }}
 	link, err := r.db.Sharing().AcceptLink(ctx, {{ printf "%q" $op.Type }}, in.Token)
 	return shareResult[{{ .GoResultType }}](map[string]any{"targetType": link.TargetType, "targetId": link.TargetID, "level": link.Level}, err)

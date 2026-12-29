@@ -28,9 +28,12 @@ type ShareInfo struct {
 	// table whose rows the operation shares.
 	Database string
 	Type     string
-	// KeyField is the Args' field of the row's key (empty for accept, whose
-	// row the link names), NamedField the one of the link or the invitation
-	// the path names, and Input whether the Args hold a body.
+	// Bearer is whether the operation reads the link the request carries,
+	// which its header names, rather than arguments (#1401).
+	Bearer bool
+	// KeyField is the Args' field of the row's key (empty for accept and
+	// opened, whose row the link names), NamedField the one of the link or
+	// the invitation the path names, and Input whether the Args hold a body.
 	KeyField   string
 	NamedField string
 	Input      bool
@@ -39,6 +42,7 @@ type ShareInfo struct {
 var shareLinkVariants = map[string]string{
 	ir.ShareLinkOpCreate: "CreateLink", ir.ShareLinkOpList: "ListLinks",
 	ir.ShareLinkOpRevoke: "RevokeLink", ir.ShareLinkOpAccept: "AcceptLink",
+	ir.ShareLinkOpOpened: "OpenedLink",
 }
 
 var invitationVariants = map[string]string{
@@ -58,7 +62,10 @@ func shareInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*ShareInfo, err
 	links, invitations := endpoint.Operation.ShareLinkOperation, endpoint.Operation.InvitationOperation
 	switch {
 	case links != nil:
-		out = ShareInfo{Variant: shareLinkVariants[links.Operation], Database: links.Database, Type: links.Type}
+		out = ShareInfo{
+			Variant: shareLinkVariants[links.Operation], Database: links.Database, Type: links.Type,
+			Bearer: links.Operation == ir.ShareLinkOpOpened,
+		}
 		key, named = links.Key, ir.ShareLinkParam
 	case invitations != nil:
 		out = ShareInfo{Variant: invitationVariants[invitations.Operation], Database: invitations.Database, Type: invitations.Type}
@@ -79,7 +86,7 @@ func shareInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*ShareInfo, err
 			out.NamedField = arg.Field
 		}
 	}
-	if out.KeyField == "" && out.Variant != "AcceptLink" {
+	if out.KeyField == "" && out.Variant != "AcceptLink" && !out.Bearer {
 		return nil, fmt.Errorf("rustrestgen: share operation %s is routed at %s %s, which has no path parameter %s, the key of %s (#1360)", owner, info.Method, info.Path, key, out.Type)
 	}
 	return &out, nil
@@ -116,7 +123,9 @@ func (o *APIOutput) ShareDatabase() string {
 func (o *APIOutput) ShareInterfacesUse() string {
 	var names []string
 	for _, endpoint := range o.ShareEndpoints() {
-		names = append(names, endpoint.ArgsName)
+		if endpoint.HasArgs() {
+			names = append(names, endpoint.ArgsName)
+		}
 	}
 	slices.Sort(names)
 	return rustutil.UseLine("crate::interfaces", names)

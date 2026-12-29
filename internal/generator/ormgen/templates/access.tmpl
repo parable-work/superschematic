@@ -254,6 +254,45 @@ func (def accessTable) audiences(need string) []string {
 	return []string{def.effective}
 }
 
+// RowAccess is what a caller may do with a row of a table whose @audience
+// lists levels (#1400): Level, the last of the table's they hold on it, which
+// includes those before it, and Shares, whether they may change whom the row
+// is shared with.
+type RowAccess struct {
+	Level  string `json:"level"`
+	Shares bool   `json:"shares"`
+}
+
+// rowAccess is what ctx's caller may do with a row of table: reaches reports
+// whether they hold a level on it, and share is the refusal of a caller who
+// holds the last and may not share the row. ErrNotFound is a row they do not
+// see. A share link alone writes no row, whatever level its lists give it.
+func rowAccess(ctx context.Context, table string, reaches func(need string) (bool, error), share func() error) (RowAccess, error) {
+	levels, alone := accessTables[table].levels, refuseLinkWrite(ctx, table) != nil
+	for i := len(levels) - 1; i >= 0; i-- {
+		level := levels[i].name
+		if alone && level == accessEdit {
+			continue
+		}
+		held, err := reaches(level)
+		if err != nil {
+			return RowAccess{}, err
+		}
+		if !held {
+			continue
+		}
+		out := RowAccess{Level: level}
+		if i == len(levels)-1 && !alone {
+			err := share()
+			if out.Shares = err == nil; err != nil && !errors.Is(err, ErrAccessRefused) {
+				return RowAccess{}, err
+			}
+		}
+		return out, nil
+	}
+	return RowAccess{}, ErrNotFound
+}
+
 // lacksLevel is the error of a write of the row of table whose key is key,
 // which ctx's caller sees, by a caller who does not hold level on it.
 func lacksLevel(table string, key any, level string) error {

@@ -1180,7 +1180,12 @@ async fn run_{{ .SnakeName }}(
 {{- if $.HasTenancy }}
         ctx.tenant.clone(),
 {{- end }}
+{{- if .Share.Bearer }}
+        ctx.header(crate::runtime::share::SHARE_LINK_HEADER),
+{{- end }}
+{{- if .HasArgs }}
         args,
+{{- end }}
     )
     .await;
 {{- else if .AccessGrants }}

@@ -86,6 +86,12 @@ export async function openShareLink(orm: object, token: string, now = new Date()
   return link;
 }
 
+/** The principal a link alone is (#1360): everyone who holds it is that one caller. */
+export function linkPrincipal(link: Pick<ShareLinkRow, 'id'>): Principal {
+  const id = String(link.id);
+  return { subject: id, kind: 'link', permissions: [], links: [id] };
+}
+
 /** What shareLinkAuthenticator takes. */
 export interface ShareLinkAuthenticatorOptions {
   /** The ORM of the database that holds the @shareLinks table. */
@@ -113,14 +119,13 @@ export function shareLinkAuthenticator(options: ShareLinkAuthenticatorOptions): 
     const link = await openShareLink(orm, token.trim(), options.now?.() ?? new Date());
     if (link === undefined) throw linkEnded();
     const principal = inner ? await inner(ctx) : null;
-    const id = String(link.id);
     if (principal !== null) {
       // A link of the level edit gives a person nothing until they accept it.
       if (link.level === 'edit') return principal;
-      return derivePrincipal(principal, { ...principal, links: [id] });
+      return derivePrincipal(principal, { ...principal, links: [String(link.id)] });
     }
     if (link.level === 'edit') throw unauthorized('Sign in to use this link', { code: SIGN_IN_REQUIRED });
-    return { subject: id, kind: 'link', permissions: [], links: [id] };
+    return linkPrincipal(link);
   };
   return Object.assign(authenticate, { resolvesShareLinks: true, ...(inner?.readsAuthorization ? { readsAuthorization: true } : {}) });
 }

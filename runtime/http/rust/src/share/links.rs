@@ -42,7 +42,7 @@ pub(crate) fn link_ended() -> ApiError {
     )
 }
 
-fn sign_in_required() -> ApiError {
+pub(super) fn sign_in_required() -> ApiError {
     ApiError::new(
         StatusCode::UNAUTHORIZED,
         SIGN_IN_REQUIRED,

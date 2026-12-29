@@ -15,10 +15,10 @@ use serde_json::Value;
 
 use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
-    AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate, CoreDeadline,
-    CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
+    AccessCaller, AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate,
+    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
     CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
-    Found, MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions,
+    Found, MergeResult, PageOptions, RowAccess, RowPage, Table, UpsertManyOptions, UpsertOptions,
     UpsertStatus, Upserted, Values, WriteOptions, VERSION,
 };
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -421,6 +421,49 @@ impl<C: Client> Runner<'_, C> {
             message: format!("{} {}: {}", self.table.name, text_of(key), sharing.rule()),
             needs: Some("share"),
         })
+    }
+
+    /// What the caller may do with the live row whose key is `key` (#1400):
+    /// the last of the table's levels it holds on it, and whether it may
+    /// change whom the row is shared with. A row it does not see is not
+    /// found, and a share link alone writes no row, whatever level its lists
+    /// give it.
+    pub(crate) async fn access(&self, key: &Value) -> Result<RowAccess, Error> {
+        let levels = self
+            .table
+            .audience
+            .as_ref()
+            .map_or(&[][..], |audience| &audience.levels[..]);
+        let last = levels.last().map(|last| last.level).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}'s @audience lists no levels (#1400): generate the database's types again",
+                self.table.name
+            ))
+        })?;
+        let alone = self
+            .plan
+            .session
+            .access
+            .as_ref()
+            .is_some_and(AccessCaller::is_link);
+        for listed in levels.iter().rev() {
+            let level = listed.level;
+            if alone && level == AudienceLevel::Edit {
+                continue;
+            }
+            match self.require_tenant_reach(key, level).await {
+                Err(Error::AccessRefused { .. }) => continue,
+                held => held?,
+            }
+            let shares = level == last
+                && !alone
+                && match self.require_share(key).await {
+                    Err(Error::AccessRefused { .. }) => false,
+                    may => may.map(|()| true)?,
+                };
+            return Ok(RowAccess { level, shares });
+        }
+        Err(self.not_found(key))
     }
 
     /// Whether the caller holds the permission that lets it change whom any

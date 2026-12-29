@@ -79,6 +79,7 @@ A class with no members serves a table's links:
 | `create` | `POST /api/page/{id}/links`, `{ level, endsAt? }` | whoever may share the page |
 | `list` | `GET /api/page/{id}/links` | whoever may share the page |
 | `revoke` | `POST /api/page/{id}/links/{link}/revoke` | whoever may share the page |
+| `opened` | `GET /api/page/links/opened`, with the link in the `Share-Link` header | whoever has the link |
 | `accept` | `POST /api/page/links/accept`, `{ token }` | a person who is signed in |
 
 `create` answers the link and its token. The token is in no other answer: the
@@ -106,6 +107,12 @@ A request carries the token in the header `Share-Link`. Every SDK has a
 setting for it: `shareLink` in TypeScript, `share_link` in Python and Rust, and
 `SDKConfig.ShareLink` in Go.
 
+A token does not say which page it opens. `opened` does:
+
+```json
+{ "targetType": "Page", "targetId": "8Qm…", "level": "comment" }
+```
+
 <Snippet example="linked-pages" file="web/src/visit.ts" symbol="openLink" />
 
 | The request | Answer |
@@ -115,6 +122,12 @@ setting for it: `shareLink` in TypeScript, `share_link` in Python and Rust, and
 | an `edit` link, nobody signed in | `401`, code `sign_in_required` |
 | a link that ended, was revoked, or that nobody made | `403`, code `link_ended`, for a person who is signed in too |
 | a link, and a credential that is refused | the credential's own `401` |
+
+`opened` answers the same to everyone who sends a link, so a person hears what
+the link gives and not what they hold already. An `edit` link is told of only
+to somebody who is signed in. When the page is deleted, private, or names the
+link no more, the answer is `link_ended`. A request with no link gets `404`, or
+`401` with nobody signed in.
 
 ### What a link alone reaches
 
@@ -126,7 +139,8 @@ reaches what reads the page, and what adds a comment to it:
 - `Collaborative`: `draft`, `listHistory`, `readDocument` and `readDraft`
 - `Revisions`: `getRevision`, `listProposals` and `listRevisions`
 - `Tree`: `ancestors` and `subtree`
-- a row's `references`, `backlinks`, `attachments` and `download`
+- a row's `references`, `backlinks`, `attachments`, `download` and `access`
+- `opened` of `@shareLinkOperations`
 - batches, exports and subscriptions of these
 
 Everything else answers `401`: each write of a row, editing or deleting a
@@ -135,10 +149,15 @@ rule's `by`, and each route the runtime serves beside the API, such as search
 and the inbox.
 
 An operation you write yourself is closed to links until you mark it
-`@linkAccess()`. The wiki has one, which tells a visitor which page their link
-opens and how far:
+`@linkAccess()`:
 
-<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// Code of the wiki's own that a link may reach" to="openedLink(): OpenedLink {" />
+```ts
+@rest(HttpMethod.GET, "pages/{id}/outline")
+@linkAccess()
+outline(id: Identity.UUID): PageOutline {
+  throw new Error("schema declaration only");
+}
+```
 
 The mark opens the route. The repositories still hold the caller to the rows
 the link opens, and let a link alone write no row.
@@ -298,6 +317,35 @@ asks it, and offers to share:
 
 <Snippet example="linked-pages" file="web/src/share.ts" from="/** Says which people the page mentions may not read it." to="place.replaceChildren(...rows);" />
 
+## Ask what somebody may do
+
+An update by somebody who may only read is refused. Before the web page shows an
+editor, it asks `access` of `@rowFeatureOperations`, which every table with
+`levels` has:
+
+<Snippet example="linked-pages" file="web/src/main.ts" from="const { level } = await wiki.sdk.pageLinks.access(id);" to="const editable" />
+
+`GET /api/page/{id}/access` answers the caller:
+
+```json
+{ "level": "comment", "shares": false }
+```
+
+- `level` is the last level they hold on the page, whatever gives it to them:
+  the page's lists, the page it is in, everyone, or a link. Whoever has a link
+  alone never gets `edit`.
+- `shares` says whether they may change whom the page is for. The Share panel
+  is for whoever may.
+- Somebody who may not read the page gets `404`.
+
+It is about the row, not the route. An operation that needs a permission still
+refuses somebody who has the level and not the permission.
+
+Put it on a class with `@auth`. A `@publicRoute` does not look at who calls, so
+there `access` answers everybody as a visitor, the page's writer too.
+
+A list does not say the level of each page. Ask for the page that is open.
+
 ## Make a page private, and open it again
 
 Set the audience to `private`. From then on nobody but the owner reads the
@@ -361,6 +409,8 @@ open nothing.
 - `Tree`'s `copy` copies no links and no invitations.
 - A document is shown whole. A reader sees the key of each row it links to, also
   of one they may not read.
+- So is a row. A page shared by itself still names the page it is in, also to
+  somebody who may not read that one. [Its title and its place stay hidden](/superschematic/guides/tree/#read-the-tree).
 - A Rust server lists the newest 1000 links or invitations of a page.
-- No operation tells a caller their own level on a row. The wiki asks
-  `mentions`, which answers `403` to whoever may not edit the page.
+- When a `@shareLinkOperations` class has `@requirePermission`, `opened` asks
+  for the permission too, so a link alone cannot call it.

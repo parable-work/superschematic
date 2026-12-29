@@ -44,7 +44,7 @@ export class Pages extends Authenticated {
   @rest(HttpMethod.GET, "pages")
   @paginated({ defaultLimit: 100 })
   @tableOperation({ export: true })
-  listPages(where: FilterBy<PageView, ["parentId"]>): PageView[] {
+  listPages(where: FilterBy<PageView, ["parentId"], { within: "parent.id" }>): PageView[] {
     throw new Error("schema declaration only");
   }
 
@@ -117,10 +117,16 @@ export class Site {
 @auth
 export abstract class PageActions {}
 
-// Whoever may edit a page reads whom it mentions.
+// Whoever may edit a page reads whom it mentions, and whoever reads it what
+// they may do with it.
 @rowFeatureOperations(Page)
 @auth
 export abstract class PageFeatures {}
+
+// What a caller may do with a note, whose levels have no comment.
+@rowFeatureOperations(Note, { operations: ["access"] })
+@auth
+export abstract class NoteFeatures {}
 
 @shareLinkOperations(Page)
 @auth

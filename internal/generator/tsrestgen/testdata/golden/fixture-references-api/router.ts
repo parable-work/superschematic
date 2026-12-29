@@ -7,10 +7,10 @@
 // and @timeout directives, applied by @superschematic/http-runtime.
 //
 // The operations of its @rowFeatureOperations sets (#723) are each an
-// operation of a table's references, backlinks or files of fixture-references-db and
-// have no implementation method: the route runs the runtime's
-// rowFeatureOperation, with its entry of rowFeatureOperations, through
-// the references and attachments of options.orm, the
+// operation of a table's references, backlinks or files of fixture-references-db,
+// or says what the caller may do with a row, and have no implementation
+// method: the route runs the runtime's rowFeatureOperation, with its entry
+// of rowFeatureOperations, through options.orm, the
 // database's repositories, as the request's caller (orm.as), so every read
 // keeps to the rows the caller may read, and a file's upload and download
 // sign a URL of options.attachmentsBucket. A row the caller cannot read, and a

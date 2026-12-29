@@ -477,7 +477,8 @@ func TestShareLinkReach(t *testing.T) {
 		"POST /api/page/{id}/comments/list-pinned": true, "POST /api/page/{id}/comments/list-reactions": true, "POST /api/page/{id}/comments/post": true,
 		"POST /api/page/{id}/comments/react": true, "GET /api/page/{id}/comments/view": true,
 		"POST /api/page/{id}/tree/ancestors": true, "POST /api/page/{id}/tree/subtree": true,
-		"GET /api/page/{id}/backlinks": true, "GET /api/page/{id}/references": true,
+		"GET /api/page/{id}/backlinks": true, "GET /api/page/{id}/references": true, "GET /api/page/{id}/access": true, "GET /api/note/{id}/access": true,
+		"GET /api/page/links/opened": true, "GET /api/note/links/opened": true,
 		"GET /api/pages": true, "GET /api/pages/{id}": true, "GET /api/pages/count": true, "GET /api/pages/export-pages": true,
 		// The public route, which nobody reaches too, and the tools.
 		"GET /api/site/pages/{id}": true, "POST /api/mcp": true,
@@ -692,6 +693,187 @@ func TestShareLinkAccept(t *testing.T) {
 	_, late = s.link("page", gone, "edit")
 	s.want(200, "", as{user: owner}, "DELETE", "/pages/"+gone, nil)
 	accept(403, "link_ended", as{user: reader}, "page", late)
+}
+
+// TestShareAccess holds the answer of a row's access to the last level each
+// caller holds, and to whether they may share the row (#1400).
+func TestShareAccess(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "named", obj{"audienceNamed": []string{reader, visitor}, "audienceComment": []string{member}, "audienceEdit": []string{editor, admin}})
+	_, reading := s.link("page", page, "read")
+	commenter, commenting := s.link("page", page, "comment")
+	answers := func(who as, path, want string) {
+		t.Helper()
+		got := s.do(who, "GET", path, nil)
+		said := fmt.Sprintf("%d %s", got.status, got.code())
+		if got.status == 200 {
+			row := got.row(t)
+			said = fmt.Sprintf("%v, shares %v", row["level"], row["shares"])
+			if len(row) != 2 {
+				t.Errorf("%s by %+v answers %v", path, who, row)
+			}
+		}
+		if said != want {
+			t.Errorf("%s by %+v answers %s, want %s: %s", path, who, said, want, got.body)
+		}
+	}
+	path := "/page/" + page + "/access"
+	// The host's own auth step refuses nobody, with a problem of no code.
+	answers(as{}, path, "401 ")
+	answers(as{user: owner}, path, "edit, shares true")
+	// The permission shares any row its holder may edit.
+	answers(as{user: editor}, path, "edit, shares true")
+	answers(as{user: admin}, path, "edit, shares false")
+	answers(as{user: member}, path, "comment, shares false")
+	answers(as{user: reader}, path, "read, shares false")
+	answers(as{user: visitor}, path, "read, shares false")
+	answers(as{user: "agent " + member}, path, "comment, shares false")
+	answers(as{link: reading}, path, "read, shares false")
+	answers(as{link: commenting}, path, "comment, shares false")
+	answers(as{user: reader, link: commenting}, path, "comment, shares false")
+	// Whatever its lists say, a link alone writes no row.
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"title": "still"})
+	list := "ARRAY['" + uuid(commenter) + "']::uuid[]"
+	if os.Getenv("PLGO_DIALECT") == "sqlite" {
+		list = `'["` + uuid(commenter) + `"]'`
+	}
+	s.exec("UPDATE page SET audience_edit = " + list + " WHERE id = '" + uuid(page) + "'")
+	answers(as{link: commenting}, path, "comment, shares false")
+	answers(as{user: editor}, path, "404 not_found")
+
+	// Under another page, the parent's level and the page's own list.
+	parent := s.page("parent", "named", obj{"audienceNamed": []string{reader, member}})
+	under := s.page("under", "inherit", obj{"parentId": parent, "audienceEdit": []string{member}})
+	answers(as{user: reader}, "/page/"+under+"/access", "read, shares false")
+	answers(as{user: member}, "/page/"+under+"/access", "edit, shares false")
+	answers(as{user: owner}, "/page/"+under+"/access", "edit, shares true")
+	answers(as{user: visitor}, "/page/"+under+"/access", "404 not_found")
+	note := s.want(200, "", as{user: owner}, "POST", "/notes", obj{"title": "note", "audience": "everyone"}).row(t)["id"].(string)
+	answers(as{user: member}, "/note/"+note+"/access", "read, shares false")
+	answers(as{user: visitor}, "/note/"+note+"/access", "404 not_found")
+	answers(as{user: owner}, "/note/"+note+"/access", "edit, shares true")
+	answers(as{user: owner}, "/note/"+page+"/access", "404 not_found")
+	s.want(200, "", as{user: owner}, "DELETE", "/pages/"+under, nil)
+	answers(as{user: owner}, "/page/"+under+"/access", "404 not_found")
+}
+
+// TestShareLinkOpened holds what a link opens to be one answer for everyone
+// who sends it, and link_ended once it opens its row no more (#1401).
+func TestShareLinkOpened(t *testing.T) {
+	s := start(t)
+	page := s.page("page", "private", nil)
+	reader, reading := s.link("page", page, "read")
+	commenter, commenting := s.link("page", page, "comment")
+	_, editing := s.link("page", page, "edit")
+	path := "/page/links/opened"
+	// The host's own auth step refuses nobody, with a problem of no code.
+	s.want(401, "", as{}, "GET", path, nil)
+	s.want(404, "not_found", as{user: owner}, "GET", path, nil)
+	version := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t)
+	for _, who := range []string{"", owner, member, visitor, "agent " + member} {
+		for level, token := range map[string]string{"read": reading, "comment": commenting, "edit": editing} {
+			if who == "" && level == "edit" {
+				s.want(401, "sign_in_required", as{link: token}, "GET", path, nil)
+				continue
+			}
+			got := s.want(200, "", as{user: who, link: token}, "GET", path, nil)
+			if row := got.row(t); len(row) != 3 || row["targetType"] != "Page" || row["targetId"] != page || row["level"] != level {
+				t.Errorf("a link of the level %s sent by %q opens %v", level, who, row)
+			}
+			if strings.Contains(string(got.body), token[5:]) {
+				t.Errorf("the answer holds the token: %s", got.body)
+			}
+		}
+	}
+	if after := s.want(200, "", as{user: owner}, "GET", "/pages/"+page, nil).row(t); fmt.Sprint(after) != fmt.Sprint(version) {
+		t.Errorf("a read of what a link opens made the page %v, from %v", after, version)
+	}
+	ended := func(tokens ...string) {
+		t.Helper()
+		for _, token := range tokens {
+			for _, who := range []string{owner, member} {
+				s.want(403, "link_ended", as{user: who, link: token}, "GET", path, nil)
+			}
+		}
+	}
+	for _, token := range []string{reading, editing} {
+		s.want(403, "link_ended", as{user: member, link: token}, "GET", "/note/links/opened", nil)
+	}
+	ended("link_"+strings.Repeat("A", 43), "nonsense")
+	// A link the page names no more opens it no more.
+	empty := "'{}'"
+	if os.Getenv("PLGO_DIALECT") == "sqlite" {
+		empty = "'[]'"
+	}
+	s.exec("UPDATE page SET audience_named = " + empty + " WHERE id = '" + uuid(page) + "'")
+	ended(reading)
+	s.want(403, "link_ended", as{link: reading}, "GET", path, nil)
+	s.want(200, "", as{link: commenting}, "GET", path, nil)
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "private"})
+	ended(commenting, editing)
+	s.want(200, "", as{user: owner}, "PATCH", "/pages/"+page, obj{"audience": "named"})
+	s.want(200, "", as{user: member, link: editing}, "GET", path, nil)
+	s.want(200, "", as{link: commenting}, "GET", path, nil)
+	for _, link := range []string{reader, commenter} {
+		s.want(200, "", as{user: owner}, "POST", "/page/"+page+"/links/"+link+"/revoke", nil)
+	}
+	ended(reading, commenting)
+	s.want(200, "", as{user: owner}, "DELETE", "/pages/"+page, nil)
+	ended(editing)
+}
+
+// TestShareTops finds the pages at the top of what a caller reads by a filter
+// through their parent (#1402): those under no page, under one the caller
+// does not read, and under one in the trash.
+func TestShareTops(t *testing.T) {
+	s := start(t)
+	hidden := s.page("hidden", "private", nil)
+	under := s.page("under", "named", obj{"parentId": hidden, "audienceNamed": []string{reader, visitor}})
+	s.page("below", "inherit", obj{"parentId": under})
+	open := s.page("open", "public", nil)
+	leaf := s.page("leaf", "public", obj{"parentId": open})
+	_, token := s.link("page", under, "read")
+	const top, rest = "/pages?filter%5Bwithin%5D%5BisNull%5D=true", "/pages?filter%5Bwithin%5D%5BisNull%5D=false"
+	for _, test := range []struct {
+		who       as
+		top, rest []string
+	}{
+		{as{user: owner}, []string{"hidden", "open"}, []string{"below", "leaf", "under"}},
+		{as{user: reader}, []string{"open", "under"}, []string{"below", "leaf"}},
+		{as{user: visitor}, []string{"open", "under"}, []string{"below", "leaf"}},
+		{as{link: token}, []string{"open", "under"}, []string{"below", "leaf"}},
+		{as{user: member}, []string{"open"}, []string{"leaf"}},
+	} {
+		if got := s.titles(test.who, top); !slices.Equal(got, test.top) {
+			t.Errorf("%+v finds %v at the top, want %v", test.who, got, test.top)
+		}
+		if got := s.titles(test.who, rest); !slices.Equal(got, test.rest) {
+			t.Errorf("%+v finds %v under a page, want %v", test.who, got, test.rest)
+		}
+	}
+	within := func(id string) string { return "/pages?filter%5Bwithin%5D=" + id }
+	for _, test := range []struct {
+		who  as
+		path string
+		want []string
+	}{
+		{as{user: owner}, within(hidden), []string{"under"}},
+		{as{user: reader}, within(hidden), []string{}},
+		{as{user: reader}, within(under), []string{"below"}},
+		{as{user: reader}, "/pages?filter%5BparentId%5D%5BisNull%5D=true", []string{"open"}},
+	} {
+		if got := s.titles(test.who, test.path); !slices.Equal(got, test.want) {
+			t.Errorf("%+v finds %v by %s, want %v", test.who, got, test.path, test.want)
+		}
+	}
+	// The read keeps the id of the parent, which it does not say is unread.
+	if row := s.want(200, "", as{user: reader}, "GET", "/pages/"+under, nil).row(t); row["parentId"] != hidden {
+		t.Errorf("the page's parent reads %v", row["parentId"])
+	}
+	s.exec("UPDATE page SET deleted_at = '2026-01-01T00:00:00Z' WHERE id = '" + uuid(open) + "'")
+	if got := s.titles(as{user: member}, top); !slices.Equal(got, []string{"leaf"}) {
+		t.Errorf("under a page in the trash, %v are at the top, want %s", got, leaf)
+	}
 }
 
 // TestSharePrivate holds a private row closed to all that was given of it
@@ -1102,6 +1284,9 @@ func TestShareLinkTools(t *testing.T) {
 		return names
 	}
 	alone, signedIn := tools(as{link: token}), tools(as{user: owner})
+	if !slices.Contains(alone, "page_access") {
+		t.Errorf("a link alone lists %v, and not page_access", alone)
+	}
 	for _, name := range []string{"page_list_links", "page_list_invitations", "page_mentions"} {
 		if slices.Contains(alone, name) || !slices.Contains(signedIn, name) {
 			t.Errorf("%s: a link alone lists %v, a user %v", name, alone, signedIn)

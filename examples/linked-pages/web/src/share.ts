@@ -47,8 +47,10 @@ export class SharePanel {
   async refresh(): Promise<void> {
     const { wiki, id } = this.options;
     try {
-      [this.page, this.links] = await Promise.all([wiki.sdk.pages.getAudience(id), wiki.sdk.pageSharing.list(id)]);
+      const { shares } = await wiki.sdk.pageLinks.access(id);
+      [this.page, this.links] = shares ? await Promise.all([wiki.sdk.pages.getAudience(id), wiki.sdk.pageSharing.list(id)]) : [undefined, []];
     } catch {
+      // The page was deleted meanwhile, or is for this person no longer.
       this.page = undefined;
     }
     this.draw();

@@ -282,7 +282,7 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 		}
 	}
 	if offered == 0 {
-		r.errorf("", "%s: @rowFeatureOperations names %s, which keeps no references (@references), holds no files (@attachments), tells nobody of a mention (@mentions) and is no table a reference may point at: mark it @references or @attachments (D154)", set.Name, typeName)
+		r.errorf("", "%s: @rowFeatureOperations names %s, which keeps no references (@references), holds no files (@attachments), tells nobody of a mention (@mentions), is shared at no level (its @audience's levels) and is no table a reference may point at: mark it @references or @attachments (D154)", set.Name, typeName)
 		return false
 	}
 	ok := true
@@ -293,6 +293,7 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 				ir.RowFeatureBacklinks:   "which no reference may point at: a target is a plain table of one key, of a database one of whose tables is marked @references or keeps a conversation (Comments)",
 				ir.RowFeatureAttachments: "which holds no files: mark it @attachments",
 				ir.RowFeatureMentions:    "whose documents mention nobody: mark it @mentions",
+				ir.RowFeatureAccess:      "whose rows are shared at no level, so whoever reads one may write it: give its @audience levels",
 			}[ir.RowFeatureOf(op)]
 			r.errorf("", "%s: @rowFeatureOperations lists %s, and %s is a table %s (D154)", set.Name, op, typeName, why)
 			ok = false
@@ -376,7 +377,8 @@ func checkRowFeatureNames(schema *ir.Schema, planned []plannedRowSet, r *Result)
 			return td.Origin != ir.OriginRowFeatures
 		}
 		if ed := schema.Enums[name]; ed != nil {
-			return ed.Origin != ir.OriginRowFeatures
+			// The levels are the share sets' too (#1400).
+			return ed.Origin != ir.OriginRowFeatures && !rowfeatureops.IsShareLevels(ed)
 		}
 		return schema.Unions[name] != nil || schema.Scalars[name] != nil || schema.Inputs[name] != nil
 	}

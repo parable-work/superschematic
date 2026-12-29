@@ -2511,6 +2511,34 @@ async function mentionsFor(self: object, type: string, key: unknown): Promise<un
   });
 }
 
+/** What a caller may do with a row of a table whose @audience lists levels (#1400): a RowAccess. */
+export interface RowAccess {
+  /** The last of the table's levels the caller holds on the row. */
+  readonly level: AudienceLevel;
+  /** Whether the caller may change whom the row is shared with. */
+  readonly shares: boolean;
+}
+
+/**
+ * The key an ORM and a transaction hold the read of a caller's access to a
+ * row under (#1400), which the main entry's routes run (rowfeature-routes.ts,
+ * share-routes.ts) whichever copy of the runtime opened them.
+ */
+const ORM_ACCESS = Symbol.for('superschematic.orm.access');
+
+/** The key a repository holds the read of its caller's access to a row under, which no table's member takes. */
+const REPOSITORY_ACCESS = Symbol.for('superschematic.orm.repositoryAccess');
+
+/** What the ORM's caller may do with type's row key: NotFoundError for a row it does not see. */
+async function accessFor(self: object, type: string, key: unknown): Promise<RowAccess> {
+  // In a transaction, so the level and the owner are one moment's, and row-level security has its tenant.
+  return (self as { transaction<T>(fn: (tx: object) => Promise<T>): Promise<T> }).transaction(async tx => {
+    const repository = Object.values(tx).find((value): value is TableRepository => value instanceof TableRepository && value.def.name === type);
+    if (!repository) throw new Error(`access: the repositories hold no ${type}`);
+    return repository[REPOSITORY_ACCESS](key);
+  });
+}
+
 /** The key a repository holds the check of who may edit a row under, which no table's member takes. */
 const REPOSITORY_EDITING = Symbol.for('superschematic.orm.repositoryEditing');
 
@@ -3284,6 +3312,30 @@ class TableRepository implements PlainRepository<Values> {
     if (this.sees === ALL || sharing === undefined || this.sharesAny(sharing, this.caller())) return;
     if (await this.holdsValues(id, {}, [], sharing.owner)) return;
     throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
+  }
+
+  /**
+   * What the caller may do with the row whose key is id (#1400): the last of
+   * the table's levels a read or a write at that level admits it to, and
+   * whether REPOSITORY_SHARING does. A share link alone writes no row,
+   * whatever level its list gives it.
+   */
+  async [REPOSITORY_ACCESS](id: unknown): Promise<RowAccess> {
+    const levels = this.def.audience?.levels ?? [];
+    if (levels.length === 0) throw new Error(`access: ${this.def.name}'s @audience lists no levels; rebuild the database's types`);
+    const last = levels[levels.length - 1]!.level;
+    for (const { level } of [...levels].reverse()) {
+      if ((this.linkAlone && level === 'edit') || !(await this.reachesRow(id, level))) continue;
+      if (level !== last || this.linkAlone) return { level, shares: false };
+      try {
+        await this[REPOSITORY_SHARING](id);
+      } catch (error) {
+        if (error instanceof AccessRefusedError) return { level, shares: false };
+        throw error;
+      }
+      return { level, shares: true };
+    }
+    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
   }
 
   /** Locks the row whose key is id, on Postgres (holdRow). */
@@ -8333,6 +8385,9 @@ function txOf<R>(
     [ORM_MENTIONS](this: object, type: string, key: unknown) {
       return mentionsFor(this, type, key);
     },
+    [ORM_ACCESS](this: object, type: string, key: unknown) {
+      return accessFor(this, type, key);
+    },
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
     ...declaredQueries(orm, runner, viewer, boundTenant, systemBypass),
     get actingUser() {
@@ -8531,6 +8586,9 @@ function ormWith<R>(
     [ORM_VOUCHED]: (principal: Actor) => ormWith<R>(pool, orm, runtime, userCalling(principal), keys, rules, behaviorCaller, ALL, boundTenant, systemBypass),
     [ORM_MENTIONS](this: object, type: string, key: unknown) {
       return mentionsFor(this, type, key);
+    },
+    [ORM_ACCESS](this: object, type: string, key: unknown) {
+      return accessFor(this, type, key);
     },
     [ORM_HELD_QUERY]: async (text: string, values: readonly unknown[]) => {
       const local = tenantLocalConfig(orm, effectiveTenantOf(boundTenant, systemBypass));

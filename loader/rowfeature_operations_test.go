@@ -155,8 +155,9 @@ func TestRowFeatureOperationsExpand(t *testing.T) {
 // TestRowFeatureOperationsRefusals: the checks the loader runs before it
 // fills a @rowFeatureOperations set refuse what the expansion could not
 // serve: an operation that is none of the set's, a permission list for one
-// it does not serve, a table its database does not declare, a bucket the
-// API does not list, and files with no bucket to hold them.
+// it does not serve, the caller's access to the rows of a table with no
+// levels (#1400), a table its database does not declare, a bucket the API
+// does not list, and files with no bucket to hold them.
 func TestRowFeatureOperationsRefusals(t *testing.T) {
 	db, err := LoadService(filepath.FromSlash(rowFeaturesDBFixture))
 	if err != nil {
@@ -174,6 +175,9 @@ func TestRowFeatureOperationsRefusals(t *testing.T) {
 			cfg.Operations = []string{"backlinks"}
 			cfg.Permissions = map[string][]string{"beginUpload": {"tickets.upload"}}
 		}, "TicketActions: @rowFeatureOperations names permissions for beginUpload, which the set does not serve"},
+		{"the access to rows shared at no level", func(_ *ir.Schema, cfg *ir.RowFeatureOperationsConfig) {
+			cfg.Operations = []string{"backlinks", "access"}
+		}, "TicketActions: @rowFeatureOperations lists access, and Ticket is a table whose rows are shared at no level, so whoever reads one may write it: give its @audience levels"},
 		{"a table the database does not declare", func(_ *ir.Schema, cfg *ir.RowFeatureOperationsConfig) {
 			cfg.Type = "Elsewhere"
 		}, "TicketActions: @rowFeatureOperations names Elsewhere, which fixture-references-api does not import"},

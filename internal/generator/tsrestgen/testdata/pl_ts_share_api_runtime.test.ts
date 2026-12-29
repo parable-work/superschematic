@@ -215,6 +215,7 @@ const OPEN = [
   'treeAncestors', 'treeSubtree',
   'backlinks', 'references',
   'countPages', 'exportPages', 'getPage', 'listPages',
+  'noteFeaturesAccess', 'noteLinksOpened', 'pageFeaturesAccess', 'pageLinksOpened',
   'sitePage',
 ];
 
@@ -556,6 +557,122 @@ describe(`the share operations on ${dialect}`, () => {
     expect(await said('GET', `pages/${page.id}`, { as: COMMENTER })).toBe('404 not_found');
   });
 
+  test('access says the last level each caller holds, and whether it may share the row', async () => {
+    const page = await newPage('Access', { audience: 'named', audienceNamed: [READER, GUEST], audienceComment: [COMMENTER], audienceEdit: [EDITOR] });
+    const path = `page/${page.id}/access`;
+    const read = await linkTo(`page/${page.id}`, 'read');
+    const comment = await linkTo(`page/${page.id}`, 'comment');
+    const named = await linkTo(`page/${page.id}`, 'comment');
+    // Whatever its lists say, a link alone writes no row.
+    await inOne(() => orm.asSystem().page.updateOne(page.id, { audienceEdit: { add: [named.link.id] } }));
+    const answers = async (what: string, who: Asks, want: string, at = path): Promise<void> => {
+      const { status, code, data } = await call('GET', at, who);
+      const got = status === 200 ? `${data.level}${data.shares ? ' and shares' : ''}` : `${status} ${code}`;
+      expect(`${what}: ${got}`).toBe(`${what}: ${want}`);
+    };
+    await answers('nobody', {}, '401 unauthorized');
+    await answers('a stranger', { as: `${STRANGER}:pages.share` }, '404 not_found');
+    await answers('a stranger with a link', { as: STRANGER, link: comment.token }, 'comment');
+    await answers('a link alone', { link: read.token }, 'read');
+    await answers('a link alone that comments', { link: comment.token }, 'comment');
+    await answers('a link alone a list names an editor', { link: named.token }, 'comment');
+    await answers('a reader with the permission', { as: `${READER}:pages.share` }, 'read');
+    await answers('a guest', { as: `guest=${GUEST}` }, 'read');
+    await answers('a commenter', { as: COMMENTER }, 'comment');
+    await answers('an editor', { as: EDITOR }, 'edit');
+    await answers('an editor with the permission', { as: `${EDITOR}:pages.share` }, 'edit and shares');
+    await answers('the owner', owner, 'edit and shares');
+    // A page under another gives what its parent does, and what its own list adds.
+    const under = await newPage('Access under', { audience: 'inherit', parentId: page.id, audienceEdit: [COMMENTER] });
+    await answers('a reader of the parent', { as: READER }, 'read', `page/${under.id}/access`);
+    await answers('an editor by the list', { as: COMMENTER }, 'edit', `page/${under.id}/access`);
+    await answers('the owner of both', owner, 'edit and shares', `page/${under.id}/access`);
+    // A table whose levels are fewer.
+    const note = await ok('POST', 'notes', owner, { title: 'Access', audience: 'everyone' });
+    await answers('a member', { as: STRANGER }, 'read', `note/${note.id}/access`);
+    await answers('its owner', owner, 'edit and shares', `note/${note.id}/access`);
+    await answers('a page as a note', owner, '404 not_found', `note/${page.id}/access`);
+    await ok('DELETE', `pages/${under.id}`, owner);
+    await answers('a deleted page', owner, '404 not_found', `page/${under.id}/access`);
+  });
+
+  test('opened says which row a link opens and how far, the same to everyone who sends it', async () => {
+    const page = await newPage('Opened');
+    const path = 'page/links/opened';
+    const read = await linkTo(`page/${page.id}`, 'read');
+    const comment = await linkTo(`page/${page.id}`, 'comment');
+    const edit = await linkTo(`page/${page.id}`, 'edit');
+    expect(await said('GET', path, {})).toBe('401 unauthorized');
+    expect(await said('GET', path, { as: STRANGER })).toBe('404 not_found');
+    const before = await held(page.id);
+    for (const who of [{}, owner, { as: STRANGER }, { as: `guest=${GUEST}` }] as Asks[]) {
+      for (const { link, token } of [read, comment]) {
+        expect(await ok('GET', path, { ...who, link: token })).toEqual({ targetType: 'Page', targetId: page.id, level: link.level });
+      }
+      if (who.as) expect(await ok('GET', path, { ...who, link: edit.token })).toEqual({ targetType: 'Page', targetId: page.id, level: 'edit' });
+    }
+    expect(await said('GET', path, { link: edit.token })).toBe('401 sign_in_required');
+    // It accepts nothing.
+    expect(await held(page.id)).toEqual(before);
+    const ended = async (what: string, ...links: { token: string }[]): Promise<void> => {
+      for (const { token } of links) {
+        for (const who of [{ as: STRANGER }, owner]) expect(`${what}: ${await said('GET', path, { ...who, link: token })}`).toBe(`${what}: 403 link_ended`);
+      }
+    };
+    expect(await said('GET', 'note/links/opened', { link: read.token })).toBe('403 link_ended');
+    expect(await said('GET', 'note/links/opened', { as: STRANGER, link: edit.token })).toBe('403 link_ended');
+    await ended('unknown', { token: `link_${'C'.repeat(43)}` });
+    // A link the page names no more opens it no more.
+    await inOne(() => orm.asSystem().page.updateOne(page.id, { audienceNamed: { remove: [read.link.id] } }));
+    await ended('named no more', read);
+    expect((await ok('GET', path, { link: comment.token })).level).toBe('comment');
+    await ok('PATCH', `pages/${page.id}`, owner, { audience: 'private' });
+    await ended('of a private page', comment, edit);
+    expect(await said('GET', path, { link: comment.token })).toBe('403 link_ended');
+    await ok('PATCH', `pages/${page.id}`, owner, { audience: 'named' });
+    expect((await ok('GET', path, { as: STRANGER, link: edit.token })).level).toBe('edit');
+    await ok('POST', `page/${page.id}/links/${comment.link.id}/revoke`, owner);
+    await ended('revoked', comment);
+    await ok('DELETE', `pages/${page.id}`, owner);
+    await ended('of a deleted page', edit);
+  });
+
+  test('a filter through the parent finds the pages at the top of what a caller reads', async () => {
+    const mark = `top${Date.now()}`;
+    const hidden = await newPage(`${mark} hidden`);
+    const under = await newPage(`${mark} under`, { parentId: hidden.id, audience: 'named', audienceNamed: [READER, GUEST] });
+    const below = await newPage(`${mark} below`, { parentId: under.id, audience: 'inherit' });
+    const open = await newPage(`${mark} open`, { audience: 'public' });
+    const leaf = await newPage(`${mark} leaf`, { parentId: open.id, audience: 'inherit' });
+    const pages: Record<string, any> = { hidden, under, below, open, leaf };
+    const { token } = await linkTo(`page/${under.id}`, 'read');
+    const found = async (who: Asks, filter: string): Promise<string[]> => {
+      const { items } = await ok('GET', `pages?limit=100&${filter}`, who);
+      return Object.keys(pages).filter(name => items.some((row: any) => row.id === pages[name].id));
+    };
+    const top = 'filter[within][isNull]=true';
+    for (const [what, who, want] of [
+      ['the owner', owner, ['hidden', 'open']],
+      ['a member it names', { as: READER }, ['under', 'open']],
+      ['a guest it names', { as: `guest=${GUEST}` }, ['under', 'open']],
+      ['a link alone', { link: token }, ['under', 'open']],
+      ['a stranger', { as: STRANGER }, ['open']],
+    ] as [string, Asks, string[]][]) {
+      expect({ what, top: await found(who, top) }).toEqual({ what, top: want });
+      const rest = (await found(who, '')).filter(name => !want.includes(name));
+      expect({ what, rest: await found(who, 'filter[within][isNull]=false') }).toEqual({ what, rest });
+    }
+    // Under a page the caller does not read there is nothing to find, and the pages there keep its id.
+    expect(await found({ as: READER }, `filter[within]=${hidden.id}`)).toEqual([]);
+    expect(await found(owner, `filter[within]=${hidden.id}`)).toEqual(['under']);
+    expect(await found({ as: READER }, `filter[within]=${under.id}`)).toEqual(['below']);
+    expect((await ok('GET', `pages/${under.id}`, { as: READER })).parentId).toBe(hidden.id);
+    expect(await found({ as: READER }, 'filter[parentId][isNull]=true')).toEqual(['open']);
+    // A page whose parent alone is in the trash is under none.
+    await sql(`UPDATE page SET deleted_at = '2026-01-01T00:00:00.000000Z' WHERE title = '${open.title}'`);
+    expect(await found({ as: READER }, top)).toEqual(['under', 'leaf']);
+  });
+
   test('a private page is closed: nothing from before opens it, and sharing it again lets nobody back in', async () => {
     // How the owner shares it again: with a link of each level, or by inviting.
     for (const how of ['read', 'comment', 'edit', 'invite']) {
@@ -802,7 +919,7 @@ describe(`the share operations on ${dialect}`, () => {
     const mcp = (who: Asks, name: string, args: object) => ask(who, 'tools/call', { name, arguments: args });
     const listed = (await ask({ link: token }, 'tools/list', {})).result.tools.map((tool: any) => tool.name).sort();
     expect(listed).toEqual([
-      'get_note', 'get_page', 'list_notes', 'list_pages',
+      'get_note', 'get_page', 'list_notes', 'list_pages', 'note_access', 'page_access',
       'page_backlinks', 'page_comments_get_message', 'page_comments_list_edits', 'page_comments_list_messages', 'page_comments_list_pinned', 'page_comments_list_reactions',
       'page_comments_post', 'page_comments_react', 'page_comments_view', 'page_references', 'page_tree_ancestors', 'page_tree_subtree', 'site_page',
     ]);

@@ -64,15 +64,11 @@ export class Wiki {
   /** The pages inside a page, or those at the top, in the order people gave them. */
   async pagesIn(parent: string | null): Promise<TreePage[]> {
     const pages: TreePage[] = [];
-    for await (const page of this.sdk.pages.listPagesAll({ where: { parentId: parent ?? { isNull: true } } })) {
+    // A page shared by itself stands at the top for whoever may not read the page it is in.
+    const where = parent === null ? { within: { isNull: true } } : { parentId: parent };
+    for await (const page of this.sdk.pages.listPagesAll({ where })) {
       this.titles.set(page.id, page.title);
       pages.push(page);
-    }
-    if (parent === null) {
-      // A page shared by itself stands at the top for whoever may not read the page it is in.
-      const all = await this.pages();
-      const ids = new Set(all.map(page => page.id));
-      pages.push(...all.filter(page => page.parentId && !ids.has(page.parentId)));
     }
     // The pages one level further down say which of these have any.
     const holding = new Set<string>();

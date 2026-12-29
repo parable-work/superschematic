@@ -103,13 +103,13 @@ async function show(id: string): Promise<void> {
     if (turn !== shows) return;
     open?.close();
     open = undefined;
-    // Only somebody who may edit the page is told whom it mentions.
-    const mentions = await wiki.mentions(id);
+    const { level } = await wiki.sdk.pageLinks.access(id);
+    const editable = level === 'edit';
     const next = await openPage({
       wiki,
       id,
       place: at('body'),
-      editable: mentions !== undefined,
+      editable,
       onOpen: other => void show(other),
       onChange: () => {
         if (open?.id !== id) return;
@@ -122,8 +122,8 @@ async function show(id: string): Promise<void> {
     if (turn !== shows) return next.close();
     open = next;
     at<HTMLInputElement>('title').value = page.title;
-    at<HTMLInputElement>('title').readOnly = mentions === undefined;
-    for (const part of document.querySelectorAll<HTMLElement>('[data-edits]')) part.hidden = mentions === undefined;
+    at<HTMLInputElement>('title').readOnly = !editable;
+    for (const part of document.querySelectorAll<HTMLElement>('[data-edits]')) part.hidden = !editable;
   } catch (error) {
     if (turn !== shows) return;
     // A page that is still open stays, with the words beside it.

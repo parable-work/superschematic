@@ -3,8 +3,9 @@ import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import type { RequestContext } from './operation.js';
 import { calledOrm, holdRow, ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
 import { HttpProblem, conflict, forbidden, notFound, unauthorized } from './problem.js';
-import { SHARE_LINK_TOKEN_PREFIX, type ShareTargetDefinition } from './share.js';
-import { linkEnded, openShareLink, repositoryOfType, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
+import { rowAccess } from './rowfeature-routes.js';
+import { SHARE_LINK_HEADER, SHARE_LINK_TOKEN_PREFIX, SIGN_IN_REQUIRED, type ShareTargetDefinition } from './share.js';
+import { linkEnded, linkPrincipal, openShareLink, repositoryOfType, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
 import { databaseError, memberRefusal } from './table-routes.js';
 import { idKey, uuidValue } from './uuid.js';
 
@@ -25,6 +26,9 @@ step an implemented route runs; the handler then asks, in this order,
   - and that the link or the invitation the path names is one of this row's
     (404).
 
+opened alone asks none of it: it tells whoever sends a link what that link
+opens (#1401).
+
 A link's id goes into the list of its level by an update of the row the
 caller itself makes, through the repositories, so every guard, stamp and
 audit entry of an update holds for it. The tables of links and invitations
@@ -37,7 +41,7 @@ a revoked link is ended before its id leaves the list.
 */
 
 /** The operations a @shareLinkOperations set serves (ir.ShareLinkOperationNames). */
-export type ShareLinkOperationName = 'create' | 'list' | 'revoke' | 'accept';
+export type ShareLinkOperationName = 'create' | 'list' | 'revoke' | 'accept' | 'opened';
 
 /** The operations an @invitationOperations set serves (ir.InvitationOperationNames). */
 export type InvitationOperationName = 'invite' | 'list' | 'revoke';
@@ -281,6 +285,7 @@ async function rowOf(repository: PlainRepository, type: string, key: string, id:
  */
 export async function shareLinkOperation(orm: object, operation: ShareLinkOperation, ctx: RequestContext, request: ShareRequest): Promise<unknown> {
   if (operation.operation === 'accept') return acceptLink(orm, operation, ctx, request);
+  if (operation.operation === 'opened') return openedLink(orm, operation, ctx);
   const key = keyOf(operation, request);
   return inShareTransaction(orm, operation.type, ctx, async (tx, all) => {
     const target = targetOf(tx, all, operation.type);
@@ -369,6 +374,41 @@ async function acceptLink(orm: object, operation: ShareLinkOperation, ctx: Reque
     }
     return { targetType: link.targetType, targetId: link.targetId, level: link.level };
   });
+}
+
+/**
+ * Answers which row the link in the request's header opens, and what the
+ * link lets its bearer do with it now (#1401). The answer is about the link,
+ * so it is one for everyone who sends it, whoever is signed in beside it:
+ * what the caller may do is the row's access (#1400). A link of the level
+ * read or comment is asked as itself what it may do with the row, so one
+ * whose row is gone, private, or no longer names it is 403 link_ended, as
+ * one that was revoked. A link of the level edit opens the row to whoever
+ * accepts it, which a private or deleted row lets nobody do. A link of
+ * another table's row is link_ended too, as it is to accept.
+ */
+async function openedLink(orm: object, operation: ShareLinkOperation, ctx: RequestContext): Promise<unknown> {
+  const token = ctx.headers.get(SHARE_LINK_HEADER);
+  if (token === null) throw notFound('This request carries no link');
+  const link = await openShareLink(orm, token.trim());
+  if (link === undefined || link.targetType !== operation.type) throw linkEnded();
+  const { targetType, targetId } = link;
+  if (link.level === 'edit') {
+    if (!ctx.principal || ctx.principal.kind === 'link') throw unauthorized('Sign in to use this link', { code: SIGN_IN_REQUIRED });
+    const all = (orm as { asSystem(): ShareOrm }).asSystem();
+    const target = targetOf(all, all, operation.type);
+    const row = (await target.all.findOne({ [target.all.def.key]: { eq: targetId } })) as Values | null;
+    if (!row || row[target.audience] === 'private') throw linkEnded();
+    return { targetType, targetId, level: link.level };
+  }
+  const alone = linkPrincipal(link);
+  try {
+    const { level } = await rowAccess(calledOrm(orm, alone), { subject: alone.subject, permissions: [] }, targetType, String(targetId));
+    return { targetType, targetId, level };
+  } catch (error) {
+    if (error instanceof Error && error.name === 'NotFoundError') throw linkEnded();
+    throw problemOf(operation.type, error);
+  }
 }
 
 /** Whether error is a unique constraint's refusal. */

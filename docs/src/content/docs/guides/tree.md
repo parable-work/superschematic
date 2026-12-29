@@ -105,6 +105,22 @@ last.
 
 ## Read the tree
 
+A list of the rows at the top filters by the parent. Somebody may read a row
+and not the one above it, when rows are shared one by one. For them it belongs
+at the top, and its parent field still names the row above. So filter through
+the relation to the parent, which counts only a row the caller may read
+([Filters through relations](/superschematic/guides/api-routes/#filters-through-relations)):
+
+```ts
+listPages(where: FilterBy<PageTitle, ["parentId"], { within: "parent.id" }>): PageTitle[]
+```
+
+| Filter | Finds |
+| --- | --- |
+| `filter[within][isNull]=true` | the rows under no row the caller may read |
+| `filter[parentId]=8Qm…` | the rows under one row |
+| `filter[parentId][isNull]=true` | the rows with no parent at all |
+
 `ancestors` answers the rows above a row, from the top down, for a line
 of links:
 

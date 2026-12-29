@@ -864,6 +864,16 @@ impl AudienceLevel {
     }
 }
 
+/// What a caller may do with a row of a table whose `@audience` lists levels
+/// (#1400).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowAccess {
+    /// The last of the table's levels the caller holds on the row.
+    pub level: AudienceLevel,
+    /// Whether the caller may change whom the row is shared with.
+    pub shares: bool,
+}
+
 /// One level of an `@audience` table (#1324) and its resolved column: the
 /// principals who hold it or a later one, null for everyone.
 #[derive(Clone, Debug, Deserialize)]

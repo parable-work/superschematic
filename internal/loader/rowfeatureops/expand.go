@@ -2,7 +2,8 @@
 // routes (#723, D154). An API marks a class with no members
 // @rowFeatureOperations(Type, { ... }), from @superschematic/api, naming a
 // table of its database that keeps references (@references), holds files
-// (@attachments) or that a reference may point at:
+// (@attachments), tells people of a mention (@mentions), lists levels in its
+// @audience, or that a reference may point at:
 //
 //	@rowFeatureOperations(Issue, { permissions: { beginUpload: ["issues.upload"] } })
 //	@auth
@@ -18,7 +19,8 @@
 // returning its result, with generated @docs, the set's clause as its own
 // (the permissions the set names for the operation in place of the
 // class's), and the marker ir.FieldDef.RowFeatureOperation. The reads, the
-// row's references, backlinks and files, and the add of a reference are
+// row's references, backlinks, files and mentions and the caller's access to
+// it, and the add of a reference are
 // tools (issue_backlinks, issue_add_reference); the rest stay routes, their
 // @mcp hidden: an upload's bytes go to the bucket, which no tool call
 // carries. The input and result types, and the enums they name, are named
@@ -69,7 +71,37 @@ const (
 	CaptionInputType    = "RowAttachmentCaptionInput"
 	FileInputType       = "RowAttachmentFileInput"
 	MentionType         = "RowMention"
+	AccessType          = "RowAccess"
 )
+
+// ShareLevelEnum is the levels an @audience may list, by the name every
+// expansion that answers one adds them under: this one, for what a caller may
+// do with a row, and shareops, for what a link or an invitation gives.
+const ShareLevelEnum = "RowShareLevel"
+
+// ShareLevels is the enum ShareLevelEnum, added by the expansion that marks
+// what it adds with origin.
+func ShareLevels(origin string) *ir.EnumDef {
+	ed := &ir.EnumDef{Name: ShareLevelEnum, Comment: "What a person may do with a shared row: read it, comment on it or edit it.", Origin: origin}
+	for _, value := range ir.AudienceLevels {
+		ed.Values = append(ed.Values, ir.EnumValueDef{Name: codegen.ToPascalCase(value), SerializedAs: value})
+	}
+	return ed
+}
+
+// IsShareLevels reports whether ed is the enum an expansion added under
+// ShareLevelEnum, whichever of them did: the first one of an API to add it
+// marks it, and the others name it too.
+func IsShareLevels(ed *ir.EnumDef) bool {
+	if ed == nil || ed.Name != ShareLevelEnum {
+		return false
+	}
+	switch ed.Origin {
+	case ir.OriginRowFeatures, ir.OriginShareLinkOperations, ir.OriginInvitationOperations:
+		return true
+	}
+	return false
+}
 
 // route is where one operation is served: its method and its path below
 // the row's (issue/{id}).
@@ -91,6 +123,7 @@ var routes = map[string]route{
 	ir.RowOpFileAttachment:    {"POST", "/files/{" + ir.RowFeatureFileParam + "}/file"},
 	ir.RowOpRemoveAttachment:  {"DELETE", "/files/{" + ir.RowFeatureFileParam + "}"},
 	ir.RowOpMentions:          {"GET", "/mentions"},
+	ir.RowOpAccess:            {"GET", "/access"},
 }
 
 // RowPath is the route every operation of the table's row sits under,
@@ -138,11 +171,11 @@ func Title(typeName, op string) string {
 }
 
 // IsTool reports whether op is a tool: the reads of a row's references,
-// backlinks, files and mentions, and the add of a reference. The rest stay
-// routes.
+// backlinks, files and mentions and of the caller's access to it, and the add
+// of a reference. The rest stay routes.
 func IsTool(op string) bool {
 	switch op {
-	case ir.RowOpReferences, ir.RowOpAddReference, ir.RowOpBacklinks, ir.RowOpAttachments, ir.RowOpMentions:
+	case ir.RowOpReferences, ir.RowOpAddReference, ir.RowOpBacklinks, ir.RowOpAttachments, ir.RowOpMentions, ir.RowOpAccess:
 		return true
 	}
 	return false
@@ -180,6 +213,7 @@ var descriptions = map[string]string{
 	ir.RowOpFileAttachment:    "Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.",
 	ir.RowOpRemoveAttachment:  "Removes one of the row's files; its object is released once no file names it.",
 	ir.RowOpMentions:          "Lists the people the row's documents mention, each with whether they may read the row: one who may not hears of no mention. Whoever may edit the row may call it.",
+	ir.RowOpAccess:            "Answers what the caller may do with the row: the last of the table's levels they hold on it, whatever gave it to them, and whether they may change whom the row is shared with. It says nothing of the permissions a route checks. Whoever may read the row may call it.",
 }
 
 // Permissions are the permissions the operation op of set needs: the list
@@ -194,7 +228,9 @@ func Permissions(set *ir.OperationSet, op string) []string {
 // Offers reports whether td, a table of db, offers op: a reference's
 // operations on a @references table, the backlinks on a table a reference
 // may point at in a database that keeps references, a file's on an
-// @attachments table, and the people mentioned on a @mentions table.
+// @attachments table, the people mentioned on a @mentions table, and the
+// caller's access on a table whose @audience lists levels: whoever reads a
+// row of any other may write it.
 func Offers(db *ir.Schema, td *ir.TypeDef, op string) bool {
 	switch ir.RowFeatureOf(op) {
 	case ir.RowFeatureReferences:
@@ -205,6 +241,8 @@ func Offers(db *ir.Schema, td *ir.TypeDef, op string) bool {
 		return td.Attachments != nil
 	case ir.RowFeatureMentions:
 		return td.Mentions != nil
+	case ir.RowFeatureAccess:
+		return td.Audience != nil && len(td.Audience.Levels) > 0
 	}
 	return false
 }
@@ -400,6 +438,8 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 	case ir.RowOpMentions:
 		out.TypeRef = b.mention()
 		out.TypeRef.IsArray = true
+	case ir.RowOpAccess:
+		out.TypeRef = b.access()
 	}
 	return out
 }
@@ -684,6 +724,17 @@ func (b *builder) mention() ir.TypeRef {
 	return b.addType(MentionType, "A person a row's documents mention.", ir.RoleEmbeddedStruct,
 		b.field("id", "string", true, "The person's id."),
 		b.field("reads", "boolean", true, "Whether they may read the row. One who may not is told of no mention, now or later."),
+	)
+}
+
+// access is what a caller may do with a row (#1400).
+func (b *builder) access() ir.TypeRef {
+	if b.claim("enum", ShareLevelEnum) {
+		b.plan.Enums = append(b.plan.Enums, ShareLevels(ir.OriginRowFeatures))
+	}
+	return b.addType(AccessType, "What the caller may do with a row.", ir.RoleEmbeddedStruct,
+		b.fieldOf("level", ir.TypeRef{Name: ShareLevelEnum}, true, "The last of the table's levels the caller holds on the row, which includes those before it. The last the table lists is what a change of the row needs."),
+		b.field("shares", "boolean", true, "Whether the caller may change whom the row is shared with, by its audience, a link or an invitation."),
 	)
 }
 

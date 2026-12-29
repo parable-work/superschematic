@@ -21,6 +21,8 @@ func ShareProblem(err, notFound error) error {
 		return &AppError{Code: ErrCodeUnauthorized, Message: "Authentication required", Err: err}
 	case errors.Is(err, sharing.ErrLinkEnded):
 		return &AppError{Code: ErrCodeForbidden, ErrorCode: "link_ended", Message: "This link has ended", Err: err}
+	case errors.Is(err, sharing.ErrNoLink):
+		return &AppError{Code: ErrCodeNotFound, ErrorCode: "not_found", Message: "This request carries no link", Err: err}
 	case errors.Is(err, sharing.ErrNotAPerson):
 		return &AppError{Code: ErrCodeForbidden, ErrorCode: "forbidden", Message: "Only a person accepts a share link", Err: err}
 	case errors.Is(err, sharing.ErrAccepted):

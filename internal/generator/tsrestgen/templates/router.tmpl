@@ -118,10 +118,10 @@
 {{- if .HasRowFeatures }}
 //
 // The operations of its @rowFeatureOperations sets (#723) are each an
-// operation of a table's references, backlinks or files of {{ .Deps.Database }} and
-// have no implementation method: the route runs the runtime's
-// rowFeatureOperation, with its entry of rowFeatureOperations, through
-// the references and attachments of options.orm, the
+// operation of a table's references, backlinks or files of {{ .Deps.Database }},
+// or says what the caller may do with a row, and have no implementation
+// method: the route runs the runtime's rowFeatureOperation, with its entry
+// of rowFeatureOperations, through options.orm, the
 // database's repositories, as the request's caller (orm.as), so every read
 // keeps to the rows the caller may read{{ if .RowFeatureBucket }}, and a file's upload and download
 // sign a URL of options.attachmentsBucket{{ end }}. A row the caller cannot read, and a
@@ -145,7 +145,8 @@
 // address, and have no implementation method: the route runs the runtime's
 // handler through options.orm. A row the caller does not see is 404
 // not_found, and one the caller sees and may not share 403 forbidden. Only
-// the answer that makes a link holds its token.
+// the answer that makes a link holds its token. What the link of a request
+// opens is answered to whoever sends it (#1401).
 {{- end }}
 {{- if .HasTriage }}
 //
@@ -1259,8 +1260,8 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   );
 {{- else if .Share }}
   // {{ .Share.Operation }}, of {{ .Share.Type }}'s {{ .Share.What }} (#1360): the runtime's handler runs it
-  // through the repositories, for a caller who may change whom the row is
-  // shared with{{ if eq .Share.Operation "accept" }}, and accept for any who is signed in{{ end }}.
+  // through the repositories, for {{ if eq .Share.Operation "accept" }}any caller who is signed in{{ else if eq .Share.Operation "opened" }}whoever sends a link{{ else }}a caller who may change whom the row is
+  // shared with{{ end }}.
   mountOperation(
     router,
     operationSpecs.{{ .Key }},

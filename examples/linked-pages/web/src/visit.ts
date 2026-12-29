@@ -18,8 +18,8 @@ export interface Opened {
 export async function openLink(url: string, token: string, person?: Person): Promise<Opened> {
   if (!person) {
     const wiki = new Wiki(url, undefined, token);
-    const { page, level } = await wiki.sdk.pages.openedLink();
-    return { wiki, page, level: level as Level };
+    const { targetId, level } = await wiki.sdk.pageSharing.opened();
+    return { wiki, page: targetId, level: level as Level };
   }
   const { targetId, level } = await new Wiki(url, person).sdk.pageSharing.accept({ token });
   return { wiki: new Wiki(url, person, level === 'edit' ? undefined : token), page: targetId, level: level as Level };

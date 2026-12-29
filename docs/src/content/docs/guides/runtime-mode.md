@@ -531,7 +531,8 @@ They answer what a build's
 [`@rowFeatureOperations`](/superschematic/guides/api-routes/#a-tables-references-and-files)
 answer, and a rule of the declaration's is a 422 whose `code` is the
 rule's (`table_not_allowed`, `too_many`, `media_type`, `row_full`,
-`mismatch` and the rest).
+`mismatch` and the rest). A build's `mentions` and `access` have no route
+here.
 
 - **Who reads and who writes.** The access policy answers for the row's
   type first, and then the row's audience. Listing is a read of the row.

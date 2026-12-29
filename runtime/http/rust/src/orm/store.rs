@@ -1457,6 +1457,11 @@ impl<C: PgClient> StoreRepository<'_, C> {
         on_table!(self, false, |r| r.require_share(key))
     }
 
+    /// What the caller may do with the row whose key is `key` (#1400).
+    pub(crate) async fn access(&self, key: &Value) -> Result<super::RowAccess, Error> {
+        on_table!(self, false, |r| r.access(key))
+    }
+
     /// Refuses a caller who has not what `need` asks of the row whose key is
     /// `key`.
     pub(crate) async fn require_reach(
