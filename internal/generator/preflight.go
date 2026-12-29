@@ -107,6 +107,9 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 	if err := r.checkShareServed(); err != nil {
 		problems = append(problems, err)
 	}
+	if err := r.checkWebhookEndpointsServed(); err != nil {
+		problems = append(problems, err)
+	}
 	if err := r.checkErasure(); err != nil {
 		problems = append(problems, err)
 	}

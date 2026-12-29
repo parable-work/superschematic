@@ -716,6 +716,9 @@ func (r run) generateAPI() error {
 	if err := r.checkShareServed(); err != nil {
 		return fmt.Errorf("generator: %w", err)
 	}
+	if err := r.checkWebhookEndpointsServed(); err != nil {
+		return fmt.Errorf("generator: %w", err)
+	}
 	switch lang := r.Outputs.API.Language; lang {
 	case APILanguageGo:
 		if err := r.warnGoTableOperationsUnserved(); err != nil {

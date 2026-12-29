@@ -1,0 +1,57 @@
+// Command calls calls the webhook endpoints of
+// fixture-webhook-endpoints-api through its SDK (#821).
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	sdk "example.com/schemas/sdk/go/fixture-webhook-endpoints-api"
+	"example.com/schemas/sdk/go/fixture-webhook-endpoints-api/namespaces"
+	"example.com/schemas/sdk/go/fixture-webhook-endpoints-api/runtime"
+	types "example.com/schemas/types/go/fixture-webhook-endpoints-api"
+)
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func main() {
+	ctx := context.Background()
+	client := must(sdk.New(sdk.SDKConfig{BaseURL: os.Getenv("WEBHOOK_ENDPOINTS_URL")}))
+	webhooks := client.WebhooksNamespace
+
+	var names []string
+	for _, event := range must(webhooks.ListWebhookEvents(ctx)) {
+		names = append(names, event.Name)
+	}
+	fmt.Println("events:", strings.Join(names, " "))
+
+	made := must(webhooks.CreateWebhookEndpoint(ctx, types.CreateWebhookEndpointInput{
+		Event:  "ticket.changed",
+		Url:    "https://hooks.example.com/tickets",
+		Filter: types.InputField[types.GenericJSON]{Set: true, Value: types.GenericJSON(`{"status":"open"}`)},
+	}))
+	id := made.Endpoint.Id.String()
+	fmt.Println("created:", made.Endpoint.Status, made.Endpoint.Mine, made.Secret)
+
+	rotated := must(webhooks.RotateWebhookEndpointSecret(ctx, id, types.RotateWebhookEndpointSecretInput{
+		OverlapSeconds: types.InputField[types.GenericInt64]{Set: true, Value: 60},
+	}))
+	fmt.Println("rotated:", rotated.Secret)
+
+	dead := string(types.WebhookDeliveryState_Dead)
+	page := must(webhooks.ListWebhookDeliveries(ctx, id, &namespaces.WebhooksListWebhookDeliveriesQueryParams{State: &dead}, runtime.PageRequest{Limit: 1}))
+	delivery := page.Items[0]
+	fmt.Println("dead:", delivery.EventId, delivery.Attempts, delivery.State, "next", *page.Next)
+
+	again := must(webhooks.RedeliverWebhookDelivery(ctx, id, delivery.Id.String()))
+	fmt.Println("redelivered:", again.EventId, again.State)
+
+	fmt.Println("deleted:", must(webhooks.DeleteWebhookEndpoint(ctx, id)))
+}
