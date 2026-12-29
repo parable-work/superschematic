@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/scanner"
 	"time"
@@ -56,9 +58,10 @@ type Context struct {
 // `.dockerignore` at root, else none. As Docker's client does, the context
 // always holds the Dockerfile and its ignore file, whatever the ignore
 // file says, and the Dockerfile at extend, when one extends the image
-// (D144): a path under root, absolute or relative to it. It refuses a
-// context that lacks a path the ignore file takes in by name
-// (checkTakenIn).
+// (D144): a path under root, absolute or relative to it. The ignore file
+// it holds is the one the context itself needs, not the file on disk
+// (contextIgnoreFile). It refuses a context that lacks a path the ignore
+// file takes in by name (checkTakenIn).
 func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Context, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -103,13 +106,15 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 		ignorePath = filepath.Join(root, ".dockerignore")
 	}
 	var patterns []string
+	ignoreName := "" // the ignore file's path inside the context
 	switch data, err := os.ReadFile(ignorePath); {
 	case err == nil:
 		if patterns, err = readIgnoreFile(data); err != nil {
 			return nil, fmt.Errorf("%s: %w", ignorePath, err)
 		}
 		r, _ := filepath.Rel(root, ignorePath)
-		always[filepath.ToSlash(r)] = true
+		ignoreName = filepath.ToSlash(r)
+		always[ignoreName] = true
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
@@ -149,6 +154,10 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 				return nil
 			}
 			return writeEntry(tw, p, r, entry)
+		}
+		if r == ignoreName {
+			out.Files++
+			return writeFile(tw, r, contextIgnoreFile(always, m))
 		}
 		if excluded {
 			return nil
@@ -204,6 +213,29 @@ func checkTakenIn(root, ignorePath string, patterns []string) error {
 	}
 	return nil
 }
+
+// contextIgnoreFile is the ignore file a written context holds, in place of
+// the one on disk that m reads. The context is cut down already, so a
+// builder that applied the same patterns to it again would leave out only
+// the files of always that the patterns exclude, which Docker's client
+// sends all the same: those are what this file names, each by its literal
+// path. A builder must not read the patterns themselves, since one older
+// than Docker 23, Cloud Build's docker 20.10 among them, compares an
+// exception with an excluded directory as text and never looks under
+// `sdk/typescript` for `!sdk/typescript/*/package.json` (#1388).
+func contextIgnoreFile(always map[string]bool, m *ignoreMatcher) []byte {
+	var b strings.Builder
+	b.WriteString("# Written by superschematic: this context is already cut down to what the\n# image builds from.\n")
+	for _, name := range slices.Sorted(maps.Keys(always)) {
+		if m.excludes(name) {
+			b.WriteString("/" + ignoreEscaper.Replace(name) + "\n")
+		}
+	}
+	return []byte(b.String())
+}
+
+// ignoreEscaper writes a path as the ignore pattern that matches it alone.
+var ignoreEscaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`)
 
 // holdsAny reports whether a path of always lies under dir.
 func holdsAny(always map[string]bool, dir string) bool {
@@ -264,6 +296,17 @@ func writeEntry(tw *tar.Writer, p, name string, entry fs.DirEntry) error {
 		return fmt.Errorf("%s changed while it was read", name)
 	}
 	return nil
+}
+
+// writeFile writes a regular file of the given content, with the time, owner
+// and mode writeEntry gives one.
+func writeFile(tw *tar.Writer, name string, content []byte) error {
+	hdr := &tar.Header{Name: name, Typeflag: tar.TypeReg, ModTime: epoch, Mode: 0o644, Size: int64(len(content))}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err := tw.Write(content)
+	return err
 }
 
 type countWriter struct{ n int64 }

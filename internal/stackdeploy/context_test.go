@@ -343,3 +343,93 @@ func TestWriteContextKeepsTheDockerfile(t *testing.T) {
 		t.Errorf("the context holds %q, want %q", names, want)
 	}
 }
+
+// TestWriteContextIgnoreFile: the ignore file a context holds applies to
+// the files already cut down, so it carries none of the patterns, whose
+// wildcard exceptions a Docker older than 23 drops (#1388), and names only
+// what Docker's client sends though the patterns exclude it.
+func TestWriteContextIgnoreFile(t *testing.T) {
+	const head = "# Written by superschematic: this context is already cut down to what the\n# image builds from.\n"
+	for _, tc := range []struct {
+		name, ignore, patterns, dockerfile string
+		want                               string
+		holds                              []string
+	}{
+		{
+			name:       "a wildcard under an excluded directory",
+			dockerfile: "dist/server/shop/Dockerfile",
+			ignore:     "dist/server/shop/Dockerfile.dockerignore",
+			patterns:   "*\n!dist/sdk/typescript/*/package.json\n!dist/server/shop\n",
+			want:       head,
+			holds: []string{
+				"dist/sdk/typescript/orders/package.json", "dist/sdk/typescript/stock/package.json",
+				"dist/server/shop/", "dist/server/shop/Dockerfile", "dist/server/shop/Dockerfile.dockerignore",
+			},
+		},
+		{
+			name:       "a Dockerfile the patterns leave out, at a path a pattern would read",
+			dockerfile: "build[1]/Dockerfile",
+			ignore:     ".dockerignore",
+			patterns:   "*\n!dist/sdk/*/orders\n",
+			want:       head + "/.dockerignore\n/build\\[1\\]/Dockerfile\n",
+			holds: []string{
+				".dockerignore", "build[1]/Dockerfile", "dist/sdk/typescript/orders/",
+				"dist/sdk/typescript/orders/index.ts", "dist/sdk/typescript/orders/package.json",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{
+				"dist/sdk/typescript/orders/package.json": "{}\n",
+				"dist/sdk/typescript/orders/index.ts":     "export {}\n",
+				"dist/sdk/typescript/stock/package.json":  "{}\n",
+				tc.dockerfile:                             "FROM scratch\n",
+				tc.ignore:                                 tc.patterns,
+			})
+			var buf bytes.Buffer
+			if _, err := WriteContext(&buf, root, filepath.Join(root, tc.dockerfile)); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			body := ""
+			for _, e := range readArchive(t, buf.Bytes()) {
+				names = append(names, e.name)
+				if e.name == tc.ignore {
+					body = e.body
+				}
+			}
+			if !slices.Equal(names, tc.holds) {
+				t.Errorf("the context holds %q, want %q", names, tc.holds)
+			}
+			if body != tc.want {
+				t.Errorf("its ignore file is\n%s\nwant\n%s", body, tc.want)
+			}
+			// What the builder reads leaves out the files the patterns do.
+			patterns, err := readIgnoreFile([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := newIgnoreMatcher(patterns)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full, err := readIgnoreFile([]byte(tc.patterns))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := newIgnoreMatcher(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range names {
+				if strings.HasSuffix(name, "/") {
+					continue
+				}
+				if again.excludes(name) != want.excludes(name) {
+					t.Errorf("the context's ignore file excludes %s = %v, and the project's %v", name, again.excludes(name), want.excludes(name))
+				}
+			}
+		})
+	}
+}
