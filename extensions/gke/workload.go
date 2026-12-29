@@ -1,6 +1,8 @@
 package gke
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -162,10 +164,11 @@ func secretName(stack, secret string) string {
 }
 
 type gkePod struct {
-	metadata      map[string]any
-	spec          map[string]any
-	container     map[string]any
-	extraSvcPorts []any
+	metadata         map[string]any
+	spec             map[string]any
+	container        map[string]any
+	extraSvcPorts    []any
+	configMapNodeIDs []string
 }
 
 func (p gkePod) template() map[string]any {
@@ -418,6 +421,71 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		)
 	}
 
+	// 2b. Inline ConfigMaps owned by this workload, plus a deterministic SHA-256
+	// checksum annotation so ConfigMap edits roll pods automatically.
+	var configMapNodeIDs []string
+	var configMapChecksum string
+	if rawCMs, ok := d.Settings["configMaps"].([]any); ok && len(rawCMs) > 0 {
+		type cmEntry struct {
+			name string
+			data map[string]string
+		}
+		var hashed []cmEntry
+		for _, item := range rawCMs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			cmName, _ := m["name"].(string)
+			if cmName == "" {
+				continue
+			}
+			cmMeta := metadataOf(env, v, d, cmName)
+			if extraLabels, ok := m["labels"].(map[string]any); ok && len(extraLabels) > 0 {
+				lbls := cmMeta["labels"].(map[string]any)
+				for _, k := range slices.Sorted(maps.Keys(extraLabels)) {
+					if lv, ok := extraLabels[k].(string); ok {
+						lbls[k] = lv
+					}
+				}
+			}
+			cmData := map[string]any{}
+			hashData := map[string]string{}
+			if rawData, ok := m["data"].(map[string]any); ok {
+				for _, k := range slices.Sorted(maps.Keys(rawData)) {
+					if dv, ok := rawData[k].(string); ok {
+						cmData[k] = dv
+						hashData[k] = dv
+					}
+				}
+			}
+			cmNodeID := d.Name + ".configmap." + kebab(cmName)
+			add(&ir.Resource{
+				ID:    cmNodeID,
+				Type:  TypeConfigMap,
+				Phase: ir.PhaseInfrastructure,
+				Properties: map[string]any{
+					"metadata": cmMeta,
+					"data":     cmData,
+				},
+			})
+			configMapNodeIDs = append(configMapNodeIDs, cmNodeID)
+			hashed = append(hashed, cmEntry{name: cmName, data: hashData})
+		}
+		if len(hashed) > 0 {
+			slices.SortFunc(hashed, func(a, b cmEntry) int { return strings.Compare(a.name, b.name) })
+			h := sha256.New()
+			for _, cm := range hashed {
+				_, _ = fmt.Fprintf(h, "%d:%s\n", len(cm.name), cm.name)
+				for _, k := range slices.Sorted(maps.Keys(cm.data)) {
+					val := cm.data[k]
+					_, _ = fmt.Fprintf(h, "%d:%s=%d:%s\n", len(k), k, len(val), val)
+				}
+			}
+			configMapChecksum = hex.EncodeToString(h.Sum(nil))
+		}
+	}
+
 	// 3. Env bindings + Cloud SQL Auth Proxy instance detection.
 	envs := slices.Clone(baseEnv)
 	var cloudSQLInstances []any
@@ -429,6 +497,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		case ir.BindingParameter:
 			envs = append(envs, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
 		case ir.BindingSecret:
+			if v.secretsMode == "kubernetes" {
+				continue
+			}
 			envs = append(envs, map[string]any{"name": b.Field, "valueFrom": map[string]any{
 				"secretKeyRef": map[string]any{"name": secretName(env.Stack, b.Secret), "key": secretKey},
 			}})
@@ -460,6 +531,16 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			}
 			if inst := extractCloudSQLInstance(b.Value); inst != nil {
 				cloudSQLInstances = append(cloudSQLInstances, inst)
+			}
+		}
+	}
+
+	// Target-level extra plain environment variables (for example passwordless
+	// Cloud SQL IAM database URLs whose schema field is typed as Secret<string>).
+	if rawExtraEnv, ok := d.Settings["extraEnv"].(map[string]any); ok && len(rawExtraEnv) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(rawExtraEnv)) {
+			if val, ok := rawExtraEnv[k].(string); ok {
+				envs = append(envs, map[string]any{"name": k, "value": val})
 			}
 		}
 	}
@@ -879,16 +960,48 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	if grace, ok := d.Settings["terminationGracePeriodSeconds"]; ok {
 		spec["terminationGracePeriodSeconds"] = grace
 	}
+	if rawAliases, ok := d.Settings["hostAliases"].([]any); ok && len(rawAliases) > 0 {
+		var aliases []any
+		for _, item := range rawAliases {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			ip, _ := m["ip"].(string)
+			hosts, hasHosts := settingStringSlice(m, "hostnames")
+			if ip == "" || !hasHosts || len(hosts) == 0 {
+				continue
+			}
+			aliases = append(aliases, map[string]any{
+				"ip":        ip,
+				"hostnames": hosts,
+			})
+		}
+		if len(aliases) > 0 {
+			spec["hostAliases"] = aliases
+		}
+	}
 
 	meta := map[string]any{"labels": labelsOf(env, d)}
-	if ann, ok := d.Settings["podAnnotations"].(map[string]any); ok && len(ann) > 0 {
-		copied := make(map[string]any, len(ann))
-		for _, k := range slices.Sorted(maps.Keys(ann)) {
-			copied[k] = ann[k]
-		}
-		meta["annotations"] = copied
+	annOut := map[string]any{}
+	if configMapChecksum != "" {
+		annOut["superschematic.dev/configmap-checksum"] = configMapChecksum
 	}
-	return out, gkePod{metadata: meta, spec: spec, container: container, extraSvcPorts: sidecarSvcPorts}, nil
+	if ann, ok := d.Settings["podAnnotations"].(map[string]any); ok && len(ann) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(ann)) {
+			annOut[k] = ann[k]
+		}
+	}
+	if len(annOut) > 0 {
+		meta["annotations"] = annOut
+	}
+	return out, gkePod{
+		metadata:         meta,
+		spec:             spec,
+		container:        container,
+		extraSvcPorts:    sidecarSvcPorts,
+		configMapNodeIDs: configMapNodeIDs,
+	}, nil
 }
 
 func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
@@ -901,14 +1014,21 @@ func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
 	if ro, ok := m["readOnlyRootFilesystem"].(bool); ok {
 		roRootFS = ro
 	}
+	secCtx := map[string]any{
+		"allowPrivilegeEscalation": false,
+		"readOnlyRootFilesystem":   roRootFS,
+		"capabilities":             map[string]any{"drop": []any{"ALL"}},
+	}
+	if uid, ok := settingInt(m, "runAsUser"); ok && uid > 0 {
+		secCtx["runAsUser"] = uid
+	}
+	if gid, ok := settingInt(m, "runAsGroup"); ok && gid > 0 {
+		secCtx["runAsGroup"] = gid
+	}
 	sc := map[string]any{
-		"name":  cName,
-		"image": cImage,
-		"securityContext": map[string]any{
-			"allowPrivilegeEscalation": false,
-			"readOnlyRootFilesystem":   roRootFS,
-			"capabilities":             map[string]any{"drop": []any{"ALL"}},
-		},
+		"name":            cName,
+		"image":           cImage,
+		"securityContext": secCtx,
 	}
 	if cmds, ok := settingStringSlice(m, "command"); ok && len(cmds) > 0 {
 		sc["command"] = cmds
@@ -1155,6 +1275,103 @@ func lowerIngressRule(rm map[string]any) map[string]any {
 	return rule
 }
 
+func lowerEgressRule(rm map[string]any) map[string]any {
+	rule := map[string]any{}
+	if rawTo, ok := rm["to"].([]any); ok && len(rawTo) > 0 {
+		var to []any
+		for _, item := range rawTo {
+			pm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			peer := map[string]any{}
+			if cidr, ok := pm["cidr"].(string); ok && cidr != "" {
+				ipBlock := map[string]any{"cidr": cidr}
+				if except, ok := settingStringSlice(pm, "except"); ok && len(except) > 0 {
+					ipBlock["except"] = except
+				}
+				peer["ipBlock"] = ipBlock
+			}
+			if ns, ok := pm["namespace"].(string); ok && ns != "" {
+				peer["namespaceSelector"] = map[string]any{
+					"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
+				}
+			}
+			podSel := map[string]any{}
+			if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
+				ml := make(map[string]any, len(rawLabels))
+				for _, k := range slices.Sorted(maps.Keys(rawLabels)) {
+					if v, ok := rawLabels[k].(string); ok {
+						ml[k] = v
+					}
+				}
+				if len(ml) > 0 {
+					podSel["matchLabels"] = ml
+				}
+			}
+			if names, ok := settingStringSlice(pm, "podNames"); ok && len(names) > 0 {
+				podSel["matchExpressions"] = []any{map[string]any{
+					"key":      nameLabel,
+					"operator": "In",
+					"values":   names,
+				}}
+			}
+			if len(podSel) > 0 {
+				peer["podSelector"] = podSel
+			}
+			if len(peer) > 0 {
+				to = append(to, peer)
+			}
+		}
+		if len(to) > 0 {
+			rule["to"] = to
+		}
+	}
+	if rawPorts, ok := rm["ports"].([]any); ok && len(rawPorts) > 0 {
+		var ports []any
+		for _, item := range rawPorts {
+			pm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			p, ok := settingInt(pm, "port")
+			if !ok || p < 1 {
+				continue
+			}
+			proto := "TCP"
+			if pr, ok := pm["protocol"].(string); ok && pr != "" {
+				proto = pr
+			}
+			ports = append(ports, map[string]any{"port": p, "protocol": proto})
+		}
+		if len(ports) > 0 {
+			rule["ports"] = ports
+		}
+	}
+	if len(rule) == 0 {
+		return nil
+	}
+	return rule
+}
+
+func lowerEgressRules(d ir.ResolvedDeployable) ([]any, bool) {
+	rawRules, ok := d.Settings["egressRules"].([]any)
+	if !ok {
+		return nil, false
+	}
+	egress := []any{}
+	for _, item := range rawRules {
+		rm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if rule := lowerEgressRule(rm); rule != nil {
+			egress = append(egress, rule)
+		}
+	}
+	return egress, true
+}
+
 func extractCloudSQLInstance(v any) any {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -1251,8 +1468,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		deploySpec["strategy"] = map[string]any{"type": strat}
 	}
 	add(&ir.Resource{
-		ID:   d.Name + ".deployment",
-		Type: kubernetes.TypeDeployment,
+		ID:        d.Name + ".deployment",
+		Type:      kubernetes.TypeDeployment,
+		DependsOn: slices.Clone(p.configMapNodeIDs),
 		Properties: map[string]any{
 			"metadata": metadataOf(env, v, d, d.ResourceName),
 			"spec":     deploySpec,
@@ -1362,17 +1580,22 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			}
 		}
 	}
+	npSpec := map[string]any{
+		"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+		"policyTypes": []any{"Ingress"},
+		"ingress":     ingress,
+	}
+	if egress, hasEgress := lowerEgressRules(d); hasEgress {
+		npSpec["policyTypes"] = []any{"Ingress", "Egress"}
+		npSpec["egress"] = egress
+	}
 	add(&ir.Resource{
 		ID:    d.Name + ".ingress",
 		Type:  kubernetes.TypeNetworkPolicy,
 		Phase: ir.PhaseInfrastructure,
 		Properties: map[string]any{
 			"metadata": metadataOf(env, v, d, d.ResourceName),
-			"spec": map[string]any{
-				"podSelector": map[string]any{"matchLabels": selectorOf(d)},
-				"policyTypes": []any{"Ingress"},
-				"ingress":     ingress,
-			},
+			"spec":     npSpec,
 		},
 	})
 
@@ -1534,10 +1757,20 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 	if n, ok := d.Settings["replicas"]; ok {
 		replicas = n
 	}
+	bgNPSpec := map[string]any{
+		"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+		"policyTypes": []any{"Ingress"},
+		"ingress":     []any{},
+	}
+	if egress, hasEgress := lowerEgressRules(d); hasEgress {
+		bgNPSpec["policyTypes"] = []any{"Ingress", "Egress"}
+		bgNPSpec["egress"] = egress
+	}
 	bgRes := []*ir.Resource{
 		{
-			ID:   d.Name + ".deployment",
-			Type: kubernetes.TypeDeployment,
+			ID:        d.Name + ".deployment",
+			Type:      kubernetes.TypeDeployment,
+			DependsOn: slices.Clone(p.configMapNodeIDs),
 			Properties: map[string]any{
 				"metadata": metadataOf(env, v, d, d.ResourceName),
 				"spec": map[string]any{
@@ -1553,11 +1786,7 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 			Phase: ir.PhaseInfrastructure,
 			Properties: map[string]any{
 				"metadata": metadataOf(env, v, d, d.ResourceName),
-				"spec": map[string]any{
-					"podSelector": map[string]any{"matchLabels": selectorOf(d)},
-					"policyTypes": []any{"Ingress"},
-					"ingress":     []any{},
-				},
+				"spec":     bgNPSpec,
 			},
 		},
 	}
@@ -1632,8 +1861,9 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 		cronSpec["failedJobsHistoryLimit"] = keep
 	}
 	cronRes := &ir.Resource{
-		ID:   d.Name + ".cronjob",
-		Type: kubernetes.TypeCronJob,
+		ID:        d.Name + ".cronjob",
+		Type:      kubernetes.TypeCronJob,
+		DependsOn: slices.Clone(p.configMapNodeIDs),
 		Properties: map[string]any{
 			"metadata": metadataOf(env, v, d, d.ResourceName),
 			"spec":     cronSpec,

@@ -418,6 +418,9 @@ func (s secretStore) Exists(ctx context.Context, env *ir.ResolvedEnvironment, id
 	if err != nil {
 		return false, err
 	}
+	if v.secretsMode == "kubernetes" {
+		return true, nil
+	}
 	return s.ext.cloud().SecretHasValue(ctx, v.project, storedSecretName(env, id))
 }
 

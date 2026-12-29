@@ -410,4 +410,11 @@ func TestGKESecretStoreSkipsCloudWhenProvidedByExistingK8sSecret(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("Exists(unbound) = %v, %v; want false, nil", ok, err)
 	}
+
+	// With secretsMode="kubernetes", even unbound optional secrets skip GCP Secret Manager.
+	env.Values["secretsMode"] = "kubernetes"
+	ok, err = target.Secrets.Exists(context.Background(), env, "SettingsApiConfig.UNBOUND_CLOUD_SECRET")
+	if err != nil || !ok {
+		t.Fatalf("Exists(secretsMode=kubernetes) = %v, %v; want true, nil", ok, err)
+	}
 }

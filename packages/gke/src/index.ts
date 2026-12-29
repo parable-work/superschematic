@@ -43,6 +43,7 @@ export interface GkeValues {
   readonly mirrorImages?: boolean;
   readonly cloudSqlMode?: "proxy" | "private-ip";
   readonly cloudSqlProxyImage?: string;
+  readonly secretsMode?: "secret-manager" | "kubernetes";
   readonly gateway?: GkeGatewayConfig;
 }
 
@@ -106,6 +107,8 @@ export interface GkeSidecarContainer {
   readonly memory?: string;
   readonly memoryLimit?: string;
   readonly readOnlyRootFilesystem?: boolean;
+  readonly runAsUser?: number;
+  readonly runAsGroup?: number;
   readonly env?: Readonly<Record<string, string>>;
   readonly existingSecrets?: readonly GkeExistingEnvRef[];
   readonly existingConfigMaps?: readonly GkeExistingEnvRef[];
@@ -126,6 +129,35 @@ export interface GkeIngressPeer {
 export interface GkeIngressRule {
   readonly from: readonly GkeIngressPeer[];
   readonly ports?: readonly number[];
+}
+
+export interface GkeInlineConfigMap {
+  readonly name: string;
+  readonly data: Readonly<Record<string, string>>;
+  readonly labels?: Readonly<Record<string, string>>;
+}
+
+export interface GkeHostAlias {
+  readonly ip: string;
+  readonly hostnames: readonly string[];
+}
+
+export interface GkeEgressPeer {
+  readonly cidr?: string;
+  readonly except?: readonly string[];
+  readonly namespace?: string;
+  readonly podLabels?: Readonly<Record<string, string>>;
+  readonly podNames?: readonly string[];
+}
+
+export interface GkeEgressPort {
+  readonly port: number;
+  readonly protocol?: "TCP" | "UDP" | "SCTP";
+}
+
+export interface GkeEgressRule {
+  readonly to?: readonly GkeEgressPeer[];
+  readonly ports?: readonly GkeEgressPort[];
 }
 
 export interface GkeBackgroundSettings {
@@ -150,6 +182,9 @@ export interface GkeBackgroundSettings {
   readonly podLabels?: Readonly<Record<string, string>>;
   readonly podAnnotations?: Readonly<Record<string, string>>;
   readonly podNameEnv?: string;
+  readonly extraEnv?: Readonly<Record<string, string>>;
+  readonly configMaps?: readonly GkeInlineConfigMap[];
+  readonly hostAliases?: readonly GkeHostAlias[];
   readonly emptyDirVolumes?: readonly GkeEmptyDirVolume[];
   readonly configMapVolumes?: readonly GkeConfigMapVolume[];
   readonly secretVolumes?: readonly GkeSecretVolume[];
@@ -159,6 +194,10 @@ export interface GkeBackgroundSettings {
   readonly cloudSqlConnections?: readonly GkeCloudSqlConnection[];
   readonly rbac?: readonly GkeRbacRule[];
   readonly clusterRbac?: readonly GkeRbacRule[];
+}
+
+export interface GkeWorkerSettings extends GkeBackgroundSettings {
+  readonly egressRules?: readonly GkeEgressRule[];
 }
 
 export interface GkeDeploymentSettings extends GkeBackgroundSettings {
@@ -175,6 +214,7 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly livenessPath?: string;
   readonly extraPorts?: readonly GkeExtraPort[];
   readonly ingressRules?: readonly GkeIngressRule[];
+  readonly egressRules?: readonly GkeEgressRule[];
   readonly hostname?: string;
   readonly pathPrefixes?: readonly string[];
   readonly exactPaths?: readonly string[];
@@ -206,9 +246,9 @@ export interface GkeTarget {
   values: GkeValues;
   server: GkeDeploymentSettings;
   app: GkeDeploymentSettings;
-  worker: GkeBackgroundSettings;
+  worker: GkeWorkerSettings;
   job: GkeCronJobSettings;
-  deriver: GkeBackgroundSettings;
+  deriver: GkeWorkerSettings;
   database: GkeCloudSqlSettings;
   bucket: { readonly location?: string; readonly retentionDays?: number };
   memoryStore: { readonly nodeType?: string; readonly shardCount?: number; readonly replicaCount?: number };

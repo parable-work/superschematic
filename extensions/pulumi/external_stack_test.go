@@ -151,3 +151,67 @@ func TestRenderComponentResourceExportsURN(t *testing.T) {
 		t.Fatalf("ConfigGroup component resource must not export .id:\n%s", text)
 	}
 }
+
+func TestRenderPrunesUnreferencedExternalStackReference(t *testing.T) {
+	env := &ir.ResolvedEnvironment{
+		Version:     ir.ResolvedEnvironmentVersion,
+		Stack:       "worker-stack",
+		Environment: "Staging",
+		ExternalStacks: []*ir.ResolvedExternalStack{
+			{
+				Alias:       "unusedBackend",
+				Stack:       "backend-stack",
+				Environment: "Staging",
+				Services:    []ir.ServiceRef{{Name: "admin-api", Kind: ir.SchemaKindAPI}},
+			},
+			{
+				Alias:       "usedBilling",
+				Stack:       "billing-stack",
+				Environment: "Staging",
+				Services:    []ir.ServiceRef{{Name: "billing-api", Kind: ir.SchemaKindAPI}},
+			},
+		},
+		Resources: &ir.ResourceGraph{
+			Resources: []*ir.Resource{
+				{
+					ID:             "external.unusedBackend.admin-api",
+					Type:           "superschematic:stack:ExternalService",
+					Phase:          ir.PhaseInfrastructure,
+					ExternalStack:  "unusedBackend",
+					ExternalOutput: "exports.service.admin-api.address",
+				},
+				{
+					ID:             "external.usedBilling.billing-api",
+					Type:           "superschematic:stack:ExternalService",
+					Phase:          ir.PhaseInfrastructure,
+					ExternalStack:  "usedBilling",
+					ExternalOutput: "exports.service.billing-api.address",
+				},
+				{
+					ID:    "worker.deployment",
+					Type:  "kubernetes:apps/v1:Deployment",
+					Phase: ir.PhaseRollout,
+					Properties: map[string]any{
+						"billingUrl": ir.Output{Resource: "external.usedBilling.billing-api", Name: "address"},
+					},
+				},
+			},
+		},
+	}
+	dir := t.TempDir()
+	prov := &pulumi.Provisioner{}
+	if err := prov.Render(env, dir); err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, pulumi.ProgramFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "ext-stack-unusedBackend") || strings.Contains(text, "backend-stack") {
+		t.Fatalf("unreferenced external stack must be pruned from Pulumi.yaml:\n%s", text)
+	}
+	if !strings.Contains(text, "ext-stack-usedBilling:") || !strings.Contains(text, "organization/billing-stack/staging") {
+		t.Fatalf("referenced external stack must remain in Pulumi.yaml:\n%s", text)
+	}
+}
