@@ -156,6 +156,11 @@ scenario!(
     common::config_change_rules
 );
 scenario!(
+    a_renamed_type_is_asked_as_its_recorded_type,
+    "renamed_type",
+    common::renamed_type_rules
+);
+scenario!(
     an_audience_answers_as_a_compiled_server_does,
     "audience_parity",
     common::audience::answers_as_a_compiled_server

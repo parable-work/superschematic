@@ -77,6 +77,14 @@ fn a_publish_asks_each_behaviors_config_change_rule() {
 }
 
 #[test]
+fn a_renamed_type_is_asked_as_its_recorded_type() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::renamed_type_rules(&opener(file("renamed-type")), &binaries);
+}
+
+#[test]
 fn an_audience_answers_as_a_compiled_server_does() {
     let Some(binaries) = binaries() else {
         return skipped();

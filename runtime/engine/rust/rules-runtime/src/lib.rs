@@ -18,7 +18,8 @@
 //!    with each hazard's id; and asks the core's publish check of each
 //!    type the database holds, so a change of a behavior's config that its
 //!    `config_change` rule refuses is refused, for a plan with steps and
-//!    for one with none (#1320);
+//!    for one with none (#1320), a type the plan renames as the type whose
+//!    table it keeps;
 //! 4. has the environment's runner apply the plan, expand and contract back
 //!    to back: the Rust runner, `superschematic-migrate`'s crate, on a
 //!    connection of its own to a SQLite file, the Go runner's binary,
@@ -1000,7 +1001,11 @@ impl Runtime {
         // config's change makes stale on every row a recorded type holds.
         // The core's publish check comes first, so a plan answers the
         // refusal of a behavior's config-change rule that its publish
-        // would, whether the plan has steps or none.
+        // would, whether the plan has steps or none. A type the plan
+        // renames is asked about as the recorded type whose rows it
+        // keeps, and is named as the documents name it; its rows are
+        // counted in the recorded table, where they are until the plan is
+        // applied.
         let changed = record::changed(
             recorded.as_ref(),
             &record::versions_after(recorded.as_ref(), &publish.documents, &layout),
@@ -1019,19 +1024,18 @@ impl Runtime {
             let asked = record::config_changes(
                 recorded,
                 &publish.documents,
+                &layout,
+                &plan.renames,
                 &core,
                 &declarations,
                 &mut has_rows,
             )?;
-            for (type_name, used) in asked {
-                let Some(table) = recorded.layout.types.get(&type_name) else {
-                    continue;
-                };
+            for rows in asked {
                 stale.push(json!({
-                    "type": type_name,
-                    "use": used.use_id,
-                    "fields": used.fields,
-                    "rows": store.count_rows(&table.table)?,
+                    "type": rows.type_name,
+                    "use": rows.used.use_id,
+                    "fields": rows.used.fields,
+                    "rows": store.count_rows(&rows.table)?,
                 }));
             }
         }
@@ -1135,7 +1139,9 @@ impl Runtime {
     /// rows each table holds (`stale`). A change of a behavior's config
     /// that its rule refuses is refused here as the publish refuses it
     /// (`incompatible_change`, class `PlanConfigChangeError`), and so is a
-    /// formula's source with a type error (#1314).
+    /// formula's source with a type error (#1314). A type the plan renames
+    /// is asked about as the recorded type whose table it keeps, and named
+    /// as the documents name it (#1320).
     pub fn plan(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.plan_in(&primary, publish)

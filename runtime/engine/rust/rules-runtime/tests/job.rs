@@ -74,6 +74,10 @@ fn a_job_applies_the_publishes_of_a_sqlite_file() {
         &sqlite_opener(dir.join("behaviors.db"), bucket.clone()),
         &binaries,
     );
+    common::renamed_type_rules(
+        &sqlite_opener(dir.join("renamed.db"), bucket.clone()),
+        &binaries,
+    );
 
     // The job read its plan, the record and its job document from the
     // bucket, never from stdin.
@@ -387,6 +391,15 @@ mod on_postgres {
         let note = common::create(&mut follower, "Note", json!({"body": "Sanded"}));
         assert_eq!(note["body"], "Sanded");
         check_grants(&roles, &["note", "task"]);
+
+        // A table a publish renames stays the server's to read and write,
+        // and a behavior's config-change rule is asked of the type it was
+        // (#1320).
+        let Some(roles) = Roles::new("renamed") else {
+            return;
+        };
+        common::renamed_type_rules(&roles.opener(dir.join("renamed")), &binaries);
+        check_grants(&roles, &["entry", "parts", "sheet"]);
 
         let Some(roles) = Roles::new("behaviors") else {
             return;
