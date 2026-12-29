@@ -183,17 +183,6 @@ pub(crate) fn serve(
     declarations: &Declarations,
     sources: Sources<'_>,
 ) -> Result<Types, Refusal> {
-    // The tables the publish leaves hold their rows to an audience, so a
-    // type may declare one.
-    let publisher = Caller::new("runtime-publish", Vec::<String>::new());
-    let handler = Handler::new(core, declarations).with_reading(Reading::Queries);
-    let none_refused = BTreeMap::new();
-    let handler = match sources {
-        Sources::Refused => handler,
-        Sources::Published => handler.with_formula_sources(&none_refused),
-        Sources::Checked(formulas) => handler.with_formulas(formulas, &publisher),
-    };
-    let context = Context::new(publisher.clone(), 0, String::new(), 0);
     let mut types = BTreeMap::new();
     for (type_name, table) in &record.layout.types {
         let document = type_document(&record.documents, type_name).ok_or_else(|| {
@@ -202,17 +191,7 @@ pub(crate) fn serve(
                 "the layout names a table no published document defines",
             )
         })?;
-        // The core's define check of its uses and configs, and the
-        // handler's reading of its document.
-        if let HandlerStep::Done(done) = handler.run(
-            &Request::Define {
-                document: document.clone(),
-            },
-            &context,
-            &Default::default(),
-        ) {
-            done.response?;
-        }
+        define(document.clone(), core, declarations, sources)?;
         let mut model = document::read(&document, declarations)?;
         resolve(&mut model, &record.documents, declarations);
         if model.key.name != table.key.field {
@@ -277,6 +256,31 @@ pub(crate) fn serve(
         models,
         features: Features::of(&record.layout)?,
     })
+}
+
+/// The core's define check of a type's uses and configs, and the handler's
+/// reading of its document, with its Formulas' sources held to `sources`.
+pub(crate) fn define(
+    document: Value,
+    core: &superschematic_rules::Core,
+    declarations: &Declarations,
+    sources: Sources<'_>,
+) -> Result<(), Refusal> {
+    // The tables the publish leaves hold their rows to an audience, so a
+    // type may declare one.
+    let publisher = Caller::new("runtime-publish", Vec::<String>::new());
+    let handler = Handler::new(core, declarations).with_reading(Reading::Queries);
+    let none_refused = BTreeMap::new();
+    let handler = match sources {
+        Sources::Refused => handler,
+        Sources::Published => handler.with_formula_sources(&none_refused),
+        Sources::Checked(formulas) => handler.with_formulas(formulas, &publisher),
+    };
+    let context = Context::new(publisher.clone(), 0, String::new(), 0);
+    match handler.run(&Request::Define { document }, &context, &Default::default()) {
+        HandlerStep::Done(done) => done.response.map(|_| ()),
+        HandlerStep::Read(_) => Ok(()),
+    }
 }
 
 /// Gives each relation's member its target's key type, as the handler's

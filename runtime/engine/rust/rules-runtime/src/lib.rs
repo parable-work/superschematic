@@ -81,6 +81,7 @@ pub mod runner;
 mod search;
 #[cfg(feature = "server")]
 pub mod server;
+mod sources;
 mod store;
 pub mod values;
 
@@ -866,6 +867,7 @@ impl Runtime {
         binaries: &Binaries,
         publish: &Publish,
         has_bucket: bool,
+        host: sources::Host<'_>,
     ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
         let mut store = store;
@@ -892,6 +894,7 @@ impl Runtime {
                 binaries,
                 publish,
                 model.as_ref().map(|(model, _)| model.as_str()),
+                host,
             )?,
         };
         let document = serde_json::to_vec(&plan_value)
@@ -1057,12 +1060,14 @@ impl Runtime {
     }
 
     /// Runs the planner on a publish's documents from the recorded model:
-    /// the plan and the layout document it answers.
+    /// the plan and the layout document it answers. A type error the planner
+    /// finds in a formula's source is refused as `host` refuses a source.
     fn ask_planner_with(
         dialect: Dialect,
         binaries: &Binaries,
         publish: &Publish,
         model: Option<&str>,
+        host: sources::Host<'_>,
     ) -> Result<(Value, Value), Refusal> {
         let from = match model {
             Some(model) => serde_json::from_str(model).map_err(|error| {
@@ -1099,6 +1104,9 @@ impl Runtime {
             ))
         })?;
         if let Some(error) = response.get("error").and_then(Value::as_str) {
+            if let Some(refusal) = sources::refusal(&response, &publish.documents, host) {
+                return Err(refusal);
+            }
             return Err(Refusal {
                 class: "PlanError".to_owned(),
                 ..Refusal::new(
@@ -1126,7 +1134,8 @@ impl Runtime {
     /// says its config's change makes stale, a formula's say, with the
     /// rows each table holds (`stale`). A change of a behavior's config
     /// that its rule refuses is refused here as the publish refuses it
-    /// (`incompatible_change`, class `PlanConfigChangeError`).
+    /// (`incompatible_change`, class `PlanConfigChangeError`), and so is a
+    /// formula's source with a type error (#1314).
     pub fn plan(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.plan_in(&primary, publish)
@@ -1137,8 +1146,15 @@ impl Runtime {
         let dialect = self.dialect();
         let binaries = self.binaries.clone();
         let has_bucket = self.store.bucket.is_some();
+        let (core, declarations) = (self.core.clone(), self.declarations.clone());
+        let formulas = self.formulas.clone();
+        let host = sources::Host {
+            core: &core,
+            declarations: &declarations,
+            formulas: formulas.as_deref(),
+        };
         let store = self.store_for_mut(namespace, false)?;
-        let checked = Self::check_on(store, dialect, &binaries, publish, has_bucket)?;
+        let checked = Self::check_on(store, dialect, &binaries, publish, has_bucket, host)?;
         let mut summary = checked.summary;
         if let Value::Object(members) = &mut summary {
             members.insert("applies".into(), Value::Bool(checked.refused.is_empty()));
@@ -1198,7 +1214,12 @@ impl Runtime {
         };
         let dialect = store.dialect();
         let has_bucket = store.bucket.is_some();
-        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket)?;
+        let host = sources::Host {
+            core: &core,
+            declarations: &declarations,
+            formulas: formulas.as_deref(),
+        };
+        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket, host)?;
         if !checked.refused.is_empty() {
             let ids: Vec<String> = checked
                 .refused

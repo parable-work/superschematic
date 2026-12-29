@@ -111,6 +111,11 @@ scenario!(
     common::formulas::sources
 );
 scenario!(
+    a_formulas_source_is_held_to_its_types,
+    "formulas_types",
+    common::formulas::source_types
+);
+scenario!(
     a_publish_that_moves_a_source_computes_the_rows_again,
     "formulas_moved",
     common::formulas::a_moved_source

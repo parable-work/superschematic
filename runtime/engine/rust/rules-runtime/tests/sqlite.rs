@@ -922,6 +922,14 @@ fn a_formulas_source_is_checked_and_settled() {
 }
 
 #[test]
+fn a_formulas_source_is_held_to_its_types() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::source_types(&opener(file("formulas-types")), &binaries);
+}
+
+#[test]
 fn a_publish_that_moves_a_source_computes_the_rows_again() {
     let Some(binaries) = binaries() else {
         return skipped();

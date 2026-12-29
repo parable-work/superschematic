@@ -39,6 +39,10 @@ fn field(name: &str, type_name: &str) -> Value {
     json!({"name": name, "typeRef": {"name": type_name}})
 }
 
+fn required(name: &str, type_name: &str) -> Value {
+    json!({"name": name, "typeRef": {"name": type_name}, "required": true})
+}
+
 fn formulas(config: Value) -> Value {
     let mut config = config;
     config["permission"] = json!("lines.compute");
@@ -50,7 +54,7 @@ fn lines(source: &str) -> Value {
     json!({"Line": {"name": "Line", "role": "DBTable",
         "behaviors": [formulas(json!({"fields": {
             "total": {"from": ["quantity", "price"], "source": source}}}))],
-        "fields": [super::key(), field("quantity", "number"), field("price", "number"), field("total", "number"),
+        "fields": [super::key(), required("quantity", "number"), required("price", "number"), field("total", "number"),
             field("deletedAt", "Temporal.DateTime")]
     }})
 }
@@ -145,6 +149,81 @@ pub fn sources(open: Open<'_>, binaries: &Binaries) {
     );
 }
 
+/// A source with a type error is refused at a publish and at its plan, as
+/// one that does not compile is: the field, why, and where in the source. One
+/// that does not compile is refused once, in the evaluator's words. What a
+/// source is held to is what this host hands it: the text of a date-time and
+/// a decimal as a number.
+pub fn source_types(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock).with_formulas(evaluator());
+    let stays = |label: &str, cost: &str| {
+        let mut stays = document(json!({"Stay": {"name": "Stay", "role": "DBTable",
+            "behaviors": [
+                {"name": "Constants", "implements": true, "config": {"fields": ["room"]}},
+                formulas(json!({"fields": {
+                    "label": {"from": ["at", "nights"], "source": label},
+                    "cost": {"from": ["rate", "nights"], "source": cost}}}))],
+            "fields": [super::key(), required("at", "Temporal.DateTime"), required("rate", "Generic.Decimal"),
+                field("nights", "number"), field("room", "string"), field("label", "string"), field("cost", "number")]
+        }}));
+        stays["scalars"]["Generic.Decimal"] = json!({"name": "Generic.Decimal", "languagePrimitive": "number", "typeMappings": {"sql": "NUMERIC"}});
+        Publish::of(vec![stays])
+    };
+    let (label, cost) = (
+        "({ at }) => at.slice(0, 10)",
+        "({ rate, nights = 1 }) => rate * nights",
+    );
+    let message = "type Stay: behavior Formulas config: fields: cost's source is refused: line 2, column 10: 'nights' is possibly 'undefined'.";
+    let wrong = stays(label, "({ rate, nights }) =>\n  rate * nights");
+    for refused in [
+        runtime.plan(&wrong).expect_err("its plan"),
+        runtime.publish(&wrong).expect_err("its publish"),
+    ] {
+        assert_eq!(refused.code, Code::InvalidSchema, "{refused:?}");
+        assert_eq!(refused.class, "SchemaDocumentError");
+        assert_eq!(refused.message, message);
+        let details = refused.details.expect("the issue");
+        assert_eq!(
+            details["issues"],
+            json!([{"use": "Formulas", "index": 1, "behavior": "Formulas", "kind": "rule", "path": "/config", "message": message}])
+        );
+    }
+
+    let broken = runtime
+        .publish(&stays("({ at }) => at.nights", "({ rate }) => {"))
+        .expect_err("a source that does not compile");
+    assert!(
+        broken.message.starts_with(
+            "type Stay: behavior Formulas config: fields: cost's source is refused: SyntaxError"
+        ),
+        "{broken:?}"
+    );
+    assert_eq!(
+        broken.message.matches("is refused").count(),
+        1,
+        "{broken:?}"
+    );
+    let plain = host(open, binaries, &clock)
+        .publish(&wrong)
+        .expect_err("no evaluator");
+    assert!(
+        plain.message.contains("this host has no evaluator"),
+        "{plain:?}"
+    );
+
+    runtime
+        .publish(&stays(label, cost))
+        .expect("both are right");
+    let stay = create(
+        &mut runtime,
+        "Stay",
+        json!({"at": "2026-03-04T05:06:07.000Z", "rate": 12.5, "nights": 2}),
+    );
+    assert_eq!(stay["label"], "2026-03-04", "{stay}");
+    assert_eq!(stay["cost"], json!(25), "{stay}");
+}
+
 /// A publish that moves a source answers first. The host that published
 /// computes the rows again a page a pass, and another server settles by the
 /// new source from its next request.
@@ -229,7 +308,7 @@ fn sheets(rate_audience: Option<Value>) -> Value {
                         "running": {"from": ["net", "previous.running"], "source": "row => row.net + (row['previous.running'] ?? 0)"}
                     }}))],
             "fields": [super::key(), field("sheet", "string"), field("code", "string"),
-                field("amount", "number"), field("net", "number"), field("running", "number")]
+                required("amount", "number"), field("net", "number"), field("running", "number")]
     }})
 }
 
