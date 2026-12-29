@@ -247,6 +247,7 @@ func TestValidateChecks(t *testing.T) {
 		{"no name", func(c *CheckDef) { c.Name = "" }, "has no name"},
 		{"a name in camel case", func(c *CheckDef) { c.Name = "secondPerson" }, "snake_case"},
 		{"a validator's name", func(c *CheckDef) { c.Name = "required" }, "a validator's own rule"},
+		{"the name of Validate's in", func(c *CheckDef) { c.Name = "in" }, "a validator's own rule"},
 		{"no message", func(c *CheckDef) { c.Message = " " }, "has no message"},
 		{"a brace in the message", func(c *CheckDef) { c.Message = "Before {startsAt}." }, "kept for values"},
 		{"no require", func(c *CheckDef) { c.Require = nil }, "has no require"},
@@ -321,6 +322,40 @@ func TestCheckOneRange(t *testing.T) {
 	asked.Kinds = map[string]CheckKind{"n": CheckWhole}
 	if _, _, _, alone := asked.OneRange(map[string]bool{"n": true}); alone {
 		t.Error("a value that must be there is no range")
+	}
+}
+
+// What in of Validate says of one enum field is found however it is written.
+func TestCheckOnePart(t *testing.T) {
+	members := []string{"read", "write", "own"}
+	for _, tc := range []struct{ check, want string }{
+		{`{"require": {"n": {"in": ["read", "own"]}}}`, "read own"},
+		{`{"require": {"n": {"notIn": ["own"]}}}`, "read write"},
+		{`{"require": {"n": {"ne": "own"}}}`, "read write"},
+		{`{"require": {"n": "write"}}`, "write"},
+		{`{"require": {"anyOf": [{"n": {"isNull": true}}, {"n": {"eq": "own"}}]}}`, "own"},
+		{`{"when": {"n": "own"}, "require": {"n": {"ne": "own"}}}`, "read write"},
+		{`{"require": {"n": {"isNull": false}}}`, ""},
+		{`{"require": {"n": {"in": ["read", "write", "own"]}}}`, ""},
+		{`{"when": {"m": "own"}, "require": {"n": {"ne": "own"}}}`, ""},
+	} {
+		var check CheckDef
+		if err := json.Unmarshal([]byte(tc.check), &check); err != nil {
+			t.Fatal(err)
+		}
+		check.Kinds = map[string]CheckKind{"n": CheckText, "m": CheckText}
+		if allowed, alone := check.OnePart(nil, members); strings.Join(allowed, " ") != tc.want && (alone || tc.want != "") {
+			t.Errorf("%s: got %q (%t), want %q", tc.check, allowed, alone, tc.want)
+		}
+	}
+	// Validate asks for no value, so a check that does says more.
+	var asked CheckDef
+	if err := json.Unmarshal([]byte(`{"require": {"n": {"isNull": false, "ne": "own"}}}`), &asked); err != nil {
+		t.Fatal(err)
+	}
+	asked.Kinds = map[string]CheckKind{"n": CheckText}
+	if _, alone := asked.OnePart(map[string]bool{"n": true}, members); alone {
+		t.Error("a value that must be there is no part")
 	}
 }
 

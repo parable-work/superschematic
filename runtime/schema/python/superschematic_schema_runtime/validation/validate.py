@@ -92,8 +92,9 @@ def _add_nested_errors(
 
 
 def _validate_enum_value(
-    schema: Schema, enum_name: str, value: Any
+    schema: Schema, enum_name: str, value: Any, part: list[str] | None = None
 ) -> list[ValidationError]:
+    """Check a value against its enum, and against the part of it that ``in`` allows."""
     if not isinstance(value, str):
         return [ValidationError(validator="type", message=f"{enum_name} must be a string.")]
     enum_def = schema.enums.get(enum_name)
@@ -102,6 +103,8 @@ def _validate_enum_value(
     for enum_value in enum_def.values:
         candidate = enum_value.serialized_as or enum_value.name
         if candidate == value:
+            if part is not None and value not in part:
+                return [ValidationError(validator="in", message=f"must be one of: {', '.join(part)}")]
             return []
     return [
         ValidationError(
@@ -535,7 +538,7 @@ def _validate_single_field(
         return
 
     if kind == "enum":
-        field_errors = _validate_enum_value(schema, field.type_ref.name, value)
+        field_errors = _validate_enum_value(schema, field.type_ref.name, value, field.validate_in)
         _set_field_errors(errors, key, field_errors)
         return
 

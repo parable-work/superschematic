@@ -252,6 +252,7 @@ type PathParam struct {
 	IRType      string            // Original IR type name (for JSON Schema conversion)
 	Reference   *apigen.Reference // the reference it holds (D61), for the tool documents; nil when none
 	Description string            // reader-facing description from the schema argument comment
+	In          []string          // the members of its enum it may hold, for the tool documents; nil for any
 }
 
 // QueryParam represents a query string parameter (from @query directive)
@@ -640,6 +641,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 			IRType:      param.Type,
 			Reference:   param.Reference,
 			Description: param.Description,
+			In:          param.ValidateIn,
 		}
 	}
 
@@ -1264,6 +1266,7 @@ func customTemplateFuncs() template.FuncMap {
 		},
 		// A schema pattern is RE2's syntax: the RegExp matches what RE2
 		// matches (patterndialect).
+		"js_string": tsutil.Quote,
 		"js_regexp": func(pattern string) string {
 			source, flags := patterndialect.JavaScript(pattern)
 			return "new RegExp(" + tsutil.Quote(source) + ", '" + flags + "')"

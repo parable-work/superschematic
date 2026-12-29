@@ -52,6 +52,7 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 			return enumLookup(typeName)
 		},
 		"hasNonRequiredValidations": hasNonRequiredValidations,
+		"enumPart":                  enumPart,
 		"isAnyJSONRoot":             isAnyJSONRoot,
 		"richTextConst":             richTextConst,
 		"richTextSpec":              richTextSpec,
@@ -312,6 +313,16 @@ const pythonDecimalType = "decimal.Decimal"
 // isPythonDecimal reports whether scalar maps to decimal.Decimal.
 func isPythonDecimal(scalar codegen.ScalarInfo) bool {
 	return scalar.TargetType == pythonDecimalType
+}
+
+// enumPart renders the members Validate's in allows, as a Python set.
+func enumPart(rule codegen.ValidationRule) string {
+	members, _ := rule.Value.([]string)
+	out := make([]string, len(members))
+	for i, member := range members {
+		out[i] = `"` + pythonString(member) + `"`
+	}
+	return "{" + strings.Join(out, ", ") + "}"
 }
 
 // hasNonRequiredValidations reports whether the field carries validation

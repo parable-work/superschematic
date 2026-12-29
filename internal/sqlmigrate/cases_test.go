@@ -616,6 +616,12 @@ var planCases = []planCase{
 	{name: "narrow-enum-check",
 		before: func(s *ir.Schema) { addOrderStatus(s, statusRef, "placed", "shipped", "cancelled") },
 		after:  func(s *ir.Schema) { addOrderStatus(s, statusRef, "placed", "shipped") }},
+	{name: "widen-enum-part-check",
+		before: func(s *ir.Schema) { addOrderStatusPart(s, "placed") },
+		after:  func(s *ir.Schema) { addOrderStatusPart(s, "placed", "shipped") }},
+	{name: "narrow-enum-part-check",
+		before: func(s *ir.Schema) { addOrderStatusPart(s, "shipped", "placed") },
+		after:  func(s *ir.Schema) { addOrderStatusPart(s, "placed") }},
 	{name: "change-validate-check",
 		before: func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100) },
 		after:  func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(50) }},
@@ -1461,6 +1467,13 @@ func addSupplierAndWarehouse(s *ir.Schema) {
 		{Name: "city", TypeRef: stringRef, Required: true},
 		{Name: "supplier", TypeRef: ir.TypeRef{Name: "Supplier"}, Relation: &ir.RelationDef{Type: "Supplier", OnDelete: "CASCADE"}},
 	}}
+}
+
+// addOrderStatusPart is addOrderStatus with three members, of which the
+// order's status may hold the ones given.
+func addOrderStatusPart(s *ir.Schema, members ...string) {
+	addOrderStatus(s, statusRef, "placed", "shipped", "cancelled")
+	fieldNamed(s, "Order", "status").ValidateIn = members
 }
 
 // statusRef is the OrderStatus enum addOrderStatus declares.

@@ -59,6 +59,26 @@ func (c *CheckDef) OneRange(nullable map[string]bool) (field, low, high string, 
 	return field, low, high, true
 }
 
+// OnePart returns the members that the check allows when it says what in of
+// Validate says of one field, and nothing more: it reads that field alone,
+// one of an enum with these members, allows some of them, and allows it to
+// have no value when nullable says that it may.
+func (c *CheckDef) OnePart(nullable map[string]bool, members []string) (allowed []string, alone bool) {
+	reads := c.Reads()
+	if len(reads) != 1 || c.Kinds[reads[0]] != CheckText {
+		return nil, false
+	}
+	if nullable[reads[0]] && !c.Holds(func(string) (any, bool) { return nil, false }) {
+		return nil, false
+	}
+	for _, member := range members {
+		if c.Holds(func(string) (any, bool) { return member, true }) {
+			allowed = append(allowed, member)
+		}
+	}
+	return allowed, len(allowed) > 0 && len(allowed) < len(members)
+}
+
 // checkNumberAt is a number that a check is asked about. end says that a
 // range can end with it.
 type checkNumberAt struct {

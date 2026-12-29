@@ -78,6 +78,8 @@ export interface FieldDef {
   validatePrecision?: number | null;
   validateScale?: number | null;
   validateDimensions?: number | null;
+  /** The members of its enum that the value may hold (Validate's `in`), by their serialized values. */
+  validateIn?: readonly string[] | null;
   arguments: ArgumentDef[];
   key: boolean;
   unique: boolean;

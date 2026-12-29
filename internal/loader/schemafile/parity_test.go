@@ -544,6 +544,10 @@ var parityInputs = []struct{ name, registry, input string }{
 	{"a check's test of null", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": null}, "message": "Seats."}]}`},
 	{"a check's list of no value", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": {"in": []}}, "message": "Seats."}]}`},
 	{"a check that says nothing of which field has a value", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"hasValue": {}}, "message": "Seats."}]}`},
+	// A part of an enum, which a field's validateIn lists.
+	{"a part of an enum", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": ["Placed", "Shipped"]}]}`},
+	{"a part of an enum without a member", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": []}]}`},
+	{"a part of an enum with a member twice", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": ["Placed", "Placed"]}]}`},
 }
 
 // parityFiles are data-form files the JSON writer wrote for the loader's

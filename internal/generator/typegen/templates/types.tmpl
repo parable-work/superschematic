@@ -2275,6 +2275,10 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
 		}
 		{{end}}
+		{{else if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
 		{{else if eq .Validator "minLength"}}
 		{{if $field.IsArray}}
 		for i, item := range value {
@@ -2365,6 +2369,10 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
 		}
 		{{end}}
+		{{else if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
 		{{else if eq .Validator "minLength"}}
 		{{if $field.IsArray}}
 		for i, item := range value {
@@ -2494,7 +2502,11 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		value := *t.{{.GoName}}
 		{{range .Validations}}
 		{{if ne .Validator "required"}}
-		{{if eq .Validator "minLength"}}
+		{{if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
+		{{else if eq .Validator "minLength"}}
 		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
 			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
 		}
@@ -2523,7 +2535,11 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		value := t.{{.GoName}}
 		{{range .Validations}}
 		{{if ne .Validator "required"}}
-		{{if eq .Validator "minLength"}}
+		{{if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
+		{{else if eq .Validator "minLength"}}
 		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
 			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
 		}

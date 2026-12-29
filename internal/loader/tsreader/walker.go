@@ -1637,6 +1637,9 @@ func applyValidateConfig(cfg map[string]any, fd *ir.FieldDef) {
 	if v, ok := cfg["dimensions"].(int); ok {
 		fd.ValidateDimensions = &v
 	}
+	if v, ok := cfg["in"].([]string); ok {
+		fd.ValidateIn = v
+	}
 }
 
 // externalFieldDecorators are the decorators of a cross-service @source

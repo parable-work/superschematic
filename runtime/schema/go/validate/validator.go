@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -293,6 +294,9 @@ func (v *Validator) validateSingleField(field *ir.FieldDef, key, kind string, re
 	case "enum":
 		enum := v.schema.Enums[field.TypeRef.Name]
 		fieldErrs := v.validateEnumValue(enum, value)
+		if len(fieldErrs) == 0 {
+			fieldErrs = validateEnumPart(field, value)
+		}
 		errs.SetFieldErrors(key, fieldErrs)
 
 	case "type", "input":
@@ -516,6 +520,15 @@ func (v *Validator) validateEnumValue(enum *ir.EnumDef, value any) []ValidationE
 	}
 
 	return []ValidationError{{Validator: "enum", Message: "must be one of the allowed values"}}
+}
+
+// validateEnumPart refuses a member of the field's enum that its Validate's
+// in leaves out.
+func validateEnumPart(field *ir.FieldDef, value any) []ValidationError {
+	if text, ok := value.(string); !field.HasIn() || !ok || slices.Contains(field.ValidateIn, text) {
+		return nil
+	}
+	return []ValidationError{{Validator: "in", Message: field.InMessage()}}
 }
 
 // resolveRefKind determines what category a TypeRef refers to within the schema.

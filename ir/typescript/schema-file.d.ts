@@ -76,6 +76,7 @@ export interface ArgumentDef {
   sort?: string[];
   typeRef: TypeRef;
   validateDimensions?: number;
+  validateIn?: string[];
   validateListMax?: number;
   validateListMin?: number;
   validateMax?: number;
@@ -607,6 +608,7 @@ export interface FieldDef {
   unique?: boolean;
   uuidVersion?: number;
   validateDimensions?: number;
+  validateIn?: string[];
   validateListMax?: number;
   validateListMin?: number;
   validateMax?: number;

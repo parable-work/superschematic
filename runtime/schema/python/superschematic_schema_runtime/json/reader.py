@@ -315,6 +315,11 @@ def _parse_field_def(
         validate_precision=_as_int_or_none(field_obj.get("x-validatePrecision")),
         validate_scale=_as_int_or_none(field_obj.get("x-validateScale")),
         validate_dimensions=_as_int_or_none(field_obj.get("x-validateDimensions")),
+        validate_in=(
+            _as_string_array(field_obj["x-validateIn"], f"{path}.x-validateIn")
+            if "x-validateIn" in field_obj
+            else None
+        ),
         arguments=_parse_arguments(field_obj, path),
         key=_as_bool(field_obj.get("x-key")),
         unique=_as_bool(field_obj.get("x-unique")),

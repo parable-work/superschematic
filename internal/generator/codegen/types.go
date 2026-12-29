@@ -415,7 +415,7 @@ type UnionMemberInfo struct {
 // ValidationRule represents a validation constraint for a field.
 type ValidationRule struct {
 	// Validator is the validation type: "required", "maxLength", "minLength",
-	// "listMax", "listMin", "pattern", "min", "max", etc.
+	// "listMax", "listMin", "pattern", "min", "max", "in", etc.
 	Validator string
 
 	// Message is the human-readable validation error message.

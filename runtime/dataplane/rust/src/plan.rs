@@ -140,6 +140,9 @@ pub struct ValueConstraints {
     pub dimensions: Option<usize>,
     pub list_min: Option<usize>,
     pub list_max: Option<usize>,
+    /// The members of its enum that the value may be, by their wire values;
+    /// empty for any.
+    pub allowed: Vec<String>,
     pub empty_is_missing: bool,
 }
 
@@ -398,6 +401,7 @@ fn lower_ir_field(
             .validate_scale
             .or_else(|| field.validate_precision.map(|_| 0)),
         dimensions: field.validate_dimensions,
+        allowed: field.validate_in.clone().unwrap_or_default(),
         ..ValueConstraints::default()
     };
     if let Some(pat) = field.validate_pattern.as_deref().filter(|p| !p.is_empty()) {
@@ -922,5 +926,10 @@ fn hash_constraints(hasher: &mut Sha256, c: &ValueConstraints) {
     if let Some(v) = c.list_max {
         hasher.update([16]);
         hasher.update((v as u64).to_le_bytes());
+    }
+    for member in &c.allowed {
+        hasher.update([17]);
+        hasher.update((member.len() as u64).to_le_bytes());
+        hasher.update(member.as_bytes());
     }
 }

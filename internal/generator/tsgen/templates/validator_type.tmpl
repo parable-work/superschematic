@@ -596,7 +596,11 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   {
     const fieldValue = value.{{.TSName}};
     {{range fieldRules $field}}
-    {{if eq .Validator "listMin"}}
+    {{if eq .Validator "in"}}
+    if (validate{{$field.Type}}Required(fieldValue)[0] && ![{{enumPart .}}].includes(fieldValue)) {
+      addFieldError(errors, "{{$field.TSName}}", "in", "{{escapeString .Message}}");
+    }
+    {{else if eq .Validator "listMin"}}
     if (Array.isArray(fieldValue) && fieldValue.length < {{.Value}}) {
       addFieldError(errors, "{{$field.TSName}}", "listMin", "{{escapeString .Message}}");
     }
@@ -726,7 +730,11 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined) {
     const fieldValue = value.{{.TSName}};
     {{range fieldRules $field}}
-    {{if eq .Validator "minLength"}}
+    {{if eq .Validator "in"}}
+    if (validate{{$field.Type}}(fieldValue)[0] && ![{{enumPart .}}].includes(fieldValue)) {
+      addFieldError(errors, "{{$field.TSName}}", "in", "{{escapeString .Message}}");
+    }
+    {{else if eq .Validator "minLength"}}
     if (typeof fieldValue === "string" && [...fieldValue].length < {{.Value}}) {
       addFieldError(errors, "{{$field.TSName}}", "minLength", "{{escapeString .Message}}");
     }

@@ -281,7 +281,10 @@ class HistoryRecord(BaseModel, Generic[_HistoryValue]):
 {{- end}}
 {{- range .Validations}}
 {{- if ne .Validator "required"}}
-{{- if eq .Validator "listMin"}}
+{{- if eq .Validator "in"}}
+            if "{{$fieldName}}" not in errors.errors and getattr(self.{{$fieldAttr}}, "value", self.{{$fieldAttr}}) not in {{enumPart .}}:
+                errors.add_field_error("{{$fieldName}}", "in", "{{pythonString .Message}}")
+{{- else if eq .Validator "listMin"}}
             if isinstance(self.{{$fieldAttr}}, list) and len(self.{{$fieldAttr}}) < {{.Value}}:
                 errors.add_field_error("{{$fieldName}}", "listMin", "{{pythonString .Message}}")
 {{- else if eq .Validator "listMax"}}

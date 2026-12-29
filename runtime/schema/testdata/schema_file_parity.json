@@ -1700,6 +1700,27 @@
       "error": "a check that says nothing of which field has a value: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/hasValue': minProperties: got 0, want 1"
     },
     {
+      "name": "a part of an enum",
+      "registry": "core",
+      "input": "{\"name\": \"Order\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"status\", \"typeRef\": {\"name\": \"OrderStatus\"}, \"validateIn\": [\"Placed\", \"Shipped\"]}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Order\":{\"fields\":[{\"name\":\"status\",\"typeRef\":{\"name\":\"OrderStatus\"},\"validateIn\":[\"Placed\",\"Shipped\"]}],\"name\":\"Order\",\"role\":\"EmbeddedStruct\"}}}"
+    },
+    {
+      "name": "a part of an enum without a member",
+      "registry": "core",
+      "input": "{\"name\": \"Order\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"status\", \"typeRef\": {\"name\": \"OrderStatus\"}, \"validateIn\": []}]}",
+      "accept": false,
+      "error": "a part of an enum without a member: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/fields/0/validateIn': minItems: got 0, want 1"
+    },
+    {
+      "name": "a part of an enum with a member twice",
+      "registry": "core",
+      "input": "{\"name\": \"Order\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"status\", \"typeRef\": {\"name\": \"OrderStatus\"}, \"validateIn\": [\"Placed\", \"Placed\"]}]}",
+      "accept": false,
+      "error": "a part of an enum with a member twice: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/fields/0/validateIn': items at 0 and 1 are equal"
+    },
+    {
       "name": "file display.schema.json",
       "registry": "core",
       "input": "{\n  \"name\": \"tickets\",\n  \"kind\": \"General\",\n  \"types\": {\n    \"Ticket\": {\n      \"name\": \"Ticket\",\n      \"role\": \"EmbeddedStruct\",\n      \"behaviors\": [\n        {\n          \"name\": \"Workflow\",\n          \"config\": {\n            \"outcomes\": {\n              \"dropped\": \"neutral\"\n            },\n            \"states\": [\n              \"todo\",\n              \"implementing\",\n              \"review\",\n              \"done\",\n              \"dropped\"\n            ],\n            \"transitions\": [\n              {\n                \"from\": \"todo\",\n                \"to\": \"implementing\"\n              },\n              {\n                \"from\": \"implementing\",\n                \"to\": \"review\"\n              },\n              {\n                \"from\": \"review\",\n                \"to\": \"implementing\"\n              },\n              {\n                \"from\": \"review\",\n                \"permission\": \"tickets.accept\",\n                \"to\": \"done\"\n              },\n              {\n                \"from\": \"todo\",\n                \"to\": \"dropped\"\n              }\n            ]\n          }\n        },\n        {\n          \"name\": \"Comments\"\n        }\n      ],\n      \"display\": {\n        \"noun\": \"Ticket\",\n        \"plural\": \"Tickets\",\n        \"titleField\": \"title\",\n        \"createLabel\": \"New ticket\",\n        \"summaryFields\": [\n          \"Workflow.status\",\n          \"assignee\"\n        ],\n        \"states\": {\n          \"done\": {\n            \"label\": \"Done\",\n            \"tone\": \"success\"\n          },\n          \"dropped\": {\n            \"label\": \"Dropped\",\n            \"tone\": \"danger\"\n          },\n          \"implementing\": {\n            \"label\": \"Implement\",\n            \"activeForm\": \"Implementing\",\n            \"tone\": \"active\"\n          },\n          \"review\": {\n            \"label\": \"Review\",\n            \"activeForm\": \"In review\",\n            \"tone\": \"warning\"\n          },\n          \"todo\": {\n            \"label\": \"To do\",\n            \"tone\": \"muted\"\n          }\n        },\n        \"transitions\": {\n          \"implementing\": {\n            \"review\": \"Send to review\"\n          },\n          \"review\": {\n            \"done\": \"Accept\",\n            \"implementing\": \"Request changes\"\n          },\n          \"todo\": {\n            \"dropped\": \"Drop\",\n            \"implementing\": \"Start\"\n          }\n        }\n      },\n      \"fields\": [\n        {\n          \"name\": \"title\",\n          \"title\": \"Title\",\n          \"icon\": \"text\",\n          \"typeRef\": {\n            \"name\": \"string\"\n          },\n          \"required\": true,\n          \"validateMaxLength\": 200\n        },\n        {\n          \"name\": \"assignee\",\n          \"title\": \"Assignee\",\n          \"icon\": \"person\",\n          \"typeRef\": {\n            \"name\": \"string\"\n          }\n        },\n        {\n          \"name\": \"body\",\n          \"typeRef\": {\n            \"name\": \"string\"\n          }\n        }\n      ]\n    }\n  }\n}\n",

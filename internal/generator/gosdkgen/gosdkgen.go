@@ -429,6 +429,16 @@ type QueryParam struct {
 	ItemIsText bool
 }
 
+// outsidePart is the Go condition that is true for a set text value that the
+// parameter's Validate leaves out of its enum.
+func outsidePart(p QueryParam, value string) string {
+	terms := []string{value + ` != ""`}
+	for _, member := range p.ValidateIn {
+		terms = append(terms, fmt.Sprintf("%s != %q", value, member))
+	}
+	return strings.Join(terms, " && ")
+}
+
 // HasItemRules reports whether an item of a list parameter has a check
 // beyond checkQueryListItem: a length or pattern rule on its text, a range
 // rule on its number, or its own validation.
@@ -1461,6 +1471,7 @@ func customTemplateFuncs() template.FuncMap {
 		},
 		"escapeGoString": goutil.EscapeString,
 		"patternVar":     goutil.PatternVar,
+		"outsidePart":    outsidePart,
 	}
 }
 

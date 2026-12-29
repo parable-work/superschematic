@@ -432,6 +432,11 @@ func (n *{{$.Namespace.StructName}}) {{if .ExportGoType}}{{.StreamMethodName}}{{
 				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "maxLength", Message: "{{.Name}} must be at most {{.ValidateMaxLength}} characters"})
 			}
 			{{- end}}
+			{{- if .HasIn}}
+			if {{outsidePart . "string(queryParamValue)"}} {
+				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "in", Message: {{printf "%q" .InMessage}}})
+			}
+			{{- end}}
 			{{- if .ValidatePattern}}
 			if re, err := {{patternVar .ValidatePattern}}(); err != nil || !re.MatchString(queryParamValue) {
 				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "pattern", Message: "{{.Name}} has an invalid format"})
@@ -465,6 +470,11 @@ func (n *{{$.Namespace.StructName}}) {{if .ExportGoType}}{{.StreamMethodName}}{{
 		{{- if .ValidateMaxLength}}
 		if len([]rune(queryParamValue)) > {{.ValidateMaxLength}} {
 			queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "maxLength", Message: "{{.Name}} must be at most {{.ValidateMaxLength}} characters"})
+		}
+		{{- end}}
+		{{- if .HasIn}}
+		if {{outsidePart . "string(queryParamValue)"}} {
+			queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "in", Message: {{printf "%q" .InMessage}}})
 		}
 		{{- end}}
 		{{- if .ValidatePattern}}

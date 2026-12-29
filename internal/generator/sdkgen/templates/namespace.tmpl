@@ -891,6 +891,11 @@ export class {{.ClassName}} {
         {{.TSName}}Errors.push({ validator: 'maxLength', message: '{{.Name}} must be at most {{.ValidateMaxLength}} characters.' });
       }
       {{- end}}
+      {{- if .HasIn}}
+      if (typeof {{.TSName}}Value === 'string' && ![{{range $i, $member := .ValidateIn}}{{if $i}}, {{end}}{{js_string $member}}{{end}}].includes({{.TSName}}Value)) {
+        {{.TSName}}Errors.push({ validator: 'in', message: {{js_string .InMessage}} });
+      }
+      {{- end}}
       {{- if .ValidatePattern}}
       if (typeof {{.TSName}}Value === 'string') {
         try {

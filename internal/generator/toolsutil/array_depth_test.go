@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // TestFieldArrayOfArraysSchema: a T[][] field renders as an array of arrays
@@ -85,20 +86,23 @@ func TestScalarArgumentMapsAndEnums(t *testing.T) {
 	scalars := map[string]apigen.ScalarJSONSchemaInfo{"string": {Type: "string"}}
 	enums := map[string]apigen.ToolEnumInfo{"Tone": {Values: []string{"warm", "cool"}}}
 	schema := BuildParametersSchema(
-		[]ToolPathParam{{Name: "tone", Type: "Tone"}}, nil, false, "", nil, nil, enums,
+		[]ToolPathParam{{Name: "tone", Type: "Tone"}, {Name: "warmth", Type: "Tone", In: []string{"warm"}}}, nil, false, "", nil, nil, enums,
 		[]ToolScalarArg{
 			{Name: "labels", Type: "string", Required: true, IsMap: true, IsArray: true},
 			{Name: "toneByName", Type: "Tone", Required: true, IsMap: true},
 			{Name: "maybeTone", Type: "Tone"},
+			{Name: "coolTone", Type: "Tone", ValueRules: ir.ValueRules{ValidateIn: []string{"cool"}}},
 		}, false, scalars, byName, apigen.ToolKeys{}, nil, nil, nil)
 	encoded, err := json.Marshal(schema.Properties)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"labels":{"additionalProperties":{"type":"array","description":"Array of string values","items":{"type":"string"}},"type":"object","description":"Map of string values"},` +
+	want := `{"coolTone":{"description":"A Tone value","type":["string","null"],"enum":["cool",null]},` +
+		`"labels":{"additionalProperties":{"type":"array","description":"Array of string values","items":{"type":"string"}},"type":"object","description":"Map of string values"},` +
 		`"maybeTone":{"description":"A Tone value","type":["string","null"],"enum":["warm","cool",null]},` +
 		`"tone":{"type":"string","description":"tone parameter","enum":["warm","cool"]},` +
-		`"toneByName":{"additionalProperties":{"type":"string","description":"A Tone value","enum":["warm","cool"]},"type":"object","description":"Map of Tone values"}}`
+		`"toneByName":{"additionalProperties":{"type":"string","description":"A Tone value","enum":["warm","cool"]},"type":"object","description":"Map of Tone values"},` +
+		`"warmth":{"type":"string","description":"warmth parameter","enum":["warm"]}}`
 	if string(encoded) != want {
 		t.Fatalf("properties =\n%s\nwant\n%s", encoded, want)
 	}

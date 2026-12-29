@@ -143,7 +143,7 @@ var decoratorsWithoutProperty = map[string]string{
 // argument (ir.ValueRules).
 var valueRuleProps = []string{
 	"validateMin", "validateMax", "validateMinLength", "validateMaxLength", "validateListMin", "validateListMax",
-	"validatePattern", "validatePrecision", "validateScale", "validateDimensions",
+	"validatePattern", "validatePrecision", "validateScale", "validateDimensions", "validateIn",
 }
 
 // typeWrapperProperties are the properties each core type wrapper writes.

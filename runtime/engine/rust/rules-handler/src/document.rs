@@ -113,12 +113,27 @@ pub struct Field {
     pub max: Option<f64>,
     pub list_min: Option<u64>,
     pub list_max: Option<u64>,
+    /// The members of its enum that it may hold (`Validate`'s `in`), by their
+    /// wire values; `None` for any.
+    pub allowed: Option<Vec<String>>,
     pub default: Option<Value>,
     pub description: String,
     /// Whether the store keeps its value: a resolved column of an audience
     /// ([`crate::audience::Audience`]), which a trigger sets at each write
     /// whatever the write gives it.
     pub kept: bool,
+}
+
+impl Field {
+    /// The members of its enum that a value of the field may be, by their wire
+    /// values; none for a field of another kind.
+    pub fn members(&self) -> &[String] {
+        match (&self.kind, &self.allowed) {
+            (Kind::Enum(_), Some(allowed)) => allowed,
+            (Kind::Enum(values), None) => values,
+            _ => &[],
+        }
+    }
 }
 
 /// A type's key: the field the document marks `key`, or `id`, a UUID the
@@ -389,8 +404,9 @@ pub fn derived_output(field: &Field) -> Value {
     };
     let mut schema = Map::new();
     schema.insert("description".into(), Value::from(description));
-    if let Kind::Enum(values) = &field.kind {
-        let mut listed: Vec<Value> = values
+    if matches!(field.kind, Kind::Enum(_)) {
+        let mut listed: Vec<Value> = field
+            .members()
             .iter()
             .map(|value| Value::from(value.as_str()))
             .collect();
@@ -529,6 +545,69 @@ enum Read {
     Key(Key),
 }
 
+/// The members of an enum by their wire values: `serializedAs`, or the name
+/// of one that has none.
+fn wire_values(definition: &Value) -> Vec<String> {
+    definition
+        .get("values")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| {
+            ["serializedAs", "value", "name"]
+                .iter()
+                .filter_map(|key| member.get(key).and_then(Value::as_str))
+                .find(|text| !text.is_empty())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The members of its enum that a field of `kind` may hold (`validateIn`),
+/// `None` for any. The build refuses `validateIn` on another field, an empty
+/// one, one that names no member or one twice, and one that leaves out the
+/// field's default, and the error says which it is.
+fn allowed_members(
+    entry: &Map<String, Value>,
+    kind: &Kind,
+    list: bool,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(named) = entry.get("validateIn").filter(|named| !named.is_null()) else {
+        return Ok(None);
+    };
+    let (Kind::Enum(values), false) = (kind, list) else {
+        return Err("names members of an enum, and the field holds no value of one".into());
+    };
+    let texts: Option<Vec<&str>> = named
+        .as_array()
+        .and_then(|named| named.iter().map(Value::as_str).collect());
+    let Some(named) = texts else {
+        return Err("is a list of the members' values, each a text".into());
+    };
+    if named.is_empty() {
+        return Err("names no member, so the field could hold nothing".into());
+    }
+    if let Some(other) = named
+        .iter()
+        .find(|name| !values.iter().any(|value| value == *name))
+    {
+        return Err(format!("\"{other}\" is no member of the field's enum"));
+    }
+    if let Some((_, twice)) = named
+        .iter()
+        .enumerate()
+        .find(|(index, name)| named[..*index].contains(name))
+    {
+        return Err(format!("names \"{twice}\" twice"));
+    }
+    if let Some(default) = entry.get("default").filter(|default| {
+        !default.is_null() && !default.as_str().is_some_and(|text| named.contains(&text))
+    }) {
+        return Err(format!("leaves out {default}, the field's default"));
+    }
+    Ok(Some(named.into_iter().map(str::to_owned).collect()))
+}
+
 /// Whether the UUID that the host makes for a field of `kind` is version 7
 /// (`uuidVersion`). The build refuses any other version, and one on a field
 /// that nobody makes a UUID for (`given`) and on a secret one, and the error
@@ -624,9 +703,12 @@ fn read_field(
             ));
             return None;
         }
-        // Nobody makes the id that names another row.
+        // Nobody makes the id that names another row, and it is of no enum.
         if let Err(what) = by_time(entry, &Kind::Uuid, true, secret, false) {
             issues.push(SchemaIssue::new(format!("{path}/uuidVersion"), what));
+        }
+        if let Err(what) = allowed_members(entry, &Kind::Uuid, false) {
+            issues.push(SchemaIssue::new(format!("{path}/validateIn"), what));
         }
         let on_delete = match relation
             .get("onDelete")
@@ -670,6 +752,7 @@ fn read_field(
             max: None,
             list_min: None,
             list_max: None,
+            allowed: None,
             default: None,
             description: entry
                 .get("description")
@@ -697,24 +780,7 @@ fn read_field(
         })
         .or_else(|| {
             let found = enums.and_then(|enums| enums.get(type_name))?;
-            let values = found
-                .get("values")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(|value| {
-                            value
-                                .get("value")
-                                .and_then(Value::as_str)
-                                .filter(|value| !value.is_empty())
-                                .or_else(|| value.get("name").and_then(Value::as_str))
-                                .map(str::to_owned)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(Kind::Enum(values))
+            Some(Kind::Enum(wire_values(found)))
         })
         .or_else(|| {
             types
@@ -731,6 +797,9 @@ fn read_field(
     let given = list || !flag("autoGenerated");
     let by_time = by_time(entry, &kind, given, secret, flag("key"))
         .map_err(|what| issues.push(SchemaIssue::new(format!("{path}/uuidVersion"), what)))
+        .ok()?;
+    let allowed = allowed_members(entry, &kind, list)
+        .map_err(|what| issues.push(SchemaIssue::new(format!("{path}/validateIn"), what)))
         .ok()?;
     if flag("key") {
         if has_key {
@@ -770,6 +839,7 @@ fn read_field(
         max: number(entry.get("validateMax")),
         list_min: count(entry.get("validateListMin")),
         list_max: count(entry.get("validateListMax")),
+        allowed,
         default: entry
             .get("default")
             .cloned()
@@ -1255,6 +1325,82 @@ mod tests {
                 output(behavior, "dueAt"),
                 nullable("Temporal.DateTime", "string")
             );
+        }
+    }
+
+    /// A field that holds a part of its enum (`validateIn`) has those members
+    /// alone, by their wire values, and one that names no member of it is
+    /// refused.
+    #[test]
+    fn a_field_holds_a_part_of_its_enum_by_the_wire_values() {
+        let document = |field: Value| {
+            json!({
+                "kind": "General",
+                "name": "Notice",
+                "enums": {"Channel": {"name": "Channel", "values": [
+                    {"name": "Email", "serializedAs": "email"}, {"name": "Push", "serializedAs": "push"}, {"name": "sms"}]}},
+                "types": {"Notice": {"name": "Notice", "fields": [field]}}
+            })
+        };
+        let model = read(
+            &document(json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": ["push", "email"]})),
+            &declarations(),
+        )
+        .expect("the document reads");
+        assert_eq!(
+            model.fields[0].kind,
+            Kind::Enum(["email", "push", "sms"].map(str::to_owned).to_vec())
+        );
+        assert_eq!(model.fields[0].members(), ["push", "email"]);
+        assert_eq!(
+            derived_output(&model.fields[0])["enum"],
+            json!(["push", "email", null])
+        );
+        for (field, says) in [
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": ["Email"]}),
+                "\"Email\" is no member",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": []}),
+                "names no member",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": ["email", 1]}),
+                "each a text",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": ["email", "push", "email"]}),
+                "names \"email\" twice",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": ["email"], "default": "push"}),
+                "leaves out \"push\"",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "string"}, "validateIn": ["email"]}),
+                "holds no value of one",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel", "isArray": true}, "validateIn": ["email"]}),
+                "holds no value of one",
+            ),
+            (
+                json!({"name": "channel", "typeRef": {"name": "Channel"}, "validateIn": ["email"], "default": 1}),
+                "leaves out 1",
+            ),
+            (
+                json!({"name": "id", "typeRef": {"name": "string"}, "key": true, "validateIn": ["email"]}),
+                "holds no value of one",
+            ),
+            (
+                json!({"name": "author", "typeRef": {"name": "Entry"}, "relation": {"type": "Entry"}, "validateIn": ["email"]}),
+                "holds no value of one",
+            ),
+        ] {
+            let refusal = read(&document(field), &declarations()).expect_err("refused");
+            assert_eq!(refusal.code, Code::InvalidSchema);
+            assert!(refusal.message.contains(says), "{}", refusal.message);
         }
     }
 

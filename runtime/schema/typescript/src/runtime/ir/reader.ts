@@ -163,6 +163,7 @@ function parseIRField(raw: unknown, path: string): FieldDef {
     validatePrecision: asNumberOrNull(field.validatePrecision),
     validateScale: asNumberOrNull(field.validateScale),
     validateDimensions: asNumberOrNull(field.validateDimensions),
+    validateIn: field.validateIn === undefined ? null : asStringArray(field.validateIn),
     arguments: argumentsRaw.map((argument, index) =>
       parseIRArgument(argument, `${path}.arguments[${index}]`)
     ),

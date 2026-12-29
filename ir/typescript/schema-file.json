@@ -132,6 +132,15 @@
         "validateDimensions": {
           "type": "integer"
         },
+        "validateIn": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "validateListMax": {
           "type": "integer"
         },
@@ -7530,6 +7539,15 @@
         },
         "validateDimensions": {
           "type": "integer"
+        },
+        "validateIn": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "validateListMax": {
           "type": "integer"

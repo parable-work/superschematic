@@ -127,7 +127,8 @@ held to them:
   `Default<Temporal.Time, "now">` `CURRENT_TIME`, on Postgres and SQLite.
   A create through either ORM may leave such a field unset (Go: its zero
   value), and the database fills it in; no decoder does.
-- An enum column has a `CHECK` that its members' values hold it to:
+- An enum column has a `CHECK` that holds it to its members' values, or to
+  the ones `Validate`'s `in` names:
   `CONSTRAINT ck_order_status CHECK (status IN ('placed', 'fulfilled',
   'shipped', 'cancelled'))`.
 - `Validate`'s `min` and `max` on a number column, and `minLength` and

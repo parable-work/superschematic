@@ -372,6 +372,11 @@ const parityMatrixSchemaJSON = `{
           "typeRef": { "name": "ParityShade" }
         },
         {
+          "name": "tone",
+          "typeRef": { "name": "ParityShade" },
+          "validateIn": ["light"]
+        },
+        {
           "name": "point",
           "typeRef": { "name": "ParityPoint" }
         },
@@ -394,6 +399,19 @@ const parityMatrixSchemaJSON = `{
         {
           "name": "color",
           "typeRef": { "name": "Design.Color" }
+        }
+      ]
+    },
+    "ParityToned": {
+      "name": "ParityToned",
+      "role": "EmbeddedStruct",
+      "jsonField": true,
+      "fields": [
+        {
+          "name": "tone",
+          "typeRef": { "name": "ParityShade" },
+          "required": true,
+          "validateIn": ["light"]
         }
       ]
     },
@@ -1238,6 +1256,42 @@ var vectors = []parityVector{
 		name:          "enum_value_not_a_member",
 		payload:       `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "shade": "Dark"}`,
 		want:          map[string][]string{"shade": {"enum"}},
+		decodeRejects: []string{"go", "python"},
+	},
+
+	// A part of an enum (Validate's in): another member is "in", also where
+	// the value is required, and a string that is no member stays "enum".
+	{
+		name:    "enum_part_allowed",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": "light"}`,
+		want:    map[string][]string{},
+	},
+	{
+		name:    "enum_part_left_out",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": "dark"}`,
+		want:    map[string][]string{"tone": {"in"}},
+	},
+	{
+		name:     "enum_part_required",
+		typeName: "ParityToned",
+		payload:  `{"tone": "dark"}`,
+		want:     map[string][]string{"tone": {"in"}},
+	},
+	{
+		name:     "enum_part_required_missing",
+		typeName: "ParityToned",
+		payload:  `{}`,
+		want:     map[string][]string{"tone": {"required"}},
+	},
+	{
+		name:    "enum_part_null",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": null}`,
+		want:    map[string][]string{},
+	},
+	{
+		name:          "enum_part_no_member",
+		payload:       `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": "purple"}`,
+		want:          map[string][]string{"tone": {"enum"}},
 		decodeRejects: []string{"go", "python"},
 	},
 
@@ -2539,6 +2593,8 @@ func newParityValue(typeName string) parityValidatable {
 		return &PatternMatrix{}
 	case "VariantMatrix":
 		return &VariantMatrix{}
+	case "ParityToned":
+		return &ParityToned{}
 	}
 	return nil
 }
@@ -2616,6 +2672,7 @@ import {
   validateScalarRuleMatrix,
   validateStructuredMatrix,
   validateVariantMatrix,
+  validateParityToned,
 } from './validators/types';
 
 type Errors = { [key: string]: { validator: string }[] | Errors };
@@ -2643,6 +2700,7 @@ const validators: Record<string, (value: never) => true | Errors> = {
   PatternMatrix: validatePatternMatrix as never,
   DigitMatrix: validateDigitMatrix as never,
   VariantMatrix: validateVariantMatrix as never,
+  ParityToned: validateParityToned as never,
 };
 const vectors = JSON.parse(readFileSync(process.env.PARITY_VECTORS as string, 'utf8'));
 const results: Record<string, Record<string, string[]>> = {};
@@ -2702,6 +2760,7 @@ fn check(type_name: &str, payload: Value) -> Verdicts {
         "PatternMatrix" => verdicts(validators::parse_pattern_matrix(payload, Allow)),
         "DigitMatrix" => verdicts(validators::parse_digit_matrix(payload, Allow)),
         "VariantMatrix" => verdicts(validators::parse_variant_matrix(payload, Allow)),
+        "ParityToned" => verdicts(validators::parse_parity_toned(payload, Allow)),
         other => panic!("unknown type {other}"),
     }
 }

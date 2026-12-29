@@ -67,6 +67,7 @@ func customTemplateFuncs() template.FuncMap {
 		"listValidations":    listValidations,
 		"digitRulesCheck":    digitRulesCheck,
 		"elementValidations": elementValidations,
+		"enumPart":           enumPart,
 		"primitiveCheck":     primitiveCheck,
 		"ruleApplies":        ruleApplies,
 		"checksSource":       func() string { return schemaruntime.ChecksTypeScript },
@@ -122,6 +123,16 @@ func typeHasNormalizableScalars(t *TypeInfo) bool {
 		}
 	}
 	return false
+}
+
+// enumPart renders the members Validate's in allows, as strings.
+func enumPart(rule codegen.ValidationRule) string {
+	members, _ := rule.Value.([]string)
+	out := make([]string, len(members))
+	for i, member := range members {
+		out[i] = tsutil.QuoteDouble(member)
+	}
+	return strings.Join(out, ", ")
 }
 
 // listValidations returns a field's list-size rules (listMin, listMax). On a

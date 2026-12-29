@@ -908,11 +908,23 @@ func ruleExpr(rule codegen.ValidationRule, rulesID string) (string, *PatternStat
 		return fmt.Sprintf("rt::Rule::Min(%s, %s)", f64Literal(floatValue(rule.Value)), message), nil
 	case "max":
 		return fmt.Sprintf("rt::Rule::Max(%s, %s)", f64Literal(floatValue(rule.Value)), message), nil
+	case "in":
+		return fmt.Sprintf("rt::Rule::In(&[%s], %s)", quotedMembers(rule, ", "), message), nil
 	case "pattern":
 		pattern := &PatternStatic{ID: strings.TrimSuffix(rulesID, "_RULES") + "_PATTERN", Source: fmt.Sprint(rule.Value)}
 		return fmt.Sprintf("rt::Rule::Pattern(&%s, %s)", pattern.ID, message), pattern
 	}
 	return "", nil
+}
+
+// quotedMembers are the members Validate's in allows, as Rust strings.
+func quotedMembers(rule codegen.ValidationRule, separator string) string {
+	members, _ := rule.Value.([]string)
+	out := make([]string, len(members))
+	for i, member := range members {
+		out[i] = rustutil.Quote(member)
+	}
+	return strings.Join(out, separator)
 }
 
 // digitRuleExprs renders a field's digit rules (D84) as runtime Rules,

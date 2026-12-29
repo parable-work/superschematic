@@ -128,6 +128,9 @@ type NamespaceInfo struct {
 	// namespace class, for decimal precision/scale and vector dimensions
 	// on operation arguments (D84).
 	HasDigitArgRules bool
+	// HasMemberRules gates the _validate_member helper of the namespace
+	// class, for a query parameter that may hold a part of its enum.
+	HasMemberRules bool
 	// HasPathParams gates the path_segment import, for an endpoint whose
 	// path takes a value.
 	HasPathParams bool
@@ -631,6 +634,9 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 			}
 			if param.ValidatePrecision != nil || param.ValidateDimensions != nil {
 				namespace.HasDigitArgRules = true
+			}
+			if param.HasIn() {
+				namespace.HasMemberRules = true
 			}
 		}
 		if converted.PathIsFString {

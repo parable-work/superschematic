@@ -197,7 +197,7 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 	if fd.Default != nil && !emptyList && fd.Relation == nil {
 		expr = fmt.Sprintf("%s<%s, %s>", e.use("Default"), expr, e.defaultLiteral(fd, owner))
 	}
-	if cfg := validateConfigExpr(fd); cfg != "" {
+	if cfg := e.validateConfigExpr(fd, owner); cfg != "" {
 		expr = fmt.Sprintf("%s<%s, %s>", e.use("Validate"), expr, cfg)
 	}
 	switch {
@@ -289,9 +289,10 @@ func (e *emitter) argumentTypeExpr(arg *ir.ArgumentDef, item string, paged bool,
 		fd := &ir.FieldDef{TypeRef: arg.TypeRef, Default: arg.Default}
 		expr = fmt.Sprintf("%s<%s, %s>", e.use("Default"), expr, e.defaultLiteral(fd, owner))
 	}
-	if cfg := validateConfigExpr(&ir.FieldDef{
+	if cfg := e.validateConfigExpr(&ir.FieldDef{
+		TypeRef:    arg.TypeRef,
 		ValueRules: arg.ValueRules,
-	}); cfg != "" {
+	}, owner); cfg != "" {
 		expr = fmt.Sprintf("%s<%s, %s>", e.use("Validate"), expr, cfg)
 	}
 	expr += arraySuffix(arg.TypeRef)
@@ -377,18 +378,8 @@ func (e *emitter) defaultLiteral(fd *ir.FieldDef, owner string) string {
 	value := *fd.Default
 	base := fd.TypeRef.Name
 
-	if enum := e.lookupEnum(base); enum != nil {
-		for _, v := range enum.Values {
-			serialized := v.SerializedAs
-			if serialized == "" {
-				serialized = v.Name
-			}
-			if serialized == value {
-				return base + "." + v.Name
-			}
-		}
-		e.failf("%s: default %q is not a member of enum %s", owner, value, base)
-		return quote(value)
+	if e.lookupEnum(base) != nil {
+		return e.enumMember(base, value, owner, "default")
 	}
 
 	switch base {
@@ -411,6 +402,18 @@ func (e *emitter) defaultLiteral(fd *ir.FieldDef, owner string) string {
 	}
 
 	e.failf("%s: a default on type %q has no TypeScript authoring form (Default's value must be a literal of the base type)", owner, base)
+	return quote(value)
+}
+
+// enumMember renders the member of the enum named base that value serializes
+// to, as a reference: Kind.Package. role names what holds it, for a refusal.
+func (e *emitter) enumMember(base, value, owner, role string) string {
+	if enum := e.lookupEnum(base); enum != nil {
+		if member := enum.MemberSerializedAs(value); member != nil {
+			return base + "." + member.Name
+		}
+	}
+	e.failf("%s: %s %q is not a member of enum %s", owner, role, value, base)
 	return quote(value)
 }
 
@@ -461,7 +464,7 @@ func (e *emitter) lookupEnum(name string) *ir.EnumDef {
 
 // validateConfigExpr renders the C in Validate<T, C> from the FieldDef
 // validation metadata, or "" when the field carries none.
-func validateConfigExpr(fd *ir.FieldDef) string {
+func (e *emitter) validateConfigExpr(fd *ir.FieldDef, owner string) string {
 	var parts []string
 	add := func(key, value string) {
 		parts = append(parts, key+": "+value)
@@ -498,6 +501,13 @@ func validateConfigExpr(fd *ir.FieldDef) string {
 	}
 	if fd.ValidateDimensions != nil {
 		add("dimensions", strconv.Itoa(*fd.ValidateDimensions))
+	}
+	if fd.HasIn() {
+		members := make([]string, len(fd.ValidateIn))
+		for i, value := range fd.ValidateIn {
+			members[i] = e.enumMember(fd.TypeRef.Name, value, owner, "in")
+		}
+		add("in", "["+strings.Join(members, ", ")+"]")
 	}
 	if len(parts) == 0 {
 		return ""

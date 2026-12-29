@@ -345,6 +345,7 @@ function parseFieldDef(
     validatePrecision: asIntOrNull(field["x-validatePrecision"]),
     validateScale: asIntOrNull(field["x-validateScale"]),
     validateDimensions: asIntOrNull(field["x-validateDimensions"]),
+    validateIn: field["x-validateIn"] === undefined ? null : asStringArray(field["x-validateIn"], `${path}.x-validateIn`),
     arguments: parseArguments(field, path),
     key: asBoolean(field["x-key"]),
     unique: asBoolean(field["x-unique"]),

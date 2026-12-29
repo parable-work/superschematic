@@ -592,6 +592,14 @@ func buildValidations(scalar *ScalarInfo, field *ir.FieldDef, required bool) []V
 				Value:     *field.ValidateMax,
 			})
 		}
+
+		if field.HasIn() {
+			rules = append(rules, ValidationRule{
+				Validator: "in",
+				Message:   field.InMessage(),
+				Value:     field.ValidateIn,
+			})
+		}
 	}
 
 	return rules

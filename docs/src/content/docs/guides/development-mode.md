@@ -88,6 +88,8 @@ or its only type. A document may also be the type itself, with `name`,
   (`Identity.UUID`, `Temporal.DateTime`, `Temporal.Date`, `Generic.Int64`,
   `Generic.JSON` and the like), or a scalar, an enum or a type the
   document declares.
+- A row holds a member of an enum by its value, `email` for
+  `Email = "email"`, and a field with `validateIn` holds those members alone.
 - `required`, `unique`, `default` and the validate rules (`validateMaxLength`,
   `validateMin` and the rest) hold each write, as a table's columns and
   their checks hold them.

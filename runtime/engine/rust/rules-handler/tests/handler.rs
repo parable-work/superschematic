@@ -250,6 +250,56 @@ fn a_key_of_version_seven_begins_with_the_time() {
     assert_ne!(first, second);
 }
 
+/// An enum's value is held to its members by their wire values, and to the
+/// ones a field's `validateIn` names, at a create, an update and a publish.
+#[test]
+fn a_field_that_holds_a_part_of_its_enum_refuses_the_other_members() {
+    let notice = |part: Value| {
+        json!({
+            "kind": "General",
+            "name": "Notice",
+            "enums": {"Channel": {"name": "Channel", "values": [
+                {"name": "Email", "serializedAs": "email"}, {"name": "Push", "serializedAs": "push"}, {"name": "Sms", "serializedAs": "sms"}]}},
+            "types": {"Notice": {"name": "Notice", "fields": [
+                {"name": "channel", "typeRef": {"name": "Channel"}, "required": true, "validateIn": part}]}}
+        })
+    };
+    let mut host = Host::new();
+    host.publish(notice(json!(["email", "push"])));
+    let rule = |answer: Result<Value, superschematic_rules::Refusal>| {
+        let refusal = answer.expect_err("refused");
+        let issue = refusal.details.as_ref().expect("details")["issues"][0].clone();
+        (issue["rule"].clone(), issue["message"].clone())
+    };
+    assert_eq!(
+        rule(host.create("Notice", json!({"channel": "sms"}))),
+        (json!("in"), json!("channel must be one of email, push"))
+    );
+    assert_eq!(
+        rule(host.create("Notice", json!({"channel": "Email"}))).0,
+        "enum"
+    );
+    let made = host
+        .create("Notice", json!({"channel": "push"}))
+        .expect("created");
+    let id = made["id"].as_str().expect("an id").to_owned();
+    assert_eq!(
+        rule(host.update("Notice", &id, json!({"channel": "sms"}))).0,
+        "in"
+    );
+    host.ok(&Request::Define {
+        document: notice(json!(["email"])),
+    });
+    let kept = host
+        .run(&Request::Publish {
+            type_name: "Notice".into(),
+            discard: false,
+            renames: Vec::new(),
+        })
+        .expect_err("a row holds a member that the new part leaves out");
+    assert!(kept.message.contains("Notice"), "{}", kept.message);
+}
+
 #[test]
 fn a_unique_field_refuses_a_second_holder_as_a_unique_index_does() {
     let mut host = Host::new();

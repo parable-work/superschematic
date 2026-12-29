@@ -236,6 +236,7 @@ func endpointToTool(
 			Type:        p.IRType,
 			Reference:   p.Reference,
 			Description: p.Description,
+			In:          p.In,
 		}
 	}
 

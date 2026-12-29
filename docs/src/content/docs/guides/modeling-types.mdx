@@ -260,6 +260,7 @@ its lines and checks the country code:
 | `uploadMaxBytes` | file-upload scalars |
 | `precision`, `scale` | `Generic.Decimal`, a value or each element of a list: at most `scale` digits after the point, 0 unless set, and at most `precision - scale` before it; a DB column is `NUMERIC(p,s)` |
 | `dimensions` | `Embedding.Vector`, a value or each element of a list: exactly that many numbers; a DB column is pgvector's `vector(n)` |
+| `in` | one value of an enum: the members it may hold |
 
 On a list field a value constraint holds for each element and a list
 constraint for the list. Both go in one config, or the element carries
@@ -285,6 +286,22 @@ The same applies to maps and query parameters:
 - On a nullable string (`Nullable<Validate<string, { maxLength: 256 }>>`),
   an empty string `""` still passes unless you also set `minLength: 1` (or
   a non-empty `pattern`).
+
+An enum's value takes `in` and no other constraint:
+
+```ts
+channel: Validate<Channel, { in: [Channel.Email, Channel.Push] }>;
+```
+
+Every generated validator, server and schema runtime refuses another member
+as `in` (`must be one of: email, push`), and an SDK refuses one in a query
+parameter before it sends it. The OpenAPI document, the tools and the
+generated forms list these members alone, and a DB column's `CHECK` takes no
+other. The generated types stay the whole enum in every language, so a value
+moves between two such fields as it is, and a longer list changes no type. A
+field's default and the states of its `@stateMachine` are among the members.
+`in` takes no list's elements, text or numbers: a fixed set of words is an
+enum, and a set of numbers is a [`@check`](#a-rule-over-several-fields).
 
 The build checks a pattern with Go's `regexp`, and the generated
 validators and SDKs and the schema runtimes match it as Go does.
@@ -368,8 +385,8 @@ view, an embedded struct or an input type) is checked for presence only.
 
 The generated servers check every request against them and answer 400,
 and every generated SDK checks an input before it sends it. On a DB table,
-`min` and `max` on a number column and `minLength` and `maxLength` on a
-text column are the column's `CHECK` constraint too, which a row written
+`min` and `max` on a number column, `minLength` and `maxLength` on a text
+column and `in` on an enum's are the column's `CHECK` constraint too, which a row written
 outside the generated code meets as well; a pattern and the list rules are
 not part of the DDL ([Columns](/superschematic/guides/database-tables/#columns)).
 
@@ -442,7 +459,8 @@ it with `isNull: false`.
 
 A check that only says from where to where one number goes is refused: write
 `Validate<T, { min, max }>` on the field, which a form, an API document and
-the column read as well.
+the column read as well. So is one that only names the members one enum
+field may hold: write `Validate<T, { in }>`.
 
 A type with a check has no field named `allOf`, `anyOf` or `hasValue`, since
 a condition would read it as a group.

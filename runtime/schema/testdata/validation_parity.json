@@ -814,6 +814,15 @@
             }
           },
           {
+            "name": "tone",
+            "typeRef": {
+              "name": "ParityShade"
+            },
+            "validateIn": [
+              "light"
+            ]
+          },
+          {
             "name": "point",
             "typeRef": {
               "name": "ParityPoint"
@@ -865,6 +874,24 @@
               "name": "ParityShade"
             },
             "required": true
+          }
+        ],
+        "jsonField": true
+      },
+      "ParityToned": {
+        "name": "ParityToned",
+        "owner": "src/parity-matrix.schema.json",
+        "role": "EmbeddedStruct",
+        "fields": [
+          {
+            "name": "tone",
+            "typeRef": {
+              "name": "ParityShade"
+            },
+            "required": true,
+            "validateIn": [
+              "light"
+            ]
           }
         ],
         "jsonField": true
@@ -2053,6 +2080,96 @@
       },
       "want": {
         "shade": [
+          "enum"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_allowed",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": "light"
+      },
+      "want": {}
+    },
+    {
+      "name": "enum_part_left_out",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": "dark"
+      },
+      "want": {
+        "tone": [
+          "in"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_required",
+      "type": "ParityToned",
+      "payload": {
+        "tone": "dark"
+      },
+      "want": {
+        "tone": [
+          "in"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_required_missing",
+      "type": "ParityToned",
+      "payload": {},
+      "want": {
+        "tone": [
+          "required"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_null",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": null
+      },
+      "want": {}
+    },
+    {
+      "name": "enum_part_no_member",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": "purple"
+      },
+      "want": {
+        "tone": [
           "enum"
         ]
       }

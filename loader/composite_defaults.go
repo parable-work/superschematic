@@ -442,6 +442,9 @@ func validateCompositeFieldConstraints(rules ir.ValueRules, ref ir.TypeRef, valu
 		return nil
 	}
 	if text, ok := value.(string); ok {
+		if rules.HasIn() && !slices.Contains(rules.ValidateIn, text) {
+			return fmt.Errorf("%s %s", path, rules.InMessage())
+		}
 		length := utf8.RuneCountInString(text)
 		if rules.ValidateMinLength != nil && length < *rules.ValidateMinLength {
 			return fmt.Errorf("%s must contain at least %d characters", path, *rules.ValidateMinLength)

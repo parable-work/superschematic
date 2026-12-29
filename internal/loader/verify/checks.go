@@ -173,7 +173,8 @@ func viewNames(schema *ir.Schema, in Input, td, source *ir.TypeDef, check *ir.Ch
 //   - a literal is a value of the field's type, and an enum's is a member;
 //   - the check says what an empty field means where one decides the answer
 //     alone (ir.CheckDef.AsksAbout);
-//   - it is no bound of one field alone, which Validate states on the field;
+//   - it is no bound and no part of an enum of one field alone, which
+//     Validate states on the field;
 //   - the type has no field named as one of a check's groups, since a
 //     condition would read as either;
 //   - no two checks have one name, those of the classes the type extends
@@ -304,6 +305,21 @@ func checkCheck(schema *ir.Schema, in Input, td *ir.TypeDef, check *ir.CheckDef,
 		}
 		fail("only bounds %s, which is a rule of that field alone; write it there, as %s: Validate<T, { %s }>, where a form, an API document and the column read it", name, name, strings.Join(rules, ", "))
 		return
+	}
+	if reads := check.Reads(); len(reads) == 1 && fields[reads[0]].enum != nil {
+		enum := fields[reads[0]].enum
+		members := make([]string, len(enum.Values))
+		for i, value := range enum.Values {
+			members[i] = value.Serialized()
+		}
+		if allowed, alone := check.OnePart(nullable, members); alone {
+			names := make([]string, len(allowed))
+			for i, value := range allowed {
+				names[i] = enum.Name + "." + enum.MemberSerializedAs(value).Name
+			}
+			fail("only names the members that %s may hold, which is a rule of that field alone; write it there, as %s: Validate<%s, { in: [%s] }>, where a form, an API document and the column read it", reads[0], reads[0], enum.Name, strings.Join(names, ", "))
+			return
+		}
 	}
 	asks, sure := check.AsksAbout(nullable)
 	if !sure {

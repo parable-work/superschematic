@@ -85,6 +85,10 @@ pub struct FieldDef {
     pub validate_scale: Option<usize>,
     #[serde(default)]
     pub validate_dimensions: Option<usize>,
+    /// The members of its enum that the field may hold, by their wire values;
+    /// `None` for any.
+    #[serde(default)]
+    pub validate_in: Option<Vec<String>>,
 }
 
 /// Field type reference with array / nested-array / map flags.

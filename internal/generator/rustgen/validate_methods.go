@@ -32,6 +32,7 @@ var validateRuleKinds = map[string]bool{
 	"min": true, "max": true,
 	"minLength": true, "maxLength": true, "pattern": true,
 	"listMin": true, "listMax": true,
+	"in": true,
 }
 
 // validateRules returns the rules validate() checks for a field: the ones
@@ -391,6 +392,8 @@ func (ctx *validateContext) valueChecks(b *strings.Builder, field FieldInfo, lea
 				value = fmt.Sprintf("(*%s as f64)", expr)
 			}
 			condition = fmt.Sprintf("%s %s %s", value, op, ctx.bound(field, rule.Validator, literal))
+		case "in":
+			condition = fmt.Sprintf("!matches!(%s.as_str(), %s)", expr, quotedMembers(rule, " | "))
 		default:
 			continue
 		}

@@ -980,6 +980,12 @@
         "share": {
           "$ref": "#/definitions/scalars/Generic_Probability"
         },
+        "tone": {
+          "$ref": "#/definitions/ParityShade",
+          "x-validateIn": [
+            "light"
+          ]
+        },
         "url": {
           "$ref": "#/definitions/scalars/Network_Url"
         },
@@ -1038,6 +1044,21 @@
       },
       "x-kind": "enum",
       "x-owner": "parity-fixture"
+    },
+    "ParityToned": {
+      "properties": {
+        "tone": {
+          "$ref": "#/definitions/ParityShade",
+          "x-validateIn": [
+            "light"
+          ]
+        }
+      },
+      "required": [
+        "tone"
+      ],
+      "type": "object",
+      "x-kind": "type"
     },
     "PatternMatrix": {
       "properties": {

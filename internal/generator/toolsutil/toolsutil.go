@@ -383,6 +383,8 @@ type ToolPathParam struct {
 	Type        string
 	Reference   *apigen.Reference
 	Description string
+	// In are the members of its enum the parameter may hold; nil is any.
+	In []string
 }
 
 // ToolScalarArg is one body argument of an operation without an input
@@ -488,6 +490,9 @@ func BuildParametersSchema(
 
 	for _, param := range pathParams {
 		prop := typeToJSONSchemaProperty(param.Type, scalars, inputTypeEnums)
+		if param.In != nil {
+			prop.Enum = append([]string(nil), param.In...)
+		}
 		if param.Description != "" {
 			prop.Description = param.Description
 			prop.GeneratedDescription = false
@@ -865,6 +870,9 @@ func mapValues(value JSONSchemaProperty) *JSONSchemaAdditionalProperties {
 }
 
 func applyFieldValidation(property *JSONSchemaProperty, field apigen.Param) {
+	if field.HasIn() {
+		property.Enum = append([]string(nil), field.ValidateIn...)
+	}
 	if field.ValidateMinLength != nil {
 		property.MinLength = field.ValidateMinLength
 	}

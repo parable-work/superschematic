@@ -2062,6 +2062,9 @@ func applyValueRules(node map[string]any, rules ir.ValueRules) {
 	if rules.ValidateMax != nil {
 		node["maximum"] = *rules.ValidateMax
 	}
+	if rules.HasIn() {
+		node["enum"] = rules.ValidateIn
+	}
 }
 
 // fieldSpecs are own's columns as the core's spec holds the type's own

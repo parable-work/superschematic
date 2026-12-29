@@ -960,6 +960,14 @@ func (w *walker) validateConfigFromTypeNode(node *astNode) (map[string]any, *Sch
 	cfg := make(map[string]any)
 	for _, prop := range w.checker.GetPropertiesOfType(t) {
 		pt := w.checker.GetTypeOfSymbol(prop)
+		if prop.Name == "in" {
+			members, serr := w.enumPartFromType(node, pt)
+			if serr != nil {
+				return nil, serr
+			}
+			cfg[prop.Name] = members
+			continue
+		}
 		v, ok := literalValue(pt)
 		if !ok {
 			return nil, errorAtNode(node, "Validate config values must be literals (key %q)", prop.Name)
@@ -987,6 +995,27 @@ func (w *walker) validateConfigFromTypeNode(node *astNode) (map[string]any, *Sch
 		}
 	}
 	return cfg, nil
+}
+
+// enumPartFromType reads the in of a Validate config, a tuple of an enum's
+// members, as their serialized values. Which enum they are of, and whether
+// each is a member, is checked for every authoring form at once, after the
+// schema is read.
+func (w *walker) enumPartFromType(node *astNode, t *checkerType) ([]string, *SchemaError) {
+	const usage = "Validate's in is a list of the enum's members, written in place: { in: [Kind.Album, Kind.Photo] }"
+	if t == nil || !t.IsTupleType() {
+		return nil, errorAtNode(node, "%s", usage)
+	}
+	members := []string{}
+	for _, element := range w.checker.GetTypeArguments(t) {
+		value, ok := literalValue(element)
+		member, isText := value.(string)
+		if !ok || !isText {
+			return nil, errorAtNode(node, "%s", usage)
+		}
+		members = append(members, member)
+	}
+	return members, nil
 }
 
 // maxJavaScriptSafeInteger is Number.MAX_SAFE_INTEGER: the largest integer a

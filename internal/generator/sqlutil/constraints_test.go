@@ -116,6 +116,8 @@ func TestColumnCheck(t *testing.T) {
 	}{
 		{"enum", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status"}}, "TEXT", enum, nil,
 			`status IN ('placed', 'Shipped', 'it''s')`, `status IN ('placed', 'Shipped', 'it''s')`},
+		{"part of an enum, in the enum's own order", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status"}, ValueRules: ir.ValueRules{ValidateIn: []string{"it's", "placed"}}}, "TEXT", enum, nil,
+			`status IN ('placed', 'it''s')`, `status IN ('placed', 'it''s')`},
 		{"bounds", &ir.FieldDef{ValidateMin: floatPtr(0), ValidateMax: floatPtr(1.5)}, "DOUBLE PRECISION", nil, nil,
 			"status >= 0 AND status <= 1.5", "status >= 0 AND status <= 1.5"},
 		{"minimum", &ir.FieldDef{ValidateMin: floatPtr(-10)}, "BIGINT", nil, nil,

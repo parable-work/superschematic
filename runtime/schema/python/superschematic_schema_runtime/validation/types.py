@@ -155,6 +155,8 @@ class FieldDef:
     validate_precision: int | None = None
     validate_scale: int | None = None
     validate_dimensions: int | None = None
+    # The members of its enum that the value may hold. None means any.
+    validate_in: list[str] | None = None
     arguments: list[ArgumentDef] = field(default_factory=list)
     key: bool = False
     unique: bool = False

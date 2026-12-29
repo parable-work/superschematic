@@ -504,7 +504,7 @@ pub struct {{.FilesStructName}} {
 {{- else}}
         if let Some(scalar_arg_value) = &input.{{.RustName}} {
 {{- end}}
-{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision}}
+{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision .HasIn}}
         let scalar_arg_text = scalar_arg_value.to_string();
 {{- end}}
 {{- if or .ValidateMin .ValidateMax}}
@@ -530,6 +530,11 @@ pub struct {{.FilesStructName}} {
 {{- if .ValidateMaxLength}}
         if scalar_arg_text.chars().count() > {{.ValidateMaxLength}} {
             return Err(SDKError::config("{{.Name}} must be at most {{.ValidateMaxLength}} characters"));
+        }
+{{- end}}
+{{- if .HasIn}}
+        if ![{{range $i, $member := .ValidateIn}}{{if $i}}, {{end}}{{rustString $member}}{{end}}].contains(&scalar_arg_text.as_str()) {
+            return Err(SDKError::config({{rustString (print .Name " " .InMessage)}}));
         }
 {{- end}}
 {{- if .ValidatePattern}}
@@ -1071,7 +1076,7 @@ that is never null, and more filters than a request may hold. */}}
             let query_param_text = query_param_value.iter().map(|value| value.to_string()).collect::<Vec<_>>().join(",");
             query_params.push(("{{.Name}}".to_string(), query_param_text));
 {{- else}}
-{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision}}
+{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision .HasIn}}
             let query_param_text = query_param_value.to_string();
 {{- end}}
 {{- if or .ValidateMin .ValidateMax}}
@@ -1097,6 +1102,11 @@ that is never null, and more filters than a request may hold. */}}
 {{- if .ValidateMaxLength}}
             if query_param_text.chars().count() > {{.ValidateMaxLength}} {
                 return Err(SDKError::config("{{.Name}} must be at most {{.ValidateMaxLength}} characters"));
+            }
+{{- end}}
+{{- if .HasIn}}
+            if ![{{range $i, $member := .ValidateIn}}{{if $i}}, {{end}}{{rustString $member}}{{end}}].contains(&query_param_text.as_str()) {
+                return Err(SDKError::config({{rustString (print .Name " " .InMessage)}}));
             }
 {{- end}}
 {{- if .ValidatePattern}}

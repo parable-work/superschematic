@@ -3059,6 +3059,9 @@ func (b *builder) param(p apigen.Param, place paramPlace) (ParamInfo, error) {
 	if len(enumValues) > 0 {
 		fields = append(fields, "enumValues: "+tsStringList(enumValues))
 	}
+	if p.HasIn() {
+		fields = append(fields, "in: "+tsStringList(p.ValidateIn))
+	}
 	if p.DefaultValue != nil {
 		fields = append(fields, "defaultValue: "+tsString(*p.DefaultValue))
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -202,7 +203,7 @@ type Check struct {
 	// Column is the column's name.
 	Column string
 	// In lists the serialized values of a scalar enum's members, in
-	// declaration order.
+	// declaration order: all of them, or the ones Validate's in names.
 	In []string
 	// ElementsIn lists the serialized values of a 1D enum list's members,
 	// in declaration order (Postgres only: col <@ ARRAY[...]::text[]).
@@ -256,7 +257,7 @@ func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef
 	c := Check{Column: column}
 	switch {
 	case enum != nil && IsTextType(columnType):
-		c.In = EnumValues(enum)
+		c.In = enumPart(enum, field.ValueRules)
 		return c, len(c.In) > 0
 	case IsNumberType(columnType):
 		var sMin, sMax *int64
@@ -277,6 +278,16 @@ func ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef
 		return c, c.MinLength != nil || c.MaxLength != nil || c.Pattern != ""
 	}
 	return Check{}, false
+}
+
+// enumPart returns the serialized values of the members a value of enum may
+// hold under rules, in declaration order: all, or the ones its in names.
+func enumPart(enum *ir.EnumDef, rules ir.ValueRules) []string {
+	values := EnumValues(enum)
+	if !rules.HasIn() {
+		return values
+	}
+	return slices.DeleteFunc(slices.Clone(values), func(value string) bool { return !slices.Contains(rules.ValidateIn, value) })
 }
 
 func copyIntPtr(p *int) *int {

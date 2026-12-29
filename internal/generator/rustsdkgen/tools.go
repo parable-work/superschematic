@@ -205,6 +205,7 @@ func endpointToTool(
 			Type:        p.Type,
 			Reference:   p.Reference,
 			Description: p.Description,
+			In:          p.ValidateIn,
 		}
 	}
 

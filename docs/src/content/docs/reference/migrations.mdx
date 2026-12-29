@@ -595,8 +595,8 @@ enum's members and `Validate`'s bounds are its column's `CHECK`
 | a default dropped | `DROP DEFAULT` in `contract` |
 | a check on a column the plan adds | added `NOT VALID` and validated, in `expand` |
 | a check on a column the previous version has | added `NOT VALID`, then validated, in `contract` (`data-dependent`): the previous version's servers may write values outside it until the rollout |
-| an enum gains a member | the check replaced in `expand`, which every value the previous one took passes |
-| an enum loses a member | the check replaced in `contract` (`data-dependent`) |
+| an enum, or a field's `in`, gains a member | the check replaced in `expand`, which every value the previous one took passes |
+| an enum, or a field's `in`, loses a member | the check replaced in `contract` (`data-dependent`) |
 | a `@check` that changes | in `expand` replaced by one that a row passes when it passes the check of either version, and in `contract` by the new one (`data-dependent`). When one version's takes all that the other's takes, that one stands between the phases, and only one of the two steps is left |
 | any other change of a check, and a `@check` over a column whose type changes too | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`). Between the phases the database holds a row to neither, and the servers of both versions to their own |
 | a check dropped | in `expand`; one on a column `contract` drops goes with the column |

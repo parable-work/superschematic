@@ -845,7 +845,7 @@ var checkName = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 // checkNamesTaken are the validators that a generated validator names in an
 // error of its own. A check with such a name would read as that error.
 var checkNamesTaken = []string{
-	"array", "digits", "dimensions", "enum", "format", "invalid", "max", "min", "null", "object",
+	"array", "digits", "dimensions", "enum", "format", "in", "invalid", "max", "min", "null", "object",
 	"pattern", "precision", "required", "scale", "type", "union", "unknown", "variant",
 }
 

@@ -95,7 +95,13 @@ function resolveRefKind(
   return builtinScalars.has(typeName) ? 'builtin' : 'builtin';
 }
 
-function validateEnumValue(schema: Schema, enumName: string, value: unknown): ValidationError[] {
+/** Checks a value against its enum, and against the part of it that the field's `in` allows. */
+function validateEnumValue(
+  schema: Schema,
+  enumName: string,
+  value: unknown,
+  part: readonly string[] | null = null
+): ValidationError[] {
   if (typeof value !== 'string') {
     return [{ validator: 'type', message: `${enumName} must be a string.` }];
   }
@@ -108,7 +114,7 @@ function validateEnumValue(schema: Schema, enumName: string, value: unknown): Va
   for (const enumValue of enumDef.values) {
     const candidate = enumValue.serializedAs || enumValue.name;
     if (candidate === value) {
-      return [];
+      return part && !part.includes(value) ? [{ validator: 'in', message: `must be one of: ${part.join(', ')}` }] : [];
     }
   }
 
@@ -574,7 +580,7 @@ function validateSingleField(
   }
 
   if (kind === 'enum') {
-    const fieldErrors = validateEnumValue(schema, field.typeRef.name, value);
+    const fieldErrors = validateEnumValue(schema, field.typeRef.name, value, field.validateIn);
     setFieldErrors(errors, key, fieldErrors);
     return;
   }

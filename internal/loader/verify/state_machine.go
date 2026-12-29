@@ -100,6 +100,15 @@ func checkStateMachine(schema *ir.Schema, in Input, td *ir.TypeDef, machine *ir.
 		sound = false
 		fail("%s names %q, which is no member of %s; a state is a member's value, one of %s", role, state, enum.Name, memberValues(enum))
 	}
+	// allowed reports whether the field may hold a state: any, or the
+	// members its Validate names in in.
+	allowed := func(state string) bool { return !field.HasIn() || slices.Contains(field.ValidateIn, state) }
+	for _, state := range machine.States() {
+		if enum.MemberSerializedAs(state) != nil && !allowed(state) {
+			sound = false
+			fail("a transition names %q, which the in of %s leaves out; a state is one of %s", state, machine.Field, strings.Join(quotedValues(field.ValidateIn), ", "))
+		}
+	}
 	for _, state := range machine.Terminal {
 		member(state, "terminal")
 	}
@@ -172,7 +181,7 @@ func checkStateMachine(schema *ir.Schema, in Input, td *ir.TypeDef, machine *ir.
 		}
 	}
 	for _, value := range enum.Values {
-		if state := value.Serialized(); !reached[state] {
+		if state := value.Serialized(); allowed(state) && !reached[state] {
 			fail("no move reaches %q from %s, so no update could put a row there; list a move to it, or take the member out of %s", state, from, enum.Name)
 		}
 	}

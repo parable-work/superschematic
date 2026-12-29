@@ -70,8 +70,12 @@ func TestBatchOpThroughTheSDKs(t *testing.T) {
 // sdkPrograms are the programs that call the four SDKs of one API, each of
 // which reads its server's URL from env.
 type sdkPrograms struct {
+	// db is the API's database, "" for none.
 	db, api, env                     string
 	typescript, golang, python, rust string
+	// said is what a language's program writes where it is not what the
+	// others do.
+	said map[string]string
 }
 
 // run runs each program against its own server, and compares what it wrote
@@ -89,6 +93,10 @@ func (p sdkPrograms) run(t *testing.T, root string, server func(t *testing.T) ht
 		t.Run(language.name, func(t *testing.T) {
 			server := httptest.NewServer(server(t))
 			defer server.Close()
+			want := want
+			if own := p.said[language.name]; own != "" {
+				want = own
+			}
 			if got := language.run(t, root, server.URL); got != want {
 				t.Errorf("the SDK's calls went\n%s\nwant\n%s", got, want)
 			}
@@ -230,6 +238,9 @@ func (p sdkPrograms) runTypeScript(t *testing.T, root, url string) string {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, out))
 	}
 	for _, service := range []string{p.db, p.api} {
+		if service == "" {
+			continue
+		}
 		batchOpSDKCommand(t, filepath.Join(root, "types", "typescript", service), nil, bun, "x", "tsc")
 	}
 	sdk := SDKDir(root, "typescript", p.api)

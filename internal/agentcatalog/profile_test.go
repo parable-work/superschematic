@@ -78,7 +78,7 @@ func TestDecoratorCatalogFollowsTheProfile(t *testing.T) {
 		"type Relation<T, Opts extends RelationOptions = {}>",
 		// The types a kept wrapper's arguments name stay with it.
 		"type RelationOptions = { onDelete?: OnDeleteAction }",
-		"type ValidateConfig = {",
+		"type ValidateConfig<T = unknown> = {",
 	} {
 		if !strings.Contains(catalog, want) {
 			t.Errorf("the catalog lost %q", want)

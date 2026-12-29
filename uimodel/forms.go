@@ -2,6 +2,7 @@ package uimodel
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -189,6 +190,9 @@ func (b *Forms) kindOf(f *Field, owner *ir.TypeDef, field *ir.FieldDef) {
 	}
 	if enum := b.schemas.Enum(ref.Name); enum != nil {
 		f.Options, f.Enum = EnumOptions(enum), enum
+		if field.HasIn() {
+			f.Options = slices.DeleteFunc(f.Options, func(option Option) bool { return !slices.Contains(field.ValidateIn, option.Value) })
+		}
 		if ref.IsArray {
 			f.Kind = KindGroup
 			return
