@@ -527,5 +527,11 @@ async fn a_link_alone_is_offered_the_tools_it_may_call() {
 }
 
 /// The tools of the operations a link alone reaches.
-const OPEN_TOOLS: [&str; 5] =
-    ["get_page", "page_collaborative_draft", "page_collaborative_list_history", "page_collaborative_read_document", "page_collaborative_read_draft"];
+const OPEN_TOOLS: [&str; 6] = [
+    "get_page",
+    "page_access",
+    "page_collaborative_draft",
+    "page_collaborative_list_history",
+    "page_collaborative_read_document",
+    "page_collaborative_read_draft",
+];
