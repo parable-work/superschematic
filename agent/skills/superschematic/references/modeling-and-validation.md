@@ -69,7 +69,7 @@ Apply traffic decorators from `@superschematic/api` on classes (applies to every
 - **`@rateLimit({ requestsPerMinute, key })`:**
   - Use `key: "ip"` (the default) on `@publicRoute` endpoints to protect unauthenticated routes from abuse.
   - Use `key: "principal"` on expensive mutations (provisioning, exec, uploads, AI/job triggers). Configure `rateLimitStore` in `schema.config.ts` to share budgets across replicas.
-- **`@timeout({ seconds })`:** bound request duration on routes calling external services, sandboxes, storage, or heavy queries.
+- **`@timeout({ seconds })`:** bound request duration on routes calling external services, sandboxes, storage, or heavy queries. The generated clients wait as long as the server works (five seconds more than a `@timeout` over 30), so give them no timeout of your own for it.
 - **Path / URL-segment injection defense:** any field interpolated into a filesystem path, URL segment, container/host name, or subprocess argument must use a strict scalar (`Identity.Slug`, `Network.DnsLabel`, `Identity.UUID`) or tight anchored RE2 `pattern` — never bare `string`.
 
 ## Tables, views, state machines, subscriptions, and `@envVars`

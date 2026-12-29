@@ -1601,6 +1601,28 @@ func (e EndpointInfo) RateLimitOperation() string {
 	return e.Namespace + "." + e.Name
 }
 
+const (
+	// defaultClientTimeout is how many seconds a generated client waits for
+	// an attempt when neither the call, nor its settings, nor the operation
+	// says it.
+	defaultClientTimeout = 30
+	// clientTimeoutMargin is how many seconds a client waits beyond the
+	// operation's @timeout. The server answers when that is over, and its
+	// answer has to arrive.
+	clientTimeoutMargin = 5
+)
+
+// ClientTimeout is how many seconds a generated client waits for an attempt
+// of the operation when neither the call nor the client's settings say it:
+// its @timeout and five more. It is 0 for an operation without a @timeout,
+// and for one that the clients' default of 30 seconds covers.
+func (e EndpointInfo) ClientTimeout() int {
+	if e.Timeout == nil || *e.Timeout+clientTimeoutMargin <= defaultClientTimeout {
+		return 0
+	}
+	return *e.Timeout + clientTimeoutMargin
+}
+
 // defaultMethodForSet returns the HTTP method for operations that omit an
 // explicit method. Mutation- and action-style sets default to POST.
 func defaultMethodForSet(setName string) string {

@@ -191,6 +191,10 @@ type EndpointInfo struct {
 	// non-idempotent operations: the method sends an Idempotency-Key, its
 	// options' idempotencyKey or a UUID it makes.
 	Idempotent *ir.IdempotentConfig
+	// ClientTimeout is how many seconds the client waits for the endpoint
+	// when SDKConfig.timeout does not say it
+	// (apigen.EndpointInfo.ClientTimeout), 0 for its default.
+	ClientTimeout int
 	// Subscribable is the endpoint's @subscribable config (#696), nil for
 	// non-subscribable operations.
 	Subscribable *ir.SubscribableConfig
@@ -355,6 +359,7 @@ type SDKOutput struct {
 	HasExports                bool            // Whether any endpoint is an export (gates exportRows, #820)
 	HasPagedEndpoints         bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
 	HasShareLinks             bool            // Whether a share link alone reaches an endpoint (gates SDKConfig.shareLink, #1360)
+	HasOperationTimeouts      bool            // Whether an endpoint may take longer than the client's 30 seconds (gates HttpRequestOptions.operationTimeout)
 	HasSubscribableEndpoints  bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
 	HasCollaborativeEndpoints bool            // Whether any behavior member uses Collaborative (gates collaborative.ts and onSignal, #697)
 	MultiplexWebSocketPath    string          // Configured outputs.api.subscriptions.multiplexWebSocket path (#927), empty when disabled
@@ -554,6 +559,9 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 			namespaceMap[ns].HasPagedEndpoints = true
 			output.HasPagedEndpoints = true
 		}
+		if sdkEndpoint.ClientTimeout > 0 {
+			output.HasOperationTimeouts = true
+		}
 		if sdkEndpoint.Sort != nil {
 			namespaceMap[ns].HasSortedEndpoints = true
 			output.HasSortedEndpoints = true
@@ -742,6 +750,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		BinaryStream:     ep.BinaryStream,
 		Export:           ep.Exports(),
 		Idempotent:       ep.Idempotent,
+		ClientTimeout:    ep.ClientTimeout(),
 		Subscribable:     ep.Subscribable,
 		WriteTable:       writeTable(ep.Operation),
 		ReadsByPost:      readsByPost(ep.Operation),

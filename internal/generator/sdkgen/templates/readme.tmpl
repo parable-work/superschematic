@@ -438,7 +438,7 @@ const sdk = new {{.SDKClassName}}({
 ```typescript
 const sdk = new {{.SDKClassName}}({
   baseUrl: 'https://api.example.com',
-  timeout: 60000 // 60 seconds (default is 30000)
+  timeout: 60000 // 60 seconds (default is 30000{{if .HasOperationTimeouts}}, and longer for an operation with a longer @timeout{{end}})
 });
 ```
 

@@ -168,6 +168,10 @@ type SDKOutput struct {
 	// HasShareLinks reports whether a share link alone reaches an endpoint
 	// (#1360), which gates SDKConfig.ShareLink.
 	HasShareLinks bool
+	// HasOperationTimeouts reports whether an endpoint may take longer than
+	// the client's 30 seconds (EndpointInfo.ClientTimeout); runtime/runtime.go
+	// then carries WithOperationTimeout, and the client reads it.
+	HasOperationTimeouts bool
 	// HasSubscribableEndpoints reports whether an endpoint carries
 	// @subscribable (#696); the SDK then defines SubscribeOptions and
 	// DoSubscribe for SSE live subscriptions.
@@ -270,6 +274,7 @@ type namespaceTemplateData struct {
 	NeedsRuntime     bool
 	NeedsTypes       bool
 	NeedsStrings     bool
+	NeedsTime        bool
 	NeedsFilterparse bool
 	NeedsJSON        bool
 	NeedsIter        bool
@@ -348,6 +353,10 @@ type EndpointInfo struct {
 	// an Idempotency-Key, the one its context carries
 	// (runtime.WithIdempotencyKey) or a UUID it makes.
 	Idempotent bool
+	// ClientTimeout is how many seconds the client waits for an attempt when
+	// SDKConfig does not say it (apigen.EndpointInfo.ClientTimeout), 0 for its
+	// default.
+	ClientTimeout int
 
 	// OutputArrayDepth is the number of list levels of the response: 0, 1
 	// for a list, 2 for a list of lists. For a map it is the list levels
@@ -757,6 +766,9 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 		if converted.ExportGoType != "" {
 			output.HasExports = true
 		}
+		if converted.ClientTimeout > 0 {
+			output.HasOperationTimeouts = true
+		}
 		if converted.Subscribable != nil {
 			output.HasSubscribableEndpoints = true
 		}
@@ -973,6 +985,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		BinaryStreamContentType: binaryStreamContentType,
 		ExportGoType:            exportGoType,
 		Idempotent:              ep.Idempotent != nil,
+		ClientTimeout:           ep.ClientTimeout(),
 		OutputArrayDepth:        ep.OutputArrayDepth(),
 		OutputIsMap:             ep.OutputIsMap,
 		OutputNullable:          ep.OutputNullable,
@@ -1227,6 +1240,7 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 			NeedsRuntime:     needsRuntime,
 			NeedsTypes:       needsTypes,
 			NeedsStrings:     needsStrings,
+			NeedsTime:        namespaceTimesOut(ns),
 			NeedsFilterparse: needsFilterparse,
 			NeedsJSON:        needsFilterparse || namespaceSorts(ns) || namespaceSubscribable(ns),
 			NeedsIter:        namespacePages(ns) || namespaceSubscribable(ns) || namespaceExports(ns),
@@ -1593,7 +1607,7 @@ func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, n
 				}
 			}
 		}
-		if ep.HasEncryptedBody || ep.FileDownload || ep.BinaryStreamContentType != "" || ep.Idempotent {
+		if ep.HasEncryptedBody || ep.FileDownload || ep.BinaryStreamContentType != "" || ep.Idempotent || ep.ClientTimeout > 0 {
 			needsRuntime = true
 		}
 		if ep.HasInput || ep.HasScalarArgs {
@@ -1630,6 +1644,18 @@ func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, n
 		}
 	}
 	return
+}
+
+// namespaceTimesOut reports whether an endpoint of the namespace says how
+// long the client waits for it (EndpointInfo.ClientTimeout), whose method
+// imports time.
+func namespaceTimesOut(ns NamespaceInfo) bool {
+	for _, ep := range ns.AllEndpoints() {
+		if ep.ClientTimeout > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // namespaceSubscribable reports whether any endpoint in ns carries @subscribable (#696).

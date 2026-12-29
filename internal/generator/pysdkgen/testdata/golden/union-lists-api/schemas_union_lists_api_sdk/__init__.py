@@ -22,6 +22,7 @@ from .errors import (
     ClientTooOldError,
     NetworkError,
     RateLimitError,
+    RequestTimeoutError,
     SDKError,
     ValidationError,
 )
@@ -48,5 +49,6 @@ __all__ = [
     "ClientTooOldError",
     "ValidationError",
     "NetworkError",
+    "RequestTimeoutError",
     "Page",
 ]

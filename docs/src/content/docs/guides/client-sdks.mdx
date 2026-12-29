@@ -258,17 +258,17 @@ success body unread, with its headers, in place of the declared result
 (D167). The request asks for the stream's media type or a problem in
 `Accept`, and the SDK checks the answer's `Content-Type` against the
 declared one before it returns: another media type is an error, with the
-body closed. A refusal is the error any call's is. In Go and TypeScript
-the SDK's timeout bounds the wait for the response headers, not the body,
-which the call's cancellation and closing the stream bound. The last
-column says what bounds it in Python and Rust.
+body closed. A refusal is the error any call's is. The
+[timeout](#how-long-a-call-may-take) of the call ends with the response
+headers: the body takes as long as it takes, until you close the stream or
+cancel the call.
 
 | Language | The method returns | Read, then close |
 | --- | --- | --- |
 | TypeScript | `Promise<BinaryStreamResponse>`: `{ contentType, body, status, headers }`, `body` a `ReadableStream<Uint8Array>` and `headers` keyed in lower case | read `stream.body` to its end, or cancel it; `stream.headers["x-export-id"]`; another media type is a `NetworkError` |
 | Go | `(*runtime.BinaryStream, error)`: `ContentType`, `Header http.Header`, `Body io.ReadCloser` | `defer stream.Close()`, read `stream.Body`, `stream.Header.Get("X-Export-Id")`; another media type is `ErrStreamContentType` |
-| Python | `BinaryStream`: `content_type`, `status_code`, `headers`, and `read(size)` or iteration for the body | `with stream:` then `for chunk in stream`, `stream.headers["X-Export-Id"]`; another media type raises `SDKError`. The timeout bounds each read, not the whole body |
-| Rust | `Result<runtime::BinaryStream, SDKError>`: `content_type` and `response`, the `reqwest::Response` | `stream.response.chunk().await` until `None`, `stream.response.headers()`, drop it to end the request; another media type is `SDKError::Contract`. The client's timeout, or `RequestOptions::timeout_ms`, bounds the whole exchange, the body included |
+| Python | `BinaryStream`: `content_type`, `status_code`, `headers`, and `read(size)` or iteration for the body | `with stream:` then `for chunk in stream`, `stream.headers["X-Export-Id"]`; another media type raises `SDKError` |
+| Rust | `Result<runtime::BinaryStream, SDKError>`: `content_type` and `response`, the `reqwest::Response` | `stream.response.chunk().await` until `None`, `stream.response.headers()`, drop it to end the request; another media type is `SDKError::Contract`. Headers that come too late are `SDKError::Timeout` |
 
 ## Exports
 
@@ -298,8 +298,8 @@ cut (`io.ErrUnexpectedEOF` in Go, `SDKError::Network` or
 `SDKError::Contract` in Rust). Leaving the loop early closes the
 connection, and the server stops reading. In Rust, drop the rows.
 
-In Rust the client's timeout, or `RequestOptions::timeout_ms`, bounds the
-whole export. Give a long one its own.
+The [timeout](#how-long-a-call-may-take) of the call ends with the response
+headers, so an export takes as long as its rows take.
 
 ## Live subscriptions
 
@@ -540,7 +540,9 @@ holder })`. The events a pool member's rechecks emit reach no SDK.
 
 | | Go | TypeScript | Python | Rust |
 | --- | --- | --- | --- | --- |
-| Timeout (default 30 s) | `Timeout` (ms) | `timeout` (ms) | `timeout_seconds` | `timeout_ms` |
+| [Timeout](#how-long-a-call-may-take) of every call | `Timeout` (ms) | `timeout` (ms) | `timeout_seconds` | `timeout_ms` |
+| Timeout of one call | no | no | `timeout_seconds`, a method's keyword | `RequestOptions::timeout_ms` |
+| Cancel a call | its context | its `signal` | no; a [stream](#streams) can be closed | drop its future |
 | Token per request | `AuthConfig.GetToken` | `auth.getToken` | `auth_token_provider` | `auth_token_provider` |
 | Refresh after a 401 | `AuthConfig.RefreshToken` | `auth.refreshToken` | `auth_token_refresher` | `refresh_auth_token` |
 | Service credential | `ServiceCredential` | `serviceCredential` | `service_credential` | `service_credential` |
@@ -551,12 +553,51 @@ holder })`. The events a pool member's rechecks emit reach no SDK.
 | Edit each request | `RequestInterceptor`, `Transport` | `requestInterceptor`, `fetch` | `request_interceptor`, `default_headers` | `request_interceptor` |
 
 The Python SDK also retries a `GET`, `HEAD` or `OPTIONS` that failed on the
-network, and logs each failed request through its logger.
+network, except one that timed out, and logs each failed request through its
+logger.
 
 The Go SDK reads at most `MaxResponseSize` bytes of a response body (100 MB
 by default). A longer body fails the call with an error that
 `errors.Is(err, ErrResponseTooLarge)` reports, so a caller can bound the
 memory one answer takes and tell that failure apart from others.
+
+### How long a call may take
+
+A server ends an operation when its
+[`@timeout`](/superschematic/guides/api-routes/#traffic-controls) is over,
+and a client that gives up before that loses an answer that was on its way.
+So a method waits as long as its operation works. The first of these that is
+there counts:
+
+1. the timeout of the one call, in Python and Rust
+2. the timeout in the SDK's configuration
+3. the operation's `@timeout` and five seconds for the way, when that is more
+   than 30 seconds: 125 seconds for `@timeout({ seconds: 120 })`
+4. 30 seconds
+
+A timeout is more than zero. Zero is as good as none said in Go, no timeout at
+all in TypeScript, and no time for any call in Python and Rust.
+
+A timeout is that of one attempt, the same in the four SDKs:
+
+| | What the timeout covers |
+| --- | --- |
+| A call | from the start of the request to the last byte of its answer |
+| An upload, a download | the same, with the whole file in it |
+| A stream, an export | from the start of the request to the headers of the answer; one that is refused, to the last byte of the refusal |
+| A call that is sent again | each attempt has the whole timeout, and the pause before the next one counts in none |
+| What comes before the request | nothing: a token source, a refresh and an interceptor are functions of your own |
+| A subscription | nothing: it [reconnects](/superschematic/guides/subscriptions/) by its own rules |
+
+A call that takes longer is an error, and no SDK sends it again. In Go
+`errors.Is(err, context.DeadlineExceeded)` reports it, and in Rust
+`is_timeout()` of the `SDKError`. In TypeScript and Python it is a
+`NetworkError`, in Python the subclass `RequestTimeoutError`. In Rust the
+timeout holds for a `Transport` of your own too, and for the body that it hands
+over. That error, and the one of a stream without headers, is
+`SDKError::Timeout`, and any other `SDKError::Network`, so a `match` on them
+names both. Python cannot end the resolution of a host's name. A call whose
+name took too long ends right after it, before it connects.
 
 ### Idle connections
 

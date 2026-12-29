@@ -1320,7 +1320,7 @@ fn is_transient_http_status(status: u16) -> bool {
 
 fn is_transient_sdk_error(err: &SDKError) -> bool {
     match err {
-        SDKError::Network(_) => true,
+        SDKError::Network(_) | SDKError::Timeout(_) => true,
         // A 429 has its own retry owner (the SDK or FileEndpoint).
         SDKError::Api { status_code, .. } => matches!(status_code, 408 | 500..=599),
         _ => false,
@@ -1456,6 +1456,17 @@ fn same_origin(base: &str, candidate: &str) -> bool {
 #[cfg(test)]
 mod provision_tests {
     use super::*;
+
+    /// A wait that the SDK ended passes, as a connection that broke does.
+    #[test]
+    fn a_timeout_of_the_sdk_is_transient() {
+        for (error, transient) in [
+            (SDKError::Timeout(Duration::from_secs(30)), true),
+            (SDKError::Contract("no answer of the API".to_owned()), false),
+        ] {
+            assert_eq!(is_transient_sdk_error(&error), transient, "{error:?}");
+        }
+    }
 
     #[tokio::test]
     async fn provision_backoff_cannot_extend_the_original_request_deadline() {

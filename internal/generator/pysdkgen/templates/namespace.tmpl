@@ -1011,6 +1011,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1039,6 +1042,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1064,6 +1070,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1136,6 +1145,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1157,6 +1169,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
