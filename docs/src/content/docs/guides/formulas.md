@@ -627,7 +627,14 @@ formula field's type:
   database driver may hand its text: write `Number(price)`. In runtime
   mode it is a number.
 - A date-time is a number of milliseconds on a generated server and ISO
-  text in runtime mode.
+  text in runtime mode, both as an input and as the answer. An answer is
+  a time of the years 1 to 9999, and a part of a millisecond is dropped.
+- A field of a number scalar takes a number, whatever the scalar's name.
+  One of whole numbers, such as `Finance.Money`, takes no fraction: a
+  source rounds, or its field fails with the class `invalid`.
+- An object, a map and a list are values, not their JSON text, on every
+  database: from the row, a path, a set, a row read by key and the row
+  before.
 - A field that holds any JSON is `any`.
 - A source may answer `null` or nothing, which leaves the field empty.
 - The library is JavaScript's own, without what the sandbox lacks: `Date`
