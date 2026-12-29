@@ -513,9 +513,10 @@ makes the field stale like a moved `revision`, and `pending` gives the
 source in place of the function's name.
 
 A host runs a source in a QuickJS sandbox compiled to WebAssembly:
-`@superschematic/formulas` in TypeScript and the crate
-`superschematic-formulas` in Rust. Both run one engine, so a source gives
-the same value in both, to the last bit. A function sees its inputs and JavaScript's built-ins
+`@superschematic/formulas` in TypeScript, the crate
+`superschematic-formulas` in Rust and the module `runtime/formulas/go` in
+Go. All three run one engine, so a source gives the same value in each,
+to the last bit. A function sees its inputs and JavaScript's built-ins
 and nothing else: no network, no file, no clock, no `Math.random`, no
 `eval`, and globals it cannot change, so the same inputs give the same
 value. A call that runs past its budget, grows past its memory limit or
@@ -555,8 +556,7 @@ class `invalid`.
 
 A host without an evaluator refuses to define or publish a field that
 gives its source: the TypeScript host without the `formulas` option, and
-[a Rust host](#rust-hosts) given none. The build refuses a Go API server
-over a table with such a field, since Go has no evaluator.
+[a Rust host](#rust-hosts) or [a Go host](#go-hosts) given none.
 
 A generated TypeScript server takes one and settles it. A server, a job
 or a worker whose database has a formula that gives its source depends
@@ -636,6 +636,51 @@ a formula. Set the naming file's
 [`[paths] formulas_rust`](/superschematic/reference/naming/#pathsformulas_rust)
 and `rules_adapter_rust` to a checkout's crates; the build refuses such a
 server while either is unset.
+
+### Go hosts
+
+The Go host of development mode and a generated Go server run the same
+sources by the same rules. The evaluator is a Go module,
+`github.com/parable-work/superschematic/runtime/formulas/go`, which links
+no C. It runs JavaScript alone, as the Rust one does. A development host
+refuses a TypeScript source at its define, and a generated server settles
+one as an error of class `compile`.
+
+Give the host the evaluator:
+
+```go
+import (
+	formulas "github.com/parable-work/superschematic/runtime/formulas/go"
+	ruleshandler "github.com/parable-work/superschematic/runtime/rules-handler/go"
+)
+
+evaluator, err := formulas.New()
+if err != nil {
+	return err
+}
+options := ruleshandler.ServeOptions{
+	Formulas: &ruleshandler.FormulaSettling{Evaluator: evaluator},
+}
+outcome, err := ruleshandler.Serve(ctx, store, request, rc, options)
+```
+
+A publish through `Serve` does not compute the type's rows again. Call
+`ruleshandler.Recalculate` with the same options after it. Until then each
+row settles at its next write.
+
+A generated Go server, job or worker whose database has a formula that
+gives its source depends on the evaluator, starts it once before it
+serves, and settles as a generated TypeScript server does. A process that
+serves several APIs settles as the first of them whose database has such
+a formula. In a checkout, set the naming file's
+[`[paths] formulas_go`](/superschematic/reference/naming/#pathsformulas_go)
+to its `runtime/formulas/go`. Without the key, a build from a checkout
+writes such a server no Dockerfile and says why.
+
+The engine is WebAssembly, which the module compiles to machine code on
+amd64 and arm64 machines that run Linux, macOS, Windows, FreeBSD or
+NetBSD. On any other it interprets it: the values are the same, and a
+source takes some forty to a hundred times as long.
 
 ## Limits
 

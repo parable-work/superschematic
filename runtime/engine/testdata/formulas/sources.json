@@ -1,5 +1,5 @@
 {
-  "about": "Sources, their inputs and what each comes to (#1314). The TypeScript evaluator (runtime/formulas/typescript) and the Rust one (runtime/engine/rust/formulas) both run every case, and give the same value to the bit or the same error.",
+  "about": "Sources, their inputs and what each comes to (#1314). The TypeScript evaluator (runtime/formulas/typescript), the Rust one (runtime/engine/rust/formulas) and the Go one (runtime/formulas/go) all run every case, and give the same value to the bit or the same error.",
   "cases": [
     {"name":"a product","source":"({ quantity, unitPrice }) => quantity * unitPrice","inputs":{"quantity":3,"unitPrice":2.5},"value":7.5},
     {"name":"a list and an object","source":"function (row) { return { label: row.name.toUpperCase(), tags: [...row.tags].sort() }; }","inputs":{"name":"desk","tags":["b","a"]},"value":{"label":"DESK","tags":["a","b"]}},

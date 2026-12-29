@@ -1,5 +1,5 @@
-//! The evaluator's cases (#1314): the fixture the TypeScript evaluator runs
-//! too, and what is this host's alone.
+//! The evaluator's cases (#1314): the fixture the TypeScript and the Go
+//! evaluator run too, and what is this host's alone.
 
 use serde_json::{json, Map, Value};
 use superschematic_formulas::{Error, Evaluator, FailureClass, Options, MAX_MEMORY_LIMIT_BYTES};
@@ -31,7 +31,7 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 
 #[test]
-fn the_shared_sources_come_to_what_the_typescript_evaluator_gives() {
+fn the_shared_sources_come_to_what_the_other_evaluators_give() {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     assert!(cases.len() > 80, "{} cases", cases.len());
@@ -144,7 +144,7 @@ fn inputs_longer_than_the_heap_are_out_of_memory_and_a_heap_is_bounded() {
 }
 
 #[test]
-fn the_typescript_package_holds_the_same_engine_and_its_licenses() {
+fn every_host_holds_the_same_engine_and_its_licenses() {
     for (file, held) in [
         (
             "quickjs.wasm",
@@ -152,13 +152,15 @@ fn the_typescript_package_holds_the_same_engine_and_its_licenses() {
         ),
         ("LICENSE", &include_bytes!("../engine/LICENSE")[..]),
     ] {
-        let path = format!(
-            "{}/../../../formulas/typescript/engine/{file}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        assert!(std::fs::read(&path).unwrap() == held, "{path} differs");
+        for host in ["typescript", "go"] {
+            let path = format!(
+                "{}/../../../formulas/{host}/engine/{file}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            assert!(std::fs::read(&path).unwrap() == held, "{path} differs");
+        }
     }
-    // Both hosts run the prelude the engine carries.
+    // The other hosts run the prelude the engine carries.
     let wasm = include_bytes!("../engine/quickjs.wasm");
     assert!(wasm.ends_with(include_bytes!("../src/prelude.js")));
 }

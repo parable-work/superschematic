@@ -36,6 +36,7 @@ schema_runtime_go_module = "github.com/parable-work/superschematic/runtime/schem
 schema_runtime_rust_crate = "superschematic-schema-runtime"
 versiongraph_go_module = "github.com/parable-work/superschematic/runtime/versiongraph/go"
 rules_go_module = "github.com/parable-work/superschematic/runtime/rules/go"
+formulas_go_module = "github.com/parable-work/superschematic/runtime/formulas/go"
 versiongraph_rust_crate = "superschematic-versiongraph-engine"
 http_runtime_go_module = "github.com/parable-work/superschematic/runtime/http/go"
 http_runtime_rust_crate = "superschematic-http-runtime"
@@ -175,6 +176,7 @@ http_runtime_typescript = "runtime/http/typescript"
 rules_typescript = "runtime/rules/typescript"
 formulas_typescript = "runtime/formulas/typescript"
 rules_go = "runtime/rules/go"
+formulas_go = "runtime/formulas/go"
 
 # How the config fields an API's edges derive in a stack are named: its
 # database connection, the endpoint of each API it `calls`, and the

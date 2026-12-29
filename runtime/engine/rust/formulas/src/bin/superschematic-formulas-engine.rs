@@ -1,4 +1,4 @@
-//! Makes the engine both evaluators run, `engine/quickjs.wasm`, from the
+//! Makes the engine every evaluator runs, `engine/quickjs.wasm`, from the
 //! module quickjs-wasi 3.6.2 ships (#1314):
 //!
 //! ```sh
@@ -6,9 +6,10 @@
 //!   ../../formulas/typescript/node_modules/quickjs-wasi/quickjs.wasm [--check]
 //! ```
 //!
-//! It writes the crate's copy and the TypeScript package's, or with
-//! `--check` says whether they are what it would write. QuickJS itself is
-//! left as it is. What the tool adds makes a call end alike on every host:
+//! It writes the crate's copy, the TypeScript package's and the Go
+//! module's, or with `--check` says whether they are what it would write.
+//! QuickJS itself is left as it is. What the tool adds makes a call end
+//! alike on every host:
 //!
 //! - **Steps**, an exported global a host sets before a call. Every
 //!   function entered and every turn of a loop takes one, and a bulk copy
@@ -22,8 +23,8 @@
 //!   and no more.
 //! - **A bound on the memory**, which a module without one leaves to the
 //!   host.
-//! - **The prelude**, `src/prelude.js`, as a custom section, so that both
-//!   hosts run the one text.
+//! - **The prelude**, `src/prelude.js`, as a custom section, so that every
+//!   host runs the one text.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -51,7 +52,7 @@ const BULK_SHIFT: i64 = 5;
 /// whatever the function, and what each of its parameters and locals takes
 /// in a compiler that keeps them all in memory. It is above what V8, JSC
 /// and Cranelift take, whose hosts have half as much stack again as the
-/// share a call is given.
+/// share a call is given. wazero's stack is on Go's heap and grows past it.
 const FRAME: u32 = 256;
 const SLOT: u32 = 8;
 /// The globals added, after the engine's one, its own stack's pointer.
@@ -92,6 +93,7 @@ fn run() -> Fallible<String> {
     let copies = [
         Path::new(CRATE).join("engine/quickjs.wasm"),
         Path::new(CRATE).join("../../../formulas/typescript/engine/quickjs.wasm"),
+        Path::new(CRATE).join("../../../formulas/go/engine/quickjs.wasm"),
     ];
     for copy in &copies {
         if check {

@@ -44,6 +44,12 @@ exactly as a server does.
 {{- if .EnvironmentSearch }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/crosstable"
 {{- end }}
+{{- if .FormulasSubject }}
+	formulas "{{ .Naming.FormulasGoModule }}"
+{{- if not .Deriver }}
+	rules "{{ .Naming.RulesGoModule }}"
+{{- end }}
+{{- end }}
 	"go.uber.org/zap"
 {{ range .APIs }}
 	{{ .Package }} "{{ .Module }}"
@@ -87,6 +93,17 @@ exactly as a server does.
 		return fmt.Errorf("configuration of {{ .Service }}: %w", err)
 	}
 {{- end }}
+{{- end }}
+{{- with .FormulasSubject }}
+
+	// The evaluator of the Formulas fields that give their source (#1314):
+	// every write of this process that leaves one stale settles it in the
+	// write's transaction.
+	evaluator, err := formulas.New()
+	if err != nil {
+		return fmt.Errorf("the formula evaluator: %w", err)
+	}
+	rules.SettleFormulasWith(evaluator, {{ quote . }})
 {{- end }}
 {{- if .Databases }}
 

@@ -1548,6 +1548,17 @@ func (r run) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []strin
 			}
 		}
 	}
+	if slices.ContainsFunc(in.APIs, func(a servergen.APIInput) bool { return a.Output.Deps.FormulaSource != "" }) {
+		// main.go starts the formula evaluator and gives it to the rules
+		// module, which settles with it (#1314). An implementation's module
+		// needs neither.
+		n, paths, runtimeModule := r.Options.Naming, r.Options.Paths, r.goRuntimeModule()
+		modules = append(modules,
+			runtimeModule(n.FormulasGoModule, paths.FormulasGo, true),
+			runtimeModule(n.RulesGoModule, paths.RulesGo, true),
+		)
+		in.FormulasGo = paths.FormulasGo
+	}
 	in.Modules = modules
 	if versionGraph {
 		in.VersionGraphGo = r.Options.Paths.VersionGraphGo
@@ -2155,6 +2166,20 @@ func (r run) implementation(service string) (impl servergen.Implementation, newM
 	return impl, newModule, nil
 }
 
+// goRuntimeModule gives a runtime module a Go server's build reads: at dir,
+// the checkout its [paths] key names, or pinned to the release that
+// generates the server, which the module proxy serves (releasePins).
+func (r run) goRuntimeModule() func(module, dir string, direct bool) servergen.Module {
+	pins := r.releasePins()
+	return func(module, dir string, direct bool) servergen.Module {
+		m := servergen.Module{Path: module, Dir: dir, Direct: direct}
+		if version, ok := pins[module]; ok {
+			m.Version, m.Pinned = version, true
+		}
+		return m
+	}
+}
+
 // goServerModules lists the modules a Go API server's build reads, each
 // with its directory: its own module, the types modules it reaches, the
 // ORM of its database, the SDK of each API it calls, and the runtime
@@ -2168,14 +2193,7 @@ func (r run) implementation(service string) (impl servergen.Implementation, newM
 // (releasePins).
 func (r run) goServerModules(o *apigen.APIOutput, job bool) []servergen.Module {
 	out, paths, n := r.Options.OutputRoot, r.Options.Paths, r.Options.Naming
-	pins := r.releasePins()
-	runtimeModule := func(module, dir string, direct bool) servergen.Module {
-		m := servergen.Module{Path: module, Dir: dir, Direct: direct}
-		if version, ok := pins[module]; ok {
-			m.Version, m.Pinned = version, true
-		}
-		return m
-	}
+	runtimeModule := r.goRuntimeModule()
 	scalar := runtimeModule(n.ScalarGoModule, paths.ScalarGo, false)
 	if !scalar.Pinned {
 		scalar.Version = "v1.0.0"
