@@ -461,6 +461,11 @@ impl OidcSessions for Users {
                 Ok(format!("__Host-session={user_id}"))
             }
             "gone" => Err(ApiError::forbidden("The user is disabled")),
+            "waits" => Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "pending_approval",
+                "The user waits for approval",
+            )),
             "broken" => Err(ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
@@ -835,6 +840,75 @@ async fn a_person_who_may_not_sign_in_is_a_403() {
 }
 
 #[tokio::test]
+async fn a_refusal_says_where_the_browser_goes_and_why() {
+    let denied = |reason: &str| {
+        Some(format!(
+            "/sign-in?signin_error=access_denied&signin_reason={reason}"
+        ))
+    };
+    let failed = Some("/sign-in?signin_error=authentication_failed".to_string());
+    for (claims, user, expected) in [
+        (json!({ "nonce": "other" }), None, failed),
+        (json!({ "email": null }), None, denied("no_email")),
+        (
+            json!({ "email_verified": false }),
+            None,
+            denied("email_not_verified"),
+        ),
+        (
+            json!({ "hd": "other.test" }),
+            None,
+            denied("domain_not_allowed"),
+        ),
+        (json!({}), None, denied("no_user")),
+        (json!({}), Some("unknown"), denied("no_user")),
+        (json!({}), Some("gone"), denied("disabled")),
+        (json!({}), Some("waits"), denied("pending_approval")),
+        (json!({}), Some("broken"), None),
+    ] {
+        let mut config = google();
+        config.refusal_return_to = Some("/sign-in".to_string());
+        let case = Case {
+            config,
+            resolver: Some(Arc::new(Resolve(user))),
+            ..Case::claims(claims.clone())
+        };
+        let run = case.start().await;
+        let err = run.callback().await.unwrap_err();
+        assert_eq!(
+            run.flow.refusal_location(&err),
+            expected,
+            "{claims} {user:?}"
+        );
+        assert!(run.users.started.lock().unwrap().is_empty());
+    }
+
+    for (path, expected) in [
+        ("/", "/?signin_error=invalid_state"),
+        ("/app?lang=en", "/app?lang=en&signin_error=invalid_state"),
+        ("/#/sign-in", "/#/sign-in?signin_error=invalid_state"),
+        (
+            "/?lang=en#/sign-in?tab=1",
+            "/?lang=en#/sign-in?tab=1&signin_error=invalid_state",
+        ),
+        ("/#!/sign-in", "/#!/sign-in?signin_error=invalid_state"),
+        ("/app#sign-in", "/app?signin_error=invalid_state#sign-in"),
+    ] {
+        let mut config = google();
+        config.refusal_return_to = Some(path.to_string());
+        let case = Case {
+            config,
+            ..Case::default()
+        };
+        let err = refused(StatusCode::BAD_REQUEST, "invalid_state", "stale");
+        let location = case.start().await.flow.refusal_location(&err);
+        assert_eq!(location.as_deref(), Some(expected));
+    }
+    let run = Case::default().start().await;
+    assert_eq!(run.flow.refusal_location(&unavailable()), None);
+}
+
+#[tokio::test]
 async fn return_to_stays_on_this_origin() {
     for return_to in [
         "https://evil.example",
@@ -895,6 +969,17 @@ fn refuses_to_build_without_what_it_needs() {
         (
             build(|c| c.allowed_domains = domains(&["@acme.test"]), false),
             "no domain",
+        ),
+        (
+            build(
+                |c| c.refusal_return_to = Some("https://evil.example".to_string()),
+                false,
+            ),
+            "refusal_return_to",
+        ),
+        (
+            build(|c| c.refusal_return_to = Some(String::new()), false),
+            "refusal_return_to",
         ),
         (
             build(|c| c.oidc.session_secret = None, false),
@@ -1019,6 +1104,31 @@ mod routes {
         assert_eq!(again.status(), StatusCode::BAD_REQUEST);
         assert_eq!(header(&again, &CACHE_CONTROL), ["no-store"]);
         assert_eq!(header(&again, &SET_COOKIE).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn send_a_refused_browser_to_refusal_return_to() {
+        let mut config = google();
+        config.refusal_return_to = Some("/#/sign-in".to_string());
+        let case = Case {
+            config,
+            ..Case::claims(json!({ "email": "nobody@acme.test" }))
+        };
+        let run = case.start().await;
+        let state = param(&run.url, "state");
+        let cookie = run.cookie.split(';').next().unwrap().to_string();
+        let router = oidc_sign_in_router(Arc::new(run.flow));
+        let uri = format!("/callback?code=code-1&state={state}");
+        let refused = send(&router, Request::get(&uri).header(COOKIE, cookie)).await;
+        assert_eq!(refused.status(), StatusCode::FOUND);
+        assert_eq!(
+            header(&refused, &LOCATION),
+            ["/#/sign-in?signin_error=access_denied&signin_reason=no_user"]
+        );
+        assert_eq!(header(&refused, &CACHE_CONTROL), ["no-store"]);
+        let cookies = header(&refused, &SET_COOKIE);
+        assert_eq!(cookies.len(), 1);
+        assert!(cookies[0].starts_with("oidc_session_tx=; "));
     }
 
     #[tokio::test]
