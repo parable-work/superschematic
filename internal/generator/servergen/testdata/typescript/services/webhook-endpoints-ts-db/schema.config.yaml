@@ -1,0 +1,11 @@
+# The database of webhook-endpoints-ts, which lists sqlite first (D64): the
+# tickets, the MCP events' tables, whose subscriptions take endpoints another
+# system registers over REST (#821), their secrets sealed with the keys
+# webhook-endpoints-ts's WebhookEndpointsTsKeys names, and the notifier.
+name: webhook-endpoints-ts-db
+kind: DB
+outputs:
+  types:
+    go: { enabled: true }
+    typescript: { enabled: true }
+  sql: { dialects: [sqlite, postgres], encryption: { key: WebhookEndpointsTsKeys.WEBHOOK_ENDPOINTS_TS_FIELD_KEYS } }

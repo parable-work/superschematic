@@ -1,0 +1,12 @@
+# A TypeScript API whose callers register URLs that receive its tickets'
+# events (#821). Its notifier sends on ts-tasks-channel, which sends nowhere.
+name: webhook-endpoints-ts
+kind: API
+dependencies:
+  - { name: webhook-endpoints-ts-db, kind: DB }
+providers:
+  - "../ts-tasks-channel"
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT, mcp: true }

@@ -252,6 +252,11 @@ type EndpointInfo struct {
 	// for every other: the router mounts it with moderationOperation over
 	// RouterOptions.moderation, and the implementation has no method for it.
 	Moderation *ModerationRoute
+	// WebhookEndpoint is the webhook endpoint operation the endpoint runs
+	// (#821), nil for every other: the router mounts it with
+	// webhookEndpointOperation over RouterOptions.webhookEndpoints, and the
+	// implementation has no method for it.
+	WebhookEndpoint *WebhookEndpointRoute
 
 	// Import is the importer's start or cancel the endpoint runs (#820), nil
 	// for every other operation.
@@ -980,6 +985,9 @@ type PackageImport struct {
 type APIOutput struct {
 	// moderation is what the API's moderation service runs on (#931).
 	moderation *sqlutil.Moderation
+	// webhookEndpointManage is the managePermission of the API's
+	// @webhookEndpointOperations set (#821).
+	webhookEndpointManage string
 	// erasure is what the API's erasure service runs on (#926).
 	erasure *sqlutil.Erasure
 	// IdempotencyTable names the table of the API's database that keeps
@@ -1313,10 +1321,11 @@ func (o *APIOutput) ORMDecisions() string {
 // ImplementsPages reports whether an operation the implementation writes,
 // or a @manualRouteRegistration one, is @paginated (D60): interfaces.ts
 // then imports the runtime's Page and PageRequest. A paged behavior, table
-// or moderation operation is the router's alone.
+// or moderation operation, or one of the webhook endpoints, is the router's
+// alone.
 func (o *APIOutput) ImplementsPages() bool {
 	for _, endpoint := range o.Endpoints {
-		if endpoint.Page != nil && endpoint.Behavior == nil && endpoint.Table == nil && endpoint.Moderation == nil {
+		if endpoint.Page != nil && endpoint.Behavior == nil && endpoint.Table == nil && endpoint.Moderation == nil && endpoint.WebhookEndpoint == nil {
 			return true
 		}
 	}
@@ -1847,6 +1856,23 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			endpoint.Key = keyOf(ep)
 			output.Endpoints = append(output.Endpoints, endpoint)
 			output.HasPages = output.HasPages || endpoint.Page != nil
+			continue
+		}
+		// An operation of the webhook endpoints runs through the runtime's
+		// service (#821), with no implementation method: the interfaces
+		// leave it out, and the router mounts it over
+		// RouterOptions.webhookEndpoints.
+		if ep.Operation != nil && ep.Operation.WebhookEndpointOperation != nil {
+			endpoint, err := b.webhookEndpoint(ep, ep.Operation.WebhookEndpointOperation)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			output.Endpoints = append(output.Endpoints, endpoint)
+			output.HasPages = output.HasPages || endpoint.Page != nil
+			if set := schema.WebhookEndpointSet(); set != nil {
+				output.webhookEndpointManage = set.WebhookEndpointOperations.ManagePermission
+			}
 			continue
 		}
 		if ep.ImportOperation() != nil {

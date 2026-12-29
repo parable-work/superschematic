@@ -1,0 +1,38 @@
+# webhook-endpoints-ts and its workers (#821) in two environments: Local on a
+# SQLite file, on Bun, and Edge on stacktest's fake target, which places the
+# server on the fake bundle platform, whose artifact is a bundle as Cloudflare
+# Workers' is, and leaves the workers in containers: the routes of the webhook
+# endpoints run in a Worker, and what sends the deliveries does not.
+kind: Stack
+types:
+  Hooks:
+    name: Hooks
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: webhook-endpoints-ts, kind: API }
+      expose:
+        - service: { name: webhook-endpoints-ts, kind: API }
+  Edge:
+    name: Edge
+    role: EmbeddedStruct
+    environment:
+      target: fake
+      values: { project: acme-edge, region: us-east1 }
+      settings:
+        - of: { service: { name: webhook-endpoints-ts, kind: API } }
+          platform: fake.bundle
+          env:
+            CHANNEL: { value: ts-tasks-channel }
+        # The fake SQLite platform, which a bundle reaches as a Worker does D1.
+        - of: { service: { name: webhook-endpoints-ts-db, kind: DB } }
+          platform: fake.lite
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local
+      settings:
+        - of: { service: { name: webhook-endpoints-ts, kind: API } }
+          env:
+            CHANNEL: { value: ts-tasks-channel }

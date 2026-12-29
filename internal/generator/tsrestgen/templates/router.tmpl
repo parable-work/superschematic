@@ -171,6 +171,12 @@
 // options.moderation (createModeration) with no implementation method:
 // report submission, aggregated moderator queue, and atomic enforcement.
 {{- end }}
+{{- if .HasWebhookEndpoints }}
+//
+// The operations of its @webhookEndpointOperations set (#821) run through
+// options.webhookEndpoints (webhookEndpointService) with no implementation
+// method: another system's URL for an event, its secret and what it was sent.
+{{- end }}
 {{- if .Identity }}
 //
 // The API's authDb, {{ .Identity.AuthDB }}, has a User table (D50): the identity
@@ -242,6 +248,9 @@ import type { IdempotencyTable } from '{{ .RuntimePackage }}';
 {{- end }}
 {{- if .MCP }}
 import { {{ if .Identity }}MCP_PATH, {{ end }}createRouterMcpBridge, mountMcp, type McpOptions, type McpServedTool, type McpToolSet, type RouterMcpBridgeContext } from '{{ .RuntimePackage }}/mcp';
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+import { webhookEndpointOperation, type WebhookEndpointOperationName, type WebhookEndpoints } from '{{ .RuntimePackage }}/mcp';
 {{- end }}
 {{- if .HasModeration }}
 //
@@ -332,6 +341,10 @@ export { mcpEventSubscriptions } from './mcp';
 {{- if .WebhookMCPEvents }}
 // The handler of the webhook deliveries queue (#1106).
 export { mcpEventDeliverer, mcpEventSubscribers } from './mcp';
+{{- end }}
+{{- if .HasWebhookEndpointService }}
+// What the webhook endpoints' routes run through (#821).
+export { webhookEndpointService } from './mcp';
 {{- end }}
 {{- if .MCPEventSources }}
 export { mcpEventSources } from './mcp';
@@ -574,6 +587,17 @@ export const moderationOperations = {
 {{- end }}
 } as const satisfies Partial<Record<OperationName, ModerationRouteOp>>;
 {{- end }}
+{{- if .HasWebhookEndpoints }}
+
+/** What each @webhookEndpointOperations route runs (#821): a method of WebhookEndpoints. */
+export const webhookEndpointOperations = {
+{{- range .Endpoints }}
+{{- if .WebhookEndpoint }}
+  {{ .Key }}: {{ tsString .WebhookEndpoint.Operation }},
+{{- end }}
+{{- end }}
+} as const satisfies Partial<Record<OperationName, WebhookEndpointOperationName>>;
+{{- end }}
 
 {{- if .HasBehaviorPermissions }}
 
@@ -718,6 +742,13 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    * (report, queue, act), built with createModeration over the database ORM.
    */
   moderation: ModerationService;
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+  /**
+   * The webhook endpoints (#821) that @webhookEndpointOperations routes run
+   * through{{ if .HasWebhookEndpointService }}: webhookEndpointService(db, { fieldKeys }){{ end }}.
+   */
+  webhookEndpoints: WebhookEndpoints;
 {{- end }}
 {{- if .HasGraphs }}
   /**
@@ -918,7 +949,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // around non-identity routes.
   const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
 {{- end }}
-{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasImporters .HasModeration .HasErasure -}}
+{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasImporters .HasModeration .HasWebhookEndpoints .HasErasure -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, {{ if .NamesResponseHeaders }}routerOptions{{ else }}options{{ end }}: RouterOptions<E>): Hono<E> {
 {{- if .NamesResponseHeaders }}
   // Each answer carries the headers its implementation names (#1051),
@@ -978,6 +1009,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- if .HasModeration }}
   if (!options.moderation) {
     throw new Error({{ tsString (printf "RouterOptions.moderation is required: it runs the moderation operations of %s (#931)" .SchemaName) }});
+  }
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+  if (!options.webhookEndpoints) {
+    throw new Error({{ tsString (printf "RouterOptions.webhookEndpoints is required: it runs the webhook endpoint operations of %s (#821), webhookEndpointService(db, { fieldKeys })" .SchemaName) }});
   }
 {{- end }}
 {{- range .GraphSets }}
@@ -1328,6 +1364,23 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     }
   );
 {{- end }}
+{{- else if .WebhookEndpoint }}
+  // {{ .WebhookEndpoint.Operation }} of {{ .WebhookEndpoint.Set }} (#821): runs through options.webhookEndpoints.
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+{{- if .Page }}
+    (ctx, request) => webhookEndpointOperation(options.webhookEndpoints, webhookEndpointOperations.{{ .Key }}, ctx, request, readPage(ctx.query, operationSpecs.{{ .Key }}.page)),
+{{- else }}
+    (ctx, request) => webhookEndpointOperation(options.webhookEndpoints, webhookEndpointOperations.{{ .Key }}, ctx, request),
+{{- end }}
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+    }
+  );
 {{- else if .Moderation }}
   // {{ .Moderation.Operation }} for {{ .Moderation.Target }} (#931): runs through options.moderation.
   mountOperation(

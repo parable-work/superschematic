@@ -1,0 +1,55 @@
+name: webhook-endpoints-ts-db
+kind: DB
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+types:
+  # Opening a ticket raises ticket.opened, which the notifier routes into the
+  # log, and out to the endpoints.
+  Ticket:
+    name: Ticket
+    role: DBTable
+    events:
+      - kind: ticket.opened
+        payload: [id, status]
+        raise: { on: [insert] }
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+        key: true
+      - name: status
+        typeRef: { name: string }
+        required: true
+  McpEventLog:
+    name: McpEventLog
+    role: DBTable
+    mcpEvents: { part: log }
+  # The subscriptions of events/subscribe, and the endpoints (#821).
+  McpEventSubscription:
+    name: McpEventSubscription
+    role: DBTable
+    mcpEvents: { part: subscriptions, endpoints: true }
+  McpEventDelivery:
+    name: McpEventDelivery
+    role: EmbeddedStruct
+    queue: { retries: 1, backoff: 1s, lease: 30s }
+    mcpEvents: { part: deliveries }
+  Notice:
+    name: Notice
+    role: DBTable
+    notifier: { part: inbox }
+  NoticeDelivery:
+    name: NoticeDelivery
+    role: DBTable
+    notifier: { part: deliveries }
+  NoticeRoute:
+    name: NoticeRoute
+    role: DBTable
+    notifier: { part: routes }
+  NoticeWork:
+    name: NoticeWork
+    role: EmbeddedStruct
+    queue: { retries: 2, backoff: 1s, lease: 30s }
+    notifier: { part: dispatch }

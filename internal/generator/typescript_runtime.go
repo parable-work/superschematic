@@ -218,7 +218,11 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	if log := db.MCPEventsPart(ir.MCPEventsPartLog); log != nil {
 		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpScopedTableOf(db, log, mcpEventLogMembers)}
 		if subs := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); subs != nil {
-			table := mcpScopedTableOf(db, subs, mcpEventSubscriptionMembers)
+			members := mcpEventSubscriptionMembers
+			if subs.KeepsWebhookEndpoints() {
+				members = slices.Concat(members, webhookEndpointMembers)
+			}
+			table := mcpScopedTableOf(db, subs, members)
 			deps.MCPEvents.Subscriptions = &table
 		}
 		if deliveries := db.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
@@ -235,6 +239,9 @@ var (
 		"inputRequestsJson", "inputResponsesJson", "resultJson", "errorJson", "pollIntervalMs", "expiresAt", "traceparent", "createdAt", "updatedAt"}
 	mcpEventLogMembers          = []string{"id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"}
 	mcpEventSubscriptionMembers = []string{"id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt"}
+	// webhookEndpointMembers are those { endpoints: true } adds (#821), and
+	// webhookEndpointColumns reads.
+	webhookEndpointMembers = []string{"endpoint", "owner", "description", "disabledAt", "disabledReason", "previousSecret", "previousSecretUntil"}
 )
 
 // mcpTableOf is td's names as the runtime reads them: its SQL table, and

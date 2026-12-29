@@ -312,6 +312,9 @@ func (o *APIOutput) MCPDurableImports() []string {
 		if o.WebhookMCPEvents() {
 			out = append(out, "mcpWebhookDeliverer", "type McpWebhookDeliverer", "type McpWebhookDelivererOptions", "mcpEventSubscriberPrincipalOf", "type McpEventSubscriberLookup")
 		}
+		if o.HasWebhookEndpointService() {
+			out = append(out, "WebhookEndpoints", "type WebhookEndpointsOptions")
+		}
 		if len(o.MCPEventSources()) > 0 {
 			out = append(out, "type McpEventSource")
 		}
