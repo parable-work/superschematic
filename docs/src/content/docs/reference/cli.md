@@ -1796,7 +1796,9 @@ placed beside the program. It also lists
 the secrets with no value, the servers and jobs with no image or bundle
 yet and the sites with no files yet (which a deploy builds), the migration
 phases a failed deploy left part-way, the jobs the deploy runs once after
-its rollout, the records to create by hand
+its rollout, the callers from outside the stack its servers admit
+([Callers from outside the stack](/superschematic/guides/stacks/#callers-from-outside-the-stack)),
+the records to create by hand
 for a domain no DNS platform holds, the superscalar sources this checkout
 lacks for an image it would build, with the command that checks them out
 (`scripts/superscalar-dep.sh --checkout`), and the run's deploy lock when a

@@ -585,7 +585,7 @@ TypeScript twin.
 | `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, resourceNames, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `workerd: { mode, isolateMode, experimentalCluster, port, compatibilityDate, cluster, telemetry, kubernetes }`, `embedded: { port }`, or `local: { runtime, postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
 | `domain` | where exposed servers are reached; each gets the host `<server>.<domain>` |
 | `dns` | the DNS platform that holds the domain's records and its values, as its one key: `{ "gcp.clouddns": {...} }` or `{ cloudflare: {...} }`. Without it, the target's default |
-| `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's, another provider's among them ([Mix providers in one environment](#mix-providers-in-one-environment)). A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
+| `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's, another provider's among them ([Mix providers in one environment](#mix-providers-in-one-environment)). A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a server's takes `externalCallers` ([Callers from outside the stack](#callers-from-outside-the-stack)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
 | `parameters` | makes the environment a family, one member per value |
 
 `env` binds the server's `@envVars` fields, each to a literal or to
@@ -1127,6 +1127,7 @@ The Rust API crate's generated `apps` module declares them:
 | `deps` | the API's `Deps`, which its implementation was built from |
 | `implementations` | the API's implementations as its router takes them, with its authenticator and its service authenticator |
 | `addr` | every interface at `PORT`, or 8080 when `PORT` is unset |
+| `api` | with [`callsApi`](#call-the-api-from-its-app), where the API's server is and the credential to call it with |
 
 `serve` binds `parts.addr` and serves until the process should exit. A
 build that finds no program there writes one, once, whose `serve` answers
@@ -1224,6 +1225,28 @@ Service, `kubernetes.app`, with a ServiceAccount of its own: a GET of
 the readiness path is its startup and readiness probes, or, with none, a
 TCP connection to its port, and its liveness probe is TCP on its port
 ([Deploy to Kubernetes](#deploy-to-kubernetes)).
+
+### Call the API from its app
+
+An app has its API's implementations in process, but some calls belong on
+the API's server: a stream it holds, or an operation only a service may
+call. Declare the app with `callsApi`, and it gets an edge to its own API's
+server:
+
+```ts
+@app({ extensions: ["topcoat"], callsApi: true })
+export abstract class Backoffice {}
+```
+
+Its parts then have one more field, `api` (`API` in Go), with the server's
+URL and what the app's service credential is made from. Build the
+credential once, as it keeps its token until the token is due:
+`parts.API.Credential.TokenSource()` in Go,
+`serviceCredentialFor(parts.api.credential)` in TypeScript and
+`stackconfig::credential_source` in Rust, each of the HTTP runtime. Then
+send it in each header the credential names. The app calls as the deployable `shop-stock-backoffice`,
+serving `shop-stock`, so `@requireService({ from: [ShopStock] })` admits
+it, and it reaches an API the stack keeps internal.
 
 ## Static sites
 
@@ -2366,8 +2389,10 @@ file's
 [`[paths] build_context`](/superschematic/reference/naming/#pathsbuild_context)
 names, cut down by the `Dockerfile.dockerignore` beside each server's
 Dockerfile. A context that lacks a directory the ignore file takes in,
-such as a superscalar checkout a CI runner never made, or that holds one
-under a symbolic link, is refused before anything is uploaded. `--image
+such as a superscalar checkout a CI runner never made, is refused before
+anything is uploaded. One that reaches it through a symbolic link, such as
+a `.toolchain/superschematic` that points at a checkout elsewhere on your
+machine, holds the files themselves. `--image
 <server>=...` takes a server's image by digest instead of building it,
 and `--no-build` builds nothing. A deploy keeps the image the manifest
 records for a server whose context did not change. An image the stack
@@ -2411,6 +2436,13 @@ Cloud Build, as the stack's `builder` account, and prints it:
 ```sh
 export SUPERSCHEMATIC_MIGRATE_IMAGE="$(scripts/migrate-dev-image.sh acme-staging us-east1 shop-stack)"
 ```
+
+A project that deploys with a Superschematic it built from source needs
+both of these once per checkout, wherever the checkout is
+(`.toolchain/superschematic`, say): `scripts/superscalar-dep.sh
+--checkout`, for the superscalar sources a prebuilt toolchain does not hold
+and each server's image compiles, and the runner's image above. `stack plan`
+names the first when it is missing. A released binary needs neither.
 
 A deploy with a migration to run finds or builds the runner's image, or
 checks that the one `SUPERSCHEMATIC_MIGRATE_IMAGE` names exists, before it
@@ -3810,6 +3842,54 @@ makes for the edge, and the callee's field holds its public key. In the
 acme shop, `shop-orders`' server, its worker and its job each have an
 edge to `shop-stock`, since each holds a client of it in its `Deps`, so
 `SHOP_STOCK_CALLERS` lists all three, each serving `shop-orders`.
+
+### Callers from outside the stack
+
+A service of another stack, or of another cloud project, has no edge here.
+Name it on the server it calls, in each environment that admits it:
+
+```ts
+@environment({
+  target: "gcp",
+  gcp: { project: "acme-prod", region: "us-east1" },
+  settings: [{
+    of: ShopStock,
+    externalCallers: [{
+      name: "crm-sync",
+      issuer: "https://accounts.google.com",
+      subject: "crm-sync@crm-prod.iam.gserviceaccount.com",
+      serves: [ShopOrders]
+    }]
+  }]
+})
+export abstract class Production {}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `name` | the caller's name in the stack, in lower-case words joined by hyphens. The server knows it as the deployable `external:crm-sync` |
+| `issuer`, `subject` | who signs its credential, and the identity it names. With Google's issuer the subject is the service account's email |
+| `to` | the API it calls, when the server serves several with `@requireService` or `@allowService` |
+| `serves` | the APIs it counts as a server of, which an operation's `from` is checked against. Without it, it reaches only operations that name no `from` |
+| `audience` | the credential's `aud`. Unset, it is the one the server's own callers send |
+| `jwksUrl`, `algorithms`, `subjectClaim` | for another issuer than Google: where it publishes its keys (`https`), the algorithms accepted (`["RS256"]`), and the claim that names the caller (`sub`) |
+
+The build adds it to `<API>_CALLERS` beside the stack's own callers, so the
+server verifies its credential the same way, and refuses one that no
+operation of the API admits. `stack plan` lists every such caller. An
+environment that extends another takes its callers and replaces one by its
+name. Setting `<API>_CALLERS` in `env` is refused: the build writes it.
+
+On gcp the caller sends a Google ID token in `Service-Authorization`, for
+the audience
+`//run.googleapis.com/projects/<project>/locations/<region>/services/<service>`,
+the called service's full resource name. The stack also grants the account
+`roles/run.invoker` on a server that is not exposed, where the caller sends
+the same token in `X-Serverless-Authorization` too. Such a server takes
+internal traffic only, so a caller in another project needs the API
+exposed. The other side makes the token itself: a server that reaches this
+one as an external service gets its URL, not a credential. The embedded
+target admits no outside caller.
 
 ### Key rotation
 

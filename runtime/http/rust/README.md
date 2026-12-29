@@ -159,7 +159,8 @@ This crate provides:
   `OidcSignInFlow` and, with `server`, `oidc_sign_in_router` serve `/login`
   and `/callback` that start a session of the project's own identity
   service through `OidcSessions` (`IdentitySessions` with `identity`), with
-  `google_oidc` for Google.
+  `google_oidc` for Google and `refusal_return_to` for the page a refused
+  browser goes to.
   `OidcConfig::with_env_overrides` reads the `OIDC_*` variables
   ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/))
 - `perceptions`: `PerceptionsClient`, a read-only client of a Perceptions

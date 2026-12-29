@@ -142,7 +142,9 @@ own. A worker takes its API's edges the same way (D53); its sql edge is
 also how it claims its queue, which lives in that database.
 
 An app takes its API's edges the same way (D78), and is a caller of its
-own in a callee's callers field, as a job is. Nothing calls an app over an
+own in a callee's callers field, as a job is. One declared with
+`callsApi: true` also takes an http edge to its own API's server (#1394),
+through which its parts' `api` calls it. Nothing calls an app over an
 edge: people reach it at its address, so an app that people use is
 exposed.
 
@@ -240,7 +242,8 @@ loaders `envgen` writes for Go, Rust and TypeScript, and the
   name. It holds what the server's `ServiceAuthenticator` checks: the
   issuers it accepts, with their keys and audience, and the deployable
   each caller identity is, which the connectors of the http edges to the
-  API write together (section 9.2);
+  API write together, and of the callers from outside the stack that the
+  server's settings name (section 9.2);
 - an identity config field per served API whose server authenticates with
   the identity runtime (D50: its `authDb` declares the user model),
   `<API>_IDENTITY` (`SHOP_API_IDENTITY`), named as the callers field is.
@@ -860,6 +863,9 @@ registers a `PlatformSpec`:
   environment. Under a parameter the name references the parameter
   (`{"$concat": ["shop-api-", {"$parameter": "pr"}]}`), and an address
   usually references an output of one of the deployable's nodes;
+- `ServiceAudience`, for a server platform, the audience a service
+  credential for the server carries, which a caller from outside the stack
+  carries too unless its declaration names another (section 9.2, #1409);
 - `PublicAddressOf`, where a browser reaches an exposed deployable from
   outside the environment, beside `AddressOf`, where an edge inside it
   does (D55). Resolution asks it for each exposed deployable and records
@@ -3084,6 +3090,11 @@ export abstract class Backoffice {}
   names it beside its API's handle, `{ of: ShopStock, app: "Backoffice"
   }`, and an element takes `{ of, app, enabled }` with the platform's
   settings. An app turned off runs nothing and needs no image.
+- **Calling its own API.** `@app({ callsApi: true })` gives the app an
+  http edge to its API's server (#1394): the address and credential of the
+  edge reach `serve` as the parts' `api`, and the API's callers field
+  lists the app, which serves the API. Without it the app has its
+  implementations in process and no way to the server.
 - **Extensions.** `extensions` names what the app's build needs. A
   binary that does not link one resolves, plans and inits the stack, and
   refuses every command that builds it: `build-all`, `stack dev`, `stack
@@ -4696,6 +4707,26 @@ binding names the API (`callersOf`) and the edges it comes from. An API no
 other server calls gets the field with no issuers, so its server starts
 and refuses every service credential.
 
+**Callers from outside the stack (#1409).** Only a deployable of the
+environment has edges, so a service of another stack or another cloud
+project is declared on the server it calls, in its settings'
+`externalCallers`: a `name`, the `issuer` and `subject` of its credential,
+and optionally `to`, the API it calls, `audience`, and `serves`, the APIs it
+counts as a server of. Google's issuer needs no more; another names its
+`jwksUrl`, and may name `algorithms` and `subjectClaim`. An environment's
+list merges over its parent's by name. Resolution adds each to the API's
+callers field as one more entry, merged by issuer with the edges', as the
+deployable `external:<name>`, and refuses one that no operation of the API
+admits. With no `serves` it is a caller whose name no `from` holds, so it
+reaches only the operations that name no `from`. Its audience is the
+server platform's `ServiceAudience` unless it names one: on gcp the
+service's full resource name, as an edge's caller's is. The binding lists
+them (`externalCallers`), and so does a plan. On gcp a Google caller of an
+internal server is also granted `roles/run.invoker` on it; its ingress
+still takes internal traffic alone, so a caller in another project's
+network needs the server exposed. The embedded target, whose callers' keys
+the process makes as it starts, refuses them.
+
 | Connector | Issuer | Keys | Audience | Caller |
 | --- | --- | --- | --- | --- |
 | local | the caller's deployable | the `publicJwk` outputs of the edge's two key slots' key pairs | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
@@ -5571,14 +5602,20 @@ A build context is the repository root as the server's
 `Dockerfile.dockerignore` cuts it down, read by BuildKit's rules, written
 as a gzipped tarball whose entries carry no time, owner or mode but the
 executable bit, so the same files give the same archive on any machine.
+The ignore file it holds is not the one on disk: the context is cut down
+already, so it names by its literal path only what the patterns leave out
+and a build needs anyway, the Dockerfile and itself, and a builder with an
+older reading of the patterns, Docker 20.10's, drops nothing (#1388).
 The digest of its tar stream decides whether the server changed: it
 covers the server's entrypoint module, the generated and runtime modules,
 the implementations and the superscalar checkout the image builds from,
 or the Dockerfile that pins the release's archives, and nothing the
 ignore file leaves out. A context that lacks a path the ignore file takes
-in by name, such as a superscalar checkout a CI runner never made, or
-holds one under a symbolic link, which a context carries as a link and
-not its files, is refused before the upload. On gcp the builder uploads the
+in by name, such as a superscalar checkout a CI runner never made, is
+refused before the upload. One that holds it under a symbolic link, such as
+a `.toolchain/superschematic` that points at a checkout elsewhere, holds
+the files the link points at in its place (#1385); any other link stays a
+link. On gcp the builder uploads the
 archive to the state bucket, under `superschematic/builds/`, and runs a
 Cloud Build build of the Dockerfile with BuildKit, as the `builder`
 account (section 7.3), which pushes to the stack's repository with the tag

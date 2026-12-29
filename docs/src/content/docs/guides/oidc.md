@@ -647,6 +647,35 @@ A refusal is JSON, `{ error, error_description }`, and no session starts:
 | 403 `access_denied` | no verified address, a domain that is not allowed, no user, or a user who is disabled or waits for approval |
 | 503 `service_unavailable` | the discovery document or the JWKS cannot be read |
 
+The person is at the callback because the issuer sent their browser there,
+so give them a page instead: `refusalReturnTo` (Rust `refusal_return_to`),
+a path on this origin.
+
+```ts
+createOidcSignInRoutes({
+  // as above
+  refusalReturnTo: '/sign-in',
+})
+```
+
+A refused callback then redirects 302 to
+`/sign-in?signin_error=access_denied&signin_reason=no_user`, clears the
+cookie of the login in progress, and starts no session. `signin_error` is
+the `error` of the table. `signin_reason` comes with `access_denied`:
+
+| `signin_reason` | Why |
+| --- | --- |
+| `no_email`, `email_not_verified` | the account has no address, or the issuer has not verified it |
+| `domain_not_allowed` | the account is of none of `allowedDomains` |
+| `no_user` | no user has the address, or `resolveUser` refused the account: ask an administrator to add them |
+| `pending_approval` | the user waits for approval |
+| `disabled` | the user is disabled, or the identity service refused them a session for another reason |
+
+The parameters join the path's own query. With a hash router, name the
+route, `/#/sign-in`, and they join the route's:
+`/#/sign-in?signin_error=...`. `GET /login`, and a failure of your own
+server's, still answer JSON.
+
 ### In a Rust server
 
 ```rust

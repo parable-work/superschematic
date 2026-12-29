@@ -465,7 +465,10 @@ as, and the build merges them into the API's callers field,
 authenticator. On the `local` target, each caller signs with an Ed25519
 key pair `stack dev` makes for its edge, so `shop-stock`'s server admits
 `shop-orders`' and refuses a shopper's session sent without it, 401
-`service_unauthorized`, as `TestStackDevRunsTheShop` checks. Outside a
+`service_unauthorized`, as `TestStackDevRunsTheShop` checks. A service
+outside the stack is admitted by the server's
+[`externalCallers`](/superschematic/guides/stacks/#callers-from-outside-the-stack)
+in the environment's settings. Outside a
 stack, you set the callers field yourself, one variable per member as
 the stack would: `api/<service>/values-schema.json` lists its variables,
 `SHOP_STOCK_CALLERS_ISSUERS` and each issuer's members under its index

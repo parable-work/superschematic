@@ -21,6 +21,10 @@ Read this before editing `@stack` definitions, running `stack dev`, deploying to
 - In `stack dev`, a site with `site.dev` serves its APIs under `/api/<service>` on the site's origin (`--build-sites` builds as a deploy does).
 - In deployed environments, serve a site and its APIs on one origin (for cookie sessions) via `origins: [{ site, apis }]` in `@stack` instead of `trustedOrigins`, CORS, or `cookie.domain`.
 
+## Callers from outside the stack
+
+- To let a service of another stack or cloud project call an `@requireService` or `@allowService` operation, add `externalCallers: [{ name, issuer, subject, serves?, to?, audience? }]` to the server's element in the environment's `settings` (for a Google service account, `issuer: "https://accounts.google.com"` and its email as `subject`). Never set `<API>_CALLERS` in `env`; the build writes it.
+
 ## Target-specific conventions
 
 - **Custom images (D144):** add OS packages or custom build steps via `images: [{ of, packages?, extend? }]` in `@stack` (`extend` points to a project Dockerfile built on the generated image) — never edit a generated Dockerfile.
