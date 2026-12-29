@@ -16,9 +16,13 @@ export type CheckField<T> = 0 extends 1 & T ? string : Extract<keyof T, string> 
 
 type CheckFieldType<T, N> = N extends keyof T ? T[N] : string;
 
-// Whether a text type is an enum's members: any text is none, and nor is a
-// scalar, which is a text with a brand.
-type IsMembers<B> = string extends B ? false : [B] extends [{ readonly __brand: string }] ? false : true;
+// A mark of what a text is, and not of its values: a scalar's brand, and that
+// of a plain ID which a foreign key holds (ForeignKey of @superschematic/db).
+type Marked = { readonly __brand: string } | { readonly __foreignKey: true };
+
+// Whether a text type is an enum's members: any text is none, and nor is one
+// with a mark.
+type IsMembers<B> = string extends B ? false : [B] extends [Marked] ? false : true;
 
 /**
  * What a check may compare a field of type `F` with: a member of its enum,

@@ -380,6 +380,19 @@ export const {{.Const}}: TableDefinition = {
 {{- if .RequiresUser}}
     requiresUser: true,
 {{- end}}
+{{- if .Parts}}
+    parts: [
+{{- range .Parts}}
+      { parted: {{jsonString .Parted}}, why: {{jsonString .Why}} },
+{{- end}}
+    ],
+{{- end}}
+{{- if .Defer}}
+    defer: {{jsonString .Defer}},
+{{- end}}
+{{- if .Settle}}
+    settle: {{jsonString .Settle}},
+{{- end}}
     steps: [
 {{- range .Steps}}
       {
@@ -417,6 +430,9 @@ export const {{.Const}}: TableDefinition = {
     { field: {{jsonString .Field}}, column: {{jsonString .Column}}{{if .Covers}}, covers: [{{range $i, $c := .Covers}}{{if $i}}, {{end}}{{jsonString $c}}{{end}}]{{end}}, bump: {{jsonString .Bump}}, constraint: {{jsonString .Constraint}} },
 {{- end}}
   ],
+{{- end}}
+{{- if .Linked}}
+  linked: [{{range $i, $m := .Linked}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}],
 {{- end}}
 {{- if .Checks}}
   checks: [

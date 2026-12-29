@@ -138,6 +138,33 @@ type Index struct {
 	// efConstruction and lists, D84), "m = 16, ef_construction = 64", or
 	// empty for the method's defaults.
 	With string
+
+	// Referred is a unique index that a foreign key refers to, which the
+	// constraint needs when it is made (markReferred).
+	Referred bool
+}
+
+// Statement is the CREATE INDEX of the index on table, quoted.
+func (idx Index) Statement(table string) string {
+	var b strings.Builder
+	b.WriteString("CREATE ")
+	if idx.Unique {
+		b.WriteString("UNIQUE ")
+	}
+	b.WriteString("INDEX " + sqlutil.QuoteIdentifier(idx.Name) + " ON " + table + " USING " + idx.Type + " (" + idx.Elements() + ")")
+	if len(idx.Include) > 0 {
+		b.WriteString(" INCLUDE (" + idx.IncludeList() + ")")
+	}
+	if idx.NullsNotDistinct {
+		b.WriteString(" NULLS NOT DISTINCT")
+	}
+	if idx.With != "" {
+		b.WriteString(" WITH (" + idx.With + ")")
+	}
+	if idx.Where != "" {
+		b.WriteString(" WHERE " + idx.Where)
+	}
+	return b.String() + ";"
 }
 
 // IndexKey is one key of an index: a column, or an expression over the
@@ -240,6 +267,10 @@ type ForeignKey struct {
 	// for PostgreSQL 15+ ON DELETE SET NULL ("<col>") on composite FKs (#923).
 	SetNullColumns       []string
 	QuotedSetNullColumns []string
+	// Deferrable is a link that holds pairs of fields too (within): it is
+	// checked as every other key, at the end of each statement, and a merge
+	// that moves both sides of a pair may have it wait until it is done.
+	Deferrable bool
 }
 
 // AllColumns returns the unquoted referencing column names.
@@ -714,6 +745,11 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		table.PrimaryKey = idColumn.QuotedName
 	}
 
+	// The pairs of fields a link holds on both rows (within).
+	if err := addPartners(tableTypes, tableMap); err != nil {
+		return nil, err
+	}
+
 	// Apply row-level multi-tenancy DDL transformations (#923) to every
 	// @tenantScoped entity table when a @tenant table is present.
 	if tenantTable := schema.TenantTable(); tenantTable != nil {
@@ -727,6 +763,8 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 			}
 		}
 	}
+
+	markReferred(tables)
 
 	// Collect join tables for @manyToMany relationships.
 	var joinTables []JoinTable
@@ -1222,7 +1260,7 @@ func convertTypeToTable(
 		// Explicit @relation: FK constraint on this scalar column.
 		if !field.JsonField && !field.TypeRef.IsMap && field.Relation != nil {
 			refTableName := sqlutil.TableNameOf(schema, field.Relation.Type)
-			refKey := sqlutil.KeyColumnOf(schema.Types[field.Relation.Type])
+			refKey := referredColumn(schema, field.Relation, field.Relation.Type)
 			onDelete := "CASCADE"
 			if field.Relation.OnDelete != "" {
 				onDelete = field.Relation.OnDelete
@@ -1657,10 +1695,10 @@ func applyTenantScoping(table *Table, typeDef *ir.TypeDef, tenantTable *ir.TypeD
 	for i := range table.ForeignKeys {
 		fk := &table.ForeignKeys[i]
 		if refTD := byTableName[fk.RefTable]; refTD != nil && refTD.TenantScoped {
-			fk.Columns = []string{ir.TenantIDColumn, fk.Column}
-			fk.QuotedColumns = []string{tenantIDQuoted, fk.QuotedColumn}
-			fk.RefColumns = []string{ir.TenantIDColumn, fk.RefColumn}
-			fk.QuotedRefColumns = []string{tenantIDQuoted, fk.QuotedRefColumn}
+			fk.Columns = append([]string{ir.TenantIDColumn}, fk.AllColumns()...)
+			fk.QuotedColumns = append([]string{tenantIDQuoted}, fk.AllQuotedColumns()...)
+			fk.RefColumns = append([]string{ir.TenantIDColumn}, fk.AllRefColumns()...)
+			fk.QuotedRefColumns = append([]string{tenantIDQuoted}, fk.AllQuotedRefColumns()...)
 			if fk.OnDelete == "SET NULL" {
 				fk.SetNullColumns = []string{fk.Column}
 				fk.QuotedSetNullColumns = []string{pgQuote(fk.Column)}

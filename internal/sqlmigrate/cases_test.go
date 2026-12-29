@@ -2,6 +2,7 @@ package sqlmigrate
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -490,6 +491,127 @@ var planCases = []planCase{
 			def := "00000000-0000-4000-8000-000000000001"
 			fieldNamed(s, "OrderLine", "product").Default = &def
 		}},
+	// Links beyond a relation and its onDelete: a plain ID that a foreign key
+	// holds, by the target's key or by one of its values, and a pair of fields
+	// that hold the same value on both rows (within).
+	{name: "hold-plain-id-within",
+		before: linkLine(nil),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		rows:   lineMovedFromOrder},
+	{name: "let-go-of-plain-id-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after:  linkLine(nil),
+		rows:   lineMovedFromOrder},
+	{name: "hold-plain-id-without-its-pair",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "CASCADE", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "CASCADE"}),
+		rows:   lineMovedFromOrder},
+	{name: "change-on-delete-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "NO ACTION", Within: inRegion}),
+		rows:   lineMovedFromOrder},
+	{name: "change-on-delete-within-to-set-null",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "NO ACTION", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		rows:   lineMovedFromOrder},
+	{name: "change-the-pair-of-a-link",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: map[string]string{"sku": "region"}}),
+		rows:   lineMovedFromOrder},
+	{name: "add-plain-id-within",
+		before: linkRegions,
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})},
+	{name: "hold-value-of-a-unique-field",
+		before: func(s *ir.Schema) { linkLineToCode(s, nil) },
+		after: func(s *ir.Schema) {
+			linkLineToCode(s, &ir.RelationDef{Type: "Order", OnDelete: "RESTRICT", Value: "code"})
+		}},
+	{name: "rename-column-of-a-pair",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: map[string]string{"region": "area"}})(s)
+			fieldNamed(s, "Order", "region").Name = "area"
+		},
+		renames: []Rename{{From: "order.region", To: "order.area"}},
+		rows:    lineMovedFromOrder},
+	// SQLite copies a table to give a column a check, and gives the copy no
+	// name that another table's trigger uses: the one that empties a link is
+	// the target's, and names the table that holds the link.
+	{name: "check-on-a-table-with-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "OrderLine", "sku").ValidateMaxLength = intPtr(100)
+		},
+		rows: lineMovedFromOrder},
+	{name: "check-on-the-target-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100)
+		},
+		rows: lineMovedFromOrder},
+	// SQLite follows a rename in the trigger that empties a link, which stays
+	// until contract under the name it had. When expand copies one of its
+	// tables too, the step creates that trigger again, over the new names.
+	{name: "rename-the-table-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "OrderLine", "sku").Required = false
+			renameType(s, "OrderLine", "Item")
+		},
+		renames: []Rename{{From: "order_line", To: "item"}},
+		rows:    movedFrom("item", "moved_from", "order")},
+	{name: "rename-the-column-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "Order", "placedAt").Required = false
+			fieldNamed(s, "OrderLine", "movedFrom").Name = "takenFrom"
+		},
+		renames: []Rename{{From: "order_line.moved_from", To: "order_line.taken_from"}},
+		rows:    movedFrom("order_line", "taken_from", "order")},
+	{name: "rename-the-target-of-a-link-and-change-its-pair",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: map[string]string{"sku": "region"}})(s)
+			fieldNamed(s, "Order", "placedAt").Required = false
+			renameType(s, "Order", "Purchase")
+		},
+		renames: []Rename{{From: "order", To: "purchase"}},
+		rows:    movedFrom("order_line", "moved_from", "purchase")},
+	{name: "rename-a-table-that-links-to-itself-and-change-its-pair",
+		before: linkReferrer("region"),
+		after: func(s *ir.Schema) {
+			linkReferrer("country")(s)
+			fieldNamed(s, "Customer", "name").Required = false
+			renameType(s, "Customer", "Client")
+		},
+		renames: []Rename{{From: "customer", To: "client"}}},
+	// Contract drops a link's column in the copy of its table, and copies
+	// another table after it: the trigger that emptied the link is gone by then.
+	{name: "drop-the-column-of-a-link-within",
+		before: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			addField(s, "Label", &ir.FieldDef{Name: "color", TypeRef: stringRef})
+		},
+		after: func(s *ir.Schema) {
+			linkRegions(s)
+			fieldNamed(s, "OrderLine", "sku").ValidateMaxLength = intPtr(100)
+			addField(s, "Label", &ir.FieldDef{Name: "color", TypeRef: stringRef, Required: true})
+		}},
+	// Contract drops the link of a table that goes before the unique constraint
+	// or index of the table it names, and the table after it.
+	{name: "drop-the-table-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkRegions(s)
+			dropLines(s)
+		}},
+	{name: "drop-the-table-of-a-link-by-an-index",
+		before: linkLineToIndex(&ir.RelationDef{Type: "Order", OnDelete: "RESTRICT", Value: "code"}),
+		after:  dropLines},
 	// Expand renames the foreign key with its column, so contract replaces
 	// it under its new name.
 	{name: "rename-column-and-change-on-delete", after: func(s *ir.Schema) {
@@ -900,6 +1022,14 @@ var planCases = []planCase{
 	{name: "add-enqueue-on-change",
 		before: func(s *ir.Schema) { shipQueue(s, shipKey) },
 		after:  func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") }},
+	// SQLite copies the queue's table, which the trigger of another table names.
+	{name: "change-field-of-a-queue-that-a-trigger-writes",
+		before: func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") },
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			fieldNamed(s, "OrderShipped", "orderId").Required = false
+		}},
 	{name: "change-enqueue-on-change",
 		before: func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") },
 		after: func(s *ir.Schema) {
@@ -1656,6 +1786,70 @@ func addOrderRawSQL(s *ir.Schema) {
 			Down:  "DROP INDEX IF EXISTS order_code_lower",
 		},
 	}
+}
+
+// inRegion pairs the regions of a line and of the order that it names.
+var inRegion = map[string]string{"region": "region"}
+
+// linkRegions gives an order and its lines a region.
+func linkRegions(s *ir.Schema) {
+	addField(s, "Order", &ir.FieldDef{Name: "region", TypeRef: stringRef, Required: true})
+	addField(s, "OrderLine", &ir.FieldDef{Name: "region", TypeRef: stringRef, Required: true})
+}
+
+// linkLine gives an order and its lines a region, and a line the order it was
+// moved from, a plain ID that link holds, nil for one that nothing holds.
+func linkLine(link *ir.RelationDef) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		linkRegions(s)
+		addField(s, "OrderLine", &ir.FieldDef{Name: "movedFrom", TypeRef: uuidRef, Relation: link})
+	}
+}
+
+// lineMovedFromOrder checks that the seeded line still is moved from the
+// seeded order after the plan.
+var lineMovedFromOrder = movedFrom("order_line", "moved_from", "order")
+
+// movedFrom is lineMovedFromOrder for a line and an order that a plan renames:
+// the line's table, the column of its link, and the order's table.
+func movedFrom(line, column, order string) extraRows {
+	return extraRows{checks: []seedCheck{{
+		Name: "the line keeps the order it was moved from",
+		SQL:  fmt.Sprintf(`SELECT count(*) = 1 FROM "%s" l JOIN "%s" o ON l."%s" = o."id"`, line, order, column),
+	}}}
+}
+
+// linkReferrer gives a customer a region and a country, and holds the customer
+// who referred it to be of the same one of the two, named by pair.
+func linkReferrer(pair string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		addField(s, "Customer", &ir.FieldDef{Name: "region", TypeRef: stringRef, Required: true})
+		addField(s, "Customer", &ir.FieldDef{Name: "country", TypeRef: stringRef, Required: true})
+		fieldNamed(s, "Customer", "referrerId").Relation = &ir.RelationDef{Type: "Customer", OnDelete: "SET NULL", Within: map[string]string{pair: pair}}
+	}
+}
+
+// linkLineToCode gives a line the code of an order, which only one order has,
+// as link holds it.
+func linkLineToCode(s *ir.Schema, link *ir.RelationDef) {
+	code := fieldNamed(s, "Order", "code")
+	code.Unique = true
+	addField(s, "OrderLine", &ir.FieldDef{Name: "orderCode", TypeRef: code.TypeRef, Relation: link})
+}
+
+// linkLineToIndex is linkLineToCode with an index that holds the code unique,
+// with include beside it.
+func linkLineToIndex(link *ir.RelationDef, include ...string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("code"), Unique: true, Include: include, Name: "code"})
+		addField(s, "OrderLine", &ir.FieldDef{Name: "orderCode", TypeRef: fieldNamed(s, "Order", "code").TypeRef, Relation: link})
+	}
+}
+
+// dropLines drops the lines of an order.
+func dropLines(s *ir.Schema) {
+	dropField(s, "Order", "lines")
+	delete(s.Types, "OrderLine")
 }
 
 // addLineProduct adds OrderLine.product, a nullable relation to Product

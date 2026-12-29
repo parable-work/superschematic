@@ -101,7 +101,7 @@ func checkShareAudience(schema *ir.Schema, td *ir.TypeDef, fail func(string, ...
 		return
 	}
 	relation := fieldNamed(td, a.InheritFrom)
-	if relation == nil || relation.Relation == nil {
+	if relation == nil || !relation.IsRelation() {
 		return // checkAudience names it
 	}
 	parent := schema.Types[relation.Relation.Type]

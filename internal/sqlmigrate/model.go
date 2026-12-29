@@ -332,6 +332,10 @@ type ForeignKey struct {
 	RefColumns     []string `json:"refColumns"`
 	OnDelete       string   `json:"onDelete"`
 	SetNullColumns []string `json:"setNullColumns,omitempty"`
+	// Deferrable is a key whose check a transaction may have wait (DEFERRABLE
+	// INITIALLY IMMEDIATE), on Postgres: SQLite defers every key of a
+	// transaction or none.
+	Deferrable bool `json:"deferrable,omitempty"`
 }
 
 // Check is a CHECK constraint over one column (D83): the values an enum

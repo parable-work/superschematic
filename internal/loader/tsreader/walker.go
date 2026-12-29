@@ -1567,9 +1567,13 @@ func (w *walker) fieldFromProperty(member *astNode) (*ir.FieldDef, *SchemaError)
 		Encrypted:       info.encrypted,
 		EncryptedAtRest: info.encryptedAtRest,
 	}
-	if info.relation {
-		fd.Relation = &ir.RelationDef{Type: info.ref.Name, OnDelete: info.relationOnDelete}
-		if info.decl != nil && info.decl.Kind == kindClassDeclaration {
+	if info.link != nil {
+		link := *info.link
+		if info.relation {
+			link.Type = info.ref.Name
+		}
+		fd.Relation = &link
+		if info.relation && info.decl != nil && info.decl.Kind == kindClassDeclaration {
 			w.relationTargets[fd] = info.decl
 		}
 	}
@@ -2335,6 +2339,9 @@ func (w *walker) argumentFromParameter(p *astNode) (*ir.ArgumentDef, string, *Sc
 	}
 	if info.richText != nil {
 		return nil, "", errorAtNode(p, "RichText marks a field that holds a document; take it as a field of the operation's input type")
+	}
+	if info.link != nil && !info.relation {
+		return nil, "", errorAtNode(p, "ForeignKey marks a column of a DB table; an argument that names a row is a RefersTo<T, Target>")
 	}
 	if info.fileUpload != nil {
 		return nil, "", errorAtNode(p, "FileUpload is a field of the operation's input type, which travels as multipart/form-data; an argument is no file")

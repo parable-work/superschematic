@@ -165,7 +165,9 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 			case "SET NULL":
 				// SET NULL writes null into the foreign key column, which a
 				// required relation's NOT NULL column refuses (D83).
-				if f.Required {
+				if f.Required && f.IsForeignKey() {
+					errs = append(errs, fmt.Errorf(`%s.%s ForeignKey onDelete "SET NULL" needs a nullable ID: declare it Nullable<ForeignKey<%s, %s, { onDelete: "SET NULL" }>>, or pick CASCADE, RESTRICT or NO ACTION`, td.Name, f.Name, f.TypeRef.Name, f.Relation.Type))
+				} else if f.Required {
 					errs = append(errs, fmt.Errorf(`%s.%s relation onDelete "SET NULL" needs a nullable relation: declare it Nullable<Relation<%s, { onDelete: "SET NULL" }>>, or pick CASCADE, RESTRICT or NO ACTION`, td.Name, f.Name, f.Relation.Type))
 				}
 			case "SET DEFAULT":
@@ -173,7 +175,9 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 				// delete, which a required relation's NOT NULL column
 				// refuses unless Default<Relation<T, ...>, V> supplies one
 				// (D83). A nullable relation defaults to NULL when unset.
-				if f.Required && f.Default == nil {
+				if f.Required && f.Default == nil && f.IsForeignKey() {
+					errs = append(errs, fmt.Errorf(`%s.%s ForeignKey onDelete "SET DEFAULT" needs a default on a required ID: declare it Default<ForeignKey<%s, %s, { onDelete: "SET DEFAULT" }>, V>, make it nullable, or pick CASCADE, RESTRICT or NO ACTION`, td.Name, f.Name, f.TypeRef.Name, f.Relation.Type))
+				} else if f.Required && f.Default == nil {
 					errs = append(errs, fmt.Errorf(`%s.%s relation onDelete "SET DEFAULT" needs a default on a required relation: declare it Default<Relation<%s, { onDelete: "SET DEFAULT" }>, V>, make it nullable, or pick CASCADE, RESTRICT or NO ACTION`, td.Name, f.Name, f.Relation.Type))
 				}
 			default:

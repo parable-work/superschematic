@@ -43,6 +43,11 @@ func TestRichTypeRefusals(t *testing.T) {
 	note := func(edit func(*ir.FieldDef)) func(*ir.Schema) {
 		return func(s *ir.Schema) { edit(s.Types["InvoiceCard"].Fields[1]) }
 	}
+	refersTo := func(name string) func(*ir.TypeDef) {
+		return func(b *ir.TypeDef) {
+			b.Fields[0].TypeRef.Name, b.Fields[0].Relation = name, &ir.RelationDef{Type: name}
+		}
+	}
 	rename := func(name string) func(*ir.Schema) {
 		return func(s *ir.Schema) {
 			block := s.Types["InvoiceCard"]
@@ -97,8 +102,9 @@ func TestRichTypeRefusals(t *testing.T) {
 		"an object attribute":     {note(func(f *ir.FieldDef) { f.TypeRef.Name = "Page" }), "declare a field for each part of it"},
 		"a document attribute":    {note(func(f *ir.FieldDef) { f.TypeRef.Name = "Generic.JSON"; f.RichText = &ir.RichTextDef{} }), `declare the block with @block({ content: "blocks" })`},
 		"many rows":               {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.IsArray = true }), "one block for each row"},
-		"another service's table": {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.Name = "Customer" }), "refers to Customer, which is no table of pages-db"},
-		"a reference to a block":  {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.Name = "InvoiceCard" }), "which is a block and no table"},
+		"another service's table": {card(refersTo("Customer")), "refers to Customer, which is no table of pages-db"},
+		"a reference to a block":  {card(refersTo("InvoiceCard")), "which is a block and no table"},
+		"a plain ID with a key":   {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.Name = "Identity.UUID" }), "attribute invoice is a ForeignKey, and a block has no foreign key: the document keeps the reference when the row goes; use Relation<Invoice>"},
 		"a reference with a rule": {card(func(b *ir.TypeDef) { b.Fields[0].Relation.OnDelete = "Cascade" }), "drop onDelete"},
 		"a table of two keys": {func(s *ir.Schema) {
 			invoice := s.Types["Invoice"]

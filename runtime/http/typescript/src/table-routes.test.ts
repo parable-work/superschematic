@@ -988,6 +988,85 @@ describe('an error of the transaction', () => {
     expect(dup).toMatchObject({ status: 409, code: 'conflict', detail: 'TeamMember with that teamId and member already exists' });
   });
 
+  // A photo's album is what a comment's link holds equal to its own (within),
+  // and its slot is what a frame refers to (value).
+  const photoDef = {
+    name: 'Photo',
+    linked: ['albumId', 'slot'],
+    columns: [
+      { name: 'id', column: 'id', key: true, required: true },
+      { name: 'albumId', column: 'album_id', required: true, relation: 'Album', link: { type: 'Album', constraint: 'fk_photo_album_id' } },
+      { name: 'slot', column: 'slot', required: true },
+      { name: 'originalId', column: 'original_id', relation: 'Photo', link: { type: 'Photo', within: { albumId: 'albumId' }, constraint: 'fk_photo_original_id' } },
+      { name: 'author', column: 'author', link: { type: 'Member' } },
+      { name: 'reviewer', column: 'reviewer', link: { type: 'Member', value: 'email' } },
+    ],
+  };
+  const photo: TableOperation = { kind: 'update', type: 'Photo', repository: 'photo', key: 'id', view: ['id'], body: ['albumId', 'slot', 'originalId', 'author', 'reviewer'] };
+  const namesNo = (member: string, type: string) => ({ status: 400, errors: { [member]: [{ validator: 'reference', message: `names no ${type}` }] } });
+  const referenced = { status: 409, code: 'conflict', detail: 'Photo is still referenced' };
+
+  test('Postgres tells a link that names no row from one of another row by its constraint and its columns', async () => {
+    for (const [constraint, detail, want] of [
+      ['fk_photo_original_id', 'Key (album_id, original_id)=(a1, p9) is not present in table "photo".', namesNo('originalId', 'Photo')],
+      ['fk_photo_original_id', 'Key (album_id, id)=(a1, p1) is still referenced from table "photo".', referenced],
+      ['fk_comment_photo_id', 'Key (album_id, id)=(a1, p1) is still referenced from table "comment".', referenced],
+      ['fk_photo_album_id', 'Key (album_id)=(a9) is not present in table "album".', namesNo('albumId', 'Album')],
+      ['fk_frame_slot', 'Key (slot)=(pier) is still referenced from table "frame".', referenced],
+      ['fk_photo_author', 'Key (author)=(m9) is not present in table "member".', namesNo('author', 'Member')],
+    ] as const) {
+      const { columns, ...rest } = photoDef;
+      const { orm } = fake(
+        'photo',
+        columns,
+        {
+          findOne: () => ({ id: 'p1' }),
+          updateOne: () => {
+            throw pgError('23503', { constraint, detail });
+          },
+        },
+        rest
+      );
+      expect(await problemOf(tableUpdate(orm, photo, ctx, request({ id: 'p1' }, { slot: 'x' })))).toMatchObject(want);
+    }
+  });
+
+  test('SQLite, which names no constraint, reads each link a write touches, with the members the row keeps', async () => {
+    const answer = async (missing: string, patch: Record<string, unknown>) => {
+      const asked: [string, unknown][] = [];
+      const reads = (type: string, def: object) => ({
+        def,
+        findOne: async (filter: unknown) => {
+          asked.push([type, filter]);
+          return type === missing ? null : { id: 'x' };
+        },
+      });
+      const key = [{ name: 'id', column: 'id', key: true, required: true }];
+      const system = { photo: reads('Photo', photoDef), album: reads('Album', { name: 'Album', columns: key }), member: reads('Member', { name: 'Member', columns: key }) };
+      const row = { id: 'p1', albumId: 'a1', slot: 'pier', originalId: 'p0', author: 'm1', reviewer: null };
+      const tx = {
+        photo: { def: photoDef, findOne: async () => row, updateOne: () => Promise.reject(new Error('FOREIGN KEY constraint failed')) },
+        asSystem: () => system,
+      };
+      const orm = { as: () => orm, withBehaviorCaller: () => orm, transaction: <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx) };
+      return { problem: await problemOf(tableUpdate(orm, photo, ctx, request({ id: 'p1' }, patch))), asked };
+    };
+    // The link is read when the write sets the other member of its pair.
+    const moved = await answer('Photo', { albumId: 'a2' });
+    expect(moved.problem).toMatchObject(namesNo('originalId', 'Photo'));
+    expect(moved.asked).toEqual([
+      ['Album', { id: { eq: 'a2' } }],
+      ['Photo', { id: { eq: 'p0' }, albumId: { eq: 'a2' } }],
+    ]);
+    expect((await answer('Member', { author: 'm9' })).problem).toMatchObject(namesNo('author', 'Member'));
+    const reviewed = await answer('Member', { reviewer: 'nobody@example.com' });
+    expect(reviewed.problem).toMatchObject(namesNo('reviewer', 'Member'));
+    expect(reviewed.asked).toEqual([['Member', { email: { eq: 'nobody@example.com' } }]]);
+    // Each link names its row, so a link of another row names this one.
+    expect((await answer('none', { slot: 'dock' })).problem).toMatchObject(referenced);
+    expect((await answer('none', { albumId: 'a2' })).problem).toMatchObject(referenced);
+  });
+
   test('fence trigger refusals answer 409 conflict on Postgres and SQLite, and non-fence CHECK constraints stay unmapped (D119)', async () => {
     const updateDelivery: TableOperation = {
       kind: 'update',

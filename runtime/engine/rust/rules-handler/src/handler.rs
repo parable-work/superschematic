@@ -654,8 +654,8 @@ impl Live {
         self.resolve(core);
     }
 
-    // resolve gives each relation's member its target's key type, and reads
-    // the specs and the hearing types again.
+    // resolve gives each relation's member its target's key type, a plain ID
+    // the kind of that key, and reads the specs and the hearing types again.
     fn resolve(&mut self, core: &Core) {
         let keys: BTreeMap<String, (String, Kind)> = self
             .models
@@ -669,11 +669,15 @@ impl Live {
             .collect();
         for model in self.models.values_mut() {
             for field in &mut model.fields {
+                let plain = field.is_foreign_key();
                 let Some(relation) = &field.relation else {
                     continue;
                 };
                 if let Some((type_name, kind)) = keys.get(&relation.target) {
-                    field.type_name.clone_from(type_name);
+                    // A plain ID keeps the type that it is written with.
+                    if !plain {
+                        field.type_name.clone_from(type_name);
+                    }
                     field.kind = kind.clone();
                 }
             }
@@ -1572,7 +1576,7 @@ impl<'a> Handler<'a> {
             && !context.caller.subject.is_empty()
         {
             if let Some(field) = model.field("createdBy") {
-                if !field.list && field.relation.is_none() {
+                if !field.list && (field.relation.is_none() || field.is_foreign_key()) {
                     let valid = match field.kind {
                         Kind::Text => true,
                         Kind::Uuid => uuid_of(&context.caller.subject).is_some(),

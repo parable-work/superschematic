@@ -1418,6 +1418,10 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 			tables = opts.UpstreamIR
 		}
 		output.Deps.Checks = DeclaresChecks(tables)
+		var err error
+		if output.Deps.MergesPart, err = DeclaresMergeParts(tables, opts.Dependencies); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := output.summarizeEndpoints(); err != nil {

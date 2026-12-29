@@ -477,7 +477,7 @@ func unique(table *ir.TypeDef, key []string) bool {
 	}
 	member := func(field string) string {
 		for _, fd := range table.Fields {
-			if fd != nil && fd.Name == field && fd.Relation != nil {
+			if fd != nil && fd.Name == field && fd.IsRelation() {
 				return field + "Id"
 			}
 		}

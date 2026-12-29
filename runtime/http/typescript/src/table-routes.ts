@@ -3,7 +3,7 @@ import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import { CHECK_VIOLATION, FOREIGN_KEY_VIOLATION, INSUFFICIENT_PRIVILEGE, NOT_NULL_VIOLATION, UNIQUE_VIOLATION, databaseError } from './database-error.js';
 import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
-import { calledOrm, type MergeableRepository, type PlainRepository } from './orm.js';
+import { calledOrm, type ColumnLink, type MergeableRepository, type PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
 import { HttpProblem, badRequest, conflict, forbidden, membersRefusal, notFound, refusedCheck, unauthorized, unprocessableEntity } from './problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
@@ -245,6 +245,8 @@ interface ColumnShape {
   readonly required?: boolean;
   /** The target type of a to-one relation, whose key the column holds. */
   readonly relation?: string;
+  /** The foreign key of a plain ID (ForeignKey), and of a relation that holds members equal on both rows (within). */
+  readonly link?: ColumnLink;
   /** The column holds a UUID, or with list a list of them. */
   readonly uuid?: boolean;
   /** The column holds a list. */
@@ -322,19 +324,31 @@ function unquoted(column: string): string {
  * expression, whose parts are no column.
  */
 function violatedColumns(detail: string | undefined, columns: readonly ColumnShape[], tenantColumn?: string): ColumnShape[] | undefined {
-  const listed = /\(([^()]*)\)=\(/u.exec(detail ?? '')?.[1];
+  const listed = listedColumns(detail);
   if (listed === undefined) return undefined;
   const skipTenant = tenantColumn !== undefined ? unquoted(tenantColumn) : 'tenant_id';
   const hasDeclaredTenant = columns.some(candidate => unquoted(candidate.column) === skipTenant);
   const out: ColumnShape[] = [];
-  for (const part of listed.split(',')) {
-    const name = unquoted(part.trim());
+  for (const name of listed) {
     if (name === skipTenant && !hasDeclaredTenant) continue;
     const column = columns.find(candidate => unquoted(candidate.column) === name);
     if (!column) return undefined;
     out.push(column);
   }
   return out.length > 0 ? out : undefined;
+}
+
+/** The names a constraint's detail lists before the values, unquoted; none for a detail that lists none. */
+function listedColumns(detail: string | undefined): string[] | undefined {
+  return /\(([^()]*)\)=\(/u
+    .exec(detail ?? '')?.[1]
+    ?.split(',')
+    .map(part => unquoted(part.trim()));
+}
+
+/** The type a column names a row of: a to-one relation's target, or that of a plain ID a foreign key holds. */
+function namedBy(column: ColumnShape | undefined): string | undefined {
+  return column?.relation ?? column?.link?.type;
 }
 
 /** A list of names as a sentence holds it: a, b and c. */
@@ -361,6 +375,9 @@ function listed(names: readonly string[]): string {
  * - on a create and an update, a foreign key that names no row (23503):
  *   400 at the body's member that holds it, validator reference, or 404
  *   not_found when the member is a parent's, the row the path names;
+ * - on those, a member that a link of another row holds the value of
+ *   (linked) and that the write changes (23503 of that row's table): 409
+ *   conflict, the row is still referenced;
  * - on a delete, a foreign key that still holds the row (23503 too):
  *   409 conflict, the row is still referenced;
  * - a null a column does not take (23502): 400 at the body's member,
@@ -377,7 +394,8 @@ function refusalOf(
   error: unknown,
   fences: readonly FenceShape[] = [],
   tableName?: string,
-  tenantColumn?: string
+  tenantColumn?: string,
+  linked: readonly string[] = []
 ): unknown {
   if (error instanceof HttpProblem) return error;
   const name = error instanceof Error ? error.name : undefined;
@@ -428,8 +446,16 @@ function refusalOf(
       // another table still points at this one.
       if (operation.kind === 'delete') return conflict(`${operation.type} is still referenced`, { cause: error });
       if (operation.kind !== 'create' && operation.kind !== 'update' && operation.kind !== 'upsert' && operation.kind !== 'restore') return error;
-      for (const column of violatedColumns(failed.detail, columns, tenantColumn) ?? []) {
-        const related = column.relation ?? 'row';
+      // The constraint tells a link whose columns do not: one that lists the
+      // members it holds equal on both rows beside its own column, and one
+      // whose column another row's link holds the value of.
+      const names = listedColumns(failed.detail) ?? [];
+      const own = columns.find(column => column.link?.constraint !== undefined && column.link.constraint === failed.constraint && names.includes(unquoted(column.column)));
+      if (own) return namesNone(operation, own, error);
+      const violated = violatedColumns(failed.detail, columns, tenantColumn) ?? [];
+      if (violated.length > 1 || violated.some(column => linked.includes(column.name))) return conflict(`${operation.type} is still referenced`, { cause: error });
+      for (const column of violated) {
+        const related = namedBy(column) ?? 'row';
         if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
         if (body.includes(column.name)) return memberRefusal(column.name, 'reference', `names no ${related}`, error);
       }
@@ -473,6 +499,13 @@ function refusalOf(
   return error;
 }
 
+/** The problem of a write whose column names no row: 404 for a parent of the path, 400 at the member for any other. */
+function namesNone(operation: TableOperation, column: ColumnShape, error: unknown): HttpProblem {
+  const related = namedBy(column) ?? 'row';
+  if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
+  return memberRefusal(column.name, 'reference', `names no ${related}`, error);
+}
+
 /**
  * Runs a table operation's work in one transaction of the repositories,
  * as the route's principal, or as no one without one. A principal whose
@@ -489,6 +522,7 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
   let fences: readonly FenceShape[] = [];
   let tableName: string | undefined;
   let tenantColumn: string | undefined;
+  let linked: readonly string[] | undefined;
   try {
     return await coreOperation(() =>
       (calledOrm(orm, ctx.principal ?? null) as OrmShape)
@@ -499,13 +533,14 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
           columns = columnsOf(repository);
           fences = fencesOf(repository);
           tableName = repository.def?.table;
+          linked = repository.def?.linked;
           tenantColumn = repository.def?.tenantScoped ? (repository.def.tenantColumn ?? 'tenant_id') : undefined;
           await liveParents(operation, columns, tx, request);
           return work(repository, tx);
         })
     );
   } catch (error) {
-    throw refusalOf(operation, columns, error, fences, tableName, tenantColumn);
+    throw refusalOf(operation, columns, error, fences, tableName, tenantColumn, linked);
   }
 }
 
@@ -1195,8 +1230,14 @@ function stripNullBehaviorMembers(value: unknown): unknown {
  * system, including soft-deleted rows) so a missing parent answers 404 and a
  * missing body reference answers 400 at that member, matching Postgres and the
  * Rust runtime.
+ *
+ * A link that holds members equal on both rows (within) is read with them, each
+ * as the write set it or as row, the row that an update changes, keeps it. When
+ * every column of the write names its row, a link of another row holds the
+ * value of a member that the write changed: the 409 of a row still referenced.
  */
-async function probeForeignKeys(operation: TableOperation, columns: readonly ColumnShape[], tx: TxShape, written: Values, error: unknown): Promise<never> {
+async function probeForeignKeys(operation: TableOperation, repository: RepositoryShape, tx: TxShape, written: Values, error: unknown, row?: Row): Promise<never> {
+  const columns = columnsOf(repository);
   const failed = databaseError(error);
   if (failed?.code === FOREIGN_KEY_VIOLATION && failed.detail === undefined) {
     const system = tx.asSystem?.() ?? tx;
@@ -1205,18 +1246,39 @@ async function probeForeignKeys(operation: TableOperation, columns: readonly Col
       const value = written[member];
       if (value === undefined || value === null) continue;
       const column = columns.find(candidate => candidate.name === member);
-      if (!column?.relation) continue;
-      const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === column.relation) as RepositoryShape | undefined;
-      const targetKey = target?.def?.columns?.find(candidate => candidate.key)?.name;
-      if (!target || !targetKey) continue;
-      const found = await target.findOne({ [targetKey]: { eq: value } }, { includeDeleted: true });
-      if (found === null) {
-        if (operation.parents?.includes(member)) throw notFound(`${column.relation} not found`, { cause: error });
-        if (body.includes(member)) throw memberRefusal(member, 'reference', `names no ${column.relation}`, error);
-      }
+      if (!column || namedBy(column) === undefined || column.link?.within) continue;
+      if ((await names(system, column, { [member]: value })) === false) throw namesNone(operation, column, error);
+    }
+    const held = { ...row, ...written };
+    for (const column of columns) {
+      const within = column.link?.within;
+      if (!within || (held[column.name] ?? null) === null) continue;
+      if (![column.name, ...Object.keys(within)].some(member => Object.hasOwn(written, member))) continue;
+      if ((await names(system, column, held)) === false) throw namesNone(operation, column, error);
+    }
+    if (operation.kind !== 'create' && repository.def?.linked?.some(member => Object.hasOwn(written, member))) {
+      throw conflict(`${operation.type} is still referenced`, { cause: error });
     }
   }
   throw error;
+}
+
+/**
+ * Whether a row, deleted or not, is the one column names among the values of
+ * its row, with the members its link holds equal on both. None when it cannot
+ * be told: a table the caller's repositories do not hold, and a member with a
+ * default that the database fills in.
+ */
+async function names(system: TxShape, column: ColumnShape, values: Values): Promise<boolean | undefined> {
+  const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === namedBy(column)) as RepositoryShape | undefined;
+  const member = column.link?.value ?? target?.def?.columns?.find(candidate => candidate.key)?.name;
+  if (!target || member === undefined) return undefined;
+  const filter: Record<string, { eq: unknown }> = { [member]: { eq: values[column.name] } };
+  for (const [mine, theirs] of Object.entries(column.link?.within ?? {})) {
+    if ((values[mine] ?? null) === null) return undefined;
+    filter[theirs] = { eq: values[mine] };
+  }
+  return (await target.findOne(filter, { includeDeleted: true })) !== null;
 }
 
 /**
@@ -1270,7 +1332,7 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
     try {
       created = behaviors ? await repository.createOne(input, { behaviors }) : await repository.createOne(input);
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, input, error);
+      await probeForeignKeys(operation, repository, tx, input, error);
       throw error;
     }
     // The state the body names for the row to start in (D109): the row is
@@ -1366,7 +1428,7 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
           ? await repository.updateOneIfVersion(row[operation.key!], expectedVersion, update)
           : await repository.updateOne(row[operation.key!], update);
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, update, error);
+      await probeForeignKeys(operation, repository, tx, update, error, row);
       throw error;
     }
     const hydrated = await hydrateWrittenRow(repository, operation, columns, updated);
@@ -1453,7 +1515,7 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
     try {
       upserted = await repository.upsertOne(input, [key], update);
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, input, error);
+      await probeForeignKeys(operation, repository, tx, input, error);
       throw error;
     }
     const hydrated = await hydrateWrittenRow(repository, operation, columns, upserted);
@@ -1555,7 +1617,7 @@ export function tableRestore(orm: object, operation: TableOperation, ctx: Reques
     try {
       restored = await repository.restore!(row[operation.key!], patch, expectedVersion !== undefined ? { expectedVersion } : {});
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, patch, error);
+      await probeForeignKeys(operation, repository, tx, patch, error, row);
       throw error;
     }
     const hydrated = await hydrateWrittenRow(repository, operation, columns, restored);

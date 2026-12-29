@@ -112,7 +112,7 @@ func nameCheckRelations(td *ir.TypeDef, check *ir.CheckDef) {
 		if !isKey || fieldNamed(td, name) != nil {
 			continue
 		}
-		if field := fieldNamed(td, relation); field != nil && field.Relation != nil && !field.HasMany && !field.ManyToMany {
+		if field := fieldNamed(td, relation); field != nil && field.IsRelation() && !field.HasMany && !field.ManyToMany {
 			names[name] = relation
 		}
 	}
@@ -136,7 +136,7 @@ func viewNames(schema *ir.Schema, in Input, td, source *ir.TypeDef, check *ir.Ch
 			return nil, false
 		}
 		field := fieldNamed(td, name)
-		isRelation := of.Relation != nil
+		isRelation := of.IsRelation()
 		if isRelation {
 			if key := fieldNamed(td, name+"Id"); key != nil && !key.Virtual {
 				field = key
@@ -345,7 +345,7 @@ func checkFieldKind(schema *ir.Schema, in Input, field *ir.FieldDef) checkField 
 		return checkField{problem: "which a behavior computes when it is read; no one stores it, so no check holds it"}
 	case field.EncryptedAtRest || field.Secret || field.Decrypted:
 		return checkField{kind: ir.CheckPresence, class: "secret"}
-	case field.Relation != nil && !ref.IsArray && !ref.IsMap && !field.JsonField:
+	case field.Relation != nil && !ref.IsArray && !ref.IsMap && !field.JsonField && field.Relation.Value == "":
 		return checkRelationKind(schema, in, field)
 	case ref.IsArray || ref.IsMap:
 		return checkField{kind: ir.CheckPresence, class: typeLabel(ref)}
@@ -398,12 +398,13 @@ func checkFieldKind(schema *ir.Schema, in Input, field *ir.FieldDef) checkField 
 	return of
 }
 
-// checkRelationKind is a to-one relation's: the kind of the key it holds,
-// and the related type as its class, so a user's id never compares with a
-// team's.
+// checkRelationKind is that of a field a foreign key holds, a to-one
+// relation or a plain ID (ForeignKey): the kind of the key it holds, and the
+// related type as its class, so a user's id never compares with a team's.
 func checkRelationKind(schema *ir.Schema, in Input, field *ir.FieldDef) checkField {
-	target := schema.Types[field.TypeRef.Name]
-	of := checkField{kind: ir.CheckID, class: "id of " + field.TypeRef.Name, key: "Identity.UUID"}
+	name := relationTarget(field)
+	target := schema.Types[name]
+	of := checkField{kind: ir.CheckID, class: "id of " + name, key: "Identity.UUID"}
 	if key := ir.RelatedKeyField(target); key != nil && key.Relation == nil && target != nil {
 		if keyed := checkFieldKind(schema, in, key); keyed.kind.Compares() {
 			of.kind, of.key = keyed.kind, keyed.class

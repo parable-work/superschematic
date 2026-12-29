@@ -1,0 +1,112 @@
+{
+  "dialect": "sqlite",
+  "expanded": "d93f2c9e8661630be7da174d3b1111137f0e67b7420f1f3bd9e481415398549a",
+  "from": "1d63c69fed23ce90845d48fb80912d0f29db1140db13b1bea264dc45e6460d44",
+  "hash": "fbadaae70a7c2dd95a8ee2fb348e151e558cee4356a1ebbcb2ff3bf54d50327b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/moved_from",
+          "reason": "Dropping order_line.moved_from deletes the values of OrderLine.movedFrom.",
+          "subject": "table/order_line/column/moved_from"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_sku",
+          "reason": "OrderLine.sku gets a CHECK in the database: validating ck_order_line_sku fails when a row of order_line holds a value longer than 100 characters.",
+          "subject": "table/order_line/constraint/ck_order_line_sku"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot add a check on sku and drop foreign key fk_order_line_moved_from, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER \"trg_order_line_moved_from_set_null\"",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL CHECK (length(\"sku\") \u003c= 100),\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"region\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/label",
+          "reason": "Copying label and order_label holds the database's write lock for time that grows with the tables.",
+          "subject": "table/label"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/label/column/color",
+          "reason": "Label.color becomes required: the step fails when label has a row where color is null.",
+          "subject": "table/label/column/color"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/label",
+          "reason": "SQLite's ALTER TABLE cannot make color NOT NULL, so the step rebuilds label with the tables that reference it, directly or through another table: order_label. It copies the rows of each table it keeps into a new table, drops the old tables and renames the new ones.",
+          "subject": "table/label"
+        }
+      ],
+      "index": 2,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_label\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"name\" TEXT COLLATE NOCASE NOT NULL CHECK (length(\"name\") \u003e= 1 AND length(\"name\") \u003c= 255),\n  \"color\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
+        "CREATE TABLE \"_new_order_label\" (\n  \"order_id\" TEXT NOT NULL,\n  \"label_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"order_id\", \"label_id\"),\n  FOREIGN KEY (\"label_id\") REFERENCES \"_new_label\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_label\" (\"id\", \"name\", \"color\")\nSELECT \"id\", \"name\", \"color\"\nFROM \"label\"",
+        "INSERT INTO \"_new_order_label\" (\"order_id\", \"label_id\")\nSELECT \"order_id\", \"label_id\"\nFROM \"order_label\"",
+        "DROP TABLE \"order_label\"",
+        "DROP TABLE \"label\"",
+        "ALTER TABLE \"_new_label\" RENAME TO \"label\"",
+        "ALTER TABLE \"_new_order_label\" RENAME TO \"order_label\"",
+        "CREATE UNIQUE INDEX \"label_name_key\" ON \"label\" (\"name\")"
+      ],
+      "subject": "table/label",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\""
+      ],
+      "subject": "trigger/order/trg_order_line_moved_from_set_null",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "dropUnique",
+      "phase": "contract",
+      "statements": [
+        "DROP INDEX \"order_region_id_key\""
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    }
+  ],
+  "to": "604b17500b842cf2e31f03d04331a1f3cafe2765ba283a21ec4b22da8df1eaaf",
+  "toModel": null,
+  "version": 1
+}

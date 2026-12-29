@@ -441,6 +441,77 @@ fn a_relation_that_sets_null_or_restricts_answers_its_targets_delete_so() {
     assert!(host.get("Project", "p2").is_ok(), "nothing deleted");
 }
 
+/// A plain ID that a foreign key holds is held to its target as a relation is,
+/// under the field's own name: a list filters it by its value and through no
+/// path, and a create stamps the one named createdBy with its caller.
+#[test]
+fn a_plain_id_is_held_to_the_row_it_names() {
+    let link = |on_delete: &str| json!({"type": "Project", "onDelete": on_delete});
+    let note = json!({"name": "Note", "fields": [
+        {"name": "title", "typeRef": {"name": "string"}, "required": true},
+        {"name": "about", "typeRef": {"name": "string"}, "relation": link("SET NULL")},
+        {"name": "createdBy", "typeRef": {"name": "string"}, "required": true, "relation": link("NO ACTION")}
+    ]});
+    let mut host = Host::new();
+    host.publish(project());
+    host.publish(note);
+    let unknown = host.create("Note", json!({"title": "Plan"})).unwrap_err();
+    assert!(
+        unknown
+            .message
+            .contains("createdBy points at Project admin, which does not exist"),
+        "{}",
+        unknown.message
+    );
+    for id in ["admin", "p1"] {
+        host.create("Project", json!({"id": id, "name": id}))
+            .expect("created");
+    }
+    let dangling = host
+        .create("Note", json!({"title": "Plan", "about": "p9"}))
+        .unwrap_err();
+    let issues = &dangling.details.as_ref().expect("the issues")["issues"];
+    assert_eq!(
+        (&issues[0]["path"], &issues[0]["rule"]),
+        (&json!("/about"), &json!("relation"))
+    );
+
+    let plan = host
+        .create("Note", json!({"title": "Plan", "about": "p1"}))
+        .expect("created");
+    assert_eq!(
+        (&plan["about"], &plan["createdBy"]),
+        (&json!("p1"), &json!("admin"))
+    );
+    assert_eq!(host.list("Note", json!({"about": {"eq": "p1"}})), ["Plan"]);
+    let through = host.refused(&Request::List {
+        type_name: "Note".into(),
+        filter: json!({"about": {"name": {"eq": "p1"}}}),
+        sort: Vec::new(),
+        limit: None,
+        cursor: None,
+        deleted: false,
+    });
+    assert!(through.message.contains("name"), "{}", through.message);
+
+    let mut delete = |id: &str| {
+        host.run(&Request::Delete {
+            type_name: "Project".into(),
+            id: id.into(),
+            preconditions: Map::new(),
+            expected_version: None,
+        })
+    };
+    let restricted = delete("admin").unwrap_err();
+    assert_eq!(restricted.code, Code::Conflict);
+    delete("p1").expect("the note lets go of it");
+    let kept = host
+        .get("Note", plan["id"].as_str().expect("an id"))
+        .expect("kept");
+    assert!(kept.get("about").is_none());
+    assert_eq!(kept["createdBy"], "admin");
+}
+
 #[test]
 fn a_list_filters_sorts_and_pages_as_a_tables_orm_does() {
     let mut host = Host::new();

@@ -364,6 +364,20 @@ func mergeReachesInto(plan *sqlutil.MergePlan) bool {
 	return plan != nil && slices.ContainsFunc(plan.Steps, func(step sqlutil.MergeStep) bool { return step.Reach != nil && step.Reach.Into })
 }
 
+// HasLinkPairs reports whether a link of the schema holds fields equal on both
+// of its rows (within).
+func (o *ORMOutput) HasLinkPairs() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool {
+		return r.Table != nil && sqlutil.HasPairs([]sqlutil.TableModel{*r.Table})
+	})
+}
+
+// MergesPart reports whether a merge of the schema could part the fields a
+// link holds equal on both rows (sqlutil.MergePlan.Parts).
+func (o *ORMOutput) MergesPart() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool { return r.Merge != nil && len(r.Merge.Parts) > 0 })
+}
+
 // HasMergeSearchWakesFor reports whether any merge step of repo targets a
 // table with a SearchQueue.
 func (o *ORMOutput) HasMergeSearchWakesFor(repo Repository) bool {
@@ -2230,7 +2244,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		// whether a target row holds a key.
 		targets := make(map[string]sqliteTarget, len(output.Repositories))
 		for _, repo := range output.Repositories {
-			targets[repo.TypeName] = sqliteTarget{member: repo.PrimaryKeyField, table: repo.TableName, quoted: repo.QuotedTableName, key: repo.QuotedPrimaryKey, tenantScoped: repo.TenantScoped}
+			targets[repo.TypeName] = sqliteTarget{member: repo.PrimaryKeyField, table: repo.TableName, quoted: repo.QuotedTableName, key: repo.QuotedPrimaryKey, tenantScoped: repo.TenantScoped, model: repo.Table}
 		}
 		for i := range output.Repositories {
 			repo := &output.Repositories[i]

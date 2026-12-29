@@ -1,0 +1,93 @@
+{
+  "dialect": "sqlite",
+  "expanded": "f54690a2d67b954cbfac107aa7bbd57b529a52f726229c241b9604bf3b954ce3",
+  "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "hash": "c7b2248d9bb527ae4578366d39c2f9ba929f6a4e825229161dc40a3b1dd99155",
+  "renames": [
+    "order_line.moved_from=order_line.taken_from"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/taken_from",
+          "reason": "order_line.moved_from is renamed to order_line.taken_from (OrderLine.takenFrom): servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/taken_from"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" RENAME COLUMN \"moved_from\" TO \"taken_from\""
+      ],
+      "subject": "table/order_line/column/taken_from",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order",
+          "reason": "Copying order, order_label and order_line holds the database's write lock for time that grows with the tables.",
+          "subject": "table/order"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order",
+          "reason": "SQLite's ALTER TABLE cannot drop NOT NULL from placed_at, so the step rebuilds order with the tables that reference it, directly or through another table: order_label and order_line. It copies the rows of each table it keeps into a new table, drops the old tables and renames the new ones.",
+          "subject": "table/order"
+        }
+      ],
+      "index": 2,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"code\" TEXT NOT NULL CHECK (length(\"code\") \u003e= 2 AND length(\"code\") \u003c= 80),\n  \"customer_id\" TEXT NOT NULL,\n  \"total\" INTEGER NOT NULL CHECK (\"total\" \u003e= -9007199254740991 AND \"total\" \u003c= 9007199254740991),\n  \"reference\" TEXT,\n  \"note\" TEXT,\n  \"placed_at\" TEXT,\n  \"region\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"customer_id\") REFERENCES \"customer\" (\"id\") ON DELETE RESTRICT\n)",
+        "CREATE TABLE \"_new_order_label\" (\n  \"order_id\" TEXT NOT NULL,\n  \"label_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"order_id\", \"label_id\"),\n  FOREIGN KEY (\"label_id\") REFERENCES \"label\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"order_id\") REFERENCES \"_new_order\" (\"id\") ON DELETE CASCADE\n)",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"taken_from\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"_new_order\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"region\", \"taken_from\") REFERENCES \"_new_order\" (\"region\", \"id\") ON DELETE NO ACTION\n)",
+        "DROP INDEX \"order_region_id_key\"",
+        "CREATE UNIQUE INDEX \"order_region_id_key\" ON \"_new_order\" (\"region\", \"id\")",
+        "INSERT INTO \"_new_order\" (\"id\", \"code\", \"customer_id\", \"total\", \"reference\", \"note\", \"placed_at\", \"region\")\nSELECT \"id\", \"code\", \"customer_id\", \"total\", \"reference\", \"note\", \"placed_at\", \"region\"\nFROM \"order\"",
+        "INSERT INTO \"_new_order_label\" (\"order_id\", \"label_id\")\nSELECT \"order_id\", \"label_id\"\nFROM \"order_label\"",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"region\", \"taken_from\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"taken_from\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_label\"",
+        "DROP TABLE \"order_line\"",
+        "DROP TABLE \"order\"",
+        "ALTER TABLE \"_new_order\" RENAME TO \"order\"",
+        "ALTER TABLE \"_new_order_label\" RENAME TO \"order_label\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
+        "CREATE INDEX \"idx_order_customer_placed_at\" ON \"order\" (\"customer_id\", \"placed_at\")",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"taken_from\" = NULL\n    WHERE \"region\" = OLD.\"region\" AND \"taken_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "table/order",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createTrigger",
+      "phase": "contract",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_line_taken_from_set_null\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"taken_from\" = NULL\n    WHERE \"region\" = OLD.\"region\" AND \"taken_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "trigger/order/trg_order_line_taken_from_set_null",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\""
+      ],
+      "subject": "trigger/order/trg_order_line_moved_from_set_null",
+      "transactional": true
+    }
+  ],
+  "to": "37a54b963084b71d475d0f338ccad500c3c7b540e35355429979ba7af8581add",
+  "toModel": null,
+  "version": 1
+}

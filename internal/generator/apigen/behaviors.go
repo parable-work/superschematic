@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -224,6 +225,34 @@ func DeclaresChecks(schema *ir.Schema) bool {
 		}
 	}
 	return false
+}
+
+// DeclaresMergeParts reports whether a merge of schema (nil for none) could
+// part fields that a link holds equal on both rows (within), or meet a row
+// without the value a ForeignKey refers to: its Go ORM then has
+// ErrMergeParted.
+func DeclaresMergeParts(schema *ir.Schema, dependencies map[string]*ir.Schema) (bool, error) {
+	if schema == nil {
+		return false, nil
+	}
+	merges, links := false, false
+	for _, td := range schema.Types {
+		if td == nil {
+			continue
+		}
+		merges = merges || td.Mergeable
+		for _, fd := range td.Fields {
+			links = links || fd != nil && fd.Relation != nil && (len(fd.Relation.Within) > 0 || fd.Relation.Value != "")
+		}
+	}
+	if !merges || !links {
+		return false, nil
+	}
+	tables, err := sqlutil.TablesOf(schema, dependencies)
+	if err != nil {
+		return false, err
+	}
+	return sqlutil.MergesPart(schema, tables)
 }
 
 // behaviorArticle is a behavior's name after its indefinite article ("a

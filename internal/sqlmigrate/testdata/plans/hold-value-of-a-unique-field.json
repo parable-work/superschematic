@@ -1,0 +1,40 @@
+{
+  "dialect": "postgres",
+  "expanded": "54b6fde6f2d31b11a2986cc5187b1455a398843aa2060d8f0c3baf45e6aa00a5",
+  "from": "54b6fde6f2d31b11a2986cc5187b1455a398843aa2060d8f0c3baf45e6aa00a5",
+  "hash": "e5d64cfe71df526b2e22047cd57eb48196393e8c37d0d9d625f72b84861d3030",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_order_code FOREIGN KEY (order_code) REFERENCES \"order\" (code) ON DELETE RESTRICT NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_order_code",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_order_code",
+          "reason": "Validating fk_order_line_order_code fails when a row of order_line has a order_code that order(code) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_order_code"
+        }
+      ],
+      "index": 2,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_order_code"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_order_code",
+      "transactional": true
+    }
+  ],
+  "to": "8bf16643d1a81a3486c386db61eceeec6b1ff8166b06102a8dcd1c15efe9a298",
+  "toModel": null,
+  "version": 1
+}

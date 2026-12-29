@@ -1025,6 +1025,35 @@ func TestFenceConflictMapsTo409(t *testing.T) {
 	}
 }
 
+// TestTheRowsOfATableNameItsForeignKeysInEachForm: a route tells a refusal of
+// its own foreign key from one of a row that names it by the constraint's name.
+// SQLite keeps a long one, which Postgres cuts.
+func TestTheRowsOfATableNameItsForeignKeysInEachForm(t *testing.T) {
+	api, db := loadFixturePair(t, trackerFixtures)
+	long := strings.Repeat("comment_", 7) + "log"
+	db.Types["Comment"].SQLName = long
+	view, err := apigen.ImplementedOutput(generatePairAPI(t, trackerFixtures, api, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string][]string{}
+	for _, rows := range view.Tables.Rows {
+		for _, column := range rows.Columns {
+			keys[rows.Type+"."+column.Column] = column.Keys
+		}
+	}
+	whole := "fk_" + long + "_issue_id"
+	for column, want := range map[string][]string{
+		"Comment.issue_id": {whole[:63], whole},
+		"Issue.team_id":    {"fk_issue_team_id"},
+		"Issue.title":      nil,
+	} {
+		if got := keys[column]; !slices.Equal(got, want) {
+			t.Errorf("the foreign key of %s goes by %q, want %q", column, got, want)
+		}
+	}
+}
+
 // TestCheckViolationAnswersItsSentence holds what a generated API answers
 // when the database refuses a row that breaks a @check: the validator's own
 // errors, under the members a body sets the fields by, for a table operation

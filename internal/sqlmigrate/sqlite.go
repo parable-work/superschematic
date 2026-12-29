@@ -2,6 +2,7 @@ package sqlmigrate
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -332,6 +333,42 @@ func sqliteUniqueSQL(table string, u *Constraint) string {
 	return "CREATE UNIQUE INDEX " + qs(u.Name) + " ON " + qs(table) + " (" + qsList(u.Columns) + ")"
 }
 
+// sqliteReferredIndex is a unique index of a copied table: its name, whether
+// the table that is copied has one of that name, and its statement on a table.
+type sqliteReferredIndex struct {
+	name   string
+	held   bool
+	create func(table string) string
+}
+
+// sqliteReferredIndexes are the unique indexes of rt over the columns that a
+// foreign key of a table of copies refers to, but for its key.
+func sqliteReferredIndexes(copies []*rebuiltTable, rt *rebuiltTable) []sqliteReferredIndex {
+	referred := func(columns []string) bool {
+		return slices.ContainsFunc(copies, func(holder *rebuiltTable) bool {
+			return slices.ContainsFunc(holder.after.ForeignKeys, func(fk *ForeignKey) bool {
+				return fk.RefTable == rt.name && slices.Equal(slices.Sorted(slices.Values(fk.RefColumns)), slices.Sorted(slices.Values(columns)))
+			})
+		})
+	}
+	held := func(name string) bool {
+		return slices.ContainsFunc(rt.before.Uniques, func(u *Constraint) bool { return u.Name == name }) ||
+			slices.ContainsFunc(rt.before.Indexes, func(idx *Index) bool { return idx.Name == name })
+	}
+	var out []sqliteReferredIndex
+	for _, u := range rt.after.Uniques {
+		if referred(u.Columns) {
+			out = append(out, sqliteReferredIndex{u.Name, held(u.Name), func(table string) string { return sqliteUniqueSQL(table, u) }})
+		}
+	}
+	for _, idx := range rt.after.Indexes {
+		if idx.Unique && idx.Where == "" && idx.overColumns() && referred(idx.Columns) {
+			out = append(out, sqliteReferredIndex{idx.Name, held(idx.Name), func(table string) string { return sqliteIndexSQL(table, idx) }})
+		}
+	}
+	return out
+}
+
 // sqliteTempPrefix starts the name a table is rebuilt under. A table the
 // compiler names never starts with an underscore.
 const sqliteTempPrefix = "_new_"
@@ -351,7 +388,8 @@ const sqliteDeferForeignKeys = "PRAGMA defer_foreign_keys = ON"
 // one transaction with foreign keys on, as D1 keeps them (D27, amended).
 // It defers the foreign key checks to the commit; creates each table rb
 // keeps as the phase leaves it, under a temporary name, with its foreign
-// keys naming the other new tables; copies the rows, referenced tables
+// keys naming the other new tables, and the unique index that another
+// new table's foreign key refers to; copies the rows, referenced tables
 // first; drops the old tables (sqliteDrops), referencing ones first, so no
 // ON DELETE action reaches a table the step keeps; renames each new table,
 // which rewrites the foreign keys naming it; and creates the unique
@@ -378,8 +416,26 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	for _, p := range rb.dropRawSQL {
 		statements = append(statements, p.Down...)
 	}
+	// SQLite gives a new table no name that a trigger of another table uses
+	// while no table has it, so such a trigger goes and comes back.
+	for _, t := range rb.outside {
+		statements = append(statements, "DROP TRIGGER "+qs(t.Name))
+	}
 	for _, rt := range kept {
 		statements = append(statements, sqliteCreateTableSQL(withTempRefs(rt.after, temp), temp[rt.name]))
+	}
+	// SQLite writes no row whose foreign key names columns without a unique
+	// index, so a copied table that another copy refers to by more than its key
+	// has that index before the rows, which the rename then takes along.
+	early := map[string]bool{}
+	for _, rt := range kept {
+		for _, idx := range sqliteReferredIndexes(kept, rt) {
+			early[idx.name] = true
+			if idx.held {
+				statements = append(statements, "DROP INDEX "+qs(idx.name))
+			}
+			statements = append(statements, idx.create(temp[rt.name]))
+		}
 	}
 	for _, rt := range kept {
 		statements = append(statements, sqliteCopySQL(rt.before, rt.after, temp[rt.name]))
@@ -391,10 +447,14 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	}
 	for _, rt := range kept {
 		for _, u := range rt.after.Uniques {
-			statements = append(statements, sqliteUniqueSQL(rt.name, u))
+			if !early[u.Name] {
+				statements = append(statements, sqliteUniqueSQL(rt.name, u))
+			}
 		}
 		for _, idx := range rt.after.Indexes {
-			statements = append(statements, sqliteIndexSQL(rt.name, idx))
+			if !early[idx.Name] {
+				statements = append(statements, sqliteIndexSQL(rt.name, idx))
+			}
 		}
 	}
 	// Dropping a table drops its triggers, so the step creates those the
@@ -403,6 +463,9 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 		for _, t := range rb.triggers[rt.name] {
 			statements = append(statements, t.Definition)
 		}
+	}
+	for _, t := range rb.outsideAfter {
+		statements = append(statements, t.Definition)
 	}
 	// A trigger the plan adds with backfill, or replaces with a
 	// when-change backfill, enqueues for the rows the copy kept, once

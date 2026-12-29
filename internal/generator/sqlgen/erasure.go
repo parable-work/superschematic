@@ -336,14 +336,16 @@ func buildErasureFences(schema *ir.Schema, tables []Table) (*ErasureFenceHelper,
 
 // erasureFencePath returns the column of node's table that names its parent,
 // and the parents from there to the root. Nil for a path a fence does not
-// follow: one whose row names its parent by something other than its key.
+// follow: an invitation, which names a user by an address and no foreign key.
 func erasureFencePath(tableByType map[string]*Table, node *ir.ErasureNode) (*Column, []ErasureFenceHop) {
 	var first *Column
 	var via []ErasureFenceHop
-	name := node.Table
+	// by is the field that the hop before names a row of the table by, "" for
+	// its key.
+	name, by := node.Table, ""
 	for i, hop := range node.Path {
 		table := tableByType[name]
-		if table == nil || hop.ParentField != "" {
+		if table == nil || i == 0 && hop.ParentField != "" && node.Reason == ir.ErasureViaInvitations {
 			return nil, nil
 		}
 		at := slices.IndexFunc(table.Columns, func(c Column) bool {
@@ -358,13 +360,18 @@ func erasureFencePath(tableByType map[string]*Table, node *ir.ErasureNode) (*Col
 		if i == 0 {
 			first = &table.Columns[at]
 		} else {
-			key := slices.IndexFunc(table.Columns, func(c Column) bool { return c.IsPrimaryKey })
+			key := slices.IndexFunc(table.Columns, func(c Column) bool {
+				if by != "" {
+					return c.Origin == name+"."+by
+				}
+				return c.IsPrimaryKey
+			})
 			if key < 0 {
 				return nil, nil
 			}
 			via = append(via, ErasureFenceHop{Table: table.QuotedName, Key: table.Columns[key].QuotedName, Column: table.Columns[at].QuotedName})
 		}
-		name = hop.Table
+		name, by = hop.Table, hop.ParentField
 	}
 	return first, via
 }

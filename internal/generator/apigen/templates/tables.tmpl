@@ -23,7 +23,7 @@ import (
 {{- if .TablesWrite }}
 	"regexp"
 {{- end }}
-{{- if and .Tables.Rules (not .HasBehaviorEndpoints) }}
+{{- if or (and .Tables.Rules (not .HasBehaviorEndpoints)) (and .Tables.Linked .TablesWrite) }}
 	"slices"
 {{- end }}
 {{- if or .TablesWrite .Tables.UsesMembers .Tables.UsesContains }}
@@ -70,7 +70,25 @@ type tableRows struct {
 	Members map[string]string
 	Related map[string]string
 	Fences  map[string]string
+{{- if .Tables.Linked }}
+	// Linked is a table with a field that a link of another row holds the
+	// value of: the database refuses a write that changes it while such a row
+	// names this one, by the constraint of that row's table. Keys are the
+	// constraints of its own foreign keys, each with its column.
+	Linked bool
+	Keys   map[string]string
+{{- end }}
 }
+{{- if and .Tables.Linked .TablesWrite }}
+
+// names reports whether the foreign key that refused a write is one of the
+// table's own columns, whose value names no row, and not one of a row that
+// names this one.
+func (rows tableRows) names(refused *pgconn.PgError) bool {
+	own, known := rows.Keys[refused.ConstraintName]
+	return known && slices.Contains(tableKeyColumns(refused.Detail), own)
+}
+{{- end }}
 {{- range .Tables.Rows }}
 
 // {{ .Var }} is {{ .Type }} as the refusals of its writes name it.
@@ -88,6 +106,17 @@ var {{ .Var }} = tableRows{
 		{{- end }}
 		{{- end }}
 	},
+{{- if .Linked }}
+	Linked: true,
+	Keys: map[string]string{
+		{{- range .Columns }}
+		{{- $column := .Column }}
+		{{- range .Keys }}
+		{{ printf "%q" . }}: {{ printf "%q" $column }},
+		{{- end }}
+		{{- end }}
+	},
+{{- end }}
 {{- if .Fences }}
 	Fences: map[string]string{
 		{{- range .Fences }}
@@ -311,6 +340,11 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 		// field may name it directly, or the constraint ends with it. A
 		// trigger-checked reference such as @teamMembers's member is in
 		// rows.Members without a single target in rows.Related (#809).
+{{- if .Tables.Linked }}
+		if rows.Linked && !rows.names(refused) {
+			return ConflictError(rows.Type+" is still referenced", err).WithCode("conflict")
+		}
+{{- end }}
 		column := ""
 		if columns := tableKeyColumns(refused.Detail); len(columns) == 1 {
 			column = columns[0]
@@ -446,6 +480,10 @@ func tableMergeError(err error, rows tableRows) error {
 		return ConflictError(rows.Type+" cannot be merged into itself", err).WithCode("conflict")
 	case errors.Is(err, orm.ErrMergeSelfReference):
 		return ConflictError(rows.Type+" cannot be merged into a row that sits under it: point that row elsewhere first", err).WithCode("conflict")
+{{- if .Deps.MergesPart }}
+	case errors.Is(err, orm.ErrMergeParted):
+		return ConflictError(rows.Type+" cannot be merged into a row with other values: a link holds them equal on both of its rows", err).WithCode("conflict")
+{{- end }}
 {{- if .Deps.AccessHeld }}
 	case errors.Is(err, orm.ErrMergeOutOfReach):
 		return NewAppError(ErrCodeForbidden, err.Error(), err).WithCode("forbidden")

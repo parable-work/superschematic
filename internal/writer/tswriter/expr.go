@@ -8,6 +8,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -220,15 +221,20 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 	}
 	switch {
 	case fd.Relation != nil:
-		if fd.Relation.Type != "" && fd.Relation.Type != fd.TypeRef.Name {
-			e.failf("%s: relation target %q differs from the field type %q, which TypeScript cannot express", owner, fd.Relation.Type, fd.TypeRef.Name)
-		}
 		if fd.Relation.Field != "" {
 			e.failf("%s: an explicit relation foreign-key field has no TypeScript authoring form", owner)
 		}
-		if fd.Relation.OnDelete != "" {
-			expr = fmt.Sprintf("%s<%s, { onDelete: %q }>", e.use("Relation"), expr, fd.Relation.OnDelete)
-		} else {
+		options := linkOptions(fd.Relation)
+		switch {
+		case fd.IsForeignKey():
+			target := e.renderTypeName(fd.Relation.Type, owner)
+			if options == "" {
+				e.failf("%s: a plain ID with a relation says what a delete of the %s does, and this one has no onDelete", owner, fd.Relation.Type)
+			}
+			expr = fmt.Sprintf("%s<%s, %s, %s>", e.use("ForeignKey"), expr, target, options)
+		case options != "":
+			expr = fmt.Sprintf("%s<%s, %s>", e.use("Relation"), expr, options)
+		default:
 			expr = fmt.Sprintf("%s<%s>", e.use("Relation"), expr)
 		}
 		if fd.Default != nil && !emptyList {
@@ -417,33 +423,44 @@ func (e *emitter) enumMember(base, value, owner, role string) string {
 	return quote(value)
 }
 
-// relationDefaultLiteral renders the V in Default<Relation<T, ...>, V>:
-// bare numeric literal when the target table's key field is numeric and V
-// parses as a number, otherwise a quoted string literal (UUID or text key).
+// linkOptions renders the config object of a Relation or a ForeignKey, or ""
+// for a link that says nothing beyond its target.
+func linkOptions(link *ir.RelationDef) string {
+	var options []string
+	if link.OnDelete != "" {
+		options = append(options, "onDelete: "+quote(link.OnDelete))
+	}
+	if link.Value != "" {
+		options = append(options, "value: "+quote(link.Value))
+	}
+	if link.Within != nil {
+		pairs := make([]string, 0, len(link.Within))
+		for _, mine := range link.Partners() {
+			pairs = append(pairs, mine+": "+quote(link.Within[mine]))
+		}
+		options = append(options, "within: { "+strings.Join(pairs, ", ")+" }")
+	}
+	if len(options) == 0 {
+		return ""
+	}
+	return "{ " + strings.Join(options, ", ") + " }"
+}
+
+// relationDefaultLiteral renders the V in Default<Relation<T, ...>, V> and in
+// Default<ForeignKey<T, ...>, V>: bare numeric literal when the ID, the target
+// table's key field for a relation, is numeric and V parses as a number,
+// otherwise a quoted string literal (UUID or text key).
 func (e *emitter) relationDefaultLiteral(fd *ir.FieldDef) string {
 	value := *fd.Default
-	if target := e.doc.Types[fd.TypeRef.Name]; target != nil {
-		var keyField *ir.FieldDef
-		for _, f := range target.Fields {
-			if f.Key {
-				keyField = f
-				break
-			}
-		}
-		if keyField == nil {
-			for _, f := range target.Fields {
-				if f.Name == "id" {
-					keyField = f
-					break
-				}
-			}
-		}
-		if keyField != nil {
-			switch keyField.TypeRef.Name {
-			case "number", "int", "float", "Generic.Int64", "Generic.Float64":
-				if _, err := strconv.ParseFloat(value, 64); err == nil {
-					return value
-				}
+	held := fd
+	if !fd.IsForeignKey() {
+		held = sqlutil.KeyFieldOf(e.doc.Types[fd.TypeRef.Name])
+	}
+	if held != nil {
+		switch held.TypeRef.Name {
+		case "number", "int", "float", "Generic.Int64", "Generic.Float64":
+			if _, err := strconv.ParseFloat(value, 64); err == nil {
+				return value
 			}
 		}
 	}

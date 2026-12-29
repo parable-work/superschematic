@@ -478,6 +478,12 @@ pub struct Table {
     /// break one of that table's.
     #[serde(skip)]
     pub(crate) all_checks: Arc<Vec<(String, RowCheck)>>,
+    /// The members that a link of another row holds the value of: the one
+    /// that a plain ID refers to (value), and those that a link holds equal on
+    /// both rows (within). The database refuses a write that changes one while
+    /// such a row names this one.
+    #[serde(default)]
+    pub linked: Vec<String>,
     /// The order a person sets the rows of a table that composes Ordered
     /// in (#1316): what the use's `within` holds, when it names a field,
     /// then the row's position. A `find_page` that names no sort orders by
@@ -666,10 +672,38 @@ pub struct Merge {
     /// writes, as a soft delete does.
     #[serde(default)]
     pub requires_user: bool,
+    /// The links that hold fields equal on both of their rows (within) and
+    /// that the merge could part: it refuses, before it writes, when one of
+    /// them finds a row.
+    #[serde(default)]
+    pub parts: Vec<MergePart>,
+    /// Has the constraints of the links whose rows and fields both move wait
+    /// until the last step.
+    #[serde(default)]
+    pub defer: Option<String>,
+    /// Holds the constraints that `defer` had wait again. SQLite's wait until
+    /// the commit, and it has none.
+    #[serde(default)]
+    pub settle: Option<String>,
     /// The relations that reference the table, by source and field.
     #[serde(default)]
     pub steps: Vec<MergeStep>,
 }
+
+/// A link that holds fields equal on both of its rows (within), which a merge
+/// could part.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MergePart {
+    /// Finds a row whose fields the merge would part, taking the key of the
+    /// row merged away first and the key of the row that stays second.
+    pub parted: String,
+    /// Says what the merge would part.
+    pub why: String,
+}
+
+/// The code of [`Error::Merge`] for a merge that would part the fields a link
+/// holds equal on both of its rows.
+pub const MERGE_PARTED: &str = "parted";
 
 /// One relation that references a Mergeable table (D147).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1208,6 +1242,25 @@ impl Table {
 /// The member a row holds its version under, on an `@optimistic` table.
 pub const VERSION: &str = "_version";
 
+/// What the foreign key of a column names, by the members of the two rows.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ColumnLink {
+    /// The table type the column names a row of.
+    #[serde(rename = "type")]
+    pub table: String,
+    /// The member of that row whose value the column holds, when it is not
+    /// the key.
+    pub value: Option<String>,
+    /// The members that hold the same value on both rows: one of this row, by
+    /// that of the row named.
+    pub within: BTreeMap<String, String>,
+    /// The constraint of a link that says within, and of one whose column
+    /// another row's link holds the value of: by it a refusal is told to be
+    /// this link's.
+    pub constraint: Option<String>,
+}
+
 /// A column of a table and what the repositories write and filter.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1278,6 +1331,9 @@ pub struct Column {
     pub audit: Option<String>,
     /// The target type of a to-one relation, whose key the column holds.
     pub relation: Option<String>,
+    /// The foreign key of a plain ID (ForeignKey), and of a relation that
+    /// holds members equal on both rows (within).
+    pub link: Option<ColumnLink>,
     /// The schema's default, which a create that leaves the member unset
     /// writes.
     pub default: Option<Value>,
@@ -1336,6 +1392,19 @@ impl Column {
     /// The column's name without the quotes SQL needs around it.
     pub fn unquoted(&self) -> &str {
         self.column.trim_matches('"')
+    }
+
+    /// The table type the column names a row of: a to-one relation's target,
+    /// or that of a plain ID a foreign key holds.
+    pub fn names(&self) -> Option<&str> {
+        self.relation
+            .as_deref()
+            .or_else(|| self.link.as_ref().map(|link| link.table.as_str()))
+    }
+
+    /// The link of a column that holds members equal on both rows (within).
+    pub(crate) fn paired(&self) -> Option<&ColumnLink> {
+        self.link.as_ref().filter(|link| !link.within.is_empty())
     }
 }
 
@@ -1447,7 +1516,7 @@ pub enum Error {
     /// row of another table the caller may not write (`out_of_reach`),
     /// which a table operation answers 403.
     Merge {
-        /// `self`, `self_reference` or `out_of_reach`.
+        /// `self`, `self_reference`, `parted` or `out_of_reach`.
         code: &'static str,
         /// What it says.
         message: String,

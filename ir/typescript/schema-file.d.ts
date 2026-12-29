@@ -1213,6 +1213,8 @@ export interface RelationDef {
   field?: string;
   onDelete?: string;
   type?: string;
+  value?: string;
+  within?: { [key: string]: string };
 }
 
 export interface RichTextDef {

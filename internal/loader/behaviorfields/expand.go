@@ -444,7 +444,7 @@ func expandStorage(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) ([
 			}
 			schema.Types[sub.Name] = sub
 			for _, fd := range sub.Fields {
-				if fd.Relation == nil {
+				if !fd.IsRelation() {
 					note(fd.TypeRef.Name)
 				}
 			}

@@ -369,6 +369,89 @@ on Postgres and SQLite; it is how a list the build serves answers `ne`,
 `notIn` and `isNull=true` of a
 [filter through a relation](/superschematic/guides/api-routes/#filters-through-relations).
 
+### A plain ID that the database holds
+
+A field may stay the ID that it is, such as who made a row, and still name a
+row that exists. `ForeignKey<T, Target, { onDelete }>` says so:
+
+```ts
+import { AutoGenerate, ForeignKey, Relation, key } from "@superschematic/db";
+
+export abstract class Message {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  problem: Relation<Problem>;
+  text: string;
+  createdBy: ForeignKey<Identity.UserID, User, { onDelete: "NO ACTION" }>;
+  replyTo: Nullable<ForeignKey<Identity.UUID, Message, { onDelete: "SET NULL" }>>;
+}
+```
+
+The column has the field's own name, and every generated type holds the ID. No
+read includes the row, and a filter compares the ID as it does any other
+value. A `Relation` is for a row that a read includes.
+
+- `T` is the type of the target's key, or one that the scalar library compares
+  with it, as `Identity.UserID` with an `Identity.UUID`.
+- `onDelete` takes the actions of a relation and has no default, since a row
+  that goes with whoever made it is seldom what is meant.
+- `value: "email"` holds another field of the target than its key. The target
+  says that one row alone has the value, by `@unique` or a unique `@index`. One
+  with `deletedAt` needs an index that holds
+  [deleted rows too](#a-unique-index-and-deleted-rows), so that a link to a
+  deleted row stays.
+- A write whose ID names no row is refused. An operation the build serves
+  answers it [400 at the field](/superschematic/guides/api-routes/#refusals).
+- The build makes no index for the column, as it makes none for a relation's.
+
+In JSON and YAML the field has the ID's type, and `relation` names the target:
+
+```yaml
+- name: createdBy
+  typeRef: { name: Identity.UserID }
+  required: true
+  relation: { type: User, onDelete: NO ACTION }
+```
+
+A target is a table of the same schema. An API's field that names an item of
+another service is a
+[`RefersTo`](/superschematic/reference/references-and-search/).
+
+### Fields that both rows hold equal
+
+A reaction belongs to a problem and names a message, and the message has to be
+one of that problem. `within` pairs the fields that hold the same value on both
+rows, on a `Relation` and on a `ForeignKey`:
+
+```ts
+export abstract class Reaction {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  problem: Relation<Problem>;
+  message: Relation<Message, { within: { problem: "problem" } }>;
+  emoji: string;
+}
+```
+
+A pair names a field of this class, then the target's. A relation goes by its
+own name. The foreign key holds each pair beside the reference, so a write that
+would part one is refused from either side: a reaction with a message of
+another problem, which a route answers 400 at `messageId`, and a move of a
+message to another problem while a reaction names it, which it answers 409.
+
+- Both fields of a pair are required, since a database compares no pair with an
+  empty one, and their values compare.
+- The target needs a unique index over the same fields. The build adds it for
+  the target's key, and for a `value` that is unique by itself. It refuses no
+  row there, since that one field is unique already. A `value` that is unique
+  only together with the paired fields needs the target's own index over them.
+- `SET NULL` empties the reference and leaves the pairs, which stay true
+  without the link: a reply is still in its problem. Postgres does it from
+  version 15 on. On SQLite, which has no such action for a part of a key, a
+  trigger empties it. `SET DEFAULT` is refused.
+- On a [`@tenantScoped`](/superschematic/guides/multi-tenancy/) table the build
+  holds the tenant of both rows equal without a word.
+
 ## One-to-many
 
 `HasMany<T>` on the parent is the other side of a `Relation` on the child.
@@ -1307,6 +1390,28 @@ field `TEXT`; a migration plan from a database it built casts the column
 with `USING shipping_address::JSONB`, which fails on text that is not JSON
 (`data-dependent`).
 
+The database holds such a column to the kind of JSON its type says, so a
+list never becomes an object, whoever writes the row:
+
+| The field's type | The column's `CHECK` |
+| --- | --- |
+| `JsonField<T[]>`, a list of a `@jsonField` type, a list of lists | `jsonb_typeof(col) = 'array'`, and a list's `listMin` and `listMax` as its length |
+| a map, `Generic.StringMap`, one value of a `@jsonField` type | `jsonb_typeof(col) = 'object'` |
+| `Generic.JSON`, and a `JsonField<T>` of one text or number | none: it may be anything, or the validators judge it |
+
+SQLite asks `json_type` and `json_array_length`. JSON's `null` is none of
+these kinds, so the check refuses it. An optional field without a value is
+SQL's `NULL`, which passes. A required list or map without one is stored as
+empty by the Go ORM, `[]` for a `nil` list and `{}` for a `nil` map, as the
+API sends it, and the TypeScript and Rust repositories refuse `null` as they
+refuse a missing value. A list whose `listMin` is over zero has no empty
+value to store, so the database refuses a `nil` one. In a `Generic.JSON`
+column JSON's `null` stays a value.
+
+A database that an earlier compiler made gets these checks in its next
+plan's `contract` phase
+([Defaults and checks](/superschematic/reference/migrations/#defaults-and-checks)).
+
 A field of a union is a `JSONB` column too. A field of a variant union,
 whose member a sibling field names (see
 [Modeling types](/superschematic/guides/modeling-types/#a-field-whose-shape-another-field-picks)),
@@ -1389,28 +1494,6 @@ it as a `SecretValue`.
 A ciphertext uses a random nonce and compares with nothing. When a table
 needs exact equality lookups (`eq`, `in`, and `isNull`) on an
 `Encrypted<T>` field, mark the field `@blindIndex`:
-
-The database holds such a column to the kind of JSON its type says, so a
-list never becomes an object, whoever writes the row:
-
-| The field's type | The column's `CHECK` |
-| --- | --- |
-| `JsonField<T[]>`, a list of a `@jsonField` type, a list of lists | `jsonb_typeof(col) = 'array'`, and a list's `listMin` and `listMax` as its length |
-| a map, `Generic.StringMap`, one value of a `@jsonField` type | `jsonb_typeof(col) = 'object'` |
-| `Generic.JSON`, and a `JsonField<T>` of one text or number | none: it may be anything, or the validators judge it |
-
-SQLite asks `json_type` and `json_array_length`. JSON's `null` is none of
-these kinds, so the check refuses it. An optional field without a value is
-SQL's `NULL`, which passes. A required list or map without one is stored as
-empty by the Go ORM, `[]` for a `nil` list and `{}` for a `nil` map, as the
-API sends it, and the TypeScript and Rust repositories refuse `null` as they
-refuse a missing value. A list whose `listMin` is over zero has no empty
-value to store, so the database refuses a `nil` one. In a `Generic.JSON`
-column JSON's `null` stays a value.
-
-A database that an earlier compiler made gets these checks in its next
-plan's `contract` phase
-([Defaults and checks](/superschematic/reference/migrations/#defaults-and-checks)).
 
 - The DDL and migration planner add a nullable companion `<col>_bidx TEXT`
   column and a B-tree index `idx_<table>_<col>_bidx` on Postgres and
@@ -1987,9 +2070,9 @@ result, err := db.Label.MergeInto(ctx, defect, bug)
 
 The build writes the merge from the schema: every foreign key of the
 schema that references the table, and every unique key of a referencing
-table that holds its column. The foreign keys are each to-one relation of
-a table, the table's own to itself among them; the two columns of a
-`ManyToMany`'s join table, whichever side the table is on; and the column
+table that holds its column. The foreign keys are each to-one relation and
+each `ForeignKey` of a table, the table's own to itself among them; the two
+columns of a `ManyToMany`'s join table, whichever side the table is on; and the column
 a `HasMany` of the table adds to a target that declares no relation back. So a merge reaches the relations the schema has, not
 the ones a caller remembers, and a new relation is merged from the build
 that adds it. In one transaction, the repository's own when it runs in
@@ -2012,7 +2095,8 @@ one, `mergeInto`:
    A pair of a join table that would repeat is removed.
 3. Repoints every other row that references `from` to `into`, deleted
    rows among them, stamping `updatedAt`, and `updatedBy` when a user
-   acts, where the referencing table keeps them.
+   acts, where the referencing table keeps them. A `ForeignKey` by a `value`
+   takes that of `into`.
 4. Deletes `from` as `deleteOne` does: softly on a table with
    `deletedAt`, and through the behaviors' core on a table that composes
    behaviors, whose guards may refuse it.
@@ -2028,8 +2112,16 @@ no live row (`ErrNotFound`, `NotFoundError`), and when `into` sits under
 `from` through a relation of the table to itself, referencing it or a row
 under it at any depth, which the repoint would turn on itself or into a
 cycle (`ErrMergeSelfReference`, code `self_reference`): point `into`
-elsewhere first. The walk up from `into` visits each row once, so a cycle
-the rows already hold ends it. A merge that stamps a row deleted, `from` on a
+elsewhere first. It is refused too when it would leave a row naming one with
+another value in a field that
+[both hold equal](#fields-that-both-rows-hold-equal), or when `into` has no
+value for a `ForeignKey` that holds one of `from` (`ErrMergeParted`, code
+`parted`): two photos of two albums, where a comment's photo is one of its own
+album. A merge of the two albums moves both sides together, and the constraints
+wait for its last step. On SQLite every foreign key of the transaction then
+waits until the commit, so a later statement that breaks one fails there. The
+walk up from `into` visits each row once, so a cycle the rows already hold ends
+it. A merge that stamps a row deleted, `from` on a
 soft-deletable table or a refused row of one, needs an acting user as a
 soft delete does, and fails before it writes without one
 (`ErrNoUserInContext`, `NoUserError`). Under per-record access a merge

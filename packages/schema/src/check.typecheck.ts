@@ -9,8 +9,9 @@ type Brand<T, N extends string> = T & { readonly __brand: N };
 type UUID = Brand<string, "Identity.UUID">;
 type DateTime = Brand<string, "Temporal.DateTime">;
 type Int64 = Brand<number, "Generic.Int64">;
-// @superschematic/db's Relation, known by its marker.
+// @superschematic/db's Relation and ForeignKey, known by their markers.
 type Relation<T> = T & { readonly __relation: true };
+type ForeignKey<T> = T & { readonly __foreignKey: true };
 
 enum Scope {
   Personal = "personal",
@@ -32,6 +33,7 @@ abstract class Grant {
   open: boolean;
   tags: Nullable<string[]>;
   note: Nullable<string>;
+  place: Nullable<ForeignKey<string>>;
   hidden: Nullable<Secret<Default<Scope, Scope.Personal>>>;
 }
 
@@ -48,6 +50,7 @@ const member: CheckValue<Grant["scope"]> = Scope.Team;
 const moment: CheckValue<Grant["startsAt"]> = "2026-12-25T09:00:00Z";
 const count: CheckValue<Grant["seats"]> = 3;
 const hidden: CheckValue<Grant["hidden"]> = Scope.Personal;
+const place: CheckValue<Grant["place"]> = "west";
 // @ts-expect-error a member's text is not the member
 const text: CheckValue<Grant["scope"]> = "personal";
 // @ts-expect-error a list has no one value
@@ -105,4 +108,4 @@ export function refused(): void {
   });
 }
 
-void [relation, key, unknown, noKey, member, moment, count, hidden, text, list];
+void [relation, key, unknown, noKey, member, moment, count, hidden, place, text, list];

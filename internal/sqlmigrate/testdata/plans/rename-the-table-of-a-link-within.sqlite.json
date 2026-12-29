@@ -1,0 +1,83 @@
+{
+  "dialect": "sqlite",
+  "expanded": "c9538ceeac0a8205cc814c8284c55f394efb68f9428c5e25769af229fbfb9612",
+  "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "hash": "073223f3b15eee44f640a2883f8bec2d44e31cd2dbb616b3b7bafb9568a0b81c",
+  "renames": [
+    "order_line=item"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/item",
+          "reason": "Table order_line is renamed to item: servers built from the previous version still use the old name.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" RENAME TO \"item\""
+      ],
+      "subject": "table/item",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/item",
+          "reason": "Copying item holds the database's write lock for time that grows with the table.",
+          "subject": "table/item"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/item",
+          "reason": "SQLite's ALTER TABLE cannot drop NOT NULL from sku, so the step rebuilds item: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 2,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER \"trg_order_line_moved_from_set_null\"",
+        "CREATE TABLE \"_new_item\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"moved_from\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"region\", \"moved_from\") REFERENCES \"order\" (\"region\", \"id\") ON DELETE NO ACTION,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_item\" (\"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\"\nFROM \"item\"",
+        "DROP TABLE \"item\"",
+        "ALTER TABLE \"_new_item\" RENAME TO \"item\"",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  UPDATE \"item\" SET \"moved_from\" = NULL\n    WHERE \"region\" = OLD.\"region\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "table/item",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createTrigger",
+      "phase": "contract",
+      "statements": [
+        "CREATE TRIGGER \"trg_item_moved_from_set_null\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  UPDATE \"item\" SET \"moved_from\" = NULL\n    WHERE \"region\" = OLD.\"region\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "trigger/order/trg_item_moved_from_set_null",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\""
+      ],
+      "subject": "trigger/order/trg_order_line_moved_from_set_null",
+      "transactional": true
+    }
+  ],
+  "to": "960f3010c6f764ea1dda4ea5919462288d1e07990b5506696f83aaf97320ad2c",
+  "toModel": null,
+  "version": 1
+}

@@ -1,0 +1,123 @@
+{
+  "dialect": "postgres",
+  "expanded": "000a8dbd7e87137e01466c052ea05f440644cb3777f82c536b50650bea2b6a08",
+  "from": "878d5fe3d4ee880ea45e78e8f1d9186877cc1683e5439ad9fdcbbb00caf993c9",
+  "hash": "affbb371c89adc19db74a6ed3e424197405aa403f3c8617c99c1cce4940b1882",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (length(sku) \u003c= 100) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 100) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sku",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_sku",
+          "reason": "OrderLine.sku gets a CHECK in the database: validating ck_order_line_sku fails when a row of order_line holds a value longer than 100 characters.",
+          "subject": "table/order_line/constraint/ck_order_line_sku"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_sku",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (length(sku) \u003c= 100) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 100) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_sku; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_sku; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sku",
+      "transactional": false
+    },
+    {
+      "index": 3,
+      "op": "addNotNullCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE label ADD CONSTRAINT label_color_not_null_check CHECK (color IS NOT NULL) NOT VALID"
+      ],
+      "subject": "table/label/column/color",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/label/column/color",
+          "reason": "Label.color becomes required: the step fails when label has a row where color is null.",
+          "subject": "table/label/column/color"
+        }
+      ],
+      "index": 4,
+      "op": "validateNotNullCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE label VALIDATE CONSTRAINT label_color_not_null_check"
+      ],
+      "subject": "table/label/column/color",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "setNotNull",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE label ALTER COLUMN color SET NOT NULL",
+        "ALTER TABLE label DROP CONSTRAINT label_color_not_null_check"
+      ],
+      "subject": "table/label/column/color",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "dropForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "dropUnique",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT order_region_id_key"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/moved_from",
+          "reason": "Dropping order_line.moved_from deletes the values of OrderLine.movedFrom.",
+          "subject": "table/order_line/column/moved_from"
+        }
+      ],
+      "index": 8,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP COLUMN moved_from"
+      ],
+      "subject": "table/order_line/column/moved_from",
+      "transactional": true
+    }
+  ],
+  "to": "352fcfb65393a8e43eff8dbc61f25de881242cf912e1fd6619bb84672c22cc9b",
+  "toModel": null,
+  "version": 1
+}

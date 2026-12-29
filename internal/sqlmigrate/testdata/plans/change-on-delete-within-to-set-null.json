@@ -1,0 +1,33 @@
+{
+  "dialect": "postgres",
+  "expanded": "38e6c2b33febc5fd776d12b4880d6cee3a371250399fdc0eb856d347d9cdd99e",
+  "from": "38e6c2b33febc5fd776d12b4880d6cee3a371250399fdc0eb856d347d9cdd99e",
+  "hash": "48bd170c007e15d9731e34d71c4c743e37e300736281944cafca5041c8b9728a",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from",
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_moved_from FOREIGN KEY (region, moved_from) REFERENCES \"order\" (region, id) ON DELETE SET NULL (moved_from) DEFERRABLE INITIALLY IMMEDIATE NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    }
+  ],
+  "to": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "toModel": null,
+  "version": 1
+}

@@ -215,7 +215,7 @@ func BuildManifest(schema *ir.Schema, cfg Config) Manifest {
 				continue
 			}
 			colName := toSnakeCase(field.Name)
-			if field.Relation != nil && !strings.HasSuffix(colName, "_id") {
+			if field.IsRelation() && !strings.HasSuffix(colName, "_id") {
 				colName += "_id"
 			}
 			colType, scalarRef := mapIRTypeToLakeColumn(field)

@@ -129,6 +129,9 @@ var modelFixtures = []string{
 	// Postgres alone.
 	filepath.Join(sqlgenFixtures, "fixture-index-keys-db"),
 	filepath.Join(sqlgenFixtures, "fixture-json-kinds-db"),
+	// Plain IDs that a foreign key holds, and links that hold pairs of fields
+	// equal on both rows.
+	filepath.Join(sqlgenFixtures, "fixture-links-db"),
 	filepath.Join(sqlgenFixtures, "fixture-index-include-db"),
 	// Rows a table holds from its first migration on (#625).
 	filepath.Join(sqlgenFixtures, "fixture-seed-rows-db"),

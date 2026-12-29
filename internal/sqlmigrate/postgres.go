@@ -428,6 +428,9 @@ func foreignKeySQL(table string, fk *ForeignKey, notValid bool) string {
 	if fk.OnDelete == "SET NULL" && len(fk.SetNullColumns) > 0 {
 		s += " (" + quoteList(fk.SetNullColumns) + ")"
 	}
+	if fk.Deferrable {
+		s += " DEFERRABLE INITIALLY IMMEDIATE"
+	}
 	if notValid {
 		s += " NOT VALID"
 	}

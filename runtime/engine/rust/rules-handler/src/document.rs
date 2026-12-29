@@ -83,10 +83,12 @@ pub enum OnDelete {
     Restrict,
 }
 
-/// A to-one relation an own field holds the key of.
+/// A to-one relation an own field holds the key of, or what a plain ID that a
+/// foreign key holds (`ForeignKey`) names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relation {
-    /// The relation's name, the field the document declares (`project`).
+    /// The relation's name, the field the document declares (`project`). A
+    /// plain ID's is the field's own, and no path goes through it.
     pub name: String,
     /// The type it points at.
     pub target: String,
@@ -96,7 +98,8 @@ pub struct Relation {
 /// One own field of a type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// The member a row holds it under: a relation's `<name>Id`.
+    /// The member a row holds it under: a relation's `<name>Id`, a plain ID's
+    /// own name.
     pub name: String,
     /// Its IR type's name; a relation's is its target's key's, which the
     /// handler sets once it reads the target.
@@ -125,6 +128,14 @@ pub struct Field {
 }
 
 impl Field {
+    /// Whether the field is a plain ID that a foreign key holds (`ForeignKey`):
+    /// one with a relation whose member is the field itself.
+    pub fn is_foreign_key(&self) -> bool {
+        self.relation
+            .as_ref()
+            .is_some_and(|relation| relation.name == self.name)
+    }
+
     /// The members of its enum that a value of the field may be, by their wire
     /// values; none for a field of another kind.
     pub fn members(&self) -> &[String] {
@@ -236,13 +247,13 @@ impl Model {
         self.fields.iter().find(|field| field.name == name)
     }
 
-    /// An own field by its relation's name.
+    /// An own field by its relation's name: none for a plain ID.
     pub fn relation(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|field| {
             field
                 .relation
                 .as_ref()
-                .is_some_and(|relation| relation.name == name)
+                .is_some_and(|relation| relation.name == name && !field.is_foreign_key())
         })
     }
 
@@ -274,7 +285,8 @@ impl Model {
         };
         let unrestored = self.use_on_type("Revisions").map(|_| self.unrestored());
         for field in &self.fields {
-            let mut entry = match &field.relation {
+            let relation = field.relation.as_ref();
+            let mut entry = match relation.filter(|_| !field.is_foreign_key()) {
                 Some(relation) => FieldSpec::relation(
                     &field.name,
                     &field.type_name,
@@ -696,6 +708,46 @@ fn read_field(
             ));
             return None;
         }
+        // A relation on a field of another type than its target's is a plain
+        // ID that a foreign key holds.
+        let plain = !type_name.is_empty() && type_name != target;
+        // The rules' core finds the row a link names by its key alone, and
+        // compares no fields of two rows, so a link that says more is refused:
+        // a row that broke it would be saved without a word.
+        for (member, what) in [
+            (
+                "value",
+                "a ForeignKey by another field than the key (value)",
+            ),
+            (
+                "within",
+                "a link that holds fields equal on both rows (within)",
+            ),
+        ] {
+            let said = match relation.get(member) {
+                Some(Value::String(value)) => !value.is_empty(),
+                Some(Value::Object(pairs)) => !pairs.is_empty(),
+                _ => false,
+            };
+            if said {
+                issues.push(SchemaIssue::new(
+                    format!("{path}/relation/{member}"),
+                    format!("{what} is not served in development and runtime mode yet: a table with one needs the build's own database and server"),
+                ));
+            }
+        }
+        if plain
+            && relation
+                .get("onDelete")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .is_empty()
+        {
+            issues.push(SchemaIssue::new(
+                format!("{path}/relation/onDelete"),
+                format!("a ForeignKey says what a delete of its {target} does: write onDelete"),
+            ));
+        }
         if list {
             issues.push(SchemaIssue::new(
                 format!("{path}/typeRef"),
@@ -731,11 +783,20 @@ fn read_field(
         let member = relation
             .get("field")
             .and_then(Value::as_str)
-            .filter(|member| !member.is_empty())
-            .map_or_else(|| format!("{field_name}Id"), str::to_owned);
+            .filter(|member| !member.is_empty() && !plain)
+            .map_or_else(
+                || {
+                    if plain {
+                        field_name.to_owned()
+                    } else {
+                        format!("{field_name}Id")
+                    }
+                },
+                str::to_owned,
+            );
         return Some(Read::Field(Box::new(Field {
             name: member,
-            type_name: "Identity.UUID".to_owned(),
+            type_name: if plain { type_name } else { "Identity.UUID" }.to_owned(),
             kind: Kind::Uuid,
             list: false,
             required: flag("required"),
@@ -1511,8 +1572,16 @@ mod tests {
         let lower = json!({"fields": ["title"], "expression": "lower(title)", "desc": true});
         let length = json!({"fields": ["title"], "expression": "length(title)"});
         for (keys, fields, expression) in [
-            (json!(["account", "-title"]), vec!["account", "title"], false),
-            (json!(["account", lower, length]), vec!["account", "title"], true),
+            (
+                json!(["account", "-title"]),
+                vec!["account", "title"],
+                false,
+            ),
+            (
+                json!(["account", lower, length]),
+                vec!["account", "title"],
+                true,
+            ),
         ] {
             let model = read(&document(keys), &declarations()).expect("the document reads");
             let want = Unique {
@@ -1551,6 +1620,64 @@ mod tests {
                 refusal.message
             );
         }
+    }
+
+    /// A relation on a field of another type than its target's is a plain ID
+    /// that a foreign key holds: the member is the field itself, which no path
+    /// goes through. A link that says more than the core can hold is refused.
+    #[test]
+    fn a_plain_id_that_a_foreign_key_holds_keeps_its_name_and_type() {
+        let document = |relation: Value| {
+            json!({
+                "name": "Order",
+                "fields": [
+                    {"name": "customer", "typeRef": {"name": "Customer"}, "relation": {"type": "Customer"}},
+                    {"name": "createdBy", "typeRef": {"name": "Identity.UserID"}, "required": true, "relation": relation}
+                ]
+            })
+        };
+        let link = json!({"type": "User", "onDelete": "NO ACTION"});
+        let model = read(&document(link), &declarations()).expect("the document reads");
+        let names: Vec<&str> = model
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, ["customerId", "createdBy"]);
+        let field = model.field("createdBy").expect("the plain ID");
+        assert!(field.is_foreign_key() && field.required);
+        assert_eq!(field.type_name, "Identity.UserID");
+        let relation = field.relation.as_ref().expect("what it names");
+        assert_eq!(
+            (relation.target.as_str(), relation.on_delete),
+            ("User", OnDelete::Restrict)
+        );
+        assert!(model.relation("createdBy").is_none());
+        assert!(model.spec().relation("createdBy").is_none());
+        assert!(model
+            .relation("customer")
+            .is_some_and(|field| !field.is_foreign_key()));
+
+        for (relation, says) in [
+            (
+                json!({"type": "User"}),
+                "a ForeignKey says what a delete of its User does: write onDelete",
+            ),
+            (
+                json!({"type": "User", "onDelete": "CASCADE", "value": "email"}),
+                "a ForeignKey by another field than the key (value) is not served",
+            ),
+            (
+                json!({"type": "User", "onDelete": "CASCADE", "within": {"customer": "customer"}}),
+                "a link that holds fields equal on both rows (within) is not served",
+            ),
+        ] {
+            let refusal = read(&document(relation), &declarations()).expect_err("refused");
+            assert_eq!(refusal.code, Code::InvalidSchema);
+            assert!(refusal.message.contains(says), "{}", refusal.message);
+        }
+        let empty = json!({"type": "User", "onDelete": "CASCADE", "value": "", "within": {}});
+        read(&document(empty), &declarations()).expect("says no more than its target");
     }
 
     #[test]

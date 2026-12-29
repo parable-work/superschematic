@@ -272,6 +272,9 @@ func checkBlockAttr(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, fail fun
 	case fd.HasMany || fd.ManyToMany:
 		fail("%s is a relation to many rows, and an attribute holds one key; use Relation<%s>, one block for each row, or a list of keys", attr, fd.TypeRef.Name)
 		return
+	case fd.IsForeignKey():
+		fail("%s is a ForeignKey, and a block has no foreign key: the document keeps the reference when the row goes; use Relation<%s>", attr, fd.Relation.Type)
+		return
 	case fd.Relation != nil:
 		checkBlockRef(schema, fd, attr, fail)
 		return

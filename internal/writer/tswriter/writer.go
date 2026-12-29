@@ -191,7 +191,7 @@ var symbolPackages = map[string]string{
 	"projection": "@superschematic/db", "join": "@superschematic/db", "query": "@superschematic/db", "column": "@superschematic/db", "table": "@superschematic/db",
 	"versionGraph": "@superschematic/db", "graphMember": "@superschematic/db", "conflictUnit": "@superschematic/db",
 	"AutoGenerate": "@superschematic/db", "HasMany": "@superschematic/db", "JsonField": "@superschematic/db",
-	"ManyToMany": "@superschematic/db", "Relation": "@superschematic/db",
+	"ManyToMany": "@superschematic/db", "Relation": "@superschematic/db", "ForeignKey": "@superschematic/db",
 	"User": "@superschematic/db", "UserRole": "@superschematic/db", "Mergeable": "@superschematic/db", "IdempotencyKeys": "@superschematic/db",
 	// @superschematic/api
 	"Authenticated": "@superschematic/api", "Encrypted": "@superschematic/api",

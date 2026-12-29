@@ -62,7 +62,7 @@ func ownerField(td *ir.TypeDef) string {
 	}
 	owner := td.Audience.Owner
 	for _, fd := range td.Fields {
-		if fd != nil && fd.Relation != nil && fd.Name == owner {
+		if fd != nil && fd.IsRelation() && fd.Name == owner {
 			return owner + "Id"
 		}
 	}

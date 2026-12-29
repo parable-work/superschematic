@@ -400,6 +400,9 @@ type ormTable struct {
 	StateMachines []string       `json:"stateMachines,omitempty"`
 	Fences        []ormFence     `json:"fences,omitempty"`
 	Checks        []ormRowCheck  `json:"checks,omitempty"`
+	// Linked are the members that a link of another row holds the value of
+	// (sqlutil.LinkedMembers).
+	Linked []string `json:"linked,omitempty"`
 	// TableOrder is the order a person sets the rows of a table that
 	// composes Ordered in (#1316, sqlutil.TableModel.TableOrder), in the
 	// definition's dialect: the terms a find_page that names no sort
@@ -485,10 +488,21 @@ type ormSeat struct {
 // dialect, each statement that takes the acting user saying how its column
 // holds one.
 type ormMerge struct {
-	Lock         string         `json:"lock"`
-	HistoryActor bool           `json:"historyActor,omitempty"`
-	RequiresUser bool           `json:"requiresUser,omitempty"`
-	Steps        []ormMergeStep `json:"steps"`
+	Lock         string `json:"lock"`
+	HistoryActor bool   `json:"historyActor,omitempty"`
+	RequiresUser bool   `json:"requiresUser,omitempty"`
+	// Parts, Defer and Settle are the plan's, the runtime's orm::MergePart
+	// among them.
+	Parts  []ormMergePart `json:"parts,omitempty"`
+	Defer  string         `json:"defer,omitempty"`
+	Settle string         `json:"settle,omitempty"`
+	Steps  []ormMergeStep `json:"steps"`
+}
+
+// ormMergePart is sqlutil.MergePart as the runtime reads it.
+type ormMergePart struct {
+	Parted string `json:"parted"`
+	Why    string `json:"why"`
 }
 
 type ormMergeStep struct {
@@ -539,7 +553,10 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel) *ormMerge 
 		}
 		return out
 	}
-	out := &ormMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser, Steps: []ormMergeStep{}}
+	out := &ormMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser, Defer: plan.Defer, Settle: plan.Settle, Steps: []ormMergeStep{}}
+	for _, part := range plan.Parts {
+		out.Parts = append(out.Parts, ormMergePart{Parted: part.Parted, Why: part.Why})
+	}
 	for _, step := range plan.Steps {
 		s := ormMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Repoint: statement(step.Source, step.Repoint)}
 		if step.Reach != nil {
@@ -727,9 +744,13 @@ type ormColumn struct {
 	BlindIndexQualified string          `json:"blindIndexQualified,omitempty"`
 	Audit               string          `json:"audit,omitempty"`
 	Relation            string          `json:"relation,omitempty"`
-	Default             json.RawMessage `json:"default,omitempty"`
-	Filter              []string        `json:"filter,omitempty"`
-	Sortable            bool            `json:"sortable,omitempty"`
+	// Link is the foreign key of a plain ID, and of a relation that holds
+	// fields equal on both rows, the runtime's orm::ColumnLink; nil for any
+	// other.
+	Link     *sqlutil.LinkMembers `json:"link,omitempty"`
+	Default  json.RawMessage      `json:"default,omitempty"`
+	Filter   []string             `json:"filter,omitempty"`
+	Sortable bool                 `json:"sortable,omitempty"`
 }
 
 type ormUniqueKey struct {
@@ -1005,6 +1026,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		for _, check := range t.Checks {
 			table.Checks = append(table.Checks, ormRowCheck(check))
 		}
+		table.Linked = sqlutil.LinkedMembers(tables, t)
 		var behaviors *ormBehaviors
 		// The owned fields a behavior narrows to an enum (a Workflow's
 		// state, a Reconcile's observed state, a Pool member's
@@ -1108,6 +1130,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			if err != nil {
 				return nil, fmt.Errorf("rustgen: table %s: %w", t.Type, err)
 			}
+			column.Link = sqlutil.LinkMembersOf(tables, t, &c)
 			if c.Def != nil && c.Def.Owned() && !c.IsArray() {
 				if stateEnum := stateFields[c.Field]; stateEnum != "" {
 					member.Type = stateEnum

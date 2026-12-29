@@ -568,6 +568,16 @@ var parityInputs = []struct{ name, registry, input string }{
 	// A part of an enum, which a field's validateIn lists.
 	{"a part of an enum", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": ["Placed", "Shipped"]}]}`},
 	{"a part of an enum without a member", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": []}]}`},
+	// What a link says beyond its target: a plain ID holds another field than
+	// the key, and pairs of fields hold the same value on both rows.
+	{"a plain ID that a foreign key holds", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "problem", "typeRef": {"name": "String"}, "required": true},
+		{"name": "author", "typeRef": {"name": "String"}, "relation": {"within": {"problem": "problem", "area": "region"}, "value": "email", "type": "User", "onDelete": "SET NULL"}}]}`},
+	{"a relation with pairs of fields named like other things", "core", `{"name": "Reaction", "role": "DBTable", "fields": [
+		{"name": "message", "typeRef": {"name": "Message"}, "required": true, "relation": {"type": "Message", "within": {"documents": "extensions", "constructor": "types", "extensions": "kind"}}}]}`},
+	{"zero values of a link", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "value": "", "field": "", "within": {}}}]}`},
+	{"a pair with a number", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "within": {"problem": 1}}}]}`},
+	{"pairs as a list", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "within": ["problem"]}}]}`},
+	{"a link with another word", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "onUpdate": "CASCADE"}}]}`},
 	{"a part of an enum with a member twice", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": ["Placed", "Placed"]}]}`},
 }
 

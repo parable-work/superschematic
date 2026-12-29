@@ -41,7 +41,7 @@ import (
 	"math"
 {{- end }}
 	"reflect"
-{{- if .HasNearest }}
+{{- if or .HasNearest .HasLinkPairs }}
 	"slices"
 {{- end }}
 	"strconv"
@@ -284,7 +284,12 @@ func (db *SQLiteDatabase) withinCommitting(ctx context.Context, commit *txCommit
 	}
 	started := time.Now()
 	if err := tx.Commit(); err != nil {
+		{{- if .HasLinkPairs }}
+		// A merge has the foreign keys wait until here (MergeInto).
+		return fmt.Errorf("failed to commit transaction: %w", sqliteFailure(err))
+		{{- else }}
 		return fmt.Errorf("failed to commit transaction: %w", err)
+		{{- end }}
 	}
 	if commit != nil {
 		commit.duration = time.Since(started)
@@ -532,6 +537,11 @@ type sqliteColumn struct {
 	// references is the table a to-one relation's column points at, and
 	// probe the read of whether a row of it holds a key.
 	references, probe string
+{{- if .HasLinkPairs }}
+	// pairs are the columns of the fields that the link holds equal on both
+	// rows (within), whose values probe takes after the key.
+	pairs []string
+{{- end }}
 {{- if .HasTenancy }}
 	refTenantScoped bool
 {{- end }}
@@ -1624,7 +1634,7 @@ func (t *sqliteTable) insert(ctx context.Context, q sqliteQuerier, record sqlite
 	}
 	written, err := t.one(ctx, q, fmt.Sprintf(t.st.insert, strings.Join(columns, ", "), strings.Join(placeholders, ", "), t.st.columns), values...)
 	if err != nil {
-		return nil, t.reference(ctx, q, err, columns, values)
+		return nil, t.reference(ctx, q, err, columns, values{{ if .HasLinkPairs }}, nil{{ end }})
 	}
 	return written, nil
 }
@@ -1689,7 +1699,7 @@ func (t *sqliteTable) insertMany(ctx context.Context, q sqliteQuerier, records [
 		written, err := t.query(ctx, q, query, args...)
 		if err != nil {
 			for i := start; i < end; i++ {
-				err = t.reference(ctx, q, err, rows[i].columns, rows[i].values)
+				err = t.reference(ctx, q, err, rows[i].columns, rows[i].values{{ if .HasLinkPairs }}, nil{{ end }})
 				var refused *pgconn.PgError
 				if !errors.As(err, &refused) || refused.Detail != "" {
 					break
@@ -1955,7 +1965,7 @@ func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets
 	}
 	if err != nil {
 		columns, values := sqliteAssigned(sets, args)
-		return nil, t.reference(ctx, q, err, columns, values)
+		return nil, t.reference(ctx, q, err, columns, values{{ if .HasLinkPairs }}, key{{ end }})
 	}
 	return record, nil
 }
@@ -2025,7 +2035,7 @@ func (t *sqliteTable) updateFenced(ctx context.Context, q sqliteQuerier, key any
 	}
 	if err != nil {
 		columns, values := sqliteAssigned(sets, args)
-		return nil, t.reference(ctx, q, err, columns, values)
+		return nil, t.reference(ctx, q, err, columns, values{{ if .HasLinkPairs }}, key{{ end }})
 	}
 	return record, nil
 }
@@ -2248,7 +2258,7 @@ func (t *sqliteTable) upsert(ctx context.Context, q sqliteQuerier, record sqlite
 	query := fmt.Sprintf(t.st.upsert, strings.Join(columns, ", "), "("+strings.Join(placeholders, ", ")+")", key.conflict, strings.Join(renumbered, ", "), upsertWhere(live, compare, renext, onlyIfChanged || assigned == 0))
 	records, err := t.query(ctx, q, query, args...)
 	if err != nil {
-		return nil, t.reference(ctx, q, err, columns, values)
+		return nil, t.reference(ctx, q, err, columns, values{{ if .HasLinkPairs }}, nil{{ end }})
 	}
 	switch {
 	case len(records) > 0 && held == nil:
@@ -2470,7 +2480,7 @@ func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records [
 			written, err := t.query(ctx, q, query, args...)
 			if err != nil {
 				for _, i := range members {
-					err = t.reference(ctx, q, err, rows[i].columns, rows[i].values)
+					err = t.reference(ctx, q, err, rows[i].columns, rows[i].values{{ if .HasLinkPairs }}, nil{{ end }})
 					var refused *pgconn.PgError
 					if !errors.As(err, &refused) || refused.Detail != "" {
 						break
@@ -2753,7 +2763,7 @@ func sqliteConstraint(err error) *pgconn.PgError {
 // column whose value no row of its target holds, among the values of the
 // columns the write set: SQLite's refusal names none, and Postgres's names
 // it in its detail and in its constraint, fk_<table>_<column>.
-func (t *sqliteTable) reference(ctx context.Context, q sqliteQuerier, err error, columns []string, values []any) error {
+func (t *sqliteTable) reference(ctx context.Context, q sqliteQuerier, err error, columns []string, values []any{{ if .HasLinkPairs }}, key any{{ end }}) error {
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) || refused.Code != "23503" || refused.Detail != "" {
 		return err
@@ -2763,6 +2773,17 @@ func (t *sqliteTable) reference(ctx context.Context, q sqliteQuerier, err error,
 		if c.probe == "" {
 			continue
 		}
+{{- if .HasLinkPairs }}
+		if len(c.pairs) > 0 {
+			if value, broken := t.parted(ctx, q, c, columns, values, key); broken {
+				refused.Detail = fmt.Sprintf("Key (%s)=(%v) is not present in table %q.", c.name, value, c.references)
+				refused.ConstraintName = "fk_" + strings.Trim(t.quoted, `"`) + "_" + c.name
+				refused.ColumnName = c.name
+				return err
+			}
+			continue
+		}
+{{- end }}
 		for j, column := range columns {
 			if column != c.quoted && column != c.name || values[j] == nil {
 				continue
@@ -2795,6 +2816,72 @@ func (t *sqliteTable) reference(ctx context.Context, q sqliteQuerier, err error,
 	}
 	return err
 }
+
+{{- if .HasLinkPairs }}
+
+// parted reads, for a write that set c or a field its link shares with the row
+// it names (within), whether that row is there with the same fields, and what
+// c holds. A field that the write left alone is read from the row under key;
+// key is nil for a new row, whose field then has a default that the database
+// fills in, and the link is what the write is refused for.
+func (t *sqliteTable) parted(ctx context.Context, q sqliteQuerier, c *sqliteColumn, columns []string, values []any, key any) (any, bool) {
+	names := append([]string{c.quoted}, c.pairs...)
+	args := make([]any, len(names))
+	written, missing := false, false
+	for i, name := range names {
+		at := slices.IndexFunc(columns, func(column string) bool { return strings.Trim(column, `"`) == strings.Trim(name, `"`) })
+		if at < 0 {
+			missing = true
+			continue
+		}
+		args[i], written = values[at], true
+	}
+	if !written {
+		return nil, false
+	}
+	if missing && key == nil {
+		return args[0], args[0] != nil
+	}
+	if missing {
+		row, err := q.QueryContext(ctx, "SELECT "+strings.Join(names, ", ")+" FROM "+t.quoted+" WHERE "+t.columns[t.key].quoted+" = ?1", key)
+		if err != nil {
+			return nil, false
+		}
+		held, targets := make([]any, len(names)), make([]any, len(names))
+		for i := range held {
+			targets[i] = &held[i]
+		}
+		found := row.Next() && row.Scan(targets...) == nil
+		_ = row.Close()
+		if !found {
+			return nil, false
+		}
+		for i, name := range names {
+			if !slices.ContainsFunc(columns, func(column string) bool { return strings.Trim(column, `"`) == strings.Trim(name, `"`) }) {
+				args[i] = held[i]
+			}
+		}
+	}
+	if args[0] == nil {
+		return nil, false
+	}
+{{- if .HasTenancy }}
+	if c.refTenantScoped {
+		tc, ok := tenancy.FromContext(ctx)
+		if !ok {
+			return nil, false
+		}
+		args = append(args, tc.TenantID())
+	}
+{{- end }}
+	rows, err := q.QueryContext(ctx, c.probe, args...)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	return args[0], !rows.Next()
+}
+{{- end }}
 
 // assigned are the columns sets assign a parameter of args, and the
 // values they assign.

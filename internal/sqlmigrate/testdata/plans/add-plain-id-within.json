@@ -1,0 +1,64 @@
+{
+  "dialect": "postgres",
+  "from": "098ee7bfd14491eb9eafaef4f265ccc25250fbc43937cede11a1d4b4760ab182",
+  "hash": "39bb3fc96950128a24fb254f6132f6cdc29eafff90bd2d95f8b1b28abdf39530",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN moved_from UUID"
+      ],
+      "subject": "table/order_line/column/moved_from",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "buildUniqueIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS order_region_id_key"
+      ],
+      "statements": [
+        "CREATE UNIQUE INDEX CONCURRENTLY order_region_id_key ON \"order\" USING BTREE (region, id)"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": false
+    },
+    {
+      "index": 3,
+      "op": "addUnique",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" ADD CONSTRAINT order_region_id_key UNIQUE USING INDEX order_region_id_key"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addForeignKey",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_moved_from FOREIGN KEY (region, moved_from) REFERENCES \"order\" (region, id) ON DELETE SET NULL (moved_from) DEFERRABLE INITIALLY IMMEDIATE NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "validateForeignKey",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    }
+  ],
+  "to": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "toModel": null,
+  "version": 1
+}

@@ -80,6 +80,12 @@ type tableRebuild struct {
 	// keeps, by table, which a dialect whose drop of a table drops its
 	// triggers creates again (D80).
 	triggers map[string][]*Trigger
+	// outside are the triggers of tables the step does not copy that name one
+	// it does, as they stand when the step runs, and outsideAfter those of
+	// them that the phase keeps, as it leaves them. A dialect that cannot give
+	// a copy the table's name while a trigger names the table takes them down
+	// for the step.
+	outside, outsideAfter []*Trigger
 	// dropRawSQL are the dependent raw SQL pieces whose Down statements must
 	// run before dropping and renaming the rebuilt tables, in reverse run
 	// order (D83).

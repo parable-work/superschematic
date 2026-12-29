@@ -541,6 +541,7 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 			RefColumns:     append([]string(nil), fk.AllRefColumns()...),
 			OnDelete:       onDelete,
 			SetNullColumns: append([]string(nil), fk.SetNullColumns...),
+			Deferrable:     fk.Deferrable,
 		})
 	}
 	for _, idx := range t.Indexes {

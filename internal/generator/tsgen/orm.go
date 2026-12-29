@@ -3,6 +3,7 @@ package tsgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -245,6 +246,9 @@ type ORMTable struct {
 	// Checks are the table's @check declarations, as a route answers the
 	// database's refusal of a row one does not allow.
 	Checks []sqlutil.CheckModel
+	// Linked are the members that a link of another row holds the value of
+	// (sqlutil.LinkedMembers).
+	Linked []string
 	// Search is the search column, qualified, of a table with search
 	// fields, or of a view's source with them; empty otherwise. On a view,
 	// SearchProbe is the condition the words' conditions sit in, the
@@ -472,6 +476,9 @@ type ORMColumn struct {
 	Given    bool
 	Audit    string
 	Relation string
+	// Link is the foreign key of a plain ID, and of a relation that holds
+	// fields equal on both rows (sqlutil.LinkMembersOf); nil for any other.
+	Link *sqlutil.LinkMembers
 	// JSONKind is the one kind of JSON value a JSON column holds, "array" or
 	// "object", and "" for any (sqlutil.JSONKindOf).
 	JSONKind string
@@ -568,7 +575,10 @@ type ORMMerge struct {
 	Lock         string
 	HistoryActor bool
 	RequiresUser bool
-	Steps        []ORMMergeStep
+	// Parts, Defer and Settle are the plan's (sqlutil.MergePlan).
+	Parts         []sqlutil.MergePart
+	Defer, Settle string
+	Steps         []ORMMergeStep
 }
 
 // ORMMergeStep is one relation that references a Mergeable table.
@@ -625,7 +635,7 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []ORMTable) *ORMMerge {
 		}
 		return out
 	}
-	out := &ORMMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser}
+	out := &ORMMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser, Parts: plan.Parts, Defer: plan.Defer, Settle: plan.Settle}
 	for _, step := range plan.Steps {
 		s := ORMMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Repoint: statement(step.Source, step.Repoint), Reach: step.Reach}
 		for _, before := range step.Before {
@@ -750,6 +760,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			History:      sqlutil.HistoryModelOf(t, schema.Types[t.Type]),
 			Fences:       t.Fences,
 			Checks:       t.Checks,
+			Linked:       sqlutil.LinkedMembers(tables, t),
 			Audience:     t.Audience,
 			Access:       t.Access,
 			TenantScoped: t.TenantScoped,
@@ -867,6 +878,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			if err != nil {
 				return nil, fmt.Errorf("tsgen: table %s: %w", t.Type, err)
 			}
+			column.Link = sqlutil.LinkMembersOf(tables, t, &c)
 			// An owned field's type is its declaration's, which its use's
 			// config may narrow: a state machine's states.
 			if rules != nil && column.Owned {
@@ -1729,6 +1741,9 @@ func (c ORMColumn) Flags() string {
 	if c.Relation != "" {
 		b.WriteString(", relation: " + jsonQuote(c.Relation))
 	}
+	if c.Link != nil {
+		b.WriteString(", link: " + linkLiteral(c.Link))
+	}
 	if c.Default != "" {
 		b.WriteString(", default: " + c.Default)
 	}
@@ -1750,6 +1765,26 @@ func (c ORMColumn) Flags() string {
 		b.WriteString(", compare: " + jsonQuote(c.Compare))
 	}
 	return b.String()
+}
+
+// linkLiteral is a column's link as orm.ts writes it, the runtime's
+// ColumnLink.
+func linkLiteral(link *sqlutil.LinkMembers) string {
+	out := "{ type: " + jsonQuote(link.Type)
+	if link.Value != "" {
+		out += ", value: " + jsonQuote(link.Value)
+	}
+	if len(link.Within) > 0 {
+		pairs := make([]string, 0, len(link.Within))
+		for _, mine := range slices.Sorted(maps.Keys(link.Within)) {
+			pairs = append(pairs, mine+": "+jsonQuote(link.Within[mine]))
+		}
+		out += ", within: { " + strings.Join(pairs, ", ") + " }"
+	}
+	if link.Constraint != "" {
+		out += ", constraint: " + jsonQuote(link.Constraint)
+	}
+	return out + " }"
 }
 
 // Definition is the key as orm.ts writes it in its table's uniqueKeys:

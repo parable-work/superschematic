@@ -216,7 +216,7 @@ func (g *graph) rootField(member *ir.TypeDef) string {
 }
 
 func (g *graph) relatesToRoot(fd *ir.FieldDef) bool {
-	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField {
+	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.IsForeignKey() {
 		return false
 	}
 	if fd.Relation != nil && fd.Relation.Type != "" {
@@ -244,7 +244,7 @@ func ReleasedContent(fd *ir.FieldDef, root string) bool {
 		return false
 	}
 	if !fd.TypeRef.IsArray && !fd.TypeRef.IsMap && !fd.JsonField {
-		if fd.Relation != nil && fd.Relation.Type != "" {
+		if fd.IsRelation() && fd.Relation.Type != "" {
 			return fd.Relation.Type != root
 		}
 		return fd.TypeRef.Name != root
@@ -293,6 +293,9 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 	sequence := scalarField("sequence", int64Scalar, true)
 	sequence.Comment = "That commit's sequence: the published version whose release last wrote the row."
 	fields = append(fields, commit, sequence)
+	for _, fd := range fields {
+		keepPairs(fd, func(name string) bool { return name == rootField || content[name] })
+	}
 
 	indexes := []ir.IndexDef{releasedIndex(rootField)}
 	for _, idx := range member.Indexes {
@@ -319,6 +322,25 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 		released.SQLName = sqlutil.ReleasedTableName(member)
 	}
 	g.addType(released)
+}
+
+// keepPairs leaves a link the pairs of fields (within) whose own field a
+// released table has too: it has none that a commit leaves out.
+func keepPairs(fd *ir.FieldDef, has func(name string) bool) {
+	if fd.Relation == nil || fd.Relation.Within == nil {
+		return
+	}
+	link := *fd.Relation
+	link.Within = nil
+	for _, mine := range fd.Relation.Partners() {
+		if has(mine) {
+			if link.Within == nil {
+				link.Within = map[string]string{}
+			}
+			link.Within[mine] = fd.Relation.Within[mine]
+		}
+	}
+	fd.Relation = &link
 }
 
 // addEnums adds <Name>EntityKind, one value per member type, and

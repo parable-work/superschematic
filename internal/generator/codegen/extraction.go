@@ -308,7 +308,7 @@ func ExtractFieldInfo(field *ir.FieldDef, scalarMap ScalarMap, schema *ir.Schema
 		}
 	}
 
-	if field.Relation != nil || field.HasMany || field.ManyToMany {
+	if field.IsRelation() || field.HasMany || field.ManyToMany {
 		fieldInfo.IsRelation = true
 	}
 

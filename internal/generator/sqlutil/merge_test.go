@@ -487,3 +487,68 @@ func TestMergePlanOfRowReferences(t *testing.T) {
 		t.Errorf("SQLite outgoing repoint = %q, want empty", sOutgoing.Repoint.SQL)
 	}
 }
+
+// TestMergePlanOfPairs: a merge refuses first where it would leave a row
+// naming one with another value in a field that both hold equal (within), and
+// where the row that stays has no value for a link by one. Where both sides of
+// a pair move, the constraints wait for the last statement.
+func TestMergePlanOfPairs(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-links-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := func(plan *MergePlan) (out []string) {
+		for _, part := range plan.Parts {
+			out = append(out, part.Source+"."+part.Field+": "+part.Why)
+		}
+		return out
+	}
+	plans := func(name string) (postgres, sqlite *MergePlan) {
+		t.Helper()
+		tables, err := TablesOf(schema, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if postgres, err = MergePlanOf(schema, tables, name); err != nil {
+			t.Fatal(err)
+		}
+		if sqlite, err = SQLiteMergePlanOf(schema, tables, name); err != nil {
+			t.Fatal(err)
+		}
+		return postgres, sqlite
+	}
+	const constraints = "SET CONSTRAINTS fk_comment_photo_id, fk_comment_reply_to, fk_photo_original_id"
+	for _, tc := range []struct {
+		name          string
+		parts         []string
+		defer_, after string
+	}{
+		{name: "Member", parts: []string{"Comment.reviewer: Comment.reviewer names it by its email, and the row that stays has none"}},
+		{name: "Photo", parts: []string{
+			"Comment.photo: Comment.photo names it within album, where the row that stays holds another value",
+			"Photo.original: Photo.original names it within album, where the row that stays holds another value",
+		}},
+		{name: "Album", defer_: constraints + " DEFERRED", after: constraints + " IMMEDIATE"},
+	} {
+		postgres, sqlite := plans(tc.name)
+		if got := why(postgres); !slices.Equal(got, tc.parts) || !slices.Equal(got, why(sqlite)) {
+			t.Errorf("a merge of %s parts\n%q\n%q on SQLite\nwant\n%q", tc.name, got, why(sqlite), tc.parts)
+		}
+		if postgres.Defer != tc.defer_ || postgres.Settle != tc.after {
+			t.Errorf("a merge of %s has the constraints wait by %q and %q, want %q and %q", tc.name, postgres.Defer, postgres.Settle, tc.defer_, tc.after)
+		}
+		if waits := tc.defer_ != ""; (sqlite.Defer == "PRAGMA defer_foreign_keys = ON") != waits || sqlite.Settle != "" {
+			t.Errorf("a merge of %s on SQLite has the constraints wait by %q and %q", tc.name, sqlite.Defer, sqlite.Settle)
+		}
+	}
+
+	// A comment holds its album as a value that no foreign key names: a merge
+	// moves the photo's side alone.
+	album := FieldNamed(schema.Types["Comment"], "album")
+	album.TypeRef.Name, album.Relation = "Identity.UUID", nil
+	postgres, _ := plans("Album")
+	want := []string{"Comment.photo: Comment.photo holds album and Photo.album to one value, and one of them alone names it by a foreign key"}
+	if got := why(postgres); !slices.Equal(got, want) {
+		t.Errorf("a merge of Album parts %q, want %q", got, want)
+	}
+}

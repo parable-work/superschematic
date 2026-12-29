@@ -74,7 +74,7 @@ Apply traffic decorators from `@superschematic/api` on classes (applies to every
 
 ## Tables, views, state machines, subscriptions, and `@envVars`
 
-- **Foreign keys:** use `Relation<ParentTable, { onDelete: "CASCADE" | "RESTRICT" | "SET NULL" | "SET DEFAULT" }>` instead of bare `Identity.UUID` columns whenever a table references another table in the DB schema.
+- **Foreign keys:** use `Relation<ParentTable, { onDelete: "CASCADE" | "RESTRICT" | "SET NULL" | "SET DEFAULT" }>` instead of bare `Identity.UUID` columns whenever a table references another table in the DB schema. A field that stays the ID it is, such as who made a row, is a `ForeignKey<Identity.UserID, User, { onDelete: "NO ACTION" }>`, whose `onDelete` has no default. When both rows have to hold a field equal, say `within: { problem: "problem" }` on either one instead of a composite foreign key in `@rawSql`.
 - **Table views:** bind response DTOs backed by a table with `@source(Table)` (marking computed fields `@virtual`) so the compiler catches field or type drift.
 - **Status lifecycles:** attach `@stateMachine<T>({ field, transitions, terminal })` on DB tables with a constrained status/state enum (when not using `Workflow`) so illegal transitions are refused at the database trigger layer too.
 - **Scoped `@subscribable` watches:** always key `watches` with `{ table, key }` or `{ table, by }` (paired with `@notifyChanges({ by })`) on single-resource or scoped streams — an unkeyed `watches: [Table]` wakes every open stream on any write to `Table`.

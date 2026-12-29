@@ -1,0 +1,154 @@
+{
+  "dialect": "postgres",
+  "expanded": "383539d6f5e7bdddb9210d99449df1fe0852da9a5ac91e15161ae88dad0cf7ba",
+  "from": "c52ceafe81a5c2b6db48d9660c83be8f39e40ca9cbfa8ae12f3de94fa9f72edb",
+  "hash": "ceb72e5f796db6f35cdf22c07b025746102d8d6823e19607f7a7214c715c13e6",
+  "renames": [
+    "customer=client"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/client",
+          "reason": "Table customer is renamed to client: servers built from the previous version still use the old name.",
+          "subject": "table/client"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE customer RENAME TO client"
+      ],
+      "subject": "table/client",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE client RENAME CONSTRAINT ck_customer_email TO ck_client_email"
+      ],
+      "subject": "table/client/constraint/ck_client_email",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE client RENAME CONSTRAINT ck_customer_name TO ck_client_name"
+      ],
+      "subject": "table/client/constraint/ck_client_name",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE client RENAME CONSTRAINT customer_email_key TO client_email_key"
+      ],
+      "subject": "table/client/constraint/client_email_key",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE client RENAME CONSTRAINT customer_pkey TO client_pkey"
+      ],
+      "subject": "table/client/constraint/client_pkey",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE client ALTER COLUMN \"name\" DROP NOT NULL"
+      ],
+      "subject": "table/client/column/name",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "buildUniqueIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS client_country_id_key"
+      ],
+      "statements": [
+        "CREATE UNIQUE INDEX CONCURRENTLY client_country_id_key ON client USING BTREE (country, id)"
+      ],
+      "subject": "table/client/constraint/client_country_id_key",
+      "transactional": false
+    },
+    {
+      "index": 8,
+      "op": "addUnique",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE client ADD CONSTRAINT client_country_id_key UNIQUE USING INDEX client_country_id_key"
+      ],
+      "subject": "table/client/constraint/client_country_id_key",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "addForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE client ADD CONSTRAINT fk_client_referrer_id FOREIGN KEY (country, referrer_id) REFERENCES client (country, id) ON DELETE SET NULL (referrer_id) DEFERRABLE INITIALLY IMMEDIATE NOT VALID"
+      ],
+      "subject": "table/client/constraint/fk_client_referrer_id",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/client/constraint/fk_client_referrer_id",
+          "reason": "Validating fk_client_referrer_id fails when a row of client has a country, referrer_id that client(country, id) does not hold.",
+          "subject": "table/client/constraint/fk_client_referrer_id"
+        }
+      ],
+      "index": 10,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE client VALIDATE CONSTRAINT fk_client_referrer_id"
+      ],
+      "subject": "table/client/constraint/fk_client_referrer_id",
+      "transactional": true
+    },
+    {
+      "index": 11,
+      "op": "dropForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE client DROP CONSTRAINT fk_customer_referrer_id"
+      ],
+      "subject": "table/client/constraint/fk_customer_referrer_id",
+      "transactional": true
+    },
+    {
+      "index": 12,
+      "op": "dropUnique",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE client DROP CONSTRAINT customer_region_id_key"
+      ],
+      "subject": "table/client/constraint/customer_region_id_key",
+      "transactional": true
+    }
+  ],
+  "to": "41bb37f9e440547fe935a9bd00117b93dda95086b500f54973eb48bd7707dbae",
+  "toModel": null,
+  "version": 1
+}

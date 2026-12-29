@@ -1,6 +1,10 @@
 package ir
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+)
 
 // Role classifies what a type definition is for. It replaces the v1
 // Object/Input TypeKind split with a richer classification; generators key
@@ -1270,8 +1274,40 @@ type RelationDef struct {
 	// OnDelete is the FK ON DELETE action (CASCADE|RESTRICT|NO ACTION|SET
 	// NULL|SET DEFAULT; SET NULL only on a relation that is not required;
 	// SET DEFAULT on a required relation needs a Default). Empty means
-	// the generator default (CASCADE).
+	// the generator default (CASCADE), and is refused on a plain ID
+	// (FieldDef.IsForeignKey), which has to say it.
 	OnDelete string `json:"onDelete,omitempty" yaml:"onDelete,omitempty"`
+
+	// Value is the field of the related type whose value a plain ID holds
+	// (ForeignKey<T, Target, { value }>). Empty means its key.
+	Value string `json:"value,omitempty" yaml:"value,omitempty"`
+
+	// Within are pairs of fields that hold the same value on both rows, each
+	// a field of this type by its name with the related type's: {problem:
+	// problem} keeps a reaction's message in the reaction's own problem. A
+	// relation goes by its own name. The foreign key holds the pairs beside
+	// the reference.
+	Within map[string]string `json:"within,omitempty" yaml:"within,omitempty"`
+}
+
+// Partners are the fields of the pairs of Within on this side, in the order
+// the foreign key holds them: by name.
+func (r *RelationDef) Partners() []string {
+	return slices.Sorted(maps.Keys(r.Within))
+}
+
+// IsForeignKey reports whether the field is a plain ID that a foreign key
+// holds to a row of another table: ForeignKey<T, Target, { onDelete }>. Its
+// value is the ID, and nothing reads the row through it. A relation's type
+// is the related type itself.
+func (f *FieldDef) IsForeignKey() bool {
+	return f.Relation != nil && !f.HasMany && !f.ManyToMany && f.Relation.Type != "" && f.TypeRef.Name != f.Relation.Type
+}
+
+// IsRelation reports whether the field is a relation: one whose value is the
+// related row, not a plain ID that a foreign key holds (IsForeignKey).
+func (f *FieldDef) IsRelation() bool {
+	return f.Relation != nil && !f.IsForeignKey()
 }
 
 // ArgumentDef represents an argument on a field or operation.

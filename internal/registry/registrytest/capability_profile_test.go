@@ -442,7 +442,7 @@ func TestCapabilityProfileNarrowsTheJSONSchema(t *testing.T) {
 		{"behavior", func(p *registry.CapabilityProfile) { p.Behaviors = drop(p.Behaviors, "Workflow") }, "/types/Agent/behaviors/0/name"},
 		{"bundle", func(p *registry.CapabilityProfile) { p.Bundles = drop(p.Bundles, "Barrier") }, "/types/Rollout/bundles/0/name"},
 		{"property of a decorator", func(p *registry.CapabilityProfile) { p.Decorators = drop(p.Decorators, "index") }, "'indexes'"},
-		{"property of a type wrapper", func(p *registry.CapabilityProfile) { p.TypeWrappers = drop(p.TypeWrappers, "Relation") }, "'relation'"},
+		{"property of two type wrappers", func(p *registry.CapabilityProfile) { p.TypeWrappers = drop(p.TypeWrappers, "Relation", "ForeignKey") }, "'relation'"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -466,6 +466,15 @@ func TestCapabilityProfileNarrowsTheJSONSchema(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// ForeignKey writes a field's relation too. So the schema of a profile
+	// that has it takes the property of both, which the loader tells apart.
+	either := compileDefinition(t, curatedRegistry(t, func(p *registry.CapabilityProfile) { p.TypeWrappers = drop(p.TypeWrappers, "Relation") }))
+	for name, document := range documents {
+		if err := either.Validate(document); err != nil {
+			t.Errorf("%s document against the schema of a profile with ForeignKey: %v", name, err)
+		}
 	}
 
 	// A profile of exactly what the documents use takes them.

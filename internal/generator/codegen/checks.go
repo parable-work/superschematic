@@ -38,7 +38,7 @@ func checkReads(def *ir.TypeDef, fields []FieldInfo, schema *ir.Schema) []CheckR
 			continue
 		}
 		of := CheckRead{Field: fields[i]}
-		if field.Relation != nil && !field.TypeRef.IsArray && !field.TypeRef.IsMap && !field.JsonField {
+		if field.IsRelation() && !field.TypeRef.IsArray && !field.TypeRef.IsMap && !field.JsonField {
 			if key := ir.RelatedKeyField(schema.Types[field.TypeRef.Name]); key != nil {
 				of.RelatedKey = key.Name
 			}

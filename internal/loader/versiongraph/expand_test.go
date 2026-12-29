@@ -154,3 +154,39 @@ func TestExpandPropagatesTenantScoped(t *testing.T) {
 		})
 	}
 }
+
+// TestReleasedLink: a released row has a member's link with those of its pairs
+// (within) whose field it holds itself, which one that a commit leaves out is
+// not, and the member keeps its own.
+func TestReleasedLink(t *testing.T) {
+	uuid, text := ir.TypeRef{Name: "Identity.UUID"}, ir.TypeRef{Name: "string"}
+	schema := ir.NewSchema("recipes", ir.SchemaKindDB)
+	schema.Types["Recipe"] = &ir.TypeDef{Name: "Recipe", Role: ir.RoleDBTable, VersionGraph: &ir.VersionGraphConfig{},
+		Fields: []*ir.FieldDef{{Name: "id", TypeRef: uuid, Required: true, Key: true}}}
+	both, one := map[string]string{"kitchen": "kitchen", "scratch": "shelf"}, map[string]string{"scratch": "shelf"}
+	schema.Types["Part"] = &ir.TypeDef{Name: "Part", Role: ir.RoleDBTable, Versioned: true, GraphMember: &ir.GraphMemberConfig{Graph: "Recipe", Released: true},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: uuid, Required: true, Key: true},
+			{Name: "recipe", TypeRef: ir.TypeRef{Name: "Recipe"}, Required: true, Relation: &ir.RelationDef{Type: "Recipe"}},
+			{Name: "kitchen", TypeRef: text, Required: true},
+			{Name: "scratch", TypeRef: text, Required: true, ConflictUnit: ir.ConflictUnitExcluded},
+			{Name: "tool", TypeRef: uuid, Relation: &ir.RelationDef{Type: "Tool", OnDelete: "SET NULL", Within: both}},
+			{Name: "spare", TypeRef: uuid, Relation: &ir.RelationDef{Type: "Tool", OnDelete: "SET NULL", Within: one}},
+		}}
+	Expand(schema)
+	links := func(name string) map[string]map[string]string {
+		out := map[string]map[string]string{}
+		for _, fd := range schema.Types[name].Fields {
+			if fd.IsForeignKey() {
+				out[fd.Name] = fd.Relation.Within
+			}
+		}
+		return out
+	}
+	if got, want := links("PartReleased"), map[string]map[string]string{"tool": {"kitchen": "kitchen"}, "spare": nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("a released row pairs %v, want %v", got, want)
+	}
+	if got, want := links("Part"), map[string]map[string]string{"tool": both, "spare": one}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the member pairs %v, want %v", got, want)
+	}
+}

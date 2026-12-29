@@ -32,7 +32,9 @@ func TestQueuesRefusedInIR(t *testing.T) {
 	schema.Types["Bad"] = &ir.TypeDef{Name: "Bad", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{Retries: &negative, Lease: "90"}, Fields: []*ir.FieldDef{
 		field("attempts", nil),
 		field("key", func(f *ir.FieldDef) { f.Key = true }),
-		field("related", func(f *ir.FieldDef) { f.Relation = &ir.RelationDef{Type: "Order"} }),
+		field("related", func(f *ir.FieldDef) {
+			f.TypeRef, f.Relation = ir.TypeRef{Name: "Order"}, &ir.RelationDef{Type: "Order"}
+		}),
 		field("order", func(f *ir.FieldDef) { f.TypeRef = ir.TypeRef{Name: "Order"} }),
 		field("other", func(f *ir.FieldDef) { f.TypeRef = ir.TypeRef{Name: "OrderPlaced"} }),
 	}}

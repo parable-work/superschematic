@@ -261,6 +261,8 @@ export interface TableColumn extends RowField {
   readonly audit?: 'createdAt' | 'updatedAt' | 'createdBy' | 'updatedBy' | 'deletedAt' | 'deletedBy';
   /** The target type of a to-one relation, whose key the column holds. */
   readonly relation?: string;
+  /** The foreign key of a plain ID (ForeignKey), and of a relation that holds fields equal on both rows (within). */
+  readonly link?: ColumnLink;
   /** The schema's default, which a create that leaves the member unset writes. */
   readonly default?: unknown;
   /** The operations of the column's filter, in the order their conditions are written. */
@@ -281,6 +283,18 @@ export interface TableColumn extends RowField {
   readonly compare?: string;
   /** Why the column may not hold a value, a message for each reason, none when it may: a RichText field's document (#1348). A create and an update of a value it refuses throw InvalidValueError, and null is SQL NULL. */
   readonly refuse?: (value: unknown) => readonly string[];
+}
+
+/** What the foreign key of a column names, by the members of the two rows. */
+export interface ColumnLink {
+  /** The table type the column names a row of. */
+  readonly type: string;
+  /** The member of that row whose value the column holds, when it is not the key. */
+  readonly value?: string;
+  /** The members that hold the same value on both rows (within): one of this row, by that of the row named. */
+  readonly within?: Readonly<Record<string, string>>;
+  /** The constraint of a link that says within, and of one whose column another row's link holds the value of: by it a refusal is told to be this link's. */
+  readonly constraint?: string;
 }
 
 /** A table's statements on Postgres, sqlutil.TableStatements: format strings of %s and %d alone. */
@@ -484,6 +498,16 @@ export interface MergeStep {
   readonly reach?: { readonly type: string; readonly rows: string; readonly into?: boolean };
 }
 
+/**
+ * A link that holds fields equal on both of its rows (within), which a merge
+ * could part: parted finds a row it would, taking the key of the row merged
+ * away as $1 and the key of the row that stays as $2, and why says what.
+ */
+export interface MergePart {
+  readonly parted: string;
+  readonly why: string;
+}
+
 /** What mergeInto of a table that implements Mergeable runs (D147), written at build time from the schema's relations and unique indexes. */
 export interface MergeDefinition {
   /** Reads the two rows, locked: a row per one it finds, true for the row merged away. */
@@ -492,6 +516,11 @@ export interface MergeDefinition {
   readonly historyActor?: boolean;
   /** The merge stamps a row deleted, so it needs an acting user before it writes, as a soft delete does. */
   readonly requiresUser?: boolean;
+  /** The merge refuses, before it writes, when one of them finds a row. */
+  readonly parts?: readonly MergePart[];
+  /** Has the constraints of the links whose rows and fields both move wait until the last step, and settle holds them again. On SQLite the foreign keys wait until the commit, and there is no settle. */
+  readonly defer?: string;
+  readonly settle?: string;
   readonly steps: readonly MergeStep[];
 }
 
@@ -523,7 +552,8 @@ export interface MergeableRepository<Key> {
    * NotFoundError when either is no live row, or in an operation one the
    * caller may not write (D156); MergeError when they are one row, when
    * into sits under from, at any depth, through a relation of the table to
-   * itself, and in an operation when a row it would
+   * itself, when a link holds a field equal on both rows (within) and into
+   * has another value there (parted), and in an operation when a row it would
    * repoint or delete is one the caller may not write (out_of_reach,
    * naming its table); NoUserError, before it writes, when it stamps a row
    * deleted and no user acts. Its writes of the referencing tables are
@@ -536,14 +566,15 @@ export interface MergeableRepository<Key> {
 /**
  * The error of a merge the repository refuses before it writes: of a row
  * into itself (self), into a row that references the one merged away
- * through a relation of the table to itself (self_reference), or, in an
+ * through a relation of the table to itself (self_reference), one that would
+ * part the fields a link holds equal on both rows (parted), or, in an
  * operation (D156), one that would repoint or delete a row of another
  * table the caller may not write (out_of_reach), which a table operation
  * answers 403.
  */
 export class MergeError extends Error {
   constructor(
-    readonly code: 'self' | 'self_reference' | 'out_of_reach',
+    readonly code: 'self' | 'self_reference' | 'parted' | 'out_of_reach',
     message: string
   ) {
     super(message);
@@ -622,6 +653,13 @@ export interface TableDefinition {
   readonly fences?: readonly FenceDefinition[];
   /** The @check declarations the database holds the table's rows to, in the order declared; absent for a table with none. */
   readonly checks?: readonly CheckDefinition[];
+  /**
+   * The members that a link of another row holds the value of: the one that a
+   * plain ID refers to (value), and those that a link holds equal on both rows
+   * (within). The database refuses a write that changes one while such a row
+   * names this one. Absent for a table with none.
+   */
+  readonly linked?: readonly string[];
   /** What mergeInto runs, for a table that implements Mergeable (D147); absent for any other. */
   readonly merge?: MergeDefinition;
   /** The search column, qualified, of a table with search fields, or of a view's source with them (D99). */
@@ -6844,6 +6882,14 @@ class TableRepository implements PlainRepository<Values> {
           throw new MergeError('out_of_reach', `${this.def.name} ${String(input.from)} cannot be merged away: ${step.reach.type} holds a row that references it, which the caller may not write`);
         }
       }
+      // The fields a link holds equal on both rows stay equal: read with
+      // both rows locked, before a statement writes.
+      for (const part of merge.parts ?? []) {
+        if ((await run(runner, part.parted, [from, into])).rows.length > 0) {
+          throw new MergeError('parted', `${this.def.name} ${String(input.from)} cannot be merged into ${String(input.into)}: ${part.why}`);
+        }
+      }
+      if (merge.defer !== undefined) await run(runner, merge.defer, []);
       const args = (statement: MergeStatement): unknown[] => {
         if (statement.actor === undefined) return [from, into];
         if (repo.user === undefined) return [from, into, null];
@@ -6873,6 +6919,7 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
       if (merge.historyActor) await run(runner, this.orm.clearHistoryActor, []);
+      if (merge.settle !== undefined) await run(runner, merge.settle, []);
       await repo.deleteOne(input.from);
       return { repointed, deleted };
     };

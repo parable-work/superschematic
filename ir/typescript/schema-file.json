@@ -9751,6 +9751,17 @@
         "type": {
           "default": "",
           "type": "string"
+        },
+        "value": {
+          "default": "",
+          "type": "string"
+        },
+        "within": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
         }
       },
       "type": "object"

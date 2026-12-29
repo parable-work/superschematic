@@ -560,6 +560,7 @@ pub(crate) fn relation_names(model: &Model) -> String {
     let names: Vec<&str> = model
         .fields
         .iter()
+        .filter(|field| !field.is_foreign_key())
         .filter_map(|field| field.relation.as_ref().map(|rel| rel.name.as_str()))
         .collect();
     if names.is_empty() {
@@ -920,10 +921,11 @@ fn formulas_linked_check_of(model: &Model, models: &BTreeMap<&str, &Model>) -> R
             continue;
         };
         let points = |field: &&Field| {
-            field
-                .relation
-                .as_ref()
-                .is_some_and(|relation| relation.target == model.name)
+            !field.is_foreign_key()
+                && field
+                    .relation
+                    .as_ref()
+                    .is_some_and(|relation| relation.target == model.name)
         };
         if !linking.relation(link).is_some_and(|field| points(&field)) {
             let pointing: Vec<&str> = linking

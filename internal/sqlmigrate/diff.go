@@ -134,6 +134,8 @@ type differ struct {
 	seeds map[string]*change
 	// names are the relations of both versions, once relations collects them.
 	names *pgNamespace
+	// unlinked are the foreign keys of dropped tables that go before them.
+	unlinked map[*ForeignKey]bool
 	// empty is set when the plan starts from an empty database.
 	empty bool
 
@@ -162,6 +164,7 @@ func newDiffer(from, to *Model, opts Options, impl dialect) (*differ, error) {
 		expandedTriggers:      map[string]*Trigger{},
 		regenerated:           map[string]bool{},
 		seeds:                 map[string]*change{},
+		unlinked:              map[*ForeignKey]bool{},
 	}, nil
 }
 
@@ -380,9 +383,13 @@ func (d *differ) diffTable(ft, tt *Table) error {
 	if err := d.diffColumns(ft, tt); err != nil {
 		return err
 	}
-	d.diffUniques(ft, tt, mapColumns)
+	if err := d.diffUniques(ft, tt, mapColumns); err != nil {
+		return err
+	}
 	d.diffForeignKeys(ft, tt, mapColumns)
-	d.diffIndexes(ft, tt, mapColumns)
+	if err := d.diffIndexes(ft, tt, mapColumns); err != nil {
+		return err
+	}
 	d.diffChecks(ft, tt)
 	d.diffRLS(ft, tt)
 
@@ -568,7 +575,7 @@ func (d *differ) renameConstraint(table, prev, name string) *change {
 }
 
 // diffUniques matches unique constraints by their columns.
-func (d *differ) diffUniques(ft, tt *Table, mapColumns func([]string) []string) {
+func (d *differ) diffUniques(ft, tt *Table, mapColumns func([]string) []string) error {
 	from := map[string]*Constraint{}
 	for _, u := range ft.Uniques {
 		from[strings.Join(mapColumns(u.Columns), ",")] = u
@@ -588,6 +595,9 @@ func (d *differ) diffUniques(ft, tt *Table, mapColumns func([]string) []string) 
 			op: opAddUnique, phase: Expand, subject: constraintSubject(tt.Name, u.Name),
 			table: tt.Name, constraint: u, tableDef: tt,
 		})
+		if d.madeForPairs(ft, tt, u.Columns, mapColumns) {
+			continue
+		}
 		what := uniqueWhat(tt, u.Columns)
 		c.addHazard(HazardCompat, "", fmt.Sprintf(
 			"%s becomes unique: servers built from the previous version may write duplicates.", what))
@@ -595,11 +605,43 @@ func (d *differ) diffUniques(ft, tt *Table, mapColumns func([]string) []string) 
 			"Building the unique index fails when %s holds duplicate values of %s.", tt.Name, what))
 	}
 	for _, fu := range sortedConstraints(from) {
+		if err := d.dropsLinked(ft, tt, fu.Name, fu.Columns, mapColumns); err != nil {
+			return err
+		}
 		d.add(&change{
 			op: opDropUnique, phase: Contract, subject: constraintSubject(tt.Name, fu.Name),
 			table: tt.Name, constraint: fu,
 		})
 	}
+	return nil
+}
+
+// madeForPairs reports whether a unique constraint over columns of tt is one
+// that the build adds for a link's pairs (within): a foreign key refers to it,
+// and it holds the key of ft, its previous version, or columns that another
+// unique index of ft holds alone, beside a column that is not the tenant's.
+// Those alone are unique already, so it refuses no row, not one that a server
+// of the previous version writes either.
+func (d *differ) madeForPairs(ft, tt *Table, columns []string, mapColumns func([]string) []string) bool {
+	alone := func(held []string) bool {
+		held = mapColumns(held)
+		pairs := len(columns) - len(held)
+		if slices.Contains(columns, ir.TenantIDColumn) && !slices.Contains(held, ir.TenantIDColumn) {
+			pairs--
+		}
+		return len(held) > 0 && pairs > 0 && !slices.ContainsFunc(held, func(name string) bool { return !slices.Contains(columns, name) })
+	}
+	if !(ft.PrimaryKey != nil && alone(ft.PrimaryKey.Columns) ||
+		slices.ContainsFunc(ft.Uniques, func(u *Constraint) bool { return alone(u.Columns) }) ||
+		slices.ContainsFunc(ft.Indexes, func(idx *Index) bool { return plainUnique(idx) && alone(idx.Columns) })) {
+		return false
+	}
+	for _, holder := range d.to.Tables {
+		if slices.ContainsFunc(holder.ForeignKeys, func(fk *ForeignKey) bool { return fk.RefTable == tt.Name && slices.Equal(fk.RefColumns, columns) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // diffForeignKeys matches foreign keys by their columns and the columns
@@ -629,7 +671,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 		if fromFK.Name != fk.Name {
 			d.renameConstraint(tt.Name, fromFK.Name, fk.Name)
 		}
-		if fromFK.OnDelete != fk.OnDelete || !slices.Equal(fromFK.SetNullColumns, fk.SetNullColumns) {
+		if fromFK.OnDelete != fk.OnDelete || fromFK.Deferrable != fk.Deferrable || !slices.Equal(mapColumns(fromFK.SetNullColumns), fk.SetNullColumns) {
 			d.add(&change{
 				op: opReplaceFK, phase: Contract, subject: constraintSubject(tt.Name, fk.Name),
 				table: tt.Name, foreignKey: fk, oldFK: fromFK,
@@ -644,12 +686,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 	for _, fk := range unmatched {
 		// A foreign key over columns the previous version already has
 		// checks rows its servers wrote: contract, validated online.
-		preexisting := true
-		for _, col := range fk.Columns {
-			if columnNamed(ft, d.renames.prevColumn(tt.Name, col)) == nil {
-				preexisting = false
-			}
-		}
+		preexisting := !d.emptyInOldRows(ft, tt, fk)
 		phase := Expand
 		if preexisting {
 			phase = Contract
@@ -680,10 +717,20 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 	}
 }
 
+// emptyInOldRows reports whether no row of the previous version has a link by
+// fk, a foreign key of tt: a column of it is new, and no default fills it in
+// those rows. One that is required besides is added to no table with rows.
+func (d *differ) emptyInOldRows(ft, tt *Table, fk *ForeignKey) bool {
+	return slices.ContainsFunc(fk.Columns, func(name string) bool {
+		col := columnNamed(tt, name)
+		return columnNamed(ft, d.renames.prevColumn(tt.Name, name)) == nil && col.Default == "" && col.Generated == ""
+	})
+}
+
 // diffIndexes matches indexes by their definition, then by name. An index
 // over a generated column that is dropped and added again goes with it, so
 // it is created again.
-func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) {
+func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) error {
 	regenerated := func(columns []string) bool {
 		for _, col := range columns {
 			if d.regenerated[tt.Name+"."+col] {
@@ -742,6 +789,9 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 			delete(fromByName, idx.Name)
 			c.op = opReplaceIndex
 			c.building, c.leaving = d.relations().workName(idx.Name, "new"), d.relations().workName(idx.Name, "old")
+			if err := d.replacesLinked(ft, fromIdx); err != nil {
+				return err
+			}
 		}
 		d.add(c)
 		switch {
@@ -763,11 +813,101 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 	}
 	names := slices.Sorted(maps.Keys(fromByName))
 	for _, name := range names {
+		idx := fromByName[name]
+		if plainUnique(idx) && !uniqueWithout(ft, idx.Columns) {
+			if err := d.dropsLinked(ft, tt, name, idx.Columns, mapColumns); err != nil {
+				return err
+			}
+		}
 		d.add(&change{
 			op: opDropIndex, phase: Contract, subject: indexSubject(tt.Name, name),
 			table: tt.Name, index: fromByName[name],
 		})
 	}
+	return nil
+}
+
+// linkTo is a foreign key of one version, with the table that holds it.
+type linkTo struct {
+	holder *Table
+	fk     *ForeignKey
+}
+
+// linksTo are the foreign keys of tables that refer to columns of the table
+// name, in any order.
+func linksTo(tables []*Table, name string, columns []string) []linkTo {
+	var out []linkTo
+	for _, holder := range tables {
+		for _, fk := range holder.ForeignKeys {
+			if fk.RefTable == name && sameNames(fk.RefColumns, columns) {
+				out = append(out, linkTo{holder, fk})
+			}
+		}
+	}
+	return out
+}
+
+// sameNames reports whether a and b hold the same names, in any order.
+func sameNames(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+// plainUnique reports whether a foreign key may refer to the columns of idx.
+func plainUnique(idx *Index) bool {
+	return idx.Unique && idx.Where == "" && idx.overColumns()
+}
+
+// uniqueWithout reports whether t holds columns unique without an index of its
+// own: as its key or by a unique constraint. Both come with the table, before
+// its indexes, so Postgres ties a foreign key to them.
+func uniqueWithout(t *Table, columns []string) bool {
+	return t.PrimaryKey != nil && sameNames(t.PrimaryKey.Columns, columns) ||
+		slices.ContainsFunc(t.Uniques, func(u *Constraint) bool { return sameNames(u.Columns, columns) })
+}
+
+// replacesLinked refuses to replace idx, an index of ft that a foreign key of
+// the previous version refers to: Postgres drops no index that a key is tied
+// to, and no key goes before contract.
+func (d *differ) replacesLinked(ft *Table, idx *Index) error {
+	if d.dialect.name() != Postgres || !plainUnique(idx) || uniqueWithout(ft, idx.Columns) {
+		return nil
+	}
+	if links := linksTo(d.from.Tables, ft.Name, idx.Columns); len(links) > 0 {
+		return tiedIndexError(idx.Name, ft.Name, links[0])
+	}
+	return nil
+}
+
+// dropsLinked readies a unique constraint or index of ft over columns to be
+// dropped in contract. Postgres ties a foreign key to the first unique index
+// over the columns that it refers to, and to no other afterwards. So a plan
+// whose new version has a link to them is refused, whatever holds them unique
+// there. The link of a table that goes too would only go with it, after the
+// index, so it is taken out first.
+func (d *differ) dropsLinked(ft, tt *Table, name string, columns []string, mapColumns func([]string) []string) error {
+	if d.dialect.name() != Postgres {
+		return nil
+	}
+	if links := linksTo(d.to.Tables, tt.Name, mapColumns(columns)); len(links) > 0 {
+		return tiedIndexError(name, ft.Name, links[0])
+	}
+	for _, link := range linksTo(d.from.Tables, ft.Name, columns) {
+		if d.toTables[d.renames.table(link.holder.Name)] == nil && !d.unlinked[link.fk] {
+			d.unlinked[link.fk] = true
+			d.add(&change{
+				op: opDropForeignKey, phase: Contract, subject: constraintSubject(link.holder.Name, link.fk.Name),
+				table: link.holder.Name, foreignKey: link.fk,
+			})
+		}
+	}
+	return nil
+}
+
+// tiedIndexError says which foreign key stops a plan that changes a unique
+// index, and how to change it.
+func tiedIndexError(index, table string, link linkTo) error {
+	return fmt.Errorf("sqlmigrate: the unique index %s of %s changes, and the foreign key %s of %s refers to it; Postgres drops no index that a foreign key refers to: take the link out in one deploy, change the index in the next, and put the link back in a third",
+		index, table, link.fk.Name, link.holder.Name)
 }
 
 // sqlWords finds the words of a SQL text, as every name in it is.

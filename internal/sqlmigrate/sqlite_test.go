@@ -318,6 +318,17 @@ func TestSQLiteHazardClasses(t *testing.T) {
 		{plan: "drop-unique", op: "dropUnique", phase: Contract},
 
 		{plan: "add-relation", op: "addColumn", phase: Expand},
+		// The unique index that a link's pairs need refuses no row, and the
+		// trigger that empties a link comes with its foreign key.
+		{plan: "hold-plain-id-within", op: "addUnique", phase: Expand, want: []HazardClass{blockingClass}},
+		{plan: "hold-plain-id-within", op: "copyTable", phase: Contract, want: []HazardClass{blockingClass, dataDependent, copyTable}},
+		{plan: "hold-plain-id-within", op: "createTrigger", phase: Contract},
+		{plan: "add-plain-id-within", op: "copyTable", phase: Expand, want: []HazardClass{blockingClass, copyTable}},
+		{plan: "add-plain-id-within", op: "createTrigger", phase: Expand},
+		{plan: "change-on-delete-within", op: "dropTrigger", phase: Contract},
+		{plan: "change-on-delete-within-to-set-null", op: "createTrigger", phase: Contract},
+		{plan: "change-the-pair-of-a-link", op: "replaceTrigger", phase: Contract},
+		{plan: "rename-column-of-a-pair", op: "replaceTrigger", phase: Expand},
 		{plan: "relation-on-existing-column", op: "copyTable", phase: Contract,
 			want: []HazardClass{blockingClass, dataDependent, copyTable}, reason: "add foreign key fk_customer_referrer_id"},
 		{plan: "change-on-delete", op: "copyTable", phase: Contract, want: []HazardClass{blockingClass, copyTable},

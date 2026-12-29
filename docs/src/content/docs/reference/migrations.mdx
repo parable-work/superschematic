@@ -428,8 +428,10 @@ A column dropped in `contract` that is `NOT NULL` first loses the
 constraint in `expand`, so the new servers can insert without it. A step
 that no order keeps both versions' servers working with, such as a rename,
 a retype, a required column without a default or a unique constraint on an
-existing table, stays in `expand` and carries `compat`. A deploy without a
-rollout runs both phases back to back.
+existing table, stays in `expand` and carries `compat`. The unique constraint
+that a link's [paired fields](/superschematic/guides/database-tables/#fields-that-both-rows-hold-equal)
+need holds the target's key, so it refuses no row and carries no hazard. A
+deploy without a rollout runs both phases back to back.
 
 Steps run in this order: renames; creates and adds in dependency order,
 a generated column such as `search_text` after the columns it reads;
@@ -456,6 +458,12 @@ SQLite has no online forms; [SQLite](#sqlite) says what its steps do.
 A step outside a transaction carries recovery statements, such as dropping
 the invalid index a failed concurrent build leaves, which the runner runs
 before it tries the step again.
+
+Postgres ties a foreign key to the one unique index it was made with, and
+drops no index that a key is tied to. So the planner refuses a plan that
+changes such an index, or puts another in its place: take the link out in one
+deploy, change the index in the next, and put the link back in a third. A plan
+that drops the table of a link takes the link out first.
 
 ### Between the phases
 
@@ -601,8 +609,6 @@ enum's members and `Validate`'s bounds are its column's `CHECK`
 | any other change of a check, and a `@check` over a column whose type changes too | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`). Between the phases the database holds a row to neither, and the servers of both versions to their own |
 | a check dropped | in `expand`; one on a column `contract` drops goes with the column |
 
-An enum's values are a wire contract beyond its check (#647). The model
-records each enum the service uses, with its values and where it is used:
 A database whose plan was made before its JSON columns were held to a kind
 ([JSON columns](/superschematic/guides/database-tables/#json-columns)) gets
 a check on each list and map, without a change of the schema. The generated
@@ -621,6 +627,8 @@ The plan does not run it: a `@versioned` table records every write, and a
 `@fenced` field counts them, so the write is yours to make. Run it before
 `contract`, when no server of the previous version is left.
 
+An enum's values are a wire contract beyond its check (#647). The model
+records each enum the service uses, with its values and where it is used:
 a column, a JSON or list payload, a queue message, a `@versioned` or a
 version graph's content, a declared query's params or row, a projection.
 A change of its values is a step with no SQL, subject `enum/<Name>`, that
@@ -1077,7 +1085,7 @@ its `ALTER TABLE` can:
 | Change | Step |
 | --- | --- |
 | a table or a column renamed | `ALTER TABLE ... RENAME TO`, `RENAME COLUMN` |
-| a column added | `ADD COLUMN`, unless the column is `NOT NULL` without a constant default, has a default that is not a constant (the UUID and time defaults above), or has a foreign key and is `NOT NULL` or has a default. `search_text` is `VIRTUAL`, which `ADD COLUMN` adds |
+| a column added | `ADD COLUMN`, unless the column is `NOT NULL` without a constant default, has a default that is not a constant (the UUID and time defaults above), or has a foreign key and is `NOT NULL` or has a default, or one over several columns. `search_text` is `VIRTUAL`, which `ADD COLUMN` adds |
 | a column dropped | `DROP COLUMN` (`blocking`: SQLite rewrites the table; `search_text` has no values to rewrite). Its indexes are dropped before it, and a foreign key over it makes its table's rebuild drop it instead |
 | the search fields changed | `search_text` dropped and added again with its new expression, in one step |
 | an index or a unique field added or dropped | `CREATE INDEX`, `CREATE UNIQUE INDEX`, `DROP INDEX`; building an index on a table the previous version has is `blocking` |
@@ -1098,7 +1106,9 @@ references it, directly or through another table, in one step:
    to the step's commit;
 2. create each table as the phase leaves it under a temporary name
    (`_new_order`), with its primary key, its checks and its foreign keys,
-   which name the other new tables;
+   which name the other new tables, and the unique index that another new
+   table's foreign key refers to, without which SQLite writes no row of that
+   table;
 3. copy the rows, referenced tables first, mapping each column to its
    name after the renames, filling the columns a table gains from their
    defaults, leaving `search_text` to SQLite, which computes it, casting
@@ -1107,9 +1117,16 @@ references it, directly or through another table, in one step:
    element](#a-lists-element));
 4. drop the old tables, referencing tables first;
 5. rename each new table, which rewrites the foreign keys that name it;
-6. create the unique indexes and indexes again, and the triggers the phase
-   leaves on each table, which SQLite drops with the old one, after the
+6. create the other unique indexes and indexes again, and the triggers the
+   phase leaves on each table, which SQLite drops with the old one, after the
    copy, so the copied rows enqueue nothing.
+
+SQLite gives a copy no name that a trigger of another table uses. So the step
+drops such a trigger first, and creates it again at the end when the phase
+keeps it. One that empties a
+[link](/superschematic/guides/database-tables/#fields-that-both-rows-hold-equal)
+when the row it names goes is such a trigger. It is created in the phase of the
+link's foreign key.
 
 The phase then ends by running the raw SQL again
 ([Raw SQL](#raw-sql)), which the old tables took with them too.

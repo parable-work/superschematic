@@ -1805,6 +1805,48 @@
       "error": "a part of an enum without a member: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/fields/0/validateIn': minItems: got 0, want 1"
     },
     {
+      "name": "a plain ID that a foreign key holds",
+      "registry": "core",
+      "input": "{\"name\": \"Reaction\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"problem\", \"typeRef\": {\"name\": \"String\"}, \"required\": true},\n\t\t{\"name\": \"author\", \"typeRef\": {\"name\": \"String\"}, \"relation\": {\"within\": {\"problem\": \"problem\", \"area\": \"region\"}, \"value\": \"email\", \"type\": \"User\", \"onDelete\": \"SET NULL\"}}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Reaction\":{\"fields\":[{\"name\":\"problem\",\"required\":true,\"typeRef\":{\"name\":\"String\"}},{\"name\":\"author\",\"relation\":{\"onDelete\":\"SET NULL\",\"type\":\"User\",\"value\":\"email\",\"within\":{\"area\":\"region\",\"problem\":\"problem\"}},\"typeRef\":{\"name\":\"String\"}}],\"name\":\"Reaction\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "a relation with pairs of fields named like other things",
+      "registry": "core",
+      "input": "{\"name\": \"Reaction\", \"role\": \"DBTable\", \"fields\": [\n\t\t{\"name\": \"message\", \"typeRef\": {\"name\": \"Message\"}, \"required\": true, \"relation\": {\"type\": \"Message\", \"within\": {\"documents\": \"extensions\", \"constructor\": \"types\", \"extensions\": \"kind\"}}}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Reaction\":{\"fields\":[{\"name\":\"message\",\"relation\":{\"type\":\"Message\",\"within\":{\"constructor\":\"types\",\"documents\":\"extensions\",\"extensions\":\"kind\"}},\"required\":true,\"typeRef\":{\"name\":\"Message\"}}],\"name\":\"Reaction\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "zero values of a link",
+      "registry": "core",
+      "input": "{\"name\": \"Reaction\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"author\", \"typeRef\": {\"name\": \"String\"}, \"relation\": {\"type\": \"User\", \"onDelete\": \"CASCADE\", \"value\": \"\", \"field\": \"\", \"within\": {}}}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Reaction\":{\"fields\":[{\"name\":\"author\",\"relation\":{\"onDelete\":\"CASCADE\",\"type\":\"User\"},\"typeRef\":{\"name\":\"String\"}}],\"name\":\"Reaction\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "a pair with a number",
+      "registry": "core",
+      "input": "{\"name\": \"Reaction\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"author\", \"typeRef\": {\"name\": \"String\"}, \"relation\": {\"type\": \"User\", \"onDelete\": \"CASCADE\", \"within\": {\"problem\": 1}}}]}",
+      "accept": false,
+      "error": "a pair with a number: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/fields/0/relation/within/problem': got number, want string"
+    },
+    {
+      "name": "pairs as a list",
+      "registry": "core",
+      "input": "{\"name\": \"Reaction\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"author\", \"typeRef\": {\"name\": \"String\"}, \"relation\": {\"type\": \"User\", \"onDelete\": \"CASCADE\", \"within\": [\"problem\"]}}]}",
+      "accept": false,
+      "error": "pairs as a list: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/fields/0/relation/within': got array, want object"
+    },
+    {
+      "name": "a link with another word",
+      "registry": "core",
+      "input": "{\"name\": \"Reaction\", \"role\": \"DBTable\", \"fields\": [{\"name\": \"author\", \"typeRef\": {\"name\": \"String\"}, \"relation\": {\"type\": \"User\", \"onDelete\": \"CASCADE\", \"onUpdate\": \"CASCADE\"}}]}",
+      "accept": false,
+      "error": "a link with another word: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/fields/0/relation': additional properties 'onUpdate' not allowed"
+    },
+    {
       "name": "a part of an enum with a member twice",
       "registry": "core",
       "input": "{\"name\": \"Order\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"status\", \"typeRef\": {\"name\": \"OrderStatus\"}, \"validateIn\": [\"Placed\", \"Placed\"]}]}",
