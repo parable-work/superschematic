@@ -1,6 +1,6 @@
 import type { SqlDatabase } from './d1.js';
 import { parseWebFieldKeys, type FieldKeys, type FieldKeyringLike } from './fieldcrypt-web.js';
-import { DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE, type McpEventDeliveryMessage, type McpEventSubscriptionTable } from './mcp-events-sql.js';
+import { DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE, EVENT_PREFIX, quoted, webhookEndpointColumns, type McpEventDeliveryMessage, type McpEventSubscriptionTable } from './mcp-events-sql.js';
 import { signStandardWebhook } from './mcp-events.js';
 import { millisOf, mcpSqlOf, numberOf, quote, timestampOf, uuidText, wireId, type McpPgPool, type McpSql } from './mcp-sql.js';
 import { postWebhook, WebhookRefusal, type McpWebhookPolicy, type WebhookPost, type WebhookResolver, type WebhookResponse } from './mcp-webhook-policy.js';
@@ -32,6 +32,22 @@ expiresAt becomes now, so no publish fans out to it again; events/unsubscribe
 still removes it. A message of a subscription that is gone or expired is
 dropped.
 
+A webhook endpoint, registered over REST (webhook-endpoints.ts, #821), is a
+row of the same table and is delivered to alike, with these differences:
+
+- while its secret is being rotated, webhook-signature holds the new
+  secret's signature and the old one's, in that order;
+- its deaths are its dead messages whose cursor is past its lastSeq, this
+  one among them if it is such a one. A test delivery's never is, since its
+  cursor is "0". The third death disables it, which its row says:
+  disabledAt, and "failures" as the reason;
+- a message that waited when it was disabled is dead and never sent, so its
+  owner can send it again once the endpoint is enabled. One whose endpoint
+  was deleted is dropped.
+
+lastError names a target by its origin at most: a manager who reads an
+endpoint's log is not shown its path, which may hold a token.
+
 Of tenant-scoped subscriptions (tenancy.defaultScoped, #1166), a delivery
 is its tenant's: the worker runs it in the tenant of its message, which a
 publish wrote in the occurrence's tenant, and every statement here keeps
@@ -50,6 +66,10 @@ export interface McpWebhookTarget {
   readonly callbackUrl: string;
   /** The signing secret, opened. */
   readonly secret: string;
+  /** The one before the last rotation, opened, while it still signs (#821). */
+  readonly previousSecret?: string;
+  /** Whether it is an endpoint registered over REST (#821). */
+  readonly endpoint: boolean;
   readonly expiresAtMs: number;
   readonly lastSeq: number;
 }
@@ -92,7 +112,8 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
   const sql = mcpSqlOf(options.db);
   const subs = options.subscriptionTable ?? DEFAULT_MCP_EVENT_SUBSCRIPTION_TABLE;
   const st = quote(subs.table);
-  const c = Object.fromEntries(Object.entries(subs.columns).map(([member, name]) => [member, quote(name)])) as Record<keyof McpEventSubscriptionTable['columns'], string>;
+  const c = quoted(subs.columns);
+  const endpoints = webhookEndpointColumns(subs);
   const keys: FieldKeyringLike = parseWebFieldKeys(options.fieldKeys);
   const now = options.now ?? (() => Date.now());
   const policy = options.policy ?? {};
@@ -125,25 +146,42 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
     };
   };
 
-  // The subscription, unless it is gone or expired; its secret opened.
-  const load = async (id: string): Promise<McpWebhookTarget | undefined> => {
-    const own = tenantOf();
-    const found = await sql.query(`SELECT ${c.callbackUrl}, ${c.secret}, ${c.expiresAt}, ${c.lastSeq} FROM ${st} WHERE ${c.id} = ${cast('uuid')}${own.and}`, [id, ...own.values], own.scope);
-    const row = found.rows[0];
-    const n = subs.columns;
-    if (!row || millisOf(row[n.expiresAt]) <= now()) return undefined;
-    let secret: string;
+  const open = async (id: string, field: string, sealed: unknown): Promise<string> => {
     try {
-      secret = await keys.open({ table: subs.type, field: 'secret', row: id }, String(row[n.secret]));
+      return await keys.open({ table: subs.type, field, row: id }, String(sealed));
     } catch (error) {
       throw new Error(`open the webhook's signing secret: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
-    return { callbackUrl: String(row[n.callbackUrl]), secret, expiresAtMs: millisOf(row[n.expiresAt]), lastSeq: numberOf(row[n.lastSeq]) };
+  };
+
+  // The subscription, unless it is gone or expired; its secrets opened.
+  const load = async (id: string): Promise<McpWebhookTarget | undefined> => {
+    const own = tenantOf();
+    const more = endpoints ? `, ${c.endpoint}, ${c.disabledAt}, ${c.previousSecret}, ${c.previousSecretUntil}` : '';
+    const found = await sql.query(`SELECT ${c.callbackUrl}, ${c.secret}, ${c.expiresAt}, ${c.lastSeq}${more} FROM ${st} WHERE ${c.id} = ${cast('uuid')}${own.and}`, [id, ...own.values], own.scope);
+    const row = found.rows[0];
+    const n = subs.columns;
+    if (!row) return undefined;
+    const endpoint = endpoints !== undefined && Boolean(row[endpoints.endpoint]);
+    if (endpoint && row[endpoints.disabledAt] !== null) throw new DeadLetter('the webhook endpoint is disabled');
+    if (millisOf(row[n.expiresAt]) <= now()) return undefined;
+    const rotating = endpoint && row[endpoints.previousSecret] !== null && row[endpoints.previousSecretUntil] !== null && millisOf(row[endpoints.previousSecretUntil]) > now();
+    return {
+      callbackUrl: String(row[n.callbackUrl]),
+      secret: await open(id, 'secret', row[n.secret]),
+      ...(rotating ? { previousSecret: await open(id, 'previousSecret', row[endpoints.previousSecret]) } : {}),
+      endpoint,
+      expiresAtMs: millisOf(row[n.expiresAt]),
+      lastSeq: numberOf(row[n.lastSeq]),
+    };
   };
 
   // The deliveries of the subscription that died since its last delivered
   // occurrence, this one among them, disable it once there are enough.
-  const died = async (id: string, target: McpWebhookTarget): Promise<boolean> => {
+  const died = async (id: string, target: McpWebhookTarget, message: McpEventDeliveryMessage): Promise<boolean> => {
+    // The death of a test (cursor "0"), or of an occurrence older than one
+    // that was delivered, says nothing of an endpoint that receives (#821).
+    if (target.endpoint && Number(message.cursor) <= target.lastSeq) return false;
     const asNumber = pg ? `CAST(${queueCursor} AS BIGINT)` : `CAST(${queueCursor} AS INTEGER)`;
     const own = tenantOf();
     const found = await sql.query(
@@ -152,9 +190,12 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
       own.scope
     );
     if (numberOf(found.rows[0]?.dead ?? 0) + 1 < maxDeadLetters) return false;
+    const at = timestampOf(now());
+    // An endpoint its owner or a manager has just disabled keeps their reason.
+    const marks = target.endpoint ? `, ${c.disabledAt} = ${cast('timestamptz')}, ${c.disabledReason} = 'failures'` : '';
     await sql.query(
-      `UPDATE ${st} SET ${c.expiresAt} = ${cast('timestamptz')}, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}${own.and}`,
-      [timestampOf(now()), timestampOf(now()), id, ...own.values],
+      `UPDATE ${st} SET ${c.expiresAt} = ${cast('timestamptz')}, ${c.updatedAt} = ${cast('timestamptz')}${marks} WHERE ${c.id} = ${cast('uuid')}${target.endpoint ? ` AND ${c.disabledAt} IS NULL` : ''}${own.and}`,
+      [at, at, ...(target.endpoint ? [at] : []), id, ...own.values],
       own.scope
     );
     return true;
@@ -168,21 +209,22 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
       const target = await load(id);
       // Unsubscribed, expired or disabled: nothing to deliver to.
       if (!target) return;
+      const told = (cause: string, disabled: boolean) => `${withoutPath(cause, target.callbackUrl)}${disabled ? `; the ${target.endpoint ? 'endpoint' : 'subscription'} is disabled` : ''}`;
       const permanent = async (cause: string, error?: unknown): Promise<never> => {
-        const disabled = await died(id, target);
-        throw new DeadLetter(`${cause}${disabled ? '; the subscription is disabled' : ''}`, error === undefined ? undefined : { cause: error });
+        const disabled = await died(id, target, message);
+        throw new DeadLetter(told(cause, disabled), error === undefined ? undefined : { cause: error });
       };
       const body = typeof message.payloadJson === 'string' ? message.payloadJson : JSON.stringify(message.payloadJson ?? null);
       let headers: Awaited<ReturnType<typeof signStandardWebhook>>;
       try {
-        headers = await signStandardWebhook(target.secret, wireId('evt_', uuidText(message.eventId)), Math.floor(now() / 1000), body);
+        headers = await signStandardWebhook(target.previousSecret === undefined ? target.secret : [target.secret, target.previousSecret], wireId(EVENT_PREFIX, uuidText(message.eventId)), Math.floor(now() / 1000), body);
       } catch (error) {
         return permanent(`the webhook's signing secret: ${error instanceof Error ? error.message : String(error)}`, error);
       }
       const transient = async (cause: string, error?: unknown): Promise<never> => {
         // The last attempt's failure makes the message dead.
-        const disabled = claim.attempt > deliveries.retries ? await died(id, target) : false;
-        throw new Error(`${cause}${disabled ? '; the subscription is disabled' : ''}`, error === undefined ? undefined : { cause: error });
+        const disabled = claim.attempt > deliveries.retries ? await died(id, target, message) : false;
+        throw new Error(told(cause, disabled), error === undefined ? undefined : { cause: error });
       };
       let response: WebhookResponse;
       try {
@@ -209,4 +251,13 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
       return permanent(`the webhook endpoint answered ${response.status}`);
     },
   };
+}
+
+/** text with url, wherever it stands in it, cut to its origin, and its path and query left out. */
+function withoutPath(text: string, url: string): string {
+  if (!URL.canParse(url)) return text.replaceAll(url, 'the target');
+  const { href, origin, pathname, search } = new URL(url);
+  const past = pathname + search;
+  const out = text.replaceAll(url, origin).replaceAll(href, origin);
+  return past === '/' ? out : out.replaceAll(past, '');
 }

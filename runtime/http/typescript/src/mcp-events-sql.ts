@@ -118,6 +118,11 @@ an ORM, by reading the row through its table's repository as the reader
 authorizeEvent admits to the event sees it. Its eventId on the
 wire is evt_ and the row's eventId's 32 hex digits, and a subscription's id
 sub_ and its row key's.
+
+A subscriptions table with { endpoints: true } holds the webhook endpoints
+another system registered over REST beside them (webhook-endpoints.ts,
+#821). A publish fans out to both alike; events/unsubscribe leaves an
+endpoint alone, which only its own routes end.
 */
 
 /** The SQL names of the @mcpEvents("log") table and its columns, unquoted. */
@@ -155,7 +160,20 @@ export interface McpEventSubscriptionTable {
     readonly lastSeq: string;
     readonly createdAt: string;
     readonly updatedAt: string;
+    /** Those of a table with { endpoints: true } (#821), which has all of them or none: whether the row is an endpoint registered over REST, and what one holds beside a subscription. */
+    readonly endpoint?: string;
+    readonly owner?: string;
+    readonly description?: string;
+    readonly disabledAt?: string;
+    readonly disabledReason?: string;
+    readonly previousSecret?: string;
+    readonly previousSecretUntil?: string;
   };
+}
+
+/** The columns of a subscriptions table that takes endpoints over REST (#821); undefined for one that does not. */
+export function webhookEndpointColumns(table: McpEventSubscriptionTable): Required<McpEventSubscriptionTable['columns']> | undefined {
+  return table.columns.endpoint === undefined ? undefined : (table.columns as Required<McpEventSubscriptionTable['columns']>);
 }
 
 /** The names the build gives the expanded log by default: McpEventLog's. */
@@ -329,8 +347,9 @@ interface LogRow {
 
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
-const EVENT_PREFIX = 'evt_';
-const SUBSCRIPTION_PREFIX = 'sub_';
+/** What an event's id and a subscription's begin with on the wire. */
+export const EVENT_PREFIX = 'evt_';
+export const SUBSCRIPTION_PREFIX = 'sub_';
 
 /** McpEventSet over db, a pg Pool or a SqlDatabase, and the tables the build expanded @mcpEvents to. */
 export class SqlMcpEventStore implements McpEventSet {
@@ -693,6 +712,7 @@ export class SqlMcpEventStore implements McpEventSet {
     return { subscriptionId: wireId(SUBSCRIPTION_PREFIX, id), expiresAt: timestampOf(expiresAtMs), cursor: String(max) };
   }
 
+  /** Ends caller's subscription. An endpoint registered over REST (#821) is none of an MCP client's, whoever registered it: false. */
   async unsubscribe(caller: string, subscriptionId: string): Promise<McpEventUnsubscribeResult> {
     const key = uuidOfWireId(SUBSCRIPTION_PREFIX, subscriptionId);
     if (key === undefined || !this.subs) return { unsubscribed: false };
@@ -701,7 +721,8 @@ export class SqlMcpEventStore implements McpEventSet {
     const own = ownTenant(this.sTenant, tenantId);
     const s = this.s;
     const pg = this.sql.dialect === 'postgres';
-    const found = await this.sql.query(`SELECT ${s.callerSubject} FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}${own.and}`, [key, ...own.values], scopeOf(tenantId));
+    const mine = webhookEndpointColumns(this.subs) ? ` AND NOT ${s.endpoint}` : '';
+    const found = await this.sql.query(`SELECT ${s.callerSubject} FROM ${this.st} WHERE ${s.id} = ${pg ? '?::uuid' : '?'}${mine}${own.and}`, [key, ...own.values], scopeOf(tenantId));
     const row = found.rows[0];
     // The caller who subscribed, as the endpoint names it, removes it.
     if (!row || subscriberOf(String(row[this.subs.columns.callerSubject])).caller !== caller) return { unsubscribed: false };
@@ -795,8 +816,9 @@ export class SqlMcpEventStore implements McpEventSet {
   }
 }
 
-function quoted<T extends Readonly<Record<string, string>>>(columns: T): Record<keyof T, string> {
-  return Object.fromEntries(Object.entries(columns).map(([member, name]) => [member, quote(name)])) as Record<keyof T, string>;
+/** columns, a table's names by member, each quoted. */
+export function quoted<T extends object>(columns: T): Record<keyof T, string> {
+  return Object.fromEntries(Object.entries(columns).map(([member, name]) => [member, quote(name as string)])) as Record<keyof T, string>;
 }
 
 function perEvent(value: PerMcpEvent<number> | undefined, name: string, fallback: number): number {

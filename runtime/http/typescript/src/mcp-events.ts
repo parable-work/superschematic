@@ -193,25 +193,29 @@ function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
  * Signs a raw webhook payload according to Standard Webhooks (used by SEP-3415
  * `events/subscribe` webhook delivery):
  *   `webhook-signature = v1,<base64(HMAC-SHA256(key, webhookId + "." + timestamp + "." + rawBody))>`
+ * With several secrets, as while one is being rotated (#821), the header
+ * holds the signature of each, in their order, a space between two.
  */
 export async function signStandardWebhook(
-  secret: string,
+  secret: string | readonly string[],
   webhookId: string,
   timestampSeconds: number,
   rawBody: string | Uint8Array
 ): Promise<StandardWebhookHeaders> {
-  const keyBytes = decodeStandardWebhookSecret(secret);
   const bodyBytes = typeof rawBody === 'string' ? new TextEncoder().encode(rawBody) : rawBody;
   const prefix = new TextEncoder().encode(`${webhookId}.${timestampSeconds}.`);
   const payload = new Uint8Array(prefix.length + bodyBytes.length);
   payload.set(prefix, 0);
   payload.set(bodyBytes, prefix.length);
-  const cryptoKey = await crypto.subtle.importKey('raw', keyBytes as unknown as BufferSource, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, payload as unknown as BufferSource));
+  const signatures: string[] = [];
+  for (const each of typeof secret === 'string' ? [secret] : secret) {
+    const cryptoKey = await crypto.subtle.importKey('raw', decodeStandardWebhookSecret(each) as unknown as BufferSource, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    signatures.push(`v1,${toBase64(new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, payload as unknown as BufferSource)))}`);
+  }
   return {
     'webhook-id': webhookId,
     'webhook-timestamp': String(timestampSeconds),
-    'webhook-signature': `v1,${toBase64(mac)}`,
+    'webhook-signature': signatures.join(' '),
   };
 }
 

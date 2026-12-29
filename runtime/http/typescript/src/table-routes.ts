@@ -306,10 +306,15 @@ function fenceConstraint(table: string | undefined, fence: FenceShape): string |
 
 /** The body's validation shape (hono.ts's inputRefusal): the 400 of one member of an input that breaks a rule. */
 export function memberRefusal(member: string, validator: string, message: string, cause: unknown): HttpProblem {
+  return membersRefusal([member], validator, message, cause);
+}
+
+/** memberRefusal of each of members, which break the same rule. */
+export function membersRefusal(members: readonly string[], validator: string, message: string, cause: unknown): HttpProblem {
   return badRequest('Request body does not match the declared input', {
     cause,
     details: { location: 'body', reason: 'validation failed' },
-    extensions: { errors: { [member]: [{ validator, message }] } },
+    extensions: { errors: Object.fromEntries(members.map(member => [member, [{ validator, message }]])) },
   });
 }
 
