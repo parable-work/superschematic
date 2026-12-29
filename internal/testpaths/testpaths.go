@@ -63,6 +63,7 @@ func Local(t *testing.T) naming.LocalPaths {
 		SchemaRuntimeRust:      filepath.Join(root, "runtime", "schema", "rust"),
 		VersionGraphGo:         filepath.Join(root, "runtime", "versiongraph", "go"),
 		RulesGo:                filepath.Join(root, "runtime", "rules", "go"),
+		FormulasGo:             filepath.Join(root, "runtime", "formulas", "go"),
 		VersionGraphTypeScript: filepath.Join(root, "runtime", "versiongraph", "typescript"),
 		VersionGraphRust:       filepath.Join(root, "runtime", "versiongraph", "rust-engine"),
 		RulesAdapterRust:       filepath.Join(root, "runtime", "engine", "rust", "rules-adapter"),

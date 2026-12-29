@@ -159,11 +159,11 @@ func TestCheckPreflightChecksEncryptionKeys(t *testing.T) {
 	}
 }
 
-// CheckPreflight refuses a Go or a Rust API server over a database with a
-// Formulas field that gives its source (#1314): a Go server has no
-// evaluator to run one, and a Rust server's is the crate the naming file
-// places, without which it is refused and with which it passes. A
-// TypeScript server, and a field that names its function, pass.
+// CheckPreflight refuses a Rust API server over a database with a Formulas
+// field that gives its source (#1314) when the naming file does not place
+// the evaluator's crate, which is unpublished; placed, it passes. A Go and a
+// TypeScript server, whose evaluators are published, pass without a path,
+// and so does a field that names its function.
 func TestCheckPreflightRefusesAFormulaSourceBehindAServerWithNoEvaluator(t *testing.T) {
 	database := func(formula string) *ir.Schema {
 		return &ir.Schema{Name: "orders-db", Kind: ir.SchemaKindDB, Types: map[string]*ir.TypeDef{
@@ -185,7 +185,7 @@ func TestCheckPreflightRefusesAFormulaSourceBehindAServerWithNoEvaluator(t *test
 		language, formula, want string
 		paths                   naming.LocalPaths
 	}{
-		{"GO", source, "schema orders-api: its Go server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which a host with an evaluator runs: a Go server has none", both},
+		{"GO", source, "", naming.LocalPaths{}},
 		{"RUST", source, "schema orders-api: its Rust server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which the server settles through superschematic-formulas, an unpublished crate the naming file's [paths] formulas_rust names, and it is unset", placed},
 		{"RUST", source, "", both},
 		{"TYPESCRIPT", source, "", naming.LocalPaths{}},

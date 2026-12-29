@@ -220,6 +220,12 @@ type Input struct {
 	// rules-wasm crate's staticlib, and a release's archives hold.
 	RulesGo string
 
+	// FormulasGo is the directory of the formula evaluator's module
+	// (#1314), when a database the server connects to has a formula that
+	// gives its source. The module is pure Go, so the Dockerfile copies it
+	// and builds nothing for it.
+	FormulasGo string
+
 	// Image is what the stack adds to the entrypoint's image, nil when it
 	// adds nothing (D144).
 	Image *ImageInput
@@ -228,6 +234,12 @@ type Input struct {
 	// whose tables' fields are behaviors (D103), whose binary links the
 	// behaviors' core's archive.
 	linksRules bool
+
+	// linksFormulas is true when an API's Deps holds the ORM of a database
+	// with a formula that gives its source (#1314), which the entrypoint
+	// settles with the formula evaluator.
+	linksFormulas bool
+
 	// Job, when set, plans the entrypoint of a job of the one API in APIs
 	// rather than a server's (D52): Server is then the job's deployable.
 	Job *JobInput
@@ -379,6 +391,13 @@ type Server struct {
 	// has one when it calls an API it serves itself whose operations have a
 	// service clause (docs/stack-model.md, section 9.9).
 	Loopback *Loopback
+
+	// FormulasSubject is who the process settles the sources of formulas as
+	// (#1314), the first API's whose database has a Formulas field that
+	// gives its source: the entrypoint starts the evaluator and gives it to
+	// the rules module, which settles with it. Empty for a process with no
+	// such database.
+	FormulasSubject string
 
 	// Buckets are the buckets the server opens once, for every API that
 	// lists it. With one, buckets.go opens each on GCS, or on an emulator
@@ -1196,6 +1215,16 @@ func Plan(in Input) (*Server, error) {
 		}
 	}
 	taken := goNames()
+	for _, a := range in.APIs {
+		if o := a.Output; o.Deps.FormulaSource != "" && s.FormulasSubject == "" {
+			s.FormulasSubject = ir.BehaviorWorkerSubject(o.SchemaName, formulasBehavior)
+			// What main.go names for the evaluator, which a service of an
+			// entrypoint without one may take.
+			for _, name := range []string{"formulas", "rules", "evaluator"} {
+				taken.Take(name)
+			}
+		}
+	}
 	apis := make([]*API, len(in.APIs))
 	for i, a := range in.APIs {
 		o := a.Output
@@ -1549,6 +1578,7 @@ func Plan(in Input) (*Server, error) {
 		return nil, err
 	}
 	in.linksRules = slices.ContainsFunc(in.APIs, func(a APIInput) bool { return a.Output.Deps.Rules })
+	in.linksFormulas = s.FormulasSubject != ""
 	s.Docker, s.NoDocker, err = planDocker(in, dir)
 	if err != nil {
 		return nil, err
@@ -1716,6 +1746,9 @@ func planDocker(in Input, dir string) (*Docker, string, error) {
 		d.Rules = rules
 		include = append(include, rules.Go, rules.Workspace)
 		include = append(include, rules.Crates...)
+	}
+	if in.linksFormulas && in.FormulasGo == "" {
+		return nil, "a database the entrypoint connects to has a Formulas field that gives its source (#1314), which the entrypoint settles with the formula evaluator, and the naming file's [paths] formulas_go, the evaluator's Go module, is unset while [paths] scalar_go names a checkout to build superscalar's archive from; set formulas_go to the same checkout's runtime/formulas/go", nil
 	}
 	return finish(d, in, root, include, rel)
 }

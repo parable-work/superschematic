@@ -33,8 +33,8 @@ import (
 //   - the keys of Encrypted<T> fields (D85): a DB service's config names
 //     one, and each API server that opens the DB's ORM holds that secret in
 //     its @envVars (checkEncryptionKeys);
-//   - a Formulas field that gives its source (#1314): a Go API server has
-//     no evaluator to run one, and a Rust one takes it from a checkout
+//   - a Formulas field that gives its source (#1314): a Rust API server
+//     takes the evaluator that runs one from a checkout
 //     (checkFormulaSources);
 //   - an API's @erasureOperations over a database that lists sqlite first,
 //     which no runtime has an erasure store for (checkErasure);
@@ -194,22 +194,17 @@ func (r run) checkErasure() error {
 		r.Config.Name, r.Schema.OperationSets[i].Name, db, db)
 }
 
-// checkFormulaSources refuses a Go API server over a database one of whose
-// tables gives a Formulas field its source (#1314), and a Rust one whose
-// naming file names no evaluator. The behaviors' core runs no function: a
-// host with an evaluator runs a source, and there is one for TypeScript
-// (@superschematic/formulas) and one for Rust (superschematic-formulas,
-// unpublished, which the server depends on by path). Behind a server with
-// none the field would never hold a value, so the build says so, as it
-// refuses a Go or a Rust worker of event sinks (#1096). The first such
-// field is reported, tables in name order and fields in name order. A
-// database the check cannot load is reported by its own check.
+// checkFormulaSources refuses a Rust API server over a database one of whose
+// tables gives a Formulas field its source (#1314) when the naming file
+// names no evaluator. The behaviors' core runs no function: a host with an
+// evaluator runs a source, and a generated server is one. A Go and a
+// TypeScript server name theirs by its published path
+// (runtime/formulas/go, @superschematic/formulas); a Rust one depends on
+// superschematic-formulas, unpublished, by path. The first such field is
+// reported, tables in name order and fields in name order. A database the
+// check cannot load is reported by its own check.
 func (r run) checkFormulaSources() error {
-	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() {
-		return nil
-	}
-	language := map[string]string{APILanguageGo: "Go", APILanguageRust: "Rust"}[r.Outputs.API.Language]
-	if language == "" {
+	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() || r.Outputs.API.Language != APILanguageRust {
 		return nil
 	}
 	db, _, ok := r.Schema.Database()
@@ -221,11 +216,7 @@ func (r run) checkFormulaSources() error {
 		return nil
 	}
 	if table, field, ok := firstFormulaSource(schema); ok {
-		if language == "Rust" {
-			return rustFormulaPaths(r.Options.Paths, fmt.Sprintf("schema %s: its Rust server opens %s, whose %s.%s gives its formula's source (#1314)", r.Config.Name, db, table, field))
-		}
-		return fmt.Errorf("schema %s: its %s server opens %s, whose %s.%s gives its formula's source (#1314), which a host with an evaluator runs: a %s server has none, so the field would never hold a value; name a function for the field and settle it from the implementation, or serve %s in TypeScript or Rust, whose servers have one",
-			r.Config.Name, language, db, table, field, language, r.Config.Name)
+		return rustFormulaPaths(r.Options.Paths, fmt.Sprintf("schema %s: its Rust server opens %s, whose %s.%s gives its formula's source (#1314)", r.Config.Name, db, table, field))
 	}
 	return nil
 }
@@ -247,8 +238,7 @@ func rustFormulaPaths(paths naming.LocalPaths, what string) error {
 
 // firstFormulaSource is the first Formulas field of schema's tables that
 // gives its source (#1314), tables in name order and fields in name order:
-// what a Go server is refused for, and what a TypeScript or a Rust server
-// makes its evaluator for.
+// what a generated server makes its evaluator for.
 func firstFormulaSource(schema *ir.Schema) (table, field string, ok bool) {
 	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
 		td := schema.Types[name]
