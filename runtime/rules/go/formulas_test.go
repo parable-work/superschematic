@@ -321,6 +321,78 @@ func TestFormulasGoAFailedSourceIsItsFieldsErrorAndALostHostNone(t *testing.T) {
 	})
 }
 
+// formulasGoVisitRuns moves an epoch by minutes, as a source over date-times
+// does, and holds the inputs each source was called with.
+type formulasGoVisitRuns map[string]string
+
+func (r formulasGoVisitRuns) Evaluate(source string, inputs json.RawMessage) (json.RawMessage, error) {
+	r[source] = string(inputs)
+	var given struct{ StartedAt, DueAt, Minutes int64 }
+	if err := json.Unmarshal(inputs, &given); err != nil {
+		return nil, err
+	}
+	return json.Marshal(given.StartedAt + given.DueAt + given.Minutes*60_000)
+}
+
+// A date-time formula's value is a number of epoch milliseconds, as its
+// date-time inputs are: the adapter hands the number the source gave to the
+// field that awaits it and to the settle as it is, and the column holds the
+// instant.
+func TestFormulasGoADateTimeIsANumberOfEpochMilliseconds(t *testing.T) {
+	const started = int64(1_780_000_000_123)
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		types := db.ColumnTypes()
+		db.Exec(t, fmt.Sprintf(`CREATE TABLE visit (id %s, started_at %[2]s, minutes %[3]s, due_at %[2]s, remind_at %[2]s, formulas_settled %[4]s, formulas_has_stale %[5]s, formulas_has_error %[5]s, _version %[6]s)`,
+			types.Key, types.Timestamp, types.Number, types.JSON, types.Boolean, types.Version))
+		for _, statement := range db.BumpVersion("visit") {
+			db.Exec(t, statement)
+		}
+		layout, err := rules.ParseLayout([]byte(`{"types":{"Visit":{
+			"type":"Visit","table":"visit",
+			"key":{"field":"id","column":"id","type":"string"},
+			"version":"_version",
+			"own":[
+				{"field":"startedAt","column":"started_at","type":"Temporal.DateTime","convert":"epochMillis"},
+				{"field":"minutes","column":"minutes","type":"number"},
+				{"field":"dueAt","column":"due_at","type":"Temporal.DateTime","convert":"epochMillis"},
+				{"field":"remindAt","column":"remind_at","type":"Temporal.DateTime","convert":"epochMillis"}],
+			"uses":[{"id":"Formulas","behavior":"Formulas","member":"formulas","fields":[
+				{"name":"settled","field":"formulasSettled","column":"formulas_settled","type":"Generic.JSON"},
+				{"name":"hasStale","field":"formulasHasStale","column":"formulas_has_stale","type":"boolean"},
+				{"name":"hasError","field":"formulasHasError","column":"formulas_has_error","type":"boolean"}],
+				"operations":[{"name":"pending","writes":false},{"name":"settle","writes":true}]}],
+			"spec":{"name":"Visit","fields":[
+				{"name":"startedAt","type":"number"},{"name":"minutes","type":"number"},
+				{"name":"dueAt","type":"number"},{"name":"remindAt","type":"number"}],
+				"uses":[{"behavior":"Formulas","anchor":"type","config":{"permission":"visits.compute","fields":{
+					"dueAt":{"from":["startedAt","minutes"],"source":"due"},
+					"remindAt":{"from":["dueAt"],"source":"remind"}}}}]}}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := formulasGoVisitRuns{}
+		err = db.InTx(context.Background(), func(tx *rulestest.Tx) error {
+			ctx := context.Background()
+			host := rules.Host{Layout: layout, Store: tx.Store(), Now: func() int64 { return started }, Formulas: &rules.FormulaSettling{Runner: runs, Caller: formulasGoAlice}}
+			if _, err := rules.RunCreate(ctx, host, "Visit", map[string]any{"startedAt": started, "minutes": 30}, formulasGoAlice, &rules.CreateOptions{ID: "v1"}); err != nil {
+				return err
+			}
+			row, err := rules.ReadRow(ctx, host, "Visit", "v1")
+			if err != nil {
+				return err
+			}
+			formulasGoWant(t, "the visit", fmt.Sprintf("due %s remind %s stale %s error %s", row.Own["dueAt"], row.Own["remindAt"], row.Owned["Formulas"]["hasStale"], row.Owned["Formulas"]["hasError"]),
+				"due 1780001800123 remind 1780001800123 stale false error false")
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		formulasGoWant(t, "the inputs of dueAt", runs["due"], `{"startedAt":1780000000123,"minutes":30}`)
+		formulasGoWant(t, "the inputs of remindAt", runs["remind"], `{"dueAt":1780001800123}`)
+	})
+}
+
 // A settle the core refuses leaves the row stale and the write stands. The
 // value here is one the field does not hold, which the core refuses.
 func TestFormulasGoARefusedSettleLeavesTheRowStaleAndTheWriteStands(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -399,28 +400,31 @@ func TestFormulasGoJobSettlesOnSQLite(t *testing.T) {
 	}
 }
 
-// TestFormulasGoEveryEntrypointStartsTheEvaluator (#1314): a behavior
-// worker, whose deadlines and changes write rows, starts the evaluator
-// before it opens the database, as a server does, and settles as its API; a
-// worker over a database that gives no source starts none, which
-// TestGoBehaviorWorkerEntrypoint's golden holds.
-func TestFormulasGoEveryEntrypointStartsTheEvaluator(t *testing.T) {
-	plan := func(source string) string {
+// TestFormulasGoWorkersAndDeriversStartTheEvaluator (#1314): a behavior
+// worker, whose deadlines and changes write rows, and a deriver, whose
+// settles do, start the evaluator before they open the database, as a
+// server does, and settle as their API. One over a database that gives no
+// source starts none.
+func TestFormulasGoWorkersAndDeriversStartTheEvaluator(t *testing.T) {
+	plan := func(source string, entrypoint func(in *servergen.Input)) string {
 		t.Helper()
-		n := naming.Default()
 		o := goTimersAPI()
 		o.Deps.FormulaSource = source
+		o.GoDerivers = []apigen.GoDeriver{{
+			Name: "FillAll", Field: "FillAll", Interface: "FillAllDeriver", Subject: "fixture-timers-api/FillAll",
+			Permissions: []string{"tickets.derive"}, Concurrency: 4, BatchSize: 50, Schemas: []string{"Ticket"},
+		}}
 		repoRoot := t.TempDir()
 		in := servergen.Input{
-			Stack: "timers-stack", Server: "fixture-timers-api-ticket-timers", Dir: filepath.Join(repoRoot, "server"),
+			Stack: "timers-stack", Server: "fixture-timers-api-entrypoint", Dir: filepath.Join(repoRoot, "server"),
 			APIs: []servergen.APIInput{{Output: o, Implementation: servergen.Implementation{
 				Dir: filepath.Join(repoRoot, "impl"), Import: "example.com/impl", Module: "example.com/impl", ModuleDir: filepath.Join(repoRoot, "impl"),
 			}}},
-			Worker:         &servergen.WorkerInput{Name: "TicketTimers", GraceSeconds: 8},
 			Modules:        []servergen.Module{{Path: o.ModulePath, Dir: filepath.Join(repoRoot, "api"), Direct: true}},
-			Naming:         n,
+			Naming:         naming.Default(),
 			RepositoryRoot: repoRoot,
 		}
+		entrypoint(&in)
 		s, err := servergen.Plan(in)
 		if err != nil {
 			t.Fatal(err)
@@ -434,13 +438,31 @@ func TestFormulasGoEveryEntrypointStartsTheEvaluator(t *testing.T) {
 		}
 		return string(main)
 	}
-	main := plan("Ticket.effort")
-	settles := strings.Index(main, "\trules.SettleFormulasWith(evaluator, \"fixture-timers-api/Formulas\")\n")
-	runs := strings.Index(main, "worker.RunAll(")
-	if settles < 0 || runs < settles || !strings.Contains(main, "evaluator, err := formulas.New()") {
-		t.Errorf("the worker settles with the evaluator at %d and runs its queues at %d, want them in that order:\n%s", settles, runs, main)
-	}
-	if other := plan(""); strings.Contains(other, "ormulas") {
-		t.Errorf("a worker over no formula source names the evaluator:\n%s", other)
+	for name, entrypoint := range map[string]func(in *servergen.Input){
+		"worker": func(in *servergen.Input) {
+			in.Worker = &servergen.WorkerInput{Name: "TicketTimers", GraceSeconds: 8}
+		},
+		"deriver": func(in *servergen.Input) { in.Deriver = &servergen.DeriverInput{Name: "FillAll"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			main := plan("Ticket.effort", entrypoint)
+			starts := strings.Index(main, "\tevaluator, err := formulas.New()\n")
+			settles := strings.Index(main, "\trules.SettleFormulasWith(evaluator, \"fixture-timers-api/Formulas\")\n")
+			opens := strings.Index(main, ".ConnectWithPool(")
+			if starts < 0 || settles < starts || opens < settles {
+				t.Errorf("the %s starts the evaluator at %d, settles with it at %d and opens the database at %d, want them in that order:\n%s", name, starts, settles, opens, main)
+			}
+			// A deriver imports the rules module for its caller too.
+			for _, module := range []string{"runtime/formulas/go", "runtime/rules/go"} {
+				if got := strings.Count(main, "superschematic/"+module+"\"\n"); got != 1 {
+					t.Errorf("the %s imports %s %d times, want once:\n%s", name, module, got, main)
+				}
+			}
+			for _, unwanted := range []string{"valuator", "runtime/formulas"} {
+				if other := plan("", entrypoint); strings.Contains(other, unwanted) {
+					t.Errorf("a %s over no formula source names %s:\n%s", name, unwanted, other)
+				}
+			}
+		})
 	}
 }
