@@ -142,10 +142,13 @@ func NewEventBridge(opts EventBridgeOptions) (*EventBridge, error) {
 
 // subscriptionFields and deliveryFields are the fields of
 // @mcpEvents("subscriptions") and @queue() @mcpEvents("deliveries") the
-// bridge and the deliveries worker read and write.
+// bridge, the deliveries worker and the webhook endpoints read and write,
+// and endpointFields those the subscriptions have beside them when they hold
+// webhook endpoints (#821).
 var (
 	subscriptionFields = []string{"id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt"}
-	deliveryFields     = []string{"id", "subscriptionId", "eventId", "eventName", "payloadJson", "cursor", "state", "attempts", "lastError", "claimToken", "claimExpiresAt", "updatedAt"}
+	endpointFields     = []string{"endpoint", "owner", "description", "disabledAt", "disabledReason", "previousSecret", "previousSecretUntil"}
+	deliveryFields     = []string{"id", "subscriptionId", "eventId", "eventName", "payloadJson", "cursor", "state", "attempts", "dueAt", "lastError", "claimToken", "claimExpiresAt", "createdAt", "updatedAt"}
 )
 
 // Bridges reports whether the bridge takes events of kind on table.
@@ -199,29 +202,33 @@ func (b *EventBridge) Bridge(ctx context.Context, h notifications.Host, event Br
 		// One occurrence of each MCP event per database event, whose id
 		// names both.
 		eventID := EventRowID(event.ID + "/" + src.Name)
-		seq, appended, err := b.log.append(ctx, r, now, logEntry{tenant: tenant, name: src.Name, eventID: eventID, subjectTable: event.Table, subjectKey: event.Key, data: data, at: at})
-		if err != nil {
-			return err
-		}
-		if !appended {
-			continue
-		}
-		def := b.defs[src.Name]
-		if b.subs == nil || !slices.Contains(def.DeliveryModes, EventDeliveryWebhook) {
-			continue
-		}
-		occurrence := EventOccurrence{
-			EventID:   wireIDOf(eventID),
-			Name:      src.Name,
-			Timestamp: at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
-			Data:      data,
-			Cursor:    strconv.FormatInt(seq, 10),
-		}
-		if err := b.fanOut(ctx, h, r, tenant, def, event, occurrence, eventID, now); err != nil {
+		if err := b.occur(ctx, h, r, tenant, src.Name, event, eventID, data, at, now); err != nil {
 			return err
 		}
 	}
 	return restore()
+}
+
+// occur appends an occurrence of the MCP event name to the log, of event's
+// row, under eventID and with data, and enqueues its webhook deliveries;
+// nothing when the log holds eventID under name.
+func (b *EventBridge) occur(ctx context.Context, h notifications.Host, r logRunner, tenant, name string, event BridgedEvent, eventID string, data any, at, now time.Time) error {
+	seq, appended, err := b.log.append(ctx, r, now, logEntry{tenant: tenant, name: name, eventID: eventID, subjectTable: event.Table, subjectKey: event.Key, data: data, at: at})
+	if err != nil || !appended {
+		return err
+	}
+	def := b.defs[name]
+	if b.subs == nil || !slices.Contains(def.DeliveryModes, EventDeliveryWebhook) {
+		return nil
+	}
+	occurrence := EventOccurrence{
+		EventID:   wireIDOf(eventID),
+		Name:      name,
+		Timestamp: at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
+		Data:      data,
+		Cursor:    strconv.FormatInt(seq, 10),
+	}
+	return b.fanOut(ctx, h, r, tenant, def, event, occurrence, eventID, now)
 }
 
 // tenantOf is the tenant the bridge's statements name: the tenant of ctx
@@ -312,17 +319,23 @@ func (b *EventBridge) fanOut(ctx context.Context, h notifications.Host, r logRun
 		}
 		subscription := textOf(row["id"])
 		body := WebhookBody{SubscriptionID: wireIDOf(subscription), EventOccurrence: occurrence}
-		columns, values, row := "", "", []any{}
-		if q.tenant != "" {
-			columns, values, row = q.tenant+", ", castIn(d, "?", "UUID")+", ", []any{tenant}
-		}
-		row = append(row, newRowID(), subscription, eventID, def.Name, jsonArg(body), occurrence.Cursor)
-		if _, err := r.exec(ctx, "INSERT INTO "+q.name+" ("+columns+q.c("id")+", "+q.c("subscriptionId")+", "+q.c("eventId")+", "+q.c("eventName")+", "+q.c("payloadJson")+", "+q.c("cursor")+") VALUES ("+values+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "UUID")+", ?, "+castIn(d, "?", "JSONB")+", ?)",
-			row...); err != nil {
+		insert, insertArgs := q.enqueue(d, tenant, newRowID(), subscription, eventID, def.Name, jsonArg(body), occurrence.Cursor)
+		if _, err := r.exec(ctx, insert, insertArgs...); err != nil {
 			return fmt.Errorf("mcp: enqueue a webhook delivery: %w", err)
 		}
 	}
 	return nil
+}
+
+// enqueue is the statement, with its arguments, that puts a delivery on the
+// deliveries queue q: due now, by the database's clock.
+func (q sqlTable) enqueue(d Dialect, tenant, id, subscription, eventID, eventName string, payload any, cursor string) (string, []any) {
+	columns, values, args := "", "", []any{}
+	if q.tenant != "" {
+		columns, values, args = q.tenant+", ", castIn(d, "?", "UUID")+", ", []any{tenant}
+	}
+	return "INSERT INTO " + q.name + " (" + columns + q.c("id") + ", " + q.c("subscriptionId") + ", " + q.c("eventId") + ", " + q.c("eventName") + ", " + q.c("payloadJson") + ", " + q.c("cursor") + ") VALUES (" + values + castIn(d, "?", "UUID") + ", " + castIn(d, "?", "UUID") + ", " + castIn(d, "?", "UUID") + ", ?, " + castIn(d, "?", "JSONB") + ", ?)",
+		append(args, id, subscription, eventID, eventName, payload, cursor)
 }
 
 // permits reports whether sub may see def's event: the permissions it

@@ -122,22 +122,36 @@ type StandardWebhookHeaders struct {
 //
 //	webhook-signature = v1,<base64(HMAC-SHA256(key, webhookId + "." + timestamp + "." + rawBody))>
 func SignStandardWebhook(secret, webhookID string, timestampSeconds int64, rawBody []byte) (StandardWebhookHeaders, error) {
-	key, err := decodeStandardWebhookSecret(secret)
-	if err != nil {
-		return StandardWebhookHeaders{}, err
+	return SignStandardWebhookAll([]string{secret}, webhookID, timestampSeconds, rawBody)
+}
+
+// SignStandardWebhookAll signs rawBody as SignStandardWebhook does, with each
+// of secrets: webhook-signature holds one signature for each, in their order,
+// separated by spaces, as Standard Webhooks has it while a secret is rotated.
+// A receiver that knows any one of them verifies it (VerifyStandardWebhook).
+func SignStandardWebhookAll(secrets []string, webhookID string, timestampSeconds int64, rawBody []byte) (StandardWebhookHeaders, error) {
+	if len(secrets) == 0 {
+		return StandardWebhookHeaders{}, errors.New("mcp: a webhook needs a signing secret")
 	}
 	tsStr := strconv.FormatInt(timestampSeconds, 10)
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(webhookID))
-	mac.Write([]byte("."))
-	mac.Write([]byte(tsStr))
-	mac.Write([]byte("."))
-	mac.Write(rawBody)
-	sig := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	signatures := make([]string, len(secrets))
+	for i, secret := range secrets {
+		key, err := decodeStandardWebhookSecret(secret)
+		if err != nil {
+			return StandardWebhookHeaders{}, err
+		}
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(webhookID))
+		mac.Write([]byte("."))
+		mac.Write([]byte(tsStr))
+		mac.Write([]byte("."))
+		mac.Write(rawBody)
+		signatures[i] = "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	}
 	return StandardWebhookHeaders{
 		WebhookID:        webhookID,
 		WebhookTimestamp: tsStr,
-		WebhookSignature: sig,
+		WebhookSignature: strings.Join(signatures, " "),
 	}, nil
 }
 
