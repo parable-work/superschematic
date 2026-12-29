@@ -24,6 +24,7 @@ deadlines.go         a table's deadline queue: arms and clears, the spend, RunDe
 changes.go           a table's change queue: RunChange, Change, ChangeRun, the trigger's images converted, the linked and holding reads, a gone row's deletes
 events.go            a table's event queue (D104): a change set's events written, SpendEvent, EventRun, ReadQueuedEvents, QueuedEvent
 rows.go              the read across a table (D104): one page of a type's live rows, each own field equal names held to its value, and each row's rows of the sub-tables it names; the neighbor read (#1316): the one row next before or after a value in a use's string field's order
+formulas.go          a host with an evaluator of formulas' sources (#1314): FormulaRunner, FormulaSettling, SettleFormulasWith, the settle of the rows a unit left stale
 convert.go           core JSON to column values and back, the UUID base62 codec (D79), TimeOfMillis
 refusal.go           Refusal, Code, AsRefusal, IsNotFound, Internal, BusyRefusal
 postgres/            package postgres: a Store over a pgx transaction, and NewTenantStore (#923)
@@ -294,6 +295,29 @@ the spend as `RunEvent(ctx, event, claim, handle)`, which runs `handle`
 with a `TxInterface` over the same transaction, and a generated API's
 behavior worker calls it for each claimed message, handing the event to
 the API's Workers method of its use and kind.
+
+## Formulas that give their source
+
+`SettleFormulasWith(runner, subject)` gives every `Host` of the process an
+evaluator of formulas' sources (#1314), a `FormulaRunner`:
+`runtime/formulas/go`'s `Evaluator`, which this module does not require. A
+generated server, job or worker whose database has such a formula calls it
+once, before it serves; the first call holds. `Host.Formulas` gives one
+host its own.
+
+A command that leaves a row with a stale formula of a type that gives a
+source then settles the row in the command's own transaction, after its
+unit, as that subject with the permission the type's config names. The
+settle stamps the row's `updatedAt`. A create, an update, a restore, an
+operation, a deadline and a change settle alike, and an upsert, which
+applies no change set, settles nothing.
+
+A source that fails (an error that is a `FormulaFailure`) settles its field
+with the error. A settle the core refuses, and an evaluator that cannot
+run, leave the row stale, and the write stands. A settle the database
+refuses fails the command, since the transaction may commit nothing.
+Without an evaluator a row stays stale until a host with one, or your own
+code, settles it.
 
 ## The stores
 

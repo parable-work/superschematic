@@ -41,6 +41,9 @@ type Refusal struct {
 	// ended is whether the database ended the command's transaction, for
 	// TransactionEnded.
 	ended bool
+	// fromStore is whether an error of the store made the refusal, a busy
+	// one: on Postgres one a read met leaves the transaction failed.
+	fromStore bool
 }
 
 func (r *Refusal) Error() string {
