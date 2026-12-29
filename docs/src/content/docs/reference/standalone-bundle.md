@@ -14,7 +14,7 @@ running it.
 | Artifact | What it is |
 | --- | --- |
 | `bundle.mjs` | The API's generated package, its database's repositories and the runtime they run on, as one ES module for Node 24 and later. It imports Node's own modules and nothing else. |
-| `*.wasm` | Each WebAssembly module the bundle reads, which it finds beside itself: the scalar library's, the behaviors' core when a table composes a behavior, the version graph's when the database declares a graph. |
+| `*.wasm` | Each WebAssembly module the bundle reads, which it finds beside itself: the scalar library's, the behaviors' core when a table composes a behavior, the version graph's when the database declares a graph, the formula evaluator's engine when a formula gives its source. |
 | `openapi.json` | The API's OpenAPI document. |
 | `mcp-manifest.json` | The API's MCP tools, with what a gateway needs to list and run them. |
 | `artifacts.json` | Every file above with its size and its SHA-256 digest. |
@@ -51,6 +51,7 @@ first in `outputs.sql.dialects` is refused.
 | --- | --- |
 | `entry.ts` | The module the bundle is built from. It re-exports the API's package and the namespaces [below](#bundlemjs). |
 | `bundle.ts` | The script that bundles it. |
+| `formulas.ts` | The formula evaluator's module, when a [formula gives its source](/superschematic/guides/formulas/#give-a-formula-its-source). |
 | `openapi.json`, `mcp-manifest.json` | The two documents, as `bundle.ts` copies them. They are complete before anything is bundled. |
 | `package.json` | The package, `<scope>/<service>-standalone`, which depends on the API's package, its database's types and the runtime. |
 
@@ -89,6 +90,7 @@ Beside them it exports these namespaces:
 | --- | --- | --- |
 | `orm` | the database's repositories; `orm.createOrm(pool)` opens them | the API has a database whose types write repositories |
 | `graphs` | the facade of each [version graph](/superschematic/reference/version-graphs/) of the database, such as `graphs.RecipeGraph` | the database declares a graph |
+| `formulas` | the formula evaluator: `formulas.openFormulaEvaluator()` makes the one `orm.createOrm` takes | a table of the database gives a formula its source |
 | `runtime` | the HTTP runtime's root entry: `createLogger`, `HttpProblem`, the request context | always |
 | `hono` | the runtime's Hono entry: `errorHandler`, `notFoundHandler` | always |
 | `postgres` | the runtime's Postgres entry: `connectPostgres`, the queues | the API has a database |
@@ -131,14 +133,28 @@ const recipe = new api.graphs.RecipeGraph(api.versiongraph.pgPool(pool));
 const router = api.buildRouter(implementations, { authenticate, orm, graphs: { recipe } });
 ```
 
+An API whose database gives a [formula its
+source](/superschematic/guides/formulas/#give-a-formula-its-source) takes
+the evaluator where its repositories open. Make one evaluator for the
+process. `formulasCaller` names who settles, and a generated server
+settles as `<api>/Formulas`:
+
+```js
+const formulas = await api.formulas.openFormulaEvaluator();
+const orm = api.orm.createOrm(pool, { formulas, formulasCaller: { subject: "order-api/Formulas" } });
+```
+
+Repositories opened without one leave such a formula stale, for your
+implementation to settle.
+
 ### The WebAssembly modules
 
-Three packages load a WebAssembly module: the scalar library, the
-behaviors' core and the version graph's. Their Node builds look for a
-native addon or a file inside the package, which a bundle that has been
-moved no longer has. `bundle.ts` resolves each to the build that imports
-its module as a file, and turns the import into a read of that file beside
-the bundle:
+Four packages load a WebAssembly module: the scalar library, the
+behaviors' core, the version graph's core and the formula evaluator. Their
+Node builds look for a native addon or a file inside the package, which a
+bundle that has been moved no longer has. The bundle takes the build of
+each that imports its module as a file, and `bundle.ts` turns the import
+into a read of that file beside the bundle:
 
 ```js
 new WebAssembly.Module(readFileSync(new URL("./superscalar_wasm_bg.wasm", import.meta.url)))

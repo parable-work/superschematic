@@ -604,6 +604,10 @@ Cloudflare gives an isolate, and a source that loops uses the Worker's CPU
 time until its budget stops it, about 0.3 seconds on a laptop. A Worker
 whose database has no such formula carries no engine.
 
+An API's [standalone bundle](/superschematic/reference/standalone-bundle/#bundlemjs)
+carries the engine too. Its `formulas` namespace makes the evaluator,
+which the host opens the bundle's repositories with.
+
 Repositories you open yourself take the evaluator the same way:
 `createOrm(pool, { formulas: evaluator })`, with `formulasCaller` for
 who settles.

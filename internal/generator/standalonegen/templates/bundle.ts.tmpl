@@ -27,6 +27,9 @@
 // import becomes a read of that file beside the bundle. Their Node builds
 // would look for a native addon or a file in the package, which a bundle
 // that is moved no longer has.
+{{- if .Formulas }}
+// {{ .FormulasFile }} imports the formula evaluator's engine (#1314) the same way.
+{{- end }}
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
