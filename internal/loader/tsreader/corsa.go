@@ -117,6 +117,20 @@ var (
 	kindTypeQuery        = kindNamed("KindTypeQuery")
 )
 
+// Node kinds of an expression, which a function given as text is read with
+// (CheckFunctions), found by name as those above are.
+var (
+	kindArrowFunction           = kindNamed("KindArrowFunction")
+	kindBlock                   = kindNamed("KindBlock")
+	kindFunctionDeclaration     = kindNamed("KindFunctionDeclaration")
+	kindFunctionExpression      = kindNamed("KindFunctionExpression")
+	kindGetAccessor             = kindNamed("KindGetAccessor")
+	kindParenthesizedExpression = kindNamed("KindParenthesizedExpression")
+	kindReturnStatement         = kindNamed("KindReturnStatement")
+	kindSatisfiesExpression     = kindNamed("KindSatisfiesExpression")
+	kindSetAccessor             = kindNamed("KindSetAccessor")
+)
+
 // isStatic reports whether node, a class member, is static.
 func isStatic(node *astNode) bool {
 	modifiers := node.Modifiers()
@@ -365,23 +379,29 @@ func (f declarationFS) Realpath(name string) string     { return path.Clean(name
 func (f declarationFS) UseCaseSensitiveFileNames() bool { return true }
 
 // newDeclarationCorsaProgram builds a program over files, which are keyed by
-// absolute paths under dir, starting from roots. It writes its own
-// tsconfig.json into dir and never reads one from disk, so the checking
-// rules cannot be loosened by the caller's repository: strict, no
-// skipLibCheck, no emit, no automatic @types.
+// absolute paths under dir, starting from roots. The checking rules are
+// fixed: strict, no skipLibCheck, no emit, no automatic @types.
 func newDeclarationCorsaProgram(dir string, files map[string]string, roots []string, lib []string) (*corsaProgram, []*astDiagnostic, error) {
+	return newMemoryCorsaProgram(dir, files, roots, map[string]any{
+		"strict":           true,
+		"skipLibCheck":     false,
+		"noEmit":           true,
+		"target":           "ES2022",
+		"module":           "ESNext",
+		"moduleResolution": "Bundler",
+		"types":            []string{},
+		"lib":              lib,
+	})
+}
+
+// newMemoryCorsaProgram builds a program over files, which are keyed by
+// absolute paths under dir, starting from roots, with the compiler options
+// given. It writes its own tsconfig.json into dir and never reads one from
+// disk, so the caller's repository cannot change the options.
+func newMemoryCorsaProgram(dir string, files map[string]string, roots []string, options map[string]any) (*corsaProgram, []*astDiagnostic, error) {
 	config, err := json.Marshal(map[string]any{
-		"compilerOptions": map[string]any{
-			"strict":           true,
-			"skipLibCheck":     false,
-			"noEmit":           true,
-			"target":           "ES2022",
-			"module":           "ESNext",
-			"moduleResolution": "Bundler",
-			"types":            []string{},
-			"lib":              lib,
-		},
-		"files": roots,
+		"compilerOptions": options,
+		"files":           roots,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -395,7 +415,7 @@ func newDeclarationCorsaProgram(dir string, files map[string]string, roots []str
 		return nil, configDiags, nil
 	}
 	if parsed == nil {
-		return nil, nil, fmt.Errorf("failed to parse the declaration program's compiler options")
+		return nil, nil, fmt.Errorf("failed to parse the program's compiler options")
 	}
 	// An option value the compiler rejects, such as an unknown lib name, is
 	// reported on the parsed config rather than returned above.

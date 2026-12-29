@@ -90,10 +90,11 @@ func (c formulasConfig) row(input string) (lookup *formulaLookup, field string, 
 }
 
 // formulaGiven is what a formula field gives of its function: its name, or
-// its source (#1314).
+// its source (#1314), and whether a caller may write over it (#1319).
 type formulaGiven struct {
-	Function *string `json:"function"`
-	Source   *string `json:"source"`
+	Function    *string `json:"function"`
+	Source      *string `json:"source"`
+	Overridable bool    `json:"overridable"`
 }
 
 // formulaSet is one set of a Formulas config (#1315): the table whose rows

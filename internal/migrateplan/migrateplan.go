@@ -127,6 +127,13 @@ type Env struct {
 	// (D86). When nil on Postgres, Documents refuses schemas that declare
 	// queries.
 	QueryCheck *QueryCheck
+
+	// checkFormulas type-checks the sources the documents' formulas give
+	// (#1314) against what runtime mode hands them: for a request of a
+	// runtime environment, which is about to serve them. A plan of
+	// documents for anything else is of their tables, and names no host
+	// whose values a source is held to.
+	checkFormulas bool
 }
 
 // ReadSources reads a stream of schema documents, JSON values one after
@@ -240,6 +247,11 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 			env.SQL.Search.Environment,
 			env.SQL.Search.EnvironmentIndex,
 		))
+	}
+	if env.checkFormulas {
+		loaderOpts = append(loaderOpts, loader.WithRuntimeFormulas())
+	} else {
+		loaderOpts = append(loaderOpts, loader.WithUncheckedFormulas())
 	}
 	return loader.LoadDocuments(docs, loaderOpts...)
 }
@@ -585,7 +597,7 @@ func (env Env) resolveDependencies() (map[string]*ir.Schema, error) {
 			}
 			docs = append(docs, loader.SourcedDocument{Source: source.Name, Document: doc})
 		}
-		opts := []loader.Option{loader.WithRegistry(reg), loader.WithNaming(env.Naming)}
+		opts := []loader.Option{loader.WithRegistry(reg), loader.WithNaming(env.Naming), loader.WithUncheckedFormulas()}
 		if len(nestedDeps) > 0 {
 			opts = append(opts, loader.WithDependencies(nestedDeps))
 		}
