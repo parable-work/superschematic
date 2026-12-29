@@ -6205,6 +6205,13 @@
           "default": {},
           "type": "object"
         },
+        "externalCallers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExternalCaller"
+          },
+          "type": "array"
+        },
         "idle": {
           "default": "",
           "type": "string"
@@ -7032,6 +7039,55 @@
       "required": [
         "use",
         "kind"
+      ],
+      "type": "object"
+    },
+    "ExternalCaller": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "audience": {
+          "default": "",
+          "type": "string"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "jwksUrl": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "serves": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ServiceRef"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "subjectClaim": {
+          "default": "",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/ServiceRef"
+        }
+      },
+      "required": [
+        "name",
+        "issuer",
+        "subject"
       ],
       "type": "object"
     },

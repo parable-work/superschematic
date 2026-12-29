@@ -284,6 +284,7 @@ export interface DeployableSettings {
   dialect?: string;
   enabled?: boolean;
   env?: { [key: string]: EnvValue };
+  externalCallers?: ExternalCaller[];
   idle?: string;
   instances?: number;
   maxInstances?: number;
@@ -458,6 +459,18 @@ export interface EventSink {
   operation?: string;
   payload?: string;
   use: string;
+}
+
+export interface ExternalCaller {
+  algorithms?: string[];
+  audience?: string;
+  issuer: string;
+  jwksUrl?: string;
+  name: string;
+  serves?: ServiceRef[];
+  subject: string;
+  subjectClaim?: string;
+  to?: ServiceRef;
 }
 
 export interface Fence {

@@ -455,7 +455,7 @@ func (e Extension) migrateImage(ctx context.Context, env *ir.ResolvedEnvironment
 	}
 	if version == "" {
 		return "", fmt.Errorf("gcp: this binary was built from a checkout, so it names no release of superschematic-migrate to build the migration job's image from; "+
-			"set %s to an image of the runner by digest, in the stack's Artifact Registry repository", MigrateImageEnv)
+			"build one from the checkout and name it with `export %s=\"$(scripts/migrate-dev-image.sh %s %s %s)\"`, run in the Superschematic checkout after `stack bootstrap`", MigrateImageEnv, v.project, v.region, kebab(env.Stack))
 	}
 	dir, err := os.MkdirTemp("", "superschematic-migrate-image-")
 	if err != nil {

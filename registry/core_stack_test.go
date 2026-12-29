@@ -516,6 +516,13 @@ func TestVerifyStack(t *testing.T) {
 		{"a bad tick on a worker", func(s *ir.Schema) {
 			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Worker: "FulfilOrders"}, Tick: "7m"}
 		}, `tick is "7m"; a fallback schedule runs evenly spaced firings`},
+		{"an external caller of a job", func(s *ir.Schema) {
+			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Job: "ShipOrders"}, ExternalCallers: []*ir.ExternalCaller{{Name: "chronicle", Issuer: ir.GoogleIssuer, Subject: "run@crm.iam.gserviceaccount.com"}}}
+		}, "@environment class Staging settings[0] sets externalCallers, which only a server takes"},
+		{"two external callers of one name", func(s *ir.Schema) {
+			caller := &ir.ExternalCaller{Name: "chronicle", Issuer: ir.GoogleIssuer, Subject: "run@crm.iam.gserviceaccount.com"}
+			s.Types["Staging"].Environment.Settings[0].ExternalCallers = []*ir.ExternalCaller{caller, caller}
+		}, "@environment class Staging settings[0] externalCallers[1]: name chronicle is another caller's"},
 		{"two instances of a deriver", func(s *ir.Schema) {
 			two := 2
 			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets"}, Instances: &two}

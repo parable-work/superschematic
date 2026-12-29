@@ -34,6 +34,30 @@ func TestTSWriterWritesDeriverSettings(t *testing.T) {
 	}
 }
 
+// TestTSWriterWritesExternalCallers: a server's callers from outside the
+// stack are written as the reader reads them back (#1409).
+func TestTSWriterWritesExternalCallers(t *testing.T) {
+	api := ir.ServiceRef{Name: "shop-orders", Kind: ir.SchemaKindAPI}
+	schema := ir.NewSchema("shop-stack", ir.SchemaKindStack)
+	schema.Types["Shop"] = &ir.TypeDef{Name: "Shop", Role: ir.RoleEmbeddedStruct, Stack: &ir.StackDecl{Deploy: []ir.ServiceRef{api}}}
+	schema.Types["Staging"] = &ir.TypeDef{Name: "Staging", Role: ir.RoleEmbeddedStruct, Environment: &ir.EnvironmentDecl{
+		Target: "gcp",
+		Settings: []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &api}, ExternalCallers: []*ir.ExternalCaller{
+			{Name: "chronicle", Issuer: ir.GoogleIssuer, Subject: "run@crm.iam.gserviceaccount.com", Serves: []ir.ServiceRef{api}},
+			{Name: "audit", To: &api, Issuer: "https://login.example", Subject: "audit", Audience: "orders", JWKSURL: "https://login.example/keys", Algorithms: []string{"ES256"}, SubjectClaim: "azp"},
+		}}},
+	}}
+	source := writtenSource(t, schema, FormatTS)
+	for _, want := range []string{
+		`{ name: "chronicle", issuer: "https://accounts.google.com", subject: "run@crm.iam.gserviceaccount.com", serves: [ShopOrders] }`,
+		`{ name: "audit", to: ShopOrders, issuer: "https://login.example", subject: "audit", audience: "orders", jwksUrl: "https://login.example/keys", algorithms: ["ES256"], subjectClaim: "azp" }`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("written TypeScript lacks %s:\n%s", want, source)
+		}
+	}
+}
+
 // TestTSWriterWritesAWorkersMode: a worker's settings element is written
 // with its mode, its idle time and its maxInstances, as the reader reads
 // them back (D145, D53).

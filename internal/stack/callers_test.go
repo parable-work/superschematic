@@ -260,3 +260,121 @@ func TestCallerEntryContract(t *testing.T) {
 		mustFail(t, errs, stack.CodeLowering, "connector callee.http on edge http:Backend->stock-api gives the callee a caller to verify, but only an http edge between two servers has one")
 	})
 }
+
+// withExternal gives shop-api's settings in the environment named name the
+// callers from outside the stack.
+func withExternal(s *ir.Stack, name string, callers ...*ir.ExternalCaller) *ir.Stack {
+	settingsFor(s.Environment(name), stacktest.Of(stacktest.ShopAPI)).ExternalCallers = callers
+	return s
+}
+
+// chronicle is a Google service account of another project, which counts as
+// a server of shop-orders, as shop-api's operation asks of its callers.
+func chronicle() *ir.ExternalCaller {
+	return &ir.ExternalCaller{Name: "chronicle", Issuer: ir.GoogleIssuer, Subject: "chronicle-run@crm-prod.iam.gserviceaccount.com", Serves: []ir.ServiceRef{stacktest.ShopOrders}}
+}
+
+// TestExternalCallers: a caller from outside the stack that shop-api's
+// settings name is an issuer of its callers field beside the edges' (#1409),
+// for the audience of the server's own callers unless it names another, and
+// the binding lists it by name. An environment that extends another takes
+// its callers, and replaces one by its name.
+func TestExternalCallers(t *testing.T) {
+	audited := chronicle()
+	audited.Name, audited.Subject, audited.Audience = "audit", "audit", "https://shop.example/api"
+	audited.Issuer, audited.JWKSURL = "https://login.example", "https://login.example/keys"
+	s := withExternal(stacktest.Shop(), "Staging", chronicle(), audited)
+	preview := chronicle()
+	preview.Subject = "chronicle-run@crm-dev.iam.gserviceaccount.com"
+	withExternal(s, "Preview", preview)
+
+	b := callersOf(mustResolve(t, assemble(t), s, stacktest.RequireServiceShop(), "Staging"), "shop-api", "shop-api")
+	if got, want := jsonOf(t, b.ExternalCallers), `[{"name":"audit","issuer":"https://login.example","subject":"audit","audience":"https://shop.example/api","serves":["shop-orders"]},{"name":"chronicle","issuer":"https://accounts.google.com","subject":"chronicle-run@crm-prod.iam.gserviceaccount.com","audience":"shop-api","serves":["shop-orders"]}]`; got != want {
+		t.Errorf("external callers =\n  %s\nwant\n  %s", got, want)
+	}
+	issuers := b.Value.(map[string]any)["issuers"].([]any)
+	if len(issuers) != 3 {
+		t.Fatalf("issuers = %s, want Google's, the fake target's and login.example", jsonOf(t, issuers))
+	}
+	if got, want := jsonOf(t, issuers[0]), `{"algorithms":["RS256"],"audience":"shop-api","callers":[{"deployable":"external:chronicle","serves":["shop-orders"],"subject":"chronicle-run@crm-prod.iam.gserviceaccount.com"}],"issuer":"https://accounts.google.com","issuerAliases":["accounts.google.com"],"jwksUrl":"https://www.googleapis.com/oauth2/v3/certs","subjectClaim":"email"}`; got != want {
+		t.Errorf("Google's issuer =\n  %s\nwant\n  %s", got, want)
+	}
+	if got, want := jsonOf(t, issuers[2]), `{"algorithms":["RS256"],"audience":"https://shop.example/api","callers":[{"deployable":"external:audit","serves":["shop-orders"],"subject":"audit"}],"issuer":"https://login.example","jwksUrl":"https://login.example/keys"}`; got != want {
+		t.Errorf("login.example's issuer =\n  %s\nwant\n  %s", got, want)
+	}
+
+	b = callersOf(mustResolve(t, assemble(t), s, stacktest.RequireServiceShop(), "Preview"), "shop-api", "shop-api")
+	if len(b.ExternalCallers) != 2 || b.ExternalCallers[1].Subject != preview.Subject {
+		t.Errorf("Preview's external callers = %s, want Staging's audit and Preview's own chronicle", jsonOf(t, b.ExternalCallers))
+	}
+}
+
+// TestExternalCallerServesNothing: a caller that names no serves reaches an
+// operation whose clause names no from, under a name no from holds.
+func TestExternalCallerServesNothing(t *testing.T) {
+	s, services := calleeStack()
+	caller := chronicle()
+	caller.Serves, caller.Audience = nil, "https://stock.example"
+	s.Environments[0].Settings = []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &s.Deploy[0]}, ExternalCallers: []*ir.ExternalCaller{caller}}}
+	target := &calleeTarget{callee: func(ctx registry.ConnectorContext) any { return keyIssuer(ctx) }}
+	b := callersOf(mustResolve(t, assemble(t, target), s, services, "Dev"), "stock-api", "stock-api")
+	if got := jsonOf(t, b.Value); !strings.Contains(got, `{"deployable":"external:chronicle","serves":["external:chronicle"],"subject":"chronicle-run@crm-prod.iam.gserviceaccount.com"}`) {
+		t.Errorf("STOCK_API_CALLERS = %s, want chronicle serving nothing but its own name", got)
+	}
+
+	caller.Audience = ""
+	_, errs := resolve(t, assemble(t, target), s, services, "Dev")
+	mustFail(t, errs, stack.CodeInvalidSettings, "environment Dev names external caller chronicle of server stock-api with no audience, and platform callee.run gives its servers none; set audience")
+}
+
+// TestExternalCallerRefusals: what a caller from outside the stack may not
+// be, and where it may not be named.
+func TestExternalCallerRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*ir.Stack, *ir.ExternalCaller)
+		code stack.Code
+		want string
+	}{
+		{"no from admits it", func(_ *ir.Stack, c *ir.ExternalCaller) { c.Serves = nil }, stack.CodeUnreachableEdge,
+			"environment Staging names external caller chronicle of server shop-api, but no operation of shop-api under @requireService or @allowService admits it: each names its callers in from, and it serves no API"},
+		{"an API the server does not serve", func(_ *ir.Stack, c *ir.ExternalCaller) { to := stacktest.ShopOrders; c.To = &to }, stack.CodeInvalidSettings,
+			"to shop-orders, which is no API of the server"},
+		{"an API with no service clause", func(s *ir.Stack, c *ir.ExternalCaller) {
+			withExternal(s, "Staging")
+			settingsFor(s.Environment("Staging"), ir.DeployableRef{Deployable: "Orders"}).ExternalCallers = []*ir.ExternalCaller{c}
+		}, stack.CodeInvalidSettings, "external caller chronicle of server Orders, but no API it serves has an operation under @requireService or @allowService"},
+		{"a database", func(s *ir.Stack, c *ir.ExternalCaller) {
+			withExternal(s, "Staging")
+			settingsFor(s.Environment("Staging"), stacktest.Of(stacktest.ShopDB)).ExternalCallers = []*ir.ExternalCaller{c}
+		}, stack.CodeInvalidSettings, "only a server takes them"},
+		{"a subject that is no email", func(_ *ir.Stack, c *ir.ExternalCaller) { c.Subject = "1130240" }, stack.CodeInvalidSettings,
+			`subject "1130240" is no service account's email`},
+		{"no name", func(_ *ir.Stack, c *ir.ExternalCaller) { c.Name = "Chronicle Run" }, stack.CodeInvalidSettings, `name "Chronicle Run" is not lower-case words`},
+		{"an issuer with no keys", func(_ *ir.Stack, c *ir.ExternalCaller) { c.Issuer = "https://login.example" }, stack.CodeInvalidSettings,
+			"the issuer https://login.example needs a jwksUrl"},
+		{"keys over http", func(_ *ir.Stack, c *ir.ExternalCaller) {
+			c.Issuer, c.JWKSURL = "https://login.example", "http://login.example/keys"
+		}, stack.CodeInvalidSettings, `jwksUrl "http://login.example/keys" is not an https URL`},
+		{"Google's keys", func(_ *ir.Stack, c *ir.ExternalCaller) { c.JWKSURL = "https://keys.example" }, stack.CodeInvalidSettings, "Google's keys, algorithm and subject claim are known"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := chronicle()
+			s := withExternal(stacktest.Shop(), "Staging", c)
+			tc.edit(s, c)
+			_, errs := resolve(t, assemble(t), s, stacktest.RequireServiceShop(), "Staging")
+			mustFail(t, errs, tc.code, tc.want)
+		})
+	}
+}
+
+// TestExternalCallerConflicts: an external caller of an issuer an edge's
+// connector names must agree with it on everything but the caller, and its
+// subject is no caller's of the stack.
+func TestExternalCallerConflicts(t *testing.T) {
+	s, services := calleeStack()
+	caller := &ir.ExternalCaller{Name: "door", Issuer: "orders-api", Subject: "door", Audience: "stock-api", JWKSURL: "https://keys.example"}
+	s.Environments[0].Settings = []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &s.Deploy[0]}, ExternalCallers: []*ir.ExternalCaller{caller}}}
+	_, errs := resolve(t, assemble(t, &calleeTarget{callee: func(ctx registry.ConnectorContext) any { return keyIssuer(ctx) }}), s, services, "Dev")
+	mustFail(t, errs, stack.CodeLowering, "edge http:orders-api->stock-api and external caller door give the issuer")
+}

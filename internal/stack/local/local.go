@@ -347,6 +347,7 @@ func Register(r *registry.Registry) error {
 			NetworkModes:              []registry.NetworkMode{registry.NetworkModeLocal},
 			NameOf:                    processName,
 			AddressOf:                 processAddress,
+			ServiceAudience:           processAudience,
 			// A browser on this machine reaches an exposed server where
 			// another server does (D55).
 			PublicAddressOf: processAddress,

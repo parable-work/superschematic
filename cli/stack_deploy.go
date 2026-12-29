@@ -903,6 +903,16 @@ func writePlanText(w io.Writer, environment string, r *stackdeploy.PlanResult) e
 	if len(r.Jobs) > 0 {
 		fmt.Fprintf(&b, "\nJobs the deploy runs once after the rollout, before the contract phase: %s\n", strings.Join(r.Jobs, ", "))
 	}
+	if len(r.ExternalCallers) > 0 {
+		b.WriteString("\nCallers from outside the stack, which the environment's settings admit:\n")
+		for _, c := range r.ExternalCallers {
+			fmt.Fprintf(&b, "  %s calls %s on %s as %s, vouched for by %s", c.Name, c.API, c.Server, c.Subject, c.Issuer)
+			if len(c.Serves) > 0 {
+				fmt.Fprintf(&b, ", as a server of %s", strings.Join(c.Serves, ", "))
+			}
+			b.WriteString("\n")
+		}
+	}
 	if len(r.Unpinned) > 0 {
 		fmt.Fprintf(&b, "\nServers and jobs with no image yet, planned at their repository: %s (deploy builds them, or takes them with --image)\n", strings.Join(r.Unpinned, ", "))
 	}

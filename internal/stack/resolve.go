@@ -249,6 +249,12 @@ type settings struct {
 	models       map[string]string
 	modelsFrom   map[string]string
 	dailyCostCap *int64
+
+	// externalCallers are a server's callers from outside the stack by
+	// name (#1409), the later environment of the chain over the earlier,
+	// and callersFrom names the environment that set each.
+	externalCallers map[string]*ir.ExternalCaller
+	callersFrom     map[string]string
 }
 
 // effectiveEnv is an environment with its parents' values merged in.
@@ -908,6 +914,9 @@ func (r *resolver) applySettings() {
 			}
 			if (entry.Models != nil || entry.DailyCostCapMicros != nil) && d.res.Kind != ir.DeployableDeriver {
 				r.fail(CodeInvalidSettings, "%s sets models or dailyCostCapMicros on %s %s; only a deriver takes them, named beside its API's handle with `deriver` (#651)", where, d.res.Kind, d.res.Name)
+				continue
+			}
+			if !r.applyExternalCallers(where, env.Name, d, entry) {
 				continue
 			}
 			if r.applyAppSettings(where, env.Name, d, entry) || r.applyDeriverSettings(where, env.Name, d, entry) || r.applyWorkerSettings(where, env.Name, d, entry) || r.applyMemoryStoreSettings(where, env.Name, d, entry) {
@@ -1639,6 +1648,14 @@ func cloneDeployable(d *ir.ResolvedDeployable) ir.ResolvedDeployable {
 			copied := *b
 			copied.Value = deepCopy(b.Value)
 			copied.Edges = slices.Clone(b.Edges)
+			if b.ExternalCallers != nil {
+				copied.ExternalCallers = make([]*ir.ResolvedExternalCaller, len(b.ExternalCallers))
+				for j, caller := range b.ExternalCallers {
+					cp := *caller
+					cp.Serves = slices.Clone(caller.Serves)
+					copied.ExternalCallers[j] = &cp
+				}
+			}
 			if b.Peer != nil {
 				cp := *b.Peer
 				copied.Peer = &cp

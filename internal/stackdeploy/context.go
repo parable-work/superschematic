@@ -61,7 +61,8 @@ type Context struct {
 // (D144): a path under root, absolute or relative to it. The ignore file
 // it holds is the one the context itself needs, not the file on disk
 // (contextIgnoreFile). It refuses a context that lacks a path the ignore
-// file takes in by name (checkTakenIn).
+// file takes in by name, and holds the files a symbolic link on the way to
+// one points at (checkTakenIn).
 func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Context, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -118,7 +119,8 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
-	if err := checkTakenIn(root, ignorePath, patterns); err != nil {
+	links, err := checkTakenIn(root, ignorePath, patterns)
+	if err != nil {
 		return nil, err
 	}
 	m, err := newIgnoreMatcher(patterns)
@@ -133,42 +135,65 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 	sum := sha256.New()
 	counter := &countWriter{}
 	tw := tar.NewWriter(io.MultiWriter(gz, sum, counter))
-	err = filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if p == root {
-			return nil
-		}
-		r, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		r = filepath.ToSlash(r)
-		excluded := m.excludes(r) && !always[r]
-		if entry.IsDir() {
-			if excluded {
-				if m.canSkip(r) && !holdsAny(always, r) {
+	// write writes what dir holds, as the context's directory at.
+	var write func(dir, at string) error
+	write = func(dir, at string) error {
+		return filepath.WalkDir(dir, func(p string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if p == dir {
+				return nil
+			}
+			r, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			r = path.Join(at, filepath.ToSlash(r))
+			linked := links[r]
+			if linked {
+				if p, err = filepath.EvalSymlinks(p); err != nil {
+					return err
+				}
+				info, err := os.Stat(p)
+				if err != nil {
+					return err
+				}
+				entry = fs.FileInfoToDirEntry(info)
+			}
+			excluded := m.excludes(r) && !always[r]
+			if entry.IsDir() {
+				switch {
+				case !excluded:
+					if err := writeEntry(tw, p, r, entry); err != nil {
+						return err
+					}
+				case m.canSkip(r) && !holdsAny(always, r):
+					if linked {
+						return nil // SkipDir at a link would skip its siblings
+					}
 					return filepath.SkipDir
+				}
+				if linked {
+					return write(p, r)
 				}
 				return nil
 			}
-			return writeEntry(tw, p, r, entry)
-		}
-		if r == ignoreName {
-			out.Files++
-			return writeFile(tw, r, contextIgnoreFile(always, m))
-		}
-		if excluded {
-			return nil
-		}
-		if entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0 {
-			out.Files++
-			return writeEntry(tw, p, r, entry)
-		}
-		return nil // a socket, a device or a pipe: never part of a context
-	})
-	if err != nil {
+			if r == ignoreName {
+				out.Files++
+				return writeFile(tw, r, contextIgnoreFile(always, m))
+			}
+			if excluded {
+				return nil
+			}
+			if entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0 {
+				out.Files++
+				return writeEntry(tw, p, r, entry)
+			}
+			return nil // a socket, a device or a pipe: never part of a context
+		})
+	}
+	if err := write(root, ""); err != nil {
 		return nil, fmt.Errorf("write the build context of %s: %w", out.Dockerfile, err)
 	}
 	if err := tw.Close(); err != nil {
@@ -184,13 +209,16 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 
 // checkTakenIn refuses a context that lacks a path an exception pattern of
 // the ignore file at ignorePath names with no wildcard, as a generated
-// ignore file names each directory its Dockerfile builds from, or that
-// holds the path under a symbolic link, which a context carries as a link
-// and not the files it points at. Either way the build would fail at a
-// COPY in the target's builder, after the upload; a superscalar checkout
-// that a CI runner never made, or one linked in from outside the
-// repository, is the usual cause.
-func checkTakenIn(root, ignorePath string, patterns []string) error {
+// ignore file names each directory its Dockerfile builds from: the build
+// would fail at a COPY in the target's builder, after the upload, as it
+// does for a superscalar checkout that a CI runner never made. It returns
+// the symbolic links those paths lie at or under, by their paths in the
+// context, such as a project's `.toolchain/superschematic` that points at
+// a Superschematic checkout elsewhere (#1385): a context carries a link and
+// not the files it points at, so it holds the files in the link's place.
+// Any other link stays a link.
+func checkTakenIn(root, ignorePath string, patterns []string) (map[string]bool, error) {
+	links := map[string]bool{}
 	for _, p := range patterns {
 		name, ok := strings.CutPrefix(p, "!")
 		if !ok || name == "" || name == "." || strings.ContainsAny(name, `*?[\`) {
@@ -202,16 +230,26 @@ func checkTakenIn(root, ignorePath string, patterns []string) error {
 			info, err := os.Lstat(at)
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
-				return fmt.Errorf("the build context %s holds no %s, which %s takes in for the Dockerfile to build from", root, name, ignorePath)
+				return nil, fmt.Errorf("the build context %s holds no %s, which %s takes in for the Dockerfile to build from", root, name, ignorePath)
 			case err != nil:
-				return err
+				return nil, err
 			case info.Mode()&fs.ModeSymlink != 0:
-				link, _ := filepath.Rel(root, at)
-				return fmt.Errorf("%s, which %s takes in for the Dockerfile to build from, lies under %s, a symbolic link, and a build context holds a link and not the files it points at; put the files in %s itself", name, ignorePath, filepath.ToSlash(link), root)
+				rel, err := filepath.Rel(root, at)
+				if err != nil {
+					return nil, err
+				}
+				rel = filepath.ToSlash(rel)
+				if _, err := os.Stat(at); errors.Is(err, fs.ErrNotExist) {
+					target, _ := os.Readlink(at)
+					return nil, fmt.Errorf("%s, which %s takes in for the Dockerfile to build from, lies under %s, a symbolic link to %s, which does not exist", name, ignorePath, rel, target)
+				} else if err != nil {
+					return nil, err
+				}
+				links[rel] = true
 			}
 		}
 	}
-	return nil
+	return links, nil
 }
 
 // contextIgnoreFile is the ignore file a written context holds, in place of

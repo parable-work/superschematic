@@ -165,6 +165,35 @@ type ServiceAuthCaller struct {
 	Serves []string `json:"serves"`
 }
 
+// Google's issuer of ID tokens, as a callers field holds it: the iss of a
+// token, the alias older tokens carry, where the keys are, and the claim
+// that names a service account.
+const (
+	GoogleIssuer       = "https://accounts.google.com"
+	googleIssuerAlias  = "accounts.google.com"
+	googleJWKSURL      = "https://www.googleapis.com/oauth2/v3/certs"
+	googleSubjectClaim = "email"
+)
+
+// GoogleServiceAuthIssuer is the issuer of the Google ID tokens callers
+// send for audience, each caller's subject its service account's email.
+func GoogleServiceAuthIssuer(audience any, callers ...ServiceAuthCaller) ServiceAuthIssuer {
+	return ServiceAuthIssuer{
+		Issuer:        GoogleIssuer,
+		IssuerAliases: []string{googleIssuerAlias},
+		Audience:      audience,
+		Algorithms:    []string{AlgorithmRS256},
+		JWKSURL:       googleJWKSURL,
+		SubjectClaim:  googleSubjectClaim,
+		Callers:       callers,
+	}
+}
+
+// ExternalCallerDeployable is the deployable a callers field names a caller
+// from outside the stack by (ExternalCaller), which no deployable of the
+// stack and no service has the name of.
+func ExternalCallerDeployable(name string) string { return "external:" + name }
+
 // CheckServiceAuth checks the value of a callers field: an object whose
 // one member, issuers, lists issuers that each meet the contract of
 // CheckServiceAuthIssuer, no two of which share an issuer or an alias.

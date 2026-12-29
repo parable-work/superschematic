@@ -204,6 +204,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			Settings:         json.RawMessage(cloudRunSettings),
 			NameOf:           serviceName,
 			AddressOf:        serviceAddress,
+			ServiceAudience:  serverAudience,
 			// Where a browser reaches an exposed server: what a site's
 			// config holds for it (D55).
 			PublicAddressOf: servicePublicAddress,

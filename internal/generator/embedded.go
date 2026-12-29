@@ -205,6 +205,9 @@ func embeddedBound(d *ir.ResolvedDeployable, edges map[string]*ir.Edge) ([]serve
 			out = append(out, servergen.EmbeddedVariable{Name: b.Field, Value: literalVariable(b.Value), Server: d.Name})
 		case ir.BindingDerived:
 			if b.CallersOf != "" {
+				if len(b.ExternalCallers) > 0 {
+					return nil, fmt.Errorf("server %s admits external caller %s, but an embedded binary generates the keys of its callers as it starts and admits no other; remove it from externalCallers in this environment's settings", d.Name, b.ExternalCallers[0].Name)
+				}
 				// The field's own issuers are none: the binary adds each
 				// calling server's loopback issuer as it starts.
 				vars, err := ir.DerivedVariables(b.Field, ir.ServiceAuth{Issuers: []*ir.ServiceAuthIssuer{}})

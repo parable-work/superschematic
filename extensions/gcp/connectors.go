@@ -86,16 +86,6 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	}, nil
 }
 
-// The issuer of the Google ID tokens a Cloud Run caller sends (section
-// 9.2): its iss, the alias older tokens carry, the keys it signs with,
-// and the claim that names the caller's service account.
-const (
-	googleIssuer       = "https://accounts.google.com"
-	googleIssuerAlias  = "accounts.google.com"
-	googleJWKSURL      = "https://www.googleapis.com/oauth2/v3/certs"
-	googleSubjectClaim = "email"
-)
-
 // serviceAudience is the audience of the ID tokens a Cloud Run service
 // accepts from its callers: the service's full resource name, which its
 // own lowering lists as a custom audience (lowerService). The service's
@@ -104,6 +94,42 @@ const (
 // itself; a name the resolver composes can be in both.
 func serviceAudience(v values, name any) any {
 	return resname.Join("//run.googleapis.com/projects/", v.project, "/locations/", v.region, "/services/", name)
+}
+
+// serverAudience is serviceAudience of the server a platform context holds:
+// what a caller from outside the stack sends too (#1409).
+func serverAudience(ctx registry.PlatformContext) any {
+	return serviceAudience(valuesOf(ctx.Environment), ctx.Deployable.ResourceName)
+}
+
+// externalInvokers grants each caller from outside the stack that server d
+// lists by a Google service account (#1409) the invoker role on it, as
+// connectHTTP grants a caller of the stack: Cloud Run's invoker check admits
+// an internal server's callers by it. The check is off on a server that is
+// exposed or that a site's origin serves, which needs no grant.
+func externalInvokers(v values, d ir.ResolvedDeployable) []*ir.Resource {
+	var out []*ir.Resource
+	granted := map[string]bool{}
+	for _, b := range d.Bindings {
+		for _, c := range b.ExternalCallers {
+			if c.Issuer != ir.GoogleIssuer || granted[c.Subject] {
+				continue
+			}
+			granted[c.Subject] = true
+			out = append(out, &ir.Resource{
+				ID:   d.Name + ".run-invoker.external." + c.Name,
+				Type: TypeServiceIAMMember,
+				Properties: map[string]any{
+					"project":  v.project,
+					"location": v.region,
+					"name":     ir.Output{Resource: d.Name + ".service", Name: "name"},
+					"role":     "roles/run.invoker",
+					"member":   "serviceAccount:" + c.Subject,
+				},
+			})
+		}
+	}
+	return out
 }
 
 // serviceAccountEmail is the email of a server's, a job's or a worker's
@@ -164,18 +190,10 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 			},
 		}},
 		Value: ir.ServiceEndpoint{URL: to.Address, Credential: credential},
-		Callee: ir.ServiceAuthIssuer{
-			Issuer:        googleIssuer,
-			IssuerAliases: []string{googleIssuerAlias},
-			Audience:      audience,
-			Algorithms:    []string{ir.AlgorithmRS256},
-			JWKSURL:       googleJWKSURL,
-			SubjectClaim:  googleSubjectClaim,
-			Callers: []ir.ServiceAuthCaller{{
-				Subject:    serviceAccountEmail(v, from.ResourceName),
-				Deployable: from.Name,
-				Serves:     serves,
-			}},
-		},
+		Callee: ir.GoogleServiceAuthIssuer(audience, ir.ServiceAuthCaller{
+			Subject:    serviceAccountEmail(v, from.ResourceName),
+			Deployable: from.Name,
+			Serves:     serves,
+		}),
 	}, nil
 }

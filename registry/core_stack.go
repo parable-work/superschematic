@@ -193,6 +193,22 @@ var (
 					"onDeploy": {"type": "boolean"},
 					"platform": {"type": "string", "minLength": 1},
 					"dialect": {"type": "string", "minLength": 1},
+					"externalCallers": {"type": "array", "items": {
+						"type": "object",
+						"required": ["name", "issuer", "subject"],
+						"additionalProperties": false,
+						"properties": {
+							"name": {"type": "string", "minLength": 1},
+							"to": ` + stackHandleSchema + `,
+							"issuer": {"type": "string", "minLength": 1},
+							"subject": {"type": "string", "minLength": 1},
+							"audience": {"type": "string", "minLength": 1},
+							"serves": {"type": "array", "items": ` + stackHandleSchema + `},
+							"jwksUrl": {"type": "string", "minLength": 1},
+							"algorithms": {"type": "array", "items": {"type": "string", "minLength": 1}},
+							"subjectClaim": {"type": "string", "minLength": 1}
+						}
+					}},
 					"env": {"type": "object", "additionalProperties": {"oneOf": [
 						{"type": ["string", "number", "boolean"]},
 						{"type": "object", "required": ["parameter"], "additionalProperties": false, "properties": {"parameter": {"type": "string", "minLength": 1}}},
@@ -529,8 +545,9 @@ var errRunnerSettings = errors.New("runner names the engine's runner of a DB ser
 // deployableSettings reads one settings element: of, job, worker, deriver,
 // app, platform, env, a job's schedule, timeZone, enabled and onDeploy, a
 // worker's and a deriver's enabled, instances and concurrency, a
-// deriver's models and dailyCostCapMicros (#651), an app's enabled, and
-// the platform settings in every other key.
+// deriver's models and dailyCostCapMicros (#651), an app's enabled, a
+// server's externalCallers (#1409), and the platform settings in every
+// other key.
 func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) {
 	settings := &ir.DeployableSettings{}
 	var job, worker, deriver, app string
@@ -588,6 +605,14 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 			settings.Platform, _ = value.(string)
 		case "dialect":
 			settings.Dialect, _ = value.(string)
+		case "externalCallers":
+			for i, item := range value.([]any) {
+				var caller ir.ExternalCaller
+				if err := DecodeArgs([]any{item}, &caller); err != nil {
+					return nil, fmt.Errorf("externalCallers[%d]: %w", i, err)
+				}
+				settings.ExternalCallers = append(settings.ExternalCallers, &caller)
+			}
 		case "env":
 			for _, field := range slices.Sorted(maps.Keys(value.(map[string]any))) {
 				if settings.Env == nil {
@@ -931,6 +956,7 @@ func verifyStack(schema *ir.Schema, r VerifyReporter) {
 					checkRef(where+" of", settings.Of)
 					checkJobSettings(where, td.Owner, settings, r)
 					checkWorkerSettings(where, td.Owner, settings, r)
+					checkExternalCallerSettings(where, td.Owner, settings, r)
 					for _, field := range slices.Sorted(maps.Keys(settings.Env)) {
 						ev := settings.Env[field]
 						if ev.Peer == nil {
@@ -1006,6 +1032,23 @@ func checkJobSettings(where, owner string, settings *ir.DeployableSettings, r Ve
 		if err := CheckTimeZone(settings.TimeZone); err != nil {
 			r.Errorf(owner, "%s timeZone: %v", where, err)
 		}
+	}
+}
+
+// checkExternalCallerSettings checks the callers from outside the stack a
+// settings element declares (#1409): only an element of a server, an API's
+// handle or a declared server's class, takes them.
+func checkExternalCallerSettings(where, owner string, settings *ir.DeployableSettings, r VerifyReporter) {
+	if len(settings.ExternalCallers) == 0 {
+		return
+	}
+	of := settings.Of
+	if of.Job != "" || of.Worker != "" || of.Deriver != "" || of.App != "" || (of.Service != nil && of.Service.Kind != ir.SchemaKindAPI) {
+		r.Errorf(owner, "%s sets externalCallers, which only a server takes; set them on the API's handle alone, `of: <API handle>`", where)
+		return
+	}
+	if err := CheckExternalCallers(settings.ExternalCallers); err != nil {
+		r.Errorf(owner, "%s %v", where, err)
 	}
 }
 

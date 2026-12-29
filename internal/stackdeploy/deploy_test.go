@@ -2,6 +2,7 @@ package stackdeploy_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -436,6 +437,28 @@ func TestDeployRefusals(t *testing.T) {
 				t.Errorf("a refused deploy ran %v", got)
 			}
 		})
+	}
+}
+
+// TestPlanNamesExternalCallers: a plan says who from outside the stack a
+// deploy lets in (#1409).
+func TestPlanNamesExternalCallers(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(t, "Staging")
+	caller := &ir.ResolvedExternalCaller{Name: "chronicle", Issuer: ir.GoogleIssuer, Subject: "run@crm.iam.gserviceaccount.com", Audience: "shop-api", Serves: []string{"shop-orders"}}
+	api := env.Deployable("shop-api")
+	api.Bindings = append(api.Bindings, &ir.Binding{Field: "SHOP_API_CALLERS", Source: ir.BindingDerived, CallersOf: "shop-api", ExternalCallers: []*ir.ResolvedExternalCaller{caller}, Value: map[string]any{"issuers": []any{}}})
+	f.ready(t, env)
+	out, err := stackdeploy.Plan(context.Background(), stackdeploy.PlanOptions{Options: f.options(t, env, nil), Planner: (&planner{to: 1}).plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(out.ExternalCallers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"server":"shop-api","api":"shop-api","name":"chronicle","issuer":"https://accounts.google.com","subject":"run@crm.iam.gserviceaccount.com","audience":"shop-api","serves":["shop-orders"]}]`; string(data) != want {
+		t.Errorf("external callers = %s, want %s", data, want)
 	}
 }
 

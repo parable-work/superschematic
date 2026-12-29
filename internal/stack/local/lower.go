@@ -1144,6 +1144,11 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	}, nil
 }
 
+// processAudience is the audience of the tokens a server's callers sign for
+// it: its deployable's name, which a caller from outside the stack sends
+// unless its declaration names another (#1409).
+func processAudience(ctx registry.PlatformContext) any { return ctx.Deployable.Name }
+
 // keyPairID is the prefix of the IDs of the key slots of the http edges
 // from one server to another, `<caller>.calls.<callee>.key.<slot>`. Two
 // edges between the same servers, to two APIs the callee serves, share

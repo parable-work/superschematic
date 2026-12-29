@@ -967,6 +967,11 @@ type Binding struct {
 	// are the site edges to CORSOf, sorted.
 	Edges []string `json:"edges,omitempty"`
 
+	// ExternalCallers are the callers from outside the stack that a
+	// callers field's value lists beside its edges' (#1409), sorted by
+	// name.
+	ExternalCallers []*ResolvedExternalCaller `json:"externalCallers,omitempty"`
+
 	// IdentityOf is the API service an identity config field belongs to
 	// (IdentityConfigField, D50): a literal, the environment's env setting
 	// or else the platform's identity config, or a parameter.
@@ -977,6 +982,22 @@ type Binding struct {
 
 	// Peer is a peer binding's network, peer and port reference.
 	Peer *PeerRef `json:"peer,omitempty"`
+}
+
+// ResolvedExternalCaller is a caller from outside the stack that a server
+// admits (ExternalCaller), as the environment resolves it.
+type ResolvedExternalCaller struct {
+	// Name is the caller's name in the stack.
+	Name string `json:"name"`
+
+	// Issuer and Subject are the credential's, and Audience the audience
+	// it carries, a string or a reference.
+	Issuer   string `json:"issuer"`
+	Subject  string `json:"subject"`
+	Audience any    `json:"audience,omitempty"`
+
+	// Serves are the APIs an operation's `from` admits the caller by.
+	Serves []string `json:"serves,omitempty"`
 }
 
 // UnmarshalJSON decodes a binding and turns the references in its value
@@ -990,6 +1011,11 @@ func (b *Binding) UnmarshalJSON(data []byte) error {
 	var err error
 	if p.Value, err = DecodeValue(p.Value); err != nil {
 		return fmt.Errorf("binding %s: value: %w", p.Field, err)
+	}
+	for _, c := range p.ExternalCallers {
+		if c.Audience, err = DecodeValue(c.Audience); err != nil {
+			return fmt.Errorf("binding %s: external caller %s: audience: %w", p.Field, c.Name, err)
+		}
 	}
 	*b = Binding(p)
 	return nil

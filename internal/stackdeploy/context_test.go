@@ -295,9 +295,9 @@ func TestWriteContextRefusals(t *testing.T) {
 
 // TestWriteContextRefusesAMissingCheckout: a context that lacks a
 // directory the generated ignore file takes in, as a CI runner's lacks a
-// superscalar checkout it never made, or that holds it under a symbolic
-// link, as a checkout linked in from outside does, is refused before
-// anything reaches the target, which would fail at the COPY.
+// superscalar checkout it never made, or whose link to it points at
+// nothing, is refused before anything reaches the target, which would fail
+// at the COPY.
 func TestWriteContextRefusesAMissingCheckout(t *testing.T) {
 	root, dockerfile := contextTree(t)
 	checkout := filepath.Join(root, "third_party")
@@ -310,13 +310,63 @@ func TestWriteContextRefusesAMissingCheckout(t *testing.T) {
 	if want := "the build context " + root + " holds no third_party/superscalar/Cargo.lock, which " + ignore + " takes in"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("a missing checkout: %v; want %q", err, want)
 	}
-	if err := os.Symlink(elsewhere, checkout); err != nil {
+	if err := os.Symlink(elsewhere+"-gone", checkout); err != nil {
 		t.Fatal(err)
 	}
 	_, err = WriteContext(io.Discard, root, dockerfile)
-	if want := "third_party/superscalar/Cargo.lock, which " + ignore + " takes in for the Dockerfile to build from, lies under third_party, a symbolic link"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("a linked checkout: %v; want %q", err, want)
+	if want := "third_party/superscalar/Cargo.lock, which " + ignore + " takes in for the Dockerfile to build from, lies under third_party, a symbolic link to " + elsewhere + "-gone, which does not exist"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a dangling link: %v; want %q", err, want)
 	}
+}
+
+// TestWriteContextFollowsALinkedCheckout: a checkout linked in from outside
+// the repository, on the way to a path the ignore file takes in, is written
+// as the files it holds, cut down as if they were there, so the context is
+// byte for byte the one of a checkout in the repository (#1385). A link the
+// ignore file does not name the way through stays a link.
+func TestWriteContextFollowsALinkedCheckout(t *testing.T) {
+	write := func(root, dockerfile string) (*Context, []byte) {
+		t.Helper()
+		var buf bytes.Buffer
+		out, err := WriteContext(&buf, root, dockerfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, buf.Bytes()
+	}
+	root, dockerfile := contextTree(t)
+	want, archive := write(root, dockerfile)
+	for _, link := range []string{"third_party", "third_party/superscalar", "third_party/superscalar/crates", "third_party/superscalar/Cargo.lock"} {
+		at := filepath.Join(root, filepath.FromSlash(link))
+		elsewhere := filepath.Join(t.TempDir(), "moved")
+		if err := os.Rename(at, elsewhere); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, at); err != nil {
+			t.Fatal(err)
+		}
+		got, linked := write(root, dockerfile)
+		if got.Digest != want.Digest || got.Files != want.Files || !bytes.Equal(linked, archive) {
+			t.Errorf("with %s linked in: %+v, want %+v, the context of the files themselves", link, got, want)
+		}
+		if err := os.Remove(at); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(elsewhere, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "ir", "outside")); err != nil {
+		t.Fatal(err)
+	}
+	_, archive = write(root, dockerfile)
+	for _, e := range readArchive(t, archive) {
+		if e.name == "ir/outside" {
+			return
+		}
+	}
+	t.Error("the context lacks ir/outside, a link in a directory it holds")
 }
 
 // TestWriteContextKeepsTheDockerfile: as Docker's client does, the context

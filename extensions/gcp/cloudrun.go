@@ -217,6 +217,9 @@ func lowerRunService(ctx registry.PlatformContext, probes func(container map[str
 		"deletionProtection": false,
 		"template":           template,
 	})})
+	if !d.Exposed && !origin {
+		add(externalInvokers(v, d)...)
+	}
 	if d.Exposed && env.Domain != "" {
 		nodes, records := exposureNodes(env, v, d)
 		add(nodes...)

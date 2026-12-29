@@ -126,7 +126,8 @@ func (r *resolver) checkIdentityFields(d *deployable, identity, callers map[stri
 // environment's env setting when it sets one, otherwise to the platform's
 // identity config as a default literal, otherwise not at all. For an API with
 // @userSessions({ oauth }) (#695), it populates oauth.publicBaseUrl from the
-// API's site origin (or exposed public address) unless already set explicitly.
+// API's site origin (or exposed public address, when it is known before a
+// deploy) unless already set explicitly.
 func (r *resolver) identityBindings(d *deployable, identity map[string]string) []*ir.Binding {
 	var out []*ir.Binding
 	for _, name := range slices.Sorted(maps.Keys(identity)) {
@@ -236,7 +237,12 @@ func (r *resolver) withOAuthPublicBaseURL(d *deployable, fieldName, api string, 
 
 // oauthPublicBaseURL returns the public base URL expression for api on d:
 // its site origin URL when exactly one site serves it on its origin, else d's
-// own exposed public address when no site origin serves it, else nil.
+// own exposed public address when no site origin serves it, else nil. A
+// public address that only a deploy tells, as a Cloud Run service's run.app
+// URL without a domain, is an output of a node the server itself lowers to,
+// whose environment holds the config, so it is left out (#1385): the
+// identity runtime then answers for each request's own scheme and host,
+// which are that address.
 func (r *resolver) oauthPublicBaseURL(d *deployable, api string) any {
 	var originURLs []any
 	for _, siteName := range d.res.Origins {
@@ -253,10 +259,13 @@ func (r *resolver) oauthPublicBaseURL(d *deployable, api string) any {
 	case 1:
 		return originURLs[0]
 	case 0:
-		if d.res.Exposed && d.res.PublicAddress != nil {
-			return deepCopy(d.res.PublicAddress)
+		if !d.res.Exposed || d.res.PublicAddress == nil {
+			return nil
 		}
-		return nil
+		if outputs, _ := ir.ValueRefs(d.res.PublicAddress); len(outputs) > 0 {
+			return nil
+		}
+		return deepCopy(d.res.PublicAddress)
 	default:
 		return nil
 	}

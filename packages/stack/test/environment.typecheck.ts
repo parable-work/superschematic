@@ -50,6 +50,7 @@ abstract class ShopApiConfig extends PaymentsSecrets {
   CALLBACK_URL?: Validate<Uri, { maxLength: 200 }>;
   SMTP_PORT: Default<Port, 25>;
   SIGNING_URL: Secret<Uri>;
+  WORKLOAD_IDENTITY: Secret<string>;
 }
 
 // What the sentinel generator writes: an API handle with its config type,
@@ -535,6 +536,54 @@ export abstract class IdleAsANumber {}
   ],
 })
 export abstract class DeriverSettings {}
+
+// A server's env takes the identity config of an API it serves over the user
+// model, which its config class does not declare (#1385).
+@environment({
+  target: "fake",
+  fake: { project: "acme-staging", region: "us-east1" },
+  settings: [{ of: ShopApi, env: { LOG_LEVEL: "warn", SHOP_API_IDENTITY: '{"oauth":{"publicBaseUrl":"https://shop.example"}}' } }],
+})
+export abstract class IdentityConfig {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a secret whose name ends as an identity config's takes no literal
+  settings: [{ of: ShopApi, env: { WORKLOAD_IDENTITY: "x" } }],
+})
+export abstract class SecretNamedIdentity {}
+
+// A server admits callers from outside the stack, whose keys Google
+// publishes, or an issuer the element names (#1409).
+@environment({
+  target: "fake",
+  fake: { project: "acme-staging", region: "us-east1" },
+  settings: [
+    {
+      of: ShopApi,
+      env: { LOG_LEVEL: "warn" },
+      externalCallers: [
+        { name: "chronicle", issuer: "https://accounts.google.com", subject: "run@crm-prod.iam.gserviceaccount.com", serves: [ShopOrders] },
+        { name: "audit", to: ShopApi, issuer: "https://login.example", subject: "audit", audience: "shop-api", jwksUrl: "https://login.example/keys", algorithms: ["ES256"], subjectClaim: "azp" },
+      ],
+    },
+  ],
+})
+export abstract class ExternalCallers {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a database verifies no caller
+  settings: [{ of: ShopDb, externalCallers: [{ name: "chronicle", issuer: "https://accounts.google.com", subject: "run@crm-prod.iam.gserviceaccount.com" }] }],
+})
+export abstract class ExternalCallersOfADatabase {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a caller names its subject
+  settings: [{ of: ShopApi, externalCallers: [{ name: "chronicle", issuer: "https://accounts.google.com" }] }],
+})
+export abstract class ExternalCallerWithNoSubject {}
 
 @environment({
   target: "fake",
