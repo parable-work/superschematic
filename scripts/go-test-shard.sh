@@ -45,7 +45,7 @@ cd "$ROOT"
 # less the three that link an archive of their own, which have jobs of
 # their own (versiongraph; rules-go runs runtime/rules/go and
 # runtime/rules-handler/go).
-MODULES="ir runtime/schema/go runtime/http/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic"
+MODULES="ir runtime/schema/go runtime/http/go runtime/migrate/go extensions/gcp extensions/gke extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale"
 
 # The full tier's generator tests compile and run generated Go, Rust and
 # TypeScript modules, and one shard of them all outgrew its job: on a
