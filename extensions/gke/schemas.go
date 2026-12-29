@@ -30,6 +30,16 @@ const k8sNamespaceSchema = `{
   "additionalProperties": true
 }`
 
+const k8sConfigMapSchema = `{
+  "type": "object",
+  "required": ["metadata"],
+  "properties": {
+    "metadata": {"type": "object"},
+    "data": {"type": "object"}
+  },
+  "additionalProperties": true
+}`
+
 const k8sConfigGroupSchema = `{
   "type": "object",
   "required": ["objs"],
@@ -92,6 +102,7 @@ func resourceTypeSchemas() (map[string]json.RawMessage, error) {
 	extra := map[string]string{
 		TypeK8sProvider:        k8sProviderSchema,
 		TypeNamespace:          k8sNamespaceSchema,
+		TypeConfigMap:          k8sConfigMapSchema,
 		TypeConfigGroup:        k8sConfigGroupSchema,
 		TypeHPA:                k8sObjectWithSpecSchema,
 		TypePDB:                k8sObjectWithSpecSchema,

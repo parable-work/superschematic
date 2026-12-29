@@ -47,6 +47,7 @@ const (
 const (
 	TypeK8sProvider        = "pulumi:providers:kubernetes"
 	TypeNamespace          = "kubernetes:core/v1:Namespace"
+	TypeConfigMap          = "kubernetes:core/v1:ConfigMap"
 	TypeConfigGroup        = "kubernetes:yaml/v2:ConfigGroup"
 	TypeHPA                = "kubernetes:autoscaling/v2:HorizontalPodAutoscaler"
 	TypePDB                = "kubernetes:policy/v1:PodDisruptionBudget"
@@ -86,6 +87,7 @@ const targetValues = `{
     "mirrorImages": {"type": "boolean"},
     "cloudSqlMode": {"enum": ["proxy", "private-ip"]},
     "cloudSqlProxyImage": {"type": "string", "minLength": 1},
+    "secretsMode": {"enum": ["secret-manager", "kubernetes"]},
     "gateway": {
       "type": "object",
       "required": ["name"],
@@ -220,6 +222,8 @@ const sidecarContainerSchema = `{
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "readOnlyRootFilesystem": {"type": "boolean"},
+    "runAsUser": {"type": "integer", "minimum": 1},
+    "runAsGroup": {"type": "integer", "minimum": 1},
     "env": {"type": "object", "additionalProperties": {"type": "string"}},
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
@@ -253,6 +257,58 @@ const ingressRuleSchema = `{
   "additionalProperties": false
 }`
 
+const inlineConfigMapSchema = `{
+  "type": "object",
+  "required": ["name", "data"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "data": {"type": "object", "additionalProperties": {"type": "string"}},
+    "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+  },
+  "additionalProperties": false
+}`
+
+const hostAliasSchema = `{
+  "type": "object",
+  "required": ["ip", "hostnames"],
+  "properties": {
+    "ip": {"type": "string", "minLength": 1},
+    "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+  },
+  "additionalProperties": false
+}`
+
+const egressPeerSchema = `{
+  "type": "object",
+  "properties": {
+    "cidr": {"type": "string", "minLength": 1},
+    "except": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "namespace": {"type": "string", "minLength": 1},
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+  },
+  "additionalProperties": false
+}`
+
+const egressPortSchema = `{
+  "type": "object",
+  "required": ["port"],
+  "properties": {
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "protocol": {"enum": ["TCP", "UDP", "SCTP"]}
+  },
+  "additionalProperties": false
+}`
+
+const egressRuleSchema = `{
+  "type": "object",
+  "properties": {
+    "to": {"type": "array", "minItems": 1, "items": ` + egressPeerSchema + `},
+    "ports": {"type": "array", "minItems": 1, "items": ` + egressPortSchema + `}
+  },
+  "additionalProperties": false
+}`
+
 const deploymentSettings = `{
   "type": "object",
   "properties": {
@@ -278,6 +334,7 @@ const deploymentSettings = `{
     "livenessPath": {"type": "string", "pattern": "^/"},
     "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
     "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
+    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
     "hostname": {"type": "string", "minLength": 1},
     "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
@@ -294,6 +351,9 @@ const deploymentSettings = `{
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
+    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
+    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
+    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
     "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
     "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
     "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
@@ -330,6 +390,9 @@ const backgroundSettings = `{
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
+    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
+    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
+    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
     "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
     "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
     "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
@@ -337,6 +400,7 @@ const backgroundSettings = `{
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
     "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
     "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
   },
@@ -373,6 +437,9 @@ const cronJobSettings = `{
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
+    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
+    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
+    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
     "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
     "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
     "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
@@ -560,6 +627,7 @@ type values struct {
 	mirrorImages         bool
 	cloudSqlMode         string
 	cloudSqlProxyImage   string
+	secretsMode          string
 	gateway              *gatewayConfig
 }
 
@@ -584,6 +652,7 @@ func valuesOf(env registry.StackEnvironment) values {
 		clusterDomain:        str("clusterDomain"),
 		cloudSqlMode:         str("cloudSqlMode"),
 		cloudSqlProxyImage:   str("cloudSqlProxyImage"),
+		secretsMode:          str("secretsMode"),
 	}
 	v.createNamespace, _ = env.Values["createNamespace"].(bool)
 	v.namespaceLabels, _ = env.Values["namespaceLabels"].(map[string]any)
@@ -610,6 +679,9 @@ func valuesOf(env registry.StackEnvironment) values {
 	}
 	if v.cloudSqlProxyImage == "" {
 		v.cloudSqlProxyImage = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.3"
+	}
+	if v.secretsMode == "" {
+		v.secretsMode = "secret-manager"
 	}
 	if gw, ok := env.Values["gateway"].(map[string]any); ok {
 		g := &gatewayConfig{}

@@ -263,6 +263,12 @@ func newProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]stri
 // references, and checks each reference.
 func (p *program) collectExports() error {
 	seen := map[ir.Output]bool{}
+	usedExtRefKeys := map[string]bool{}
+	markExt := func(resID string) {
+		if ext, ok := p.external[resID]; ok {
+			usedExtRefKeys[ext.refKey] = true
+		}
+	}
 	add := func(where string, v any) error {
 		outputs, params := ir.ValueRefs(v)
 		for _, param := range params {
@@ -282,6 +288,7 @@ func (p *program) collectExports() error {
 			if !outputPattern.MatchString(out.Name) {
 				return fmt.Errorf("pulumi: %s references output %q of node %s; an output is a property name or path (`uri`, `records[0].data`)", where, out.Name, out.Resource)
 			}
+			markExt(out.Resource)
 			seen[out] = true
 		}
 		return nil
@@ -310,6 +317,10 @@ func (p *program) collectExports() error {
 			if _, ok := p.keys[dep]; !ok {
 				return fmt.Errorf("pulumi: node %s depends on node %s, which the graph lacks", res.ID, dep)
 			}
+			markExt(dep)
+		}
+		if res.ReplacedBy != nil {
+			markExt(res.ReplacedBy.Resource)
 		}
 	}
 	for _, d := range p.env.Deployables {
@@ -327,6 +338,14 @@ func (p *program) collectExports() error {
 			if err := add("DNS record of "+rec.Deployable, []any{rec.Name, rec.Value}); err != nil {
 				return err
 			}
+		}
+	}
+	// Prune external StackReferences that no rendered resource, dependency,
+	// deployable binding, or DNS record references so undeployed external stacks
+	// do not block stack plan/deploy.
+	for _, alias := range slices.Sorted(maps.Keys(p.extStacks)) {
+		if !usedExtRefKeys[p.extStacks[alias].refKey] {
+			delete(p.extStacks, alias)
 		}
 	}
 	// No output a secret member of a binding references is exported, such

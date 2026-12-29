@@ -982,3 +982,193 @@ func TestGKEWorkloadDeduplicatesEnvAndExistingSecretsOverrideBindingSecret(t *te
 		t.Fatalf("JWT_PRIVATE_KEY secretKeyRef = %v, want settings-api-jwt/private-key", ref)
 	}
 }
+
+func TestGKEConfigMapsHostAliasesEgressSidecarUserAndKubernetesSecretsMode(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "catalog-api", Kind: ir.SchemaKindAPI}
+	makeStack := func(tlsCfg string) *ir.Stack {
+		return &ir.Stack{
+			Name:   "catalog-stack",
+			Deploy: []ir.ServiceRef{api},
+			Environments: []*ir.Environment{{
+				Name:   "Staging",
+				Target: gke.Target,
+				Values: map[string]any{
+					"project":     "acme-staging",
+					"region":      "us-east1",
+					"cluster":     "acme-staging-cluster",
+					"namespace":   "acme-apps",
+					"secretsMode": "kubernetes",
+				},
+				Settings: []*ir.DeployableSettings{{
+					Of: ir.DeployableRef{Service: &api},
+					Values: map[string]any{
+						"port": 8080,
+						"extraEnv": map[string]any{
+							"APP_DB_URL": "postgres://sa-app@127.0.0.1:5432/app_db?sslmode=disable",
+						},
+						"existingSecrets": []any{
+							map[string]any{
+								"env":  "JWT_PRIVATE_KEY",
+								"name": "catalog-api-jwt",
+								"key":  "private-key",
+							},
+						},
+						"configMaps": []any{
+							map[string]any{
+								"name": "catalog-api-tls-config",
+								"data": map[string]any{
+									"proxy.conf": tlsCfg,
+								},
+							},
+							map[string]any{
+								"name":   "catalog-api-auth-config",
+								"labels": map[string]any{"app.kubernetes.io/component": "auth-proxy"},
+								"data": map[string]any{
+									"auth.cfg": "provider = \"oidc\"\n",
+								},
+							},
+						},
+						"extraContainers": []any{
+							map[string]any{
+								"name":       "tls-proxy",
+								"image":      "nginxinc/nginx-unprivileged:1.25-alpine",
+								"runAsUser":  101,
+								"runAsGroup": 101,
+							},
+						},
+						"hostAliases": []any{
+							map[string]any{
+								"ip":        "199.36.153.8",
+								"hostnames": []any{"storage.googleapis.com", "secretmanager.googleapis.com"},
+							},
+						},
+						"egressRules": []any{
+							map[string]any{
+								"to": []any{
+									map[string]any{"cidr": "169.254.169.254/32"},
+								},
+								"ports": []any{
+									map[string]any{"port": 80, "protocol": "TCP"},
+								},
+							},
+							map[string]any{
+								"to": []any{
+									map[string]any{"namespace": "telemetry-system", "podLabels": map[string]any{"app.kubernetes.io/name": "otel-collector"}},
+								},
+								"ports": []any{
+									map[string]any{"port": 4318},
+								},
+							},
+							map[string]any{
+								"ports": []any{
+									map[string]any{"port": 53, "protocol": "UDP"},
+									map[string]any{"port": 53, "protocol": "TCP"},
+								},
+							},
+						},
+					},
+				}},
+			}},
+		}
+	}
+	services := []stack.Service{{
+		Name:       "catalog-api",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageTypeScript,
+		Operations: []stack.Operation{{Name: "Health.check"}},
+		Config: &stack.Config{
+			Type: "CatalogApiConfig",
+			Fields: []stack.ConfigField{
+				{Name: "JWT_PRIVATE_KEY", Secret: true},
+				{Name: "OPTIONAL_UNBOUND_SECRET", Secret: true},
+				{Name: "APP_DB_URL", Secret: true},
+			},
+		},
+	}}
+
+	env1, err := stack.Resolve(reg, stack.Input{Stack: makeStack(":443 { respond 200 }"), Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(env1): %v", err)
+	}
+	env2, err := stack.Resolve(reg, stack.Input{Stack: makeStack(":443 { respond 204 }"), Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("Resolve(env2): %v", err)
+	}
+
+	// Inline ConfigMaps emitted with exact names, data, and merged labels.
+	cmTLS := env1.Resources.Resource("catalog-api.configmap.catalog-api-tls-config")
+	cmAuth := env1.Resources.Resource("catalog-api.configmap.catalog-api-auth-config")
+	if cmTLS == nil || cmTLS.Type != gke.TypeConfigMap {
+		t.Fatalf("missing inline TLS ConfigMap: %+v", cmTLS)
+	}
+	if cmAuth == nil || cmAuth.Type != gke.TypeConfigMap {
+		t.Fatalf("missing inline auth ConfigMap: %+v", cmAuth)
+	}
+	if cmAuth.Properties["metadata"].(map[string]any)["labels"].(map[string]any)["app.kubernetes.io/component"] != "auth-proxy" {
+		t.Fatalf("expected custom label on inline ConfigMap: %+v", cmAuth.Properties["metadata"])
+	}
+
+	// Deployment depends on inline ConfigMaps and carries deterministic checksum annotation that changes when data changes.
+	dep1 := env1.Resources.Resource("catalog-api.deployment")
+	dep2 := env2.Resources.Resource("catalog-api.deployment")
+	if !strings.Contains(fmt.Sprint(dep1.DependsOn), "catalog-api.configmap.catalog-api-tls-config") {
+		t.Fatalf("deployment DependsOn = %v, want inline ConfigMap dependency", dep1.DependsOn)
+	}
+	tpl1 := dep1.Properties["spec"].(map[string]any)["template"].(map[string]any)
+	tpl2 := dep2.Properties["spec"].(map[string]any)["template"].(map[string]any)
+	sum1, _ := tpl1["metadata"].(map[string]any)["annotations"].(map[string]any)["superschematic.dev/configmap-checksum"].(string)
+	sum2, _ := tpl2["metadata"].(map[string]any)["annotations"].(map[string]any)["superschematic.dev/configmap-checksum"].(string)
+	if len(sum1) != 64 || len(sum2) != 64 || sum1 == sum2 {
+		t.Fatalf("configmap checksums = %q vs %q, want distinct 64-hex SHA-256 values", sum1, sum2)
+	}
+
+	// hostAliases present on pod spec.
+	pspec := tpl1["spec"].(map[string]any)
+	aliases, ok := pspec["hostAliases"].([]any)
+	if !ok || len(aliases) != 1 || aliases[0].(map[string]any)["ip"] != "199.36.153.8" {
+		t.Fatalf("hostAliases = %v, want 199.36.153.8", pspec["hostAliases"])
+	}
+
+	// Sidecar runAsUser/runAsGroup override preserved on container securityContext.
+	scSec := pspec["containers"].([]any)[1].(map[string]any)["securityContext"].(map[string]any)
+	if fmt.Sprint(scSec["runAsUser"]) != "101" || fmt.Sprint(scSec["runAsGroup"]) != "101" {
+		t.Fatalf("sidecar securityContext = %v, want runAsUser=101 runAsGroup=101", scSec)
+	}
+
+	// secretsMode: "kubernetes" skips unbound BindingSecret, keeps existingSecrets and extraEnv.
+	mainC := pspec["containers"].([]any)[0].(map[string]any)
+	envByName := map[string]map[string]any{}
+	for _, raw := range mainC["env"].([]any) {
+		m := raw.(map[string]any)
+		envByName[m["name"].(string)] = m
+	}
+	if _, leaked := envByName["OPTIONAL_UNBOUND_SECRET"]; leaked {
+		t.Fatalf("secretsMode=kubernetes must skip unbound secret OPTIONAL_UNBOUND_SECRET, got %v", envByName["OPTIONAL_UNBOUND_SECRET"])
+	}
+	if got := envByName["APP_DB_URL"]["value"]; got != "postgres://sa-app@127.0.0.1:5432/app_db?sslmode=disable" {
+		t.Fatalf("extraEnv APP_DB_URL = %v", got)
+	}
+	if got := envByName["JWT_PRIVATE_KEY"]["valueFrom"].(map[string]any)["secretKeyRef"].(map[string]any)["name"]; got != "catalog-api-jwt" {
+		t.Fatalf("existingSecrets JWT_PRIVATE_KEY = %v", got)
+	}
+
+	// NetworkPolicy includes Egress policyType and all 3 egress rules.
+	np := env1.Resources.Resource("catalog-api.ingress")
+	npSpec := np.Properties["spec"].(map[string]any)
+	if fmt.Sprint(npSpec["policyTypes"]) != "[Ingress Egress]" {
+		t.Fatalf("policyTypes = %v, want [Ingress Egress]", npSpec["policyTypes"])
+	}
+	egress := npSpec["egress"].([]any)
+	if len(egress) != 3 {
+		t.Fatalf("egress rules len = %d, want 3: %v", len(egress), egress)
+	}
+	r0 := egress[0].(map[string]any)
+	if r0["to"].([]any)[0].(map[string]any)["ipBlock"].(map[string]any)["cidr"] != "169.254.169.254/32" {
+		t.Fatalf("egress[0] = %v", r0)
+	}
+	r2 := egress[2].(map[string]any)
+	if _, hasTo := r2["to"]; hasTo || len(r2["ports"].([]any)) != 2 {
+		t.Fatalf("egress[2] (DNS) = %v", r2)
+	}
+}
