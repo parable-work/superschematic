@@ -261,7 +261,7 @@ func (b *builder) delivery() ir.TypeRef {
 		b.field("id", uuidScalar, true, "The delivery's id."),
 		b.field("endpointId", uuidScalar, true, "The endpoint it is sent to."),
 		b.field("event", "string", true, "The event's name; "+ir.WebhookTestEvent+" for a test."),
-		b.field("eventId", "string", true, "The id its webhook-id header carries, the same each time the event is sent."),
+		b.field("eventId", "string", true, "The event's id, an opaque string: the same in the webhook-id header and in the body, each time the event is sent."),
 		b.fieldOf("state", b.deliveryState(), true, "Where it is."),
 		b.field("attempts", int64Scalar, true, "How many times it was tried."),
 		b.field("nextAttemptAt", dateTimeScalar, false, "When a waiting one is tried next."),

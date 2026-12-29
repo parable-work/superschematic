@@ -206,7 +206,7 @@
             "type": "string"
           },
           "eventId": {
-            "description": "The id its webhook-id header carries, the same each time the event is sent.",
+            "description": "The event's id, an opaque string: the same in the webhook-id header and in the body, each time the event is sent.",
             "type": "string"
           },
           "id": {
