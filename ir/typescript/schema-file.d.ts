@@ -605,6 +605,7 @@ export interface FieldDef {
   uiControl?: string;
   uiHidden?: boolean;
   unique?: boolean;
+  uuidVersion?: number;
   validateDimensions?: number;
   validateListMax?: number;
   validateListMin?: number;

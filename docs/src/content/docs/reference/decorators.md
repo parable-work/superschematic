@@ -63,7 +63,7 @@ writer to, come from `@superschematic/schema` and are in the table above.
 | Name | On | What it does | Covered in |
 | --- | --- | --- | --- |
 | `@key` | field | the primary key; a unique field in the engine | [Database tables](/superschematic/guides/database-tables/#tables-and-keys), [Engine](/superschematic/guides/engine/#unique-fields-and-lookups) |
-| `AutoGenerate<T>` | field | the database generates the value on insert | [Database tables](/superschematic/guides/database-tables/#tables-and-keys) |
+| `AutoGenerate<T>`, `AutoGenerate<Identity.UUID, { version: 7 }>` | field | the database generates the value on insert; version 7 makes ids that begin with the time they were made | [Database tables](/superschematic/guides/database-tables/#tables-and-keys) |
 | `@unique` | field | a unique constraint on the column; in the engine, on the field within a namespace, which a [lookup](/superschematic/guides/development-mode/#lookups) reads by | [Database tables](/superschematic/guides/database-tables/#tables-and-keys), [Engine](/superschematic/guides/engine/#unique-fields-and-lookups) |
 | `Relation<T, { onDelete }>` | field | a foreign key to table `T`; `onDelete` is `CASCADE` (the default), `RESTRICT`, `NO ACTION`, `SET NULL` on a `Nullable<Relation<T, ...>>`, or `SET DEFAULT` on one with a `Default` (#658) | [Database tables](/superschematic/guides/database-tables/#relations) |
 | `HasMany<T>` | field | the rows of `T` whose relation points at this row | [Database tables](/superschematic/guides/database-tables/#one-to-many) |

@@ -1246,6 +1246,9 @@ pub struct Column {
     pub key: bool,
     /// A column the database fills unless a write sets it.
     pub auto: bool,
+    /// 7 for a key whose new values are version 7 UUIDs, which begin with
+    /// the time; `None` for version 4.
+    pub uuid_version: Option<u8>,
     /// A column that takes no NULL.
     pub required: bool,
     /// Internal metadata, such as `_version`, which no write sets.

@@ -32,6 +32,20 @@ quoted: the `Order` class is the `"order"` table.
 - `@key` marks the primary key. `AutoGenerate<Identity.UUID>` makes it a
   `UUID DEFAULT gen_random_uuid()`, so the ORM leaves a zero id out of an
   insert and the row type holds the id as a pointer until then.
+- `AutoGenerate<Identity.UUID, { version: 7 }>` makes ids that begin with the
+  time they were made, to the millisecond, so new rows lie side by side in
+  the primary key's index. The column's default makes them, on every
+  supported Postgres and on SQLite, and so does the generated code where it
+  makes the key before the insert: on a table that composes a behavior or
+  has an `Encrypted<T>` field. Whoever sees such an id can read when the row
+  was made, so an id that opens something by being known stays as it is,
+  and the build refuses the option on a `Secret<T>`. It refuses it in a
+  [version graph](/superschematic/reference/version-graphs/) too, whose
+  engine makes every id itself. The ids promise no order: clocks differ,
+  those of one millisecond are random among themselves, a caller may send
+  one, and older rows have random ones. Sort by `createdAt` and the id.
+  Changing the version of a table with rows changes how new ids are made
+  alone: the ids it has stay.
 - A class that other tables extend, like `Auditable`, is not a table: its
   fields become columns of each table that extends it. `createdAt` and
   `updatedAt` are audit timestamps: a required one defaults to

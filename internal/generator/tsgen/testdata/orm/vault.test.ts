@@ -51,7 +51,8 @@ describe.skipIf(dsn === '')('Encrypted<T> fields under the repositories', () => 
     expect(item.accessToken).toBeInstanceOf(SecretValue);
     expect([item.accessToken.reveal(), item.webhookSecret?.reveal()]).toEqual(['access-sandbox-1', 'whsec-1']);
     expect(JSON.stringify(item)).not.toContain('access-sandbox-1');
-    // The key, which the envelope is bound to, is generated before the insert.
+    // The key, which the envelope is bound to, is generated before the insert, of the version the schema names.
+    expect(uuidToDb(item.id)[14]).toBe('7');
     const raw = await stored(item.id);
     expect(raw.access_token.startsWith(`v1:${currentId}:`)).toBe(true);
     expect(raw.access_token).not.toContain('access-sandbox-1');

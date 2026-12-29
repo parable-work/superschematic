@@ -18,7 +18,7 @@ use super::{
     Upserted, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
-use crate::uuid62::{parse_uuid, uuid_to_base62};
+use crate::uuid62::{new_uuid, parse_uuid, uuid_to_base62};
 use serde_json::Map;
 
 /// The operation of a list member's filter that keeps the rows whose list
@@ -2586,7 +2586,7 @@ impl<'a> Plan<'a> {
         if key.uuid && unset {
             input.insert(
                 key.name.clone(),
-                Value::String(uuid::Uuid::new_v4().hyphenated().to_string()),
+                Value::String(new_uuid(key.uuid_version).hyphenated().to_string()),
             );
         }
         let key_value = input.get(&key.name).cloned().unwrap_or(Value::Null);

@@ -67,6 +67,7 @@ export type {
   ApprovalsRequirementsFromOn,
   ApprovalsRowsGateOn,
   AutoGenerate,
+  AutoGenerateOptions,
   Blueprint,
   BlueprintOn,
   BlueprintStepOn,

@@ -242,7 +242,7 @@ export const plaidItemTable: TableDefinition = {
   table: "plaid_item",
   key: "id",
   columns: [
-    { name: "id", column: "id", field: "id", qualified: "plaid_item.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "id", column: "id", field: "id", qualified: "plaid_item.id", uuid: true, key: true, auto: true, uuidVersion: 7, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "itemId", column: "item_id", field: "itemId", qualified: "plaid_item.item_id", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "institution", column: "institution", field: "institution", qualified: "plaid_item.institution", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "accessToken", column: "access_token", field: "accessToken", qualified: "plaid_item.access_token", required: true, encrypted: true },

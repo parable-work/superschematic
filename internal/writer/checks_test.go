@@ -15,7 +15,7 @@ import (
 // TestWritersRoundTripChecks: every writer writes a class's own @check
 // declarations and the reader reads them back, with those the class takes
 // from the one it extends. TypeScript names a member of an enum, and writes
-// a decimal as text.
+// a decimal as text; AutoGenerate keeps its version.
 func TestWritersRoundTripChecks(t *testing.T) {
 	schema, err := loader.LoadService(tsFixtures + "/fixture-checks-db")
 	if err != nil {
@@ -40,6 +40,7 @@ func TestWritersRoundTripChecks(t *testing.T) {
 		`@check<Grant>({ name: "second_person", require: { approver: { ne: { field: "requester" } } }, message: "Nobody approves their own access." })`,
 		`@check<Grant>({ name: "personal", when: { scope: { eq: GrantScope.Personal } }, require: { member: { isNull: false } }, message: "Choose whose access it is." })`,
 		`@check<Grant>({ name: "seat_count", require: { anyOf: [{ seats: { isNull: true } }, { seats: { between: [1, 500], notIn: [13] } }] }, message: "From 1 to 500 seats, and not 13." })`,
+		`id: AutoGenerate<Identity.UUID, { version: 7 }>;`,
 	} {
 		if !strings.Contains(string(data), line) {
 			t.Errorf("written TypeScript lacks %q:\n%s", line, data)

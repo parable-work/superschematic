@@ -400,6 +400,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkEnqueueOnChange(schema, in, r)
 	checkNotifyChanges(schema, r)
 	checkChecks(schema, in, r)
+	checkUUIDVersions(schema, r)
 	checkStateMachines(schema, in, r)
 	checkFences(schema, in, r)
 	checkAccess(schema, in, r)

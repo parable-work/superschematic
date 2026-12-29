@@ -88,8 +88,9 @@ export abstract class Period {
   message: "Choose one: a token, more to say, or tags."
 })
 export abstract class Grant extends Period {
+  // It begins with the time, so new grants lie side by side in the index.
   @key
-  id: AutoGenerate<Identity.UUID>;
+  id: AutoGenerate<Identity.UUID, { version: 7 }>;
   scope: Default<GrantScope, GrantScope.Personal>;
   requester: Relation<Member>;
   approver: Nullable<Relation<Member>>;

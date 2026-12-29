@@ -568,7 +568,10 @@ type Repository struct {
 	HasTypedEncryptedFields bool
 	HasBlindIndexFields     bool
 	GeneratesKey            bool
-	PrimaryKeyIsPointer     bool
+	// NewRowKey is the fieldcrypt function that makes such a key: NewRowKey,
+	// or NewRowKeyV7 for a key of AutoGenerate<T, { version: 7 }>.
+	NewRowKey           string
+	PrimaryKeyIsPointer bool
 
 	// VectorFields are the table's vector(n) fields (D84), which Nearest
 	// orders its rows by; a table with one gets Nearest, and findRows
@@ -3155,6 +3158,10 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	repo.TenantScoped = table.TenantScoped
 	repo.TenantColumn = table.TenantColumn
 	repo.GeneratesKey = table.GeneratesKey()
+	repo.NewRowKey = "NewRowKey"
+	if key := table.KeyColumn(); key != nil && key.UUIDVersion == 7 {
+		repo.NewRowKey = "NewRowKeyV7"
+	}
 	repo.Clauses = sqlutil.PostgresClauses()
 	repo.BatchRows = table.BatchRows()
 	repo.QualifiedKey = table.KeyColumn().Qualified

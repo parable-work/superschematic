@@ -25,10 +25,11 @@ export abstract class Row {
   rank: Ordered<{ within: "sheet" }>;
 }
 
-// A view of the workspace, all of them in one order.
+// A view of the workspace, all of them in one order. The behaviors' code
+// makes its key, a version 7 UUID.
 export abstract class View {
   @key
-  id: AutoGenerate<Identity.UUID>;
+  id: AutoGenerate<Identity.UUID, { version: 7 }>;
   name: string;
   rank: Ordered;
 }
@@ -38,7 +39,7 @@ export abstract class View {
 // their own that reads after every lane's.
 export abstract class Task {
   @key
-  id: AutoGenerate<Identity.UUID>;
+  id: AutoGenerate<Identity.UUID, { version: 7 }>;
   title: string;
   lane?: string;
   rank: Ordered<{ within: "lane" }>;

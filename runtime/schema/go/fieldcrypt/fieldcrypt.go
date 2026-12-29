@@ -52,6 +52,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Version is the string envelope's version, its first part.
@@ -584,5 +585,18 @@ func NewRowKey() [16]byte {
 	}
 	u[6] = (u[6] & 0x0f) | 0x40
 	u[8] = (u[8] & 0x3f) | 0x80
+	return u
+}
+
+// NewRowKeyV7 is NewRowKey as a version 7 UUID (RFC 9562), which begins with
+// the time in milliseconds: the key of a table whose key is
+// AutoGenerate<T, { version: 7 }>.
+func NewRowKeyV7() [16]byte {
+	u := NewRowKey()
+	ms := time.Now().UnixMilli()
+	for i := range 6 {
+		u[i] = byte(ms >> (40 - 8*i))
+	}
+	u[6] = (u[6] & 0x0f) | 0x70
 	return u
 }

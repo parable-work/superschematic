@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -285,6 +286,20 @@ func TestGenerateCompositeJSONBDefaultCanonicalizesAndEscapes(t *testing.T) {
 	const want = `payload JSONB DEFAULT '{"label":"O''Reilly","values":[3,1]}'::jsonb`
 	if !strings.Contains(string(createSQL), want) {
 		t.Fatalf("create.sql missing canonical escaped JSONB default %q:\n%s", want, createSQL)
+	}
+}
+
+// TestAnIDNeedsAnExtensionAndATextOfItDoesNot: the extension that makes a UUID
+// comes with a column that starts as one, and not with a text that names the
+// function.
+func TestAnIDNeedsAnExtensionAndATextOfItDoesNot(t *testing.T) {
+	for start, want := range map[string]int{
+		"gen_random_uuid()": 1, sqlutil.PostgresNewUUIDv7: 1, "'run gen_random_uuid()'": 0, "''": 0,
+	} {
+		tables := []Table{{Columns: []Column{{Name: "made", DefaultValue: start}}}}
+		if got := collectExtensions(tables, nil, nil); len(got) != want {
+			t.Errorf("a column that starts as %s needs the extensions %v, want %d", start, got, want)
+		}
 	}
 }
 

@@ -181,6 +181,8 @@ describe.skipIf(!available)('a table that composes Ordered', () => {
   test('views page in the one order of the table, those with no position last', async () => {
     const made: string[] = [];
     for (const name of ['v1', 'v2', 'v3']) made.push(String((await orm.view.createOne({ name } as never)).id));
+    // The behaviors' code makes a view's key, of the version the schema names.
+    expect(made.map(id => uuidText(id)[14])).toEqual(['7', '7', '7']);
     await db.raw('INSERT INTO "view" (id, "name") VALUES ($1, $2)', ['00000000-0000-4000-8000-000000000004', 'v-old']);
     await orm.view.rank.moveToStart(made[2]!, {});
     for (const limit of [1, 2, 100]) {

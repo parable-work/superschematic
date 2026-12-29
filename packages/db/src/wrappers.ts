@@ -45,8 +45,25 @@ export type RelationKeyOf<T> = `${RelationNameOf<T>}Id`;
 // The rows of T whose relation points at this row.
 export type HasMany<T> = T[] & { readonly __hasMany: true };
 export type ManyToMany<T> = T[] & { readonly __manyToMany: true };
-// The database generates the value on insert.
-export type AutoGenerate<T> = T & { readonly __autogen: true };
+/**
+ * How a new id is made: `version: 7` (RFC 9562) begins with the time in
+ * milliseconds. Without the option an id is version 4, all random.
+ */
+export type AutoGenerateOptions = { readonly version?: 7 };
+/**
+ * The value is generated when a create sends none: by the column's DEFAULT,
+ * or by the generated code where it makes the key before the insert.
+ *
+ * `AutoGenerate<Identity.UUID, { version: 7 }>` makes ids that begin with
+ * the time, so new rows lie side by side in the key's index, which keeps
+ * inserts into a large table fast. It promises no order: rows made before
+ * have random ids, clocks differ, and a caller may send an id of its own.
+ * Sort by `(createdAt, id)`. Whoever sees such an id reads when the row was
+ * made, so an id that opens something by being known stays random, and the
+ * build refuses the option on a `Secret`. The option only says how a new id
+ * is made: a table may hold ids of both kinds, and may change between them.
+ */
+export type AutoGenerate<T, Opts extends AutoGenerateOptions = {}> = T & { readonly __autogen: true };
 // The field is stored as JSONB.
 export type JsonField<T> = T & { readonly __jsonField: true };
 // The column holds the value encrypted with the DB service's field keys

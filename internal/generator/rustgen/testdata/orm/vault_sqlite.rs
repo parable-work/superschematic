@@ -223,9 +223,12 @@ fn an_encrypted_column_holds_its_envelope() {
 }
 
 /// The key of the one row, as the file stores it: a UUID's hyphenated
-/// text, which its envelopes are bound to.
+/// text, which its envelopes are bound to. The repository made it, of the
+/// version the schema names.
 fn key_text(connection: &rusqlite::Connection) -> String {
-    connection
+    let key: String = connection
         .query_row("SELECT id FROM plaid_item", [], |row| row.get(0))
-        .expect("read the key")
+        .expect("read the key");
+    assert_eq!(key.get(14..15), Some("7"), "{key}");
+    key
 }

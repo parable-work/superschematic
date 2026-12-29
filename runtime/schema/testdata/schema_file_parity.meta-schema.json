@@ -7636,6 +7636,12 @@
           "default": false,
           "type": "boolean"
         },
+        "uuidVersion": {
+          "default": 0,
+          "maximum": 7,
+          "minimum": 7,
+          "type": "integer"
+        },
         "validateDimensions": {
           "type": "integer"
         },

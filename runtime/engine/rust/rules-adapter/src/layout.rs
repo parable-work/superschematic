@@ -385,6 +385,15 @@ pub struct Column {
     /// reads and binds element by element.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub list: bool,
+    /// 7 for a key of which a create that names none makes a version 7 UUID,
+    /// which begins with the time in milliseconds; `None` for any other
+    /// column, and for a key that is version 4, all random.
+    #[serde(
+        rename = "uuidVersion",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub uuid_version: Option<u8>,
 }
 
 impl Column {
@@ -400,6 +409,7 @@ impl Column {
             type_name: type_name.into(),
             convert: None,
             list: false,
+            uuid_version: None,
         }
     }
 

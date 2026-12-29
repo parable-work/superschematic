@@ -42,7 +42,7 @@ CREATE TABLE sheet (
 COMMENT ON TABLE sheet IS 'A sheet of rows a person arranges.';
 
 CREATE TABLE task (
-  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  id UUID DEFAULT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) PLACING substring(int8send(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) FROM 3) FROM 1 FOR 6), 52, 1), 53, 1), 'hex')::uuid NOT NULL PRIMARY KEY,
   title TEXT NOT NULL,
   lane TEXT,
   rank TEXT COLLATE "C",
@@ -65,13 +65,14 @@ CREATE TABLE task_rank_ends (
 COMMENT ON TABLE task_rank_ends IS 'On a table, one row per group, kept for the table as a whole: the lowest and the highest position the group has given, which a delete leaves where they were, and how many placements it has made. Every placement writes it held to the version it read, so two at once never take one position.';
 
 CREATE TABLE "view" (
-  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  id UUID DEFAULT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) PLACING substring(int8send(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) FROM 3) FROM 1 FOR 6), 52, 1), 53, 1), 'hex')::uuid NOT NULL PRIMARY KEY,
   "name" TEXT NOT NULL,
   rank TEXT COLLATE "C",
   _version BIGINT DEFAULT 1 NOT NULL
 );
 
-COMMENT ON TABLE "view" IS 'A view of the workspace, all of them in one order.';
+COMMENT ON TABLE "view" IS 'A view of the workspace, all of them in one order. The behaviors'' code
+makes its key, a version 7 UUID.';
 
 CREATE TABLE view_rank_ends (
   scope TEXT NOT NULL PRIMARY KEY,

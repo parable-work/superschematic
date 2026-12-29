@@ -1439,7 +1439,11 @@ impl<'a> Handler<'a> {
                 "type",
                 format!("{} must be a string", model.key.name),
             )),
-            None if model.key.auto => Ok(base62(context.id)),
+            None if model.key.auto => Ok(base62(if model.key.by_time {
+                at_time(context.id, context.now)
+            } else {
+                context.id
+            })),
             None if model.key.kind == Kind::Text => Ok(hyphenated(context.id)),
             None => Err(ValidationIssue::new(
                 &path,
@@ -3430,6 +3434,15 @@ fn render_written(model: &Model, rows: &[(String, String, Option<StoredRow>)], i
         .find(|(type_name, key, _)| *type_name == model.name && key == id)
         .and_then(|(_, _, row)| row.as_ref())
         .map_or(Value::Null, |row| filter::render(model, row))
+}
+
+/// The version 7 UUID that begins with `now`, in milliseconds, and ends with
+/// the random bits of `id`, a version 4 one.
+fn at_time(id: u128, now: i64) -> u128 {
+    let time = u128::from(now.max(0).unsigned_abs()) & 0xffff_ffff_ffff;
+    let random = id & ((1 << 76) - 1) & !(0x3 << 62);
+    // The version (7) and the variant (RFC 9562's) in their bits.
+    (time << 80) | (0x7 << 76) | random | (0x2 << 62)
 }
 
 /// A UUID's value as its lowercase hyphenated text: a string key's text

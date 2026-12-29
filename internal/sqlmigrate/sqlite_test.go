@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -620,6 +621,7 @@ func TestSQLiteDefault(t *testing.T) {
 	tests := []struct{ def, pg, want string }{
 		{"", "TEXT", ""},
 		{"gen_random_uuid()", "UUID", sqliteUUIDDefault},
+		{sqlutil.PostgresNewUUIDv7, "UUID", sqlutil.SQLiteNewUUIDv7},
 		{"CURRENT_TIMESTAMP", "TIMESTAMPTZ", "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"},
 		{"CURRENT_DATE", "DATE", "(strftime('%Y-%m-%d', 'now'))"},
 		{"CURRENT_TIME", "TIME", "(strftime('%H:%M:%f', 'now'))"},

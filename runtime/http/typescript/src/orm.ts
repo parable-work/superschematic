@@ -37,7 +37,7 @@ import { mentionedPeople, mentionsDefinitionOf, mentionsOf, mentionsUnread } fro
 import { MEMBERS_PRINCIPAL, isMembersPrincipal, marksGuests, type PeopleDefinition, type ShareDefinition } from './share.js';
 import { likePattern, searchTerms } from './search.js';
 import { SecretValue, revealed } from './secret.js';
-import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
+import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidV7, uuidValue } from './uuid.js';
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
 import { CHECK_VIOLATION, databaseError } from './database-error.js';
@@ -251,6 +251,8 @@ export interface TableColumn extends RowField {
   readonly key?: boolean;
   /** A column the database fills unless a write sets it (AutoGenerate). */
   readonly auto?: boolean;
+  /** 7 for a key whose new values are version 7 UUIDs, which begin with the time; unset for version 4. */
+  readonly uuidVersion?: 7;
   /** Internal metadata, such as _version, which no write sets. */
   readonly internal?: boolean;
   /** The audit field the column is. */
@@ -4032,7 +4034,7 @@ class TableRepository implements PlainRepository<Values> {
     const out = { ...input };
     const key = this.keyColumn();
     const unset = (v: unknown): boolean => v === undefined || v === null || v === '';
-    if (key.uuid && unset(out[key.name])) out[key.name] = crypto.randomUUID();
+    if (key.uuid && unset(out[key.name])) out[key.name] = key.uuidVersion === 7 ? uuidV7() : crypto.randomUUID();
     for (const column of this.encrypted) {
       const value = out[column.name];
       if (value === undefined) continue;
