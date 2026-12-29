@@ -30,7 +30,8 @@ person who sent it.
 
 [D153](https://github.com/parable-work/superschematic/issues/602)
 records the design and what is left. `examples/notifications` is the
-worked example this page quotes.
+worked example this page quotes. This page tells people. To tell another
+system, which registers a URL, see [Webhooks](/superschematic/guides/webhooks/).
 
 ## Declare the events
 

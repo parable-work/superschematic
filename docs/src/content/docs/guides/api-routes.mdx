@@ -1267,7 +1267,8 @@ header
 Every SDK leaves it out, methods and tools alike, since the provider
 sends its own request from its own servers and no SDK holds the signing
 secret `@hmacVerified` checks. A route your own clients or services call
-is an ordinary route, not a webhook.
+is an ordinary route, not a webhook. To send requests to other systems
+when something happens in yours, see [Webhooks](/superschematic/guides/webhooks/).
 
 A provider adds keys to its payloads over time, so a webhook's input
 reads only the keys its type declares and drops the others, in every
