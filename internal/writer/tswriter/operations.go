@@ -85,6 +85,30 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations, @accessGrantsOperations, @shareLinkOperations, @invitationOperations or @webhookEndpointOperations set", owner)
 	}
 
+	heritage := e.operationSetHeritage(set, owner)
+
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitOperationSetMCPDecorator(set.MCP)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+
+	fmt.Fprintf(&e.body, "export class %s%s {\n", e.ident(set.Name, "operation set"), heritage)
+
+	for i, op := range set.Operations {
+		if i > 0 {
+			e.body.WriteString("\n")
+		}
+		e.emitOperation(set.Name, op)
+	}
+	e.body.WriteString("}\n")
+}
+
+// operationSetHeritage is the extends clause of a class with methods. The
+// Authenticated base is in the IR only as each operation's auth, so a class
+// written without it would open every operation that names no permission.
+func (e *emitter) operationSetHeritage(set *ir.OperationSet, owner string) string {
 	auth := false
 	for i, op := range set.Operations {
 		if i == 0 {
@@ -96,29 +120,13 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 	if auth && set.Encrypted {
 		e.failf("%s: a class extends either Authenticated or Encrypted, not both", owner)
 	}
-
-	e.body.WriteString("\n")
-	e.comment("", set.Comment)
-	e.emitMiddlewareDecorators("", set.Middleware)
-	e.emitServiceCallersDecorator("", set.ServiceCallers)
-	e.emitOperationSetMCPDecorator(set.MCP)
-	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
-
-	heritage := ""
 	if auth {
-		heritage = " extends " + e.use("Authenticated")
-	} else if set.Encrypted {
-		heritage = " extends " + e.use("Encrypted")
+		return " extends " + e.use("Authenticated")
 	}
-	fmt.Fprintf(&e.body, "export class %s%s {\n", e.ident(set.Name, "operation set"), heritage)
-
-	for i, op := range set.Operations {
-		if i > 0 {
-			e.body.WriteString("\n")
-		}
-		e.emitOperation(set.Name, op)
+	if set.Encrypted {
+		return " extends " + e.use("Encrypted")
 	}
-	e.body.WriteString("}\n")
+	return ""
 }
 
 // emitIdentityRoutesSet renders a user model route set (D50): its
@@ -1166,7 +1174,7 @@ func (e *emitter) emitMCPEventsSet(set *ir.OperationSet, owner string) {
 	}
 	e.emitMiddlewareDecorators("", set.Middleware)
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
-	fmt.Fprintf(&e.body, "export class %s {\n", e.ident(set.Name, "operation set"))
+	fmt.Fprintf(&e.body, "export class %s%s {\n", e.ident(set.Name, "operation set"), e.operationSetHeritage(set, owner))
 	for i, op := range set.Operations {
 		if i > 0 {
 			e.body.WriteString("\n")
