@@ -537,6 +537,30 @@ func webhookGoRunEndToEnd(t *testing.T, s *webhookGoServer) {
 		t.Errorf("the dead deliveries are %v", got)
 	}
 
+	// What the input type, the route and the service each refuse.
+	for name, request := range map[string]struct {
+		method, path string
+		body         any
+	}{
+		"an overlap over a week":          {http.MethodPost, path + "/rotate-secret", map[string]any{"overlapSeconds": 604801}},
+		"an overlap below none":           {http.MethodPost, path + "/rotate-secret", map[string]any{"overlapSeconds": -1}},
+		"a URL cleared":                   {http.MethodPatch, path, map[string]any{"url": nil}},
+		"a filter by no property":         {http.MethodPatch, path, map[string]any{"filter": map[string]any{"title": "Pump"}}},
+		"a state no delivery has":         {http.MethodGet, path + "/deliveries?state=lost", nil},
+		"a cursor no operation gave":      {http.MethodGet, path + "/deliveries?cursor=bm9uZQ", nil},
+		"a page over the most a page has": {http.MethodGet, "webhook-endpoints?limit=201", nil},
+	} {
+		if status, answer := s.send("ada", request.method, request.path, request.body); status != http.StatusBadRequest || answer.(map[string]any)["code"] != "bad_request" {
+			t.Errorf("%s answered %d %v", name, status, answer)
+		}
+	}
+	// A page, and the one after it.
+	page := s.do("ada", http.MethodGet, path+"/deliveries?limit=3", nil)
+	next, _ := page["next"].(string)
+	if rest := s.items("ada", path+"/deliveries?limit=3&cursor="+next); next == "" || len(page["items"].([]any)) != 3 || len(rest) != 1 || rest[0]["id"] != sent["id"] {
+		t.Errorf("four deliveries by three are %v and %v", page, rest)
+	}
+
 	// A stranger finds nothing, and sees none in the list.
 	for _, request := range [][2]string{{http.MethodGet, path}, {http.MethodDelete, path}, {http.MethodPost, path + "/disable"}, {http.MethodPost, path + "/test"}, {http.MethodGet, path + "/deliveries"}, {http.MethodGet, path + "/deliveries/" + sent["id"].(string)}} {
 		s.refused("sam", request[0], request[1], nil, http.StatusNotFound, "not_found")
