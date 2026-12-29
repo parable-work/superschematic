@@ -428,8 +428,8 @@ func TestFormulasCheckFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sources := verify.FormulaSources(schema, map[string]*ir.EnumDef{}, verify.GeneratedHost); len(sources) != 6 {
-		t.Errorf("the fixture gives %d sources, want 6", len(sources))
+	if sources := verify.FormulaSources(schema, map[string]*ir.EnumDef{}, verify.GeneratedHost); len(sources) != 7 {
+		t.Errorf("the fixture gives %d sources, want 7", len(sources))
 	}
 	fields := formulasCheckFields(func(one formulasCheckCase) string {
 		if one.field == "tagged" {

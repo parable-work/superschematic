@@ -156,6 +156,14 @@ pub struct FieldSpec {
     /// `unrestored`, for a type that composes Revisions.
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
+    /// Whether every value of the field is an object or a list, and none a
+    /// text: a store with no type for either keeps one as its JSON text,
+    /// and its adapter gives the text, which a behavior that hands what a
+    /// value holds to a function reads (Formulas, #1314). A host gives it
+    /// for the types of a schema with formulas, unless it reads such a
+    /// value itself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub structured: bool,
 }
 
 /// A to-one relation an own field holds the key of, as the core's spec
@@ -187,6 +195,7 @@ impl FieldSpec {
             owner: false,
             unrestored: false,
             required: false,
+            structured: false,
         }
     }
 
@@ -211,6 +220,12 @@ impl FieldSpec {
     /// The field, which takes no null (#1360).
     pub fn required(mut self) -> Self {
         self.required = true;
+        self
+    }
+
+    /// The field, whose values are objects or lists (#1314).
+    pub fn structured(mut self) -> Self {
+        self.structured = true;
         self
     }
 

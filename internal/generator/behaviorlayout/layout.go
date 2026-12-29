@@ -614,6 +614,12 @@ type FieldSpec struct {
 	// Required marks a field that takes no null, given as Unrestored is:
 	// restoring a version from before the field was there leaves its value.
 	Required bool `json:"required,omitempty"`
+	// Structured marks a field whose every value is an object or a list
+	// (#1314), which SQLite keeps as its JSON text and an adapter may give
+	// so: a formula reads the value and not the text. Given for the tables
+	// of a schema with a Formulas use (structuredSpec), whose formulas may
+	// read any of them, false on any other.
+	Structured bool `json:"structured,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1177,6 +1183,7 @@ func readTableOf(schema *ir.Schema, name string, tables []sqlutil.TableModel) (*
 		return nil, fmt.Errorf("table %s has no key column", name)
 	}
 	t.Spec = TypeSpec{Name: name, Uses: []UseSpec{}, Fields: fieldSpecs(t.Own, relations)}
+	structuredSpec(schema, td, t)
 	return t, nil
 }
 
@@ -1246,6 +1253,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			}
 		}
 	}
+	structuredSpec(schema, td, t)
 	for _, c := range t.Audit {
 		t.Spec.Fields = append(t.Spec.Fields, FieldSpec{Name: c.Field, Type: c.Type, DateTime: c.Convert == ConvertEpochMillis})
 	}
@@ -1602,6 +1610,46 @@ func AuditFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 		return nil
 	}
 	return auditColumns(model)
+}
+
+// structuredSpec marks the own fields of t, the layout of td, whose every
+// value is an object or a list, when a table of schema composes Formulas.
+func structuredSpec(schema *ir.Schema, td *ir.TypeDef, t *Table) {
+	if !composesFormulas(schema) {
+		return
+	}
+	for i := range t.Spec.Fields {
+		fd := fieldNamed(td, t.Spec.Fields[i].Name)
+		t.Spec.Fields[i].Structured = fd != nil && structured(schema, fd)
+	}
+}
+
+func composesFormulas(schema *ir.Schema) bool {
+	for _, td := range schema.Types {
+		if slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool { return ref.Name == "Formulas" }) {
+			return true
+		}
+	}
+	return false
+}
+
+// structured reports whether every value of the field fd is an object or a
+// list: a list or a map of any type, a value of a @jsonField class or of a
+// union, and a scalar that is one (Generic.StringMap). A Generic.JSON may
+// be a text as well, and an adapter reads one itself.
+func structured(schema *ir.Schema, fd *ir.FieldDef) bool {
+	ref := fd.TypeRef
+	object := schema.Types[ref.Name]
+	switch {
+	case fd.EncryptedAtRest:
+		// The core holds the envelope, which is a text (#609).
+		return false
+	case ref.IsArray, ref.IsMap, ref.IsArrayOfArrays:
+		return true
+	case object != nil:
+		return fd.JsonField || object.JsonField
+	}
+	return sqlutil.IsUnionType(schema, ref.Name) || schema.Scalars[ref.Name].StructuredJSONType() != ""
 }
 
 // DerivedOutput is the JSON Schema of the own field name of td when a

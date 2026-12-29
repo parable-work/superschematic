@@ -240,6 +240,9 @@ pub struct FormulaField {
     pub from: Vec<String>,
     /// The formula fields among `from`, in its order.
     pub reads: Vec<String>,
+    /// The own fields among `from` whose values are objects or lists
+    /// ([`FieldSpec::structured`]).
+    pub structured: Vec<String>,
     /// The paths among `from`, in its order.
     pub linked: Vec<LinkedInput>,
     /// The sets among `from`, in its order.
@@ -642,10 +645,16 @@ impl FormulasConfig {
                 .filter(|input| given.contains_key(input.as_str()))
                 .cloned()
                 .collect();
+            let structured = own
+                .iter()
+                .filter(|field| field.structured && from.contains(&field.name))
+                .map(|field| field.name.clone())
+                .collect();
             fields.push(FormulaField {
                 name: name.to_owned(),
                 from,
                 reads,
+                structured,
                 linked,
                 sets: read_sets,
                 lookups: read_lookups,
@@ -1665,7 +1674,9 @@ fn stale_json(pending: &[Pending<'_>]) -> Value {
 
 /// What a row's formulas read, by the name `from` gives each: its own
 /// fields, the fields its paths reach and its sets' values. It reads as the
-/// map of them.
+/// map of them. The row's own are as the host gave them, since a settle
+/// compares and writes them, and [`input_of`] reads one as a function takes
+/// it; the others are read so already.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Seen {
     values: Map<String, Value>,
@@ -1745,8 +1756,7 @@ fn seen(
             continue;
         };
         for input in inputs_from(config, &lookup.name, |field| &field.lookups) {
-            if values::held(&row, &input.field) {
-                let value = row[input.field.as_str()].clone();
+            if let Some(value) = field_of(view, &lookup.schema, &row, &input.field)? {
                 seen.values.insert(input.path.clone(), value);
             }
         }
@@ -1762,7 +1772,7 @@ fn seen(
         let Some(row) = found.rows.first() else {
             continue;
         };
-        see_before(view, &mut seen, before, row);
+        see_before(view, &mut seen, before, row)?;
     }
     for set in &config.sets {
         match set_value(view, set, key)? {
@@ -1871,7 +1881,7 @@ fn see_before(
     seen: &mut Seen,
     before: &FormulaBefore,
     row: &KeyedRow,
-) {
+) -> Hook<()> {
     let config = view.config();
     let settled = settled_of(row.row.owned(view.use_id(), SETTLED));
     let fresh = row.row.owned(view.use_id(), HAS_STALE) == Some(&Value::Bool(false));
@@ -1892,11 +1902,11 @@ fn see_before(
                 }
             }
         }
-        if values::held(&row.row.own, &input.field) {
-            let value = row.row.own[input.field.as_str()].clone();
+        if let Some(value) = field_of(view, view.type_name(), &row.row.own, &input.field)? {
             seen.values.insert(input.path.clone(), value);
         }
     }
+    Ok(())
 }
 
 // linked_value follows a path from a row's own fields to the field of the
@@ -1934,7 +1944,41 @@ fn linked_value(
         };
         row = reached;
     }
-    Ok(values::held(&row.own, &linked.field).then(|| row.own[linked.field.as_str()].clone()))
+    field_of(view, &at, &row.own, &linked.field)
+}
+
+// field_of is what a field of a row of another type gives a function; None
+// for one that holds no value. The type's spec, which says whether the
+// field's values are objects or lists, is asked for only over a text that
+// could be the JSON of one, so no other read waits for it.
+fn field_of(
+    view: &View<'_, FormulasConfig>,
+    type_name: &str,
+    row: &Map<String, Value>,
+    field: &str,
+) -> Hook<Option<Value>> {
+    if !values::held(row, field) {
+        return Ok(None);
+    }
+    let value = &row[field];
+    let Some(structure) = structure_of(value) else {
+        return Ok(Some(value.clone()));
+    };
+    let structured = view
+        .read_spec(type_name)?
+        .and_then(|spec| spec.field(field))
+        .is_some_and(|field| field.structured);
+    Ok(Some(if structured { structure } else { value.clone() }))
+}
+
+// structure_of is the object or the list a text is the JSON of; None for
+// any other value.
+fn structure_of(value: &Value) -> Option<Value> {
+    let text = value.as_str()?;
+    if !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    serde_json::from_str(text).ok()
 }
 
 // set_value reads a set of the row of a key: the rows of its table that
@@ -1991,13 +2035,13 @@ fn set_value(
                         if count > MAX_SET_ROWS {
                             return Ok(None);
                         }
-                        rows.push(Value::Object(
-                            set.fields
-                                .iter()
-                                .filter(|field| values::held(own, field))
-                                .map(|field| (field.clone(), own[field.as_str()].clone()))
-                                .collect(),
-                        ));
+                        let mut row = Map::new();
+                        for field in &set.fields {
+                            if let Some(value) = field_of(view, &set.schema, own, field)? {
+                                row.insert(field.clone(), value);
+                            }
+                        }
+                        rows.push(Value::Object(row));
                     }
                 }
             }
@@ -2371,6 +2415,20 @@ fn errors_of(config: &FormulasConfig, settled: &Map<String, Value>) -> Map<Strin
         .collect()
 }
 
+// input_of is an input of a field as its function takes it; None for one
+// that holds no value. Its own field's object or list is one here even
+// where the host gave the JSON text its store holds, so the value a function
+// is handed is the one its field's hash is of, on every store.
+fn input_of(field: &FormulaField, seen: &Seen, name: &str) -> Option<Value> {
+    let value = seen.get(name).filter(|value| !value.is_null())?;
+    if field.structured.iter().any(|one| one == name) {
+        if let Some(structure) = structure_of(value) {
+            return Some(structure);
+        }
+    }
+    Some(value.clone())
+}
+
 // inputs_of is the inputs of a field that hold a value, in its from's
 // order, and the inputs that gave none: the formula fields among them whose
 // function failed, on this row or the row before, and the sets past their
@@ -2385,8 +2443,8 @@ fn inputs_of<'c>(
     for name in &field.from {
         if gave_none(field, name, seen, settled) {
             failed.push(name.as_str());
-        } else if values::held(seen, name) {
-            inputs.insert(name.clone(), seen[name.as_str()].clone());
+        } else if let Some(value) = input_of(field, seen, name) {
+            inputs.insert(name.clone(), value);
         }
     }
     (inputs, failed)
@@ -2459,9 +2517,11 @@ fn basis(config: &FormulasConfig, seen: &Seen, settled: &Map<String, Value>) -> 
     let mut read = Map::new();
     for field in &config.fields {
         for name in &field.from {
-            if config.field(name).is_none() && values::held(seen, name) && !read.contains_key(name)
-            {
-                read.insert(name.clone(), seen[name.as_str()].clone());
+            if config.field(name).is_some() || read.contains_key(name) {
+                continue;
+            }
+            if let Some(value) = input_of(field, seen, name) {
+                read.insert(name.clone(), value);
             }
         }
     }
@@ -2577,8 +2637,8 @@ fn item_json(pending: &Pending<'_>, seen: &Seen) -> Value {
     let inputs: Map<String, Value> = field
         .from
         .iter()
-        .filter(|name| !pending.failed.contains(&name.as_str()) && values::held(seen, name))
-        .map(|name| (name.clone(), seen[name.as_str()].clone()))
+        .filter(|name| !pending.failed.contains(&name.as_str()))
+        .filter_map(|name| Some((name.clone(), input_of(field, seen, name)?)))
         .collect();
     let mut item = Map::new();
     item.insert("field".into(), Value::from(field.name.as_str()));

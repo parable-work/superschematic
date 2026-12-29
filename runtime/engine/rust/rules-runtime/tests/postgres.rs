@@ -116,6 +116,11 @@ scenario!(
     common::formulas::source_types
 );
 scenario!(
+    a_formulas_source_reads_objects_and_lists,
+    "formulas_objects",
+    common::formulas::objects_and_lists
+);
+scenario!(
     a_publish_that_moves_a_source_computes_the_rows_again,
     "formulas_moved",
     common::formulas::a_moved_source

@@ -422,14 +422,14 @@ func formulasCheckServedForms(t *testing.T, s *started) {
 		}
 	}
 	var created, read, updated stay
-	callJSON(t, s, "ada", http.MethodPost, "/api/stays", `{"checkIn": "2026-03-01T15:00:00Z", "nights": 2, "rate": 8050}`, &created)
-	want := map[string]any{"checkOut": "2026-03-03T15:00:00Z", "price": 16100.0, "deposit": 4025.0}
+	callJSON(t, s, "ada", http.MethodPost, "/api/stays", `{"checkIn": "2026-03-01T15:00:00Z", "nights": 2, "rate": 8050, "guest": {"name": "Ada", "tags": ["early", "quiet"]}, "beds": [[1, 2], [3]], "extras": {"cot": 5}}`, &created)
+	want := map[string]any{"checkOut": "2026-03-03T15:00:00Z", "price": 16100.0, "deposit": 4025.0, "summary": "Ada,early,quiet,3,cot"}
 	held("the create's answer", created, want)
 	path := fmt.Sprintf("/api/stays/%v", created.Data["id"])
 	callJSON(t, s, "ada", http.MethodGet, path, "", &read)
 	held("the stay read back", read, want)
 	callJSON(t, s, "ada", http.MethodPatch, path, `{"nights": 3}`, &updated)
-	held("the update's answer", updated, map[string]any{"checkOut": "2026-03-04T15:00:00Z", "price": 24150.0, "deposit": nil})
+	held("the update's answer", updated, map[string]any{"checkOut": "2026-03-04T15:00:00Z", "price": 24150.0, "deposit": nil, "summary": want["summary"]})
 }
 
 // TestTypeScriptFormulasServerSettlesOnSQLite (#1314): the generated

@@ -248,6 +248,55 @@ pub fn source_types(open: Open<'_>, binaries: &Binaries) {
     }
 }
 
+/// An object and a list reach a source as such on every store, from the row,
+/// from a linked row and from a set's: SQLite keeps each as text, which this
+/// host reads by the document's type before the core sees it (#1314).
+pub fn objects_and_lists(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock).with_formulas(evaluator());
+    let to = |name: &str, target: &str| json!({"name": name, "typeRef": {"name": target}, "relation": {"type": target, "onDelete": "CASCADE"}});
+    let beds = json!({"name": "beds", "typeRef": {"name": "number", "isArray": true}});
+    publish(
+        &mut runtime,
+        json!({
+            "Address": {"name": "Address", "role": "EmbeddedStruct", "jsonField": true, "fields": [field("city", "string"), field("no", "number")]},
+            "Hotel": {"name": "Hotel", "role": "DBTable", "fields": [super::key(), field("address", "Address")]},
+            "Extra": {"name": "Extra", "role": "DBTable",
+                "behaviors": [{"name": "Constants", "implements": true, "config": {"fields": ["note"]}}],
+                "fields": [super::key(), to("stay", "Stay"), field("from", "Address"), field("note", "string")]},
+            "Stay": {"name": "Stay", "role": "DBTable",
+                "behaviors": [formulas(json!({
+                    "sets": {"extras": {"schema": "Extra", "link": "stay", "fields": ["from"]}},
+                    "fields": {
+                        "own": {"from": ["home", "beds"], "source": "({ home, beds = [] }) => `${home?.city} ${beds.length}`"},
+                        "linked": {"from": ["hotel.address"], "source": "row => row['hotel.address']?.city"},
+                        "listed": {"from": ["extras"], "source": "({ extras }) => extras.map(extra => extra.from?.city).join()"}}}))],
+                "fields": [super::key(), to("hotel", "Hotel"), field("home", "Address"), beds,
+                    field("own", "string"), field("linked", "string"), field("listed", "string")]}
+        }),
+    );
+    let hotel = create(&mut runtime, "Hotel", json!({"address": {"city": "Oslo"}}));
+    let stay = create(
+        &mut runtime,
+        "Stay",
+        json!({"hotelId": id_of(&hotel), "home": {"city": "Bergen", "no": 7}, "beds": [1, 2, 3]}),
+    );
+    create(
+        &mut runtime,
+        "Extra",
+        json!({"stayId": id_of(&stay), "from": {"city": "Voss"}}),
+    );
+    while runtime.is_recalculating("") {
+        runtime.run_due().expect("a pass");
+    }
+    let stay = get(&mut runtime, "Stay", &id_of(&stay));
+    assert_eq!(stay["own"], "Bergen 3", "{stay}");
+    assert_eq!(stay["linked"], "Oslo", "{stay}");
+    assert_eq!(stay["listed"], "Voss", "{stay}");
+    // A jsonb column gives an object's members in an order of its own.
+    assert_eq!(stay["formulasStale"], json!([]), "{stay}");
+}
+
 /// A publish that moves a source answers first. The host that published
 /// computes the rows again a page a pass, and another server settles by the
 /// new source from its next request.

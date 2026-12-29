@@ -938,6 +938,14 @@ fn a_formulas_source_is_held_to_its_types() {
 }
 
 #[test]
+fn a_formulas_source_reads_objects_and_lists() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::objects_and_lists(&opener(file("formulas-objects")), &binaries);
+}
+
+#[test]
 fn a_publish_that_moves_a_source_computes_the_rows_again() {
     let Some(binaries) = binaries() else {
         return skipped();

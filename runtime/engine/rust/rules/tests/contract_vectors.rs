@@ -65,6 +65,7 @@ fn field_spec() -> FieldSpec {
         owner: true,
         unrestored: true,
         required: true,
+        structured: true,
     }
 }
 
