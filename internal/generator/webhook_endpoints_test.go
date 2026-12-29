@@ -91,10 +91,10 @@ func TestWebhookEndpointsServedOrRefused(t *testing.T) {
 		api  map[string]any
 		want string
 	}{
-		{"mcp off", map[string]any{"enabled": true, "language": "go"}, "schema fixture-webhook-endpoints-api: Webhooks declares @webhookEndpointOperations (#821), whose endpoints are sent the API's MCP events, and outputs.api.mcp is off, so its server records none; set outputs.api.mcp to true, or remove the set"},
-		{"go", map[string]any{"enabled": true, "mcp": true, "language": "go"}, ""},
-		{"rust", map[string]any{"enabled": true, "mcp": true, "language": "rust"}, ""},
-		{"typescript", map[string]any{"enabled": true, "mcp": true, "language": "typescript"}, ""},
+		{"mcp off", map[string]any{"enabled": true, "language": APILanguageGo}, "schema fixture-webhook-endpoints-api: Webhooks declares @webhookEndpointOperations (#821), whose endpoints are sent the API's MCP events, and outputs.api.mcp is off, so its server records none; set outputs.api.mcp to true, or remove the set"},
+		{"go", map[string]any{"enabled": true, "mcp": true, "language": APILanguageGo}, ""},
+		{"rust", map[string]any{"enabled": true, "mcp": true, "language": APILanguageRust}, ""},
+		{"typescript", map[string]any{"enabled": true, "mcp": true, "language": APILanguageTypeScript}, ""},
 		{"no server", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
