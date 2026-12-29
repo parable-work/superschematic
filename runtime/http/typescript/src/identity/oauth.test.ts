@@ -18,6 +18,7 @@ import {
   type IdentityRoute,
   type SqlIdentityStore,
 } from './index';
+import { oauthBaseOf } from './oauth-hono';
 import { MINUTE, at, databaseKinds, type TestDatabase } from './fixture.testing';
 
 /*

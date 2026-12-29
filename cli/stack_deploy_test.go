@@ -836,3 +836,18 @@ func TestStackAcknowledgments(t *testing.T) {
 	_, err = run("deploy", "Staging", "--acknowledgments", acksDir)
 	require.ErrorAs(t, err, &unmatched)
 }
+
+// TestPlanTextNamesExternalCallers: a plan's text says who from outside the
+// stack a deploy lets in (#1409).
+func TestPlanTextNamesExternalCallers(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, writePlanText(&buf, "Staging", &stackdeploy.PlanResult{Run: "Staging", ExternalCallers: []stackdeploy.ExternalCallerNote{
+		{Server: "Orders", API: "shop-orders", ResolvedExternalCaller: ir.ResolvedExternalCaller{Name: "audit", Issuer: "https://login.example", Subject: "audit"}},
+		{Server: "shop-api", API: "shop-api", ResolvedExternalCaller: ir.ResolvedExternalCaller{Name: "crm", Issuer: ir.GoogleIssuer, Subject: "run@crm.iam.gserviceaccount.com", Serves: []string{"shop-orders", "shop-stock"}}},
+	}}))
+	assert.Contains(t, buf.String(), `
+Callers from outside the stack, which the environment's settings admit:
+  audit calls shop-orders on Orders as audit, vouched for by https://login.example
+  crm calls shop-api on shop-api as run@crm.iam.gserviceaccount.com, vouched for by https://accounts.google.com, as a server of shop-orders, shop-stock
+`)
+}
