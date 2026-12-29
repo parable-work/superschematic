@@ -313,6 +313,8 @@ const deploymentSettings = `{
   "type": "object",
   "properties": {
     "disabled": {"type": "boolean"},
+    "image": {"type": "string", "minLength": 1},
+    "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "strategy": {"enum": ["RollingUpdate", "Recreate"]},
     "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -371,6 +373,8 @@ const backgroundSettings = `{
   "type": "object",
   "properties": {
     "disabled": {"type": "boolean"},
+    "image": {"type": "string", "minLength": 1},
+    "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
@@ -411,6 +415,8 @@ const cronJobSettings = `{
   "type": "object",
   "properties": {
     "disabled": {"type": "boolean"},
+    "image": {"type": "string", "minLength": 1},
+    "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "schedule": {"type": "string", "minLength": 1},
     "suspend": {"type": "boolean"},
     "concurrencyPolicy": {"enum": ["Allow", "Forbid", "Replace"]},

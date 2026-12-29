@@ -477,6 +477,11 @@ func (b imageBuilder) Build(ctx context.Context, req registry.BuildRequest) (str
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, "  "+format+"\n", args...) }
 	hex := strings.TrimPrefix(req.ContextDigest, "sha256:")
 	repo := v.imageRepository + "/" + kebab(req.Deployable)
+	if dep := env.Deployable(req.Deployable); dep != nil {
+		if override, ok := dep.Settings["image"].(string); ok && override != "" {
+			repo = override
+		}
+	}
 	tag := "context-" + hex
 	image := repo + ":" + tag
 	cloud := b.ext.cloud()
