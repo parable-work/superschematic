@@ -20,10 +20,10 @@ import { jsonOf, jsonText, mcpSqlOf, millisOf, newUuid, numberOf, ownTenant, quo
 import { WebhookRefusal, checkWebhookUrl, type McpWebhookPolicy } from './mcp-webhook-policy.js';
 import type { RequestContext } from './operation.js';
 import { decodeCursor, pageFromRows, refusedCursor, type Page, type PageRequest } from './page.js';
-import { conflict, forbidden, internal, notFound, unauthorized } from './problem.js';
+import { conflict, forbidden, internal, membersRefusal, notFound, unauthorized } from './problem.js';
 import type { QueueDefinition } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
-import { memberRefusal, membersRefusal } from './table-routes.js';
+import { memberRefusal } from './table-routes.js';
 import { currentTenant } from './tenancy.js';
 import { hyphenateUUID, isHyphenatedUUID, uuidFromDb, uuidValue } from './uuid.js';
 

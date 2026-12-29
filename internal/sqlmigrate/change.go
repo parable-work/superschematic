@@ -210,6 +210,9 @@ type change struct {
 	check     *Check
 	oldCheck  *Check
 	newColumn bool
+	// hidden says that row-level security shows the rows of the check's table
+	// to one tenant alone, in the previous version or in the new one.
+	hidden bool
 	// raw is a piece of raw SQL the change runs, oldRaw one it undoes.
 	raw        *RawSQL
 	oldRaw     *RawSQL

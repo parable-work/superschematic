@@ -389,6 +389,18 @@ type Check struct {
 	// Variant holds a variant field's JSON column to the member its
 	// sibling column names (D149), which each dialect renders its own way.
 	Variant *sqlutil.VariantCheck `json:"variant,omitempty"`
+	// Row holds a row to a @check declaration, across its columns; Column
+	// is then empty, and the declaration's name tells the check apart.
+	Row *sqlutil.RowCheck `json:"row,omitempty"`
+}
+
+// place is what a check of a table is told apart by: the column it holds,
+// which has at most one, or the name of its @check declaration.
+func (c *Check) place() string {
+	if c.Row != nil {
+		return "@check " + c.Row.Name
+	}
+	return c.Column
 }
 
 // spec is the check's rule as sqlutil renders it.
@@ -396,7 +408,7 @@ func (c *Check) spec() sqlutil.Check {
 	return sqlutil.Check{
 		Column: c.Column, In: c.In, ElementsIn: c.ElementsIn,
 		Min: c.Min, Max: c.Max, MinLength: c.MinLength, MaxLength: c.MaxLength,
-		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, Variant: c.Variant,
+		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, Variant: c.Variant, Row: c.Row,
 	}
 }
 
@@ -410,7 +422,23 @@ func sameRule(a, b *Check) bool {
 		eqI(a.MinLength, b.MinLength) && eqI(a.MaxLength, b.MaxLength) &&
 		a.Pattern == b.Pattern &&
 		eqI(a.ListMin, b.ListMin) && eqI(a.ListMax, b.ListMax) &&
-		reflect.DeepEqual(a.Variant, b.Variant)
+		reflect.DeepEqual(a.Variant, b.Variant) && sameRowCheck(a.Row, b.Row)
+}
+
+// sameRowCheck reports whether two @check declarations hold a row to the
+// same predicate. A declaration that is written another way and gives the
+// same SQL is the same.
+func sameRowCheck(a, b *sqlutil.RowCheck) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	for name, how := range a.Columns {
+		if other, both := b.Columns[name]; both && other.Kind != how.Kind {
+			return false // One text, and another comparison.
+		}
+	}
+	left, right := sqlutil.Check{Row: a}, sqlutil.Check{Row: b}
+	return left.Expression(sqlutil.QuoteIdentifier) == right.Expression(sqlutil.QuoteIdentifier)
 }
 
 // RawSQL is a piece of raw SQL the schema declares (@rawSql, D83). A plan

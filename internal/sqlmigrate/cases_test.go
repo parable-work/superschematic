@@ -1,6 +1,7 @@
 package sqlmigrate
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -623,6 +624,64 @@ var planCases = []planCase{
 	// A column contract drops takes its check with it.
 	{name: "drop-checked-column", before: func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100) },
 		after: func(s *ir.Schema) { dropField(s, "Order", "note") }},
+	// The check of a @check declaration, which reads several columns. SQLite
+	// names no other check, and renames none, so it copies a renamed table that
+	// has one.
+	{name: "declare-check", before: countReturned(""), after: countReturned("quantity")},
+	// Between the phases the check takes what either version's takes.
+	{name: "change-declared-check", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		returned := typeNamed(s, "OrderLine").Checks[0].Require.Fields["returned"]
+		returned.Lte, returned.Between = nil, []*ir.CheckOperand{{Literal: json.Number("0")}, {Literal: json.Number("8")}}
+	}},
+	{name: "change-declared-check-to-a-new-column", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		dropField(s, "OrderLine", "quantity")
+		addField(s, "OrderLine", &ir.FieldDef{Name: "sent", TypeRef: int64Ref})
+		countReturned("sent")(s)
+	}, noSeed: "a line has no sent until someone fills it, and the new check wants one"},
+	{name: "change-declared-check-to-one-of-two-ways", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		countReturnedOrSample(s)
+		few := []*ir.CheckOperand{{Literal: json.Number("0")}, {Literal: json.Number("8")}}
+		typeNamed(s, "OrderLine").Checks[0].Require.AnyOf[1] = &ir.CheckCondition{Fields: map[string]*ir.CheckTest{"returned": {Between: few}}}
+	}},
+	// One check that takes all that the other one takes stands in both phases.
+	{name: "widen-declared-check", before: countReturned("quantity"), after: countReturnedOrSample},
+	{name: "narrow-declared-check", before: countReturnedOrSample, after: countReturned("quantity")},
+	// A column that either version leaves out may be null in both phases.
+	{name: "narrow-declared-check-of-an-optional-column", before: countReturnedOrSample, after: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		fieldNamed(s, "OrderLine", "quantity").Required = false
+	}},
+	// SQLite names no check anew, so its table is copied in both phases.
+	{name: "rename-a-table-whose-declared-check-narrows", before: countReturnedOrSample, after: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		renameType(s, "OrderLine", "Item")
+	}, renames: []Rename{{From: "order_line", To: "item"}}},
+	// The old check says nothing of a column's new type, so it goes first.
+	{name: "change-declared-check-and-the-type-it-read", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		nine := "9"
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = stringRef
+		addField(s, "OrderLine", &ir.FieldDef{Name: "sent", TypeRef: int64Ref, Required: true, Default: &nine})
+		countReturned("sent")(s)
+	}},
+	{name: "change-the-types-of-a-declared-check", before: allReturned(int64Ref, ir.CheckWhole), after: allReturned(stringRef, ir.CheckText)},
+	{name: "require-a-column-of-a-declared-check", before: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		fieldNamed(s, "OrderLine", "quantity").Required = false
+	}, after: countReturned("quantity")},
+	{name: "rename-a-table-with-a-declared-check", before: countReturned("quantity"),
+		after: func(s *ir.Schema) {
+			countReturned("quantity")(s)
+			renameType(s, "OrderLine", "Item")
+		},
+		renames: []Rename{{From: "order_line", To: "item"}}},
+	{name: "rename-a-column-of-a-declared-check", before: countReturned("quantity"),
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "OrderLine", "quantity").Name = "sent"
+			countReturned("sent")(s)
+		},
+		renames: []Rename{{From: "order_line.quantity", To: "order_line.sent"}}},
+	{name: "drop-a-column-with-its-declared-check", before: countReturned("quantity")},
 	// Pattern CHECKs render on Postgres (~) and are omitted on SQLite (D83).
 	{name: "add-pattern-check",
 		after: func(s *ir.Schema) { fieldNamed(s, "Order", "code").ValidatePattern = `^[a-z]+$` }},
@@ -1497,6 +1556,49 @@ func addOrderRawSQL(s *ir.Schema) {
 // with the onDelete action given.
 func addLineProduct(s *ir.Schema, onDelete string) {
 	addField(s, "OrderLine", &ir.FieldDef{Name: "product", TypeRef: ir.TypeRef{Name: "Product"}, Relation: &ir.RelationDef{Type: "Product", OnDelete: onDelete}})
+}
+
+// countReturned gives OrderLine the number that came back, and the @check that
+// it is at most the one the field sent holds, "" for no check.
+func countReturned(sent string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		addField(s, "OrderLine", &ir.FieldDef{Name: "returned", TypeRef: int64Ref, Required: true})
+		if sent == "" {
+			return
+		}
+		typeNamed(s, "OrderLine").Checks = []*ir.CheckDef{{
+			Name:    "no_more_than_sent",
+			Message: "No more comes back than was sent.",
+			Kinds:   map[string]ir.CheckKind{"returned": ir.CheckWhole, sent: ir.CheckWhole},
+			Require: &ir.CheckCondition{Fields: map[string]*ir.CheckTest{"returned": {Lte: &ir.CheckOperand{Field: sent}}}},
+		}}
+	}
+}
+
+// allReturned is countReturned with a check that as many came back as were sent,
+// both fields of the type ref, which compares as kind.
+func allReturned(ref ir.TypeRef, kind ir.CheckKind) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		check := typeNamed(s, "OrderLine").Checks[0]
+		for _, name := range []string{"quantity", "returned"} {
+			fieldNamed(s, "OrderLine", name).TypeRef = ref
+			check.Kinds[name] = kind
+		}
+		check.Require.Fields["returned"] = &ir.CheckTest{Eq: &ir.CheckOperand{Field: "quantity"}}
+	}
+}
+
+// countReturnedOrSample is countReturned over quantity, with a check that also
+// takes every line of a sample.
+func countReturnedOrSample(s *ir.Schema) {
+	countReturned("quantity")(s)
+	check := typeNamed(s, "OrderLine").Checks[0]
+	check.Kinds["sku"] = ir.CheckText
+	check.Require = &ir.CheckCondition{AnyOf: []*ir.CheckCondition{
+		{Fields: map[string]*ir.CheckTest{"sku": {Eq: &ir.CheckOperand{Literal: "sample"}}}},
+		check.Require,
+	}}
 }
 
 // addShippingAddress adds the @jsonField class Address and Order.shipTo,

@@ -279,6 +279,13 @@ type TypeDef struct {
 	// Nil for every other type. See [NotifyChangesDef].
 	NotifyChanges *NotifyChangesDef `json:"notifyChanges,omitempty" yaml:"notifyChanges,omitempty"`
 
+	// Checks are the @check declarations of the type: each what must be
+	// true of one whole value, across its fields. The loader adds those of
+	// a class the type extends, and of the class a @source view or input is
+	// made of when it holds every field a check reads. Empty for every
+	// other type. See [CheckDef].
+	Checks []*CheckDef `json:"checks,omitempty" yaml:"checks,omitempty"`
+
 	// StateMachines are the @stateMachine declarations of the type (D118):
 	// each the moves one enum field may make, at most one per field. A
 	// type of any schema kind may declare them; a DB table also gets a

@@ -14,6 +14,7 @@ import (
 // openAPIVendorKeys holds the vendor-extension keys written into an OpenAPI
 // document, derived from Naming.VendorExtensionPrefix before OpenAPIHook runs.
 type openAPIVendorKeys struct {
+	checks    string
 	docs      string
 	reference string
 	search    string
@@ -22,6 +23,7 @@ type openAPIVendorKeys struct {
 
 func openAPIKeysForNaming(n naming.Naming) openAPIVendorKeys {
 	return openAPIVendorKeys{
+		checks:    n.VendorKey("checks"),
 		docs:      n.VendorKey("docs"),
 		reference: n.VendorKey("reference"),
 		search:    n.VendorKey("search"),
@@ -41,6 +43,7 @@ func generateOpenAPISpec(output *APIOutput, schema *ir.Schema, dependencies map[
 	keys := openAPIKeysForNaming(output.Naming)
 	components, built := buildOpenAPISchemas(output.Endpoints, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 	addOpenAPIFieldReferences(components, built.types, schema, dependencies, keys.reference)
+	addOpenAPIChecks(components, built.types, keys.checks)
 	markOwnedFieldsReadOnly(components, built.types, schema, dependencies)
 
 	// info.version and servers are placeholders: the generated server
@@ -1091,6 +1094,7 @@ func openAPIEnumSchema(enumDef *ir.EnumDef) map[string]interface{} {
 	if doc := codegen.DocText(enumDef.Description, enumDef.Comment); doc != "" {
 		schemaObj["description"] = doc
 	}
+
 	return schemaObj
 }
 

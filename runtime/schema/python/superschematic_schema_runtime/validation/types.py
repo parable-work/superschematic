@@ -197,6 +197,9 @@ class TypeDef:
     # @allowUnknownFields (D87): a strict parse or serialize accepts a key
     # the type does not declare, and drops it.
     allow_unknown_fields: bool = False
+    # @check: what must be true of one whole value, across its fields, in the
+    # JSON form of each declaration (validation/checks.py).
+    checks: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

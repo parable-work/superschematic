@@ -20,7 +20,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -88,7 +87,8 @@ type Table struct {
 	Indexes           []Index
 
 	// Checks are the CHECK constraints the fields' enums and Validate rules
-	// give their columns, in column order (D83).
+	// give their columns, in column order (D83), then those of the type's
+	// @check declarations, which each read several.
 	Checks []Check
 
 	// SearchFields lists column names marked @searchField; they feed the
@@ -167,7 +167,8 @@ func (idx Index) Elements() string {
 type Check struct {
 	// Name is the identifier Postgres creates (sqlutil.CheckName, cut as a
 	// foreign key's is).
-	Name   string
+	Name string
+	// Column is the column the check holds, "" for a @check declaration's.
 	Column string
 	// Spec is the rule; Expression its predicate as Postgres writes it.
 	Spec       sqlutil.Check
@@ -1227,6 +1228,24 @@ func convertTypeToTable(
 		}
 	}
 
+	// What a @check declaration asks of a whole row. It is the author's
+	// word and no default of a column, so no switch of the naming file
+	// leaves it out.
+	for _, declared := range typeDef.Checks {
+		row, err := sqlutil.RowCheckOf(declared, func(field string) (string, string, bool, bool) {
+			column := fieldColumn(&table, field)
+			if column == nil {
+				return "", "", false, false
+			}
+			return column.Name, column.Type, column.Nullable, true
+		})
+		if err != nil {
+			return table, fmt.Errorf("type %s: %w", typeDef.Name, err)
+		}
+		check := sqlutil.Check{Row: row}
+		table.Checks = append(table.Checks, Check{Spec: check, Expression: check.Expression(sqlutil.QuoteIdentifier)})
+	}
+
 	// Indexes from @index declarations and @blindIndex companion columns (#661).
 	var pending []pendingIndex
 	for _, field := range typeDef.Fields {
@@ -1835,26 +1854,8 @@ func indexName(typeDef *ir.TypeDef, p pendingIndex) (string, error) {
 	return sqlutil.IndexNameIn(typeDef, p.keys, p.name, p.index.Unique)
 }
 
-// serverConstraintName returns the identifier PostgreSQL will create for name.
-// The server truncates anything past 63 bytes, so emitting the truncated form
-// keeps the generated DDL honest about what ends up in the database instead of
-// naming a constraint that never exists under that name.
-//
-// Unlike an index, a foreign key name is built from a table and a column the
-// author already named, so there is no shorter name to offer them; the failure
-// worth reporting is two constraints on one table collapsing into one, which
-// assignForeignKeyNames catches.
-func serverConstraintName(name string) string {
-	if len(name) <= postgresIdentifierLimit {
-		return name
-	}
-	// Mirror pg_mbcliplen: never cut a multi-byte character in half.
-	end := postgresIdentifierLimit
-	for end > 0 && !utf8.RuneStart(name[end]) {
-		end--
-	}
-	return name[:end]
-}
+// serverConstraintName is sqlutil.ServerConstraintName.
+func serverConstraintName(name string) string { return sqlutil.ServerConstraintName(name) }
 
 func assignForeignKeyNames(table *Table) error {
 	seen := make(map[string]string, len(table.ForeignKeys))
@@ -1877,13 +1878,18 @@ func assignCheckNames(table *Table) error {
 	seen := make(map[string]string, len(table.Checks))
 	for i := range table.Checks {
 		check := &table.Checks[i]
+		over, shorten := check.Column, "shorten one of the column names"
 		check.Name = serverConstraintName(sqlutil.CheckName(table.Name, check.Column))
+		if row := check.Spec.Row; row != nil {
+			over, shorten = "the @check "+row.Name, "give the @check another name"
+			check.Name = serverConstraintName(sqlutil.CheckName(table.Name, row.Name))
+		}
 		if prev, dup := seen[check.Name]; dup {
 			return fmt.Errorf(
-				"checks on %s over %s and %s both generate the constraint name %q; PostgreSQL truncates identifiers to %d bytes, so shorten one of the column names",
-				table.Name, prev, check.Column, check.Name, postgresIdentifierLimit)
+				"checks on %s over %s and %s both generate the constraint name %q; PostgreSQL truncates identifiers to %d bytes, so %s",
+				table.Name, prev, over, check.Name, postgresIdentifierLimit, shorten)
 		}
-		seen[check.Name] = check.Column
+		seen[check.Name] = over
 	}
 	return nil
 }

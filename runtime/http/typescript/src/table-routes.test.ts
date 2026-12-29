@@ -29,6 +29,7 @@ import {
   type TableOperation,
   type TableRequest,
 } from './index';
+import { CheckViolationError } from './orm';
 import { sqliteOrm } from './orm-sqlite';
 import { openSqlite } from './sqlite';
 import type { Clauses, OrmDefinition, TableStatements } from './orm';
@@ -1051,6 +1052,58 @@ describe('an error of the transaction', () => {
     // A non-fence CHECK constraint (23514 with another constraint name) is not mapped to 409.
     const otherCheck = Object.assign(new Error('new row violates check constraint "delivery_weight_positive"'), { code: '23514', constraint: 'delivery_weight_positive' });
     await expect(tableUpdate(ormFor(otherCheck), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St' }))).rejects.toBe(otherCheck);
+  });
+
+  test("a row that breaks a @check answers the check's sentence at its members", async () => {
+    const deliveryDef = {
+      name: 'Delivery',
+      table: 'delivery',
+      key: 'id',
+      columns: [
+        { name: 'id', column: 'id', key: true, required: true },
+        { name: 'packedAt', column: 'packed_at' },
+        { name: 'shippedAt', column: 'shipped_at' },
+        { name: 'carrierId', column: 'carrier_id', relation: 'Carrier' },
+      ],
+    };
+    // The repositories name the check that a refused row breaks.
+    const broken = (name: string, message: string, under: string[]) =>
+      new CheckViolationError('Delivery', { constraint: `ck_delivery_${name}`, name, message, under }, new Error(`CHECK constraint failed: ck_delivery_${name}`));
+    const afterPacked = broken('shipped_after_packed', 'A delivery ships after it is packed', ['shippedAt']);
+    const withCarrier = broken('shipped_together', 'A shipped delivery names its carrier', ['carrierId', 'shippedAt']);
+    const ormFor = (refused: unknown) => {
+      const repo = {
+        def: deliveryDef,
+        findOne: () => Promise.resolve({ id: 'd1' }),
+        updateOne: () => Promise.reject(refused),
+        deleteOne: () => Promise.reject(refused),
+      };
+      const tx = { delivery: repo, asSystem: () => ({ delivery: repo }) };
+      return {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      };
+    };
+    const updateDelivery: TableOperation = { kind: 'update', type: 'Delivery', repository: 'delivery', key: 'id', view: ['id'], body: ['packedAt', 'shippedAt', 'carrierId'] };
+    const update = (refused: unknown) => problemOf(tableUpdate(ormFor(refused), updateDelivery, ctx, request({ id: 'd1' }, { packedAt: '2026-12-26T09:00:00.000Z' })));
+
+    const problem = await update(afterPacked);
+    expect(problem).toMatchObject({ status: 400, details: { location: 'body', reason: 'validation failed' } });
+    expect(problem.errors).toEqual({ shippedAt: [{ validator: 'shipped_after_packed', message: 'A delivery ships after it is packed' }] });
+    const failure = [{ validator: 'shipped_together', message: 'A shipped delivery names its carrier' }];
+    expect((await update(withCarrier)).errors).toEqual({ carrierId: failure, shippedAt: failure });
+
+    // A delete that stamps the row writes it, and takes no body to put the error at.
+    const deleteDelivery: TableOperation = { kind: 'delete', type: 'Delivery', repository: 'delivery', key: 'id', view: ['id'] };
+    const deleted = await problemOf(tableDelete(ormFor(afterPacked), deleteDelivery, ctx, request({ id: 'd1' })));
+    expect(deleted).toMatchObject({ status: 409, code: 'conflict', detail: 'A delivery ships after it is packed' });
   });
 
   test('state-guard trigger refusals answer 409 conflict on Postgres and SQLite (D118)', async () => {

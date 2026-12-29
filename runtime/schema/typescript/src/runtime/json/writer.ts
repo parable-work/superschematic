@@ -386,6 +386,9 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     if (typeDef.allowUnknownFields) {
       typeOut['x-allowUnknownFields'] = true;
     }
+    if (typeDef.checks?.length) {
+      typeOut['x-checks'] = typeDef.checks as unknown as JsonValue;
+    }
     output[typeName] = typeOut;
   }
 
@@ -421,6 +424,9 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (inputDef.allowUnknownFields) {
       inputOut['x-allowUnknownFields'] = true;
+    }
+    if (inputDef.checks?.length) {
+      inputOut['x-checks'] = inputDef.checks as unknown as JsonValue;
     }
     output[inputName] = inputOut;
   }

@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -39,6 +40,9 @@ type featureRun struct {
 	// a run whose schema its test declares; nil loads fixture from
 	// fixturesDir.
 	service func(t *testing.T) string
+	// change adds to the schema the loader read, for a run that needs more
+	// than its fixture declares; nil leaves it as it is.
+	change func(*ir.Schema)
 	// actor is the outputs.sql actor options the package is generated
 	// with, its import permission among them (#1044).
 	actor sqlutil.Actor
@@ -66,6 +70,9 @@ func runFeature(t *testing.T, run featureRun, sqlite bool) {
 	schema, err := loader.LoadService(serviceDir, loader.WithRegistry(reg))
 	if err != nil {
 		t.Fatalf("load %s: %v", run.fixture, err)
+	}
+	if run.change != nil {
+		run.change(schema)
 	}
 	files := map[string]string{}
 	check := run.check

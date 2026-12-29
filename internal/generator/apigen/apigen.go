@@ -173,6 +173,9 @@ type EndpointInfo struct {
 
 	InputType       string  // input type name when the operation takes an @input-style argument
 	InputTypeFields []Param // fields of the input type (for scaffold docs)
+	// InputChecks are the sentences of the input type's @check
+	// declarations, in the order declared; nil without one.
+	InputChecks []string
 	// RawBodyChecks are the raw-body checks the route runs on the input's
 	// JSON before decoding it (RawBodyCheck), ordered by each one's first
 	// field; nil without an input or a registered check.
@@ -1407,6 +1410,16 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 
 	output.populateTenancy(schema, opts)
 
+	// A row that breaks a @check of the API's database is answered by
+	// errors.go, whichever operation wrote it.
+	if database := output.Deps.Database; database != "" {
+		tables := opts.Dependencies[database]
+		if tables == nil && database == opts.UpstreamSchema {
+			tables = opts.UpstreamIR
+		}
+		output.Deps.Checks = DeclaresChecks(tables)
+	}
+
 	if err := output.summarizeEndpoints(); err != nil {
 		return nil, err
 	}
@@ -1743,6 +1756,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 
 	inputAllowsUnknownFields := false
 	inputClosed, inputStrictJSON := false, false
+	var inputChecks []string
 	behaviorPreconditions := false
 	var inputShape *codegen.InputShape
 	if inputType != "" {
@@ -1750,6 +1764,9 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 			inputAllowsUnknownFields = InputAllowsUnknownFields(op, typeDef)
 			inputClosed = typeDef.StrictJSON || typeDef.DenyUnknownFields
 			inputStrictJSON = typeDef.StrictJSON
+			for _, check := range typeDef.Checks {
+				inputChecks = append(inputChecks, check.Message)
+			}
 			behaviorPreconditions = carriesBehaviorPreconditions(op, typeDef)
 			if op.Webhook && inputAllowsUnknownFields {
 				inputShape = codegen.BuildInputShape(inputType, types.schema, types.dependencies)
@@ -1791,6 +1808,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		Namespace:                    namespace,
 		InputType:                    inputType,
 		InputTypeFields:              inputTypeFields,
+		InputChecks:                  inputChecks,
 		HasInput:                     hasInput,
 		InputRequired:                inputRequired,
 		InputDefaults:                inputDefaults,

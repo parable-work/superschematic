@@ -45,8 +45,9 @@ the rest:
     Element): the file's text is taken to hold what the schema says it
     holds, since nothing in the file says otherwise;
   - the names SQLite keeps none of: a primary key's, a foreign key's and a
-    check's are the schema's for the same key or column, else the names
-    the compiler would give them;
+    column's check's are the schema's for the same key or column, else the
+    names the compiler would give them. The check of a @check declaration
+    keeps the name the file has;
   - whether a unique index is a unique constraint: it is when the schema's
     table has a unique constraint over the same columns, and an index
     otherwise;
@@ -590,17 +591,25 @@ func (r *databaseReader) table(t *InspectedTable) (*Table, error) {
 	// that is none of the schema's forms, is unmodeled.
 	checked := map[string]bool{}
 	for _, ck := range def.checks {
-		check, ok := parseSQLiteCheck(ck.expr, names)
+		// A @check declaration's check and a variant field's (D149) are
+		// read as the schema's when the file holds them as the plan writes
+		// them. A declaration may ask of one column what a column's check
+		// could, so they come first.
+		check, ok := peerCheck(peer, ck.expr, checked)
 		if !ok {
-			// A variant field's check (D149) is read as the schema's when
-			// the file holds it as the plan writes it.
-			check, ok = peerVariantCheck(peer, ck.expr)
+			check, ok = parseSQLiteCheck(ck.expr, names)
 		}
-		if !ok || checked[check.Column] {
+		if !ok || checked[check.place()] {
 			unmodeled = append(unmodeled, "CHECK ("+ck.expr+")")
 			continue
 		}
-		checked[check.Column] = true
+		checked[check.place()] = true
+		if check.Row != nil {
+			// A route finds the declaration by the name the file has.
+			check.Name = ck.name
+			table.Checks = append(table.Checks, check)
+			continue
+		}
 		check.Name = clipUTF8(sqlutil.CheckName(t.Name, check.Column), namedataLen-1)
 		if peer != nil {
 			for _, pc := range peer.Checks {
@@ -1231,16 +1240,18 @@ func (r *databaseReader) dropSteps(drops []Drop) ([]*Step, error) {
 	return steps, nil
 }
 
-// peerVariantCheck is the check of peer, the schema's table, over a variant
-// field's column (D149) whose SQLite predicate expr is, token for token: a
-// copy of it, which the file then holds. ok is false for any other expr.
-func peerVariantCheck(peer *Table, expr string) (*Check, bool) {
+// peerCheck is the check of peer, the schema's table, that a @check
+// declaration gives it or a variant field's column (D149) has, whose SQLite
+// predicate expr is, token for token: a copy of it, which the file then
+// holds. ok is false for any other expr, and for a check whose place is in
+// checked, which the file holds already.
+func peerCheck(peer *Table, expr string, checked map[string]bool) (*Check, bool) {
 	if peer == nil {
 		return nil, false
 	}
 	read := lexSQLite(expr)
 	for _, pc := range peer.Checks {
-		if pc.Variant == nil {
+		if pc.Variant == nil && pc.Row == nil || checked[pc.place()] {
 			continue
 		}
 		want := lexSQLite(pc.spec().SQLiteExpression(qs))

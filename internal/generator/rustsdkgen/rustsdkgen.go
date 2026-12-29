@@ -206,6 +206,7 @@ type EndpointInfo struct {
 	PathQueryBindings      []PathQueryBinding
 	InputType              string
 	InputSchemaName        string
+	InputChecks            []string // sentences of the input type's @check declarations
 	OutputType             string
 	OutputRustType         string
 	HasInput               bool
@@ -991,6 +992,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		PathArgs:               pathArgs,
 		PathQueryBindings:      pathQueryBindings,
 		InputType:              qualifyType(ep.InputType),
+		InputChecks:            ep.InputChecks,
 		InputSchemaName:        ep.InputType,
 		OutputType:             ep.OutputType,
 		OutputRustType:         outputType(ep.OutputType, ep.OutputArrayDepth(), ep.OutputIsMap, ep.OutputNullable),

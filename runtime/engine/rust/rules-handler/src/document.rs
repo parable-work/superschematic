@@ -836,6 +836,18 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             ),
         ));
     }
+    // The rules' core holds no row to a check yet, so a type with one is
+    // refused: a row that broke it would be saved without a word.
+    if type_def
+        .get("checks")
+        .and_then(Value::as_array)
+        .is_some_and(|checks| !checks.is_empty())
+    {
+        issues.push(SchemaIssue::new(
+            format!("{at}/checks"),
+            "a @check is not served in development and runtime mode yet: a table with one needs the build's own database and server",
+        ));
+    }
     let scalars = object.get("scalars").and_then(Value::as_object);
     let enums = object.get("enums").and_then(Value::as_object);
     let types = object.get("types").and_then(Value::as_object);
@@ -1260,6 +1272,26 @@ mod tests {
             "{}",
             refusal.message
         );
+    }
+
+    #[test]
+    fn a_type_with_a_check_is_refused_and_one_without_is_read() {
+        let document = |checks: Value| {
+            json!({
+                "name": "Order",
+                "fields": [{"name": "title", "typeRef": {"name": "string"}}],
+                "checks": checks
+            })
+        };
+        let check = json!({"name": "titled", "require": {"title": {"isNull": false}}, "message": "Give it a title."});
+        let refusal = read(&document(json!([check])), &declarations()).expect_err("refused");
+        assert_eq!(refusal.code, Code::InvalidSchema);
+        assert!(
+            refusal.message.contains("a @check is not served"),
+            "{}",
+            refusal.message
+        );
+        read(&document(json!([])), &declarations()).expect("no check, so it reads");
     }
 
     #[test]

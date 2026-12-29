@@ -78,6 +78,19 @@ func SortedPageSentence(param string) string {
 	return "Pages: pass the result's `next` back as `cursor`, with the same `" + param + "`, for the next page; `next` is null after the last."
 }
 
+// CheckedDescription is a tool's description with the sentence of each
+// @check of its input after it, so a model reads what the input is refused
+// for before it calls the tool, and the description as it is without one.
+func CheckedDescription(description string, checks []string) string {
+	for _, sentence := range checks {
+		if !strings.HasSuffix(sentence, ".") && !strings.HasSuffix(sentence, "!") && !strings.HasSuffix(sentence, "?") {
+			sentence += "."
+		}
+		description = strings.TrimLeft(strings.TrimRight(description, " ")+" "+sentence, " ")
+	}
+	return description
+}
+
 // PagedDescription is a tool's description with PageSentence after it when
 // the endpoint pages, SortedPageSentence when its page sorts, and the
 // description as it is otherwise.

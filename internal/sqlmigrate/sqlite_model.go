@@ -371,6 +371,12 @@ func sqliteRefusals(out *sqlgen.DDLOutput, types map[string]string) error {
 				refuse("the index %s of %s makes nulls collide (nullsNotDistinct)", idx.Name, t.OriginalName)
 			}
 		}
+		for _, check := range t.Checks {
+			// SQLite keeps fifteen digits of a decimal.
+			if row := check.Spec.Row; row != nil && len(row.Decimals()) > 0 {
+				refuse("the @check %s of %s compares decimals (%s)", row.Name, t.OriginalName, strings.Join(row.Decimals(), ", "))
+			}
+		}
 	}
 	for _, h := range out.HistoryTables {
 		sqliteHistoryRefusals(h, types[h.SourceTableName], refuse)

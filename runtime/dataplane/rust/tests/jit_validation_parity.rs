@@ -180,6 +180,15 @@ fn parity_against_superschematic_validation_corpus() {
         compiled.insert(ty, engine.compile_type_plan(plan).unwrap());
     }
 
+    // A plan judges each field alone, so it takes no rule over several.
+    let refused = TypePlan::from_ir_schema(&doc, "CheckMatrix").unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("\"CheckMatrix\" declares @check window"),
+        "{refused}"
+    );
+
     let mut checked = 0_usize;
     let mut failures = Vec::new();
     for vec in corpus["vectors"].as_array().unwrap() {

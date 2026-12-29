@@ -221,10 +221,11 @@ type sqliteColumnClauses struct {
 	generated string
 }
 
-// sqliteCheckSQL is a CHECK constraint: its predicate as written, and the
-// column whose definition holds it, or "" for one of the table's own.
+// sqliteCheckSQL is a CHECK constraint: its predicate as written, the column
+// whose definition holds it, or "" for one of the table's own, and its name,
+// or "" for one with none.
 type sqliteCheckSQL struct {
-	column, expr string
+	column, expr, name string
 }
 
 // parseSQLiteTable reads a CREATE TABLE statement as sqlite_schema keeps
@@ -315,7 +316,11 @@ func (def *sqliteTableSQL) clauses(sql string, item []sqlToken, column string, c
 			}
 		case t.is("CHECK") && at(i+1).punct("("):
 			if end := closing(item, i+1); end > 0 {
-				def.checks = append(def.checks, sqliteCheckSQL{column: column, expr: strings.TrimSpace(sql[item[i+1].end:item[end].start])})
+				check := sqliteCheckSQL{column: column, expr: strings.TrimSpace(sql[item[i+1].end:item[end].start])}
+				if at(i - 2).is("CONSTRAINT") {
+					check.name, _ = at(i - 1).name()
+				}
+				def.checks = append(def.checks, check)
 				i = end
 			}
 		case t.is("AUTOINCREMENT"):

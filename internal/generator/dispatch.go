@@ -1561,6 +1561,7 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		}
 		deps.Queues = len(schema.Queues()) > 0
 		deps.Signals = declaresBehaviorSignals(schema)
+		deps.Checks = apigen.DeclaresChecks(schema)
 		deps.Access, deps.AccessHeld, deps.AccessLog = apigen.DeclaresAccess(schema)
 		// The Go server refuses the platform features of its database it
 		// does not serve yet (D180), as the loader does when it reads it.

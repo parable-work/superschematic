@@ -46,8 +46,11 @@ type ORMOutput struct {
 	ModuleDependencyReplaces []ModuleDependencyReplace
 	// IndirectModules are the Go types modules the ORM reaches through its
 	// types module (Options.ModuleClosure), required as indirect.
-	IndirectModules          []string
-	Repositories             []Repository
+	IndirectModules []string
+	Repositories    []Repository
+	// Checks are the @check declarations of the tables, which CheckViolation
+	// finds by their constraints.
+	Checks                   []CheckRule
 	HasSoftDeletes           bool
 	HasVersionedRepositories bool
 	HasGenericJSON           bool
@@ -1482,6 +1485,23 @@ func (o *ORMOutput) HasPlainUpdatableIDLists() bool {
 	return false
 }
 
+// CheckRule is a @check of a table, as database.go lists it.
+type CheckRule struct {
+	Type string
+	sqlutil.CheckModel
+}
+
+// checkRules lists the @check declarations of tables, in the tables' order.
+func checkRules(tables []sqlutil.TableModel) []CheckRule {
+	var rules []CheckRule
+	for _, table := range tables {
+		for _, check := range table.Checks {
+			rules = append(rules, CheckRule{Type: table.Type, CheckModel: check})
+		}
+	}
+	return rules
+}
+
 // HasBehaviorCoreIDLists reports whether any non-released, behavior-composed
 // repository has a mutable ID-list own column in the behaviors' layout (#814).
 func (o *ORMOutput) HasBehaviorCoreIDLists() bool {
@@ -2073,6 +2093,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		IndirectModules:          goutil.UniqueModules([]string{opts.TypesModule}, opts.ModuleClosure),
 		Naming:                   opts.Naming,
 		Repositories:             repositories,
+		Checks:                   checkRules(tables),
 		HasSoftDeletes:           hasSoftDeletes,
 		HasVersionedRepositories: hasVersionedRepositories,
 		HasVersionFences:         hasVersionFences,

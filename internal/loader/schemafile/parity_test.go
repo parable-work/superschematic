@@ -515,6 +515,35 @@ var parityInputs = []struct{ name, registry, input string }{
 	{"an enum member title with a DEL", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "a\u007fb"}]}`},
 	{"an enum member title with a comment's end", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "a */ b"}]}`},
 	{"an enum member title that ends a comment", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "*/"}]}`},
+	// The conditions of a check: a field maps to a value or to its tests,
+	// and the groups stand beside the fields.
+	{"checks of a type", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [
+		{"name": "kind", "typeRef": {"name": "String"}}, {"name": "seats", "typeRef": {"name": "Integer"}}, {"name": "price", "typeRef": {"name": "Float"}}, {"name": "paid", "typeRef": {"name": "Boolean"}},
+		{"name": "startsAt", "typeRef": {"name": "Temporal.DateTime"}}, {"name": "endsAt", "typeRef": {"name": "Temporal.DateTime"}}],
+		"checks": [
+			{"name": "ends_after", "require": {"endsAt": {"gt": {"field": "startsAt"}}}, "message": "A booking ends after it starts."},
+			{"name": "group_price", "when": {"kind": "group", "anyOf": [{"paid": false}, {"seats": {"between": [10, {"field": "price"}]}}]},
+			 "require": {"allOf": [{"price": {"in": [1.0, 2.50, 1E2, -0]}}, {"kind": {"isNull": false}}], "hasValue": {"exactlyOne": ["seats", "price"], "allOrNone": ["startsAt", "endsAt"]}}, "message": "Choose a price."}]}`},
+	{"a check's test with the literals it takes", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}],
+		"checks": [{"name": "price", "require": {"price": {"gte": 0.10, "lt": 1e3, "notIn": [3, 4.0], "isNull": false}}, "message": "A price."}]}`},
+	{"a check's numbers keep each digit", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}],
+		"checks": [{"name": "price", "require": {"price": {"in": [12345678901234567890123, 0.1000000000000000000001, 1.50e-3, 25E+2, -0.0, 1e21, -1.5e-7, 10, 100.0]}}, "message": "A price."}]}`},
+	{"a check's fields with the names of other things", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [
+		{"name": "documents", "typeRef": {"name": "Integer"}}, {"name": "constructor", "typeRef": {"name": "String"}}, {"name": "extensions", "typeRef": {"name": "Float"}}],
+		"checks": [{"name": "names", "require": {"documents": 1.0, "constructor": "a", "extensions": {"gt": 2.0, "in": [1e1]}}, "message": "Names."}]}`},
+	{"a check's number of an exponent past Go's", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}], "checks": [{"name": "price", "require": {"price": 1e-1000001}, "message": "A price."}]}`},
+	{"a check that compares with a field of no name", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}], "checks": [{"name": "price", "require": {"price": {"gt": {"field": ""}}}, "message": "A price."}]}`},
+	{"a check that compares with a field alone", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}], "checks": [{"name": "price", "require": {"price": {"field": "seats"}}, "message": "A price."}]}`},
+	// The other places a definition takes a value of one of several types.
+	{"a message's condition and a currency", "core", `{"kind": "DB", "name": "orders", "types": {"Order": {"name": "Order", "role": "DBTable",
+		"fields": [{"name": "total", "typeRef": {"name": "Float"}, "display": {"currency": {"field": "code"}}}, {"name": "tax", "typeRef": {"name": "Float"}, "display": {"currency": "GBP"}}],
+		"enqueueOnChange": [{"queue": "totals", "on": ["create"], "message": {"total": "total"}, "when": [{"field": "total", "gt": 1.0, "lte": 1E2, "notIn": [2.50, "a", true]}]}]}}}`},
+	{"a check without a message", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": 1}}]}`},
+	{"a check that requires nothing", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {}, "message": "Seats."}]}`},
+	{"a check's test of an unknown word", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": {"atLeast": 1}}, "message": "Seats."}]}`},
+	{"a check's test of null", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": null}, "message": "Seats."}]}`},
+	{"a check's list of no value", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": {"in": []}}, "message": "Seats."}]}`},
+	{"a check that says nothing of which field has a value", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"hasValue": {}}, "message": "Seats."}]}`},
 }
 
 // parityFiles are data-form files the JSON writer wrote for the loader's

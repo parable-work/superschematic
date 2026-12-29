@@ -131,7 +131,54 @@ export interface TypeDef {
    * the type does not declare, and drops it.
    */
   allowUnknownFields?: boolean;
+  /**
+   * The type's @check declarations: what must be true of one whole value,
+   * across its fields, each named as the type declares it.
+   */
+  checks?: CheckDef[];
 }
+
+/** How the values of a field a check reads compare. */
+export type CheckKind = 'whole' | 'decimal' | 'float' | 'time' | 'day' | 'bool' | 'text' | 'id' | 'presence' | 'json';
+
+/** What a check compares a field with: a value, or another field. */
+export type CheckOperand = string | number | boolean | { field: string };
+
+/** The tests of one field, every one of which must hold. */
+export type CheckTest = {
+  eq?: CheckOperand;
+  ne?: CheckOperand;
+  gt?: CheckOperand;
+  gte?: CheckOperand;
+  lt?: CheckOperand;
+  lte?: CheckOperand;
+  between?: CheckOperand[];
+  in?: CheckOperand[];
+  notIn?: CheckOperand[];
+  isNull?: boolean;
+};
+
+/** Tests by field, and the groups allOf, anyOf and hasValue. */
+export type CheckCondition = {
+  [field: string]: CheckTest | CheckOperand | CheckCondition[] | CheckHas;
+};
+
+/** Which of several fields have a value. Each list that is set must hold. */
+export type CheckHas = {
+  exactlyOne?: string[];
+  allOrNone?: string[];
+};
+
+/** A @check declaration, in its JSON form. */
+export type CheckDef = {
+  name: string;
+  when?: CheckCondition;
+  require: CheckCondition;
+  message: string;
+  /** The class the check comes from, when the type is a view of it. */
+  from?: string;
+  kinds?: Record<string, CheckKind>;
+};
 
 export interface EnumValueDef {
   name: string;

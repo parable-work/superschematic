@@ -212,6 +212,20 @@ func DeclaresTableBehaviors(schema *ir.Schema) bool {
 	return found
 }
 
+// DeclaresChecks reports whether a table of schema (nil for none) has a
+// @check: its Go ORM then has CheckViolation.
+func DeclaresChecks(schema *ir.Schema) bool {
+	if schema == nil {
+		return false
+	}
+	for _, td := range schema.Types {
+		if td != nil && td.Role == ir.RoleDBTable && len(td.Checks) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // behaviorArticle is a behavior's name after its indefinite article ("a
 // Workflow"), as behaviortypes.An writes it, for the handlers' doc
 // comments.

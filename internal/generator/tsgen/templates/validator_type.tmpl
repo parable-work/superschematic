@@ -10,6 +10,9 @@ import type { ScalarValidationResult, ValidationResult } from '{{$.Naming.Scalar
 {{- if .PrimitiveHelpers}}
 import { {{join .PrimitiveHelpers ", "}} } from '../primitives';
 {{- end}}
+{{- if .Checks}}
+import { refusedChecks } from '../checks';
+{{- end}}
 {{if $.Naming.TypeScript.WritesYAMLModule}}import { loadYaml } from '../yaml';{{else}}import { load as loadYaml } from 'js-yaml';{{end}}
 import { ParseError } from '../errors';
 import type { {{.Type.Name}}{{if .ParserScalarsUsed}}, JSDate{{end}}{{range .ParserNestedTypes}}, {{.}}{{end}}{{range .ParserUnionTypes}}, {{.}}{{end}}{{range .EnumDefaultsUsed}}, {{.}}{{end}}{{range .ScalarDefaultCasts}}, {{.}}{{end}} } from '../../types';
@@ -37,7 +40,14 @@ import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, 
 {{range .ParserVariantImports}}
 import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSONBy, validate{{$name}}By{{if containsString $.DefaultVariantTypes $name}}, apply{{$name}}DefaultsBy{{end}}{{if containsString $.NormalizeVariantTypes $name}}, normalize{{$name}}ScalarsBy{{end}}{{end}} } from '{{.Module}}';
 {{end}}
-
+{{if .Checks}}
+// What must be true of one {{.Type.Name}}, across its fields (@check).
+const checks: Parameters<typeof refusedChecks>[0] = [
+{{- range .Checks}}
+  {{.}},
+{{- end}}
+];
+{{end}}
 /**
  * Validates a {{.Type.Name}} object
  */
@@ -772,7 +782,11 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   }
   {{end}}
   {{end}}
-
+{{if .Checks}}
+  for (const { key, validator, message } of refusedChecks(checks, {{.CheckedValue}}, errors)) {
+    addFieldError(errors, key, validator, message);
+  }
+{{end}}
   return Object.keys(errors).length > 0 ? errors : true;
 }
 

@@ -94,6 +94,28 @@ func quotedIdentifier(name string) string {
 // truncates an identifier.
 const PostgresIdentifierLimit = 63
 
+// ServerConstraintName returns the identifier PostgreSQL will create for name.
+// The server truncates anything past 63 bytes, so emitting the truncated form
+// keeps the generated DDL honest about what ends up in the database instead of
+// naming a constraint that never exists under that name, and a refusal names
+// the constraint by it.
+//
+// Unlike an index, a foreign key name is built from a table and a column the
+// author already named, so there is no shorter name to offer them; the failure
+// worth reporting is two constraints on one table collapsing into one, which
+// sqlgen catches.
+func ServerConstraintName(name string) string {
+	if len(name) <= PostgresIdentifierLimit {
+		return name
+	}
+	// Mirror pg_mbcliplen: never cut a multi-byte character in half.
+	end := PostgresIdentifierLimit
+	for end > 0 && !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end]
+}
+
 // nameIdentifier is a table or column name @table and @column take (D85):
 // letters, digits and underscores, not starting with a digit, which every
 // statement quotes where Postgres and SQLite need it (QuoteIdentifier).

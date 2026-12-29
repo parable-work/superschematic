@@ -35,6 +35,9 @@ export type ValidateConfig = {
  */
 export type Wrapped<T> = { readonly __wrapped: T };
 
+/** A field's type without null, undefined and the wrappers around it. */
+export type Bare<F> = NonNullable<F> extends Wrapped<infer T> ? Bare<T> : NonNullable<F>;
+
 /**
  * The decoders fill in `V` when a payload leaves the field out. On a required date, time or timestamp field of a
  * DB table, `"now"` is the time of the insert: the column's DEFAULT is CURRENT_TIMESTAMP, CURRENT_DATE or

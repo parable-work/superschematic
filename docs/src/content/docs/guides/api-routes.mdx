@@ -2023,6 +2023,7 @@ back, and none carries a statement's or the driver's words:
 | a delete of a row another table's row still references | 409 `conflict` |
 | a create, an update or a restore whose relation's key names no row | 400 `bad_request`, at the body's member |
 | an update or a restore that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
+| a create, an update or a restore that leaves a row a [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields) of the table does not allow | 400 `bad_request`, with the check's message at the members it requires something of; 409 `conflict` with the message for a delete |
 | an `add` that would grow an id-list column past `max` | 422 `unprocessable_entity` |
 | a write that stamps its caller, on a route that admitted none | 401 `unauthorized` |
 

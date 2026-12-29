@@ -143,6 +143,7 @@ type EndpointInfo struct {
 	Path           string             // API path (e.g., "/api/auth/send-magic-link")
 	Method         string             // HTTP method (GET, POST, etc.)
 	InputType      string             // TypeScript input type (if any)
+	InputChecks    []string           // sentences of the input type's @check declarations
 	OutputType     string             // TypeScript output type
 	OutputIsArray  bool               // Whether output is an array
 	HasInput       bool               // Whether endpoint has input
@@ -715,6 +716,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		Path:             ep.Path,
 		Method:           strings.ToUpper(httpMethod),
 		InputType:        ep.InputType,
+		InputChecks:      ep.InputChecks,
 		OutputType:       ep.OutputType,
 		OutputIsArray:    ep.OutputIsArray,
 		HasInput:         ep.HasInput,

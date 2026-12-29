@@ -180,6 +180,11 @@ type TypeInfo struct {
 	// DefaultLiteral. Templates use this flag to decide whether to emit a
 	// make<Type>() factory and merge defaults during JSON parsing.
 	HasDefaults bool
+
+	// Checks are the type's @check declarations and CheckReads the fields
+	// they read (codegen.TypeInfo).
+	Checks     []*ir.CheckDef
+	CheckReads []codegen.CheckRead
 }
 
 // UnionInfo holds information about a union type for TypeScript generation.
@@ -845,6 +850,8 @@ func convertTypes(codegenTypes []codegen.TypeInfo, scalars []ScalarInfo, enumLoo
 			StrictJSON:         t.StrictJSON,
 			AllowUnknownFields: t.AllowUnknownFields,
 			HasDefaults:        hasDefaults,
+			Checks:             t.Checks,
+			CheckReads:         t.CheckReads,
 		}
 	}
 	return types

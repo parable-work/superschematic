@@ -160,6 +160,10 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// @subscribable read operations (core_subscribable.go, #696).
 	specs = append(specs, queueDecorator(), workerDecorator(), enqueueOnChangeDecorator(), notifyChangesDecorator())
 
+	// What must be true of one whole value of a class, in a schema of any
+	// kind (core_check.go).
+	specs = append(specs, checkDecorator())
+
 	// The moves an enum field of a class may make, in a schema of any kind
 	// (core_state_machine.go, D118).
 	specs = append(specs, stateMachineDecorator())

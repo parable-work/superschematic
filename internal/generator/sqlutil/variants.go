@@ -243,8 +243,11 @@ func (vc *VariantCheck) breach() string {
 // Breach is what a row that fails the check holds, ending a sentence, for
 // a check whose rule is a variant's; "" for any other.
 func (c Check) Breach() string {
-	if c.Variant == nil {
-		return ""
+	switch {
+	case c.Variant != nil:
+		return c.Variant.breach()
+	case c.Row != nil:
+		return "values its @check refuses, " + strings.Join(c.Row.ColumnNames(), ", ") + " among them"
 	}
-	return c.Variant.breach()
+	return ""
 }

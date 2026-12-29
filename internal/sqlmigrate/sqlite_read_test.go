@@ -661,7 +661,7 @@ func TestParseSQLiteTable(t *testing.T) {
 	if len(def.columns) != 6 {
 		t.Errorf("the definition has %d columns", len(def.columns))
 	}
-	if want := []sqliteCheckSQL{{column: "b", expr: "b > 0"}, {expr: "a <> b /* , */"}}; !reflect.DeepEqual(def.checks, want) {
+	if want := []sqliteCheckSQL{{column: "b", expr: "b > 0", name: "positive"}, {expr: "a <> b /* , */", name: "both"}}; !reflect.DeepEqual(def.checks, want) {
 		t.Errorf("checks = %+v", def.checks)
 	}
 	if want := []string{

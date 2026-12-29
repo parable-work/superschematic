@@ -418,6 +418,13 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
   ],
 {{- end}}
+{{- if .Checks}}
+  checks: [
+{{- range .Checks}}
+    { constraint: {{jsonString .Constraint}}, name: {{jsonString .Name}}, message: {{jsonString .Message}}, under: [{{range $i, $m := .Under}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}] },
+{{- end}}
+  ],
+{{- end}}
 {{- if .Search}}
   search: {{jsonString .Search}},
 {{- end}}

@@ -2,7 +2,7 @@
   "dialect": "postgres",
   "expanded": "c713f5a7abaeceaa4693e4243942012262a09bed332c6d016f8b0201ff8288ac",
   "from": "24da2d55b5050fdd5c74293d98e6a4c3c4992887e74f1384056aca46c9c2ba9f",
-  "hash": "654c6ba94c5f89a145267eaa2e47f39952f7f5fe837050639e1f91a6e6f2a0c5",
+  "hash": "5953357f3b3af5693d52b8e44aa28e0f1d140801c3d3f75837446d0712630dff",
   "service": "shop-db",
   "steps": [
     {
@@ -42,8 +42,8 @@
       "op": "replaceCheck",
       "phase": "contract",
       "statements": [
-        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_status",
-        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped')) NOT VALID"
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (status IN ('placed', 'shipped')) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_status of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_status'; END IF; END $$",
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_status, ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped')) NOT VALID"
       ],
       "subject": "table/order/constraint/ck_order_status",
       "transactional": true
@@ -60,11 +60,17 @@
       "index": 4,
       "op": "validateCheck",
       "phase": "contract",
+      "recovery": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_status, ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped', 'cancelled')) NOT VALID",
+        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_status",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (status IN ('placed', 'shipped')) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_status of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_status'; END IF; END $$",
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_status, ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped')) NOT VALID"
+      ],
       "statements": [
-        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_status"
+        "DO $$ BEGIN BEGIN ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_status; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_status, ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped', 'cancelled')) NOT VALID; COMMIT; ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_status; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_status of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_status'; END $$"
       ],
       "subject": "table/order/constraint/ck_order_status",
-      "transactional": true
+      "transactional": false
     },
     {
       "index": 5,

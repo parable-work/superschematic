@@ -242,6 +242,9 @@ type ORMTable struct {
 	// and an upsert's update; a soft delete and a reseal carry the bump in
 	// their statements.
 	Fences []sqlutil.FenceModel
+	// Checks are the table's @check declarations, as a route answers the
+	// database's refusal of a row one does not allow.
+	Checks []sqlutil.CheckModel
 	// Search is the search column, qualified, of a table with search
 	// fields, or of a view's source with them; empty otherwise. On a view,
 	// SearchProbe is the condition the words' conditions sit in, the
@@ -738,6 +741,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			HistoryActor: t.HistoryActor != "",
 			History:      sqlutil.HistoryModelOf(t, schema.Types[t.Type]),
 			Fences:       t.Fences,
+			Checks:       t.Checks,
 			Audience:     t.Audience,
 			Access:       t.Access,
 			TenantScoped: t.TenantScoped,

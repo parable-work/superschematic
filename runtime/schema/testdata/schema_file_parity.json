@@ -1602,6 +1602,104 @@
       "error": "an enum member title that ends a comment: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/EnumFile'\n- at '/values/0/title': 'not' failed"
     },
     {
+      "name": "checks of a type",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [\n\t\t{\"name\": \"kind\", \"typeRef\": {\"name\": \"String\"}}, {\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}, {\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}, {\"name\": \"paid\", \"typeRef\": {\"name\": \"Boolean\"}},\n\t\t{\"name\": \"startsAt\", \"typeRef\": {\"name\": \"Temporal.DateTime\"}}, {\"name\": \"endsAt\", \"typeRef\": {\"name\": \"Temporal.DateTime\"}}],\n\t\t\"checks\": [\n\t\t\t{\"name\": \"ends_after\", \"require\": {\"endsAt\": {\"gt\": {\"field\": \"startsAt\"}}}, \"message\": \"A booking ends after it starts.\"},\n\t\t\t{\"name\": \"group_price\", \"when\": {\"kind\": \"group\", \"anyOf\": [{\"paid\": false}, {\"seats\": {\"between\": [10, {\"field\": \"price\"}]}}]},\n\t\t\t \"require\": {\"allOf\": [{\"price\": {\"in\": [1.0, 2.50, 1E2, -0]}}, {\"kind\": {\"isNull\": false}}], \"hasValue\": {\"exactlyOne\": [\"seats\", \"price\"], \"allOrNone\": [\"startsAt\", \"endsAt\"]}}, \"message\": \"Choose a price.\"}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Booking\":{\"checks\":[{\"message\":\"A booking ends after it starts.\",\"name\":\"ends_after\",\"require\":{\"endsAt\":{\"gt\":{\"field\":\"startsAt\"}}}},{\"message\":\"Choose a price.\",\"name\":\"group_price\",\"require\":{\"allOf\":[{\"price\":{\"in\":[1,2.5,100,0]}},{\"kind\":{\"isNull\":false}}],\"hasValue\":{\"allOrNone\":[\"startsAt\",\"endsAt\"],\"exactlyOne\":[\"seats\",\"price\"]}},\"when\":{\"anyOf\":[{\"paid\":{\"eq\":false}},{\"seats\":{\"between\":[10,{\"field\":\"price\"}]}}],\"kind\":{\"eq\":\"group\"}}}],\"fields\":[{\"name\":\"kind\",\"typeRef\":{\"name\":\"String\"}},{\"name\":\"seats\",\"typeRef\":{\"name\":\"Integer\"}},{\"name\":\"price\",\"typeRef\":{\"name\":\"Float\"}},{\"name\":\"paid\",\"typeRef\":{\"name\":\"Boolean\"}},{\"name\":\"startsAt\",\"typeRef\":{\"name\":\"Temporal.DateTime\"}},{\"name\":\"endsAt\",\"typeRef\":{\"name\":\"Temporal.DateTime\"}}],\"name\":\"Booking\",\"role\":\"EmbeddedStruct\"}}}"
+    },
+    {
+      "name": "a check's test with the literals it takes",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}],\n\t\t\"checks\": [{\"name\": \"price\", \"require\": {\"price\": {\"gte\": 0.10, \"lt\": 1e3, \"notIn\": [3, 4.0], \"isNull\": false}}, \"message\": \"A price.\"}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Booking\":{\"checks\":[{\"message\":\"A price.\",\"name\":\"price\",\"require\":{\"price\":{\"gte\":0.1,\"isNull\":false,\"lt\":1000,\"notIn\":[3,4]}}}],\"fields\":[{\"name\":\"price\",\"typeRef\":{\"name\":\"Float\"}}],\"name\":\"Booking\",\"role\":\"EmbeddedStruct\"}}}"
+    },
+    {
+      "name": "a check's numbers keep each digit",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}],\n\t\t\"checks\": [{\"name\": \"price\", \"require\": {\"price\": {\"in\": [12345678901234567890123, 0.1000000000000000000001, 1.50e-3, 25E+2, -0.0, 1e21, -1.5e-7, 10, 100.0]}}, \"message\": \"A price.\"}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Booking\":{\"checks\":[{\"message\":\"A price.\",\"name\":\"price\",\"require\":{\"price\":{\"in\":[12345678901234567890123,0.1000000000000000000001,0.0015,2500,0,1000000000000000000000,-0.00000015,10,100]}}}],\"fields\":[{\"name\":\"price\",\"typeRef\":{\"name\":\"Float\"}}],\"name\":\"Booking\",\"role\":\"EmbeddedStruct\"}}}"
+    },
+    {
+      "name": "a check's fields with the names of other things",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [\n\t\t{\"name\": \"documents\", \"typeRef\": {\"name\": \"Integer\"}}, {\"name\": \"constructor\", \"typeRef\": {\"name\": \"String\"}}, {\"name\": \"extensions\", \"typeRef\": {\"name\": \"Float\"}}],\n\t\t\"checks\": [{\"name\": \"names\", \"require\": {\"documents\": 1.0, \"constructor\": \"a\", \"extensions\": {\"gt\": 2.0, \"in\": [1e1]}}, \"message\": \"Names.\"}]}",
+      "accept": true,
+      "canonical": "{\"types\":{\"Booking\":{\"checks\":[{\"message\":\"Names.\",\"name\":\"names\",\"require\":{\"constructor\":{\"eq\":\"a\"},\"documents\":{\"eq\":1},\"extensions\":{\"gt\":2,\"in\":[10]}}}],\"fields\":[{\"name\":\"documents\",\"typeRef\":{\"name\":\"Integer\"}},{\"name\":\"constructor\",\"typeRef\":{\"name\":\"String\"}},{\"name\":\"extensions\",\"typeRef\":{\"name\":\"Float\"}}],\"name\":\"Booking\",\"role\":\"EmbeddedStruct\"}}}"
+    },
+    {
+      "name": "a check's number of an exponent past Go's",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}], \"checks\": [{\"name\": \"price\", \"require\": {\"price\": 1e-1000001}, \"message\": \"A price.\"}]}",
+      "accept": false,
+      "error": "a check's number of an exponent past Go's: price: \"1e-1000001\" is no number"
+    },
+    {
+      "name": "a check that compares with a field of no name",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}], \"checks\": [{\"name\": \"price\", \"require\": {\"price\": {\"gt\": {\"field\": \"\"}}}, \"message\": \"A price.\"}]}",
+      "accept": false,
+      "error": "a check that compares with a field of no name: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/price': 'oneOf' failed, none matched\n  - at '/checks/0/require/price/gt': 'oneOf' failed, none matched\n    - at '/checks/0/require/price/gt/field': minLength: got 0, want 1\n    - at '/checks/0/require/price/gt': got object, want string\n    - at '/checks/0/require/price/gt': got object, want number\n    - at '/checks/0/require/price/gt': got object, want boolean\n  - at '/checks/0/require/price': got object, want string\n  - at '/checks/0/require/price': got object, want number\n  - at '/checks/0/require/price': got object, want boolean"
+    },
+    {
+      "name": "a check that compares with a field alone",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"price\", \"typeRef\": {\"name\": \"Float\"}}], \"checks\": [{\"name\": \"price\", \"require\": {\"price\": {\"field\": \"seats\"}}, \"message\": \"A price.\"}]}",
+      "accept": false,
+      "error": "a check that compares with a field alone: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/price': 'oneOf' failed, none matched\n  - at '/checks/0/require/price': additional properties 'field' not allowed\n  - at '/checks/0/require/price': got object, want string\n  - at '/checks/0/require/price': got object, want number\n  - at '/checks/0/require/price': got object, want boolean"
+    },
+    {
+      "name": "a message's condition and a currency",
+      "registry": "core",
+      "input": "{\"kind\": \"DB\", \"name\": \"orders\", \"types\": {\"Order\": {\"name\": \"Order\", \"role\": \"DBTable\",\n\t\t\"fields\": [{\"name\": \"total\", \"typeRef\": {\"name\": \"Float\"}, \"display\": {\"currency\": {\"field\": \"code\"}}}, {\"name\": \"tax\", \"typeRef\": {\"name\": \"Float\"}, \"display\": {\"currency\": \"GBP\"}}],\n\t\t\"enqueueOnChange\": [{\"queue\": \"totals\", \"on\": [\"create\"], \"message\": {\"total\": \"total\"}, \"when\": [{\"field\": \"total\", \"gt\": 1.0, \"lte\": 1E2, \"notIn\": [2.50, \"a\", true]}]}]}}}",
+      "accept": true,
+      "canonical": "{\"kind\":\"DB\",\"name\":\"orders\",\"types\":{\"Order\":{\"enqueueOnChange\":[{\"message\":{\"total\":\"total\"},\"on\":[\"create\"],\"queue\":\"totals\",\"when\":[{\"field\":\"total\",\"gt\":1,\"lte\":100,\"notIn\":[2.5,\"a\",true]}]}],\"fields\":[{\"display\":{\"currency\":{\"field\":\"code\"}},\"name\":\"total\",\"typeRef\":{\"name\":\"Float\"}},{\"display\":{\"currency\":\"GBP\"},\"name\":\"tax\",\"typeRef\":{\"name\":\"Float\"}}],\"name\":\"Order\",\"role\":\"DBTable\"}}}"
+    },
+    {
+      "name": "a check without a message",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}], \"checks\": [{\"name\": \"seats\", \"require\": {\"seats\": 1}}]}",
+      "accept": false,
+      "error": "a check without a message: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0': missing property 'message'"
+    },
+    {
+      "name": "a check that requires nothing",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}], \"checks\": [{\"name\": \"seats\", \"require\": {}, \"message\": \"Seats.\"}]}",
+      "accept": false,
+      "error": "a check that requires nothing: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require': minProperties: got 0, want 1"
+    },
+    {
+      "name": "a check's test of an unknown word",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}], \"checks\": [{\"name\": \"seats\", \"require\": {\"seats\": {\"atLeast\": 1}}, \"message\": \"Seats.\"}]}",
+      "accept": false,
+      "error": "a check's test of an unknown word: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/seats': 'oneOf' failed, none matched\n  - at '/checks/0/require/seats': additional properties 'atLeast' not allowed\n  - at '/checks/0/require/seats': got object, want string\n  - at '/checks/0/require/seats': got object, want number\n  - at '/checks/0/require/seats': got object, want boolean"
+    },
+    {
+      "name": "a check's test of null",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}], \"checks\": [{\"name\": \"seats\", \"require\": {\"seats\": null}, \"message\": \"Seats.\"}]}",
+      "accept": false,
+      "error": "a check's test of null: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/seats': 'oneOf' failed, none matched\n  - at '/checks/0/require/seats': got null, want object\n  - at '/checks/0/require/seats': got null, want string\n  - at '/checks/0/require/seats': got null, want number\n  - at '/checks/0/require/seats': got null, want boolean"
+    },
+    {
+      "name": "a check's list of no value",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}], \"checks\": [{\"name\": \"seats\", \"require\": {\"seats\": {\"in\": []}}, \"message\": \"Seats.\"}]}",
+      "accept": false,
+      "error": "a check's list of no value: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/seats': 'oneOf' failed, none matched\n  - at '/checks/0/require/seats/in': minItems: got 0, want 1\n  - at '/checks/0/require/seats': got object, want string\n  - at '/checks/0/require/seats': got object, want number\n  - at '/checks/0/require/seats': got object, want boolean"
+    },
+    {
+      "name": "a check that says nothing of which field has a value",
+      "registry": "core",
+      "input": "{\"name\": \"Booking\", \"role\": \"EmbeddedStruct\", \"fields\": [{\"name\": \"seats\", \"typeRef\": {\"name\": \"Integer\"}}], \"checks\": [{\"name\": \"seats\", \"require\": {\"hasValue\": {}}, \"message\": \"Seats.\"}]}",
+      "accept": false,
+      "error": "a check that says nothing of which field has a value: jsonschema validation failed with 'superschematic://schema-file.json#/$defs/TypeDef'\n- at '/checks/0/require/hasValue': minProperties: got 0, want 1"
+    },
+    {
       "name": "file display.schema.json",
       "registry": "core",
       "input": "{\n  \"name\": \"tickets\",\n  \"kind\": \"General\",\n  \"types\": {\n    \"Ticket\": {\n      \"name\": \"Ticket\",\n      \"role\": \"EmbeddedStruct\",\n      \"behaviors\": [\n        {\n          \"name\": \"Workflow\",\n          \"config\": {\n            \"outcomes\": {\n              \"dropped\": \"neutral\"\n            },\n            \"states\": [\n              \"todo\",\n              \"implementing\",\n              \"review\",\n              \"done\",\n              \"dropped\"\n            ],\n            \"transitions\": [\n              {\n                \"from\": \"todo\",\n                \"to\": \"implementing\"\n              },\n              {\n                \"from\": \"implementing\",\n                \"to\": \"review\"\n              },\n              {\n                \"from\": \"review\",\n                \"to\": \"implementing\"\n              },\n              {\n                \"from\": \"review\",\n                \"permission\": \"tickets.accept\",\n                \"to\": \"done\"\n              },\n              {\n                \"from\": \"todo\",\n                \"to\": \"dropped\"\n              }\n            ]\n          }\n        },\n        {\n          \"name\": \"Comments\"\n        }\n      ],\n      \"display\": {\n        \"noun\": \"Ticket\",\n        \"plural\": \"Tickets\",\n        \"titleField\": \"title\",\n        \"createLabel\": \"New ticket\",\n        \"summaryFields\": [\n          \"Workflow.status\",\n          \"assignee\"\n        ],\n        \"states\": {\n          \"done\": {\n            \"label\": \"Done\",\n            \"tone\": \"success\"\n          },\n          \"dropped\": {\n            \"label\": \"Dropped\",\n            \"tone\": \"danger\"\n          },\n          \"implementing\": {\n            \"label\": \"Implement\",\n            \"activeForm\": \"Implementing\",\n            \"tone\": \"active\"\n          },\n          \"review\": {\n            \"label\": \"Review\",\n            \"activeForm\": \"In review\",\n            \"tone\": \"warning\"\n          },\n          \"todo\": {\n            \"label\": \"To do\",\n            \"tone\": \"muted\"\n          }\n        },\n        \"transitions\": {\n          \"implementing\": {\n            \"review\": \"Send to review\"\n          },\n          \"review\": {\n            \"done\": \"Accept\",\n            \"implementing\": \"Request changes\"\n          },\n          \"todo\": {\n            \"dropped\": \"Drop\",\n            \"implementing\": \"Start\"\n          }\n        }\n      },\n      \"fields\": [\n        {\n          \"name\": \"title\",\n          \"title\": \"Title\",\n          \"icon\": \"text\",\n          \"typeRef\": {\n            \"name\": \"string\"\n          },\n          \"required\": true,\n          \"validateMaxLength\": 200\n        },\n        {\n          \"name\": \"assignee\",\n          \"title\": \"Assignee\",\n          \"icon\": \"person\",\n          \"typeRef\": {\n            \"name\": \"string\"\n          }\n        },\n        {\n          \"name\": \"body\",\n          \"typeRef\": {\n            \"name\": \"string\"\n          }\n        }\n      ]\n    }\n  }\n}\n",

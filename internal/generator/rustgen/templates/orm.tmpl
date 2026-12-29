@@ -762,7 +762,7 @@ pub mod postgres {
         match err {
             adapter::Error::Refused(refusal) => rules::refused(*refusal),
             adapter::Error::Database(err) => match err.downcast_ref::<tokio_postgres::Error>() {
-                Some(err) => orm::postgres::failure(&table.name, err),
+                Some(err) => orm::postgres::failure(&table.name, err).on(table),
                 None => orm::Error::Database(format!("{}: {err}", table.name)),
             },
         }
@@ -1513,7 +1513,7 @@ pub mod sqlite {
         match err {
             adapter::Error::Refused(refusal) => rules::refused(*refusal),
             adapter::Error::Database(err) => match err.downcast_ref::<rusqlite::Error>() {
-                Some(err) => orm::sqlite::failure(&table.name, err),
+                Some(err) => orm::sqlite::failure(&table.name, err).on(table),
                 None => orm::Error::Database(format!("{}: {err}", table.name)),
             },
         }

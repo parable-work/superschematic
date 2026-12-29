@@ -16,8 +16,9 @@ import (
 // the queues and events a @behaviorWorker is given (D103, D104), with the
 // types of those events, which carry an Origin, the operations and types a
 // batch and an export option add (#819, #820), the uses a bundle adds for
-// the bundle a table lists (D103, step 5), and what a RichText field's
-// blocks hold, with the key each reference of a block became (#1348). The
+// the bundle a table lists (D103, step 5), the checks a type takes from the
+// class it extends or is a view of, and what a RichText field's blocks
+// hold, with the key each reference of a block became (#1348). The
 // declarations stay, so a written schema file expands to the
 // same IR when it is read back. schema itself is not modified.
 func withoutExpansion(schema *ir.Schema) *ir.Schema {
@@ -172,7 +173,7 @@ func typeHasExpansion(td *ir.TypeDef) bool {
 	if td.ErasureRoot != nil && td.ErasureRoot.Graph != nil {
 		return true
 	}
-	return false
+	return len(td.Checks) > 0 // The loader fills each one's kinds.
 }
 
 // authoredType returns a copy of td without the fields, indexes and prune
@@ -216,6 +217,16 @@ func authoredType(td *ir.TypeDef) *ir.TypeDef {
 	}
 	if (owned || len(td.TableBehaviors()) > 0) && !td.Versioned {
 		copied.Optimistic = false
+	}
+	// A check is written on the class that declares it, without the kinds of
+	// the fields it reads, which reading it back finds again.
+	copied.Checks = nil
+	for _, check := range td.Checks {
+		if check != nil && check.From == "" && check.InheritedFrom == "" {
+			own := *check
+			own.Kinds = nil
+			copied.Checks = append(copied.Checks, &own)
+		}
 	}
 	copied.Indexes = nil
 	for _, idx := range td.Indexes {

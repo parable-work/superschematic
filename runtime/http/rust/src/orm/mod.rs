@@ -207,10 +207,20 @@ pub const DEFAULT_SYSTEM_ACTOR: &str = "00000000-0000-4000-8000-000000000000";
 impl Definition {
     /// Reads a definition from the JSON a types crate holds.
     pub fn parse(json: &str) -> Result<Self, Error> {
-        let definition: Definition = serde_json::from_str(json)
+        let mut definition: Definition = serde_json::from_str(json)
             .map_err(|err| Error::Definition(format!("the ORM's definition: {err}")))?;
-        for table in &definition.tables {
+        let checks: Vec<(String, RowCheck)> = definition
+            .tables
+            .iter()
+            .flat_map(|table| {
+                let of = |check: &RowCheck| (table.name.clone(), check.clone());
+                table.checks.iter().map(of)
+            })
+            .collect();
+        let checks = Arc::new(checks);
+        for table in &mut definition.tables {
             table.check()?;
+            table.all_checks = Arc::clone(&checks);
         }
         Ok(definition)
     }
@@ -459,6 +469,15 @@ pub struct Table {
     /// most tables.
     #[serde(default)]
     pub fences: Vec<Fence>,
+    /// The @check declarations the database holds the table's rows to, in
+    /// the order declared; none for most tables.
+    #[serde(default)]
+    pub checks: Vec<RowCheck>,
+    /// The @check declarations of every table of the definition, each with its
+    /// table's type: a delete that empties the link of another table's row may
+    /// break one of that table's.
+    #[serde(skip)]
+    pub(crate) all_checks: Arc<Vec<(String, RowCheck)>>,
     /// The order a person sets the rows of a table that composes Ordered
     /// in (#1316): what the use's `within` holds, when it names a field,
     /// then the row's position. A `find_page` that names no sort orders by
@@ -1008,6 +1027,20 @@ pub struct Fence {
     pub constraint: String,
 }
 
+/// A @check of a table's type, as a route answers the database's refusal
+/// of a row it does not allow.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RowCheck {
+    /// The constraint that holds a row to it (`ck_<table>_<name>`).
+    pub constraint: String,
+    /// Its name, which an error gives as its validator.
+    pub name: String,
+    /// What a refusal says.
+    pub message: String,
+    /// The members of a body the error stands under.
+    pub under: Vec<String>,
+}
+
 /// What a repository reads of the behaviors a table composes (D103): the
 /// columns their fields own, which only their operations change.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1366,6 +1399,8 @@ pub enum Error {
     /// foreign key that names no row, a column that takes no null, or a
     /// check.
     Constraint(Constraint),
+    /// The database refused a row that breaks a `@check` of its table.
+    CheckViolation(Box<CheckViolation>),
     /// SQLite's writer was held past the busy timeout, or Postgres ended
     /// the transaction to break a deadlock or a serialization failure: the
     /// write may be tried again (D58, #819).
@@ -1454,11 +1489,21 @@ pub struct Constraint {
     /// The columns the database named, unquoted, when it named any.
     pub columns: Vec<String>,
     /// The constraint name the database reported, when it named one (e.g.
-    /// a `@fenced` trigger's `<table>_<column>_fence` or a `@stateMachine`
-    /// guard's `<table>_<column>_transition_guard`).
+    /// a `@fenced` trigger's `<table>_<column>_fence`, a `@stateMachine`
+    /// guard's `<table>_<column>_transition_guard` or a `@check`'s
+    /// `ck_<table>_<name>`).
     pub constraint: Option<String>,
     /// The database's message.
     pub message: String,
+}
+
+/// A row the database refused because it breaks a `@check` of its table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckViolation {
+    /// The table's type.
+    pub table: String,
+    /// The check, which the validators of the same values name in an error.
+    pub check: RowCheck,
 }
 
 impl fmt::Display for Error {
@@ -1479,6 +1524,7 @@ impl fmt::Display for Error {
                 "no acting user: the write stamps who made it; open the repositories as a user, or as the system",
             ),
             Error::Constraint(constraint) => f.write_str(&constraint.message),
+            Error::CheckViolation(broken) => f.write_str(&broken.check.message),
             Error::Refused(refusal) => write!(f, "{}: {}", refusal.code, refusal.message),
             Error::Merge { message, .. }
             | Error::AccessRefused { message, .. }
@@ -1490,6 +1536,31 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// The error of a statement on `table`: a row, of it or of a table whose
+    /// rows name its own, that breaks a `@check` is an
+    /// [`Error::CheckViolation`], and any other error stays as it is.
+    pub fn on(self, table: &Table) -> Self {
+        let Error::Constraint(Constraint {
+            kind: ConstraintKind::Check,
+            constraint: Some(name),
+            ..
+        }) = &self
+        else {
+            return self;
+        };
+        let broken = table
+            .all_checks
+            .iter()
+            .find(|(_, check)| check.constraint == *name);
+        match broken {
+            Some((of, check)) => Error::CheckViolation(Box::new(CheckViolation {
+                table: of.clone(),
+                check: check.clone(),
+            })),
+            None => self,
+        }
+    }
+
     /// A refusal of the behaviors' core (D103) as a repository's error:
     /// its code, the status the code answers with, its message and the
     /// details its problem carries. The core's `busy`, a row that kept

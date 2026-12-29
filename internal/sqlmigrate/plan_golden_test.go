@@ -123,6 +123,8 @@ var modelFixtures = []string{
 	filepath.Join(sqlgenFixtures, "fixture-fenced-db"),
 	// A variant field's check (D149).
 	filepath.Join(sqlgenFixtures, "fixture-variant-field-db"),
+	// A table's @check declarations.
+	filepath.Join(sqlgenFixtures, "fixture-checks-db"),
 	// Rows a table holds from its first migration on (#625).
 	filepath.Join(sqlgenFixtures, "fixture-seed-rows-db"),
 	vectorsFixture,

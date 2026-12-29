@@ -421,17 +421,23 @@ pub fn input_of<T: serde::Serialize>(parsed: &T, raw: Option<&Value>) -> Result<
 /// The 400 of one member of a body that breaks a rule, in the shape of an
 /// input the route's own validation refuses.
 pub(crate) fn member_refusal(member: &str, validator: &str, message: &str) -> ApiError {
+    members_refusal(&[member.to_owned()], validator, message)
+}
+
+/// [`member_refusal`] for a rule over several members, whose error stands
+/// under each.
+fn members_refusal(members: &[String], validator: &str, message: &str) -> ApiError {
     let mut details = Map::new();
     details.insert("location".to_owned(), Value::from("body"));
     details.insert("reason".to_owned(), Value::from("validation failed"));
     let mut failure = Map::new();
     failure.insert("validator".to_owned(), Value::from(validator));
     failure.insert("message".to_owned(), Value::from(message));
-    let mut errors = Map::new();
-    errors.insert(
-        member.to_owned(),
-        Value::Array(vec![Value::Object(failure)]),
-    );
+    let failure = Value::Array(vec![Value::Object(failure)]);
+    let errors: Map<String, Value> = members
+        .iter()
+        .map(|member| (member.clone(), failure.clone()))
+        .collect();
     ApiError::bad_request("Request body does not match the declared input")
         .with_details(Value::Object(details))
         .with_errors(Value::Object(errors))
@@ -644,6 +650,14 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
             return member_refusal(member, "reference", &format!("names no {related}"));
         }
     }
+    // A row that breaks a @check of its table is the body's own refusal. An
+    // operation that takes no body, as a delete that keeps the row, has no
+    // member to put it at.
+    if let Error::CheckViolation(broken) = &err {
+        if operation.body.is_empty() {
+            return ApiError::conflict(broken.check.message.clone());
+        }
+    }
     let Error::Constraint(Constraint {
         kind,
         columns,
@@ -697,8 +711,9 @@ impl From<Error> for ApiError {
     /// A repository's error as a route answers it when nothing more is
     /// known of the operation: 404, 401, the refused cursor's 400, 403 with
     /// what the caller lacks on a row it reads (#1324), 409 for a version
-    /// another write moved and for a constraint, 503 for a busy writer,
-    /// which the caller may try again, and the server's own 500.
+    /// another write moved and for a constraint, the 400 of the body's own
+    /// check for a row that breaks a `@check` of its table, 503 for a busy
+    /// writer, which the caller may try again, and the server's own 500.
     fn from(err: Error) -> Self {
         match err {
             Error::NotFound(message) => ApiError::not_found(message),
@@ -709,6 +724,11 @@ impl From<Error> for ApiError {
             Error::ListLimit(message) => ApiError::unprocessable_entity(message),
             Error::Invalid(message) => ApiError::bad_request(message),
             Error::Constraint(constraint) => sanitized_constraint_error(&constraint),
+            Error::CheckViolation(broken) => members_refusal(
+                &broken.check.under,
+                &broken.check.name,
+                &broken.check.message,
+            ),
             Error::Busy(_) => crate::batch::database_busy(),
             Error::Merge {
                 code: MERGE_OUT_OF_REACH,

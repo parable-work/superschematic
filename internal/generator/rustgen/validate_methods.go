@@ -15,7 +15,8 @@ import (
 // typed value breaks by field path, in the map src/validation.rs declares.
 //
 // It checks the rules a field declares with Validate<T, {...}>, also when T
-// is a scalar: min, max, minLength, maxLength, pattern, listMin and listMax.
+// is a scalar: min, max, minLength, maxLength, pattern, listMin and listMax,
+// and the type's @check declarations.
 // A limit is checked at its effective bound, the field's merged with its
 // scalar's, which is the bound a limit constant holds (D160). A scalar's
 // own rules of another kind, and its type, stay with the validators of the
@@ -218,6 +219,15 @@ func (ctx *validateContext) typeBody(typ TypeInfo) string {
 		writeLine(&b, 2, "{")
 		writeLine(&b, 3, "let field = &self."+field.RustName+";")
 		b.WriteString(checks.String())
+		writeLine(&b, 2, "}")
+	}
+	if typ.ChecksID != "" {
+		// A @check judges the value as JSON, the form the type writes.
+		writeLine(&b, 2, "if let Ok(value) = serde_json::to_value(self) {")
+		writeLine(&b, 3, "let paths: Vec<String> = errors.keys().cloned().collect();")
+		writeLine(&b, 3, "for refusal in crate::validators::"+typ.ChecksID+".refused(&value, paths.iter().map(String::as_str)) {")
+		writeLine(&b, 4, "crate::validation::add(&mut errors, refusal.field, refusal.validator, refusal.message);")
+		writeLine(&b, 3, "}")
 		writeLine(&b, 2, "}")
 	}
 	return b.String()

@@ -15,6 +15,7 @@ from ..errors import (
     new_validation_errors,
 )
 from ..richtext import check_rich_text, rich_text_messages
+from .checks import refused_checks
 from .pattern import compile_pattern
 from .registry import ScalarValidatorRegistry, create_default_scalar_validator_registry
 from .resolver import resolve_schema
@@ -785,7 +786,28 @@ def _validate_type_def(
     errors = new_validation_errors()
     for field in type_def.fields:
         _validate_field(schema, type_def, field, data, errors, registry)
+    _validate_checks(type_def, data, errors)
     return errors
+
+
+def _validate_checks(type_def: TypeDef, data: dict[str, Any], errors: ValidationErrors) -> None:
+    """Judge data by the type's @check declarations.
+
+    A check is judged once each field it reads holds by itself. It names the
+    fields, and data and errors have their keys.
+    """
+    if not type_def.checks:
+        return
+    names = {(field.json_key or field.name): field.name for field in type_def.fields}
+    keys = {name: key for key, name in names.items()}
+    values = {names[key]: value for key, value in data.items() if key in names}
+    failed = [names.get(key, key) for key in (re.split(r"[.\[]", path, maxsplit=1)[0] for path in errors)]
+    for refused in refused_checks(type_def.checks, values, failed):
+        append_field_error(
+            errors,
+            keys.get(refused.field, refused.field),
+            ValidationError(validator=refused.validator, message=refused.message),
+        )
 
 
 def validate_type_errors(

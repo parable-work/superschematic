@@ -19,7 +19,7 @@ import {
 } from './index';
 import { checkRoute, currentAccess, currentCaller, errorHandler, honoPath, mountManualOperation, mountOperation, notFoundHandler, parseJsonBody, type WebhookVerifier } from './hono';
 import { createLogger } from './logger';
-import { InvalidValueError } from './orm';
+import { CheckViolationError, InvalidValueError } from './orm';
 
 const getOrder: OperationSpec = {
   name: 'getOrder',
@@ -292,8 +292,32 @@ describe('mountOperation', () => {
     expect((await app.request('/api/mapped')).status).toBe(422);
   });
 
-  test("an app's own error named InvalidValueError is a failure like any other (#1348)", async () => {
-    const own = Object.assign(new Error('ours'), { name: 'InvalidValueError' });
+  test('answers a row that breaks a @check in a hand-written operation as the check of a body does', async () => {
+    const message = 'It has to end after it starts.';
+    const refused = new CheckViolationError('Trip', { constraint: 'ck_trip_window', name: 'window', message, under: ['endsAt', 'startsAt'] }, new Error('refused'));
+    const app = build(a => {
+      const write: OperationSpec = { ...health, name: 'write', path: '/api/write' };
+      mountOperation(a, write, async () => {
+        throw refused;
+      });
+      mountOperation(a, { ...write, name: 'mapped', path: '/api/mapped' }, async () => {
+        throw refused;
+      }, { onError: () => new HttpProblem(422, 'ours') });
+      a.get('/raw', () => {
+        throw refused;
+      });
+    });
+    app.onError(errorHandler());
+    for (const path of ['/api/write', '/raw']) {
+      const res = await app.request(path);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: 'bad_request', errors: { endsAt: [{ validator: 'window', message }], startsAt: [{ validator: 'window', message }] } });
+    }
+    expect((await app.request('/api/mapped')).status).toBe(422);
+  });
+
+  test.each(['InvalidValueError', 'CheckViolationError'])("an app's own error named %s is a failure like any other (#1348)", async name => {
+    const own = Object.assign(new Error('ours'), { name });
     const app = build(a => {
       mountOperation(a, { ...health, name: 'write', path: '/api/write' }, async () => {
         throw own;

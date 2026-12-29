@@ -229,6 +229,59 @@ export interface CalendarSourceDef {
 export interface ChannelIdentitiesDef {
 }
 
+/**
+ * A condition over the fields of one value, all parts of which must hold:
+ * tests by the field's name, or a value the field must equal, and the groups
+ * allOf, anyOf and hasValue.
+ */
+export interface CheckCondition {
+  allOf?: CheckCondition[];
+  anyOf?: CheckCondition[];
+  hasValue?: CheckHas;
+  [key: string]: CheckTest | string | number | boolean | CheckCondition[] | CheckHas | undefined;
+}
+
+export interface CheckDef {
+  message: string;
+  name: string;
+  require: CheckCondition;
+  when?: CheckCondition;
+}
+
+/**
+ * Another field of the value, by its name.
+ */
+export interface CheckFieldRef {
+  field: string;
+}
+
+/**
+ * Which of several fields have a value, whatever it is: exactly one of them,
+ * or all or none. Each list that is set must hold.
+ */
+export interface CheckHas {
+  allOrNone?: string[];
+  exactlyOne?: string[];
+}
+
+/**
+ * What a test compares a field with: another field of the value, or a value.
+ */
+export type CheckOperand = CheckFieldRef | string | number | boolean;
+
+export interface CheckTest {
+  between?: CheckOperand[];
+  eq?: CheckOperand;
+  gt?: CheckOperand;
+  gte?: CheckOperand;
+  in?: (string | number | boolean)[];
+  isNull?: boolean;
+  lt?: CheckOperand;
+  lte?: CheckOperand;
+  ne?: CheckOperand;
+  notIn?: (string | number | boolean)[];
+}
+
 export interface ClassificationDef {
   field?: string;
   level?: string;
@@ -1521,6 +1574,7 @@ export interface TypeDef {
   bundles?: BundleRef[];
   calendarSources?: CalendarSourceDef[];
   channelIdentities?: ChannelIdentitiesDef;
+  checks?: CheckDef[];
   classification?: ClassificationDef;
   comment?: string;
   conversations?: ConversationsDef;

@@ -385,6 +385,7 @@ def _parse_type_definition(
         indexes=_parse_indexes(definition),
         env_vars=_as_bool(definition.get("x-envVars")),
         allow_unknown_fields=_as_bool(definition.get("x-allowUnknownFields")),
+        checks=[check for check in definition.get("x-checks") or [] if _is_object(check)],
     )
 
 

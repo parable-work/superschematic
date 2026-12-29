@@ -1,0 +1,538 @@
+{
+  "dialect": "postgres",
+  "enums": [
+    {
+      "name": "GrantScope",
+      "uses": [
+        {
+          "column": "scope",
+          "kind": "column",
+          "table": "grant",
+          "target": "Grant.scope"
+        }
+      ],
+      "values": [
+        "personal",
+        "workspace"
+      ]
+    }
+  ],
+  "extensions": [
+    "citext",
+    "pgcrypto"
+  ],
+  "service": "fixture-checks-db",
+  "tables": [
+    {
+      "checks": [
+        {
+          "column": "budget",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_grant_budget"
+        },
+        {
+          "column": "close_reason",
+          "maxLength": 200,
+          "name": "ck_grant_close_reason"
+        },
+        {
+          "column": "closed_by_email",
+          "maxLength": 255,
+          "name": "ck_grant_closed_by_email"
+        },
+        {
+          "column": "",
+          "name": "ck_grant_closing",
+          "row": {
+            "columns": {
+              "close_reason": {
+                "kind": "text",
+                "nullable": true
+              },
+              "closed_at": {
+                "kind": "time",
+                "nullable": true
+              },
+              "closed_by_email": {
+                "ignoresCase": true,
+                "kind": "text",
+                "nullable": true
+              }
+            },
+            "name": "closing",
+            "require": {
+              "hasValue": {
+                "allOrNone": [
+                  "closed_at",
+                  "close_reason",
+                  "closed_by_email"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "column": "",
+          "name": "ck_grant_days",
+          "row": {
+            "columns": {
+              "valid_from": {
+                "kind": "day",
+                "nullable": true
+              },
+              "valid_till": {
+                "kind": "day",
+                "nullable": true
+              }
+            },
+            "name": "days",
+            "require": {
+              "valid_till": {
+                "gte": {
+                  "field": "valid_from"
+                }
+              }
+            },
+            "when": {
+              "valid_from": {
+                "isNull": false
+              },
+              "valid_till": {
+                "isNull": false
+              }
+            }
+          }
+        },
+        {
+          "column": "",
+          "name": "ck_grant_personal",
+          "row": {
+            "columns": {
+              "member_id": {
+                "kind": "id",
+                "nullable": true
+              },
+              "scope": {
+                "kind": "text"
+              }
+            },
+            "name": "personal",
+            "require": {
+              "member_id": {
+                "isNull": false
+              }
+            },
+            "when": {
+              "scope": {
+                "eq": "personal"
+              }
+            }
+          }
+        },
+        {
+          "column": "",
+          "name": "ck_grant_proof",
+          "row": {
+            "columns": {
+              "created_for": {
+                "kind": "time"
+              },
+              "extra": {
+                "kind": "json",
+                "nullable": true
+              },
+              "tags": {
+                "kind": "presence",
+                "nullable": true
+              },
+              "token": {
+                "kind": "presence",
+                "nullable": true
+              }
+            },
+            "name": "proof",
+            "require": {
+              "hasValue": {
+                "exactlyOne": [
+                  "token",
+                  "extra",
+                  "tags"
+                ]
+              }
+            },
+            "when": {
+              "created_for": {
+                "gte": "2026-01-01T00:00:00.000Z"
+              }
+            }
+          }
+        },
+        {
+          "column": "scope",
+          "in": [
+            "personal",
+            "workspace"
+          ],
+          "name": "ck_grant_scope"
+        },
+        {
+          "column": "",
+          "name": "ck_grant_seat_count",
+          "row": {
+            "columns": {
+              "seats": {
+                "kind": "whole",
+                "nullable": true
+              }
+            },
+            "name": "seat_count",
+            "require": {
+              "anyOf": [
+                {
+                  "seats": {
+                    "isNull": true
+                  }
+                },
+                {
+                  "seats": {
+                    "between": [
+                      1,
+                      500
+                    ],
+                    "notIn": [
+                      13
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "column": "seats",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_grant_seats"
+        },
+        {
+          "column": "",
+          "name": "ck_grant_second_person",
+          "row": {
+            "columns": {
+              "approver_id": {
+                "kind": "id",
+                "nullable": true
+              },
+              "requester_id": {
+                "kind": "id"
+              }
+            },
+            "name": "second_person",
+            "require": {
+              "approver_id": {
+                "ne": {
+                  "field": "requester_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "column": "",
+          "name": "ck_grant_shared",
+          "row": {
+            "columns": {
+              "member_id": {
+                "kind": "id",
+                "nullable": true
+              },
+              "scope": {
+                "kind": "text"
+              }
+            },
+            "name": "shared",
+            "require": {
+              "member_id": {
+                "isNull": true
+              }
+            },
+            "when": {
+              "scope": {
+                "ne": "personal"
+              }
+            }
+          }
+        },
+        {
+          "column": "spent",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_grant_spent"
+        },
+        {
+          "column": "",
+          "name": "ck_grant_window",
+          "row": {
+            "columns": {
+              "ends_at": {
+                "kind": "time",
+                "nullable": true
+              },
+              "starts_at": {
+                "kind": "time",
+                "nullable": true
+              }
+            },
+            "name": "window",
+            "require": {
+              "ends_at": {
+                "gt": {
+                  "field": "starts_at"
+                }
+              }
+            },
+            "when": {
+              "ends_at": {
+                "isNull": false
+              },
+              "starts_at": {
+                "isNull": false
+              }
+            }
+          }
+        },
+        {
+          "column": "",
+          "name": "ck_grant_within_budget",
+          "row": {
+            "columns": {
+              "budget": {
+                "kind": "whole",
+                "nullable": true
+              },
+              "spent": {
+                "kind": "whole",
+                "nullable": true
+              }
+            },
+            "name": "within_budget",
+            "require": {
+              "spent": {
+                "lte": {
+                  "field": "budget"
+                }
+              }
+            },
+            "when": {
+              "budget": {
+                "isNull": false
+              },
+              "spent": {
+                "isNull": false
+              }
+            }
+          }
+        }
+      ],
+      "columns": [
+        {
+          "name": "starts_at",
+          "nullable": true,
+          "origin": "Grant.startsAt",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "ends_at",
+          "nullable": true,
+          "origin": "Grant.endsAt",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Grant.id",
+          "type": "UUID"
+        },
+        {
+          "default": "'personal'",
+          "name": "scope",
+          "origin": "Grant.scope",
+          "type": "TEXT"
+        },
+        {
+          "name": "requester_id",
+          "origin": "Grant.requester",
+          "type": "UUID"
+        },
+        {
+          "name": "approver_id",
+          "nullable": true,
+          "origin": "Grant.approver",
+          "type": "UUID"
+        },
+        {
+          "name": "member_id",
+          "nullable": true,
+          "origin": "Grant.member",
+          "type": "UUID"
+        },
+        {
+          "name": "closed_at",
+          "nullable": true,
+          "origin": "Grant.closedAt",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "close_reason",
+          "nullable": true,
+          "origin": "Grant.closeReason",
+          "type": "TEXT"
+        },
+        {
+          "name": "closed_by_email",
+          "nullable": true,
+          "origin": "Grant.closedByEmail",
+          "type": "CITEXT"
+        },
+        {
+          "name": "valid_from",
+          "nullable": true,
+          "origin": "Grant.validFrom",
+          "type": "DATE"
+        },
+        {
+          "name": "valid_till",
+          "nullable": true,
+          "origin": "Grant.validTill",
+          "type": "DATE"
+        },
+        {
+          "name": "spent",
+          "nullable": true,
+          "origin": "Grant.spent",
+          "type": "BIGINT"
+        },
+        {
+          "name": "budget",
+          "nullable": true,
+          "origin": "Grant.budget",
+          "type": "BIGINT"
+        },
+        {
+          "name": "seats",
+          "nullable": true,
+          "origin": "Grant.seats",
+          "type": "BIGINT"
+        },
+        {
+          "name": "created_for",
+          "origin": "Grant.createdFor",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "token",
+          "nullable": true,
+          "origin": "Grant.token",
+          "type": "TEXT"
+        },
+        {
+          "name": "extra",
+          "nullable": true,
+          "origin": "Grant.extra",
+          "type": "JSONB"
+        },
+        {
+          "name": "tags",
+          "nullable": true,
+          "origin": "Grant.tags",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "note",
+          "nullable": true,
+          "origin": "Grant.note",
+          "type": "JSONB"
+        }
+      ],
+      "comment": "Access someone asked for. Its checks read one kind of field each.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "approver_id"
+          ],
+          "name": "fk_grant_approver_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "member"
+        },
+        {
+          "columns": [
+            "member_id"
+          ],
+          "name": "fk_grant_member_id",
+          "onDelete": "SET NULL",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "member"
+        },
+        {
+          "columns": [
+            "requester_id"
+          ],
+          "name": "fk_grant_requester_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "member"
+        }
+      ],
+      "kind": "entity",
+      "name": "grant",
+      "origin": "Grant",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "grant_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_member_email"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Member.id",
+          "type": "UUID"
+        },
+        {
+          "name": "email",
+          "origin": "Member.email",
+          "type": "CITEXT"
+        }
+      ],
+      "comment": "Someone who asks for access or approves it.",
+      "kind": "entity",
+      "name": "member",
+      "origin": "Member",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "member_pkey"
+      }
+    }
+  ],
+  "version": 1
+}

@@ -241,6 +241,22 @@ type TypeInfo struct {
 	// gives no @default, in field order: what the method
 	// go.required_keys_method names returns. Nil when the key is empty.
 	RequiredKeys []string
+
+	// Checks are the type's @check declarations, each a Go literal of its
+	// JSON, and CheckedFields the fields they read. Validate judges the
+	// value by them last.
+	Checks        []string
+	CheckedFields []CheckedField
+}
+
+// CheckedField is a field a @check reads, as checkedValue returns it: Go
+// expressions over t, the type's receiver, for whether the field is there,
+// for whether it is an explicit null, and for its value.
+type CheckedField struct {
+	Name    string
+	Present string // Empty for a field that always is.
+	Null    string // Empty for a field that holds no explicit null.
+	Value   string
 }
 
 // HasVariantFields reports whether any field on t has a variant union type
@@ -429,7 +445,11 @@ type ModuleOutput struct {
 	CompositeDefaults        []CompositeDefaultInfo
 	HasInputFieldWrappers    bool
 	// HasRequiredNull declares the RequiredNull type (D130).
-	HasRequiredNull          bool
+	HasRequiredNull bool
+
+	// HasChecks is set when a type has a @check: types.go then imports the
+	// IR module, which judges it.
+	HasChecks                bool
 	HasVersionedTypes        bool
 	HasShapeDispatchedUnions bool
 	HasInt64ScalarParsers    bool
@@ -673,6 +693,13 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if err := annotateVariantFields(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
 	}
+	if err := setChecks(output.Types[:len(objectTypes)], objectTypes, output.Types); err != nil {
+		return nil, err
+	}
+	if err := setChecks(output.Types[len(objectTypes):], inputTypes, output.Types); err != nil {
+		return nil, err
+	}
+	output.HasChecks = codegen.HasChecks(objectTypes) || codegen.HasChecks(inputTypes)
 	if opts.Naming.Go.WritesLimitConstants() {
 		setLimitConsts(output.Types[:len(objectTypes)], objectTypes)
 		setLimitConsts(output.Types[len(objectTypes):], inputTypes)

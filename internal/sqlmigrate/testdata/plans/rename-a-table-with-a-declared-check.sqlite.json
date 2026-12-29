@@ -1,0 +1,60 @@
+{
+  "dialect": "sqlite",
+  "from": "cbf77075a93055053b700d9a1dc861587b700b241887055160a3e5c2d75dcb7f",
+  "hash": "0c34595af8b079ffd7868755a48216c03a974a92c6715dc959624496eb47ffb7",
+  "renames": [
+    "order_line=item"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/item",
+          "reason": "Table order_line is renamed to item: servers built from the previous version still use the old name.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" RENAME TO \"item\""
+      ],
+      "subject": "table/item",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/item",
+          "reason": "Copying item holds the database's write lock for time that grows with the table.",
+          "subject": "table/item"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/item",
+          "reason": "SQLite's ALTER TABLE cannot name the @check no_more_than_sent ck_item_no_more_than_sent, so the step rebuilds item: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 2,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_item\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"returned\" INTEGER NOT NULL CHECK (\"returned\" \u003e= -9007199254740991 AND \"returned\" \u003c= 9007199254740991),\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  CONSTRAINT \"ck_item_no_more_than_sent\" CHECK (\"returned\" \u003c= \"quantity\")\n)",
+        "INSERT INTO \"_new_item\" (\"id\", \"sku\", \"quantity\", \"returned\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"returned\", \"order_id\"\nFROM \"item\"",
+        "DROP TABLE \"item\"",
+        "ALTER TABLE \"_new_item\" RENAME TO \"item\""
+      ],
+      "subject": "table/item",
+      "transactional": true
+    }
+  ],
+  "to": "6db8758121fb0efe434ed7562ff6b77c8f02007f550a1f1f25bbe61693632de6",
+  "toModel": null,
+  "version": 1
+}

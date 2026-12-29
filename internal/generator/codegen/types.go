@@ -325,6 +325,12 @@ type TypeInfo struct {
 	// Optimistic marks DB table types that get the _version column and its
 	// fenced writes without history (@optimistic).
 	Optimistic bool
+
+	// Checks are the type's @check declarations, those of the classes it
+	// extends and is a view of among them, and CheckReads the fields they
+	// read. The generated validator judges a value by them last.
+	Checks     []*ir.CheckDef
+	CheckReads []CheckRead
 }
 
 // Doc returns the documentation text for the type.

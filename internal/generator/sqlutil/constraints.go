@@ -224,6 +224,9 @@ type Check struct {
 	// Variant holds a variant field's JSON column to the member its sibling
 	// column names (D149); its predicate differs by dialect.
 	Variant *VariantCheck
+	// Row holds a row to a @check declaration, across its columns, and
+	// Column is then empty.
+	Row *RowCheck
 }
 
 // ColumnCheck returns the check of field's column, named column and of
@@ -622,6 +625,9 @@ func (c Check) Expression(quote func(string) string) string {
 	if c.Variant != nil {
 		return c.Variant.expression(postgresVariant, c.Column, quote)
 	}
+	if c.Row != nil {
+		return c.Row.expression(postgresRowCheck, quote)
+	}
 	col := quote(c.Column)
 	if len(c.In) > 0 {
 		values := make([]string, len(c.In))
@@ -671,6 +677,9 @@ func (c Check) Expression(quote func(string) string) string {
 func (c Check) SQLiteExpression(quote func(string) string) string {
 	if c.Variant != nil {
 		return c.Variant.expression(sqliteVariant, c.Column, quote)
+	}
+	if c.Row != nil {
+		return c.Row.expression(sqliteRowCheck, quote)
 	}
 	col := quote(c.Column)
 	if len(c.In) > 0 {

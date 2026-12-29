@@ -2,7 +2,7 @@
   "dialect": "postgres",
   "expanded": "2ec03c29e4ff8eccdadccb361828aadbd3aa6f63c8f762833e47f91500d6a48c",
   "from": "6a55b62997634ea7f10d41457fe4fddb4392e3563d730b2e2bc15c918fc3c46e",
-  "hash": "8b279cde02c18e159ba6de040ddcccaf99ac10672a7a10c84e0aa33b95701ce9",
+  "hash": "efd45652397c260267d680f3a4f0de099e2b38aab83820caf1855c627d1da4bf",
   "service": "shop-db",
   "steps": [
     {
@@ -10,8 +10,7 @@
       "op": "replaceCheck",
       "phase": "expand",
       "statements": [
-        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_status",
-        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped', 'cancelled')) NOT VALID"
+        "ALTER TABLE \"order\" DROP CONSTRAINT ck_order_status, ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped', 'cancelled')) NOT VALID"
       ],
       "subject": "table/order/constraint/ck_order_status",
       "transactional": true

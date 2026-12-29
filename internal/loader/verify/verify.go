@@ -399,6 +399,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkQueues(schema, r)
 	checkEnqueueOnChange(schema, in, r)
 	checkNotifyChanges(schema, r)
+	checkChecks(schema, in, r)
 	checkStateMachines(schema, in, r)
 	checkFences(schema, in, r)
 	checkAccess(schema, in, r)

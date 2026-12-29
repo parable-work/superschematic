@@ -191,6 +191,7 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 	if err := ValidateTypeDisplay(td.Display); err != nil {
 		errs = append(errs, fmt.Errorf("type %s: %w", td.Name, err))
 	}
+	errs = append(errs, s.validateChecks(td)...)
 	errs = append(errs, s.validateStateMachines(td)...)
 	errs = append(errs, s.validateFences(td)...)
 	errs = append(errs, validateAudience(td)...)

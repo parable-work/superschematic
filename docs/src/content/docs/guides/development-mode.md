@@ -101,6 +101,9 @@ or its only type. A document may also be the type itself, with `name`,
 - A type that declares `@searchable`, `@references` or `@attachments` is
   refused at define, since each keeps tables of its own beside the rows.
   Add the decorator when you publish to runtime mode.
+- A type that declares
+  [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields)
+  is refused at define, in runtime mode too: neither holds a row to one yet.
 - The field marked `key` is the row's key. With none, the key is `id`, a
   UUID the host makes.
 - A field with `relation` holds its target's key under `<field>Id`

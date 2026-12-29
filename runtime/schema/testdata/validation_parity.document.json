@@ -75,6 +75,115 @@
       "type": "object",
       "x-kind": "type"
     },
+    "CheckMatrix": {
+      "properties": {
+        "approver": {
+          "$ref": "#/definitions/scalars/Identity_UUID"
+        },
+        "endsAt": {
+          "$ref": "#/definitions/scalars/Temporal_DateTime"
+        },
+        "reason": {
+          "$ref": "#/definitions/string",
+          "x-validateMaxLength": 8
+        },
+        "requester": {
+          "$ref": "#/definitions/scalars/Identity_UUID"
+        },
+        "seats": {
+          "$ref": "#/definitions/scalars/Generic_Int64"
+        },
+        "startsAt": {
+          "$ref": "#/definitions/scalars/Temporal_DateTime"
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/definitions/string"
+          },
+          "type": "array",
+          "x-validateMaxLength": 4
+        }
+      },
+      "required": [
+        "requester"
+      ],
+      "type": "object",
+      "x-checks": [
+        {
+          "kinds": {
+            "endsAt": "time",
+            "startsAt": "time"
+          },
+          "message": "It has to end after it starts.",
+          "name": "window",
+          "require": {
+            "endsAt": {
+              "gt": {
+                "field": "startsAt"
+              }
+            }
+          },
+          "when": {
+            "endsAt": {
+              "isNull": false
+            },
+            "startsAt": {
+              "isNull": false
+            }
+          }
+        },
+        {
+          "kinds": {
+            "endsAt": "time",
+            "reason": "text"
+          },
+          "message": "Say when it ends, and why.",
+          "name": "closing",
+          "require": {
+            "hasValue": {
+              "allOrNone": [
+                "endsAt",
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "kinds": {
+            "approver": "id",
+            "requester": "id"
+          },
+          "message": "Nobody approves their own access.",
+          "name": "second_person",
+          "require": {
+            "approver": {
+              "ne": {
+                "field": "requester"
+              }
+            }
+          }
+        },
+        {
+          "kinds": {
+            "seats": "whole",
+            "tags": "presence"
+          },
+          "message": "Tag a large one.",
+          "name": "large",
+          "require": {
+            "tags": {
+              "isNull": false
+            }
+          },
+          "when": {
+            "seats": {
+              "gte": 10
+            }
+          }
+        }
+      ],
+      "x-kind": "type"
+    },
     "Contact_Email": {
       "description": "An email address",
       "maxLength": 255,
@@ -489,13 +598,15 @@
       "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
       "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
       "type": "string",
-      "x-example": "YQJpYwUwvbaLOwTUr4thA",
       "x-hasCustomParse": true,
       "x-scalar": "Identity_UUID",
       "x-typeMapping": {
         "go": "IdentityUUID",
         "json_schema": "string",
-        "sql": "UUID"
+        "python": "uuid.UUID",
+        "rust": "uuid::Uuid",
+        "sql": "UUID",
+        "typescript": "string"
       }
     },
     "JsonMatrix": {

@@ -1,5 +1,6 @@
 import type {
   ArgumentDef,
+  CheckDef,
   DefinitionKind,
   EnumDef,
   FieldDef,
@@ -423,6 +424,7 @@ function parseTypeDefinition(
     indexes: parseIndexes(definition),
     envVars: asBoolean(definition["x-envVars"]),
     ...(asBoolean(definition["x-allowUnknownFields"]) ? { allowUnknownFields: true } : {}),
+    ...(Array.isArray(definition["x-checks"]) ? { checks: definition["x-checks"] as CheckDef[] } : {}),
   };
 }
 

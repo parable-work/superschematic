@@ -156,7 +156,37 @@ func (v *Validator) validateTypeDef(td *ir.TypeDef, data map[string]any) Validat
 	for _, field := range td.Fields {
 		v.validateField(td, field, data, errs)
 	}
+	validateChecks(td, data, errs)
 	return errs
+}
+
+// validateChecks judges data by the type's @check declarations, once each
+// field they read holds by itself. A check names the fields, and data and
+// errs have their keys.
+func validateChecks(td *ir.TypeDef, data map[string]any, errs ValidationErrors) {
+	if len(td.Checks) == 0 {
+		return
+	}
+	keys := map[string]string{}
+	for _, field := range td.Fields {
+		if key := fieldKey(field); key != field.Name {
+			keys[field.Name] = key
+		}
+	}
+	checks := ir.Checks(td.Checks)
+	if len(keys) > 0 {
+		checks = make(ir.Checks, len(td.Checks))
+		for i, check := range td.Checks {
+			checks[i] = check.Rename(keys)
+		}
+	}
+	values := func(key string) (any, bool) {
+		value, there := data[key]
+		return value, there
+	}
+	for _, refused := range checks.Refused(values, errs) {
+		errs.AddFieldError(refused.Field, refused.Validator, refused.Message)
+	}
 }
 
 // validateField validates a single field, dispatching to array or single-value logic.

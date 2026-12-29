@@ -408,6 +408,57 @@ compares for equality, then its sort's column, then the key: the index
 holds the page's rows in its order, from the cursor's on.
 `idx_order_customer_placed_at` serves a shopper's orders by `placedAt`.
 
+## Rows held to a rule
+
+A [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields)
+on a table's class is a `CHECK` constraint of the table, so the database
+holds a row to it whoever writes it:
+
+```sql
+CONSTRAINT ck_grant_second_person CHECK (approver_id IS DISTINCT FROM requester_id)
+```
+
+The constraint is named `ck_<table>_<name>`, cut to the 63 bytes Postgres
+keeps. The check of a column is named `ck_<table>_<column>` the same way. A
+`@check` whose name is that of another one or of a column, after the cut too,
+fails the build, since a refusal names the constraint alone.
+Its predicate is written so that a null never makes it unknown, which a
+`CHECK` would let pass. A to-one relation is compared by the key it holds. A
+time is compared by its millisecond, as the validators compare it.
+
+An update that changes one of a check's fields is judged by the database,
+which alone knows the others. The server answers its refusal as the validator
+does: 400, with the check's sentence under the fields it requires something
+of. That holds for the generated routes of a
+[table operation](/superschematic/guides/api-routes/#refusals) and for an
+operation the implementation writes, when it returns or throws what the
+repository gave it. A table operation's delete, which on a table with
+`deletedAt` is an update, has no body, so it is 409 with the sentence.
+
+Code that wants to know which check a row broke asks the repository's error:
+Go's `orm.CheckViolation(err)`, TypeScript's `CheckViolationError` and Rust's
+`Error::CheckViolation` name the check, its sentence and its fields.
+
+A migration plan adds the constraint of a new check in its contract phase,
+after the servers that know it are deployed, and names it as a hazard,
+`data-dependent`. On Postgres the step first looks for a row that breaks the
+check, and stops there. Repair those rows first, or let the check count from a
+day on:
+
+```ts
+when: { createdAt: { gte: "2026-12-25T00:00:00Z" } }
+```
+
+While a check changes, the servers of two versions write. Until the contract
+phase the database takes what the check of either version takes. A check that
+is dropped goes in the expand phase, and a change of the `message` alone
+changes no table. The history of a `@versioned` table keeps none of them, since
+an old version of a row may break a newer check.
+
+A database with the sqlite dialect refuses a check that compares decimals,
+because SQLite keeps fifteen digits of one and would answer otherwise than
+the validators. Hold an amount as a whole number of its smallest unit there.
+
 ## Vectors
 
 An `Embedding.Vector` with `dimensions` is a pgvector `vector(n)` column,

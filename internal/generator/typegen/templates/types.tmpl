@@ -39,6 +39,10 @@ import (
 {{- range .TypeImports}}
 	{{.Alias}} "{{.Path}}"
 {{- end}}
+{{- if .HasChecks}}
+
+	ir "{{.Naming.SchemaIRGoModule}}"
+{{- end}}
 )
 {{- end}}
 
@@ -2552,9 +2556,50 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 	{{end}}
 {{- template "reportJSONObjects" .}}
 {{- template "reportDurations" .}}
+{{- if .Checks}}
+
+	for _, refused := range checksOf{{.Name}}().Refused(t.checkedValue, errors) {
+		errors.AddFieldError(refused.Field, refused.Validator, refused.Message)
+	}
+{{- end}}
 
 	return errors
 }
+{{- if .Checks}}
+
+// checksOf{{.Name}} are what must be true of one {{.Name}}, across its
+// fields (@check).
+var checksOf{{.Name}} = sync.OnceValue(func() ir.Checks {
+	return ir.MustChecks(
+{{- range .Checks}}
+		{{.}},
+{{- end}}
+	)
+})
+
+// checkedValue returns the value of a field the checks of {{.Name}} read,
+// and whether the field is there.
+func (t *{{.Name}}) checkedValue(field string) (any, bool) {
+	switch field {
+{{- range .CheckedFields}}
+	case "{{.Name}}":
+{{- if .Null}}
+		if {{.Null}} {
+			return nil, true
+		}
+{{- end}}
+{{- if .Present}}
+		if {{.Present}} {
+			return {{.Value}}, true
+		}
+{{- else}}
+		return {{.Value}}, true
+{{- end}}
+{{- end}}
+	}
+	return nil, false
+}
+{{- end}}
 
 {{if .WriteNullLists -}}
 // MarshalJSON marshals {{.Name}} to JSON. A nil {{range $i, $f := .WriteNullLists}}{{if $i}}, {{end}}{{$f.GoName}}{{end}} is written as

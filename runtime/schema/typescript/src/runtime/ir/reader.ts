@@ -1,5 +1,6 @@
 import type {
   ArgumentDef,
+  CheckDef,
   EnumDef,
   FieldDef,
   FileUploadConfig,
@@ -237,6 +238,7 @@ function parseIRType(name: string, raw: unknown, path: string): TypeDef {
     indexes: parseIRIndexes(definition.indexes),
     envVars: asBoolean(definition.envVars),
     ...(asBoolean(definition.allowUnknownFields) ? { allowUnknownFields: true } : {}),
+    ...(Array.isArray(definition.checks) ? { checks: definition.checks as CheckDef[] } : {}),
   };
 }
 

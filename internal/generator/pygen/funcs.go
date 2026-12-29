@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
+	schemaruntime "github.com/parable-work/superschematic/runtime/schema"
 )
 
 // customTemplateFuncs returns the pygen-specific template helpers. The enum
@@ -21,6 +22,8 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 	holdsModels := buildModelFieldLookup(output)
 	return template.FuncMap{
 		"snakeCase":             codegen.ToSnakeCase,
+		"typeChecks":            typeChecks,
+		"checksSource":          func() string { return schemaruntime.ChecksPython },
 		"pythonBehaviorField":   pythonBehaviorField,
 		"pythonBehaviorType":    pythonBehaviorType,
 		"pythonBehaviorDefault": pythonBehaviorDefault,
@@ -170,6 +173,25 @@ func pythonExample(scalar codegen.ScalarInfo) string {
 		}
 	}
 	return `"` + pythonString(scalar.Example) + `"`
+}
+
+// typeChecks returns the type's @check declarations as Python literals,
+// each field by the key validate_all reports it under.
+func typeChecks(t codegen.TypeInfo) ([]string, error) {
+	names := codegen.CheckNames(t.CheckReads, func(field codegen.FieldInfo) string { return codegen.ToSnakeCase(field.Name) })
+	var checks []string
+	for _, check := range t.Checks {
+		declaration, err := codegen.CheckJSON(check, names, true)
+		if err != nil {
+			return nil, err
+		}
+		literal, err := pythonJSONLiteral(declaration)
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, literal)
+	}
+	return checks, nil
 }
 
 // pythonJSONLiteral writes JSON text as the Python literal of its value,

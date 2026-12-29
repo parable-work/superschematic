@@ -350,6 +350,13 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 		// advance its counter by one (D119), naming <table>_<column>_fence,
 		// and a @stateMachine guard refuses a transition its machine does
 		// not list (D118), naming <table>_<column>_transition_guard.
+{{- if .Deps.Checks }} The
+		// constraint of a @check refuses a row that breaks it, which
+		// RespondAppError answers.
+		if _, broken := orm.CheckViolation(err); broken {
+			return err
+		}
+{{- end }}
 		if field, known := rows.Fences[refused.ConstraintName]; known {
 			return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
 		}
@@ -403,6 +410,12 @@ func tableDeleteError(err error, rows tableRows) error {
 		case "23503":
 			return ConflictError(rows.Type+" is still referenced", err).WithCode("conflict")
 		case "23514":
+			{{- if .Deps.Checks }}
+			// A delete that keeps the row, by its deletedAt, writes it.
+			if rule, broken := orm.CheckViolation(err); broken {
+				return ConflictError(rule.Message, err).WithCode("conflict")
+			}
+			{{- end }}
 			if field, known := rows.Fences[refused.ConstraintName]; known {
 				return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
 			}

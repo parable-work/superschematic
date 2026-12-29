@@ -27,7 +27,7 @@ import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDis
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { FORMULAS_CALLER, type FormulaRunner, type FormulaSettling } from './rules-formulas.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type ExecuteOptions, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type ExecuteOptions, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions, type RulesStore } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -40,6 +40,7 @@ import { SecretValue, revealed } from './secret.js';
 import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
+import { CHECK_VIOLATION, databaseError } from './database-error.js';
 import { SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
 import { BehaviorSignalCollector, reportBehaviorSignals, type BehaviorSignal, type BehaviorSignalHook } from './behavior-signal.js';
 import { BehaviorWakeCollector, reportBehaviorWakes, type BehaviorWake, type BehaviorWakeHook } from './behavior-wake.js';
@@ -605,6 +606,8 @@ export interface TableDefinition {
   readonly history?: TableHistoryDefinition;
   /** The table's @fenced fields, in the order declared (D119); absent for a table with none. */
   readonly fences?: readonly FenceDefinition[];
+  /** The @check declarations the database holds the table's rows to, in the order declared; absent for a table with none. */
+  readonly checks?: readonly CheckDefinition[];
   /** What mergeInto runs, for a table that implements Mergeable (D147); absent for any other. */
   readonly merge?: MergeDefinition;
   /** The search column, qualified, of a table with search fields, or of a view's source with them (D99). */
@@ -917,6 +920,18 @@ export interface FenceDefinition {
   readonly bump: string;
   /** The constraint name the fence's database trigger raises (<table>_<column>_fence). */
   readonly constraint?: string;
+}
+
+/** A @check of a table's type, as a route answers the database's refusal of a row it does not allow. */
+export interface CheckDefinition {
+  /** The constraint that holds a row to it (ck_<table>_<name>). */
+  readonly constraint: string;
+  /** Its name, which an error gives as its validator. */
+  readonly name: string;
+  /** What a refusal says. */
+  readonly message: string;
+  /** The members of a body the error stands under. */
+  readonly under: readonly string[];
 }
 
 /**
@@ -1304,6 +1319,49 @@ export class InvalidValueError extends Error {
     super(`orm: ${table}.${field}: ${reasons.join('; ')}`);
     this.name = 'InvalidValueError';
   }
+}
+
+/**
+ * A write of a row that breaks a @check of its table, which the database
+ * refused. It names the check as the validators of the same values do, by
+ * its name, its sentence and the fields it requires something of. A route
+ * answers it as it answers the body's own check. The cause is the
+ * database's error.
+ */
+export class CheckViolationError extends Error {
+  /** The SQLSTATE of a refused CHECK, on SQLite too. */
+  readonly code = CHECK_VIOLATION;
+  readonly constraint: string;
+  readonly check: string;
+  readonly fields: readonly string[];
+  constructor(
+    readonly table: string,
+    check: CheckDefinition,
+    cause: unknown
+  ) {
+    super(check.message, { cause });
+    this.name = 'CheckViolationError';
+    this.constraint = check.constraint;
+    this.check = check.name;
+    this.fields = check.under;
+  }
+}
+
+/** Each ORM's @checks by the constraint that holds a row to one, with the table's name. */
+const checksOfOrms = new WeakMap<OrmDefinition, ReadonlyMap<string, { readonly table: string; readonly check: CheckDefinition }>>();
+
+/** error as the repositories throw it: a CheckViolationError when the database refused a row that breaks a @check of a table of orm, and error itself for any other. */
+function refusedWrite(orm: OrmDefinition | undefined, error: unknown): unknown {
+  if (orm === undefined) return error;
+  let checks = checksOfOrms.get(orm);
+  if (checks === undefined) {
+    checks = new Map(Object.values(orm.tables).flatMap(table => (table.checks ?? []).map(check => [check.constraint, { table: table.name, check }] as const)));
+    checksOfOrms.set(orm, checks);
+  }
+  if (checks.size === 0 || error instanceof CheckViolationError) return error;
+  const failed = databaseError(error);
+  const broken = failed?.code === CHECK_VIOLATION && failed.constraint !== undefined ? checks.get(failed.constraint) : undefined;
+  return broken ? new CheckViolationError(broken.table, broken.check, error) : error;
 }
 
 /**
@@ -2679,6 +2737,8 @@ export interface OrmRuntime {
 interface Runner {
   readonly queryable: OrmQueryable;
   readonly inTransaction: boolean;
+  /** The ORM whose @checks a refused write is named by (CheckViolationError). */
+  readonly orm?: OrmDefinition;
   /** The pg types each statement reads with on Postgres; none on SQLite (OrmRuntime). */
   readonly types?: unknown;
   /** The pool a write that takes more than one statement opens a transaction on, outside one (D89). */
@@ -2709,8 +2769,12 @@ interface WakeReport {
 type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'formulas' | 'wake' | 'wakes' | 'signalHook' | 'signals'>;
 
 async function run(runner: Runner, text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> {
-  const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
-  return { rows: result.rows as Record<string, unknown>[], rowCount: result.rowCount ?? 0 };
+  try {
+    const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
+    return { rows: result.rows as Record<string, unknown>[], rowCount: result.rowCount ?? 0 };
+  } catch (error) {
+    throw refusedWrite(runner.orm, error);
+  }
 }
 
 /**
@@ -2726,7 +2790,11 @@ async function runUnit(runner: Runner, statements: readonly OrmStatement[]): Pro
     for (const statement of statements) out.push(await run(runner, statement.text, [...statement.values]));
     return out;
   }
-  return sqlite.batch(statements);
+  try {
+    return await sqlite.batch(statements);
+  } catch (error) {
+    throw refusedWrite(runner.orm, error);
+  }
 }
 
 type Values = Record<string, unknown>;
@@ -3795,6 +3863,7 @@ class TableRepository implements PlainRepository<Values> {
         const txRunner: Runner = {
           queryable: client,
           inTransaction: true,
+          orm: this.orm,
           types: this.runner.types,
           sqlite: this.runner.sqlite,
           permissionsLookup: this.runner.permissionsLookup,
@@ -7191,10 +7260,22 @@ class TableRepository implements PlainRepository<Values> {
     for (const def of Object.values(this.orm.tables)) {
       if (def.tenantScoped) tenantTables.add(columnKey(def.table));
     }
-    const wrapTenant = (base: ReturnType<typeof sqliteRulesStore>) =>
+    // What the core writes is refused by the same checks as a repository's
+    // own statement.
+    const named = (store: RulesStore): RulesStore => ({
+      ...store,
+      apply: async statements => {
+        try {
+          return await store.apply(statements);
+        } catch (error) {
+          throw refusedWrite(this.orm, error);
+        }
+      },
+    });
+    const wrapTenant = (base: RulesStore) =>
       tenantTables.size === 0
-        ? base
-        : tenantRulesStore(base, tenantTables, () => {
+        ? named(base)
+        : tenantRulesStore(named(base), tenantTables, () => {
             const scope = effectiveTenantOf(this.boundTenant, this.systemBypass);
             return { tenantId: scope.tenant?.tenantId, bypass: scope.bypass };
           });
@@ -8281,7 +8362,7 @@ function declaredQueries(
       return inTransaction(
         runner.pool,
         'BEGIN',
-        client => run({ queryable: client, inTransaction: true, types: runner.types, sqlite: runner.sqlite }, text, values),
+        client => run({ queryable: client, inTransaction: true, orm: runner.orm, types: runner.types, sqlite: runner.sqlite }, text, values),
         local
       );
     }
@@ -8325,13 +8406,16 @@ function queryOf(orm: OrmDefinition, runner: Runner, acting: Acting, keys: Field
   return async <Row>(text: string | OrmQueryConfig, values?: readonly unknown[], options?: OrmQueryOptions): Promise<OrmQueryResult<Row>> => {
     const config = typeof text === 'string' ? { text, values: [...(values ?? [])] } : { ...text, values: [...(text.values ?? values ?? [])] };
     const decode = options?.decode;
+    const refused = (error: unknown): never => {
+      throw refusedWrite(orm, error);
+    };
     if (decode === undefined) {
-      const result = await runner.queryable.query(config);
+      const result = await runner.queryable.query(config).catch(refused);
       return { rows: result.rows as Row[], rowCount: result.rowCount };
     }
     // The rows read as a repository reads them, with its types.
     const types = config.types ?? runner.types;
-    const result = await runner.queryable.query(types === undefined ? config : { ...config, types });
+    const result = await runner.queryable.query(types === undefined ? config : { ...config, types }).catch(refused);
     const read: (row: Record<string, unknown>) => unknown | Promise<unknown> = Array.isArray(decode)
       ? row => decodeRow(row, decode as readonly RowField[])
       : row => new TableRepository(orm, decode as TableDefinition, runner, acting, keys).read(row);
@@ -8372,7 +8456,7 @@ function txOf<R>(
   boundTenant: TenantContext | undefined = undefined,
   systemBypass = false
 ): OrmTx<R> {
-  const runner: Runner = { queryable: client, inTransaction: true, ...base };
+  const runner: Runner = { queryable: client, inTransaction: true, orm, ...base };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
@@ -8568,6 +8652,7 @@ function ormWith<R>(
   const runner: Runner = {
     queryable: pool,
     inTransaction: false,
+    orm,
     pool,
     types: runtime.types,
     sqlite: pool.sqlite,

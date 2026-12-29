@@ -635,6 +635,10 @@ type TableModel struct {
 	// its statements advance (D119, FenceBumps); none for most tables.
 	Fences []FenceModel
 
+	// Checks are the @check declarations the database holds its rows to, in
+	// the order declared; none for most tables.
+	Checks []CheckModel
+
 	// Audience is an @audience table's resolved columns, qualified by its
 	// table, which a read compares its caller with (D156); on a projection
 	// of one, its source's, which AudienceProbe holds the view to. Nil for
@@ -1487,6 +1491,9 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 		return table, err
 	}
 	table.UniqueKeys = keys
+	if table.Checks, err = checksOf(td, &table); err != nil {
+		return table, err
+	}
 	if table.Fences, err = fencesOf(td, &table); err != nil {
 		return table, err
 	}

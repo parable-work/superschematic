@@ -160,11 +160,13 @@ func ExtractTypes(schema *ir.Schema, scalars []ScalarInfo, config ExtractionConf
 			Versioned:          typeDef.Versioned,
 			VersionedConfig:    typeDef.VersionedConfig,
 			Optimistic:         typeDef.Optimistic,
+			Checks:             typeDef.Checks,
 		}
 
 		for _, field := range typeDef.Fields {
 			typeInfo.Fields = append(typeInfo.Fields, ExtractFieldInfo(field, scalarMap, schema, config))
 		}
+		typeInfo.CheckReads = checkReads(typeDef, typeInfo.Fields, schema)
 
 		types = append(types, typeInfo)
 	}

@@ -1,0 +1,67 @@
+{
+  "dialect": "postgres",
+  "expanded": "145a52721cc44f63f9b721530d4157788ae0081f72d32b06afaf92c5a2573e06",
+  "from": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "hash": "81fa7cbae4a883e33019df6d594ef4969458805857b39cd049e286c5dca4f07c",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "replaceCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (returned \u003e= 0 AND returned \u003c= 8) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (returned \u003e= 0 AND returned \u003c= 8) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of order_line gets a CHECK in the database: validating ck_order_line_no_more_than_sent fails when a row of order_line holds values its @check refuses, returned among them.",
+          "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent"
+        }
+      ],
+      "index": 4,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID",
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (returned \u003e= 0 AND returned \u003c= 8) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (returned \u003e= 0 AND returned \u003c= 8) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID; COMMIT; ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": false
+    }
+  ],
+  "to": "e56cc8fad4dcbad1f0521eaa4e2ddf3e23bfd10a7dd09e4c62312f6df0b85129",
+  "toModel": null,
+  "version": 1
+}

@@ -1064,6 +1064,11 @@ func (w *walker) walkStructClass(node *astNode, name string, decorators []decora
 		}
 		w.addErr(w.applyDecorator(d, registry.TargetType, registry.Node{Schema: w.schema, Type: td}))
 	}
+	// The checks of a base class or trait of another service come before
+	// the class's own.
+	if checks := w.foreignChecks(node); len(checks) > 0 {
+		td.Checks = append(checks, td.Checks...)
+	}
 	if td.Environment != nil {
 		w.environments++
 		td.Environment.Order = w.environments
@@ -1721,6 +1726,9 @@ func (w *walker) applySource(td *ir.TypeDef, src *decoratorRef) {
 			}
 		}
 		w.suppressRecording, w.foreignClass = prevSuppress, prevForeign
+		// Its checks, which a view that holds their fields takes
+		// (verify.InheritChecks).
+		ext.Checks = w.declaredChecks(id.decl, map[*astNode]bool{})
 		w.externalTypes[target] = ext
 		w.flattenRelatedTypes(targetService, sourceFields)
 		if ext.TeamMembers != nil {

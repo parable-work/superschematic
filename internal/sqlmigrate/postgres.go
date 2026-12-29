@@ -3,6 +3,7 @@ package sqlmigrate
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -468,6 +469,13 @@ func (postgresDialect) foreignKey(c *change) rendered {
 // creates, CREATE TABLE declares it. On a table the previous version has,
 // it is added NOT VALID, which takes its lock only briefly, and validated in
 // a step of its own, which reads the table without blocking writes.
+//
+// Until somebody repairs it, a row that breaks it can change in no column. So
+// one that comes in contract, over rows of the previous version, looks for such
+// a row first: the plan stops, and the table is as it was. A server may write
+// one between the look and the constraint. The validation finds it, and leaves
+// the table without the constraint, or with the one that was there: hence it
+// ends its transaction itself, and its recovery adds the constraint again.
 func (postgresDialect) check(c *change) rendered {
 	ck := c.check
 	if c.created {
@@ -475,13 +483,57 @@ func (postgresDialect) check(c *change) rendered {
 	}
 	table, name := q(c.table), q(ck.Name)
 	var statements []string
-	if c.op == opReplaceCheck {
-		statements = append(statements, "ALTER TABLE "+table+" DROP CONSTRAINT "+name)
+	if c.phase == Contract {
+		statements = append(statements, refuseRowsSQL(c))
 	}
-	add := stepFor(c, append(statements, "ALTER TABLE "+table+" ADD CONSTRAINT "+name+" CHECK ("+ck.spec().Expression(q)+") NOT VALID")...)
+	constraint := func(ck *Check) string {
+		return "ADD CONSTRAINT " + name + " CHECK (" + ck.spec().Expression(q) + ") NOT VALID"
+	}
+	put, undo := constraint(ck), "DROP CONSTRAINT IF EXISTS "+name
+	if c.op == opReplaceCheck {
+		put, undo = "DROP CONSTRAINT "+name+", "+put, undo+", "+constraint(c.oldCheck)
+	}
+	add := stepFor(c, append(statements, "ALTER TABLE "+table+" "+put)...)
 	validate := stepFor(c, "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name)
 	validate.Op = "validateCheck"
+	if c.phase == Contract {
+		whole := validate.Statements[0]
+		back := []string{"ALTER TABLE " + table + " " + undo}
+		if c.op == opReplaceCheck {
+			back = append(back, whole)
+		}
+		validate.Transactional = false
+		validate.Recovery = slices.Concat(back, add.Statements)
+		validate.Statements = []string{doSQL("BEGIN BEGIN " + whole + "; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; " +
+			strings.Join(append(back, brokenSQL(c)), "; COMMIT; ") + "; END")}
+	}
 	return rendered{steps: []*Step{add, validate}, main: 1}
+}
+
+// refuseRowsSQL fails, as VALIDATE CONSTRAINT would, when a row of the check's
+// table breaks it. The validation sees every row, and a query only those that
+// the table's row-level security shows it, so this one asks across tenants.
+func refuseRowsSQL(c *change) string {
+	ck, across := c.check, ""
+	if c.hidden {
+		across = "PERFORM set_config('app.tenant_bypass', 'on', true); "
+	}
+	return doSQL("BEGIN " + across + "IF EXISTS (SELECT FROM " + q(c.table) + " WHERE (" + ck.spec().Expression(q) + ") IS FALSE) THEN " + brokenSQL(c) + "; END IF; END")
+}
+
+// brokenSQL says of a row what VALIDATE CONSTRAINT says of it.
+func brokenSQL(c *change) string {
+	return "RAISE check_violation USING MESSAGE = " + sqlutil.QuoteLiteral("check constraint "+c.check.Name+" of "+c.table+" is violated by some row") +
+		", TABLE = " + sqlutil.QuoteLiteral(c.table) + ", CONSTRAINT = " + sqlutil.QuoteLiteral(c.check.Name)
+}
+
+// doSQL runs a block of PL/pgSQL, between dollar quotes that it does not hold.
+func doSQL(block string) string {
+	quote := "$$"
+	for n := 1; strings.Contains(block, quote); n++ {
+		quote = fmt.Sprintf("$do%d$", n)
+	}
+	return "DO " + quote + " " + block + " " + quote
 }
 
 // setNotNull makes a column of a table the previous version has NOT NULL

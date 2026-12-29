@@ -373,6 +373,101 @@ text column are the column's `CHECK` constraint too, which a row written
 outside the generated code meets as well; a pattern and the list rules are
 not part of the DDL ([Columns](/superschematic/guides/database-tables/#columns)).
 
+### A rule over several fields
+
+`Validate` holds one field. `@check<T>` on the class holds a whole value to
+a rule that reads more than one of its fields:
+
+```ts
+import { Nullable, check } from "@superschematic/schema";
+import { Relation } from "@superschematic/db";
+
+@check<Grant>({
+  name: "window",
+  when: { startsAt: { isNull: false }, endsAt: { isNull: false } },
+  require: { endsAt: { gt: { field: "startsAt" } } },
+  message: "It has to end after it starts.",
+})
+@check<Grant>({
+  name: "second_person",
+  require: { approver: { ne: { field: "requester" } } },
+  message: "Nobody approves their own access.",
+})
+export abstract class Grant {
+  startsAt: Nullable<Temporal.DateTime>;
+  endsAt: Nullable<Temporal.DateTime>;
+  requester: Relation<Member>;
+  approver: Nullable<Relation<Member>>;
+}
+```
+
+`require` is what must be true, and `message` is what a reader is told when
+it is not. `when` says which values the rule is about; without it, it is
+about each one. Both are conditions over the class's fields. A field maps to
+a value it must equal or to an object of tests, and all of them must hold:
+
+| Test | Holds when the field |
+| --- | --- |
+| `eq`, `ne` | is, or is not, the operand |
+| `gt`, `gte`, `lt`, `lte` | comes after or before it; numbers, times and days have an order, and text has none |
+| `between: [a, b]` | lies from the first to the second, both included |
+| `in`, `notIn` | is one, or none, of a list of values |
+| `isNull` | has no value (`true`), or has one (`false`) |
+
+An operand is a value, or `{ field: "startsAt" }`, another field of the class
+whose type can be compared with this one's. Beside the fields, `allOf` and
+`anyOf` take a list of conditions of which each, or at least one, holds.
+`hasValue` says which of several fields have a value, whatever it is:
+`exactlyOne` of them, or `allOrNone`:
+
+```ts
+require: { hasValue: { exactlyOne: ["connection", "group"] } }
+require: { hasValue: { allOrNone: ["closedAt", "closedBy", "closeReason"] } }
+```
+
+Two values compare by the field's type, not by how they look: a number and a
+decimal by every digit, a time by its millisecond, a day as a day, and a
+text, an enum or an id in its canonical form. An `Encrypted<T>` or
+`Secret<T>` field, a list, a map and a JSON value compare with nothing: a
+check only asks whether they have a value. An empty text and an empty list
+are values, but for an optional field in Go whose type leaves an empty value
+out: there it has none
+([go.optional_zero](/superschematic/reference/naming/#gooptional_zero)).
+
+A field with no value equals nothing and comes neither before nor after
+anything, and it is `ne` a field that has a value. When such a comparison in
+`require` alone would decide about a value, the build stops and names the
+field: say in `when` that the rule is about values that have it, or require
+it with `isNull: false`.
+
+A check that only says from where to where one number goes is refused: write
+`Validate<T, { min, max }>` on the field, which a form, an API document and
+the column read as well.
+
+A type with a check has no field named `allOf`, `anyOf` or `hasValue`, since
+a condition would read it as a group.
+
+What comes of a check:
+
+- Every generated validator, in Go, TypeScript, Python and Rust, judges it
+  after the fields' own rules, and only when each field it reads passed
+  them. The error stands under each field `require` tests, with the check's
+  `name` as its validator and the `message`.
+- On a DB table it is a `CHECK` constraint, `ck_<table>_<name>`
+  ([Rows held to a rule](/superschematic/guides/database-tables/#rows-held-to-a-rule)).
+- A class that extends another has its checks. A `@source` view or input has
+  those of its table whose fields it holds. When a payload leaves out a field
+  that such a check reads, the validator does not judge it: the write leaves
+  the field as it is, and the database judges the row.
+- The OpenAPI document gives each sentence in the type's description and the
+  whole check under `x-superschematic-checks`, and a tool's description ends
+  with the sentences of its input.
+
+A check sees one value, as it will be saved. It does not see other rows (a
+unique index does), the value before the write (a
+[state machine](/superschematic/guides/database-tables/#state-machines)
+does), who writes or what time it is.
+
 ## Enums
 
 An enum is a TypeScript `enum` of string values. Numeric enums are refused.

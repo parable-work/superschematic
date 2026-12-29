@@ -5961,6 +5961,200 @@
       "properties": {},
       "type": "object"
     },
+    "CheckCondition": {
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/CheckTest"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "description": "A condition over the fields of one value, all parts of which must hold: tests by the field's name, or a value the field must equal, and the groups allOf, anyOf and hasValue.",
+      "minProperties": 1,
+      "properties": {
+        "allOf": {
+          "items": {
+            "$ref": "#/$defs/CheckCondition"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "anyOf": {
+          "items": {
+            "$ref": "#/$defs/CheckCondition"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "hasValue": {
+          "$ref": "#/$defs/CheckHas"
+        }
+      },
+      "type": "object"
+    },
+    "CheckDef": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "require": {
+          "$ref": "#/$defs/CheckCondition"
+        },
+        "when": {
+          "$ref": "#/$defs/CheckCondition"
+        }
+      },
+      "required": [
+        "name",
+        "require",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CheckFieldRef": {
+      "additionalProperties": false,
+      "description": "Another field of the value, by its name.",
+      "properties": {
+        "field": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "CheckHas": {
+      "additionalProperties": false,
+      "description": "Which of several fields have a value, whatever it is: exactly one of them, or all or none. Each list that is set must hold.",
+      "minProperties": 1,
+      "properties": {
+        "allOrNone": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "exactlyOne": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    "CheckOperand": {
+      "description": "What a test compares a field with: another field of the value, or a value.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CheckFieldRef"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "CheckTest": {
+      "additionalProperties": false,
+      "properties": {
+        "between": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CheckOperand"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "eq": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "gt": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "gte": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "in": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "isNull": {
+          "type": "boolean"
+        },
+        "lt": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "lte": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "ne": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "notIn": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "ClassificationDef": {
       "additionalProperties": false,
       "properties": {
@@ -11003,6 +11197,13 @@
         },
         "channelIdentities": {
           "$ref": "#/$defs/ChannelIdentitiesDef"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CheckDef"
+          },
+          "type": "array"
         },
         "classification": {
           "$ref": "#/$defs/ClassificationDef"

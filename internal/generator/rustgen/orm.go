@@ -399,6 +399,7 @@ type ormTable struct {
 	TenantColumn  string         `json:"tenantColumn,omitempty"`
 	StateMachines []string       `json:"stateMachines,omitempty"`
 	Fences        []ormFence     `json:"fences,omitempty"`
+	Checks        []ormRowCheck  `json:"checks,omitempty"`
 	// TableOrder is the order a person sets the rows of a table that
 	// composes Ordered in (#1316, sqlutil.TableModel.TableOrder), in the
 	// definition's dialect: the terms a find_page that names no sort
@@ -650,6 +651,16 @@ type ormFence struct {
 	Covers     []string `json:"covers,omitempty"`
 	Bump       string   `json:"bump"`
 	Constraint string   `json:"constraint,omitempty"`
+}
+
+// ormRowCheck is a @check of a table's type, the runtime's orm::RowCheck:
+// sqlutil's CheckModel, with which a route answers the database's refusal
+// of a row the check does not allow.
+type ormRowCheck struct {
+	Constraint string   `json:"constraint"`
+	Name       string   `json:"name"`
+	Message    string   `json:"message"`
+	Under      []string `json:"under"`
 }
 
 type ormBehaviors struct {
@@ -983,6 +994,9 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				Bump:       fence.Bump,
 				Constraint: fence.Constraint,
 			})
+		}
+		for _, check := range t.Checks {
+			table.Checks = append(table.Checks, ormRowCheck(check))
 		}
 		var behaviors *ormBehaviors
 		// The owned fields a behavior narrows to an enum (a Workflow's

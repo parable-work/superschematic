@@ -449,7 +449,7 @@ SQLite has no online forms; [SQLite](#sqlite) says what its steps do.
 | --- | --- |
 | an index | `CREATE INDEX CONCURRENTLY`, outside a transaction |
 | a foreign key | added `NOT VALID`, then validated |
-| a check | added `NOT VALID`, then validated |
+| a check | added `NOT VALID`, then validated. In `contract` the step first looks for a row that breaks it, and stops there: with the check added, such a row could change in no column. One that a server writes right after the look is found by the validation, which runs outside a transaction: it takes the check out again, or puts the old one back, and stops too |
 | `SET NOT NULL` | a `CHECK (col IS NOT NULL) NOT VALID`, validated first, so Postgres skips the scan |
 | a unique constraint | added `USING INDEX` over an index built concurrently |
 
@@ -597,7 +597,8 @@ enum's members and `Validate`'s bounds are its column's `CHECK`
 | a check on a column the previous version has | added `NOT VALID`, then validated, in `contract` (`data-dependent`): the previous version's servers may write values outside it until the rollout |
 | an enum gains a member | the check replaced in `expand`, which every value the previous one took passes |
 | an enum loses a member | the check replaced in `contract` (`data-dependent`) |
-| any other change of a check | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`) |
+| a `@check` that changes | in `expand` replaced by one that a row passes when it passes the check of either version, and in `contract` by the new one (`data-dependent`). When one version's takes all that the other's takes, that one stands between the phases, and only one of the two steps is left |
+| any other change of a check, and a `@check` over a column whose type changes too | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`). Between the phases the database holds a row to neither, and the servers of both versions to their own |
 | a check dropped | in `expand`; one on a column `contract` drops goes with the column |
 
 An enum's values are a wire contract beyond its check (#647). The model
@@ -1068,7 +1069,10 @@ its `ALTER TABLE` can:
 Every other change to a table rebuilds it: a type, a list's element, a
 nullability, a default, a check added over a column the table has, changed
 or dropped, a foreign key added over a column the table has, changed or
-dropped, and a column `ADD COLUMN` cannot add. The rebuild is
+dropped, and a column `ADD COLUMN` cannot add. So does the rename of a table
+with a [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields):
+the check's name holds the table's, SQLite renames no check, and a route finds
+the declaration by that name. The rebuild is
 SQLite's copy-table procedure, run for the table and every table that
 references it, directly or through another table, in one step:
 
@@ -1296,7 +1300,8 @@ indexes, checks and triggers, in the model's forms:
 - A `PRIMARY KEY` column takes `NULL` in SQLite unless it says `NOT NULL`
   or is the rowid (`INTEGER PRIMARY KEY`), and reads so.
 - A `CHECK` in one of the forms a schema's checks take reads as that
-  check, however it is spaced or quoted.
+  check, however it is spaced or quoted. The one of a `@check` declaration
+  keeps the name the file has, and the plan gives it the schema's.
 - A unique index is a unique constraint when the schema's table has one
   over the same columns.
 - An index of one key that is an expression, or in a collation that is
@@ -1305,8 +1310,8 @@ indexes, checks and triggers, in the model's forms:
 
 What only the compiler knows, the file cannot say, and the model takes it
 from the schema for the tables and columns both hold, by name: the schema
-field a column stores, the names of keys and checks, and what a `TEXT`
-column holds as JSON. A text column the schema declares as a list or a
+field a column stores, the names of keys and of a column's checks, and what
+a `TEXT` column holds as JSON. A text column the schema declares as a list or a
 JSON value is taken to hold one; the read does not look at rows. A table
 or a column the schema names otherwise is matched with `--rename`
 ([Renames](#renames)), given to the plan and to `--print-model` alike.

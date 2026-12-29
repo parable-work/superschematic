@@ -617,10 +617,10 @@ func (d *differ) betweenPhases(ft, tt *Table) *Table {
 		case opAddCheck:
 			contractChecks[ch.check.Name] = nil
 		case opReplaceCheck:
-			contractChecks[ch.check.Name] = d.renamedCheck(ft.Name, ch.oldCheck, ch.check.Name)
+			contractChecks[ch.check.Name] = ch.oldCheck
 		case opDropColumn:
 			for _, fc := range ft.Checks {
-				if d.renames.column(ft.Name, fc.Column) == ch.column.Name {
+				if fc.Row == nil && d.renames.column(ft.Name, fc.Column) == ch.column.Name {
 					t.Checks = append(t.Checks, d.renamedCheck(ft.Name, fc, fc.Name))
 				}
 			}

@@ -142,7 +142,7 @@ func (e *emitter) emitTypeAlias(def *ir.TypeDef) {
 	if def.Extends != "" || len(def.Implements) > 0 || def.RawHeritage != nil ||
 		def.User != nil || def.UserRole != nil || def.IdempotencyKeys != nil || def.Mergeable ||
 		def.IsTrait || def.TraitConfig != nil || def.Source != nil ||
-		len(def.Indexes) > 0 || len(def.RawSQL) > 0 || def.JsonField || def.EnvVars || def.SQLName != "" ||
+		len(def.Indexes) > 0 || len(def.Checks) > 0 || len(def.RawSQL) > 0 || def.JsonField || def.EnvVars || def.SQLName != "" ||
 		def.NotifyChanges != nil ||
 		def.DenyUnknownFields || def.StrictJSON || def.AllowUnknownFields || len(def.Behaviors) > 0 || def.Display != nil ||
 		len(def.Extensions) > 0 {
@@ -306,6 +306,11 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 	}
 	for _, fence := range def.Fences {
 		fmt.Fprintf(&e.body, "@%s<%s>(%s)\n", e.use("fenced"), def.Name, fencedArgs(fence))
+	}
+	for _, check := range def.Checks {
+		if check != nil && check.From == "" && check.InheritedFrom == "" {
+			fmt.Fprintf(&e.body, "@%s<%s>(%s)\n", e.use("check"), def.Name, e.checkArgs(def, check))
+		}
 	}
 	if len(def.SeedRoles) > 0 {
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("seedRoles"), seedRolesArgs(def.SeedRoles))

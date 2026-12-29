@@ -97,6 +97,18 @@ func refusedSchemas(t *testing.T) []struct {
 			addField(s, "Label", &ir.FieldDef{Name: "path", TypeRef: scalar(s, "LTREE")})
 			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: []string{"path"}}}
 		}), "the index idx_label_path of Label is a GIST index, which the sqlite dialect does not support"},
+		{"a check of decimals", shop(func(s *ir.Schema) {
+			s.Scalars[ir.DecimalScalarName] = &ir.ScalarDef{Name: ir.DecimalScalarName, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
+			for _, name := range []string{"low", "high"} {
+				addField(s, "Label", &ir.FieldDef{Name: name, TypeRef: ir.TypeRef{Name: ir.DecimalScalarName}, Required: true})
+			}
+			typeNamed(s, "Label").Checks = []*ir.CheckDef{{
+				Name:    "rising",
+				Message: "From low to high.",
+				Kinds:   map[string]ir.CheckKind{"low": ir.CheckDecimal, "high": ir.CheckDecimal},
+				Require: &ir.CheckCondition{Fields: map[string]*ir.CheckTest{"high": {Gt: &ir.CheckOperand{Field: "low"}}}},
+			}}
+		}), "the @check rising of Label compares decimals (high), which the sqlite dialect does not support"},
 		{"LTREE", typed("LTREE"), "column label.place (Label.place) is LTREE, which the sqlite dialect has no storage for"},
 		{"POINT", typed("POINT"), "column label.place (Label.place) is POINT, which the sqlite dialect has no storage for"},
 		{"GEOGRAPHY", typed("GEOGRAPHY"), "column label.place (Label.place) is GEOGRAPHY, which the sqlite dialect has no storage for"},

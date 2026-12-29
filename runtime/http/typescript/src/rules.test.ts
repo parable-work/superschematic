@@ -29,7 +29,7 @@ import {
 } from './rules';
 import { setProcessQueueWaker } from './queue-wake';
 import { rulesCore } from './rules.testing';
-import { databaseError } from './table-routes';
+import { databaseError } from './database-error';
 import { uuidToDb } from './uuid';
 
 // The adapter's host loop over an in-memory transaction (a store that

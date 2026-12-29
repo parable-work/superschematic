@@ -96,6 +96,7 @@ var decoratorProperties = map[string][]propertyKey{
 
 	// Types.
 	"calendarSource": typeProps("calendarSources"),
+	"check":          typeProps("checks"),
 	"event":          typeProps("events"),
 	"fenced":         typeProps("fences"),
 	"index":          typeProps("indexes"),

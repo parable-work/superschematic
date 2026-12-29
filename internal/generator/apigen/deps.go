@@ -83,6 +83,10 @@ type DepsInfo struct {
 	// subscription hub gives the hub's publish (#1169).
 	Signals bool
 
+	// Checks reports whether a table of Database has a @check: its ORM then
+	// has CheckViolation, by which errors.go answers a row that broke one.
+	Checks bool
+
 	// SQLite reports whether Database's DB service lists sqlite first: an
 	// entrypoint then opens its SQLite file, and Deps.DB is the ORM's
 	// SQLiteDatabase, a DatabaseInterface as the Postgres Database is

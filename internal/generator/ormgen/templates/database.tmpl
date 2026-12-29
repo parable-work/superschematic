@@ -767,6 +767,51 @@ func IsUniqueViolation(err error, constraints ...string) bool {
 	}
 	return len(constraints) == 0 || slices.Contains(constraints, pgErr.ConstraintName)
 }
+{{- if .Checks }}
+
+// checkViolationCode is the Postgres SQLSTATE check_violation: a row that a
+// CHECK constraint does not allow.
+const checkViolationCode = "23514"
+
+// CheckRule is a @check of a table: what must be true of each of its rows.
+// The validators of the same values name it in an error by Name, under each
+// of Fields, with Message.
+type CheckRule struct {
+	// Type is the table's type.
+	Type string
+	// Name is the check's own name, and Message its sentence.
+	Name    string
+	Message string
+	// Fields are the fields the check requires something of, a relation by
+	// its key's.
+	Fields []string
+}
+
+// checkRules are the tables' checks by the name of the constraint that holds
+// a row to each.
+var checkRules = map[string]CheckRule{
+	{{- range .Checks }}
+	{{ printf "%q" .Constraint }}: {
+		Type:    {{ printf "%q" .Type }},
+		Name:    {{ printf "%q" .Name }},
+		Message: {{ printf "%q" .Message }},
+		Fields:  []string{ {{- range $i, $field := .Under }}{{ if $i }}, {{ end }}{{ printf "%q" $field }}{{ end -}} },
+	},
+	{{- end }}
+}
+
+// CheckViolation returns the @check that a row broke when err wraps, through
+// %w and errors.Join, the database's refusal of the row (SQLSTATE 23514). It
+// reports false for any other error, and for a CHECK of another kind.
+func CheckViolation(err error) (CheckRule, bool) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != checkViolationCode {
+		return CheckRule{}, false
+	}
+	rule, known := checkRules[pgErr.ConstraintName]
+	return rule, known
+}
+{{- end }}
 {{- if .VersionGraphs }}
 
 // The version-graph facades (versiongraph_<name>.go) run each graph's

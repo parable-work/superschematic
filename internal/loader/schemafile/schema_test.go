@@ -286,6 +286,9 @@ func TestDefaultsAreWhatTheEncoderOmits(t *testing.T) {
 				continue
 			}
 			visit(field.Type)
+			if name == "" {
+				continue // A type that writes its own JSON (ir.CheckCondition).
+			}
 
 			value := reflect.New(typ).Elem()
 			empty := value.FieldByIndex(field.Index)

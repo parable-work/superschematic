@@ -277,7 +277,10 @@ func sqliteReferencesSQL(fk *ForeignKey) string {
 }
 
 // sqliteCreateTableSQL creates table t under name, with its primary key and
-// foreign keys. SQLite names neither, so the statement does not either.
+// foreign keys. SQLite names neither, so the statement does not either. The
+// check of a @check declaration, which reads several columns, is the
+// table's and has its name: SQLite gives it when it refuses a row, and a
+// route answers by it.
 func sqliteCreateTableSQL(t *Table, name string) string {
 	var lines []string
 	for _, col := range t.Columns {
@@ -288,6 +291,14 @@ func sqliteCreateTableSQL(t *Table, name string) string {
 	}
 	for _, fk := range t.ForeignKeys {
 		lines = append(lines, "  FOREIGN KEY ("+qsList(fk.Columns)+") "+sqliteReferencesSQL(fk))
+	}
+	for _, c := range t.Checks {
+		if c.Row == nil {
+			continue
+		}
+		if expr := c.spec().SQLiteExpression(qs); expr != "" {
+			lines = append(lines, "  CONSTRAINT "+qs(c.Name)+" CHECK ("+expr+")")
+		}
 	}
 	return "CREATE TABLE " + qs(name) + " (\n" + strings.Join(lines, ",\n") + "\n)"
 }
@@ -704,10 +715,22 @@ func sqliteCannot(c *change) string {
 	case opDropForeignKey:
 		return "drop foreign key " + c.foreignKey.Name
 	case opAddCheck:
+		if c.check.Row != nil {
+			return "add the @check " + c.check.Row.Name
+		}
 		return "add a check on " + c.check.Column
 	case opReplaceCheck:
+		if c.check.Row != nil && c.check.Name != c.oldCheck.Name {
+			return "name the @check " + c.check.Row.Name + " " + c.check.Name
+		}
+		if c.check.Row != nil {
+			return "change the @check " + c.check.Row.Name
+		}
 		return "change the check on " + c.check.Column
 	case opDropCheck:
+		if c.oldCheck.Row != nil {
+			return "drop the @check " + c.oldCheck.Row.Name
+		}
 		return "drop the check on " + c.oldCheck.Column
 	case opDropUnmodeled:
 		return "drop what the table's definition holds and the model has no form of (" + strings.Join(c.unmodeled, "; ") + ")"
