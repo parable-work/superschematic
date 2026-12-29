@@ -1,0 +1,107 @@
+{
+  "dialect": "postgres",
+  "from": "6b8f0e85dc00e0f7195e8f3614b074a6b8b842933984fdb1826571a90b8e426d",
+  "hash": "c32554bcd78170f9178fcaf55b7e08cdf7df698e79611a3262c493e7aa0513c6",
+  "service": "fixture-webhook-endpoints-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN description TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/description",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN disabled_at TIMESTAMPTZ"
+      ],
+      "subject": "table/mcp_event_subscription/column/disabled_at",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN disabled_reason TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/disabled_reason",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN endpoint BOOLEAN DEFAULT false NOT NULL"
+      ],
+      "subject": "table/mcp_event_subscription/column/endpoint",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN \"owner\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/owner",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN previous_secret TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/previous_secret",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE mcp_event_subscription ADD COLUMN previous_secret_until TIMESTAMPTZ"
+      ],
+      "subject": "table/mcp_event_subscription/column/previous_secret_until",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_mcp_event_delivery_queue_subscription_created"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_mcp_event_delivery_queue_subscription_created ON mcp_event_delivery_queue USING BTREE (subscription_id, created_at)"
+      ],
+      "subject": "table/mcp_event_delivery_queue/index/idx_mcp_event_delivery_queue_subscription_created",
+      "transactional": false
+    },
+    {
+      "index": 9,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_mcp_event_subscription_owner_created"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_mcp_event_subscription_owner_created ON mcp_event_subscription USING BTREE (\"owner\", created_at)"
+      ],
+      "subject": "table/mcp_event_subscription/index/idx_mcp_event_subscription_owner_created",
+      "transactional": false
+    }
+  ],
+  "to": "09892718f95f76417fa6e755f31d03a348e3694fe086c945f9fde276c39c08fe",
+  "toModel": null,
+  "version": 1
+}

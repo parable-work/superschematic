@@ -2,6 +2,7 @@ package sqlmigrate
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/access"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
+	"github.com/parable-work/superschematic/internal/loader/mcpevents"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -86,6 +88,33 @@ func productPhase(reactions bool) func(*ir.Schema) {
 			panic(err)
 		}
 	}
+}
+
+// withoutWebhookEndpoints is fixture-webhook-endpoints-db as it loads with
+// no endpoints on @mcpEvents("subscriptions") (#821): the events' tables as
+// the loader fills them without.
+func withoutWebhookEndpoints(s *ir.Schema) {
+	for _, td := range s.Types {
+		if td.MCPEvents == nil {
+			continue
+		}
+		td.MCPEvents.Endpoints = false
+		td.Fields = slices.DeleteFunc(td.Fields, func(fd *ir.FieldDef) bool { return fd.Origin == ir.OriginMCPEvents })
+		td.Indexes = slices.DeleteFunc(td.Indexes, func(idx ir.IndexDef) bool { return idx.Origin == ir.OriginMCPEvents })
+	}
+	mcpevents.Expand(s)
+	if err := loader.HydrateScalars(s, registry.New(naming.Default()).Scalars()); err != nil {
+		panic(err)
+	}
+}
+
+// webhookEndpointsRows checks that the subscription seedRows seeds is still
+// one, no endpoint and nobody's, once the table keeps endpoints (#821).
+var webhookEndpointsRows = extraRows{
+	checks: []seedCheck{
+		{Name: "the subscription is no endpoint",
+			SQL: `SELECT count(*) = 1 FROM "mcp_event_subscription" WHERE NOT "endpoint" AND "owner" IS NULL AND "disabled_at" IS NULL AND "previous_secret" IS NULL`},
+	},
 }
 
 type planCase struct {
@@ -1071,6 +1100,11 @@ var planCases = []planCase{
 		noSeed:     "the fixture's tables are the behaviors' core's to write",
 		noConverge: "the wake table is the database's and stays, so the database holds a schema and a table the new version's create.sql does not create",
 		optsBefore: behaviorWake("coordination")},
+	// A subscriptions table that starts to keep webhook endpoints (#821):
+	// its columns and the two indexes the endpoints and their logs are read
+	// by, with every subscription kept as one.
+	{name: "add-webhook-endpoints", base: filepath.Join(sqlgenFixtures, "fixture-webhook-endpoints-db"),
+		before: withoutWebhookEndpoints, rows: webhookEndpointsRows},
 	// A table's row-rule view (#1097): created in expand with the
 	// functions it calls, replaced when its rule changes or its table
 	// gains a column, and dropped in contract, which breaks its readers.

@@ -76,6 +76,8 @@ func TestHazardClasses(t *testing.T) {
 		{plan: "rename-versioned-table", op: "replaceFunction", phase: Expand},
 
 		{plan: "add-index", op: "createIndex", phase: Expand},
+		{plan: "add-webhook-endpoints", op: "addColumn", phase: Expand},
+		{plan: "add-webhook-endpoints", op: "createIndex", phase: Expand},
 		{plan: "add-unique-index", op: "createIndex", phase: Expand, want: []HazardClass{compat, dataDependent}},
 		{plan: "drop-index", op: "dropIndex", phase: Contract},
 		{plan: "add-unique", op: "buildUniqueIndex", phase: Expand, want: []HazardClass{compat, dataDependent}},
