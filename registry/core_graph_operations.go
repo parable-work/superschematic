@@ -50,6 +50,8 @@ func applyGraphOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@graphOperations contradicts @erasureOperations on the same class: a class takes one of them")
 	case set.ModerationOperations != nil:
 		return fmt.Errorf("@graphOperations contradicts @moderationOperations on the same class: a class takes one of them")
+	case set.WebhookEndpointOperations != nil:
+		return fmt.Errorf("@graphOperations contradicts @webhookEndpointOperations on the same class: a class takes one of them")
 	case set.Importer != nil:
 		return fmt.Errorf("@graphOperations contradicts @importer on the same class: a class takes one of them")
 	}

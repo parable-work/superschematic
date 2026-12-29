@@ -62,6 +62,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	"github.com/parable-work/superschematic/internal/loader/versiongraph"
+	"github.com/parable-work/superschematic/internal/loader/webhookops"
 	"github.com/parable-work/superschematic/internal/loader/yamlreader"
 	"github.com/parable-work/superschematic/internal/profile"
 	ir "github.com/parable-work/superschematic/ir"
@@ -655,6 +656,10 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 		}
 		if set.IsModerationOperations() {
 			why = "whose reportable tables and moderation tables its @moderationOperations set serves"
+			required = true
+		}
+		if set.IsWebhookEndpointOperations() {
+			why = "whose webhook subscriptions keep the endpoints its @webhookEndpointOperations set serves"
 			required = true
 		}
 	}
@@ -1352,6 +1357,16 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 				return nil, err
 			}
+		}
+	}
+	// The routes of the webhook endpoints join their
+	// @webhookEndpointOperations set the same way (#821), with the types they
+	// take and answer.
+	if err := verify.CheckWebhookEndpointOperations(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else if added := webhookops.Expand(schema, vin.Database); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
 		}
 	}
 	// The routes of an @importer class (#820) join it with the types they take

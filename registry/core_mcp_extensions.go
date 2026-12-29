@@ -13,7 +13,8 @@ import (
 // mcpExtensionDecorators returns the decorators for MCP Tasks (SEP-2663) and
 // MCP Events (SEP-3415):
 //   - @mcpTasks("<part>") on DB classes (@superschematic/db): "tasks", "work"
-//   - @mcpEvents("<part>") on DB classes (@superschematic/db): "log", "subscriptions", "deliveries"
+//   - @mcpEvents("<part>") on DB classes (@superschematic/db): "log", "subscriptions", "deliveries";
+//     "subscriptions" takes { endpoints } (#821)
 //   - @mcpEvents(Table) on API operation sets (@superschematic/api)
 //   - @mcpEvent({...}) on API operations inside an @mcpEvents set (@superschematic/api)
 func mcpExtensionDecorators() []DecoratorSpec {
@@ -44,15 +45,11 @@ func mcpExtensionDecorators() []DecoratorSpec {
 				if n.Type.MCPEvents != nil {
 					return fmt.Errorf("a class takes one @mcpEvents")
 				}
-				shape := fmt.Sprintf("@mcpEvents(part), part one of %s", strings.Join(ir.AllMCPEventsParts, ", "))
-				if len(args) != 1 {
-					return fmt.Errorf("@mcpEvents on %s takes one argument: %s", n.Type.Name, shape)
+				def, err := mcpEventsOf(n.Type.Name, args)
+				if err != nil {
+					return err
 				}
-				part, ok := args[0].(string)
-				if !ok || !ir.IsMCPEventsPart(part) {
-					return ArgErrorf(0, "@mcpEvents on %s: %v is no part of MCP Events: %s", n.Type.Name, args[0], shape)
-				}
-				n.Type.MCPEvents = &ir.MCPEventsDef{Part: part}
+				n.Type.MCPEvents = def
 				return nil
 			},
 		},

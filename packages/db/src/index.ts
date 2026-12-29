@@ -225,7 +225,7 @@ export type { AgentExecutionMode, AgentsPart, RemoteBodyAgentConfig } from "./ag
 export { imports } from "./imports";
 export type { ImportsPart } from "./imports";
 export { mcpEvents, mcpTasks } from "./mcp";
-export type { MCPEventsPart, MCPTasksPart } from "./mcp";
+export type { MCPEventsPart, MCPEventsSubscriptionsOptions, MCPTasksPart } from "./mcp";
 export { conversations, party, runRequests } from "./parties";
 export type { ConversationsPart, PartyOptions } from "./parties";
 export type {

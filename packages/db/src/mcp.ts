@@ -23,11 +23,24 @@ export function mcpTasks(_part: MCPTasksPart): ClassDecorator {
  */
 export type MCPEventsPart = "log" | "subscriptions" | "deliveries";
 
+/** The options of `@mcpEvents("subscriptions")` (#821). */
+export type MCPEventsSubscriptionsOptions = {
+  /**
+   * Whether the table also keeps the webhook endpoints another system registers over REST, which an API serves
+   * with `@webhookEndpointOperations`. The compiler then adds their columns: who owns an endpoint, whether it is
+   * disabled, and the secret a rotation replaced.
+   */
+  readonly endpoints?: boolean;
+};
+
 /**
  * Marks a DB class as one of the MCP Events extension's backing tables (`@mcpEvents("log")`,
  * `@mcpEvents("subscriptions")`, or `@queue() @mcpEvents("deliveries")`). The compiler fills each
- * part's fields and indexes automatically.
+ * part's fields and indexes automatically. `@mcpEvents("subscriptions", { endpoints: true })` keeps the
+ * webhook endpoints registered over REST in the same table (#821).
  */
-export function mcpEvents(_part: MCPEventsPart): ClassDecorator {
+export function mcpEvents(_part: "subscriptions", _options?: MCPEventsSubscriptionsOptions): ClassDecorator;
+export function mcpEvents(_part: MCPEventsPart): ClassDecorator;
+export function mcpEvents(_part: MCPEventsPart, _options?: MCPEventsSubscriptionsOptions): ClassDecorator {
   return noopClassDecorator;
 }

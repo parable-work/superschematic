@@ -949,6 +949,12 @@ type FieldDef struct {
 	// [ModerationOperation].
 	ModerationOperation *ModerationOperation `json:"moderationOperation,omitempty" yaml:"moderationOperation,omitempty" jsonschema:"-"`
 
+	// WebhookEndpointOperation marks an operation the loader added for a
+	// @webhookEndpointOperations set (#821): a server routes it to the
+	// runtime's webhook endpoints. Nil for every authored operation. The data
+	// forms have no key for it. See [WebhookEndpointOperation].
+	WebhookEndpointOperation *WebhookEndpointOperation `json:"webhookEndpointOperation,omitempty" yaml:"webhookEndpointOperation,omitempty" jsonschema:"-"`
+
 	// TableOperation is @tableOperation (D106): the operation reads or
 	// writes one table through its @source views, with a handler the build
 	// writes and no implementation method. Nil for every other operation.

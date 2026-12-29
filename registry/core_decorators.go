@@ -437,6 +437,10 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	specs = append(specs, erasureOperationsDecorator())
 	// Moderation report, queue and act routes (#931), on a class with no members.
 	specs = append(specs, moderationOperationsDecorator())
+	// The webhook endpoints of an API's events (#821), on a class with no
+	// members (core_webhook_endpoints.go), which takes the same clause but
+	// public.
+	specs = append(specs, webhookEndpointOperationsDecorator())
 	// A declared importer (#820), on a class with no members
 	// (core_importer.go), which takes the same clause.
 	specs = append(specs, importerDecorator())

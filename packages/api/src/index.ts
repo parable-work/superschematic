@@ -47,6 +47,7 @@ export {
   userSessions,
   virtual,
   webhook,
+  webhookEndpointOperations,
   worker
 } from "./decorators";
 export type {
@@ -110,6 +111,7 @@ export type {
   TriageOperationsOptions,
   UserAdministrationConfig,
   UserSessionsConfig,
+  WebhookEndpointOperationsOptions,
   WorkerOptions
 } from "./decorators";
 export { HttpMethod } from "./enums";

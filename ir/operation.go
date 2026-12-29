@@ -109,6 +109,12 @@ type OperationSet struct {
 	// See [ModerationOperationsConfig].
 	ModerationOperations *ModerationOperationsConfig `json:"moderationOperations,omitempty" yaml:"moderationOperations,omitempty"`
 
+	// WebhookEndpointOperations is @webhookEndpointOperations(Table, { ... })
+	// on a class with no methods (#821): the loader fills Operations with the
+	// routes that register and run webhook endpoints. Nil for every other
+	// set. See [WebhookEndpointOperationsConfig].
+	WebhookEndpointOperations *WebhookEndpointOperationsConfig `json:"webhookEndpointOperations,omitempty" yaml:"webhookEndpointOperations,omitempty"`
+
 	// Importer is @importer<Table>({ ... }) on a class with no methods
 	// (#820): the loader fills Operations with the routes that start an
 	// import of the table's rows, read it and cancel it. Nil for every other

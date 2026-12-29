@@ -43,6 +43,11 @@ func checkMCPEventsDB(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		parts[td.MCPEvents.Part] = td
+		if td.MCPEvents.Endpoints && td.MCPEvents.Part != ir.MCPEventsPartSubscriptions {
+			// The registry refuses the decorator's; a data form writes the
+			// key itself.
+			r.errorf(td.Owner, "%s on %s: endpoints is an option of the %q part, whose table keeps the webhook endpoints (#821); move it there", decorator, td.Name, ir.MCPEventsPartSubscriptions)
+		}
 		isQueue := td.MCPEvents.Part == ir.MCPEventsPartDeliveries
 		switch {
 		case isQueue && td.Queue == nil:
@@ -71,7 +76,7 @@ func checkMCPEventsDB(schema *ir.Schema, in Input, r *Result) {
 
 func checkMCPEventsFields(td *ir.TypeDef, decorator string, r *Result) {
 	expected := map[string]*ir.FieldDef{}
-	fields, _ := mcpevents.PartFields(td.MCPEvents.Part)
+	fields, _ := mcpevents.PartFields(td.MCPEvents)
 	for _, fd := range fields {
 		expected[fd.Name] = fd
 	}

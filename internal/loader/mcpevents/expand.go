@@ -18,19 +18,35 @@ const (
 	jsonScalar     = "Generic.JSON"
 )
 
+// The purposes of the indexes a database with webhook endpoints gains (#821).
+const (
+	// OwnerIndexName is the subscriptions' index a caller's endpoints are
+	// listed by, newest first.
+	OwnerIndexName = "owner_created"
+	// DeliveryLogIndexName is the deliveries' index one endpoint's log is
+	// read by, newest first.
+	DeliveryLogIndexName = "subscription_created"
+)
+
 // Expand adds the fields and indexes of every @mcpEvents class's part that the
 // class does not declare itself. Returns the scalar names used so the loader
 // can hydrate them.
 func Expand(schema *ir.Schema) []string {
 	used := false
+	endpoints := schema.MCPEventsPart(ir.MCPEventsPartSubscriptions).KeepsWebhookEndpoints()
 	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
 		td := schema.Types[name]
 		if td == nil || td.MCPEvents == nil {
 			continue
 		}
-		fields, indexes := PartFields(td.MCPEvents.Part)
+		fields, indexes := PartFields(td.MCPEvents)
 		if fields == nil {
 			continue
+		}
+		if endpoints && td.MCPEvents.Part == ir.MCPEventsPartDeliveries {
+			// createdAt is no field of the message: it is a column every
+			// queue keeps (ir.QueueColumnCreatedAt), which sqlgen resolves.
+			indexes = append(indexes, ir.IndexDef{Name: DeliveryLogIndexName, Keys: []string{"subscriptionId", "createdAt"}})
 		}
 		fill(td, fields, indexes)
 		used = true
@@ -54,7 +70,7 @@ func ExpandExternal(types map[string]*ir.TypeDef) {
 		if td == nil || td.MCPEvents == nil {
 			continue
 		}
-		if fields, indexes := PartFields(td.MCPEvents.Part); fields != nil {
+		if fields, indexes := PartFields(td.MCPEvents); fields != nil {
 			fill(td, fields, indexes)
 		}
 	}
@@ -96,13 +112,18 @@ func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
 	}
 }
 
-// PartFields returns the fields and indexes for an @mcpEvents part.
-func PartFields(part string) ([]*ir.FieldDef, []ir.IndexDef) {
-	switch part {
+// PartFields returns the fields and indexes for an @mcpEvents declaration.
+func PartFields(def *ir.MCPEventsDef) ([]*ir.FieldDef, []ir.IndexDef) {
+	switch def.Part {
 	case ir.MCPEventsPartLog:
 		return logFields()
 	case ir.MCPEventsPartSubscriptions:
-		return subscriptionFields()
+		fields, indexes := subscriptionFields()
+		if def.Endpoints {
+			added, addedIndexes := endpointFields()
+			fields, indexes = append(fields, added...), append(indexes, addedIndexes...)
+		}
+		return fields, indexes
 	case ir.MCPEventsPartDeliveries:
 		return deliveryFields(), nil
 	}
@@ -130,12 +151,7 @@ func logFields() ([]*ir.FieldDef, []ir.IndexDef) {
 
 func subscriptionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	zero := "0"
-	secret := fielddef.Required("secret", "string", "Client Standard Webhooks signing secret, encrypted at rest.")
-	// Encrypted<string> (D85): the ORMs seal it with the database's field
-	// keys, which verification requires of a database with webhook
-	// subscriptions. Not Encrypted, a request body's envelope (D20).
-	secret.EncryptedAtRest = true
-	secret.Secret = true
+	secret := sealed(fielddef.Required("secret", "string", "Client Standard Webhooks signing secret, encrypted at rest."))
 	fields := []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("callerSubject", "string", "Authenticated principal subject owning this webhook subscription."),
@@ -153,6 +169,32 @@ func subscriptionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		{Name: "caller", Keys: []string{"callerSubject"}},
 	}
 	return fields, indexes
+}
+
+// sealed marks fd Encrypted<string> (D85): the ORMs seal it with the
+// database's field keys, which verification requires of a database with
+// webhook subscriptions. Not Encrypted, a request body's envelope (D20).
+func sealed(fd *ir.FieldDef) *ir.FieldDef {
+	fd.EncryptedAtRest = true
+	fd.Secret = true
+	return fd
+}
+
+// endpointFields are what a subscriptions table that keeps webhook endpoints
+// holds beside a subscription's fields (#821). Each is optional or has a
+// default, so a database with subscriptions gains them with its rows kept.
+func endpointFields() ([]*ir.FieldDef, []ir.IndexDef) {
+	no := "false"
+	fields := []*ir.FieldDef{
+		fielddef.WithDefault(fielddef.Required("endpoint", "boolean", "Whether the row is a webhook endpoint registered over REST, not an MCP client's subscription."), &no),
+		fielddef.Optional("owner", "string", "The principal that registered the endpoint, as <kind>:<subject>."),
+		fielddef.Optional("description", "string", "What the endpoint is for, in its owner's words."),
+		fielddef.Optional("disabledAt", dateTimeScalar, "When the endpoint was disabled; null for an active one."),
+		fielddef.Optional("disabledReason", "string", "Who or what disabled the endpoint: owner, manager or failures."),
+		sealed(fielddef.Optional("previousSecret", "string", "The signing secret the last rotation replaced, encrypted at rest.")),
+		fielddef.Optional("previousSecretUntil", dateTimeScalar, "When a delivery stops being signed with the replaced secret too."),
+	}
+	return fields, []ir.IndexDef{{Name: OwnerIndexName, Keys: []string{"owner", "createdAt"}}}
 }
 
 func deliveryFields() []*ir.FieldDef {

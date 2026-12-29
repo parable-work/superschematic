@@ -50,7 +50,7 @@ func checkQueues(schema *ir.Schema, r *Result) {
 			r.errorf(td.Owner, "%s has role %s; a queue's class is its message, role %s, and no table", where, td.Role, ir.RoleEmbeddedStruct)
 		case len(td.Fields) == 0:
 			r.errorf(td.Owner, "%s has no fields; a queue's class holds its message's fields", where)
-		case td.JsonField || td.Versioned || td.Optimistic || td.VersionGraph != nil || td.GraphMember != nil || td.Projection != nil || (len(td.Indexes) > 0 && td.BehaviorQueue == nil):
+		case td.JsonField || td.Versioned || td.Optimistic || td.VersionGraph != nil || td.GraphMember != nil || td.Projection != nil || (td.DeclaresIndex() && td.BehaviorQueue == nil):
 			r.errorf(td.Owner, "%s is also a @jsonField, @versioned, @optimistic, version graph, projection or indexed class; a queue's class declares the message and nothing else", where)
 		case extended[td.Name]:
 			r.errorf(td.Owner, "%s is extended by another class; a queue's message is no base class", where)

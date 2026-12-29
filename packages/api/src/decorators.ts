@@ -1317,6 +1317,42 @@ export function erasureOperations(_root: abstract new (...args: never[]) => unkn
   return noopClassDecorator;
 }
 
+/** The options of a @webhookEndpointOperations set (#821). */
+export type WebhookEndpointOperationsOptions = {
+  /**
+   * The permission whose holder lists every endpoint of the tenant, reads one and its delivery log, and disables
+   * or deletes it. Without it, an endpoint is its owner's alone.
+   */
+  readonly managePermission?: string;
+};
+
+/**
+ * Serves webhook endpoints over REST (#821), on a class with no members:
+ * another system registers a URL for one of the API's events and gets a
+ * signed POST each time it happens. superschematic adds listWebhookEvents
+ * (GET /api/webhook-events) and, under /api/webhook-endpoints, the routes
+ * that create, list, read, update and delete an endpoint, rotate its secret,
+ * enable, disable and test it, and list, read and send again its deliveries.
+ * An endpoint is the caller's who registered it, and receives what that
+ * caller may read. The table is the class of the API's database marked
+ * @mcpEvents("subscriptions", { endpoints: true }), and the events are the
+ * API's @mcpEvent operations whose modes list "webhook". The class's
+ * @requirePermission, service clause, rate limit and timeout apply to every
+ * route; with no permission, any signed-in caller may use them.
+ *
+ * ```ts
+ * @webhookEndpointOperations(McpEventSubscription, { managePermission: "webhooks.manage" })
+ * @requirePermission(["webhooks.use"])
+ * export abstract class Webhooks {}
+ * ```
+ */
+export function webhookEndpointOperations(
+  _table: abstract new (...args: never[]) => unknown,
+  _options?: WebhookEndpointOperationsOptions
+): ClassDecorator {
+  return noopClassDecorator;
+}
+
 /**
  * Where a parameter of an event sink's target takes its value from (#1096):
  * the row's key, when the command that emitted the event ran in epoch

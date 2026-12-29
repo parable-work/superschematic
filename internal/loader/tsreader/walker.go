@@ -941,6 +941,9 @@ func (w *walker) walkClass(node *astNode) {
 		routes = moderationOperationsDecorator(decorators)
 	}
 	if routes == nil {
+		routes = webhookEndpointOperationsDecorator(decorators)
+	}
+	if routes == nil {
 		routes = importerDecorator(decorators)
 	}
 	if classHasMethods(node) || routes != nil {
@@ -2084,6 +2087,13 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	}
 	if set.IsModerationOperations() {
 		w.checkModerationOperationsClass(node, set, bases)
+		// No operations, as the data forms write it; the loader adds them.
+		set.Operations = []*ir.FieldDef{}
+		w.schema.OperationSets = append(w.schema.OperationSets, set)
+		return
+	}
+	if set.IsWebhookEndpointOperations() {
+		w.checkWebhookEndpointOperationsClass(node, set, bases)
 		// No operations, as the data forms write it; the loader adds them.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)

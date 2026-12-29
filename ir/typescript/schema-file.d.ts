@@ -739,6 +739,7 @@ export interface MCPEventConfig {
 }
 
 export interface MCPEventsDef {
+  endpoints?: boolean;
   part: 'log' | 'subscriptions' | 'deliveries';
 }
 
@@ -936,6 +937,7 @@ export interface OperationSet {
   triageOperations?: TriageOperationsConfig;
   userAdministration?: UserAdministrationConfig;
   userSessions?: UserSessionsConfig;
+  webhookEndpointOperations?: WebhookEndpointOperationsConfig;
 }
 
 export interface OperationSetFile {
@@ -966,6 +968,7 @@ export interface OperationSetFile {
   triageOperations?: TriageOperationsConfig;
   userAdministration?: UserAdministrationConfig;
   userSessions?: UserSessionsConfig;
+  webhookEndpointOperations?: WebhookEndpointOperationsConfig;
 }
 
 export interface OperationSetMCP {
@@ -1690,6 +1693,11 @@ export interface VersionedConfig {
   partitionBy?: string;
   pruneKeepReferencedBy?: PruneReference[];
   retentionDays?: number;
+}
+
+export interface WebhookEndpointOperationsConfig {
+  managePermission?: string;
+  table: string;
 }
 
 export interface Worker {

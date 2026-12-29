@@ -362,6 +362,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkLinkAccess(schema, r)
 	checkErasureOperations(schema, in, r)
 	checkModerationOperations(schema, in, r)
+	checkWebhookEndpointOperations(schema, in, r)
 	checkImporters(schema, in, r)
 	checkBatchOperations(schema, in, r)
 	checkWritableBy(schema, in, r)

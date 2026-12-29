@@ -279,7 +279,11 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 	}
 	if def.MCPEvents != nil {
 		e.importSymbol("@superschematic/db", "mcpEvents")
-		fmt.Fprintf(&e.body, "@mcpEvents(%s)\n", quote(def.MCPEvents.Part))
+		args := quote(def.MCPEvents.Part)
+		if def.MCPEvents.Endpoints {
+			args += ", { endpoints: true }"
+		}
+		fmt.Fprintf(&e.body, "@mcpEvents(%s)\n", args)
 	}
 	for _, change := range def.EnqueueOnChange {
 		// The queue may be declared in another file of the schema.

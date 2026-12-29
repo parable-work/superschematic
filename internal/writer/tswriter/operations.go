@@ -73,12 +73,16 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitModerationOperationsSet(set, owner)
 		return
 	}
+	if set.IsWebhookEndpointOperations() {
+		e.emitWebhookEndpointOperationsSet(set, owner)
+		return
+	}
 	if set.IsMCPEvents() {
 		e.emitMCPEventsSet(set, owner)
 		return
 	}
 	if set.Auth || len(set.Permissions) > 0 || set.Public {
-		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations, @accessGrantsOperations, @shareLinkOperations or @invitationOperations set", owner)
+		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations, @accessGrantsOperations, @shareLinkOperations, @invitationOperations or @webhookEndpointOperations set", owner)
 	}
 
 	auth := false
@@ -1327,6 +1331,53 @@ func (e *emitter) emitShareOperationsSet(set *ir.OperationSet, owner, decorator,
 	e.body.WriteString("\n")
 	e.comment("", set.Comment)
 	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use(decorator), args)
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s([%s])\n", e.use("requirePermission"), quotedList(set.Permissions))
+	}
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+// emitWebhookEndpointOperationsSet renders webhook endpoints as routes
+// (#821): the decorator with the table that keeps them, which the document's
+// imports name, and its options, and the set's clause, service clause and
+// middleware, on an abstract class with no members. Its operations are the
+// loader's, which the writer leaves out (withoutExpansion), so the reader
+// expands it again.
+func (e *emitter) emitWebhookEndpointOperationsSet(set *ir.OperationSet, owner string) {
+	if len(set.Operations) > 0 {
+		e.failf("%s: a @webhookEndpointOperations class has no members; write the set the loader has not filled", owner)
+	}
+	if set.Encrypted {
+		e.failf("%s: a @webhookEndpointOperations class is not Encrypted", owner)
+	}
+	if set.Public {
+		e.failf("%s: a @webhookEndpointOperations class is no @publicRoute", owner)
+	}
+	cfg := set.WebhookEndpointOperations
+	imported := false
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, cfg.Table) {
+			e.importSymbol(imp.Package, cfg.Table)
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		e.failf("%s: the table %s is not covered by the document's imports", owner, cfg.Table)
+	}
+	args := e.ident(cfg.Table, "table")
+	if cfg.ManagePermission != "" {
+		args += ", { managePermission: " + strconv.Quote(cfg.ManagePermission) + " }"
+	}
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("webhookEndpointOperations"), args)
 	if set.Auth {
 		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
 	}

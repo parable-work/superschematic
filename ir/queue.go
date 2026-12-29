@@ -1,6 +1,9 @@
 package ir
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // QueueDef is a queue a DB service declares with `@queue` on a message
 // class of its schema (docs/stack-model.md, section 8.8, D53). The class
@@ -319,6 +322,14 @@ func QueueColumns() []string {
 		QueueColumnID, QueueColumnState, QueueColumnAttempts, QueueColumnDueAt, QueueColumnClaimExpiresAt,
 		QueueColumnClaimToken, QueueColumnLastError, QueueColumnTraceparent, QueueColumnCreatedAt, QueueColumnUpdatedAt,
 	}
+}
+
+// DeclaresIndex reports whether the class has an index of its author's: one
+// the loader did not add (IndexDef.Origin). A queue's class declares none, and
+// the loader indexes the deliveries of a database that keeps webhook
+// endpoints (#821).
+func (td *TypeDef) DeclaresIndex() bool {
+	return slices.ContainsFunc(td.Indexes, func(idx IndexDef) bool { return idx.Origin == "" })
 }
 
 // QueueTableSuffix ends the name of a queue's table, which is its class's

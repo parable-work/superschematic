@@ -193,6 +193,8 @@ func importerContradicts(set *ir.OperationSet) string {
 		return "erasureOperations"
 	case set.ModerationOperations != nil:
 		return "moderationOperations"
+	case set.WebhookEndpointOperations != nil:
+		return "webhookEndpointOperations"
 	case set.UserSessions != nil:
 		return "userSessions"
 	case set.UserAdministration != nil:
