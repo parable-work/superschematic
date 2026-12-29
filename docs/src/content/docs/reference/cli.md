@@ -180,7 +180,10 @@ edit's verdict comes back in tens of milliseconds instead of a build's
 seconds (D72). Check reads each service through the loader every build
 command uses: the TypeScript compiler's diagnostics, the data forms' schema
 checks, the config rules (D34), the registry's kind, decorator and check
-rules, and the verification pass, warnings included. A DB service's
+rules, and the verification pass, warnings included. It type-checks the
+source each formula of a DB service gives
+([Check a source against its fields](/superschematic/guides/formulas/#check-a-source-against-its-fields)),
+and its message holds the line and column in the source. A DB service's
 declared queries are held to its `queries.lock`, which
 [`queries verify`](#queries-verify-service-dir) writes; a query the lock
 does not hold, as it is now, is an error on the lock, as it fails `build`
@@ -761,7 +764,10 @@ column, its version column, each own field's column, each behavior use's
 owned columns, sub-tables and shared tables, and its deadline, change and
 event queues. A runtime environment records it next to the model the plan
 takes its database to, since it has no generated code to read a layout
-from ([Runtime mode](/superschematic/guides/runtime-mode/)).
+from ([Runtime mode](/superschematic/guides/runtime-mode/)). A request
+with `layout` also has the source of each formula type-checked against
+the values runtime mode hands it
+([Check a source against its fields](/superschematic/guides/formulas/#check-a-source-against-its-fields)).
 
 The command prints one line of JSON. When it plans, it exits 0:
 
@@ -775,7 +781,9 @@ the plan in step order. `refused` lists the ids of the hazards of a
 `failOn` class that `allow` does not name: the caller refuses the publish
 while it is not empty. A request it cannot plan, such as one whose
 documents are malformed or whose model is another service's, prints
-`{"version":1,"error":"..."}`, writes the error to stderr and exits 1.
+`{"version":1,"error":"..."}`, writes the error to stderr and exits 1. When
+type errors in the formulas' sources are why, the line also holds
+`sources`, each with its `type`, `field`, `line`, `column` and `message`.
 
 ```
 superschematic migrate plan ./schemas/services/shop-db
