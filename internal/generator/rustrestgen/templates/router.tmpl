@@ -80,6 +80,12 @@ use {{ .RuntimeCrateIdent }}::{
 {{- if .HasIdempotent }}
 use {{ .RuntimeCrateIdent }}::idempotency;
 {{- end }}
+{{- if .HasWebhookEndpoints }}
+use crate::runtime;
+use {{ .RuntimeCrateIdent }}::mcp::{
+    WebhookEndpointCaller, WebhookEndpointHandler, WebhookEndpointOperations,
+};
+{{- end }}
 {{- if .HasServiceCallers }}
 use {{ .RuntimeCrateIdent }}::ServiceCaller;
 {{- end }}
@@ -185,7 +191,34 @@ pub struct RouterState {
 {{- if .HasSubscribableEndpoints }}
     pub subscriptions: SubscriptionHub,
 {{- end }}
+{{- if .HasWebhookEndpoints }}
+    /// What the webhook endpoints' operations run through (#821).
+    pub webhook_endpoints: Option<Arc<dyn WebhookEndpointHandler>>,
+{{- end }}
 }
+{{- if .HasWebhookEndpoints }}
+
+/// The webhook endpoints' operations (#821), run by
+/// `RouterOptions::webhook_endpoints` as the request's caller.
+fn webhook_endpoints<'a>(
+    state: &'a RouterState,
+    ctx: &'a RequestContext,
+) -> WebhookEndpointOperations<'a> {
+    let caller = WebhookEndpointCaller {
+        principal: ctx.principal.as_ref(),
+        service: ctx
+            .service_caller
+            .as_ref()
+            .map(|service| service.deployable.as_str()),
+{{- if .HasAuth }}
+        authenticator: Some(state.implementations.authenticator.as_ref()),
+{{- else }}
+        authenticator: None,
+{{- end }}
+    };
+    WebhookEndpointOperations::new(state.webhook_endpoints.as_deref(), caller)
+}
+{{- end }}
 {{- if .HasTenancy }}
 
 /// Tenant resolution mode configured for {{ .SchemaName }} (#923).
@@ -553,6 +586,9 @@ fn mount(
         route_gate: options.route_gate.clone(),
 {{- if .HasSubscribableEndpoints }}
         subscriptions: options.subscriptions.clone(),
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+        webhook_endpoints: options.webhook_endpoints.clone(),
 {{- end }}
     });
 {{- if .HasMultiplexWebSocket }}
@@ -1226,6 +1262,11 @@ async fn run_{{ .SnakeName }}(
         args,
     )
     .await;
+{{- else if .WebhookEndpoint }}
+    // {{ .Namespace }}.{{ .Name }} (#821): run through RouterOptions.webhook_endpoints.
+    let result: Result<{{ .OutputRustType }}, ApiError> = webhook_endpoints(state, &ctx)
+        .{{ .WebhookEndpoint.Call }}
+        .await;
 {{- else }}
 {{- if and .Page .Page.Sort }}
     // The page's next names the sort it was read in (D60, amended).
@@ -2056,6 +2097,9 @@ impl Api {
             route_gate: options.route_gate.clone(),
 {{- if .HasSubscribableEndpoints }}
             subscriptions: options.subscriptions.clone(),
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+            webhook_endpoints: options.webhook_endpoints.clone(),
 {{- end }}
         });
 {{- if .MCP }}

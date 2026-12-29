@@ -573,11 +573,12 @@ func (o *APIOutput) TableArgs() []string {
 }
 
 // RouterServed reports whether the router serves the operation itself: a
-// behavior operation, which it hands to the behaviors' core (D103), and a
-// table operation, which it serves from the table's repository (D106).
+// behavior operation, which it hands to the behaviors' core (D103), a table
+// operation, which it serves from the table's repository (D106), and a
+// webhook endpoint's, which the runtime's service runs (#821), among them.
 // Its namespace's trait has no method for it.
 func (e EndpointInfo) RouterServed() bool {
-	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Share != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.BatchOf != nil || e.ExportOf != nil || e.Import != nil
+	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Share != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.WebhookEndpoint != nil || e.BatchOf != nil || e.ExportOf != nil || e.Import != nil
 }
 
 // HoldsOperation reports whether src/tables.rs holds the operation's

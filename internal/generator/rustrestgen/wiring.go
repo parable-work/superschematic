@@ -151,6 +151,11 @@ type DepsWiring struct {
 	McpEventLogTenant           string
 	McpEventSubscriptionsTenant string
 
+	// McpWebhookEndpoints is whether the subscriptions' table keeps webhook
+	// endpoints too (#821), which each API over the database leaves to
+	// their owner and signs for with a rotated secret.
+	McpWebhookEndpoints bool
+
 	// McpDeliveries is the @queue() @mcpEvents("deliveries") class
 	// (#1106), empty without one or without the subscriptions, with
 	// McpDeliveriesConst its descriptor's constant: each message a
@@ -241,6 +246,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		if s := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); s != nil {
 			w.McpEventSubscriptions, w.McpEventSubscription = sqlNameOf(s), s.Name
 			w.McpEventSubscriptionsTenant = mcpEventsTenant(s)
+			w.McpWebhookEndpoints = s.KeepsWebhookEndpoints()
 			if d := db.MCPEventsPart(ir.MCPEventsPartDeliveries); d != nil {
 				w.McpDeliveries, w.McpDeliveriesConst = d.Name, rustgen.QueueConst(d.Name)
 			}
@@ -581,6 +587,9 @@ func (o *APIOutput) WiringMcpUse() string {
 		names = append(names, "EventDefinition", "EventSet", "McpEventLogTable", "SqlEventSet")
 		if o.McpSubscriptionKeys() {
 			names = append(names, "McpEventSubscriptionTable", "WebhookPolicy")
+			if w.McpWebhookEndpoints {
+				names = append(names, "McpWebhookEndpointColumns")
+			}
 		}
 		if o.BridgesMcpEvents() {
 			names = append(names, "EventSource", "NotifierSubjectAuthorizer")
@@ -590,6 +599,9 @@ func (o *APIOutput) WiringMcpUse() string {
 		}
 		if o.DeliversMcpWebhooks() {
 			names = append(names, "McpEventDelivery", "McpWebhookDeliveries")
+		}
+		if o.HasWebhookEndpointService() {
+			names = append(names, "WebhookEndpointHandler", "WebhookEndpoints")
 		}
 	}
 	if len(names) == 0 {
@@ -658,7 +670,7 @@ func (w *DepsWiring) McpEventLogTableExpr() string {
 // McpEventSubscriptionTableExpr is the McpEventSubscriptionTable of the
 // database's @mcpEvents("subscriptions") table.
 func (w *DepsWiring) McpEventSubscriptionTableExpr() string {
-	if w.McpEventSubscriptions == "mcp_event_subscription" && w.McpEventSubscription == "McpEventSubscription" && w.McpEventSubscriptionsTenant == "" {
+	if w.McpEventSubscriptions == "mcp_event_subscription" && w.McpEventSubscription == "McpEventSubscription" && w.McpEventSubscriptionsTenant == "" && !w.McpWebhookEndpoints {
 		return "&McpEventSubscriptionTable::DEFAULT"
 	}
 	fields := ""
@@ -667,6 +679,9 @@ func (w *DepsWiring) McpEventSubscriptionTableExpr() string {
 	}
 	if w.McpEventSubscriptionsTenant != "" {
 		fields += "                tenant: Some(" + rustutil.Quote(w.McpEventSubscriptionsTenant) + "),\n"
+	}
+	if w.McpWebhookEndpoints {
+		fields += "                endpoints: Some(McpWebhookEndpointColumns::DEFAULT),\n"
 	}
 	return "&McpEventSubscriptionTable {\n" + fields + "                ..McpEventSubscriptionTable::DEFAULT\n            }"
 }

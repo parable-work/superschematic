@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // A batch (#819) runs an operation of a table (D106) or of a behavior (D103)
@@ -59,6 +60,9 @@ func (o *APIOutput) repeated(endpoint apigen.EndpointInfo, info *EndpointInfo) e
 func (e EndpointInfo) TakesRawInput() bool {
 	if e.BatchOf != nil {
 		return e.BatchOf.TakesRawInput()
+	}
+	if e.WebhookEndpoint != nil {
+		return e.WebhookEndpoint.Operation == ir.WebhookEndpointOpUpdate
 	}
 	return e.Table != nil && e.Table.Input != ""
 }
