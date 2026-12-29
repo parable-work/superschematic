@@ -587,8 +587,11 @@ The evaluator's package is not published yet. Set the naming file's
 [`[paths] formulas_typescript`](/superschematic/reference/naming/#pathsformulas_typescript)
 to a checkout's `runtime/formulas/typescript` and build it there with
 `bun install && bun run build`. Without the key the build writes such a
-server no Dockerfile and says why. Generated CI does not build the
-package yet.
+server no Dockerfile and says why. With it, the server's image builds the
+package in its build stage, and
+[generated CI](/superschematic/guides/stacks/#generated-ci)'s `check`
+builds it before it installs the workspace, so a pull request type-checks
+the server against it.
 
 A server, a job or a worker that an environment places on Cloudflare
 Workers is refused over such a database: a Workers bundle carries no

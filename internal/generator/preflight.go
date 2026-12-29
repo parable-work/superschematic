@@ -1,7 +1,6 @@
 package generator
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -245,36 +244,11 @@ func rustFormulaPaths(paths naming.LocalPaths, what string) error {
 	return nil
 }
 
-// firstFormulaSource is the first Formulas field of schema's tables that
-// gives its source (#1314), tables in name order and fields in name order:
-// what a Go server is refused for, and what a TypeScript or a Rust server
-// makes its evaluator for.
+// firstFormulaSource is the schema's FindFormulaSource (#1314): what a Go
+// server is refused for, and what a TypeScript or a Rust server makes its
+// evaluator for.
 func firstFormulaSource(schema *ir.Schema) (table, field string, ok bool) {
-	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
-		td := schema.Types[name]
-		if td == nil {
-			continue
-		}
-		for _, ref := range td.Behaviors {
-			if ref.Name != "Formulas" || len(ref.Config) == 0 {
-				continue
-			}
-			var config struct {
-				Fields map[string]struct {
-					Source *string `json:"source"`
-				} `json:"fields"`
-			}
-			if json.Unmarshal(ref.Config, &config) != nil {
-				continue
-			}
-			for _, field := range slices.Sorted(maps.Keys(config.Fields)) {
-				if config.Fields[field].Source != nil {
-					return td.Name, field, true
-				}
-			}
-		}
-	}
-	return "", "", false
+	return schema.FindFormulaSource()
 }
 
 // checkStack resolves every environment of the stack a Stack service
