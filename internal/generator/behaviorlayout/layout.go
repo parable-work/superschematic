@@ -1640,10 +1640,11 @@ func DerivedOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 // FormulaOutput is the JSON Schema of the own field name of td when a
 // Formulas use td implements computes it (#1312): what its function's value
 // is held to, and whether the field may hold none. It is what DerivedOutput
-// gives a field of the type, but for one whose values an adapter takes in
-// another form: a date-time, which is a number of epoch milliseconds to it
-// (ConvertEpochMillis), as an input of a function is. nil for a field no
-// Formulas use computes.
+// gives a field of the type, but for two whose column takes no string: a
+// date-time, which is a number of epoch milliseconds to an adapter
+// (ConvertEpochMillis), as an input of a function is; and a scalar whose
+// name does not say that its values are numbers, or whole ones
+// (Finance.Money). nil for a field no Formulas use computes.
 func FormulaOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessage {
 	computed := slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool {
 		return ref.Name == "Formulas" && !ref.FieldAnchored() && writesField(ref, name)
@@ -1652,9 +1653,18 @@ func FormulaOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 	if !computed || field == nil {
 		return nil
 	}
-	kind, description := outputKind(field.TypeRef.Name)
-	if convertOfRef(field.TypeRef) == ConvertEpochMillis {
+	ref := field.TypeRef
+	kind, description := outputKind(ref.Name)
+	scalar := schema.Scalars[ref.Name]
+	switch {
+	case ref.IsArray || ref.IsMap || kind != "string":
+	case ConvertOf(ref.Name) == ConvertEpochMillis:
 		kind, description = "number", description+", in epoch milliseconds"
+	case scalar != nil && scalar.LanguagePrimitive == ir.LanguageNumber:
+		kind = "number"
+		if scalar.TypeMappings["json_schema"] == "integer" {
+			kind = "integer"
+		}
 	}
 	return outputSchema(schema, field, kind, description)
 }

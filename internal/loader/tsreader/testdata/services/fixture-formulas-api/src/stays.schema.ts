@@ -1,4 +1,4 @@
-import { Identity, Temporal } from "superscalar";
+import { Finance, Identity, Temporal } from "superscalar";
 import { Nullable } from "@superschematic/schema";
 import { HttpMethod, auth, rest, source, tableOperation } from "@superschematic/api";
 import { Stay } from "@schemas/fixture-formulas-db";
@@ -9,7 +9,10 @@ export abstract class StayView {
   id: Identity.UUID;
   checkIn: Temporal.DateTime;
   nights: number;
+  rate: Finance.Money;
   checkOut: Nullable<Temporal.DateTime>;
+  price: Nullable<Finance.Money>;
+  deposit: Nullable<Finance.Money>;
 }
 
 // What a caller sets to make a stay: its inputs.
@@ -17,6 +20,7 @@ export abstract class StayView {
 export abstract class CreateStayInput {
   checkIn: Temporal.DateTime;
   nights: number;
+  rate: Finance.Money;
 }
 
 // What a caller may change of a stay: each member left out leaves its

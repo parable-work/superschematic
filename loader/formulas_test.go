@@ -114,6 +114,10 @@ var formulasCheckCases = []formulasCheckCase{
 		good: "({ at }) => at",
 		bad:  "({ at }) => String(at)",
 		at:   "1, column 13", why: "Type 'string' is not assignable to type 'number'."},
+	{field: "charged", typeName: "Finance.Money", from: []string{"quantity"},
+		good: "({ quantity }) => quantity * 100",
+		bad:  "({ quantity }) => (quantity * 100).toFixed(0)",
+		at:   "1, column 19", why: "Type 'string' is not assignable to type 'number'."},
 	// What no formula has.
 	{field: "stamped", typeName: "number", from: []string{"quantity"},
 		good: "({ quantity }) => Math.max(quantity, 1)",
@@ -180,7 +184,7 @@ func formulasCheckTypeScript(t *testing.T, fields map[string]any) string {
 	return writeService(t, map[string]string{
 		"schema.config.json": `{"name": "ledger-db", "kind": "DB", "outputs": {}}`,
 		"tsconfig.json":      viewTSConfig(t),
-		"src/ledger.schema.ts": `import { Generic, Identity, Temporal } from "superscalar";
+		"src/ledger.schema.ts": `import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { AutoGenerate, Constants, Formulas, JsonField, Ordered, Relation, jsonField, key, unique } from "@superschematic/db";
 
 export enum Tier {
@@ -269,7 +273,7 @@ func formulasCheckJSON(t *testing.T, fields map[string]any) string {
 		entry = append(entry, field(one.field, one.typeName))
 	}
 	scalars := map[string]any{}
-	for name, primitive := range map[string]string{"Identity.UUID": "string", "Temporal.DateTime": "string", "Generic.JSON": "string", "Generic.Decimal": "number"} {
+	for name, primitive := range map[string]string{"Identity.UUID": "string", "Temporal.DateTime": "string", "Generic.JSON": "string", "Generic.Decimal": "number", "Finance.Money": "number"} {
 		scalars[name] = map[string]any{"name": name, "languagePrimitive": primitive}
 	}
 	document, err := json.Marshal(map[string]any{
@@ -424,8 +428,8 @@ func TestFormulasCheckFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sources := verify.FormulaSources(schema, map[string]*ir.EnumDef{}, verify.GeneratedHost); len(sources) != 4 {
-		t.Errorf("the fixture gives %d sources, want 4", len(sources))
+	if sources := verify.FormulaSources(schema, map[string]*ir.EnumDef{}, verify.GeneratedHost); len(sources) != 6 {
+		t.Errorf("the fixture gives %d sources, want 6", len(sources))
 	}
 	fields := formulasCheckFields(func(one formulasCheckCase) string {
 		if one.field == "tagged" {

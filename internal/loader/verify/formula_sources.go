@@ -340,14 +340,6 @@ func (t sourceTypes) answer(td *ir.TypeDef, field string) string {
 	case "boolean":
 		return "boolean"
 	}
-	// A scalar that is a number is one here whatever its name, as the
-	// handler's output of it is, though FormulaOutput knows a number by its
-	// name alone: an answer is of the field's type.
-	if fd := fieldNamedIn(td, field); fd != nil {
-		if scalar := t.schema.Scalars[fd.TypeRef.Name]; scalar != nil && scalar.LanguagePrimitive == ir.LanguageNumber {
-			return "number"
-		}
-	}
 	return "string"
 }
 

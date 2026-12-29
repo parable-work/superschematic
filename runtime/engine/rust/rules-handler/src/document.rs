@@ -241,24 +241,19 @@ impl Model {
     /// The type as the core runs it: its uses in order and its own fields,
     /// an instant's marked, a relation's naming it, and a field a Derived
     /// use derives or a Formulas use computes carrying its JSON Schema (D73,
-    /// #1312, [`derived_output`]). On a type that composes Revisions each
-    /// says whether a restore leaves it and whether it takes no null, as a
-    /// table's layout does (#1360).
+    /// #1312, [`derived_output`], `formula_output`). On a type that composes
+    /// Revisions each says whether a restore leaves it and whether it takes
+    /// no null, as a table's layout does (#1360).
     pub fn spec(&self) -> TypeSpec {
         let mut spec = TypeSpec::new(&self.name);
         for used in &self.uses {
             spec = spec.with(used.spec.clone());
         }
-        let derived: Vec<&str> = self
-            .uses
-            .iter()
-            .filter(|used| {
-                matches!(used.spec.behavior.as_str(), "Derived" | "Formulas")
-                    && used.spec.field().is_none()
-            })
-            .filter_map(|used| used.spec.config.as_ref()?.get("fields")?.as_object())
-            .flat_map(|fields| fields.keys().map(String::as_str))
-            .collect();
+        let writes = |behavior: &str, field: &Field| {
+            self.use_on_type(behavior)
+                .and_then(|used| used.spec.config.as_ref()?.get("fields")?.get(&field.name))
+                .is_some()
+        };
         let unrestored = self.use_on_type("Revisions").map(|_| self.unrestored());
         for field in &self.fields {
             let mut entry = match &field.relation {
@@ -271,8 +266,10 @@ impl Model {
                 None => FieldSpec::new(&field.name, &field.type_name),
             };
             entry.date_time = field.kind == Kind::DateTime && !field.list;
-            if derived.contains(&field.name.as_str()) {
+            if writes("Derived", field) {
                 entry = entry.with_schema(derived_output(field));
+            } else if writes("Formulas", field) {
+                entry = entry.with_schema(self.formula_output(field));
             }
             if let Some(unrestored) = &unrestored {
                 entry.unrestored = unrestored.contains(&field.name);
@@ -285,6 +282,31 @@ impl Model {
 }
 
 impl Model {
+    // formula_output is the JSON Schema of a field a Formulas use computes:
+    // derived_output's, but an integer for a scalar of whole numbers
+    // whatever its name (Finance.Money), whose column on Postgres refuses a
+    // fraction and with it the write (#1314). A Derived field's stays a
+    // number, since its text is in the hash its derivation is kept under.
+    fn formula_output(&self, field: &Field) -> Value {
+        let mut output = derived_output(field);
+        let holds = [
+            "scalars",
+            field.type_name.as_str(),
+            "typeMappings",
+            "json_schema",
+        ]
+        .iter()
+        .try_fold(&self.document, |at, member| at.get(member));
+        if field.kind == Kind::Number && !field.list && holds == Some(&Value::from("integer")) {
+            output["type"] = if field.required {
+                Value::from("integer")
+            } else {
+                serde_json::json!(["integer", "null"])
+            };
+        }
+        output
+    }
+
     // use_on_type is the type's use of a behavior on the type itself.
     fn use_on_type(&self, behavior: &str) -> Option<&Use> {
         self.uses
@@ -1123,6 +1145,64 @@ mod tests {
             spec.field("subject").and_then(|field| field.schema.clone()),
             None
         );
+    }
+
+    /// A Formulas use's field of whole numbers is an integer (#1314), and a
+    /// Derived use's of the same type is the number it was, since a
+    /// derivation is kept under a hash of the text: another would derive
+    /// every row again, a call to a model each. A date-time is text for both.
+    #[test]
+    fn a_computed_field_of_whole_numbers_is_an_integer_and_a_derived_one_is_not() {
+        let output = |behavior: &str, name: &str| {
+            let entry = |field: &str| {
+                let mut entry = json!({"from": ["subject"]});
+                if behavior == "Derived" {
+                    entry["instruction"] = json!("i");
+                    entry["model"] = json!("m");
+                } else {
+                    entry["function"] = json!(field);
+                }
+                entry
+            };
+            let document = json!({
+                "kind": "General",
+                "name": "Ticket",
+                "scalars": {
+                    "Finance.Money": {"name": "Finance.Money", "languagePrimitive": "number", "typeMappings": {"json_schema": "integer"}},
+                    "Generic.Probability": {"name": "Generic.Probability", "languagePrimitive": "number", "typeMappings": {"json_schema": "number"}}
+                },
+                "types": {"Ticket": {
+                    "name": "Ticket",
+                    "behaviors": [{"name": behavior, "config": {"permission": "p", "fields": {
+                        "fee": entry("fee"), "risk": entry("risk"), "dueAt": entry("dueAt")}}}],
+                    "fields": [
+                        {"name": "subject", "typeRef": {"name": "string"}},
+                        {"name": "fee", "typeRef": {"name": "Finance.Money"}},
+                        {"name": "risk", "typeRef": {"name": "Generic.Probability"}},
+                        {"name": "dueAt", "typeRef": {"name": "Temporal.DateTime"}}
+                    ]
+                }}
+            });
+            let spec = read(&document, &declarations())
+                .expect("the document reads")
+                .spec();
+            let schema = spec.field(name).and_then(|field| field.schema.clone());
+            schema.expect("an output").to_string()
+        };
+        let nullable = |name: &str, kind: &str| {
+            format!(r#"{{"description":"A {name} value","type":["{kind}","null"]}}"#)
+        };
+        for (behavior, fee) in [("Derived", "number"), ("Formulas", "integer")] {
+            assert_eq!(output(behavior, "fee"), nullable("Finance.Money", fee));
+            assert_eq!(
+                output(behavior, "risk"),
+                nullable("Generic.Probability", "number")
+            );
+            assert_eq!(
+                output(behavior, "dueAt"),
+                nullable("Temporal.DateTime", "string")
+            );
+        }
     }
 
     #[test]

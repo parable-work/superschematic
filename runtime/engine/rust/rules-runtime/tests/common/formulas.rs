@@ -154,7 +154,8 @@ pub fn sources(open: Open<'_>, binaries: &Binaries) {
 /// that does not compile is refused once, in the evaluator's words. What a
 /// source is held to is what this host hands it: the text of a date-time and
 /// a decimal as a number. A date-time it gives is text too, held as the row
-/// gives one, and text that is none fails its field alone.
+/// gives one, and text that is none fails its field alone. So does a
+/// fraction given for a scalar of whole numbers, whose column holds none.
 pub fn source_types(open: Open<'_>, binaries: &Binaries) {
     let clock = Clock::now();
     let mut runtime = host(open, binaries, &clock).with_formulas(evaluator());
@@ -165,13 +166,17 @@ pub fn source_types(open: Open<'_>, binaries: &Binaries) {
                 formulas(json!({"fields": {
                     "label": {"from": ["at", "nights"], "source": label},
                     "noon": {"from": ["at"], "source": "({ at }) => `${at.slice(0, 10)}T12:00+01:00`"},
+                    "fee": {"from": ["rate", "nights"], "source": "({ rate, nights = 1 }) => rate * nights"},
+                    "share": {"from": ["rate"], "source": "({ rate }) => rate"},
                     "roomAt": {"from": ["room"], "source": "({ room = '' }) => room"},
                     "cost": {"from": ["rate", "nights"], "source": cost}}}))],
             "fields": [super::key(), required("at", "Temporal.DateTime"), required("rate", "Generic.Decimal"),
                 field("nights", "number"), field("room", "string"), field("label", "string"), field("cost", "number"),
-                field("noon", "Temporal.DateTime"), field("roomAt", "Temporal.DateTime")]
+                field("noon", "Temporal.DateTime"), field("roomAt", "Temporal.DateTime"),
+                field("fee", "Finance.Money"), field("share", "Finance.Money")]
         }}));
         stays["scalars"]["Generic.Decimal"] = json!({"name": "Generic.Decimal", "languagePrimitive": "number", "typeMappings": {"sql": "NUMERIC"}});
+        stays["scalars"]["Finance.Money"] = json!({"name": "Finance.Money", "languagePrimitive": "number", "typeMappings": {"sql": "BIGINT", "json_schema": "integer"}});
         Publish::of(vec![stays])
     };
     let (label, cost) = (
@@ -229,10 +234,15 @@ pub fn source_types(open: Open<'_>, binaries: &Binaries) {
         assert_eq!(stay["cost"], json!(25), "{stay}");
         assert_eq!(stay["noon"], "2026-03-04T11:00:00.000Z", "{stay}");
         assert_eq!(stay["roomAt"], Value::Null, "{stay}");
+        assert_eq!(stay["fee"], json!(25), "{stay}");
+        assert_eq!(stay["share"], Value::Null, "{stay}");
         assert_eq!(stay["formulasStale"], json!([]), "{stay}");
         assert_eq!(
             stay["formulasErrors"],
-            json!({"roomAt": {"class": "invalid", "message": "expected a date-time of a year from 1 to 9999"}}),
+            json!({
+                "roomAt": {"class": "invalid", "message": "expected a date-time of a year from 1 to 9999"},
+                "share": {"class": "invalid", "message": "expected an integer"}
+            }),
             "{stay}"
         );
     }
