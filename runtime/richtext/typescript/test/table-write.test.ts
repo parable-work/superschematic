@@ -321,6 +321,17 @@ test('a paragraph and a cell take the place of each other, ids and all', () => {
   expect(repairs(one)).toBe(0);
 });
 
+test('a paragraph becomes a cell of the table after it while one is made below', () => {
+  const [one] = people(['one'], [p('a'), p('b'), grid(['', 'c'])]) as [Person];
+  const { schema } = one.binding;
+  const [a, b, table] = one.state.doc.content.content as [ProseNode, ProseNode, ProseNode];
+  const row = makes(one).with(table.child(2), ([, c]) => [schema.node('tableCell', a.attrs, a.content), c!]);
+  const next = table.copy(schema.node('table', null, [table.child(0), table.child(1), row]).content);
+  one.view.dispatch(one.state.tr.replaceWith(0, one.state.doc.content.size, [b, next, schema.node('paragraph', null, schema.text('new'))]));
+  check(one, 'moved');
+  expect(outline(one.state.doc)).toBe(`doc(paragraph("b") ${T}(tableColumn() tableColumn() tableRow(tableCell("a") tableCell("c"))) paragraph("new"))`);
+});
+
 test('the place an empty cell moved from is not that cell', () => {
   const [one] = people(['one'], [grid(['a', 'b']), grid(['c', ''])]) as [Person];
   const make = makes(one);

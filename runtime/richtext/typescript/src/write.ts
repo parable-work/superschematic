@@ -579,13 +579,13 @@ export class Writer {
       this.place(want.block, want.level, want.before);
       // What was before it here may be in it now.
       cursor = siblings.lastIndexOf(want.block, cursor);
-      if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
     }
     for (const block of empty) this.leave(block);
   }
 
   /**
    * The rows and columns of a table that showed nothing and now has a grid.
+      if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
    * Columns without a row do not show, nor rows without a column, and beside
    * the new ones they would.
    */
