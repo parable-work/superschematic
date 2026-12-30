@@ -22,6 +22,11 @@
           "type": "Generic.JSON"
         },
         {
+          "field": "passcode",
+          "column": "passcode",
+          "type": "string"
+        },
+        {
           "field": "audience",
           "column": "audience",
           "type": "string"
@@ -340,6 +345,11 @@
           {
             "name": "body",
             "type": "Generic.JSON"
+          },
+          {
+            "name": "passcode",
+            "type": "string",
+            "secret": true
           },
           {
             "name": "audience",
