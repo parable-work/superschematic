@@ -86,6 +86,7 @@ const targetValues = `{
     "production": {"type": "boolean"},
     "mirrorImages": {"type": "boolean"},
     "cloudSqlMode": {"enum": ["proxy", "private-ip"]},
+    "cloudSqlPrivateIp": {"type": "boolean"},
     "cloudSqlProxyImage": {"type": "string", "minLength": 1},
     "secretsMode": {"enum": ["secret-manager", "kubernetes"]},
     "gateway": {
@@ -240,6 +241,8 @@ const sidecarContainerSchema = `{
 const ingressPeerSchema = `{
   "type": "object",
   "properties": {
+    "cidr": {"type": "string", "minLength": 1},
+    "except": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "namespace": {"type": "string", "minLength": 1},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
@@ -315,6 +318,7 @@ const deploymentSettings = `{
     "disabled": {"type": "boolean"},
     "image": {"type": "string", "minLength": 1},
     "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "appName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "strategy": {"enum": ["RollingUpdate", "Recreate"]},
     "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -349,6 +353,8 @@ const deploymentSettings = `{
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
+    "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "existingServiceAccount": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -375,6 +381,7 @@ const backgroundSettings = `{
     "disabled": {"type": "boolean"},
     "image": {"type": "string", "minLength": 1},
     "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "appName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
@@ -390,6 +397,8 @@ const backgroundSettings = `{
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
+    "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "existingServiceAccount": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -404,6 +413,7 @@ const backgroundSettings = `{
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
     "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
     "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
     "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
@@ -417,6 +427,7 @@ const cronJobSettings = `{
     "disabled": {"type": "boolean"},
     "image": {"type": "string", "minLength": 1},
     "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "appName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "schedule": {"type": "string", "minLength": 1},
     "suspend": {"type": "boolean"},
     "concurrencyPolicy": {"enum": ["Allow", "Forbid", "Replace"]},
@@ -439,6 +450,8 @@ const cronJobSettings = `{
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
+    "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "existingServiceAccount": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -453,6 +466,8 @@ const cronJobSettings = `{
     "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
     "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
+    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
     "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
     "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
   },
@@ -639,6 +654,7 @@ type values struct {
 	production           bool
 	mirrorImages         bool
 	cloudSqlMode         string
+	cloudSqlPrivateIp    bool
 	cloudSqlProxyImage   string
 	secretsMode          string
 	gateway              *gatewayConfig
@@ -672,6 +688,7 @@ func valuesOf(env registry.StackEnvironment) values {
 	v.inCluster, _ = env.Values["inCluster"].(bool)
 	v.production, _ = env.Values["production"].(bool)
 	v.mirrorImages, _ = env.Values["mirrorImages"].(bool)
+	v.cloudSqlPrivateIp, _ = env.Values["cloudSqlPrivateIp"].(bool)
 	if !v.inCluster && v.kubeContext == "" && v.project != "" && v.region != "" && v.cluster != "" {
 		v.kubeContext = fmt.Sprintf("gke_%s_%s_%s", v.project, v.region, v.cluster)
 	}

@@ -1269,3 +1269,144 @@ func TestGKEWorkloadImageAndResourceNameOverrides(t *testing.T) {
 		t.Fatalf("cronjob container image = %v, want us-east1-docker.pkg.dev/acme-registry/jobs/staging", got)
 	}
 }
+
+func TestGKEAppNameServiceAccountAndNetworkPolicyOverrides(t *testing.T) {
+	reg := assembleGKE(t)
+	svcRef := ir.ServiceRef{Name: "billing-api", Kind: ir.SchemaKindAPI}
+	st := &ir.Stack{
+		Name:   "billing-stack",
+		Deploy: []ir.ServiceRef{svcRef},
+		Expose: []ir.DeployableRef{{Service: &svcRef}},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":           "acme-staging",
+				"region":            "us-east1",
+				"cluster":           "acme-staging-cluster",
+				"namespace":         "acme-apps",
+				"imageRepository":   "gcr.io/acme-registry",
+				"cloudSqlMode":      "proxy",
+				"cloudSqlPrivateIp": true,
+				"secretsMode":       "kubernetes",
+				"gateway":           map[string]any{"name": "acme-gateway", "namespace": "acme-apps"},
+			},
+			Settings: []*ir.DeployableSettings{
+				{
+					Of: ir.DeployableRef{Service: &svcRef},
+					Values: map[string]any{
+						"resourceName":             "acme-apps-billing-api",
+						"appName":                  "billing-api",
+						"serviceAccountName":       "billing-api",
+						"existingGsaEmail":         "sa-billing@acme-staging.iam.gserviceaccount.com",
+						"existingWorkloadIdentity": true,
+						"port":                     8093,
+						"servicePort":              8093,
+						"hostname":                 "billing.staging.example.com",
+						"cloudSqlConnections":      []any{map[string]any{"instance": "acme-staging:us-east1:acme-db", "port": 5432}},
+						"ingressRules": []any{
+							map[string]any{
+								"from": []any{
+									map[string]any{"cidr": "130.211.0.0/22"},
+									map[string]any{"cidr": "35.191.0.0/16"},
+								},
+								"ports": []any{8093},
+							},
+						},
+					},
+				},
+				{
+					Of: ir.DeployableRef{Service: &svcRef, Job: "CleanupSweep"},
+					Values: map[string]any{
+						"resourceName":             "acme-cleanup-sweep",
+						"appName":                  "cleanup-sweep",
+						"serviceAccountName":       "shared-jobs",
+						"existingServiceAccount":   true,
+						"existingGsaEmail":         "sa-jobs@acme-staging.iam.gserviceaccount.com",
+						"existingWorkloadIdentity": true,
+						"cloudSqlConnections":      []any{map[string]any{"instance": "acme-staging:us-east1:acme-db", "port": 5433}},
+						"ingressRules": []any{
+							map[string]any{
+								"from": []any{
+									map[string]any{"namespace": "kube-system", "podLabels": map[string]any{"k8s-app": "kube-dns"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+	services := []stack.Service{{
+		Name:       "billing-api",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageGo,
+		Operations: []stack.Operation{{Name: "Billing.ping"}},
+		Jobs:       []ir.Job{{Name: "CleanupSweep", Schedule: "*/30 * * * *"}},
+	}}
+
+	env, err := stack.Resolve(reg, stack.Input{Stack: st, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("stack.Resolve: %v", err)
+	}
+
+	// Deployment uses resourceName for metadata.name, appName for app.kubernetes.io/name label/selector, and serviceAccountName for KSA.
+	dep := env.Resources.Resource("billing-api.deployment")
+	if dep == nil {
+		t.Fatal("missing billing-api.deployment")
+	}
+	if got := dep.Properties["metadata"].(map[string]any)["name"]; got != "acme-apps-billing-api" {
+		t.Fatalf("deployment metadata.name = %v, want acme-apps-billing-api", got)
+	}
+	sel := dep.Properties["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"].(map[string]any)
+	if got := sel["app.kubernetes.io/name"]; got != "billing-api" {
+		t.Fatalf("deployment selector app.kubernetes.io/name = %v, want billing-api", got)
+	}
+	ksa := env.Resources.Resource("billing-api.account")
+	if ksa == nil || ksa.Properties["metadata"].(map[string]any)["name"] != "billing-api" {
+		t.Fatalf("expected KSA named billing-api, got %+v", ksa)
+	}
+	// cloudSqlPrivateIp passes --private-ip to cloud-sql-proxy.
+	containers := dep.Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+	proxyArgs := fmt.Sprint(containers[1].(map[string]any)["args"])
+	if !strings.Contains(proxyArgs, "--private-ip") {
+		t.Fatalf("deployment cloud-sql-proxy args = %s, want --private-ip", proxyArgs)
+	}
+	// Exposed deployment with explicit ingressRules replaces allow-all {} and supports CIDR ipBlock.
+	np := env.Resources.Resource("billing-api.ingress")
+	ingressList := np.Properties["spec"].(map[string]any)["ingress"].([]any)
+	if len(ingressList) != 1 {
+		t.Fatalf("expected 1 explicit ingress rule (no allow-all {}), got %d: %+v", len(ingressList), ingressList)
+	}
+	fromPeers := ingressList[0].(map[string]any)["from"].([]any)
+	if got := fromPeers[0].(map[string]any)["ipBlock"].(map[string]any)["cidr"]; got != "130.211.0.0/22" {
+		t.Fatalf("ingress peer cidr = %v, want 130.211.0.0/22", got)
+	}
+
+	// CronJob with existingServiceAccount omits ServiceAccount creation, references shared-jobs directly, emits native sidecar with --private-ip + startupProbe, and emits NetworkPolicy.
+	if sa := env.Resources.Resource("billing-api-cleanup-sweep.account"); sa != nil {
+		t.Fatalf("existingServiceAccount=true must not emit ServiceAccount resource, got %+v", sa)
+	}
+	cj := env.Resources.Resource("billing-api-cleanup-sweep.cronjob")
+	if cj == nil {
+		t.Fatal("missing billing-api-cleanup-sweep.cronjob")
+	}
+	cjPodSpec := cj.Properties["spec"].(map[string]any)["jobTemplate"].(map[string]any)["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	if got := cjPodSpec["serviceAccountName"]; got != "shared-jobs" {
+		t.Fatalf("cronjob serviceAccountName = %v, want shared-jobs", got)
+	}
+	cjInit := cjPodSpec["initContainers"].([]any)[0].(map[string]any)
+	if !strings.Contains(fmt.Sprint(cjInit["args"]), "--private-ip") || !strings.Contains(fmt.Sprint(cjInit["args"]), "--health-check") {
+		t.Fatalf("cronjob cloud-sql-proxy args = %v, want --private-ip and --health-check", cjInit["args"])
+	}
+	if cjInit["startupProbe"] == nil {
+		t.Fatal("cronjob native sidecar cloud-sql-proxy missing startupProbe")
+	}
+	cjNP := env.Resources.Resource("billing-api-cleanup-sweep.ingress")
+	if cjNP == nil {
+		t.Fatal("expected NetworkPolicy for CronJob with ingressRules")
+	}
+	if got := cjNP.Properties["spec"].(map[string]any)["podSelector"].(map[string]any)["matchLabels"].(map[string]any)["app.kubernetes.io/name"]; got != "cleanup-sweep" {
+		t.Fatalf("cronjob NetworkPolicy podSelector = %v, want cleanup-sweep", got)
+	}
+}
