@@ -280,7 +280,7 @@ Markdown typed in the editor becomes what it stands for. This is on in an editor
 
 A shortcut is an edit of its own. One undo gives the characters back. Nothing changes inside a code block or in words marked as code.
 
-### Tables and columns
+### Commands for tables and columns
 
 A table is edited by commands. They are commands of a Tiptap editor, and the package exports each as a ProseMirror command of the same name.
 

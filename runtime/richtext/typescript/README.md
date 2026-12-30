@@ -157,7 +157,7 @@ column, the cell where they meet is there, and empty.
 On a page of 3000 blocks a keystroke costs under 0.1 ms beyond
 ProseMirror's own work, and Enter about 1.2 ms. In a table of 300 rows and
 10 columns a keystroke costs as little, a new row about 1 ms and a new
-column about 30 ms (`bun run bench`).
+column about 20 ms (`bun run bench`).
 
 Some limits:
 
