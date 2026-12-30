@@ -141,6 +141,7 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 		SearchFoldsDiacritics:  o.searchFoldsDiacritics,
 		SearchEnvironment:      o.searchEnvironment,
 		SearchEnvironmentIndex: o.searchEnvironmentIndex,
+		SearchIndexTable:       o.searchIndexTable,
 	})
 }
 

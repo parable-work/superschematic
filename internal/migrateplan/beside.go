@@ -544,6 +544,27 @@ func (c *compiledService) checkBorrowed(schema *ir.Schema, model *sqlmigrate.Mod
 	return c.checkNames(model)
 }
 
+// searchIndexTable is the table of a published service's search index where
+// it is not ir.SearchIndexTable: a table of another name when the compiled
+// service has that one, and while the model a plan is made from holds it, so
+// that a compiled service that drops its index moves no published one, whose
+// words would be indexed again.
+func (c *compiledService) searchIndexTable(from *sqlmigrate.Model) string {
+	if from != nil && slices.ContainsFunc(from.Tables, publishedSearchIndex) {
+		return ir.PublishedSearchIndexTable
+	}
+	if c != nil && c.model != nil && slices.ContainsFunc(c.model.Tables, func(t *sqlmigrate.Table) bool { return t.Name == ir.SearchIndexTable }) {
+		return ir.PublishedSearchIndexTable
+	}
+	return ""
+}
+
+// publishedSearchIndex reports whether t is the search index of a service
+// published beside another that has one.
+func publishedSearchIndex(t *sqlmigrate.Table) bool {
+	return t.Name == ir.PublishedSearchIndexTable && t.Origin == ir.SearchIndexTypeName
+}
+
 // checkNames refuses an object of model, the published service's, that has
 // the name of one the compiled service's database holds.
 func (c *compiledService) checkNames(model *sqlmigrate.Model) error {
@@ -551,6 +572,18 @@ func (c *compiledService) checkNames(model *sqlmigrate.Model) error {
 	for _, object := range slices.Sorted(maps.Keys(objectNames(model))) {
 		if by, ok := taken[object]; ok {
 			return fmt.Errorf("the published service %s would create %s, which %s, the compiled service in this database, already has%s: give the published type another name", model.Service, object, c.name, by)
+		}
+	}
+	// What a search's options make in raw SQL has one name in a database.
+	for _, made := range []struct{ option, piece, object string }{
+		{"foldDiacritics", ir.SearchUnaccentPiece, "the text search configuration " + ir.SearchFoldedConfig},
+		{"environment", ir.SearchEnvironmentPiece, "the sequence " + ir.SearchEnvironmentSequence},
+	} {
+		makes := func(m *sqlmigrate.Model) bool {
+			return slices.ContainsFunc(m.RawSQL, func(p *sqlmigrate.RawSQL) bool { return p.ID == made.piece && p.Origin == ir.SearchIndexTypeName })
+		}
+		if makes(model) && makes(c.model) {
+			return fmt.Errorf("the published service %s has sql.search.%s on, and so has %s, the compiled service in this database: both would keep %s; leave it off for the published one", model.Service, made.option, c.name, made.object)
 		}
 	}
 	return nil

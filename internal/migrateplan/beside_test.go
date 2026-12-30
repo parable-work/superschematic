@@ -127,7 +127,7 @@ func bpPlan(t *testing.T, dialect sqlmigrate.Dialect, from *sqlmigrate.Model, be
 	require.NoError(t, err)
 	response, err := Answer(req, Env{})
 	require.NoError(t, err)
-	env := Env{}
+	env := Env{recorded: from}
 	if beside != nil {
 		env.Beside, err = besideOf(req.Beside)
 		require.NoError(t, err)

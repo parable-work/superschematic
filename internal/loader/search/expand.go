@@ -41,6 +41,9 @@ type Options struct {
 	// EnvironmentIndex (environmentIndex): the database holds its
 	// environment's index, ir.EnvironmentSearchIndexTypeName.
 	EnvironmentIndex bool
+	// Table is the index's table where it is not ir.SearchIndexTable, which
+	// another service of the database has (#1325).
+	Table string
 }
 
 // Expand adds the search index to a schema with a @searchable table when
@@ -56,6 +59,7 @@ func Expand(schema *ir.Schema, opts Options) []string {
 	if len(tables) > 0 {
 		if schema.Types[ir.SearchIndexTypeName] == nil {
 			index := indexTable(tables[0].Owner, opts.FoldDiacritics)
+			index.SQLName = opts.Table
 			if opts.Environment {
 				index.SearchEnvironment = true
 				index.RawSQL = append(index.RawSQL, sequencePiece())

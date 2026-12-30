@@ -96,8 +96,8 @@ func compilerManagedFTSOwner(p *RawSQL) (string, bool) {
 	if p == nil {
 		return "", false
 	}
-	if p.ID == SearchFTSPiece {
-		return "search_index", true
+	if index, ok := sqlutil.SearchIndexOfFTS(p.ID); ok {
+		return index, true
 	}
 	if tbl, ok := strings.CutSuffix(p.ID, sqlutil.SearchTextFTSSuffix); ok && tbl != "" {
 		if len(p.Reads) == 1 && p.Reads[0].Table == tbl && p.Reads[0].Column == sqlgen.SearchTextColumn {
