@@ -166,7 +166,8 @@ export class Writer {
       // made around a block that was in none: neither is in the tree.
       if (this.idOf(node) !== undefined || !node.sameMarkup(before)) return false;
       if (rule.content !== 'text') return this.pair(before.content, node.content, pos + 1, stray);
-      if (stray === undefined) return false;
+      // It shows for its text alone, so an empty one is a block by itself.
+      if (stray === undefined || node.content.size === 0) return false;
       this.edits.push({ block: stray, before, node, pos, stray: true });
       return true;
     }

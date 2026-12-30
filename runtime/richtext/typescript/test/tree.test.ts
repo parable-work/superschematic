@@ -300,3 +300,11 @@ test('a copy of a table takes no row that stays for its text', () => {
   expect(plain(one.state.doc).split('\n')).toEqual(['a', 'b', 'c', '', 'a', 'b', 'c', '']);
   expect(outline(one.state.doc, true)).toStartWith(ids.slice(0, -1));
 });
+
+test('a paragraph that shows the own text of a block stays as an empty one when its text goes', () => {
+  const quote = (text: string, ...kids: Raw[]): Raw => ({ type: 'blockquote', text, kids });
+  const one = new Person('one', draft(quote('a', para('b')), quote('c')).export({ mode: 'snapshot' }));
+  for (const text of ['a', 'c']) one.view.dispatch(one.state.tr.delete(one.at(text), one.at(text, true)));
+  check(one, 'emptied');
+  expect(outline(one.state.doc)).toBe('doc(blockquote(paragraph() paragraph("b")) blockquote(paragraph()))');
+});
