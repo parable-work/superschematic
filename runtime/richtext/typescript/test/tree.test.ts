@@ -252,6 +252,14 @@ test('an attribute that is no JSON reads as the core reads it', () => {
   expect(one.sent).toBe(0);
 });
 
+test('a cell outside a table whose text is deleted is an empty paragraph', () => {
+  const one = new Person('one', draft(cell('x', 'a'), para('b'), { type: 'callout', kids: [cell('x', 'c')] }).export({ mode: 'snapshot' }));
+  one.view.dispatch(one.state.tr.delete(one.at('a'), one.at('a', true)));
+  one.view.dispatch(one.state.tr.delete(one.at('c'), one.at('c', true)).insert(0, one.binding.schema.node('paragraph', null, one.binding.schema.text('new'))));
+  check(one, 'emptied');
+  expect(outline(one.state.doc)).toBe('doc(paragraph("new") paragraph() paragraph("b") callout(paragraph()))');
+});
+
 test('a copy of a table takes no row that stays for its text', () => {
   const gone = { gone: true };
   const one = new Person('one', draft(table(col('x'), col('y', gone), { ...row(cell('x', 'a', gone), cell('y', 'b', gone)), ...gone }, row(cell('x', 'c')))).export({ mode: 'snapshot' }));

@@ -185,7 +185,7 @@ export class Writer {
     }
     const rule = this.ruleOf(node);
     // Text keeps a part of a table that is gone where it is, gone or not.
-    if (!node.sameMarkup(before) || (block.gone && !rule.isPart)) this.writeMarkup(block, node, !rule.isPart);
+    if (!node.sameMarkup(before) || (block.gone && !rule.isPart) || this.isAdrift(block, node)) this.writeMarkup(block, node, !rule.isPart);
     if (rule.content === 'text' && this.reads(before, node)) {
       if (rule.isPart) this.writeCell(block, node, pos);
       else this.writeContent(block, node, pos);
@@ -620,7 +620,7 @@ export class Writer {
     const rule = this.ruleOf(node);
     // A row that shows though it is gone holds what someone typed in it.
     const back = !(rule.isPart && before !== undefined);
-    if (before === undefined || (block.gone && back) || !node.sameMarkup(before)) this.writeMarkup(block, node, back);
+    if (before === undefined || (block.gone && back) || !node.sameMarkup(before) || this.isAdrift(block, node)) this.writeMarkup(block, node, back);
     if (rule.content === 'text') {
       if (before === undefined || this.reads(before, node)) this.writeContent(block, node, want.pos);
     } else if (rule.content === 'table') {
@@ -717,6 +717,15 @@ export class Writer {
   /** Whether a text block's content reads differently now. A block that was code hid its marks, which would come back. */
   private reads(before: ProseNode, node: ProseNode): boolean {
     return before.content !== node.content || before.type.spec.code !== node.type.spec.code;
+  }
+
+  /**
+   * Whether a paragraph is a part of a table outside of one, whose last text
+   * went. It shows for its text alone, so it is made the paragraph it is
+   * shown as.
+   */
+  private isAdrift(block: TreeBlock, node: ProseNode): boolean {
+    return node.content.size === 0 && this.ruleOf(node).content === 'text' && this.tree.shownAs(block).type !== node.type.name;
   }
 
   private ruleOf(node: ProseNode): BlockRule {
