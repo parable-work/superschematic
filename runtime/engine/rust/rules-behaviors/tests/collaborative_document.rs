@@ -1224,6 +1224,32 @@ fn an_edit_built_on_a_draft_that_was_discarded_is_told_to_start_over() {
     assert_eq!(refused.0, "stale_base");
 }
 
+// The rich text guide's order for a table whose editors hold drafts: the
+// document is filled first and joins the fields later, so no draft is
+// touched on the way.
+#[test]
+fn a_document_that_joins_the_fields_later_is_edited_from_the_rows_value() {
+    let mut page = Page::new(
+        json!({ "fields": ["title"], "autoCommit": false }),
+        Value::Null,
+    );
+    let draft = page.op("ann", "readDraft", json!({}));
+    let doc = LoroDoc::new();
+    doc.import(&BASE64.decode(draft["snapshot"].as_str().unwrap()).unwrap())
+        .unwrap();
+    let from = doc.oplog_vv();
+    doc.get_text("title").insert(0, "My ").unwrap();
+    doc.commit();
+    let update = BASE64.encode(doc.export(ExportMode::updates(&from)).unwrap());
+    page.op("ann", "applyUpdate", json!({ "update": update }));
+    page.update(json!({ "body": doc_of(&[para("filled")]) }));
+    page.host.spec = page_type(json!({ "autoCommit": false }));
+    assert_eq!(page.markdown(), "filled\n");
+    let draft = page.op("ann", "readDraft", json!({}));
+    assert_eq!(draft["values"]["title"], "My Page");
+    assert_eq!(draft["pending"], true);
+}
+
 // Another behavior's operation that writes the document (an approved
 // proposal) brings the draft with it, as an ordinary update does.
 #[test]

@@ -165,7 +165,15 @@ func (d *differ) retypeHazards(c *change, prevTable string, r *retype) {
 		}
 		c.addHazard(HazardDestructive, "", change+": "+loss)
 	}
-	if r.conv.kind == convertMayFail {
+	switch {
+	case r.conv.kind != convertMayFail:
+	case r.after.document:
+		// Text that becomes a RichText field (#1348): the cast parses it as
+		// JSON, and only the core's converter reads Markdown.
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"%s, and %s becomes a RichText field, whose documents SQL cannot make from text: the cast fails on a value that is no JSON, as Markdown is, and keeps JSON that is no document, such as 12. Add the RichText field beside the text column and fill it with the converter instead, as \"From a Markdown column\" in the Rich text guide shows.",
+			change, field))
+	default:
 		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
 			"%s: the cast fails on a value %s cannot hold.", change, after))
 	}

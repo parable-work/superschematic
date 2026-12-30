@@ -165,3 +165,14 @@ func TestMessagesSayHowManyAreLeft(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// TestFieldKeepsItsSchema: the converter of the rules core reads the JSON
+// Schema a generator wrote.
+func TestFieldKeepsItsSchema(t *testing.T) {
+	const schema = `{"type":"object","x-rich-text":{"blocks":[{"name":"card"}]}}`
+	field := NewField("body", schema)
+	field.Schema()[0] = 'x'
+	if got := string(field.Schema()); got != schema {
+		t.Errorf("the schema is %s", got)
+	}
+}

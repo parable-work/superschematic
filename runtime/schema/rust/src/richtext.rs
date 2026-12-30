@@ -473,6 +473,7 @@ fn text_of(value: &Value) -> String {
 /// validators hold one per RichText field in a `static`.
 pub struct RichTextField {
     schema: &'static str,
+    value: OnceLock<Value>,
     spec: OnceLock<RichTextSpec>,
 }
 
@@ -480,8 +481,18 @@ impl RichTextField {
     pub const fn new(schema: &'static str) -> Self {
         Self {
             schema,
+            value: OnceLock::new(),
             spec: OnceLock::new(),
         }
+    }
+
+    /// The field's JSON Schema, with its `x-rich-text` keyword. The rules
+    /// core's converter reads it to know the field's own blocks
+    /// (`superschematic_rules_behaviors::document`). Panics on a schema that
+    /// does not parse, which only a generator writes.
+    pub fn schema(&self) -> &Value {
+        self.value
+            .get_or_init(|| serde_json::from_str(self.schema).expect("a generated RichText schema"))
     }
 
     /// The spec. Panics on a schema that does not parse, which only a
@@ -982,6 +993,17 @@ mod tests {
                 .collect();
             assert_eq!(Value::from(got), case["problems"], "{}", case["name"]);
         }
+    }
+
+    /// The converter of the rules core reads the schema a generator wrote.
+    #[test]
+    fn a_field_keeps_its_schema() {
+        static FIELD: RichTextField =
+            RichTextField::new(r#"{"type":"object","x-rich-text":{"blocks":[]}}"#);
+        assert_eq!(
+            FIELD.schema(),
+            &json!({"type": "object", "x-rich-text": {"blocks": []}})
+        );
     }
 
     #[test]

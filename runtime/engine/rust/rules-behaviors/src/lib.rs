@@ -159,6 +159,7 @@ mod declared;
 pub use declared::declaration as declaration_from_json;
 pub mod dependencies;
 pub mod derived;
+pub mod document;
 pub mod effective_dates;
 pub mod evidence;
 pub mod external_action;

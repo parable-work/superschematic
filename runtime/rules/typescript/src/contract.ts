@@ -702,3 +702,29 @@ export interface Expansion {
   /** Whether more occurrences lie in the window past the limit. */
   readonly more: boolean;
 }
+
+/**
+ * What a RichText field's document may hold (#1348): the field's JSON
+ * Schema as the build writes it, whose x-rich-text lists the field's own
+ * blocks. A generated types package's validators export one per field
+ * (PageBodyRichText).
+ */
+export interface DocumentSpec {
+  readonly type?: string | readonly string[];
+  readonly 'x-rich-text'?: { readonly blocks?: readonly object[] };
+}
+
+/** A node of a RichText field's document (#1348): the document itself, a block, or a piece of text. */
+export interface DocumentNode {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: DocumentNode[];
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+  text?: string;
+}
+
+/** How documentToMarkdown writes a document. */
+export interface DocumentMarkdownOptions {
+  /** Writes each block's id in a comment before it, which documentFromMarkdown reads back. */
+  readonly ids?: boolean;
+}
