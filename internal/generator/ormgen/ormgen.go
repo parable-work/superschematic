@@ -360,6 +360,28 @@ func (o *ORMOutput) HasMergeSearchWakesFor(repo Repository) bool {
 	return false
 }
 
+// HasMergeDocuments reports whether a merge writes the documents of a table
+// that Collaborative keeps, through the behaviors' core (#1348).
+func (o *ORMOutput) HasMergeDocuments() bool {
+	for _, repo := range o.Repositories {
+		if repo.Merge != nil && slices.ContainsFunc(repo.Merge.Steps, func(step sqlutil.MergeStep) bool { return step.Documents != nil }) {
+			return true
+		}
+	}
+	return false
+}
+
+// MergeDocumentsHolder is the repository of the table whose documents a step
+// of a merge writes through the core.
+func (o *ORMOutput) MergeDocumentsHolder(documents *sqlutil.MergeDocuments) (Repository, error) {
+	for _, repo := range o.Repositories {
+		if repo.TypeName == documents.Type {
+			return repo, nil
+		}
+	}
+	return Repository{}, fmt.Errorf("ormgen: a merge writes the documents of %s, which has no repository", documents.Type)
+}
+
 // TxStatements are sqlutil's statements of a transaction of options and a
 // nested one (D89), as transaction.go writes them.
 type TxStatements struct {

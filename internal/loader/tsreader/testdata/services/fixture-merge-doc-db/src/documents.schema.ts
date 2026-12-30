@@ -47,10 +47,12 @@ export abstract class PageMentions {}
 @queue()
 export abstract class BoardMentions {}
 
-// A topic, which documents link to, mention and hold in a block.
+// A topic, which documents link to, mention and hold in a block. It may sit
+// under another.
 export abstract class Topic implements Mergeable {
   @key id: AutoGenerate<Identity.UUID>;
   title: string;
+  parent?: Relation<Topic>;
 }
 
 // A term, whose key a document writes one way.
@@ -68,7 +70,7 @@ export abstract class TopicCard {
 
 // A page a repository writes, its owner's to change. A page may merge into
 // another, and pages link to each other.
-@audience<Page>({ owner: "owner" })
+@audience<Page>({ owner: "owner", default: "private" })
 @references<Page>({ tables: [Topic, Term, Person, Page] })
 @mentions<Page>({ people: Person, queue: PageMentions })
 export abstract class Page implements Mergeable {
@@ -85,7 +87,7 @@ export abstract class Page implements Mergeable {
 
 // A board its editors write together, whose documents freeze once it is
 // archived. Its notes are no part of the draft.
-@audience<Board>({ owner: "owner" })
+@audience<Board>({ owner: "owner", default: "private" })
 @references<Board>({ tables: [Topic, Term, Person] })
 @mentions<Board>({ people: Person, queue: BoardMentions })
 export abstract class Board

@@ -53,10 +53,16 @@ type MergeDocuments struct {
 	// Table is the merged table's type, by which a document names it.
 	Table string
 
-	// Rows reads the keys of the rows, one a row, in key order. It takes the
-	// key of `from` as $1 and the key of `into` as $2, and reads live rows
-	// alone: the core loads no other.
+	// Rows reads the keys of the rows as text, one a row, in key order. It
+	// takes the key of `from` as $1, and reads live rows alone: the core
+	// loads no other.
 	Rows string
+}
+
+// WritesDocuments reports whether a step of the merge writes documents that
+// Collaborative keeps, by its operation.
+func (p *MergePlan) WritesDocuments() bool {
+	return slices.ContainsFunc(p.Steps, func(step MergeStep) bool { return step.Documents != nil })
 }
 
 // documentsHolder is a table whose documents a merge writes, as
@@ -132,7 +138,7 @@ func mergeDocumentsStep(schema *ir.Schema, byType map[string]*TableModel, holder
 			live = " AND " + holder.row.AuditQuoted(AuditDeletedAt) + " IS NULL"
 		}
 		quoted := Qualify(holder.row.Name, holder.row.Key)
-		step.Documents.Rows = "SELECT " + quoted + " FROM " + holder.row.Quoted + " WHERE " + rows + live + " ORDER BY " + quoted
+		step.Documents.Rows = "SELECT CAST(" + quoted + " AS TEXT) FROM " + holder.row.Quoted + " WHERE " + rows + live + " ORDER BY " + quoted
 	}
 	switch {
 	case len(merge.columns) == 0:
