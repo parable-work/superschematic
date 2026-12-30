@@ -144,7 +144,7 @@ pub(crate) fn settled<S: Store>(
         )? {
             RowSettled::Moved => return Ok(false),
             RowSettled::Left => {}
-            RowSettled::Settled(sent) => {
+            RowSettled::Settled { sent, .. } => {
                 any = true;
                 signals.extend(sent);
             }
@@ -177,8 +177,11 @@ pub(crate) enum RowSettled {
     /// Nothing of it is a source the evaluator computes now, or the handler
     /// refused its pending or its settle: the row is as it was.
     Left,
-    /// It was settled, and its settle sent these.
-    Settled(Vec<HostSignal>),
+    /// It was settled: what its settle answered, and the signals it sent.
+    Settled {
+        answer: Value,
+        sent: Vec<HostSignal>,
+    },
 }
 
 /// Settles one row's sources.
@@ -211,9 +214,49 @@ pub(crate) fn settle_row<S: Store>(
     let settling = operation("settle", listed.settle(computed));
     Ok(match ask(handler, store, &settling, settle)? {
         None => RowSettled::Moved,
-        Some(settled) if settled.response.is_ok() => RowSettled::Settled(settled.unit.signals),
+        Some(Applied {
+            response: Ok(answer),
+            unit,
+        }) => RowSettled::Settled {
+            answer,
+            sent: unit.signals,
+        },
         Some(_) => RowSettled::Left,
     })
+}
+
+/// Settles one row's sources once, over what the store reads, as the host
+/// loop settles a row a request left stale ([`Handler::with_formulas`]):
+/// what its settle answered. The store's `apply` takes the unit, and no
+/// transaction is begun or committed, so a host that keeps the unit to
+/// itself computes a row and writes nothing (#1320). `None` when the row is
+/// left as it is: nothing of it is a source the evaluator computes now, its
+/// pending or its settle was refused, or the store's rows moved.
+pub fn settle_sources<S: Store>(
+    handler: &Handler<'_>,
+    store: &mut S,
+    row: (&str, &str),
+    context: &Context,
+) -> Result<Option<Value>, Refusal> {
+    let Some(settling) = handler.settling() else {
+        return Ok(None);
+    };
+    let describe = Request::Describe {
+        type_name: row.0.to_owned(),
+    };
+    let as_host = as_caller(context, settling.caller.clone(), 0, "describe");
+    let described = ask(handler, store, &describe, &as_host)?.map(|described| described.response);
+    let Some(caller) = settles(settling, described.and_then(Result::ok).as_ref()) else {
+        return Ok(None);
+    };
+    let pending = as_caller(context, caller.clone(), 0, "pending");
+    let settle = as_caller(context, caller, 0, "settle");
+    Ok(
+        match settle_row(handler, settling.runner, store, row, [&pending, &settle])? {
+            RowSettled::Settled { answer, .. } => Some(answer),
+            RowSettled::Moved | RowSettled::Left => None,
+        },
+    )
 }
 
 /// Runs one request of the host's own in the store's transaction: what it

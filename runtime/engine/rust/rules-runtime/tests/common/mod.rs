@@ -18,6 +18,7 @@ pub mod formulas;
 pub mod moves;
 pub mod parity;
 pub mod rowfeatures;
+pub mod samples;
 pub mod search;
 pub mod trees;
 

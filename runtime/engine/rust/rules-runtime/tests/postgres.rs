@@ -141,6 +141,46 @@ scenario!(
     common::formulas::a_sets_path_reads_what_the_set_reads
 );
 scenario!(
+    a_plan_tries_a_draft_on_sample_rows,
+    "samples",
+    common::samples::a_plan_tries_a_draft
+);
+scenario!(
+    a_sample_is_a_plans_and_bounded,
+    "samples_bounds",
+    common::samples::a_sample_is_a_plans_and_bounded
+);
+scenario!(
+    a_plan_that_changes_a_table_samples_no_row_of_it,
+    "samples_skipped",
+    common::samples::a_plan_that_changes_a_table_skips_its_type
+);
+scenario!(
+    a_sample_runs_a_total_down_its_rows,
+    "samples_running",
+    common::samples::a_sample_runs_a_total_down_its_rows
+);
+scenario!(
+    a_sample_keeps_to_the_callers_audience,
+    "samples_audience",
+    common::samples::a_sample_keeps_to_the_callers_audience
+);
+scenario!(
+    a_sample_keeps_to_the_policy,
+    "samples_policy",
+    common::samples::a_sample_keeps_to_the_policy
+);
+scenario!(
+    a_planned_layout_samples_no_other_column,
+    "samples_planned",
+    common::samples::a_planned_layout_reads_no_other_column
+);
+scenario!(
+    a_sample_over_http_and_as_a_tool,
+    "samples_http",
+    common::samples::a_sample_over_http_and_as_a_tool
+);
+scenario!(
     a_drop_is_refused_unless_allowed,
     "drop",
     common::drop_refused_unless_allowed
