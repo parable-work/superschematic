@@ -107,10 +107,11 @@ pub unsafe fn dealloc(ptr: *mut u8, len: usize) {
 /// Defines the ABI's exports (`rules_run`, `rules_declarations`,
 /// `rules_check`, `rules_expand`, `rules_declare`, `rules_ifc`,
 /// `rules_document`, `rules_free`, and on wasm32 `rules_alloc` and
-/// `rules_dealloc`) at the root of the crate it is invoked in, over the core `core()` builds once, the first time an
-/// operation runs, whose behaviors' declaration files `declarations()`
-/// gives in the core's order, and the declarative behaviors a `declare`
-/// adds to it (D103's step 5), with which it builds the core again
+/// `rules_dealloc`) at the root of the crate it is invoked in, over the
+/// core `core()` builds once, the first time an operation runs, whose
+/// behaviors' declaration files `declarations()` gives in the core's
+/// order, and the declarative behaviors a `declare` adds to it (D103's
+/// step 5), with which it builds the core again
 /// ([`crate::Rules`]). The stock crate invokes it over
 /// `superschematic_rules_behaviors::core` with its `abi` feature; a
 /// project's rules crate over its own core, the core's behaviors and its
