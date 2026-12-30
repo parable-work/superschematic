@@ -831,7 +831,8 @@ func (m *RustMemoryStore) OpenLet() string {
 // of an API with a rateLimitStore, a registry whose limiters count in the
 // store (D75), and of one whose MCP endpoint confirms a tool, the key it
 // signs its confirmations with (D93, D116), and of one whose config says
-// clientVersions, the minimums its config read (D143).
+// clientVersions, the minimums its config read (D143), and of one that serves
+// webhook endpoints, the service their routes run through (#821).
 func (a *RustAPI) RouterOptionsLet() string {
 	const indent = "    "
 	var fields []string
@@ -853,6 +854,14 @@ func (a *RustAPI) RouterOptionsLet() string {
 		field := indent + indent + "route_gate: Some(" + a.Wiring.Wired + ".agents.route_gate()),"
 		if len(field) > rustWidth {
 			field = indent + indent + "route_gate: Some(\n" + indent + indent + indent + a.Wiring.Wired + ".agents.route_gate(),\n" + indent + indent + "),"
+		}
+		fields = append(fields, field)
+	}
+	if a.Wiring != nil && a.Wiring.WebhookEndpoints {
+		// What the @webhookEndpointOperations routes run through (#821).
+		field := indent + indent + "webhook_endpoints: Some(" + a.Wiring.Wired + ".webhook_endpoints()),"
+		if len(field) > rustWidth {
+			field = indent + indent + "webhook_endpoints: Some(\n" + indent + indent + indent + a.Wiring.Wired + ".webhook_endpoints(),\n" + indent + indent + "),"
 		}
 		fields = append(fields, field)
 	}

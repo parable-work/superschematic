@@ -327,7 +327,7 @@ pub struct StandardWebhookHeaders {
     pub webhook_signature: String,
 }
 
-fn decode_standard_webhook_secret(secret: &str) -> Result<Vec<u8>, EventError> {
+pub(super) fn decode_standard_webhook_secret(secret: &str) -> Result<Vec<u8>, EventError> {
     if let Some(encoded) = secret.strip_prefix("whsec_") {
         STANDARD
             .decode(encoded)
@@ -346,21 +346,37 @@ pub fn sign_standard_webhook(
     timestamp_seconds: i64,
     raw_body: &[u8],
 ) -> Result<StandardWebhookHeaders, EventError> {
-    let key_bytes = decode_standard_webhook_secret(secret)?;
+    sign_standard_webhook_with(&[secret], webhook_id, timestamp_seconds, raw_body)
+}
+
+/// Signs `raw_body` as [`sign_standard_webhook`] does with each of
+/// `secrets`, in their order: `webhook-signature` holds the signatures
+/// separated by a space, which is how Standard Webhooks sends those of two
+/// secrets while one takes the other's place (#821).
+/// [`verify_standard_webhook`] takes the header with any one of them.
+pub fn sign_standard_webhook_with(
+    secrets: &[&str],
+    webhook_id: &str,
+    timestamp_seconds: i64,
+    raw_body: &[u8],
+) -> Result<StandardWebhookHeaders, EventError> {
     let ts_str = timestamp_seconds.to_string();
-    let key = hmac::Key::new(hmac::HMAC_SHA256, &key_bytes);
-    let mut ctx = hmac::Context::with_key(&key);
-    ctx.update(webhook_id.as_bytes());
-    ctx.update(b".");
-    ctx.update(ts_str.as_bytes());
-    ctx.update(b".");
-    ctx.update(raw_body);
-    let tag = ctx.sign();
-    let signature = format!("v1,{}", STANDARD.encode(tag.as_ref()));
+    let mut signatures = Vec::with_capacity(secrets.len());
+    for secret in secrets {
+        let key_bytes = decode_standard_webhook_secret(secret)?;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &key_bytes);
+        let mut ctx = hmac::Context::with_key(&key);
+        ctx.update(webhook_id.as_bytes());
+        ctx.update(b".");
+        ctx.update(ts_str.as_bytes());
+        ctx.update(b".");
+        ctx.update(raw_body);
+        signatures.push(format!("v1,{}", STANDARD.encode(ctx.sign().as_ref())));
+    }
     Ok(StandardWebhookHeaders {
         webhook_id: webhook_id.to_owned(),
         webhook_timestamp: ts_str,
-        webhook_signature: signature,
+        webhook_signature: signatures.join(" "),
     })
 }
 

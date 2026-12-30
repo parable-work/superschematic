@@ -171,6 +171,11 @@ type EndpointInfo struct {
 	// Implementations.moderation (src/moderation.rs).
 	Moderation *ModerationInfo
 
+	// WebhookEndpoint is the webhook endpoint operation the endpoint is
+	// (#821), nil for every other: the router's handler runs it through
+	// RouterOptions.webhook_endpoints.
+	WebhookEndpoint *WebhookEndpointInfo
+
 	// BatchOf is the operation the endpoint runs once for each id of its
 	// request (#819), nil for every other, and BatchKey the path parameter
 	// that names its row; ExportOf is the list of which the endpoint
@@ -845,6 +850,9 @@ type APIOutput struct {
 	// erasureOperations are the API's erasure operations (#926), by which
 	// SetDeps reads what their service runs on.
 	erasureOperations []*ir.ErasureOperation
+	// webhookEndpointManage is the managePermission of the API's
+	// @webhookEndpointOperations set (#821).
+	webhookEndpointManage string
 
 	// Multi-tenancy metadata from schema.Tenancy and dependent DBs (#923).
 	HasTenancy              bool
@@ -1480,6 +1488,16 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			}
 			if info.Moderation != nil {
 				output.moderationOperations = append(output.moderationOperations, endpoint.ModerationOperation())
+			}
+		}
+		// The webhook endpoints' handlers run through the runtime's service
+		// (#821): their namespace has no method for them either.
+		if info.WebhookEndpoint, err = webhookEndpointInfo(endpoint, info); err != nil {
+			return nil, err
+		}
+		if info.WebhookEndpoint != nil {
+			if set := schema.WebhookEndpointSet(); set != nil {
+				output.webhookEndpointManage = set.WebhookEndpointOperations.ManagePermission
 			}
 		}
 		// The share operations' handlers run them through the repositories

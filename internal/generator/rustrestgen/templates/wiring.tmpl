@@ -49,6 +49,10 @@
 //!   runs in each route's transaction, and the check of an occurrence's row
 //!   against its reader's read of it (#1106);
 {{- end }}
+{{- if .HasWebhookEndpointService }}
+//! - the service of the webhook endpoints other systems register over REST,
+//!   which the API's `@webhookEndpointOperations` run through (#821);
+{{- end }}
 //!
 //! each built in the order the parts take each other and handed to the
 //! implementation's `Wire`, whose methods' defaults are the generated
@@ -486,6 +490,11 @@ pub struct Wired {
     /// What delivers the events to their webhook subscriptions (#1106).
     pub mcp_webhook_deliveries: McpWebhookDeliveries,
 {{- end }}
+{{- if .HasWebhookEndpointService }}
+    /// The webhook endpoints other systems register over REST (#821), kept
+    /// with those subscriptions.
+    pub webhook_endpoints: WebhookEndpoints,
+{{- end }}
 {{- if .KeepsWire }}
 {{- if .WiringAuthenticates }}
     /// The implementation's `Wire`, which `wrap_authenticator` asks for the
@@ -552,6 +561,14 @@ impl Wired {
 {{- if .DeliversMcpWebhooks }}
         let mcp_webhook_deliveries =
             mcp_events.webhook_deliveries(&deliveries, mcp_webhook_policy)?;
+{{- end }}
+{{- if .HasWebhookEndpointService }}
+        // The service of the webhook endpoints, over the same tables, keys
+        // and policy (#821).
+        let webhook_endpoints = mcp_events.webhook_endpoints(&deliveries)?;
+{{- with .WebhookEndpointManagePermission }}
+        let webhook_endpoints = webhook_endpoints.with_manage_permission({{ rustString . }});
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if $w.Inbound }}
@@ -621,6 +638,9 @@ impl Wired {
 {{- end }}
 {{- if .DeliversMcpWebhooks }}
             mcp_webhook_deliveries,
+{{- end }}
+{{- if .HasWebhookEndpointService }}
+            webhook_endpoints,
 {{- end }}
 {{- if .KeepsWire }}
             wire,
@@ -955,6 +975,14 @@ impl Wired {
         Arc::new(self.mcp_events.clone().with_hub(hub))
     }
 {{- end }}
+{{- end }}
+{{- if .HasWebhookEndpointService }}
+
+    /// The service the API's `@webhookEndpointOperations` run through (#821),
+    /// which the server gives its router (`RouterOptions::webhook_endpoints`).
+    pub fn webhook_endpoints(&self) -> Arc<dyn WebhookEndpointHandler> {
+        Arc::new(self.webhook_endpoints.clone())
+    }
 {{- end }}
 {{- if .ServerRunsMcpWebhooks }}
 

@@ -53,6 +53,9 @@ type RustWiring struct {
 	McpTasks     bool
 	McpEvents    bool
 	McpEventsHub string
+	// WebhookEndpoints is whether a server's router runs its webhook
+	// endpoints' operations through Wired::webhook_endpoints (#821).
+	WebhookEndpoints bool
 	// McpTasksRun is the task that runs the endpoint's tasks in the
 	// server's process (Wired::run_mcp_tasks), when the API declares no
 	// @worker of their work queue (#1106); empty otherwise.
@@ -108,6 +111,7 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken *codegen.NameAll
 		wiring.Tools = (len(w.Search) > 0 || w.Calendar) && o.MCP != nil
 		wiring.McpTasks = w.McpTasks != "" && o.MCP != nil
 		wiring.McpEvents = o.WiresMcpEvents()
+		wiring.WebhookEndpoints = o.HasWebhookEndpointService()
 		if wiring.McpTasks && o.ServerRunsMcpTasks() {
 			wiring.McpTasksRun = taken.Take(stem + "_mcp_tasks")
 		}

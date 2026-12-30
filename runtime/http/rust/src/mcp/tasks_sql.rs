@@ -290,9 +290,9 @@ fn principal_json(principal: Option<&TaskCaller>) -> Option<String> {
     principal.and_then(|p| serde_json::to_string(p).ok())
 }
 
-/// The Unix milliseconds of an RFC 3339 time as SQLite holds one, 0 for
-/// text that is none.
-#[cfg(feature = "sqlite")]
+/// The Unix milliseconds of an RFC 3339 time as SQLite holds one and a
+/// [`StoreTx`](crate::orm::store::StoreTx) reads one, 0 for text that is
+/// none.
 pub(super) fn time_of(text: &str) -> u64 {
     crate::civil::parse_rfc3339(text)
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())

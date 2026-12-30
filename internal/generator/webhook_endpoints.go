@@ -12,6 +12,7 @@ import (
 // which leaves an endpoint alone. A language joins once all of it is built.
 var webhookEndpointServers = map[string]bool{
 	APILanguageGo:         true,
+	APILanguageRust:       true,
 	APILanguageTypeScript: true,
 }
 
