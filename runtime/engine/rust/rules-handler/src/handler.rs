@@ -1225,6 +1225,7 @@ impl<'a> Handler<'a> {
             Step::Done(Outcome::Refused(refusal)) => Err(refusal),
             Step::Done(Outcome::Changed(_)) => crate::publish::derived_own_secret_check(model)
                 .and_then(|()| crate::publish::formulas_secret_check(model))
+                .and_then(|()| crate::publish::answered_secret_check(model))
                 .and_then(|()| crate::publish::ordered_within_check(model))
                 .and_then(|()| crate::publish::formulas_source_check(model, self.sources)),
             other => Err(Refusal::internal(format!(
@@ -3248,7 +3249,11 @@ fn taken(
     let shown: Vec<String> = fields
         .iter()
         .zip(values)
-        .map(|(name, value)| format!("{name} {value}"))
+        .map(|(name, value)| match model.field(name) {
+            // The value may be one the caller did not give: a restore's.
+            Some(field) if field.secret => name.clone(),
+            _ => format!("{name} {value}"),
+        })
         .collect();
     let mut details = Map::new();
     details.insert("fields".into(), json!(fields));

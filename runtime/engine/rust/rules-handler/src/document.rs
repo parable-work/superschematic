@@ -105,6 +105,8 @@ pub struct Field {
     pub list: bool,
     pub required: bool,
     pub unique: bool,
+    /// Whether it is a `Secret<T>`: a write takes it, and no answer holds it
+    /// ([`crate::filter::render`]) or is asked by it.
     pub secret: bool,
     pub relation: Option<Relation>,
     pub min_length: Option<u64>,
@@ -243,7 +245,8 @@ impl Model {
     /// use derives or a Formulas use computes carrying its JSON Schema (D73,
     /// #1312, [`derived_output`], `formula_output`). On a type that composes
     /// Revisions each says whether a restore leaves it and whether it takes
-    /// no null, as a table's layout does (#1360).
+    /// no null, as a table's layout does (#1360). A `Secret<T>` field says
+    /// that no operation's result holds it.
     pub fn spec(&self) -> TypeSpec {
         let mut spec = TypeSpec::new(&self.name);
         for used in &self.uses {
@@ -271,6 +274,7 @@ impl Model {
             } else if writes("Formulas", field) {
                 entry = entry.with_schema(self.formula_output(field));
             }
+            entry.secret = field.secret;
             if let Some(unrestored) = &unrestored {
                 entry.unrestored = unrestored.contains(&field.name);
                 entry.required = field.required && !entry.unrestored;

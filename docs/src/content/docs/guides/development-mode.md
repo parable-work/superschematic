@@ -202,7 +202,7 @@ they stand. `describe` lists them under `computed`.
 |---------|--------------|
 | `define` | Reads a document and keeps it as the type's draft. The core checks every behavior's config. |
 | `publish` | Makes the draft the type's next version. See below. |
-| `describe` | The live version: the key, each field with the filters and sorts it takes, the owned fields, each use with its operations, sub-tables and events. |
+| `describe` | The live version: the key, each field with the filters and sorts it takes and whether it is [secret](#secret-fields), the owned fields, each use with its operations, sub-tables and events. |
 | `get`, `create`, `update`, `delete` | A row. An update is a merge patch. |
 | `restore` | Brings back a deleted row. Runtime mode keeps deleted rows and development mode does not. See [Soft deletes](/superschematic/guides/runtime-mode/#soft-deletes). |
 | `lookup` | The one row a unique key's values name. See [Lookups](#lookups). |
@@ -842,6 +842,30 @@ token is good on the process that gave it, and none survives a restart.
 An embedding host passes its own `Confirmations` with
 `Options::with_confirmations`. Runtime mode's server confirms the same
 way.
+
+## Secret fields
+
+A row is answered without its `Secret<T>` and `Encrypted<T>` fields, in
+development mode and in runtime mode, whoever asks:
+
+- A write takes the field as any other, and a tool's input schema marks it
+  `writeOnly`.
+- A get, a lookup, a list and the row a write answers leave it out.
+  `describe` lists the field with `"secret": true`, no filters and no sort.
+- No read is asked by it. A filter, a relation's filter, a sort, a group, a
+  measure and a lookup that name it are refused with `400
+  invalid_argument`. A conflict over a unique one names the field and not
+  its value.
+- Revisions keeps it, so a restore puts it back and an approval writes it.
+  A revision's `data` and a proposal's `patch` are answered without it, and
+  a proposal names the secret fields it changes in `secrets`.
+- It is refused as a Tree's `label`, a Collaborative field, an input of a
+  formula or of a derivation, and the `within` of an Ordered field.
+- A rollup or a search over the field shows what the schema has it show, as
+  in a build. Leave a secret out of both.
+
+Code that needs the value, to call another service say, reads it from the
+database.
 
 ## A table's answers
 

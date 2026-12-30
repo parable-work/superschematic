@@ -1098,3 +1098,61 @@ fn evidence_names_a_revision_that_stays_as_it_was_cited() {
         json!([{"path": "/evidence/0/revision", "message": "Page p2 no longer keeps revision 1"}])
     );
 }
+
+/// A secret field is kept for a restore and an approval, and is in nothing an
+/// operation answers; a proposal names the ones it changes.
+#[test]
+fn a_secret_field_is_kept_and_not_answered() {
+    let door = TypeSpec::new("Door")
+        .with(UseSpec::on_type(
+            USE,
+            json!({"review": {"permission": "review"}}),
+        ))
+        .with_field(FieldSpec::new("name", "string"))
+        .with_field(FieldSpec::new("pin", "string").secret());
+    let mut doors = Soft::new(core(), [door]);
+    let ann = caller("ann", &["review"]);
+    let own = json!({"name": "front", "pin": "4711"});
+    doors.create("Door", &ann, 0, "d1", own).unwrap();
+    doors
+        .update("Door", &ann, 1, "d1", json!({"pin": "4712"}))
+        .unwrap();
+    let mut call = |operation: &str, params: Value| {
+        let answer = doors
+            .call("Door", &ann, 2, "d1", &format!("{USE}.{operation}"), params)
+            .unwrap();
+        assert!(!answer.to_string().contains("471"), "{operation}: {answer}");
+        answer
+    };
+    for item in call("listRevisions", json!({}))["items"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(item["data"], json!({"name": "front"}));
+    }
+    assert_eq!(
+        call("getRevision", json!({"revision": 1}))["data"],
+        json!({"name": "front"})
+    );
+    // The two revisions differ by the pin alone, and the first one's is back.
+    let restored = call("restoreRevision", json!({"revision": 1}));
+    assert_eq!(restored["fields"], json!(["pin"]));
+    // A patch of no secret names none, and one that clears it does.
+    let plain = call("propose", json!({"patch": {"name": "back"}}));
+    assert_eq!(plain.get("secrets"), None);
+    let cleared = call("propose", json!({"patch": {"name": "back", "pin": null}}));
+    let settled = call("approve", json!({"proposal": cleared["id"]}));
+    let rejected = call("propose", json!({"patch": {"pin": "4713"}}));
+    let rejected = call("reject", json!({"proposal": rejected["id"]}));
+    for (proposal, patch) in [
+        (&cleared, json!({"name": "back"})),
+        (&settled, json!({"name": "back"})),
+        (&rejected, json!({})),
+    ] {
+        assert_eq!(
+            (&proposal["patch"], &proposal["secrets"]),
+            (&patch, &json!(["pin"])),
+            "{proposal}"
+        );
+    }
+}

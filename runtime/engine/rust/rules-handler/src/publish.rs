@@ -652,6 +652,61 @@ pub(crate) fn formulas_secret_check(model: &Model) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Checks that no config has a behavior answer a field marked `secret`, as
+/// the compiler does: a Tree's `label`, which `ancestors` and `subtree`
+/// answer, and a field of a Collaborative draft, which its editors share.
+pub(crate) fn answered_secret_check(model: &Model) -> Result<(), Refusal> {
+    let is_secret = |name: &str| model.field(name).is_some_and(|field| field.secret);
+    for used in &model.uses {
+        let named = |member: &str| used.spec.config.as_ref()?.get(member);
+        match used.spec.behavior.as_str() {
+            "Tree" => {
+                let label = named("label").and_then(Value::as_str);
+                if let Some(label) = label.filter(|label| is_secret(label)) {
+                    return Err(rule_refusal(
+                        model,
+                        used,
+                        "Tree",
+                        format!("label {label} is secret, and tree.ancestors and tree.subtree answer the label"),
+                    ));
+                }
+            }
+            "Collaborative" => {
+                let mut fields = named("fields")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str);
+                if let Some(name) = fields.find(|name| is_secret(name)) {
+                    return Err(rule_refusal(
+                        model,
+                        used,
+                        "Collaborative",
+                        format!("fields: {name} is secret, which cannot be collaborative"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks what the Derived and Formulas uses of `models` read of one another's
+/// types, each against all of them: what a publish in development mode checks
+/// of the type it publishes, for a host that publishes them at once.
+pub fn linked_check(models: &BTreeMap<String, Model>) -> Result<(), Refusal> {
+    let named: BTreeMap<&str, &Model> = models
+        .iter()
+        .map(|(name, model)| (name.as_str(), model))
+        .collect();
+    for model in models.values() {
+        derived_linked_check(model, models)?;
+        formulas_linked_check_of(model, &named)?;
+    }
+    Ok(())
+}
+
 /// A Formulas use, its config and its fields.
 type FormulasUse<'m> = (&'m Use, &'m Value, &'m Map<String, Value>);
 

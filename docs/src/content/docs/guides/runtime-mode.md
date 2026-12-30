@@ -158,7 +158,9 @@ from the record, not from generated code.
 A platform that cannot spawn the planner, a Worker say, has the plan made
 where the compiler is, by a CLI or the platform's own service, and sends
 it with the schemas in `planned`, beside its layout. The publish holds it
-to the database it meets as it holds its own plans.
+to the database it meets as it holds its own plans, and holds what the
+schemas' formulas and derivations read of other tables to the compiler's
+rules itself.
 
 ### A behavior's config
 
@@ -367,6 +369,13 @@ restart, and that includes a publish that moved no model.
   that violate it, stops the publish. The plan stays in progress, and the
   database serves no request until a publish of the same documents
   resumes it, once the rows are fixed.
+
+## Secret fields
+
+A row is answered without its `Secret<T>` and `Encrypted<T>` fields, and no
+filter, sort, group, measure or lookup takes one, as in development mode
+([Secret fields](/superschematic/guides/development-mode/#secret-fields)).
+The column holds the value, so code that needs it reads the table.
 
 ## Lists, unique fields and relations in SQL
 
