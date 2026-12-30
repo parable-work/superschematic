@@ -76,14 +76,16 @@ type documentsHolder struct {
 }
 
 // mergeDocumentsStep is the step that writes the documents of holder that
-// name `from`, nil for a table with none. It sorts before the step of the
-// table's references, <Type>References, so the trigger that reads the
-// documents again finds the reference to `from` still there and moves it,
-// and that step moves what no document's write did: an app's own references,
-// and those of a document the merge left as it was.
+// name `from`, nil for a table with none and for an append-only one. It
+// sorts before the step of the table's references, <Type>References, so the
+// trigger that reads the documents again finds the reference to `from` still
+// there and moves it, and that step moves what no document's write did: an
+// app's own references, and those of a document the merge left as it was.
 func mergeDocumentsStep(schema *ir.Schema, byType map[string]*TableModel, holder documentsHolder, target *TableModel, sqlite bool) (*MergeStep, error) {
 	documents := holder.td.RichTextColumns()
-	if len(documents) == 0 {
+	// The database refuses every update of an append-only row (#925): it
+	// keeps the words it was written with, and no trigger reads them again.
+	if len(documents) == 0 || holder.row.AppendOnlyAudit {
 		return nil, nil
 	}
 	key := target.KeyColumn()

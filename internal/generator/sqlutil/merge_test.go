@@ -517,10 +517,39 @@ func TestMergePlanOfDocuments(t *testing.T) {
 			t.Errorf("%s: the statement of Page's own documents:\n%s", dialect, own)
 		}
 		want := MergeDocuments{Type: "Board", Use: "Collaborative", Operation: "repointLinks", Table: "Page",
-			Rows: "SELECT board.id FROM board WHERE board.id IN (SELECT board_id FROM board_references WHERE target_table = 'Page' AND target_key = " + text + " AND role = '@document') ORDER BY board.id"}
+			Rows: "SELECT CAST(board.id AS TEXT) FROM board WHERE board.id IN (SELECT board_id FROM board_references WHERE target_table = 'Page' AND target_key = " + text + " AND role = '@document') ORDER BY board.id"}
 		board := pages["Board.@document"]
 		if board.Documents == nil || *board.Documents != want || board.Repoint.SQL != "" {
 			t.Errorf("%s: the step of Board's documents = %+v, want %+v and no statement", dialect, board, want)
+		}
+	}
+}
+
+// TestMergePlanOfAppendOnlyDocuments holds that a merge writes no document
+// of an append-only table (#1348), whose every update the database refuses,
+// and moves its references as before.
+func TestMergePlanOfAppendOnlyDocuments(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-rich-derive-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema.Types["Invoice"].Mergeable = true
+	schema.Types["Page"].AuditChain = &ir.AuditChainDef{}
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dialect, planOf := range map[string]func(*ir.Schema, []TableModel, string) (*MergePlan, error){"postgres": MergePlanOf, "sqlite": SQLiteMergePlanOf} {
+		plan, err := planOf(schema, tables, "Invoice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sources []string
+		for _, step := range plan.Steps {
+			sources = append(sources, step.Source)
+		}
+		if slices.Contains(sources, "Page") || !slices.Contains(sources, "PageReferences") {
+			t.Errorf("%s: the steps of a merge of Invoice write %v, want the references of Page and not Page", dialect, sources)
 		}
 	}
 }
