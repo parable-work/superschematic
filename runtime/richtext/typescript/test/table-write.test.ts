@@ -321,6 +321,21 @@ test('a paragraph and a cell take the place of each other, ids and all', () => {
   expect(repairs(one)).toBe(0);
 });
 
+test('the place an empty cell moved from is not that cell', () => {
+  const [one] = people(['one'], [grid(['a', 'b']), grid(['c', ''])]) as [Person];
+  const make = makes(one);
+  const [first, second] = one.state.doc.content.content as [ProseNode, ProseNode];
+  const moved = second.child(2).child(1);
+  const [above, below] = [make.with(first.child(2), ([a]) => [a!, moved]), make.with(second.child(2), ([c]) => [c!, make.cell()])];
+  const swap = (table: ProseNode, row: ProseNode): ProseNode => table.copy(one.binding.schema.node('table', null, [table.child(0), table.child(1), row]).content);
+  // Below first, so the cell has not moved yet when its old place is written.
+  one.view.dispatch(one.state.tr.replaceWith(0, one.state.doc.content.size, [swap(second, below), swap(first, above)]));
+  check(one, 'moved');
+  expect(outline(one.state.doc)).toBe(`doc(${T}(tableColumn() tableColumn() tableRow(tableCell("c") tableCell())) ${T}(tableColumn() tableColumn() tableRow(tableCell("a") tableCell())))`);
+  expect(one.state.doc.child(1).child(2).child(1).attrs['id']).toBe(moved.attrs['id']);
+  expect(repairs(one)).toBe(0);
+});
+
 test('an edit on both sides of a block that is drawn from two places writes no block twice', () => {
   // A block two people nested in a paragraph shows after it. A list it is in
   // is laid out anew, and what stays in the callout beside it stays as it is.

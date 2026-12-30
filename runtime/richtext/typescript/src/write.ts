@@ -462,7 +462,8 @@ export class Writer {
     }
     // An empty cell may stand where one that went was, and then shows as it.
     for (const { row, column, pos } of left) {
-      const here = this.tree.cellsAt(row, column.id);
+      // One the document has elsewhere is still to move there.
+      const here = this.tree.cellsAt(row, column.id).filter(cell => !this.claimed.has(cell.id));
       const id = (here.find(cell => !cell.gone) ?? here[0])?.id;
       if (id !== undefined) this.ids.push({ pos, id });
     }
