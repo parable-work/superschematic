@@ -11,7 +11,7 @@ import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 
 import { CellSelection, TableSpan, areaOf, tableSelection } from './cells.js';
 import { findBlock, redraw } from './draw.js';
-import { cellAround, cellsOf, columnCount, inlineOf, isBlank, isFull, isTable, linePos, mend, partsOf, rowCount, type Area } from './grid.js';
+import { cellAround, cellsOf, columnCount, inlineOf, isBlank, isFull, isTable, linePos, mend, partsOf, rejoin, rowCount, type Area } from './grid.js';
 import { MOST_COLUMNS, equalShare } from './spec.js';
 import { LineStep } from './steps.js';
 import { clipboardSerializer } from './table-html.js';
@@ -20,6 +20,8 @@ const lookKey = new PluginKey<DecorationSet>('superschematic-richtext-tables');
 
 /** `isDraw` says a transaction shows what somebody else did, which is the draft's to say and nothing to mend. */
 export function tablePlugin(isDraw: (tr: Transaction) => boolean): Plugin<DecorationSet> {
+  /** Whether an input method has just begun to write over cells. */
+  let composed = false;
   return new Plugin<DecorationSet>({
     key: lookKey,
     state: {
@@ -81,6 +83,18 @@ export function tablePlugin(isDraw: (tr: Transaction) => boolean): Plugin<Decora
           if (selection instanceof CellSelection) selection.fill(tr, Fragment.empty);
           else if (selection instanceof TableSpan) selection.replace(tr);
           if (tr.docChanged) view.dispatch(tr);
+          composed = selection !== view.state.selection;
+          return false;
+        },
+        // Chromium counts where the cursor goes from the text there was
+        // before the cells were emptied, and so puts it some cells on.
+        input(view) {
+          if (!composed) return false;
+          composed = false;
+          const { node, offset } = view.domAtPos(view.state.selection.from);
+          const text = node.childNodes[offset];
+          const cursor = (view.root as Document).getSelection();
+          if (text?.nodeType === 3 && cursor && cursor.focusNode !== text) cursor.collapse(text, text.nodeValue!.length);
           return false;
         },
       },
@@ -144,6 +158,16 @@ function touched(doc: ProseNode, from: number, to: number, types: readonly strin
 function mendTables(tr: Transaction, before: ProseNode, transactions: readonly Transaction[]): void {
   const range = changedRange(transactions);
   if (range === undefined) return;
+  const tables = touched(tr.doc, range.from, range.to, ['table']);
+  for (let i = tables.length - 1; i > 0; i--) {
+    const [first, second] = [tables[i - 1]!, tables[i]!];
+    const whole = rejoin(first.node, second.node);
+    if (whole === undefined || !tr.doc.resolve(first.pos).sameParent(tr.doc.resolve(second.pos))) continue;
+    // What was put between the two goes after the table.
+    tr.delete(second.pos, second.pos + second.node.nodeSize);
+    redraw(tr, first.pos, first.node, whole);
+    tables[i - 1] = { ...first, node: whole };
+  }
   for (const { node, pos } of touched(tr.doc, range.from, range.to, ['table']).reverse()) {
     if (isFull(node)) continue;
     const id = node.attrs['id'] as string | null;

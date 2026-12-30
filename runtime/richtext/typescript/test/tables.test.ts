@@ -265,15 +265,32 @@ test('arrows at the edge of a table with nothing beyond make a line there', () =
     expect(press(one, key)).toBe(true);
     expect(cursor(one)).toBe('paragraph:|');
     expect(one.state.doc.child(first ? 0 : 1).type.name).toBe('paragraph');
-    // Where there is a line, the browser goes to it.
+    // To a line that is there the browser goes itself, but for up and down.
     const two = at(abc(), spot, end);
-    expect(press(two, key)).toBe(false);
+    const sideways = key === 'ArrowLeft' || key === 'ArrowRight';
+    expect(press(two, key)).toBe(!sideways);
+    if (!sideways) expect(cursor(two)).toBe(first ? 'paragraph:top|' : 'paragraph:|end');
+    expect(two.state.doc.childCount).toBe(3);
   }
   const three = at(page(table(['a', 'b'])), 'a', true);
   expect(press(three, 'ArrowRight')).toBe(false);
   const four = at(page(table(['a']), block('horizontalRule')), 'a', true);
   press(four, 'ArrowDown');
   expect((four.state.selection as NodeSelection).node.type.name).toBe('horizontalRule');
+});
+
+test('arrows up and down keep to a column, and go into a table and out of it', () => {
+  const one = at(abc(), 'top', true);
+  const path = (key: string): string => (press(one, key), cursor(one).replace(/^\w+:/, ''));
+  expect(['a', 'd', 'g', 'end'].map(() => path('ArrowDown'))).toEqual(['|a', '|d', '|g', '|end']);
+  expect(path('ArrowUp')).toBe('g|');
+  at(one, 'f');
+  expect(path('ArrowUp')).toBe('c|');
+  at(one, 'f');
+  expect(path('ArrowDown')).toBe('|i');
+  // Between lines of text it is the browser's.
+  const two = at(page(p('a'), p('b')), 'a', true);
+  expect(press(two, 'ArrowDown')).toBe(false);
 });
 
 test('a selection from cell to cell is of the cells', () => {
@@ -381,6 +398,38 @@ test('an edit that would cut a row short leaves the grid whole', () => {
     check(one, `${name}, undone`);
     expect([name, grid(one.state.doc)]).toEqual([name, 'a|b|c\nd|e|f\ng|h|i']);
   }
+});
+
+test('a block put into a cell goes after the table, and a cell cut in two is one', () => {
+  for (const [at, end] of [['e', false], ['e', true], ['a', false], ['i', true], ['i', false]] as const) {
+    const one = abc();
+    const ids = outline(one.state.doc.child(1), true);
+    one.select(one.at(at, end));
+    one.view.dispatch(one.state.tr.replaceSelectionWith(one.binding.schema.node('image', { src: '/a.png' })));
+    check(one, at);
+    full(one);
+    expect(outline(one.state.doc.child(1), true)).toBe(ids);
+    expect(one.state.doc.content.content.map(node => node.type.name)).toEqual(['paragraph', 'table', 'image', 'paragraph']);
+    one.run(rich.undo);
+    check(one, 'undone');
+    expect(one.state.doc.childCount).toBe(3);
+    expect(outline(one.state.doc.child(1), true)).toBe(ids);
+  }
+  // In the middle of a text, over a selection, and in a table of one cell.
+  const two = page(table(['ab', 'c']), p());
+  two.select(two.at('b'));
+  two.view.dispatch(two.state.tr.replaceSelectionWith(two.binding.schema.node('horizontalRule')));
+  check(two, 'middle');
+  expect(outline(two.state.doc)).toMatch(/tableRow\(tableCell\("ab"\) tableCell\("c"\)\)\) horizontalRule\(\) paragraph\(\)\)$/);
+  const three = page(table(['ab']));
+  three.select(three.at('b'));
+  three.view.dispatch(three.state.tr.replaceSelectionWith(three.binding.schema.node('horizontalRule')));
+  check(three, 'one cell');
+  expect(outline(three.state.doc)).toMatch(/tableRow\(tableCell\("ab"\)\)\) horizontalRule\(\)\)$/);
+  const four = page(table(['ab', 'c'], ['d', 'e']));
+  four.view.dispatch(four.state.tr.split(four.at('b')));
+  check(four, 'split');
+  expect(grid(four.state.doc)).toBe('a/b|c\nd|e');
 });
 
 const paste = (one: Person, slice: Slice): boolean => {

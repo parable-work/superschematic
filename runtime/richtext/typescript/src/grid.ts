@@ -147,6 +147,27 @@ export function inlineOf(content: Fragment, schema: Schema): Fragment {
   return joinLines(lines, schema);
 }
 
+/**
+ * A table that an edit cut in two, as an image put into a cell does, in one
+ * piece again, or undefined when these are two tables. The second part of
+ * one that was cut has the id of the first, and no columns.
+ */
+export function rejoin(first: ProseNode, second: ProseNode): ProseNode | undefined {
+  if (!isTable(first) || !isTable(second) || first.attrs['id'] === null || first.attrs['id'] !== second.attrs['id']) return undefined;
+  if (columnCount(first) === 0 || columnCount(second) > 0 || second.childCount === 0) return undefined;
+  const joined = (a: ProseNode, b: ProseNode): readonly ProseNode[] | undefined => (a.attrs['id'] !== null && a.attrs['id'] === b.attrs['id'] ? a.content.content.concat(b.content.content) : undefined);
+  const [row, next] = [first.lastChild!, second.firstChild!];
+  let seam = joined(row, next);
+  if (seam !== undefined && row.childCount > 0 && next.childCount > 0) {
+    const [cell, rest] = [row.lastChild!, next.firstChild!];
+    if (cell.attrs['id'] !== null && cell.attrs['id'] === rest.attrs['id']) {
+      seam = [...row.content.content.slice(0, -1), cell.copy(cell.content.append(rest.content)), ...next.content.content.slice(1)];
+    }
+  }
+  const [above, below] = [first.content.content, second.content.content];
+  return first.copy(Fragment.fromArray(seam === undefined ? [...above, ...below] : [...above.slice(0, -1), row.copy(Fragment.fromArray([...seam])), ...below.slice(1)]));
+}
+
 /** What a column, a row or a cell is known by: its id, or the node itself while it has none. */
 const keyOf = (node: ProseNode): unknown => node.attrs['id'] ?? node;
 
@@ -178,7 +199,10 @@ export function mend(table: ProseNode, old: ProseNode | undefined): ProseNode | 
     const loose: ProseNode[] = [];
     row.forEach(cell => {
       const place = was.get(keyOf(cell));
-      if (place === undefined || (place >= 0 && cells[place] !== undefined)) loose.push(cell);
+      const there = place === undefined ? undefined : cells[place];
+      // A cell cut in two is one cell, of two lines.
+      if (there && cell.attrs['id'] !== null && there.attrs['id'] === cell.attrs['id']) cells[place!] = there.copy(joinLines([there.content, cell.content], schema));
+      else if (place === undefined || (place >= 0 && cells[place] !== undefined)) loose.push(cell);
       else if (place >= 0) cells[place] = cell;
     });
     for (let i = 0; i < cells.length; i++) cells[i] ??= loose.shift() ?? blankCell(schema);

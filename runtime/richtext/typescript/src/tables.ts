@@ -6,9 +6,10 @@
 import { Fragment, Slice, type Node as ProseNode, type ResolvedPos } from 'prosemirror-model';
 import { NodeSelection, Selection, TextSelection, type Command, type EditorState, type Transaction } from 'prosemirror-state';
 import { ReplaceAroundStep } from 'prosemirror-transform';
+import type { EditorView } from 'prosemirror-view';
 
 import { CellSelection, TableSpan, areaOf } from './cells.js';
-import { blankTable, cellAround, cellsOf, columnCount, isBlank, isTable, linePos, partsOf, rowCount, type Area } from './grid.js';
+import { blankTable, cellAround, cellsOf, columnCount, isBlank, isTable, linePos, partsOf, rowCount, type Area, type CellAt } from './grid.js';
 import { BLOCKS, MOST_COLUMNS } from './spec.js';
 import { BlankStep, LineStep, type Axis } from './steps.js';
 
@@ -206,27 +207,98 @@ function toLine(tr: Transaction, at: number, beside: ProseNode | null, dir: 1 | 
   } else tr.setSelection(Selection.near(tr.doc.resolve(at), dir));
 }
 
-/** An arrow at a table's edge with no text beyond makes a paragraph there. Elsewhere the browser moves the cursor. */
-const overEdge =
-  (dir: 1 | -1, way: 'up' | 'down' | 'left' | 'right'): Command =>
+/** The place across the page where the cursor is, for an arrow up or down to keep to. */
+function leftOf(view: EditorView | undefined, pos: number): number | undefined {
+  return typeof view?.coordsAtPos === 'function' ? view.coordsAtPos(pos).left : undefined;
+}
+
+/** A cursor in the first or the last line of the text at `start`, below or above where it was. */
+function inLine(doc: ProseNode, view: EditorView | undefined, start: number, dir: 1 | -1, left: number | undefined): Selection {
+  const end = start + doc.resolve(start).parent.content.size;
+  let pos = dir > 0 ? start : end;
+  if (view && left !== undefined) {
+    const line = view.coordsAtPos(pos);
+    const dom = view.domAtPos(start).node;
+    const { left: from, right: to } = (dom instanceof Element ? dom : dom.parentElement!).getBoundingClientRect();
+    const found = view.posAtCoords({ left: Math.max(from + 1, Math.min(left, to - 1)), top: (line.top + line.bottom) / 2 });
+    if (found) pos = Math.max(start, Math.min(found.pos, end));
+  }
+  return TextSelection.create(doc, pos);
+}
+
+/** The cell of a row that is below or above a place across the page. */
+function nearest(view: EditorView | undefined, cells: readonly CellAt[], left: number | undefined): CellAt {
+  const away = ({ pos }: CellAt): number => {
+    const { left: from, right: to } = (view!.nodeDOM(pos) as Element).getBoundingClientRect();
+    return Math.max(from - left!, left! - to, 0);
+  };
+  return left === undefined ? cells[0]! : cells.reduce((best, cell) => (away(cell) < away(best) ? cell : best));
+}
+
+/**
+ * An arrow up or down on a cell's first or last line goes to the cell above
+ * or below. A browser takes the lines of a page one after another, and goes
+ * to the cell beside. From the text around a table it goes into the nearest
+ * cell, and out of a table to the text beyond, where a table at the end of a
+ * page gets a paragraph.
+ */
+const upDown =
+  (dir: 1 | -1): Command =>
   (state, dispatch, view) => {
-    const { selection } = state;
-    if (selection instanceof CellSelection) {
-      const cell = cellAround(selection.$head)!;
-      const [at] = cellsOf(cell);
-      dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, at!.pos + 1 + (dir > 0 ? at!.node.content.size : 0))).scrollIntoView());
+    const { selection, doc } = state;
+    if (selection instanceof CellSelection) return intoText(dir)(state, dispatch, view);
+    if (!(selection instanceof TextSelection) || !selection.empty) return false;
+    const { $head } = selection;
+    const here = cellAround($head);
+    if (view && !view.endOfTextblock(dir < 0 ? 'up' : 'down', state)) return false;
+    const row = here && here.top + dir;
+    if (here && row! >= 0 && row! < rowCount(here.table)) {
+      const [cell] = cellsOf({ ...here, top: row!, bottom: row! });
+      dispatch?.(state.tr.setSelection(inLine(doc, view, cell!.pos + 1, dir, leftOf(view, $head.pos))).scrollIntoView());
       return true;
     }
+    if (here === undefined && !$head.parent.inlineContent) return false;
+    const [from, to] = here ? [here.pos, here.pos + here.table.nodeSize] : [$head.before(), $head.after()];
+    const next = Selection.findFrom(doc.resolve(dir < 0 ? from : to), dir);
+    const cell = next instanceof TextSelection ? cellAround(next.$from) : undefined;
+    if (here === undefined && cell === undefined) return false;
+    if (!dispatch) return true;
+    const { tr } = state;
+    if (next === null) toLine(tr, dir < 0 ? from : to, null, dir);
+    else if (next instanceof NodeSelection) tr.setSelection(next);
+    else {
+      const left = leftOf(view, $head.pos);
+      const start = cell ? nearest(view, cellsOf({ ...cell, left: 0, right: columnCount(cell.table) - 1 }), left).pos + 1 : next.$from.start();
+      tr.setSelection(inLine(doc, view, start, dir, left));
+    }
+    dispatch(tr.scrollIntoView());
+    return true;
+  };
+
+/** An arrow on selected cells puts the cursor in the last one selected. */
+const intoText =
+  (dir: 1 | -1): Command =>
+  (state, dispatch) => {
+    if (!(state.selection instanceof CellSelection)) return false;
+    const [at] = cellsOf(cellAround(state.selection.$head)!);
+    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, at!.pos + 1 + (dir > 0 ? at!.node.content.size : 0))).scrollIntoView());
+    return true;
+  };
+
+/** An arrow to the side out of a table with no text beyond makes a paragraph there. Elsewhere the browser moves the cursor. */
+const leftRight =
+  (dir: 1 | -1): Command =>
+  (state, dispatch, view) => {
+    const { selection, doc } = state;
+    if (selection instanceof CellSelection) return intoText(dir)(state, dispatch, view);
     if (!(selection instanceof TextSelection) || !selection.empty) return false;
     const cell = cellAround(selection.$head);
-    if (cell === undefined || (view && !view.endOfTextblock(way, state))) return false;
+    if (cell === undefined || (view && !view.endOfTextblock(dir < 0 ? 'left' : 'right', state))) return false;
     const { table, pos, top, left } = cell;
-    const across = way === 'left' || way === 'right';
-    const [first, last] = [top === 0 && (!across || left === 0), top === rowCount(table) - 1 && (!across || left === columnCount(table) - 1)];
-    if (dir < 0 ? !first : !last) return false;
+    if (dir < 0 ? top > 0 || left > 0 : top < rowCount(table) - 1 || left < columnCount(table) - 1) return false;
     const at = dir < 0 ? pos : pos + table.nodeSize;
-    const next = Selection.findFrom(state.doc.resolve(at), dir);
-    if (next !== null && !(next instanceof NodeSelection)) return false;
+    const next = Selection.findFrom(doc.resolve(at), dir);
+    if (next instanceof TextSelection) return false;
     if (dispatch) {
       const { tr } = state;
       if (next === null) toLine(tr, at, null, dir);
@@ -289,7 +361,7 @@ const forwardDelete: Command = (state, dispatch, view) => {
   return selection instanceof TextSelection && selection.empty && cellAround(selection.$from) !== undefined && selection.$from.parentOffset === selection.$from.parent.content.size;
 };
 
-/** The keys of a table, which do nothing outside of one. */
+/** The keys of a table. Outside of one only an arrow up or down into it does something. */
 export const tableKeys: Readonly<Record<string, Command>> = {
   Tab: goToNextCell,
   'Shift-Tab': goToPreviousCell,
@@ -300,10 +372,10 @@ export const tableKeys: Readonly<Record<string, Command>> = {
   'Shift-Backspace': backspace,
   Delete: forwardDelete,
   'Mod-Delete': forwardDelete,
-  ArrowUp: overEdge(-1, 'up'),
-  ArrowDown: overEdge(1, 'down'),
-  ArrowLeft: overEdge(-1, 'left'),
-  ArrowRight: overEdge(1, 'right'),
+  ArrowUp: upDown(-1),
+  ArrowDown: upDown(1),
+  ArrowLeft: leftRight(-1),
+  ArrowRight: leftRight(1),
   'Shift-ArrowUp': extend(-1, false),
   'Shift-ArrowDown': extend(1, false),
   'Shift-ArrowLeft': extend(-1, true),

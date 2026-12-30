@@ -31,7 +31,11 @@ export class HeadlessView {
 
   endOfTextblock(direction: string): boolean {
     const { $head } = this.state.selection;
-    return ['backward', 'left', 'up'].includes(direction) ? $head.parentOffset === 0 : $head.parentOffset === $head.parent.content.size;
+    // A line ends where the text has a break.
+    const { parent, parentOffset } = $head;
+    if (direction === 'up') return !parent.textBetween(0, parentOffset, '', '\n').includes('\n');
+    if (direction === 'down') return !parent.textBetween(parentOffset, parent.content.size, '', '\n').includes('\n');
+    return ['backward', 'left'].includes(direction) ? $head.parentOffset === 0 : $head.parentOffset === $head.parent.content.size;
   }
 
   hasFocus(): boolean {

@@ -142,7 +142,10 @@ class Drawing {
     if (to - from === 1 && end - start >= 1 && this.unwrap(old.child(from), next, positions[from]!, start, end)) return;
     const nodes: ProseNode[] = [];
     for (let n = start; n < end; n++) nodes.push(next.child(n));
-    this.tr.step(new ReplaceStep(positions[from]!, positions[to]!, new Slice(Fragment.fromArray(nodes), 0, 0)));
+    // What goes and what comes are two steps. An undo of what went would
+    // otherwise take what stands in its place, which is somebody else's.
+    if (to > from) this.tr.step(new ReplaceStep(positions[from]!, positions[to]!, Slice.empty));
+    if (nodes.length > 0) this.tr.step(new ReplaceStep(positions[from]!, positions[from]!, new Slice(Fragment.fromArray(nodes), 0, 0)));
   }
 
   /** Blocks someone put in a quote or a list item: the wrapper goes around them, and they stay. */
@@ -223,7 +226,11 @@ function drawInline(tr: Transaction, old: ProseNode, next: ProseNode, start: num
   let nextEnd = next.content.size;
   for (const change of [...changes].reverse()) {
     drawMarks(tr, old, next, change.to, end, change.end - change.to, start);
-    tr.step(new ReplaceStep(start + change.from, start + change.to, new Slice(next.content.cut(change.start, change.end), 0, 0)));
+    // Two steps, as for blocks. The new text comes first, so a cursor after
+    // the old one stands after it.
+    const [from, size] = [start + change.from, change.end - change.start];
+    if (size > 0) tr.step(new ReplaceStep(from, from, new Slice(next.content.cut(change.start, change.end), 0, 0)));
+    if (change.to > change.from) tr.step(new ReplaceStep(from + size, start + change.to + size, Slice.empty));
     end = change.from;
     nextEnd = change.start;
   }
