@@ -247,10 +247,6 @@ type change struct {
 	backfill     bool
 	whenBackfill bool
 
-	// rebuild is the rebuild that makes the change as it takes down and
-	// brings back the triggers on borrowed tables (takeDownBorrowed).
-	rebuild *tableRebuild
-
 	// cleanup is the dropped trigger's Cleanup, when the change runs it.
 	cleanup string
 

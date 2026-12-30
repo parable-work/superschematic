@@ -1,0 +1,47 @@
+{
+  "dialect": "sqlite",
+  "from": "c1d3ac0399b4b1ae2b3406b761b4419207cce412b7d425d95fb3eed68b0f388a",
+  "hash": "204645f236f8aa71c59e1a1bfb378f90199cfd290a8f6e7a00a3e9d160974540",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_shipped_queue",
+          "reason": "Copying order_shipped_queue holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_shipped_queue"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_shipped_queue",
+          "reason": "SQLite's ALTER TABLE cannot drop NOT NULL from order_id, so the step rebuilds order_shipped_queue: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_shipped_queue"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER IF EXISTS \"trg_order_enqueue_order_shipped_insert\"",
+        "DROP TRIGGER IF EXISTS \"trg_order_enqueue_order_shipped_update\"",
+        "CREATE TABLE \"_new_order_shipped_queue\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"order_id\" TEXT,\n  \"note\" TEXT,\n  \"state\" TEXT DEFAULT 'ready' NOT NULL,\n  \"attempts\" INTEGER DEFAULT 0 NOT NULL,\n  \"due_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"claim_expires_at\" TEXT,\n  \"claim_token\" TEXT,\n  \"last_error\" TEXT,\n  \"traceparent\" TEXT,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"updated_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
+        "INSERT INTO \"_new_order_shipped_queue\" (\"id\", \"order_id\", \"note\", \"state\", \"attempts\", \"due_at\", \"claim_expires_at\", \"claim_token\", \"last_error\", \"traceparent\", \"created_at\", \"updated_at\")\nSELECT \"id\", \"order_id\", \"note\", \"state\", \"attempts\", \"due_at\", \"claim_expires_at\", \"claim_token\", \"last_error\", \"traceparent\", \"created_at\", \"updated_at\"\nFROM \"order_shipped_queue\"",
+        "DROP TABLE \"order_shipped_queue\"",
+        "ALTER TABLE \"_new_order_shipped_queue\" RENAME TO \"order_shipped_queue\"",
+        "CREATE INDEX \"idx_order_shipped_queue_claim_expires_at\" ON \"order_shipped_queue\" (\"claim_expires_at\") WHERE state = 'claimed'",
+        "CREATE INDEX \"idx_order_shipped_queue_due_at\" ON \"order_shipped_queue\" (\"due_at\") WHERE state = 'ready'",
+        "CREATE INDEX \"idx_order_shipped_queue_updated_at\" ON \"order_shipped_queue\" (\"updated_at\") WHERE state = 'done'",
+        "CREATE UNIQUE INDEX \"uq_order_shipped_queue_ready_key\" ON \"order_shipped_queue\" (\"order_id\") WHERE state = 'ready'",
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND",
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\")\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND"
+      ],
+      "subject": "table/order_shipped_queue",
+      "transactional": true
+    }
+  ],
+  "to": "5ff7fd91da69ac268fc46ebcc59d7b6a891e94b4d929bac66343a9eee6c00f10",
+  "toModel": null,
+  "version": 1
+}
