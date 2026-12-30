@@ -564,6 +564,31 @@ impl Tree {
         above
     }
 
+    // lifted is the items outside a list that have a text of their own, each
+    // with the block whose list shows it. The text shows as a paragraph with
+    // no id, so a list that is laid out anew has a new block for it.
+    fn lifted(
+        &self,
+        shown: &HashMap<TreeID, &Block>,
+        spec: &Spec,
+    ) -> Vec<(TreeID, Option<TreeID>)> {
+        let items = self.nodes.iter().filter(|(id, node)| {
+            !node.gone && vocab::is_item(&node.kind) && !shown.contains_key(*id) && says(&node.text)
+        });
+        let mut items: Vec<TreeID> = items.map(|(id, _)| *id).collect();
+        if items.is_empty() {
+            return Vec::new();
+        }
+        items.sort();
+        let lists = shown.iter().filter(|(_, block)| {
+            let holds = spec.holds(&block.kind);
+            matches!(holds, Some(Holds::Blocks | Holds::Items(_)))
+        });
+        let above = self.above(&lists.map(|(id, _)| *id).collect());
+        let over = |id: TreeID| (id, above.get(&id).copied());
+        items.into_iter().map(over).collect()
+    }
+
     fn children(&self, id: TreeID) -> &[TreeID] {
         self.nodes.get(&id).map_or(&[], |node| &node.children)
     }
@@ -712,6 +737,8 @@ pub fn write(tree: &LoroTree, want: &Doc, spec: &Spec) -> LoroResult<()> {
         tree,
         spec,
         above: held.above(&wanted),
+        lifted: held.lifted(&shown, spec),
+        kept: HashSet::new(),
         cells: BTreeMap::new(),
         held,
         shown,
@@ -748,6 +775,11 @@ struct Writer<'w> {
     /// before the write. Between the two are only nodes that have left or
     /// that no reader knows, which no write moves.
     above: HashMap<TreeID, TreeID>,
+    /// The items that show a text of their own outside a list, each with the
+    /// block whose list shows it.
+    lifted: Vec<(TreeID, Option<TreeID>)>,
+    /// The blocks whose lists stay as they are.
+    kept: HashSet<Option<TreeID>>,
 }
 
 impl Writer<'_> {
@@ -779,6 +811,11 @@ impl Writer<'_> {
                 .is_some_and(|block| block.kind == "table")
             {
                 self.empty_parts(id)?;
+            }
+        }
+        for (item, over) in &self.lifted {
+            if !self.kept.contains(over) && !self.seen.contains(item) {
+                self.empty(*item)?;
             }
         }
         // A cell that left, moved or says something else now takes every cell
@@ -864,6 +901,7 @@ impl Writer<'_> {
                     })
         }) && want.iter().all(|block| self.stands(block, parent));
         if stays {
+            self.kept.insert(parent);
             for (block, id) in want.iter().zip(ids) {
                 match id {
                     Some(id) => self.block(id, block, false)?,
