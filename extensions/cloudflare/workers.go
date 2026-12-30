@@ -50,15 +50,19 @@ const (
 // superscalar's WebAssembly module, which the main module imports as
 // `./superscalar_wasm_bg.wasm`, when the deployable runs table behaviors
 // (D103, #600), the behaviors' core's WebAssembly module, imported as
-// `./superschematic_rules_wasm.wasm`, and when the deployable serves a
+// `./superschematic_rules_wasm.wasm`, when the deployable serves a
 // version graph (D138, #592), the version graph core's WebAssembly module,
-// imported as `./superschematic_versiongraph.wasm`.
+// imported as `./superschematic_versiongraph.wasm`, and when the
+// deployable settles a formula's source (#1314), the formula evaluator's
+// engine, QuickJS built to WebAssembly, imported as
+// `./superschematic_formulas_quickjs.wasm`.
 const (
 	MainModule             = "main.js"
 	SourceMap              = "main.js.map"
 	WasmModule             = "superscalar_wasm_bg.wasm"
 	RulesWasmModule        = "superschematic_rules_wasm.wasm"
 	VersionGraphWasmModule = "superschematic_versiongraph.wasm"
+	FormulasWasmModule     = "superschematic_formulas_quickjs.wasm"
 )
 
 // BundleModules are the files of a server's bundle, the main module first,
@@ -280,7 +284,7 @@ func bundleVersion(ctx registry.PlatformContext, v accountValues) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	modules := make([]any, 0, len(BundleModules)+2)
+	modules := make([]any, 0, len(BundleModules)+3)
 	for _, m := range BundleModules {
 		modules = append(modules, map[string]any{
 			"name":        m.Name,
@@ -300,6 +304,13 @@ func bundleVersion(ctx registry.PlatformContext, v accountValues) (map[string]an
 			"name":        VersionGraphWasmModule,
 			"contentType": "application/wasm",
 			"contentFile": ir.BundlePath(d.Name, VersionGraphWasmModule),
+		})
+	}
+	if d.Formulas {
+		modules = append(modules, map[string]any{
+			"name":        FormulasWasmModule,
+			"contentType": "application/wasm",
+			"contentFile": ir.BundlePath(d.Name, FormulasWasmModule),
 		})
 	}
 	date := settingString(d.Settings, "compatibilityDate", CompatibilityDate)

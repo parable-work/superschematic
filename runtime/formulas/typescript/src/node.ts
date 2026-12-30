@@ -1,7 +1,6 @@
 // The Node and Bun entry of @superschematic/formulas: an evaluator over the
-// package's own engine, read from disk. A Worker has no disk: it imports
-// @superschematic/formulas/engine.wasm itself and gives it to
-// createFormulaEvaluator.
+// package's own engine, read from disk. A Worker has no disk: ./workerd is
+// its entry.
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

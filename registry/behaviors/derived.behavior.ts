@@ -10,8 +10,9 @@ interface DerivedConfig {
   /** The derived fields, by own top-level field. */
   fields: JsonSchema<Record<JsonSchema<string, { minLength: 1; maxLength: 64 }>, {
     /**
-     * The own top-level fields the value is derived from, never the field
-     * itself or another derived field.
+     * What the value is derived from, never the field itself or another
+     * derived field: own top-level fields, and a field of a row a path of
+     * to-one relations reaches (customer.tier).
      */
     from: JsonSchema<Named[], { minItems: 1; maxItems: 16; uniqueItems: true }>;
     /** What the model is asked, given the inputs. */

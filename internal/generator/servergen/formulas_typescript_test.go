@@ -194,12 +194,13 @@ func TestTypeScriptFormulasServerLeavesOtherServersAlone(t *testing.T) {
 	}
 }
 
-// TestTypeScriptFormulasServerRefusesWorkers (#1314): a Workers bundle
-// carries no formula evaluator, so a server some environment places on
-// Workers over a database that gives a formula its source is refused, with
-// the field and what to do; the same server on Bun alone plans, with the
-// evaluator.
-func TestTypeScriptFormulasServerRefusesWorkers(t *testing.T) {
+// TestTypeScriptFormulasServerPlansOnWorkers (#1314): a server some
+// environment places on Workers over a database that gives a formula its
+// source plans, as the same server on Bun alone does: both take the
+// evaluator's name, and the one on Workers a second, for the evaluator its
+// isolate makes once, with the evaluator's engine among its bundle's
+// modules.
+func TestTypeScriptFormulasServerPlansOnWorkers(t *testing.T) {
 	input := func(workers bool) servergen.TypeScriptInput {
 		output := &tsrestgen.APIOutput{SchemaName: "lines-api", PackageName: "@schemas/lines-api-api", HasEnvConfig: true}
 		output.Deps.Database = "lines-db"
@@ -222,12 +223,15 @@ func TestTypeScriptFormulasServerRefusesWorkers(t *testing.T) {
 		}
 	}
 	plan, err := servergen.PlanTypeScript(input(false))
-	if err != nil || plan.Formulas != "formulaEvaluator" || len(plan.APIs) != 1 || plan.APIs[0].Formulas != plan.Formulas || plan.APIs[0].FormulasSubject != "lines-api/Formulas" {
+	if err != nil || plan.Formulas != "formulaEvaluator" || plan.FormulasIsolate != "" || len(plan.APIs) != 1 || plan.APIs[0].Formulas != plan.Formulas || plan.APIs[0].FormulasSubject != "lines-api/Formulas" {
 		t.Fatalf("PlanTypeScript(a server over a formula source) = %+v, %v, want the evaluator and lines-api/Formulas", plan, err)
 	}
-	_, err = servergen.PlanTypeScript(input(true))
-	if want := "stack edge-stack: server lines-api of lines-api opens lines-db, whose Line.subtotal gives its formula's source (#1314), which the server's formula evaluator runs, and a Workers bundle carries no evaluator yet; run the server in a container, or name a function for the field and settle it from the implementation"; err == nil || err.Error() != want {
-		t.Fatalf("PlanTypeScript(a server on Workers over a formula source) = %v, want %s", err, want)
+	edge, err := servergen.PlanTypeScript(input(true))
+	if err != nil || !edge.Workers || edge.Formulas != "formulaEvaluator" || edge.FormulasIsolate != "isolateFormulaEvaluator" || len(edge.APIs) != 1 || edge.APIs[0].Formulas != edge.Formulas || edge.APIs[0].FormulasSubject != "lines-api/Formulas" {
+		t.Fatalf("PlanTypeScript(a server on Workers over a formula source) = %+v, %v, want the evaluator, its isolate's and lines-api/Formulas", edge, err)
+	}
+	if got, want := edge.BundleModules(), []servergen.TypeScriptBundleModule{{Const: "FORMULAS_WASM", Var: "formulasWasm", Owner: "the formula evaluator's"}}; !slices.Equal(got, want) {
+		t.Errorf("the bundle's modules beside superscalar's = %+v, want %+v", got, want)
 	}
 }
 
@@ -275,6 +279,56 @@ func formulasServerValue(v *float64) string {
 // in the operation's own request.
 func formulasServerServes(t *testing.T, dialects []any, databaseURL func(t *testing.T, bun, server string, f fixture, out string) string) {
 	t.Helper()
+	f := loadFormulasServerFixture(t, dialects...)
+	built := formulasWorkersBuild(t, f)
+	s := bunServer(t, built.bun, built.server, "FIXTURE_FORMULAS_DB_DATABASE_URL="+databaseURL(t, built.bun, built.server, f, built.out))
+	formulasServerSettles(t, s)
+}
+
+// formulasWorkersBuilt is the fixture's TypeScript server, built and
+// installed: bun's path, this checkout's packages, the output root and the
+// server's package in it.
+type formulasWorkersBuilt struct {
+	bun         string
+	paths       naming.LocalPaths
+	out, server string
+}
+
+// formulasWorkersFixture is what formulasWorkersBuiltOf builds a fixture
+// by: the order of its services, its stack, its API, and what the API's
+// implementation is, given the scaffold the build wrote.
+type formulasWorkersFixture struct {
+	order          []string
+	stack, api     string
+	implementation func(t *testing.T, scaffold string) string
+}
+
+// formulasWorkersBuild builds the Formulas fixture f, its implementation
+// knowing the callers of formulasServerAuthenticator (#1314).
+func formulasWorkersBuild(t *testing.T, f fixture) formulasWorkersBuilt {
+	t.Helper()
+	return formulasWorkersBuiltOf(t, f, formulasWorkersFixture{
+		order: formulasServerOrder, stack: formulasServerStack, api: formulasServerAPI,
+		implementation: formulasWorkersImplementation,
+	})
+}
+
+// formulasWorkersImplementation is the implementation of
+// fixture-formulas-api given its scaffold: it knows the callers of
+// formulasServerAuthenticator.
+func formulasWorkersImplementation(t *testing.T, scaffold string) string {
+	t.Helper()
+	if !strings.Contains(scaffold, formulasServerScaffoldAuthenticator) {
+		t.Fatalf("the scaffold has no %s:\n%s", formulasServerScaffoldAuthenticator, scaffold)
+	}
+	return strings.Replace(scaffold, formulasServerScaffoldAuthenticator, formulasServerAuthenticator, 1)
+}
+
+// formulasWorkersBuiltOf builds f with this checkout's packages, writes
+// its implementation, installs the output root's workspace and type-checks
+// the server, with an entry for each host it has, and the implementation.
+func formulasWorkersBuiltOf(t *testing.T, f fixture, of formulasWorkersFixture) formulasWorkersBuilt {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
@@ -282,24 +336,19 @@ func formulasServerServes(t *testing.T, dialects []any, databaseURL func(t *test
 	paths := testpaths.Local(t)
 	installTypeScriptRuntime(t, bun, paths)
 	testpaths.BuildRulesPackage(t, bun, paths)
-	testpaths.BuildTypeScriptPackage(t, bun, paths.FormulasTypeScript)
+	testpaths.BuildFormulasPackage(t, bun, paths)
 	repoRoot, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := loadFormulasServerFixture(t, dialects...)
-	f.build(t, repoRoot, paths, formulasServerOrder...)
+	f.build(t, repoRoot, paths, of.order...)
 	out := filepath.Join(repoRoot, "schemas", "dist")
-	impl := naming.Default().TypeScriptImplementationDir(repoRoot, formulasServerAPI)
+	impl := naming.Default().TypeScriptImplementationDir(repoRoot, of.api)
 	scaffold, err := os.ReadFile(filepath.Join(impl, tsrestgen.ImplementationFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(scaffold), formulasServerScaffoldAuthenticator) {
-		t.Fatalf("the scaffold has no %s:\n%s", formulasServerScaffoldAuthenticator, scaffold)
-	}
-	written := strings.Replace(string(scaffold), formulasServerScaffoldAuthenticator, formulasServerAuthenticator, 1)
-	if err := os.WriteFile(filepath.Join(impl, tsrestgen.ImplementationFile), []byte(written), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(impl, tsrestgen.ImplementationFile), []byte(of.implementation(t, string(scaffold))), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	install := exec.Command(bun, "install")
@@ -307,24 +356,34 @@ func formulasServerServes(t *testing.T, dialects []any, databaseURL func(t *test
 	if output, err := install.CombinedOutput(); err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed at the output root (likely offline): %v\n%s", err, output))
 	}
-	server := servergen.ServerDir(out, formulasServerStack, formulasServerAPI)
-	tsc := filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc")
-	for _, pkg := range []string{server, impl} {
-		check := exec.Command(tsc, "--noEmit", "-p", "tsconfig.json")
-		check.Dir = pkg
-		if output, err := check.CombinedOutput(); err != nil {
-			t.Fatalf("tsc in %s: %v\n%s", pkg, err, output)
-		}
-	}
+	server := servergen.ServerDir(out, of.stack, of.api)
+	formulasWorkersTypeChecks(t, paths, server)
+	formulasWorkersTypeChecks(t, paths, impl)
+	return formulasWorkersBuilt{bun: bun, paths: paths, out: out, server: server}
+}
 
-	s := bunServer(t, bun, server, "FIXTURE_FORMULAS_DB_DATABASE_URL="+databaseURL(t, bun, server, f, out))
-	formulasServerSettles(t, s)
+// formulasWorkersTypeChecks type-checks the package in dir.
+func formulasWorkersTypeChecks(t *testing.T, paths naming.LocalPaths, dir string) {
+	t.Helper()
+	check := exec.Command(filepath.Join(paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc"), "--noEmit", "-p", "tsconfig.json")
+	check.Dir = dir
+	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("tsc in %s: %v\n%s", dir, err, output)
+	}
 }
 
 // formulasServerSettles reads and writes the lines of the server s, in
 // either language, and stops it: what formulasServerServes says it
 // answers.
 func formulasServerSettles(t *testing.T, s *started) {
+	t.Helper()
+	formulasWorkersSettles(t, s)
+	s.stop(t)
+}
+
+// formulasWorkersSettles is formulasServerSettles without the stop, for a
+// Worker, whose host ends it with no graceful stop of its own (#1314).
+func formulasWorkersSettles(t *testing.T, s *started) {
 	t.Helper()
 	held := func(what string, line formulasServerLine, subtotal, total, halved string) {
 		t.Helper()
@@ -396,7 +455,6 @@ func formulasServerSettles(t *testing.T, s *started) {
 		t.Errorf("halved after recompute = %s, want 1.5 from its source: %s", formulasServerValue(recomputed.Data.Halved), answer)
 	}
 	formulasCheckServedForms(t, s)
-	s.stop(t)
 }
 
 // formulasCheckServedForms writes and reads a stay of the server s, whose
@@ -443,25 +501,32 @@ func TestTypeScriptFormulasServerSettlesOnSQLite(t *testing.T) {
 	// the DB kind lists postgres too, for the Go ORM it always generates.
 	formulasServerServes(t, []any{"sqlite", "postgres"}, func(t *testing.T, bun, _ string, f fixture, _ string) string {
 		t.Helper()
-		model, err := sqlmigrate.BuildModel(f.schemas[formulasServerDB], sqlgen.Options{SchemaName: formulasServerDB}, sqlmigrate.SQLite)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ddl, err := sqlmigrate.CreateSQL(model)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := t.TempDir()
-		script := filepath.Join(dir, "apply.ts")
-		if err := os.WriteFile(script, []byte("import { Database } from 'bun:sqlite';\nconst [file, sql] = process.argv.slice(2);\nconst db = new Database(file, { create: true });\ndb.exec(sql);\ndb.close();\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		file := filepath.Join(dir, "formulas_db.sqlite")
-		if output, err := exec.Command(bun, script, file, ddl).CombinedOutput(); err != nil {
-			t.Fatalf("apply the SQLite DDL: %v\n%s", err, output)
-		}
-		return "sqlite:" + filepath.ToSlash(file)
+		return "sqlite:" + filepath.ToSlash(formulasWorkersSQLiteFile(t, bun, f))
 	})
+}
+
+// formulasWorkersSQLiteFile makes a SQLite file of fixture-formulas-db from
+// the DDL of f's schema, in a directory of its own, with Bun's SQLite.
+func formulasWorkersSQLiteFile(t *testing.T, bun string, f fixture) string {
+	t.Helper()
+	model, err := sqlmigrate.BuildModel(f.schemas[formulasServerDB], sqlgen.Options{SchemaName: formulasServerDB}, sqlmigrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl, err := sqlmigrate.CreateSQL(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "apply.ts")
+	if err := os.WriteFile(script, []byte("import { Database } from 'bun:sqlite';\nconst [file, sql] = process.argv.slice(2);\nconst db = new Database(file, { create: true });\ndb.exec(sql);\ndb.close();\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "formulas_db.sqlite")
+	if output, err := exec.Command(bun, script, file, ddl).CombinedOutput(); err != nil {
+		t.Fatalf("apply the SQLite DDL: %v\n%s", err, output)
+	}
+	return file
 }
 
 // TestTypeScriptFormulasServerSettlesOnPostgres (#1314): the same over

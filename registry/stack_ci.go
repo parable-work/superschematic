@@ -117,6 +117,22 @@ type CIStack struct {
 	// it installs the workspace.
 	RulesTypeScript []string
 
+	// FormulasPackage is the directory of the formula evaluator's npm
+	// package, which the naming file's [paths] formulas_typescript names
+	// (#1314), relative to the repository root, when a TypeScript
+	// deployable of the stack connects to a database one of whose tables
+	// gives a Formulas field its source, which it settles with the
+	// evaluator, and the package lies in the repository; empty otherwise.
+	FormulasPackage string
+
+	// FormulasTypeScript are the TypeScript servers, jobs and workers that
+	// connect to such a database, sorted. Each depends on
+	// @superschematic/formulas, which the output root's workspace takes
+	// from FormulasPackage in place of the published one, which no release
+	// ships yet: a job that checks or bundles one builds the package's
+	// dist/ before it installs the workspace.
+	FormulasTypeScript []string
+
 	// QueryServices are the DB services of the stack that declare @query
 	// statements, sorted by name, which CI verifies with
 	// `superschematic queries verify` (D86).

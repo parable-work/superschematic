@@ -58,6 +58,7 @@ import * as {{ .Module }} from '{{ .Package }}';
 import * as {{ .Impl }} from '{{ .ImplPackage }}';
 {{- end }}
 {{- template "ts-orm-imports" . }}
+{{- template "ts-formulas-imports" . }}
 {{- range .Clients }}
 import * as {{ .Module }} from '{{ .Package }}';
 {{- end }}

@@ -236,6 +236,12 @@ type Service struct {
 	// core's WebAssembly module in Workers bundles.
 	VersionGraph bool
 
+	// FormulaSources reports that a DB service has a table that gives a
+	// Formulas field its source (#1314), so deployables connected to it
+	// settle it with the formula evaluator and carry its engine's
+	// WebAssembly module in Workers bundles.
+	FormulaSources bool
+
 	// Subscribable reports that an API service declares at least one
 	// @subscribable read operation (#696), and MaxSubscriptionLifetimeSeconds
 	// holds the maximum effective maxLifetimeSeconds across them.

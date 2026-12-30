@@ -204,7 +204,7 @@ func formulasGoNamesFunctions(t *testing.T, db *ir.Schema) {
 	t.Helper()
 	for _, table := range []string{"Line", "Stay"} {
 		refs := db.Types[table].Behaviors
-		i := slices.IndexFunc(refs, func(ref ir.BehaviorRef) bool { return ref.Name == "Formulas" })
+		i := slices.IndexFunc(refs, func(ref ir.BehaviorRef) bool { return ref.Name == ir.FormulasBehavior })
 		if i < 0 {
 			t.Fatalf("%s composes no Formulas", table)
 		}

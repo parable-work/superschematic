@@ -72,6 +72,14 @@ func BuildRulesPackage(t testing.TB, bun string, paths naming.LocalPaths) {
 	buildPackage(t, bun, paths.RulesTypeScript, buildInputs{sources: rulesSources})
 }
 
+// BuildFormulasPackage builds the formula evaluator's package (#1314), as
+// BuildTypeScriptPackage does, reading engine/ among its inputs, which its
+// build copies into dist/ for a Worker, so a new engine rebuilds it.
+func BuildFormulasPackage(t testing.TB, bun string, paths naming.LocalPaths) {
+	t.Helper()
+	buildPackage(t, bun, paths.FormulasTypeScript, buildInputs{sources: []string{"engine"}})
+}
+
 // BuildTypeScriptPackage runs `bun install --frozen-lockfile` and `bun run
 // build` in dir, a TypeScript package of this checkout other tests read,
 // holding a lock on dir that other test processes take too. It does

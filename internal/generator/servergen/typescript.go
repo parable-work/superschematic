@@ -382,7 +382,15 @@ type TypeScriptServer struct {
 	// evaluator's package, which the workspace's root overrides with the
 	// checkout the naming file's [paths] formulas_typescript names. Empty
 	// otherwise.
-	Formulas string
+	//
+	// FormulasIsolate is what a Workers entrypoint keeps the evaluator in
+	// for its isolate, which makes it on the first use: fetch.ts,
+	// scheduled.ts and drain.ts take Formulas from it where they build
+	// Deps, at an isolate's first request or at each firing, so an isolate
+	// instantiates the engine once. Empty for a server no environment
+	// places on Workers.
+	Formulas        string
+	FormulasIsolate string
 
 	// VersionGraphPool is the name the entrypoint imports the version-graph
 	// package's pgPool as (Naming.VersionGraphNpmPackage's ./postgres
@@ -1131,6 +1139,68 @@ const VersionGraphModule = "superschematic_versiongraph.wasm"
 // Module is VersionGraphModule, for the template.
 func (d *tsVersionGraphDocker) Module() string { return VersionGraphModule }
 
+// TypeScriptBundleModule is a WebAssembly module a Workers bundle carries
+// beside superscalar's, as bundle.ts names it: the constant that holds its
+// file name, the variable that holds where the bundle's import found it,
+// and whose it is, as a sentence says it.
+type TypeScriptBundleModule struct {
+	Const, Var, Owner string
+}
+
+// BundleModules are the WebAssembly modules the server's Workers bundle
+// carries beside superscalar's, in the order bundle.ts names them: the
+// behaviors' core's (D103, #600), the version graph core's (D138, #592)
+// and the formula evaluator's engine (#1314), each only for a server that
+// runs it.
+func (s *TypeScriptServer) BundleModules() []TypeScriptBundleModule {
+	var out []TypeScriptBundleModule
+	if s.Rules {
+		out = append(out, TypeScriptBundleModule{Const: "RULES_WASM", Var: "rulesWasm", Owner: "the behaviors' core's"})
+	}
+	if s.VersionGraphPool != "" {
+		out = append(out, TypeScriptBundleModule{Const: "VERSIONGRAPH_WASM", Var: "versionGraphWasm", Owner: "the version graph core's"})
+	}
+	if s.Formulas != "" {
+		out = append(out, TypeScriptBundleModule{Const: "FORMULAS_WASM", Var: "formulasWasm", Owner: "the formula evaluator's"})
+	}
+	return out
+}
+
+// BundleModuleOwners is whose WebAssembly modules the bundle carries, as
+// bundle.ts refuses any other: superscalar's, and each of BundleModules'.
+func (s *TypeScriptServer) BundleModuleOwners() string {
+	owners := []string{"superscalar's"}
+	for _, m := range s.BundleModules() {
+		owners = append(owners, m.Owner)
+	}
+	return joinNames(owners)
+}
+
+// BundleFileConsts are bundle.ts's constants of the bundle's files, as an
+// array's elements: the main module, its source map, superscalar's module
+// and each of BundleModules'.
+func (s *TypeScriptServer) BundleFileConsts() string {
+	return strings.Join(s.bundleFileConsts(), ", ")
+}
+
+// BundleFileNames is the bundle's files as bundle.ts's message lists them
+// when Bun.build wrote another: each constant interpolated.
+func (s *TypeScriptServer) BundleFileNames() string {
+	consts := s.bundleFileConsts()
+	for i, c := range consts {
+		consts[i] = "${" + c + "}"
+	}
+	return joinNames(consts)
+}
+
+func (s *TypeScriptServer) bundleFileConsts() []string {
+	consts := []string{"MAIN", "SOURCE_MAP", "WASM"}
+	for _, m := range s.BundleModules() {
+		consts = append(consts, m.Const)
+	}
+	return consts
+}
+
 // tsReserved are the names main.ts declares or imports beside the served
 // APIs' own: an API, database or client never takes one.
 var tsReserved = []string{
@@ -1160,6 +1230,8 @@ var tsReserved = []string{
 	"deriving", "DerivedTable", "table",
 	// An app's (D78, #654).
 	"addr", "parts", "authenticateService",
+	// The formula evaluator's (#1314).
+	"openFormulaEvaluator", "stripTypeScriptTypes",
 }
 
 // PlanTypeScript plans the entrypoint of one TypeScript server. It refuses
@@ -1534,18 +1606,17 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 					// without importing node:crypto (D85, D182).
 					api.ORMFieldKeys = api.Config + "." + key
 				}
-				if source := o.Deps.FormulaSource; source != "" {
+				if o.Deps.FormulaSource != "" {
 					// The repositories settle a formula's source with the
-					// host's evaluator (#1314), which a Workers bundle does
-					// not carry: its engine is a WebAssembly module of its
-					// own, and the bundle and a Worker's version hold
+					// host's evaluator (#1314). On Workers its engine is a
+					// WebAssembly module of the bundle's, beside
 					// superscalar's, the behaviors' core's and the version
-					// graph core's alone.
-					if in.Workers {
-						return nil, fmt.Errorf("stack %s: %s %s of %s opens %s, whose %s gives its formula's source (#1314), which the %s's formula evaluator runs, and a Workers bundle carries no evaluator yet; run the %s in a container, or name a function for the field and settle it from the implementation", in.Stack, s.Kind, in.Server, o.SchemaName, o.Deps.Database, source, s.Kind, s.Kind)
-					}
+					// graph core's, and the isolate keeps the one evaluator.
 					if s.Formulas == "" {
 						s.Formulas = taken.Take("formulaEvaluator")
+						if s.Workers {
+							s.FormulasIsolate = taken.Take("isolateFormulaEvaluator")
+						}
 					}
 					api.Formulas = s.Formulas
 					api.FormulasSubject = ir.BehaviorWorkerSubject(o.SchemaName, formulasBehavior)
@@ -2477,11 +2548,12 @@ func (s *TypeScriptServer) CallsInProcess() bool {
 
 // WorkersImports are the names fetch.ts imports from the HTTP runtime's
 // ./workers entry (D64): the per-isolate builder and the client's address
-// always; the readers of the string bindings, and of the secret ones when
-// a config has a Secret<T> field, when it reads a config; and the binding
-// lookup, with the transport through a service binding, when the server
-// calls an API another server serves, lists a bucket or reaches a D1
-// database.
+// always (a job's and a worker's entry takes the builder alone, to keep a
+// formula evaluator, #1314); the readers of the string bindings, and of the
+// secret ones when a config has a Secret<T> field, when it reads a config;
+// and the binding lookup, with the transport through a service binding,
+// when the server calls an API another server serves, lists a bucket or
+// reaches a D1 database.
 func (s *TypeScriptServer) WorkersImports() []string {
 	var out []string
 	if s.BindsServices() || len(s.Buckets) > 0 || len(s.Databases) > 0 || len(s.MemoryStores) > 0 {
@@ -2494,6 +2566,10 @@ func (s *TypeScriptServer) WorkersImports() []string {
 		// A job's scheduled.ts and a worker's drain.ts build per firing and
 		// serve no request.
 		out = append(out, "perIsolate", "requestIP")
+	} else if s.FormulasIsolate != "" {
+		// They keep the formula evaluator from one firing to the next
+		// (#1314).
+		out = append(out, "perIsolate")
 	}
 	if s.BindsServices() {
 		out = append(out, "serviceFetch")

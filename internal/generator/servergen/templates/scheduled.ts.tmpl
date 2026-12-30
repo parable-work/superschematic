@@ -68,6 +68,7 @@ import { hyperdrivePool, withHyperdrive, workersPostgresPool } from '{{ .Naming.
 import type { Pool } from 'pg';
 {{- end }}
 {{- template "ts-orm-imports" . }}
+{{- template "ts-workers-formulas-imports" . }}
 import * as {{ $api.Module }} from '{{ $api.Package }}';
 import * as {{ $api.Impl }} from '{{ $api.ImplPackage }}';
 {{- range .Clients }}
@@ -115,6 +116,7 @@ interface ExecutionContext {
 configure({{ tsQuote $api.Service }}, () => {{ $api.Module }}.{{ $api.ConfigLoader }}(stackEnvOf(env)));
 {{- end }}
 {{- end }}
+{{- template "ts-workers-formulas-isolate" . }}
 
 /** Builds the job's API's Deps from the Worker's bindings, and its jobs from them. */
 async function build() {
@@ -161,6 +163,7 @@ async function build() {
 {{- end }}
 {{- end }}
 {{- template "ts-workers-memory-stores" . }}
+{{- template "ts-workers-formulas" . }}
 
   // {{ $api.Service }}: its jobs, built from its Deps.
   {{ template "ts-deps" $api }}

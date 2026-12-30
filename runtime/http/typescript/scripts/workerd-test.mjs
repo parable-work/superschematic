@@ -70,6 +70,8 @@ const RULES_WASM = 'superschematic_rules_wasm.wasm';
 const rulesWasm = join(root, '..', '..', 'rules', 'typescript', 'dist', RULES_WASM);
 const RULES_HANDLER_WASM = 'superschematic_rules_handler_wasm.wasm';
 const rulesHandlerWasm = join(root, '..', '..', 'rules-handler', 'typescript', 'dist', RULES_HANDLER_WASM);
+const FORMULAS_WASM = 'superschematic_formulas_quickjs.wasm';
+const formulasWasm = join(root, '..', '..', 'formulas', 'typescript', 'dist', FORMULAS_WASM);
 let failed = false;
 for (const fixture of readdirSync(fixtures).sort()) {
   const source = join(fixtures, fixture);
@@ -118,6 +120,12 @@ for (const fixture of readdirSync(fixtures).sort()) {
   if (config.includes(RULES_HANDLER_WASM) || sources.includes(RULES_HANDLER_WASM)) {
     if (!existsSync(rulesHandlerWasm)) throw new Error(`workerd-test: ${rulesHandlerWasm} is missing; run bun run build in runtime/rules-handler/typescript`);
     copyFileSync(rulesHandlerWasm, join(out, RULES_HANDLER_WASM));
+  }
+  // The formula evaluator's engine (#1314), which a fixture that runs
+  // sources embeds (formulas), as a Worker's bundle carries it.
+  if (config.includes(FORMULAS_WASM)) {
+    if (!existsSync(formulasWasm)) throw new Error(`workerd-test: ${formulasWasm} is missing; run bun run build in runtime/formulas/typescript`);
+    copyFileSync(formulasWasm, join(out, FORMULAS_WASM));
   }
   for (const [placeholder, value] of Object.entries(placeholders)) config = config.split(placeholder).join(value);
   writeFileSync(join(out, configFile), config);

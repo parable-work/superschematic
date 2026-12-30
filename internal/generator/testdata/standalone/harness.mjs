@@ -1,5 +1,5 @@
 // What the standalone bundle's Node scripts share (tracker.mjs,
-// approvals.mjs). Each is run under Node, never Bun, with the directory
+// approvals.mjs, graph.mjs, formulas.mjs). Each is run under Node, never Bun, with the directory
 // that holds the artifacts `bun bundle.ts` wrote, copied out of the
 // directory they were built in:
 //
@@ -56,14 +56,15 @@ export const authenticate = Object.assign(
 /**
  * The API's router over the bundle's repositories, on a pool the bundle's
  * Postgres entry opens. A pool connects when it is first used, so without
- * a database the routes that read none are served all the same.
+ * a database the routes that read none are served all the same. ormOptions
+ * are what the repositories open with.
  */
-export async function serve({ bundle, manifest }, implementations, schema, options = () => ({})) {
+export async function serve({ bundle, manifest }, implementations, schema, options = () => ({}), ormOptions = {}) {
   const pool = await bundle.postgres.connectPostgres(
     { url: dsn ?? 'postgres://nobody@127.0.0.1:9/none' },
     { pool: { max: 2, ...(dsn ? { options: `-c search_path=${schema},public` } : {}) }, onIdleError: () => {} },
   );
-  const orm = bundle.orm.createOrm(pool);
+  const orm = bundle.orm.createOrm(pool, ormOptions);
   // options adds what the router of this API takes beside its repositories.
   const app = bundle.buildRouter(implementations, { authenticate, orm, ...options(pool) });
 

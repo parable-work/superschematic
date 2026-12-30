@@ -848,8 +848,9 @@ checkout, which the install copies from its `dist/`, so build it first
 (`bun install && bun run build` in `runtime/formulas/typescript`). Such a
 server needs the key for its image, whose build stage emits the
 package's `dist/`; unset, the build writes the server no Dockerfile and
-says why. No release publishes the package yet, and generated CI does
-not build it.
+says why. No release publishes the package yet. Generated CI builds it,
+with `bun install --frozen-lockfile && bun run build` in the directory the
+key names, before it checks or bundles such a server.
 
 ### `paths.ptr`
 

@@ -14,17 +14,22 @@
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"
     },
+    "./workerd": {
+      "types": "./dist/workerd.d.ts",
+      "import": "./dist/workerd.js"
+    },
     "./engine.wasm": "./engine/quickjs.wasm"
   },
   "files": [
     "dist/*.js",
     "dist/*.d.ts",
+    "dist/superschematic_formulas_quickjs.wasm",
     "engine/LICENSE",
     "engine/quickjs.wasm"
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && cp engine/quickjs.wasm dist/superschematic_formulas_quickjs.wasm",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun run build && tsc --noEmit -p tsconfig.test.json && bun test test && node test/node.mjs"
   },
