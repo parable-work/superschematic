@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/goldentest"
+	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -500,17 +501,21 @@ func TestSubscribableSDKLiveLoopback(t *testing.T) {
 	// the live client's store and client over them (#698); and
 	// test_live_multiplex.js the live client's reads over one socket, a fake
 	// one and then the HTTP runtime's multiplexed socket, which needs the
-	// runtime built (runtime/http/typescript: bun run build) and reads its
-	// orders from Postgres when SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL
-	// names a database.
+	// runtime built and reads its orders from Postgres when
+	// SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL names a database. A run
+	// that names one asks for that half, so it builds the runtime; one that
+	// does not uses what an earlier build left, if any.
+	databaseURL := os.Getenv("SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL")
 	runtimeDir := filepath.Join(filepath.Dir(currentFile), "..", "..", "..", "runtime", "http", "typescript")
-	if _, err := os.Stat(filepath.Join(runtimeDir, "dist", "multiplex.js")); err != nil {
+	if databaseURL != "" {
+		testpaths.BuildHTTPRuntime(t, bunPath, testpaths.Local(t))
+	} else if _, err := os.Stat(filepath.Join(runtimeDir, "dist", "multiplex.js")); err != nil {
 		t.Logf("test_live_multiplex.js skips the server's socket: the HTTP runtime is not built (%v)", err)
 	}
 	for _, file := range []string{"test_subscribable.js", "test_live_store.js", "test_live_multiplex.js"} {
 		run := exec.Command(bunPath, "test", filepath.Join(filepath.Dir(currentFile), file))
 		run.Env = append(os.Environ(), "SDK_DIR="+sdkDir, "HTTP_RUNTIME_DIR="+runtimeDir,
-			"DATABASE_URL="+os.Getenv("SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL"))
+			"DATABASE_URL="+databaseURL)
 		out, err := run.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s failed: %v\n%s", file, err, out)
