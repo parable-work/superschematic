@@ -282,7 +282,35 @@ func k8sProviderResource(v values) *ir.Resource {
 	}
 }
 
-func namespaceResource(v values) *ir.Resource {
+// inBaseNamespace reports whether env is a member of a parameterized
+// environment that runs in the namespace of its base, the environment whose
+// resources its members share.
+func inBaseNamespace(env registry.StackEnvironment) bool {
+	return env.Base != "" && sameNamespace(env.Values, env.BaseValues)
+}
+
+// checkNamespace refuses createNamespace in a member that runs in its base's
+// namespace when the base does not create it: there is no Namespace to
+// inherit, and one the member made would go, with the base's workloads in
+// it, when the member is destroyed.
+func checkNamespace(env registry.StackEnvironment) error {
+	if creates, _ := env.BaseValues["createNamespace"].(bool); creates || !inBaseNamespace(env) {
+		return nil
+	}
+	return registry.Unrealizable("environment %s sets createNamespace and is in namespace %v of environment %s, which does not create it; set createNamespace in %s, or give %s a namespace of its own",
+		env.Name, env.Values["namespace"], env.Base, env.Base, env.Name)
+}
+
+// namespaceResource is the Namespace of an environment that sets
+// createNamespace. A member of a parameterized environment inherits its
+// base's when it runs in it, so its destroy leaves the namespace and what
+// is in it. One whose own values name another namespace makes that one,
+// which every member of its environment is then in.
+func namespaceResource(env registry.StackEnvironment) *ir.Resource {
+	v, inherited := valuesOf(env), inBaseNamespace(env)
+	if inherited {
+		v.namespaceLabels, _ = env.BaseValues["namespaceLabels"].(map[string]any)
+	}
 	labels := map[string]any{
 		managedByLabel: managedBy,
 	}
@@ -290,10 +318,11 @@ func namespaceResource(v values) *ir.Resource {
 		labels[k] = v.namespaceLabels[k]
 	}
 	return &ir.Resource{
-		ID:       namespaceNodeID,
-		Type:     TypeNamespace,
-		Phase:    ir.PhaseInfrastructure,
-		Provider: k8sProviderID,
+		ID:        namespaceNodeID,
+		Type:      TypeNamespace,
+		Phase:     ir.PhaseInfrastructure,
+		Provider:  k8sProviderID,
+		Inherited: inherited,
 		Properties: map[string]any{
 			"metadata": map[string]any{
 				"name":   v.namespace,
@@ -317,6 +346,53 @@ func attachK8sProvider(v values, res *ir.Resource) {
 	}
 }
 
+// inlineConfigMaps are the names in a workload's configMaps setting.
+func inlineConfigMaps(settings map[string]any) map[string]bool {
+	return namesIn(settings, "configMaps", "name")
+}
+
+// configMapReferences are the names of the ConfigMaps a workload's settings
+// mount or read: its own (inlineConfigMaps) and ones made elsewhere.
+func configMapReferences(settings map[string]any) map[string]bool {
+	out := namesIn(settings, "configMapVolumes", "configMapName")
+	maps.Copy(out, namesIn(settings, "existingConfigMaps", "name"))
+	sidecars, _ := settings["extraContainers"].([]any)
+	for _, item := range sidecars {
+		sidecar, _ := item.(map[string]any)
+		maps.Copy(out, namesIn(sidecar, "existingConfigMaps", "name"))
+	}
+	return out
+}
+
+// namesIn are the strings under field in the objects of the list key.
+func namesIn(settings map[string]any, key, field string) map[string]bool {
+	out := map[string]bool{}
+	items, _ := settings[key].([]any)
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		if name, _ := m[field].(string); name != "" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// configMapNames gives the object name of a ConfigMap a workload's settings
+// name. One of the workload's own takes the parameters of a member of a
+// parameterized environment, as the workload's other objects do, so the
+// member's stands beside its parent's. Any other is made elsewhere, under
+// the name given. checkConfigMapOwners refuses the one case in between, a
+// member's reference to another workload's.
+func configMapNames(env registry.StackEnvironment, d ir.ResolvedDeployable) func(string) any {
+	own := inlineConfigMaps(d.Settings)
+	return func(name string) any {
+		if own[name] {
+			return resname.Suffixed(env, name, "-")
+		}
+		return name
+	}
+}
+
 func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (registry.Lowered, gkePod, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
@@ -331,7 +407,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 	add(k8sProviderResource(v))
 	if v.createNamespace {
-		add(namespaceResource(v))
+		if err := checkNamespace(env); err != nil {
+			return registry.Lowered{}, gkePod{}, err
+		}
+		add(namespaceResource(env))
 	}
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
@@ -384,7 +463,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	ksaNodeID := d.Name + ".account"
-	var ksaRef any = ksaName
+	ksaRef := ksaName
 	if !existingSA {
 		ksaMeta := metadataOf(env, v, d, ksaName)
 		ksaAnn := map[string]any{
@@ -496,7 +575,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 2b. Inline ConfigMaps owned by this workload, plus a deterministic SHA-256
-	// checksum annotation so ConfigMap edits roll pods automatically.
+	// checksum annotation so ConfigMap edits roll pods automatically. A member of
+	// a parameterized environment has its own, named under its parameters, and
+	// configMapName gives each reference below the same name.
+	configMapName := configMapNames(env, d)
 	var configMapNodeIDs []string
 	var configMapChecksum string
 	if rawCMs, ok := d.Settings["configMaps"].([]any); ok && len(rawCMs) > 0 {
@@ -514,7 +596,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if cmName == "" {
 				continue
 			}
-			cmMeta := metadataOf(env, v, d, cmName)
+			cmMeta := metadataOf(env, v, d, configMapName(cmName))
 			if extraLabels, ok := m["labels"].(map[string]any); ok && len(extraLabels) > 0 {
 				lbls := cmMeta["labels"].(map[string]any)
 				for _, k := range slices.Sorted(maps.Keys(extraLabels)) {
@@ -658,7 +740,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if envName == "" || cmName == "" || keyName == "" {
 				continue
 			}
-			ref := map[string]any{"name": cmName, "key": keyName}
+			ref := map[string]any{"name": configMapName(cmName), "key": keyName}
 			if opt, ok := m["optional"].(bool); ok {
 				ref["optional"] = opt
 			}
@@ -838,7 +920,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if vName == "" || cmName == "" {
 				continue
 			}
-			cmSrc := map[string]any{"name": cmName}
+			cmSrc := map[string]any{"name": configMapName(cmName)}
 			if opt, ok := m["optional"].(bool); ok {
 				cmSrc["optional"] = opt
 			}
@@ -908,7 +990,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if !ok {
 				continue
 			}
-			sc, scSvcPorts := lowerSidecarContainer(m)
+			sc, scSvcPorts := lowerSidecarContainer(m, configMapName)
 			if sc == nil {
 				continue
 			}
@@ -1097,7 +1179,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}, nil
 }
 
-func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
+// lowerSidecarContainer lowers one of a workload's extraContainers, and the
+// Service ports it adds. configMapName is the workload's configMapNames.
+func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (map[string]any, []any) {
 	cName, _ := m["name"].(string)
 	cImage, _ := m["image"].(string)
 	if cName == "" || cImage == "" {
@@ -1217,7 +1301,7 @@ func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
 			if envName == "" || cmName == "" || cmKey == "" {
 				continue
 			}
-			ref := map[string]any{"name": cmName, "key": cmKey}
+			ref := map[string]any{"name": configMapName(cmName), "key": cmKey}
 			if opt, ok := rm["optional"].(bool); ok {
 				ref["optional"] = opt
 			}

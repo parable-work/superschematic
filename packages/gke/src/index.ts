@@ -29,6 +29,11 @@ export interface GkeValues {
   readonly region: string;
   readonly cluster: string;
   readonly namespace: string;
+  /**
+   * Makes the namespace. A member of a parameterized environment inherits its parent's when it is in it, and does not
+   * delete it. When a member's own values name another namespace, its members share that one and only the first can
+   * make it, so make that namespace outside the stack if the environment has several members at a time.
+   */
   readonly createNamespace?: boolean;
   readonly namespaceLabels?: Readonly<Record<string, string>>;
   readonly inCluster?: boolean;
@@ -138,6 +143,11 @@ export interface GkeIngressRule {
 }
 
 export interface GkeInlineConfigMap {
+  /**
+   * The object's name. In a member of a parameterized environment the parameters follow it (`app-config-pr123`), there
+   * and where the same workload's `configMapVolumes` and `existingConfigMaps`, its sidecars' included, name it. A name
+   * written elsewhere, such as in `args`, stays as it is, and another workload cannot read a member's ConfigMap.
+   */
   readonly name: string;
   readonly data: Readonly<Record<string, string>>;
   readonly labels?: Readonly<Record<string, string>>;

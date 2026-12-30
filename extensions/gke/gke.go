@@ -41,6 +41,7 @@ const (
 	PolicyPublicOnlyIfExposed = "gke-public-only-if-exposed"
 	PolicyNoWildcardRBAC      = "gke-no-wildcard-rbac"
 	PolicyProductionHA        = "gke-production-databases-highly-available"
+	PolicyConfigMapOwners     = "gke-config-maps-read-by-their-workload"
 )
 
 // Additional Kubernetes / GKE resource types beyond extensions/kubernetes.
@@ -622,6 +623,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyPublicOnlyIfExposed, Check: checkPublicOnlyIfExposed},
 			{Name: PolicyNoWildcardRBAC, Check: checkNoWildcardRBAC},
 			{Name: PolicyProductionHA, Check: checkProductionHA},
+			{Name: PolicyConfigMapOwners, Check: checkConfigMapOwners},
 		},
 		Conflicts: conflicts,
 		State:     stateStore{ext: e},

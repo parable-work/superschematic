@@ -2,6 +2,7 @@ package gke
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/parable-work/superschematic/extensions/gcp"
@@ -91,6 +92,39 @@ func checkProductionHA(env *ir.ResolvedEnvironment) []string {
 		settings, _ := res.Properties["settings"].(map[string]any)
 		if avail, _ := settings["availabilityType"].(string); avail != "REGIONAL" {
 			out = append(out, fmt.Sprintf("%s: production GKE environment requires REGIONAL (highAvailability: true) Cloud SQL instance", res.ID))
+		}
+	}
+	return out
+}
+
+// checkConfigMapOwners refuses, in a parameterized environment, a workload
+// that names a ConfigMap another workload's configMaps setting makes. The
+// member's is named under its parameters, which only its own workload's
+// references follow (configMapNames), so this one would read the parent's
+// or none.
+func checkConfigMapOwners(env *ir.ResolvedEnvironment) []string {
+	if len(env.Parameters) == 0 {
+		return nil
+	}
+	runs := func(d *ir.ResolvedDeployable) bool { return isEnabled(*d) && (d.App == nil || d.App.Enabled) }
+	owners := map[string]string{}
+	for _, d := range env.Deployables {
+		if runs(d) {
+			for name := range inlineConfigMaps(d.Settings) {
+				owners[name] = d.Name
+			}
+		}
+	}
+	var out []string
+	for _, d := range env.Deployables {
+		if !runs(d) {
+			continue
+		}
+		own := inlineConfigMaps(d.Settings)
+		for _, name := range slices.Sorted(maps.Keys(configMapReferences(d.Settings))) {
+			if owner := owners[name]; owner != "" && !own[name] {
+				out = append(out, fmt.Sprintf("%s: reads ConfigMap %s, which the configMaps setting of %s makes; in a parameterized environment only %s can read it, so give %s one of its own, under another name, in its configMaps", d.Name, name, owner, owner, d.Name))
+			}
 		}
 	}
 	return out
