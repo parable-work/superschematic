@@ -84,6 +84,10 @@ type tableRebuild struct {
 	// run before dropping and renaming the rebuilt tables, in reverse run
 	// order (D83).
 	dropRawSQL []*RawSQL
+	// takeDown are the triggers on other tables that name one of these: the
+	// step drops them before it copies, and creates bringBack after
+	// (takeDownTriggers).
+	takeDown, bringBack []*Trigger
 }
 
 // rebuiltTable is one table of a tableRebuild.

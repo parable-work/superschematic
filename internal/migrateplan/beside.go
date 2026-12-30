@@ -20,6 +20,7 @@ import (
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // A runtime environment may publish types to the database a build's service
@@ -82,7 +83,8 @@ type compiledService struct {
 	schema *ir.Schema
 	model  *sqlmigrate.Model
 	// tables are the types that have a table, a queue's apart.
-	tables map[string]bool
+	tables   map[string]bool
+	registry *registry.Registry
 }
 
 // compiled reads the service env is beside, for a plan in dialect. It is
@@ -119,7 +121,7 @@ func (env Env) compiled(dialect sqlmigrate.Dialect) (*compiledService, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", first.Name, err)
 	}
-	service := &compiledService{name: first.Name, kind: first.Kind, schema: schema, model: env.Beside.Model, tables: map[string]bool{}}
+	service := &compiledService{name: first.Name, kind: first.Kind, schema: schema, model: env.Beside.Model, tables: map[string]bool{}, registry: reg}
 	bases := codegen.BaseTypeNames(schema)
 	for name, td := range schema.Types {
 		if td != nil && td.Role == ir.RoleDBTable && !td.JsonField && td.Queue == nil && !bases[name] {
@@ -167,6 +169,9 @@ func (c *compiledService) borrow(docs []loader.SourcedDocument) ([]loader.Source
 		for name := range sourced.Document.Scalars {
 			scalars[name] = true
 		}
+	}
+	if err := c.checkDocuments(docs, declared); err != nil {
+		return nil, err
 	}
 	pointers, err := c.pointers(docs, declared)
 	if err != nil || len(pointers) == 0 {
@@ -250,9 +255,17 @@ func (c *compiledService) pointers(docs []loader.SourcedDocument, declared map[s
 				if err := point(td.Name+"'s audience.links", a.Links); err != nil {
 					return nil, err
 				}
-				if err := point(td.Name+"'s audience.queue", a.Queue); err != nil {
+			}
+			for _, queue := range queuesOf(td) {
+				if name := queue.target; c.tables[name] && declared[name] == "" {
+					return nil, fmt.Errorf("%s names %s, a table of %s, the compiled service: it takes a queue of its own service", queue.member, name, c.name)
+				}
+				if err := point(queue.member, queue.target); err != nil {
 					return nil, err
 				}
+			}
+			if m := td.Mentions; m != nil && declared[m.People] == "" && c.schema.Types[m.People] != nil {
+				return nil, fmt.Errorf("%s's mentions.people names %s, a type of %s, the compiled service: the people a published document mentions are rows of its own service", td.Name, m.People, c.name)
 			}
 			if td.RowReferences != nil {
 				for _, name := range td.RowReferences.Tables {
@@ -264,6 +277,40 @@ func (c *compiledService) pointers(docs []loader.SourcedDocument, declared map[s
 		}
 	}
 	return out, nil
+}
+
+// queuesOf are the queues td's declarations name.
+func queuesOf(td *ir.TypeDef) []pointer {
+	var out []pointer
+	add := func(member, queue string) {
+		if queue != "" {
+			out = append(out, pointer{td.Name + "'s " + member, queue})
+		}
+	}
+	if td.Audience != nil {
+		add("audience.queue", td.Audience.Queue)
+	}
+	if td.RowReferences != nil {
+		add("references.cleared", td.RowReferences.Cleared)
+	}
+	if a := td.Attachments; a != nil {
+		add("attachments.released", a.Released)
+		if a.Derivatives != nil {
+			add("attachments.derivatives.queue", a.Derivatives.Queue)
+		}
+	}
+	if td.Searchable != nil {
+		add("searchable.queue", td.Searchable.Queue)
+	}
+	if td.Mentions != nil {
+		add("mentions.queue", td.Mentions.Queue)
+	}
+	for _, change := range td.EnqueueOnChange {
+		if change != nil {
+			add("enqueueOnChange.queue", change.Queue)
+		}
+	}
+	return out
 }
 
 // checkHeritage refuses a published type that is built on one of the
@@ -497,6 +544,27 @@ func (c *compiledService) checkBorrowed(schema *ir.Schema, model *sqlmigrate.Mod
 	return c.checkNames(model)
 }
 
+// searchIndexTable is the table of a published service's search index where
+// it is not ir.SearchIndexTable: a table of another name when the compiled
+// service has that one, and while the model a plan is made from holds it, so
+// that a compiled service that drops its index moves no published one, whose
+// words would be indexed again.
+func (c *compiledService) searchIndexTable(from *sqlmigrate.Model) string {
+	if from != nil && slices.ContainsFunc(from.Tables, publishedSearchIndex) {
+		return ir.PublishedSearchIndexTable
+	}
+	if c != nil && c.model != nil && slices.ContainsFunc(c.model.Tables, func(t *sqlmigrate.Table) bool { return t.Name == ir.SearchIndexTable }) {
+		return ir.PublishedSearchIndexTable
+	}
+	return ""
+}
+
+// publishedSearchIndex reports whether t is the search index of a service
+// published beside another that has one.
+func publishedSearchIndex(t *sqlmigrate.Table) bool {
+	return t.Name == ir.PublishedSearchIndexTable && t.Origin == ir.SearchIndexTypeName
+}
+
 // checkNames refuses an object of model, the published service's, that has
 // the name of one the compiled service's database holds.
 func (c *compiledService) checkNames(model *sqlmigrate.Model) error {
@@ -504,6 +572,18 @@ func (c *compiledService) checkNames(model *sqlmigrate.Model) error {
 	for _, object := range slices.Sorted(maps.Keys(objectNames(model))) {
 		if by, ok := taken[object]; ok {
 			return fmt.Errorf("the published service %s would create %s, which %s, the compiled service in this database, already has%s: give the published type another name", model.Service, object, c.name, by)
+		}
+	}
+	// What a search's options make in raw SQL has one name in a database.
+	for _, made := range []struct{ option, piece, object string }{
+		{"foldDiacritics", ir.SearchUnaccentPiece, "the text search configuration " + ir.SearchFoldedConfig},
+		{"environment", ir.SearchEnvironmentPiece, "the sequence " + ir.SearchEnvironmentSequence},
+	} {
+		makes := func(m *sqlmigrate.Model) bool {
+			return slices.ContainsFunc(m.RawSQL, func(p *sqlmigrate.RawSQL) bool { return p.ID == made.piece && p.Origin == ir.SearchIndexTypeName })
+		}
+		if makes(model) && makes(c.model) {
+			return fmt.Errorf("the published service %s has sql.search.%s on, and so has %s, the compiled service in this database: both would keep %s; leave it off for the published one", model.Service, made.option, c.name, made.object)
 		}
 	}
 	return nil

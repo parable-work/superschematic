@@ -44,6 +44,10 @@ takes the database over with:
                          status: Workflow<{ ... }>
   model.json             the model the database recorded
 
+A service whose types point at a type of a compiled service in the same
+database is refused, with what points where: a build resolves a relation
+within one service.
+
 No row moves. The build's first plan starts from the recorded model and
 is empty unless the compiler changed:
 
@@ -100,6 +104,7 @@ func runMigrateExport(cmd *cobra.Command, a *app, flags *migrateExportFlags) err
 		Service   string            `json:"service"`
 		ModelHash string            `json:"modelHash"`
 		Documents []json.RawMessage `json:"documents"`
+		Layout    json.RawMessage   `json:"layout"`
 	}
 	if err := json.Unmarshal(recordDoc, &record); err != nil {
 		return fmt.Errorf("migrate export: the runner printed no record: %w", err)
@@ -120,7 +125,7 @@ func runMigrateExport(cmd *cobra.Command, a *app, flags *migrateExportFlags) err
 	if err != nil {
 		return err
 	}
-	files, err := migrateplan.Export(&migrateplan.Recorded{Service: record.Service, Documents: record.Documents, Model: model}, env)
+	files, err := migrateplan.Export(&migrateplan.Recorded{Service: record.Service, Documents: record.Documents, Model: model, Layout: record.Layout}, env)
 	if err != nil {
 		return fmt.Errorf("migrate export: %w", err)
 	}

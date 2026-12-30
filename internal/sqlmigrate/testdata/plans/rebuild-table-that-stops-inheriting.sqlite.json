@@ -1,0 +1,130 @@
+{
+  "dialect": "sqlite",
+  "expanded": "a4bd2352daa024ec8b8c602e7ae01bb34ca412a02fabab2721a2f8569af4d786",
+  "from": "286ae6e9793de73de8bbf5d589eef50830fd995d1ca745d72b91fb3dfc98665a",
+  "hash": "635c784416121a02a2cf32ce97782d53095019b4c569e682a52111df1b6d0e61",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/quantity",
+          "reason": "OrderLine.quantity changes from INTEGER to REAL: the cast truncates or rounds values REAL cannot hold exactly.",
+          "subject": "table/order_line/column/quantity"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/quantity",
+          "reason": "OrderLine.quantity changes from INTEGER to REAL: servers built from the previous version still read and write INTEGER.",
+          "subject": "table/order_line/column/quantity"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot drop the check on quantity and change the type of quantity, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_cascade\"",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" REAL NOT NULL,\n  \"order_id\" TEXT NOT NULL,\n  \"agent_access\" TEXT DEFAULT 'followRole' NOT NULL,\n  \"audience\" TEXT DEFAULT 'inherit' NOT NULL,\n  \"audience_named\" TEXT,\n  \"effective_agents\" TEXT DEFAULT 'followRole' NOT NULL,\n  \"effective_audience\" TEXT,\n  \"product_id\" TEXT,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"product_id\") REFERENCES \"product\" (\"id\") ON DELETE SET NULL\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"order_id\", \"agent_access\", \"audience\", \"audience_named\", \"effective_agents\", \"effective_audience\", \"product_id\")\nSELECT \"id\", \"sku\", CAST(\"quantity\" AS REAL), \"order_id\", \"agent_access\", \"audience\", \"audience_named\", \"effective_agents\", \"effective_audience\", \"product_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
+        "CREATE TRIGGER \"trg_order_line_audience_insert\" AFTER INSERT ON \"order_line\" FOR EACH ROW\nBEGIN\n  -- The @audience of OrderLine (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'order_line.audience is none of everyone, private, named, inherit') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit');\n  SELECT RAISE(ABORT, 'order_line.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"id\" = NEW.\"id\";\nEND",
+        "CREATE TRIGGER \"trg_order_line_audience_update\" AFTER UPDATE ON \"order_line\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END END\n  OR NEW.\"effective_agents\" IS NOT CASE WHEN NEW.\"audience\" = 'inherit' AND NEW.\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE NEW.\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") ELSE NEW.\"agent_access\" END\nBEGIN\n  -- The @audience of OrderLine (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'order_line.audience is none of everyone, private, named, inherit') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit');\n  SELECT RAISE(ABORT, 'order_line.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"id\" = NEW.\"id\";\nEND",
+        "CREATE TRIGGER \"trg_product_audience_cascade\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN NEW.\"effective_audience\" IS NOT OLD.\"effective_audience\" OR NEW.\"effective_agents\" IS NOT OLD.\"effective_agents\"\nBEGIN\n  -- The children that inherit the audience of Product (D156, D182), resolved\n  -- again when its own resolved audience changes.\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" = NEW.\"id\";\nEND"
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_cascade\""
+      ],
+      "subject": "trigger/product/trg_product_audience_cascade",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/agent_access",
+          "reason": "Dropping order_line.agent_access deletes the values of OrderLine.agentAccess.",
+          "subject": "table/order_line/column/agent_access"
+        },
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/audience",
+          "reason": "Dropping order_line.audience deletes the values of OrderLine.audience.",
+          "subject": "table/order_line/column/audience"
+        },
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/audience_named",
+          "reason": "Dropping order_line.audience_named deletes the values of OrderLine.audienceNamed.",
+          "subject": "table/order_line/column/audience_named"
+        },
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/effective_agents",
+          "reason": "Dropping order_line.effective_agents deletes the values of OrderLine.effectiveAgents.",
+          "subject": "table/order_line/column/effective_agents"
+        },
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/effective_audience",
+          "reason": "Dropping order_line.effective_audience deletes the values of OrderLine.effectiveAudience.",
+          "subject": "table/order_line/column/effective_audience"
+        },
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/product_id",
+          "reason": "Dropping order_line.product_id deletes the values of OrderLine.product.",
+          "subject": "table/order_line/column/product_id"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot drop foreign key fk_order_line_product_id, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 3,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" REAL NOT NULL,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "3b81437bfc826072f19accd5430f16099c184ee074c646f8ff61dfcd25d1a56d",
+  "toModel": null,
+  "version": 1
+}

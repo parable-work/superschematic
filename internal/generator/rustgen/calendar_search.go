@@ -161,7 +161,7 @@ func sqliteSearchable(postgres *rustSearchable, body []string) *rustSearchable {
 	s := *postgres
 	s.Document = ""
 	s.Config = ""
-	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
+	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable(sqlutil.Unquote(s.Index)))
 	s.KeyType = "text"
 	s.Body = body
 	return &s

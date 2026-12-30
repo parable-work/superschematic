@@ -131,6 +131,9 @@ type Env struct {
 	// queries.
 	QueryCheck *QueryCheck
 
+	// recorded is the model a plan is made from, which its schema keeps the
+	// search index's table of (searchIndexTable).
+	recorded *sqlmigrate.Model
 	// checkFormulas type-checks the sources the documents' formulas give
 	// (#1314) against what runtime mode hands them: for a request of a
 	// runtime environment, which is about to serve them. A plan of
@@ -263,12 +266,22 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 			env.SQL.Search.EnvironmentIndex,
 		))
 	}
+	if table := compiled.searchIndexTable(env.recorded); table != "" {
+		loaderOpts = append(loaderOpts, loader.WithSearchIndexTable(table))
+	}
 	if env.checkFormulas {
 		loaderOpts = append(loaderOpts, loader.WithRuntimeFormulas())
 	} else {
 		loaderOpts = append(loaderOpts, loader.WithUncheckedFormulas())
 	}
-	return loader.LoadDocuments(docs, loaderOpts...)
+	schema, err := loader.LoadDocuments(docs, loaderOpts...)
+	if err != nil || compiled == nil {
+		return schema, err
+	}
+	if err := compiled.checkLoaded(schema); err != nil {
+		return nil, err
+	}
+	return schema, nil
 }
 
 // lowered lowers documents that are all General, development mode's, to
@@ -393,6 +406,7 @@ func Plan(sources []Source, from *sqlmigrate.Model, dialect sqlmigrate.Dialect, 
 
 // planDocuments is Plan with the schema the documents load as.
 func planDocuments(sources []Source, from *sqlmigrate.Model, dialect sqlmigrate.Dialect, renames []sqlmigrate.Rename, env Env) (*ir.Schema, *sqlmigrate.Plan, error) {
+	env.recorded = from
 	schema, to, err := Documents(sources, dialect, env)
 	if err != nil {
 		return nil, nil, err

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -88,7 +89,7 @@ func TestFoldingTheSearchIndexMigrates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if at(up, "rawSql/"+SearchFTSPiece, "remove_diacritics 2") < 0 || at(up, "rawSql/"+SearchFTSPiece, `INSERT INTO "search_index_fts"`) < 0 {
+		if at(up, "rawSql/"+sqlutil.SearchFTSTable(ir.SearchIndexTable), "remove_diacritics 2") < 0 || at(up, "rawSql/"+sqlutil.SearchFTSTable(ir.SearchIndexTable), `INSERT INTO "search_index_fts"`) < 0 {
 			t.Fatalf("the FTS5 table is not made again folding and filled:\n%s", up.Markdown())
 		}
 	})

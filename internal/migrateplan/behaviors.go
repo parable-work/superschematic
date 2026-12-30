@@ -83,6 +83,7 @@ func BehaviorBaseline(sources []Source, from *sqlmigrate.Model, env Env) (*ir.Sc
 	}
 	env.Service = from.Service
 	env.checkFormulas = false
+	env.recorded = from
 	schema, err := Load(sources, from.Dialect, env)
 	if err != nil {
 		return nil, err

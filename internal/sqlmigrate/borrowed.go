@@ -14,7 +14,9 @@ import (
 // sqlgen.DDLOutput.Owned takes the tables it borrows, which another
 // service's build made, out of what the model is built from. What the
 // service adds to one of those is its foreign keys to it, and the two
-// triggers sqlgen.PublishedTriggers names.
+// triggers sqlgen.PublishedTriggers names. So a trigger of the model may be
+// on a table the model does not hold, which the planner treats as one with
+// rows, and as one no step copies.
 
 // checkBorrowed refuses a model that writes anything else on a table it
 // borrows: what a declaration of a published type puts on another type's
@@ -68,4 +70,25 @@ func BorrowedTables(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) ([]
 	}
 	slices.SortFunc(tables, func(a, b *Table) int { return strings.Compare(a.Name, b.Name) })
 	return tables, nil
+}
+
+// unheld reports whether table is no table of either model: one a
+// published service borrows, on which it keeps triggers of its own.
+func (d *differ) unheld(table string) bool {
+	return table != "" && d.toTables[table] == nil && d.fromTables[table] == nil && d.fromTables[d.renames.prevTable(table)] == nil
+}
+
+// borrows reports whether a table that both models hold references table,
+// one neither holds: a trigger on it that resolves the rows that reference
+// it then has rows to resolve, as one on a table of the model has.
+func (d *differ) borrows(table string) bool {
+	if !d.unheld(table) {
+		return false
+	}
+	for _, t := range d.to.Tables {
+		if d.fromTables[d.renames.prevTable(t.Name)] != nil && slices.ContainsFunc(t.ForeignKeys, func(fk *ForeignKey) bool { return fk.RefTable == table }) {
+			return true
+		}
+	}
+	return false
 }

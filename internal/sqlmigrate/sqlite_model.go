@@ -326,20 +326,16 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	return m, nil
 }
 
-// SearchFTSPiece is the id of the piece of SQL that makes the search
-// index's FTS5 table on SQLite (D186).
-const SearchFTSPiece = "search_index_fts"
-
 // searchFTSPiece is the search index's words on SQLite (D186): its FTS5
 // table and the triggers on the index table that keep it, which the model
-// carries as a piece of SQL of its own, after every object, since it has
+// carries as a piece of SQL of its own, named after the FTS5 table, after every object, since it has
 // no form of a virtual table: a file that holds them reads back as having
 // run it, and a plan to a schema that adds the index runs it. Its down
 // drops them. A table made @searchable with rows needs reindexSearch once,
 // as on Postgres. fold removes diacritics (#740).
 func searchFTSPiece(index string, fold bool) *RawSQL {
 	up, down := sqlgen.SearchFTS(index, qs, fold)
-	return &RawSQL{ID: SearchFTSPiece, Origin: ir.SearchIndexTypeName, Position: ir.RawSQLAfterIndexes, Statements: up, Down: down, Checksum: sqlutil.StatementsChecksum(up)}
+	return &RawSQL{ID: sqlutil.SearchFTSTable(index), Origin: ir.SearchIndexTypeName, Position: ir.RawSQLAfterIndexes, Statements: up, Down: down, Checksum: sqlutil.StatementsChecksum(up)}
 }
 
 // searchTextFTSPiece is a @searchField table's FTS5 trigram index on SQLite

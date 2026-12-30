@@ -134,6 +134,8 @@ type loadOptions struct {
 	searchFoldsDiacritics  bool
 	searchEnvironment      bool
 	searchEnvironmentIndex bool
+	// searchIndexTable is the search index's table (WithSearchIndexTable).
+	searchIndexTable string
 	// formulaSources is which check the sources of the schema's formulas
 	// get.
 	formulaSources formulaSources
@@ -186,6 +188,13 @@ func WithSearchOptions(foldDiacritics, environment, environmentIndex bool) Optio
 		o.searchEnvironment = environment
 		o.searchEnvironmentIndex = environmentIndex
 	}
+}
+
+// WithSearchIndexTable names the table of the search index LoadDocuments
+// adds, for a schema whose database another service has an
+// ir.SearchIndexTable in (#1325). An empty name keeps that one.
+func WithSearchIndexTable(table string) Option {
+	return func(o *loadOptions) { o.searchIndexTable = table }
 }
 
 // ModuleRunner runs the TypeScript module file of the service at
@@ -1490,7 +1499,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// Search across tables (D155): the database's search index and the
 	// fields of the queues @searchable names join the schema before the
 	// pass, so it reads them as its own.
-	if added := search.Expand(schema, search.Options{FoldDiacritics: vin.SearchFoldsDiacritics, Environment: vin.SearchEnvironment, EnvironmentIndex: vin.SearchEnvironmentIndex}); len(added) > 0 {
+	if added := search.Expand(schema, search.Options{FoldDiacritics: vin.SearchFoldsDiacritics, Environment: vin.SearchEnvironment, EnvironmentIndex: vin.SearchEnvironmentIndex, Table: vin.SearchIndexTable}); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}
