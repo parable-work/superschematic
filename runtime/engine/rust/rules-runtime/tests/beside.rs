@@ -176,6 +176,7 @@ beside!(
     beside::a_database_without_the_compiled_service,
     beside_audience::public_goes_and_links_stay,
     beside_audience::public_goes_with_links,
+    beside_audience::public_alone_goes,
     beside_audience::public_comes_to_a_page,
     beside_audience::levels_come_to_a_page,
     beside_audience::a_page_comes_to_keep_its_deleted,

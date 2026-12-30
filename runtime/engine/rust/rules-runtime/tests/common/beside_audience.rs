@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 use superschematic_rules::{Caller, Code};
-use superschematic_rules_runtime::{Binaries, Runtime};
+use superschematic_rules_runtime::{Binaries, Publish, Runtime};
 
 use super::audience::{create, does, get, http, lacks, operation, refused, text, update, uuid};
 use super::beside::{
@@ -19,13 +19,13 @@ use super::rowfeatures::publish;
 use super::{host, key};
 
 /// A page everyone reads, one that is public, and one Ann shares by a link.
-const EVERYONES: u128 = 0x11;
-const PUBLIC: u128 = 0x12;
-const LINKED: u128 = 0x13;
-const LINK: u128 = 0xe5;
+pub(super) const EVERYONES: u128 = 0x11;
+pub(super) const PUBLIC: u128 = 0x12;
+pub(super) const LINKED: u128 = 0x13;
+pub(super) const LINK: u128 = 0xe5;
 
 /// `pages-db`, whose pages may be public and be opened by a share link.
-fn opened(public: bool, links: bool, more: &[Value]) -> Value {
+pub(super) fn opened(public: bool, links: bool, more: &[Value]) -> Value {
     let mut document = pages(more);
     if links {
         document["types"]["ShareLink"] =
@@ -47,7 +47,7 @@ fn open(document: &mut Value, type_name: &str, public: bool, links: bool) {
 
 /// `records-db`, whose record has the audience of its page and whose part
 /// has the record's, each open as the page is.
-fn published(public: bool, links: bool) -> Value {
+pub(super) fn published(public: bool, links: bool) -> Value {
     let mut document = records();
     document["types"]["Part"] = json!({"name": "Part", "role": "DBTable",
         "audience": {"owner": "owner", "inheritFrom": "record", "levels": LEVELS},
@@ -71,7 +71,7 @@ fn published(public: bool, links: bool) -> Value {
 
 /// A page with a record on it, a part of the record, and a link that points
 /// at the page and at the record.
-struct On {
+pub(super) struct On {
     page: u128,
     title: &'static str,
     record: String,
@@ -80,7 +80,7 @@ struct On {
 }
 
 impl On {
-    fn page(site: &dyn Site, page: u128, audience: &str, readers: &[u128]) {
+    pub fn page(site: &dyn Site, page: u128, audience: &str, readers: &[u128]) {
         sql(
             site,
             &format!(
@@ -94,7 +94,7 @@ impl On {
 
     /// What Ann publishes about a page, which its record's report is an
     /// event of.
-    fn make(at: &mut Both<'_>, page: u128, title: &'static str) -> On {
+    pub fn make(at: &mut Both<'_>, page: u128, title: &'static str) -> On {
         let ann = person(ANN);
         let record = at.make(&ann, "Record", title, page);
         let part = json!({"title": title, "owner": uuid(ANN), "recordId": record});
@@ -181,7 +181,7 @@ impl On {
 
 /// Who asks: a member, a guest, a share link with nobody signed in, and an
 /// agent run that acts for a guest.
-fn callers() -> [(&'static str, Caller); 4] {
+pub(super) fn callers() -> [(&'static str, Caller); 4] {
     let mut agent = person(0xa9).of_kind("agent");
     agent.acting_for = Some(uuid(0xd4));
     agent.acting_for_kind = Some("guest".into());
@@ -212,6 +212,19 @@ fn hold(when: &str, at: &mut Both<'_>, on: &[(&On, [bool; 4])]) {
     }
 }
 
+/// A host with the documents the compiled service had before its deploy
+/// publishes nothing over them: the record would name the model the
+/// database is at, and say of its pages what they were.
+fn publishes_nothing(at: &mut Both<'_>, document: Value) {
+    let publish = Publish::of(vec![document]);
+    for refused in [at.runtime.plan(&publish), at.runtime.publish(&publish)] {
+        let refused = refused.expect_err("documents of an earlier deploy");
+        for said in ["pages-db", "not the documents of the deployed version"] {
+            assert!(refused.message.contains(said), "{refused:?}");
+        }
+    }
+}
+
 const ALL: [bool; 4] = [true; 4];
 const MEMBERS: [bool; 4] = [true, false, false, false];
 const BY_LINK: [bool; 4] = [false, false, true, false];
@@ -222,28 +235,34 @@ const NO_ONE: [bool; 4] = [false; 4];
 /// may still open a page. The runtime was published with the first, so it
 /// lets members alone in by such a list, from the step of the plan that
 /// changes what the database writes on.
-fn public_goes(site: &dyn Site, binaries: &Binaries, links: bool) {
+fn public_goes(site: &dyn Site, binaries: &Binaries, linked_before: bool, links: bool) {
     let note = [field("note", "string")];
-    deploy(site, binaries, &opened(true, true, &[]));
+    deploy(site, binaries, &opened(true, linked_before, &[]));
     On::page(site, EVERYONES, "everyone", &[]);
     On::page(site, PUBLIC, "public", &[]);
     On::page(site, LINKED, "named", &[LINK]);
     let mut at = Both::over(
         site,
         binaries,
-        &opened(true, true, &[]),
-        published(true, true),
+        &opened(true, linked_before, &[]),
+        published(true, linked_before),
     );
     let everyones = On::make(&mut at, EVERYONES, "elm");
     let public = On::make(&mut at, PUBLIC, "ash");
     let linked = On::make(&mut at, LINKED, "oak");
     at.runtime.run_due().expect("the background");
-    let as_published = [(&everyones, MEMBERS), (&public, ALL), (&linked, BY_LINK)];
+    let by_link = |links: bool| if links { BY_LINK } else { NO_ONE };
+    let as_published = [
+        (&everyones, MEMBERS),
+        // A link opens no row of a type that takes none, a public one too.
+        (&public, [true, true, linked_before, true]),
+        (&linked, by_link(linked_before)),
+    ];
     hold("published", &mut at, &as_published);
 
     // A deploy that leaves the audience alone leaves everybody what they
     // read.
-    deploy(site, binaries, &opened(true, true, &note));
+    deploy(site, binaries, &opened(true, linked_before, &note));
     hold("another field deployed", &mut at, &as_published);
 
     // A page is public still, so the deploy stops where it resolves the
@@ -253,11 +272,10 @@ fn public_goes(site: &dyn Site, binaries: &Binaries, links: bool) {
     let plan = deploy_plan(site, binaries, &next);
     let stopped = ran(binaries, &site.url(), &plan, "all").expect_err("a public page");
     assert!(stopped.contains("audience is none of"), "{stopped}");
-    let by_link = if links { BY_LINK } else { NO_ONE };
     let closed = [
         (&everyones, MEMBERS),
         (&public, MEMBERS),
-        (&linked, by_link),
+        (&linked, by_link(links)),
     ];
     let part_way = if site.postgres() {
         as_published
@@ -278,6 +296,7 @@ fn public_goes(site: &dyn Site, binaries: &Binaries, links: bool) {
             everyones.title
         ));
         assert_eq!(resolved == ["none"], !links, "{resolved:?}");
+        publishes_nothing(&mut at, published(true, linked_before));
         hold(when, &mut at, &closed);
     }
 
@@ -291,13 +310,18 @@ fn public_goes(site: &dyn Site, binaries: &Binaries, links: bool) {
 
 /// Pages may be opened by a link and be public no more.
 pub fn public_goes_and_links_stay(site: &dyn Site, binaries: &Binaries) {
-    public_goes(site, binaries, true);
+    public_goes(site, binaries, true, true);
 }
 
 /// Pages may be neither: a link whose id a page still names opens it no
 /// more.
 pub fn public_goes_with_links(site: &dyn Site, binaries: &Binaries) {
-    public_goes(site, binaries, false);
+    public_goes(site, binaries, true, false);
+}
+
+/// Pages that no link opened: nothing but what a list means is another.
+pub fn public_alone_goes(site: &dyn Site, binaries: &Binaries) {
+    public_goes(site, binaries, false, false);
 }
 
 /// A deploy after which a page may be public: everyone, signed in, is the
@@ -335,6 +359,7 @@ pub fn public_comes_to_a_page(site: &dyn Site, binaries: &Binaries) {
             "UPDATE page SET audience = 'everyone' WHERE id = '{}'",
             column(PUBLIC)
         ));
+        publishes_nothing(&mut at, published(false, false));
         hold(when, &mut at, &closed);
     }
     at.sql(&format!(
@@ -398,6 +423,7 @@ pub fn levels_come_to_a_page(site: &dyn Site, binaries: &Binaries) {
             // A pin has no audience, and points at a page its caller reads.
             does(runtime, &ben, about("Pin", "pin", &ben, EVERYONES));
         }
+        publishes_nothing(&mut at, flat(records(), "Record"));
     }
 
     let mut next = host(&|| site.open(), binaries, &at.clock)
@@ -451,5 +477,6 @@ pub fn a_page_comes_to_keep_its_deleted(site: &dyn Site, binaries: &Binaries) {
             let gone = refused(runtime, &ann, on_kept.clone());
             assert!(gone.message.contains("does not exist"), "{gone:?}");
         }
+        publishes_nothing(&mut at, records());
     }
 }

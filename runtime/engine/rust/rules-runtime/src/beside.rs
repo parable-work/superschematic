@@ -42,6 +42,8 @@
 //! A publish that points at a compiled type is planned with that service's
 //! documents, which the host has and passes ([`Runtime::with_beside`]), and
 //! with the model the database records of it. A publisher gives neither.
+//! Documents of another deploy than the database's are refused, by the
+//! planner where a column tells and by [`hold_layout`] where a meaning does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -164,6 +166,13 @@ pub(crate) fn asked(
 /// Holds a planned layout that borrows to the host and to the database: the
 /// host's compiled service, at the model the database records of it. A plan
 /// made elsewhere ([`crate::Planned`]) was made over what its maker knew.
+///
+/// The documents must say what the database does, too. The planner holds
+/// them to the columns the model records, and a host that still has the
+/// documents of an earlier deploy may have every column right and the
+/// meaning of one wrong. The record would then name the model the database
+/// is at, so no request would look for what moved since, and a list with no
+/// value would be anybody's again.
 pub(crate) fn hold_layout(
     compiled: Option<&Compiled>,
     service: &str,
@@ -176,13 +185,31 @@ pub(crate) fn hold_layout(
     if compiled.is_none_or(|compiled| compiled.service != borrowed.service) {
         return Err(unpassed(service, borrowed));
     }
-    let at = match store {
+    let mut store = store;
+    let at = match store.as_deref_mut() {
         Some(store) => Runtime::recorded_model_on(store, &borrowed.service)?,
         None => None,
     };
     let at = at.map(|(_, hash)| hash).unwrap_or_default();
     if at == borrowed.model {
-        return Ok(());
+        let otherwise = match store {
+            Some(store) => store.moved_now(borrowed, true)?.otherwise(borrowed),
+            None => Vec::new(),
+        };
+        if otherwise.is_empty() {
+            return Ok(());
+        }
+        return Err(Refusal {
+            class: "PlanBaselineError".to_owned(),
+            ..Refusal::new(
+                Code::Conflict,
+                format!(
+                    "the plan was made with documents of {} that say otherwise than this database does whom a row of {} lets in, or whether a deleted one is kept: these are not the documents of the deployed version; deploy them first, or pass the deployed ones",
+                    borrowed.service,
+                    otherwise.join(", ")
+                ),
+            )
+        });
     }
     Err(Refusal {
         class: "PlanBaselineError".to_owned(),
@@ -299,6 +326,20 @@ fn defined<'a>(borrowed: &'a Borrowed, type_name: &str) -> Option<&'a Value> {
 }
 
 impl Moved {
+    /// The types whose rows mean something else in the database than their
+    /// documents say, whatever columns they have.
+    fn otherwise(&self, borrowed: &Borrowed) -> Vec<String> {
+        let tables: BTreeSet<&String> = self
+            .resolves
+            .keys()
+            .chain(&self.guarded)
+            .chain(&self.levelled)
+            .chain(&self.keeping)
+            .collect();
+        let of = |name: &String| Some(borrowed.tables.get(name)?.type_name.clone());
+        tables.into_iter().filter_map(of).collect()
+    }
+
     fn holds(&self, table: &str, column: &str) -> bool {
         !self
             .columns
@@ -429,16 +470,13 @@ impl<C: Db> RuntimeStore<C> {
     /// it records its model, so the tables themselves say what they hold.
     fn at(&mut self, borrowed: &Borrowed, known: Option<&At>) -> Result<At, Refusal> {
         let dialect = self.dialect();
-        let state = |column: &str| {
-            format!(
-                "SELECT {column} FROM superschematic_schema_state WHERE service = {}",
-                placeholder(dialect, 1)
-            )
-        };
-        let service = [Value::from(borrowed.service.as_str())];
+        let state = format!(
+            "SELECT model_hash, plan_hash FROM superschematic_schema_state WHERE service = {}",
+            placeholder(dialect, 1)
+        );
         let row = self
             .db
-            .query(&state("model_hash, plan_hash"), &service)?
+            .query(&state, &[Value::from(borrowed.service.as_str())])?
             .into_iter()
             .next()
             .unwrap_or_default();
@@ -448,14 +486,32 @@ impl<C: Db> RuntimeStore<C> {
             migrating: !text("plan_hash").is_empty(),
             moved: Moved::default(),
         };
-        if at.migrating || at.model.is_empty() {
-            at.moved = moved(borrowed, |table| self.columns_held(borrowed, table))?;
-            at.moved.resolves = self.audiences_held(borrowed)?;
-        } else if at.model != borrowed.model {
+        let by_tables = at.migrating || at.model.is_empty();
+        if !by_tables {
+            if at.model == borrowed.model {
+                return Ok(at);
+            }
             if let Some(known) = known.filter(|known| known.model == at.model && !known.migrating) {
                 return Ok(known.clone());
             }
-            let rows = self.db.query(&state("model"), &service)?;
+        }
+        at.moved = self.moved_now(borrowed, by_tables)?;
+        Ok(at)
+    }
+
+    /// What the database does not hold of a borrowed layout, or means
+    /// something else by, by the tables themselves or by the model recorded
+    /// of them.
+    fn moved_now(&mut self, borrowed: &Borrowed, by_tables: bool) -> Result<Moved, Refusal> {
+        let mut now = if by_tables {
+            moved(borrowed, |table| self.columns_held(borrowed, table))?
+        } else {
+            let state = format!(
+                "SELECT model FROM superschematic_schema_state WHERE service = {}",
+                placeholder(self.dialect(), 1)
+            );
+            let service = [Value::from(borrowed.service.as_str())];
+            let rows = self.db.query(&state, &service)?;
             let model = rows
                 .first()
                 .and_then(|row| row.get("model"))
@@ -467,10 +523,10 @@ impl<C: Db> RuntimeStore<C> {
                     borrowed.service
                 ))
             })?;
-            at.moved = moved(borrowed, |table| Ok(of_model(&model, borrowed, table)))?;
-            at.moved.resolves = self.audiences_held(borrowed)?;
-        }
-        Ok(at)
+            moved(borrowed, |table| Ok(of_model(&model, borrowed, table)))?
+        };
+        now.resolves = self.audiences_held(borrowed)?;
+        Ok(now)
     }
 
     /// The borrowed tables whose audience the database resolves otherwise
