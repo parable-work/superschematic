@@ -174,6 +174,25 @@ is true.
 A block's renderer returns `html`, which escapes what is put in it. A plain
 string is taken as text.
 
+## Another editor's documents
+
+`@superschematic/richtext/adopt` makes a document of what another
+ProseMirror or Tiptap editor wrote, to move its rows into a `RichText`
+field. It needs no DOM, no editor and no Loro.
+
+```ts
+import { fromLoroProseMirror, fromProseMirror } from '@superschematic/richtext/adopt';
+
+const body = fromProseMirror(row.content, PageViewBodyRichText); // the editor's JSON
+const draft = fromLoroProseMirror(doc.getMap('doc'), PageViewBodyRichText); // a loro-prosemirror draft
+```
+
+The result passes the field's validator whatever went in, and no text is
+lost. Names are read in either spelling (`bulletList` or `bullet_list`,
+`bold` or `strong`). A node, a mark or an attribute that a document does not
+have is left out, and what the node held stays. The guide lists
+[what changes](https://github.com/parable-work/superschematic/blob/main/docs/src/content/docs/guides/rich-text.md#from-another-editor).
+
 ## Tests
 
 ```sh

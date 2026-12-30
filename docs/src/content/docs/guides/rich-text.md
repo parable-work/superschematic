@@ -397,3 +397,36 @@ if (memo.body == null && memo.notes != null) {
 The commit is refused (`invalid_draft`) while a draft breaks a rule. Leave that row to the people who edit it, and run the script again.
 
 Go has `Collaborative().Commit`, `GetOne` and `UpdateOneIfVersion`, and Rust `shared_memo_collaborative()?.commit`, `get_one` and an `update_one` with `expected_version`.
+
+## From another editor
+
+`@superschematic/richtext/adopt` turns what another ProseMirror or Tiptap editor wrote into a document, in TypeScript. It needs no DOM, no editor and no Loro, so a script can run it.
+
+```ts
+import { fromLoroProseMirror, fromProseMirror } from '@superschematic/richtext/adopt';
+
+const body = fromProseMirror(row.content, PageBodyRichText); // the editor's JSON
+const draft = fromLoroProseMirror(doc.getMap('doc'), PageBodyRichText); // a draft kept by loro-prosemirror
+```
+
+The second argument is the field's spec, for the blocks of your own. The result passes the field's check whatever goes in, and no text is lost. What a document has no place for changes like this:
+
+| In the other editor | In the document |
+| --- | --- |
+| `bullet_list`, `code_block`, `strong`, `em` and the like | the document's names: `bulletList`, `codeBlock`, `bold`, `italic` |
+| a node the document does not have | what it holds. One that holds nothing leaves its label, title or value, as a link when it has an address |
+| a mark or an attribute the document does not have, such as a color | left out, and the text stays |
+| an image inside a paragraph | a block between two paragraphs |
+| an image whose `src` a document cannot hold, such as `data:` | its alt text. Upload the file first to keep the picture |
+| `details` | `toggle` |
+| a list right inside a list | a list in the item before it |
+| list items with a `checked` attribute | a `taskList` |
+| `tableHeader` cells | `headerRow` or `headerColumn`, when the whole first row or column has them |
+| `colspan` and `rowspan` | empty cells in the places they covered |
+| paragraphs, lists or images in a table cell | lines in the cell, and a link for an image |
+| a mention without a `table` and a `key` | the text it showed |
+| blocks deeper than 32, or past 20000 nodes | less deep, or one paragraph of their text |
+
+Move the rows as [from a Markdown column](#from-a-markdown-column): a new field beside the old one, filled in batches. If the old field is `Generic.JSON`, you may keep the column, since both are JSON in it. Convert every row before you change the field's type, because a plan has no step for that change and does not check the rows. `checkRichText` from the types package says which rows are not documents yet.
+
+A `loro-prosemirror` draft has another layout than a `Collaborative` draft, so its history does not move. Convert each draft, write the result to the row, and people go on from there. Two people who have the old editor open cannot edit with those in the new one.
