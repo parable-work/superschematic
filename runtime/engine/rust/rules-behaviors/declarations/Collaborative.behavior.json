@@ -961,7 +961,7 @@
                   "type": "string"
                 },
                 "delete": {
-                  "description": "Deletes the block of this id. A row or a column goes with its cells, and the last one with its table; a cell is emptied and stays.",
+                  "description": "Deletes the block of this id. A row or a column goes with its cells, and the last one takes the table; a cell is emptied.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -971,20 +971,20 @@
                   "type": "string"
                 },
                 "insert": {
-                  "description": "Adds this content at the place that before, after, into or at names. Rows go beside a row or into a table, and columns beside a column, given as a table."
+                  "description": "Adds this content at the place that before, after, into or at names. Beside a row or into a table, one table (or tableRows in JSON) adds its rows; beside a column, one table adds its columns."
                 },
                 "into": {
-                  "description": "Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list, or a table, which takes rows.",
+                  "description": "Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list; columns side by side, or one of them; or a table, which takes rows.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "move": {
-                  "description": "Moves the block of this id to the place that before, after, into or at names: a row beside a row or into a table of as many columns, a column beside another of its table.",
+                  "description": "Moves the block of this id to the place that before, after, into or at names. A row moves in its table or to one with as many columns, a column in its own table.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "replace": {
-                  "description": "Puts the content of with in the place of the block of this id. A row's place takes rows and a column's takes columns, given as a table; a cell's takes text.",
+                  "description": "Puts the content of with in the place of the block of this id. Rows replace a row, columns a column, and text blocks a cell's text, a line each.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -1666,6 +1666,10 @@
     {
       "code": "invalid_content",
       "description": "An edit's content breaks the document's rules; the message says where."
+    },
+    {
+      "code": "breaks_table",
+      "description": "The edit would leave a table without a cell in each row for each column, or puts a part of one where it has no place."
     },
     {
       "code": "block_not_found",

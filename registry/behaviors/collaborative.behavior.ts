@@ -259,17 +259,17 @@ interface ReadDocumentResult {
 }
 
 interface DocumentEdit {
-  /** Adds this content at the place that before, after, into or at names. Rows go beside a row or into a table, and columns beside a column, given as a table. */
+  /** Adds this content at the place that before, after, into or at names. Beside a row or into a table, one table (or tableRows in JSON) adds its rows; beside a column, one table adds its columns. */
   insert?: unknown;
-  /** Puts the content of with in the place of the block of this id. A row's place takes rows and a column's takes columns, given as a table; a cell's takes text. */
+  /** Puts the content of with in the place of the block of this id. Rows replace a row, columns a column, and text blocks a cell's text, a line each. */
   replace?: JsonSchema<string, { minLength: 1 }>;
   /** Puts the content of with under the heading of these words or this id, up to the next heading of its level or above. Content that starts with a heading of that level replaces the heading too. */
   replaceSection?: JsonSchema<string, { minLength: 1 }>;
   /** Puts the text of with in the place of this text, which must stand in one place alone, within one block. The words around it keep their marks. */
   replaceText?: JsonSchema<string, { minLength: 1 }>;
-  /** Deletes the block of this id. A row or a column goes with its cells, and the last one with its table; a cell is emptied and stays. */
+  /** Deletes the block of this id. A row or a column goes with its cells, and the last one takes the table; a cell is emptied. */
   delete?: JsonSchema<string, { minLength: 1 }>;
-  /** Moves the block of this id to the place that before, after, into or at names: a row beside a row or into a table of as many columns, a column beside another of its table. */
+  /** Moves the block of this id to the place that before, after, into or at names. A row moves in its table or to one with as many columns, a column in its own table. */
   move?: JsonSchema<string, { minLength: 1 }>;
   /** Makes the document this content. Blocks it leaves as they were keep their ids. */
   setDocument?: unknown;
@@ -279,7 +279,7 @@ interface DocumentEdit {
   before?: JsonSchema<string, { minLength: 1 }>;
   /** Id of the block that insert or move puts its blocks after; of a row for rows, of a column for columns. */
   after?: JsonSchema<string, { minLength: 1 }>;
-  /** Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list, or a table, which takes rows. */
+  /** Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list; columns side by side, or one of them; or a table, which takes rows. */
   into?: JsonSchema<string, { minLength: 1 }>;
   /** Puts what insert or move brings at the start or the end of the document. */
   at?: "start" | "end";
@@ -395,6 +395,8 @@ enum CollaborativeVeto {
   invalid_edit,
   /** An edit's content breaks the document's rules; the message says where. */
   invalid_content,
+  /** The edit would leave a table without a cell in each row for each column, or puts a part of one where it has no place. */
+  breaks_table,
   /** The document has no block of the id named; read it again. */
   block_not_found,
   /** No heading, or no text, says what the edit names. */
