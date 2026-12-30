@@ -979,11 +979,27 @@ step, by the migration runner:
   key they point at, or an audience they inherit;
 - on SQLite, one that rebuilds such a table. SQLite changes most of a table
   by making it again, and the drop would run the `onDelete` of every
-  published row.
+  published row;
+- one that makes such a table `@tenantScoped`, since a caller of runtime
+  mode names no tenant;
+- one that adds a table with the name of a published one.
 
-The refusal names the published members. Publish the types without them,
-deploy, then publish them again. A publish without a relation drops its
-column, so copy the keys first if you need them.
+For the first three, the refusal names the published members. Publish the
+types without them, deploy, then publish them again. A publish without a
+relation drops its column, so copy the keys first if you need them. For the
+last, give one of the two types another name.
+
+A deploy may also change whom its rows let in. Until the next publish, the
+published types take the narrower of the two readings:
+
+- A page that may no longer be public is its members' alone, and a share
+  link opens nothing where the type no longer takes links.
+- A page made public is there for a guest only after the next publish.
+- Where a type gains levels it did not have, no request writes a row that
+  inherits from it.
+
+So publish again after such a deploy, with the documents of the version you
+deployed. A plan or a publish with those of another version is refused.
 
 ### Roles on Postgres
 
