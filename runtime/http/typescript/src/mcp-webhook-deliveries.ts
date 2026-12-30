@@ -35,6 +35,8 @@ dropped.
 A webhook endpoint, registered over REST (webhook-endpoints.ts, #821), is a
 row of the same table and is delivered to alike, with these differences:
 
+- a delivery leaves its updatedAt, which is when the endpoint itself last
+  changed: disabling it for its deaths moves that;
 - while its secret is being rotated, webhook-signature holds the new
   secret's signature and the old one's, in that order;
 - its deaths are its dead messages whose cursor is past its lastSeq, this
@@ -238,9 +240,12 @@ export function mcpWebhookDeliverer(options: McpWebhookDelivererOptions): McpWeb
       if (response.status >= 200 && response.status < 300) {
         const seq = Number(message.cursor);
         const own = tenantOf();
+        // An endpoint's updatedAt is when the endpoint itself last changed,
+        // which being sent to is not (#821).
+        const touched = target.endpoint ? '' : `, ${c.updatedAt} = ${cast('timestamptz')}`;
         await sql.query(
-          `UPDATE ${st} SET ${c.lastSeq} = CASE WHEN ${c.lastSeq} < ${cast('bigint')} THEN ${cast('bigint')} ELSE ${c.lastSeq} END, ${c.updatedAt} = ${cast('timestamptz')} WHERE ${c.id} = ${cast('uuid')}${own.and}`,
-          [seq, seq, timestampOf(now()), id, ...own.values],
+          `UPDATE ${st} SET ${c.lastSeq} = CASE WHEN ${c.lastSeq} < ${cast('bigint')} THEN ${cast('bigint')} ELSE ${c.lastSeq} END${touched} WHERE ${c.id} = ${cast('uuid')}${own.and}`,
+          [seq, seq, ...(target.endpoint ? [] : [timestampOf(now())]), id, ...own.values],
           own.scope
         );
         return;

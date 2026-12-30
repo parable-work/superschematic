@@ -261,6 +261,8 @@ describe('webhook endpoints, held to the Go and Rust runtimes', () => {
 
 const ENDPOINT = '018f0000-0000-7000-8000-0000000000e1';
 const SENT = '018f0000-0000-7000-8000-0000000000f1';
+/** When a delivery case's row was last changed: before its at. */
+const MADE = '2026-08-01T09:00:00.000Z';
 
 /** A receiver on 127.0.0.1 that answers status and records what it is sent, or one that is gone. */
 async function receiver(status: number | undefined): Promise<{ readonly port: number; readonly received: { readonly headers: IncomingHttpHeaders; readonly body: string }[]; close(): Promise<void> }> {
@@ -303,8 +305,9 @@ async function runDelivery(given: Delivery, backend: McpStoreBackend): Promise<v
         disabled_reason: (disabledReason as string | undefined) ?? null,
         expires_at: String(expiresAt),
         last_seq: Number(lastSeq),
-        created_at: at,
-        updated_at: at,
+        // Before at, so a case that wants $before sees the delivery leave it.
+        created_at: MADE,
+        updated_at: MADE,
       });
       if (endpoint) await mcpSqlOf(db).query(`UPDATE mcp_event_subscription SET endpoint = ${backend.name === 'sqlite' ? '1' : 'true'}`, []);
     }

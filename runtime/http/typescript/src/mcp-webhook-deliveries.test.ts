@@ -238,6 +238,7 @@ for (const backend of backends) {
           return messages.find(m => m.subscriptionId === String(want))!;
         };
 
+        await mcpSqlOf(db).query('UPDATE mcp_event_subscription SET updated_at = ?', ['2026-01-01T00:00:00.000Z']);
         await deliverer.handle({ attempt: 1, message: await by('/ok') });
         const post = hooks.received.find(r => r.path === '/ok')!;
         expect(post.headers['webhook-id']).toBe(occurrence.eventId);
@@ -245,8 +246,10 @@ for (const backend of backends) {
         const headers = Object.fromEntries(['webhook-id', 'webhook-timestamp', 'webhook-signature'].map(h => [h, String(post.headers[h])]));
         expect(await verifyStandardWebhook(SECRET, headers, post.body)).toBe(true);
         expect(await verifyStandardWebhook('whsec_' + Buffer.alloc(24, 1).toString('base64'), headers, post.body)).toBe(false);
-        const lastSeq = (await mcpSqlOf(db).query('SELECT last_seq FROM mcp_event_subscription WHERE callback_url LIKE ?', ['%/ok'])).rows[0]!.last_seq;
-        expect(Number(lastSeq)).toBe(Number(occurrence.cursor));
+        const delivered = (await mcpSqlOf(db).query('SELECT last_seq, updated_at FROM mcp_event_subscription WHERE callback_url LIKE ?', ['%/ok'])).rows[0]!;
+        expect(Number(delivered.last_seq)).toBe(Number(occurrence.cursor));
+        // A client's subscription is marked by its delivery, as a webhook endpoint is not (#821).
+        expect(new Date(String(delivered.updated_at)).getTime()).toBeGreaterThan(Date.parse('2026-01-01T00:00:00.000Z'));
         expect(ok.subscriptionId).toMatch(/^sub_/);
 
         // 503 is transient: an Error the queue retries, not a DeadLetter.

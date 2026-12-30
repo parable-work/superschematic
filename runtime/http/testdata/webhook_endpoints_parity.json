@@ -1,5 +1,5 @@
 {
-  "comment": "Webhook endpoints over REST (#821): the WebhookEndpoints service of the Go, TypeScript and Rust runtimes, and what the webhook deliverer does for its rows. Each runtime runs every scenario and every delivery on SQLite and on Postgres. Written by hand. VALUES. \"$kind\" in an expected value stands for any text patterns[kind] matches. \"$kind:name\" does too and is kept: where it comes again in its scenario, in an input or an answer, it is the same text. \"$sub:name\" is not matched but computed: sub_ and the 32 hex digits of the UUID that $id:name is in base62. An event's id and a subscription's are UUIDs, and their text on the wire is each runtime's own, which running projects see already: evt_ and 32 hex digits here, as the TypeScript runtime writes them, base62 or a hyphenated UUID in another. So evt_<hex>, $event and $sub stand for that same UUID in the runtime's own form. A runner whose runtime writes another form maps the one to the other exactly, by the UUID, and patterns.event is then its own form's; it never matches an id loosely. A row that rows gives with a payload is the exception: the payload is answered verbatim, its eventId as the file has it. Times are compared as instants, everything else as JSON; a member an answer has and want has not is a failure, and so is the reverse. An error has the status, code and detail of its problem and, with errors, the problem's errors member. SCENARIOS. Each starts on new tables, tenant-scoped where tenantScoped says so, with the events of events (each seen by a principal that holds all of its permissions), managePermission, the default target policy and an empty log. A step runs with the service's clock at at, as the principal as names in principals (null is none) and in the tenant tenant names, if any. Its kind is the member it has: op, one of the thirteen operations, with input its path, query and body members in one object, answered want or refused; the runner first does what the route does before the service, the 401 of no principal and the 403 of a principal without all of requires. publish, a store's publish of the event with data (and eventId, if given), after which exactly the subscriptions of to have a new message on the queue. subscribe, events/subscribe by the principal, whose answer's id gives $id:name for the name subscribe has. unsubscribe, events/unsubscribe of that id, answered want. rows, rows put straight into the deliveries table, id in base62 and state as the queue has it. row, the subscriptions row of that id, of which want names some columns: null for one that is NULL, a want of null for no row, secret and previousSecret as they open under their own field name, JSON columns parsed. The queue stamps what it holds with the database's clock, so those times are $time. What the input types' validators and the router refuse before the service (a missing event, overlapSeconds past 604800, a limit past 200) is not here. SIGNATURES. The webhook-signature header of a body signed with secrets, in their order, at timestamp in Unix seconds. DELIVERIES. Each starts on new tables with the subscriptions row endpoint (null is none), whose callbackUrl is callbackPath on a receiver the test runs and the policy allows, the messages others of the same row, last touched after the row was, and the message delivery, due. The deliverer's clock is at, its queue retries a message retries times, and disableAfter deaths disable a row. The worker takes the message delivery once. The receiver answers answer.status, or with refuses takes no connection. signedWith are the secrets whose signatures webhook-signature holds, in order; an empty list says that no POST was made. want has the message and the row after it: lastErrorOmits lists texts lastError does not hold. An endpoint's deaths are the dead messages that are no test and whose cursor is past the row's lastSeq, this one among them if it is such a one; a subscription that is no endpoint keeps the count each runtime has for it.",
+  "comment": "Webhook endpoints over REST (#821): the WebhookEndpoints service of the Go, TypeScript and Rust runtimes, and what the webhook deliverer does for its rows. Each runtime runs every scenario and every delivery on SQLite and on Postgres. Written by hand. VALUES. \"$kind\" in an expected value stands for any text patterns[kind] matches. \"$kind:name\" does too and is kept: where it comes again in its scenario, in an input or an answer, it is the same text. \"$sub:name\" is not matched but computed: sub_ and the 32 hex digits of the UUID that $id:name is in base62. An event's id and a subscription's are UUIDs, and their text on the wire is each runtime's own, which running projects see already: evt_ and 32 hex digits here, as the TypeScript runtime writes them, base62 or a hyphenated UUID in another. So evt_<hex>, $event and $sub stand for that same UUID in the runtime's own form. A runner whose runtime writes another form maps the one to the other exactly, by the UUID, and patterns.event is then its own form's; it never matches an id loosely. A row that rows gives with a payload is the exception: the payload is answered verbatim, its eventId as the file has it. Times are compared as instants, everything else as JSON; a member an answer has and want has not is a failure, and so is the reverse. An error has the status, code and detail of its problem and, with errors, the problem's errors member. SCENARIOS. Each starts on new tables, tenant-scoped where tenantScoped says so, with the events of events (each seen by a principal that holds all of its permissions), managePermission, the default target policy and an empty log. A step runs with the service's clock at at, as the principal as names in principals (null is none) and in the tenant tenant names, if any. Its kind is the member it has: op, one of the thirteen operations, with input its path, query and body members in one object, answered want or refused; the runner first does what the route does before the service, the 401 of no principal and the 403 of a principal without all of requires. publish, a store's publish of the event with data (and eventId, if given), after which exactly the subscriptions of to have a new message on the queue. subscribe, events/subscribe by the principal, whose answer's id gives $id:name for the name subscribe has. unsubscribe, events/unsubscribe of that id, answered want. rows, rows put straight into the deliveries table, id in base62 and state as the queue has it. row, the subscriptions row of that id, of which want names some columns: null for one that is NULL, a want of null for no row, secret and previousSecret as they open under their own field name, JSON columns parsed. The queue stamps what it holds with the database's clock, so those times are $time. What the input types' validators and the router refuse before the service (a missing event, overlapSeconds past 604800, a limit past 200) is not here. SIGNATURES. The webhook-signature header of a body signed with secrets, in their order, at timestamp in Unix seconds. DELIVERIES. Each starts on new tables with the subscriptions row endpoint (null is none), whose callbackUrl is callbackPath on a receiver the test runs and the policy allows, the messages others of the same row, last touched after the row was, and the message delivery, due. The deliverer's clock is at, its queue retries a message retries times, and disableAfter deaths disable a row. The worker takes the message delivery once. The receiver answers answer.status, or with refuses takes no connection. signedWith are the secrets whose signatures webhook-signature holds, in order; an empty list says that no POST was made. want has the message and the row after it: lastErrorOmits lists texts lastError does not hold, and $before, for updatedAt, is a time of that day before at, which is noon. A runner puts the row in with an updatedAt of its own choice before at, so $before says that the delivery left it alone: an endpoint's updatedAt is when the endpoint itself last changed, which a delivery or a test is not and a disabling is. A subscription that is no endpoint keeps what each runtime does with it. An endpoint's deaths are the dead messages that are no test and whose cursor is past the row's lastSeq, this one among them if it is such a one; a subscription that is no endpoint keeps the count each runtime has for it.",
   "patterns": {
     "id": "^[0-9A-Za-z]{1,22}$",
     "delivery": "^[0-9A-Za-z]{1,22}$",
@@ -7,6 +7,7 @@
     "secret": "^whsec_[A-Za-z0-9+/]{43}=$",
     "cursor": "^[A-Za-z0-9_-]{1,1024}$",
     "time": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$",
+    "before": "^2026-08-01T(0[0-9]|1[01]):[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$",
     "error": "."
   },
   "requires": ["webhooks.use"],
@@ -3376,7 +3377,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "done", "attempts": 1},
-        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 8}
+        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 8, "updatedAt": "$before"}
       }
     },
     {
@@ -3394,7 +3395,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "done", "attempts": 1},
-        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5}
+        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5, "updatedAt": "$before"}
       }
     },
     {
@@ -3452,7 +3453,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "ready", "attempts": 1, "lastError": "$error"},
-        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5}
+        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5, "updatedAt": "$before"}
       }
     },
     {
@@ -3492,7 +3493,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "dead", "attempts": 2, "lastError": "$error"},
-        "endpoint": {"expiresAt": "2026-08-01T12:00:00Z", "disabledAt": "2026-08-01T12:00:00Z", "disabledReason": "failures", "lastSeq": 5}
+        "endpoint": {"expiresAt": "2026-08-01T12:00:00Z", "disabledAt": "2026-08-01T12:00:00Z", "disabledReason": "failures", "lastSeq": 5, "updatedAt": "2026-08-01T12:00:00Z"}
       }
     },
     {
@@ -3514,7 +3515,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "dead", "attempts": 1, "lastError": "$error"},
-        "endpoint": {"expiresAt": "2026-08-01T12:00:00Z", "disabledAt": "2026-08-01T12:00:00Z", "disabledReason": "failures", "lastSeq": 5}
+        "endpoint": {"expiresAt": "2026-08-01T12:00:00Z", "disabledAt": "2026-08-01T12:00:00Z", "disabledReason": "failures", "lastSeq": 5, "updatedAt": "2026-08-01T12:00:00Z"}
       }
     },
     {
@@ -3602,7 +3603,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "dead", "attempts": 1, "lastError": "$error"},
-        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5}
+        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5, "updatedAt": "$before"}
       }
     },
     {
@@ -3647,7 +3648,7 @@
       "signedWith": ["whsec_bmV3LXNlY3JldC1uZXctc2VjcmV0"],
       "want": {
         "delivery": {"state": "done", "attempts": 1},
-        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5}
+        "endpoint": {"expiresAt": "9999-12-31T00:00:00Z", "disabledAt": null, "disabledReason": null, "lastSeq": 5, "updatedAt": "$before"}
       }
     },
     {
