@@ -753,6 +753,7 @@ the file or on stdin with `-`:
 | `failOn` | no | hazard classes, or `all`, as `--fail-on` takes them |
 | `allow` | no | hazard ids, as `--allow` takes them |
 | `layout` | no | `true` to have the response carry the layout document a runtime handler serves the documents' tables through |
+| `beside` | no | the compiled service in the same database, whose types the documents may point at ([Beside a compiled service](#beside-a-compiled-service)) |
 
 `from` is required, so a request that leaves out the model by mistake is
 refused and not planned from an empty database. A member the request does
@@ -768,6 +769,54 @@ from ([Runtime mode](/superschematic/guides/runtime-mode/)). A request
 with `layout` also has the source of each formula type-checked against
 the values runtime mode hands it
 ([Check a source against its fields](/superschematic/guides/formulas/#check-a-source-against-its-fields)).
+
+### Beside a compiled service
+
+A build's service and a runtime environment's may share a database, and a
+published type may then point at one of the compiled service's tables
+(#1325). `beside` gives the planner that service:
+
+```json
+{"version":1,"dialect":"postgres","from":null,"layout":true,"documents":[...],"beside":{"documents":[...],"model":{...}}}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `beside.documents` | every schema document of the compiled service, as `format --to=json` writes it. They are of one service, and not of the one the plan is of |
+| `beside.model` | the model that service's last deploy recorded in the database, as `superschematic-migrate status --model` prints it, or `null` for none. With `null`, a document that points at one of its types is refused |
+
+A document names a compiled type as it names one of its own: in a to-one
+relation, in the relation its `@audience` inherits from, and in the tables
+its `@references` lists. The plan then holds foreign keys from the
+published tables, and triggers of the published service's own on the
+compiled ones. It changes no object of the compiled service.
+
+The request is refused, with the published type, the member and the
+compiled type, when:
+
+- the documents differ from the recorded model in a table a published type
+  points at;
+- a published type points at a `@tenantScoped` table, or at one with no key
+  of one column;
+- a published type has a list of a compiled type, extends or implements one,
+  or is a view of one;
+- a behavior, a formula or a derived field reads, hears or writes rows of a
+  compiled type;
+- a published type uses a queue of the compiled service;
+- both services define a type, or would create an object, of one name.
+
+When the compiled service has a search index, the published one keeps its
+own in the table `published_search_index`.
+
+With `layout`, the layout then holds `borrowed`: `service` and `model`, the
+compiled service's name and its model's hash; `types`, the layout of each
+borrowed table; `documents`, the types' declarations, reduced to what a
+read needs; and `tables`, by table, its `type`, the SQL type of each of its
+`columns`, the `pinned` columns the published service's foreign keys and
+triggers need, and `by`, the published members that point at it. A request
+whose documents point at no compiled type has no `borrowed`.
+
+### The response
 
 The command prints one line of JSON. When it plans, it exits 0:
 
@@ -832,6 +881,11 @@ through `superschematic-migrate record` on `PATH` or where
 `migrate plan <service-dir> --from <service-dir>/model.json`, is empty
 unless the compiler changed
 ([Export a runtime database](/superschematic/reference/migrations/#export-a-runtime-database)).
+
+It refuses a service whose types point at a compiled service's in the same
+database (#1325), and names the members that do: a build resolves a relation
+within one service. Publish the types without those members first, or write
+the types into the compiled service's schemas.
 
 ```
 superschematic migrate export --database-url runtime.db --out schemas/services/notes-db
