@@ -2432,7 +2432,10 @@ impl<C: Client> Runner<'_, C> {
         });
         let options = WriteOptions::default();
         let mut written = 0;
-        for key in found.into_iter().filter_map(|cells| cells.into_iter().next()) {
+        for key in found
+            .into_iter()
+            .filter_map(|cells| cells.into_iter().next())
+        {
             let command = plan.core_operation(
                 &documents.member,
                 &documents.operation,
