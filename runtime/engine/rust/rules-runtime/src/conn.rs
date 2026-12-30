@@ -34,8 +34,9 @@ pub(crate) fn apply_refusal(text: impl std::fmt::Display) -> Refusal {
     }
 }
 
-/// A runtime database's connection.
-pub(crate) enum Conn {
+/// A runtime database's own connection. Public in this private module, as
+/// [`crate::RuntimeStore`] names it as the connection it has by default.
+pub enum Conn {
     Sqlite(SqliteConn),
     #[cfg(feature = "postgres")]
     Postgres(PgConn),
@@ -146,12 +147,12 @@ impl Db for Conn {
 
 /// A SQLite file's serving connection, and the file's path, which the
 /// runner opens a connection of its own to.
-pub(crate) struct SqliteConn {
+pub struct SqliteConn {
     conn: Connection,
     path: PathBuf,
 }
 
-fn sqlite_failed(error: rusqlite::Error) -> Refusal {
+pub(crate) fn sqlite_failed(error: rusqlite::Error) -> Refusal {
     if let rusqlite::Error::SqliteFailure(failure, _) = &error {
         match failure.code {
             rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked => {
@@ -202,7 +203,7 @@ fn sqlite_value(value: ValueRef<'_>) -> Value {
 /// equality of two JSON values and its bucket of a date, each
 /// deterministic, so the planner may use them in an index's expression
 /// too.
-fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function(crate::query::ILIKE, 2, flags, |cx| {
@@ -249,6 +250,100 @@ fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
                 .and_then(|zone| bucket_of(&Kind::DateTime, bucket, &held, &zone)),
         })
     })
+}
+
+/// Whether a SQLite connection has the functions [`register_functions`]
+/// gives one.
+pub(crate) fn has_functions(conn: &Connection) -> bool {
+    use crate::query::{BUCKET, ILIKE, JSON_SAME};
+    conn.prepare(&format!(
+        "SELECT {ILIKE}(NULL, NULL), {JSON_SAME}(NULL, NULL), {BUCKET}(NULL, NULL, NULL)"
+    ))
+    .is_ok()
+}
+
+/// Runs a query on a SQLite connection, each row an object by column.
+pub(crate) fn sqlite_query(
+    conn: &Connection,
+    sql: &str,
+    params: &[Value],
+) -> Result<Vec<Map<String, Value>>, Refusal> {
+    // Prepared afresh: a `SELECT *` a publish's plan has since given
+    // other columns would keep the old statement's column names.
+    let mut statement = conn.prepare(sql).map_err(sqlite_failed)?;
+    let names: Vec<String> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
+    let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
+    let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(sqlite_failed)? {
+        let mut columns = Map::new();
+        for (i, name) in names.iter().enumerate() {
+            columns.insert(
+                name.clone(),
+                sqlite_value(row.get_ref(i).map_err(sqlite_failed)?),
+            );
+        }
+        out.push(columns);
+    }
+    Ok(out)
+}
+
+/// Runs a statement of a build's on a SQLite connection, each row its
+/// values in the statement's column order.
+pub(crate) fn sqlite_cells(
+    conn: &Connection,
+    sql: &str,
+    params: &[Value],
+) -> Result<Vec<Vec<Value>>, Refusal> {
+    let mut statement = conn.prepare(sql).map_err(sqlite_failed)?;
+    let width = statement.column_count();
+    let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
+    let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
+    let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(sqlite_failed)? {
+        let mut cells = Vec::with_capacity(width);
+        for i in 0..width {
+            cells.push(sqlite_value(row.get_ref(i).map_err(sqlite_failed)?));
+        }
+        out.push(cells);
+    }
+    Ok(out)
+}
+
+/// Runs a write on a SQLite connection: the rows it changed.
+pub(crate) fn sqlite_execute(
+    conn: &Connection,
+    sql: &str,
+    params: &[Value],
+) -> Result<u64, Refusal> {
+    let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
+    let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
+    let mut statement = conn.prepare_cached(sql).map_err(sqlite_failed)?;
+    statement
+        .execute(refs.as_slice())
+        .map(|changed| changed as u64)
+        .map_err(sqlite_failed)
+}
+
+/// Whether a SQLite connection's database has a table.
+pub(crate) fn sqlite_has_table(conn: &Connection, table: &str) -> Result<bool, Refusal> {
+    let rows = sqlite_query(
+        conn,
+        "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        &[Value::String(table.to_owned())],
+    )?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.get("n"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        > 0)
 }
 
 impl SqliteConn {
@@ -307,56 +402,15 @@ impl Db for SqliteConn {
     }
 
     fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>, Refusal> {
-        // Prepared afresh: a `SELECT *` a publish's plan has since given
-        // other columns would keep the old statement's column names.
-        let mut statement = self.conn.prepare(sql).map_err(sqlite_failed)?;
-        let names: Vec<String> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
-        let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
-        let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(sqlite_failed)? {
-            let mut columns = Map::new();
-            for (i, name) in names.iter().enumerate() {
-                columns.insert(
-                    name.clone(),
-                    sqlite_value(row.get_ref(i).map_err(sqlite_failed)?),
-                );
-            }
-            out.push(columns);
-        }
-        Ok(out)
+        sqlite_query(&self.conn, sql, params)
     }
 
     fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
-        let mut statement = self.conn.prepare(sql).map_err(sqlite_failed)?;
-        let width = statement.column_count();
-        let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
-        let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
-        let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(sqlite_failed)? {
-            let mut cells = Vec::with_capacity(width);
-            for i in 0..width {
-                cells.push(sqlite_value(row.get_ref(i).map_err(sqlite_failed)?));
-            }
-            out.push(cells);
-        }
-        Ok(out)
+        sqlite_cells(&self.conn, sql, params)
     }
 
     fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {
-        let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
-        let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
-        let mut statement = self.conn.prepare_cached(sql).map_err(sqlite_failed)?;
-        statement
-            .execute(refs.as_slice())
-            .map(|changed| changed as u64)
-            .map_err(sqlite_failed)
+        sqlite_execute(&self.conn, sql, params)
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
@@ -375,16 +429,7 @@ impl Db for SqliteConn {
     }
 
     fn has_table(&mut self, table: &str) -> Result<bool, Refusal> {
-        let rows = self.query(
-            "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            &[Value::String(table.to_owned())],
-        )?;
-        Ok(rows
-            .first()
-            .and_then(|row| row.get("n"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            > 0)
+        sqlite_has_table(&self.conn, table)
     }
 }
 
@@ -423,12 +468,12 @@ pub(crate) fn run_binary(
 }
 
 #[cfg(feature = "postgres")]
-pub(crate) use pg::PgConn;
+pub use pg::PgConn;
 
 #[cfg(feature = "postgres")]
-mod pg {
+pub(crate) mod pg {
     use postgres::types::{FromSql, ToSql, Type};
-    use postgres::Client;
+    use postgres::{Client, Row};
     use serde_json::{Map, Value};
     use superschematic_engine_pg::{classify, tls_for, Class};
     use superschematic_rules::{Code, Refusal};
@@ -445,9 +490,13 @@ mod pg {
 
     /// A Postgres database's serving connection, and its URL, which the Go
     /// runner connects to.
-    pub(crate) struct PgConn {
-        client: Client,
+    pub struct PgConn {
+        /// Boxed, as it is many times a SQLite connection's size.
+        client: Box<Client>,
         url: String,
+        /// The database and the schema it works in, once a request inside a
+        /// host's transaction has asked.
+        place: Option<(String, String)>,
     }
 
     /// A client error as a refusal, by its SQLSTATE's class
@@ -455,7 +504,7 @@ mod pg {
     /// `conflict`, another transaction in the way `busy`, the role's want
     /// of a privilege [`super::PRIVILEGE_CLASS`], and anything else, a
     /// lost session among them, internal.
-    fn failed(error: postgres::Error) -> Refusal {
+    pub(crate) fn failed(error: postgres::Error) -> Refusal {
         let Some(db) = error.as_db_error() else {
             return internal(format!("the database failed: {error}"));
         };
@@ -552,6 +601,62 @@ mod pg {
         }
     }
 
+    /// The parameters of a statement, each bound as text.
+    pub(crate) fn texts(params: &[Value]) -> Vec<Text> {
+        params.iter().map(text).collect()
+    }
+
+    /// Bound parameters, as a client of Postgres's takes them.
+    pub(crate) fn bound(texts: &[Text]) -> Vec<&(dyn ToSql + Sync)> {
+        texts
+            .iter()
+            .map(|value| value as &(dyn ToSql + Sync))
+            .collect()
+    }
+
+    /// A query whose rows [`objects_of`] reads: each the text of its JSON
+    /// object by column.
+    pub(crate) fn as_objects(sql: &str) -> String {
+        format!("SELECT to_jsonb(q)::text FROM ({sql}) AS q")
+    }
+
+    /// The rows of an [`as_objects`] query.
+    pub(crate) fn objects_of(rows: &[Row]) -> Result<Vec<Map<String, Value>>, Refusal> {
+        rows.iter()
+            .map(|row| {
+                let text: String = row.try_get(0).map_err(failed)?;
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(Value::Object(columns)) => Ok(columns),
+                    _ => Err(internal(format!("a row read as no object: {text}"))),
+                }
+            })
+            .collect()
+    }
+
+    /// The values of a statement's rows, in its column order.
+    pub(crate) fn cells_of(rows: &[Row]) -> Result<Vec<Vec<Value>>, Refusal> {
+        rows.iter()
+            .map(|row| {
+                (0..row.len())
+                    .map(|i| row.try_get::<_, Cell>(i).map(|cell| cell.0).map_err(failed))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Whether the schema a connection works in holds a table.
+    pub(crate) fn has_table(db: &mut dyn Db, table: &str) -> Result<bool, Refusal> {
+        let rows = db.query(
+            "SELECT to_regclass($1::text) IS NOT NULL AS found",
+            &[Value::String(table.to_owned())],
+        )?;
+        Ok(rows
+            .first()
+            .and_then(|row| row.get("found"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
     impl PgConn {
         /// Connects with the TLS the URL's `sslmode` asks for
         /// ([`superschematic_engine_pg::read_ssl_mode`]); the Go runner
@@ -560,13 +665,36 @@ mod pg {
             let (text, tls) = tls_for(url).map_err(|error| internal(error.to_string()))?;
             let client = Client::connect(&text, tls).map_err(failed)?;
             Ok(PgConn {
-                client,
+                client: Box::new(client),
                 url: url.to_owned(),
+                place: None,
             })
         }
 
         pub(crate) fn client(&mut self) -> &mut Client {
             &mut self.client
+        }
+
+        /// The names of the database and of the schema the connection works
+        /// in, `none` for a search path that finds no schema.
+        pub(crate) fn place(&mut self) -> Result<(&str, &str), Refusal> {
+            if self.place.is_none() {
+                let row = self
+                    .client
+                    .query_one(
+                        "SELECT current_database()::text, coalesce(current_schema()::text, 'none')",
+                        &[],
+                    )
+                    .map_err(failed)?;
+                self.place = Some((
+                    row.try_get(0).map_err(failed)?,
+                    row.try_get(1).map_err(failed)?,
+                ));
+            }
+            match &self.place {
+                Some((database, schema)) => Ok((database, schema)),
+                None => Err(internal("the database named no schema")),
+            }
         }
 
         /// The Go runner beside the database, the record in a file it
@@ -595,47 +723,23 @@ mod pg {
             sql: &str,
             params: &[Value],
         ) -> Result<Vec<Map<String, Value>>, Refusal> {
-            let texts: Vec<Text> = params.iter().map(text).collect();
-            let refs: Vec<&(dyn ToSql + Sync)> = texts
-                .iter()
-                .map(|value| value as &(dyn ToSql + Sync))
-                .collect();
-            let wrapped = format!("SELECT to_jsonb(q)::text FROM ({sql}) AS q");
-            let rows = self.client.query(&wrapped, &refs).map_err(failed)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                let text: String = row.try_get(0).map_err(failed)?;
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(Value::Object(columns)) => out.push(columns),
-                    _ => return Err(internal(format!("a row read as no object: {text}"))),
-                }
-            }
-            Ok(out)
+            let texts = texts(params);
+            let rows = self
+                .client
+                .query(&as_objects(sql), &bound(&texts))
+                .map_err(failed)?;
+            objects_of(&rows)
         }
 
         fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
-            let texts: Vec<Text> = params.iter().map(text).collect();
-            let refs: Vec<&(dyn ToSql + Sync)> = texts
-                .iter()
-                .map(|value| value as &(dyn ToSql + Sync))
-                .collect();
-            let rows = self.client.query(sql, &refs).map_err(failed)?;
-            rows.iter()
-                .map(|row| {
-                    (0..row.len())
-                        .map(|i| row.try_get::<_, Cell>(i).map(|cell| cell.0).map_err(failed))
-                        .collect()
-                })
-                .collect()
+            let texts = texts(params);
+            let rows = self.client.query(sql, &bound(&texts)).map_err(failed)?;
+            cells_of(&rows)
         }
 
         fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {
-            let texts: Vec<Text> = params.iter().map(text).collect();
-            let refs: Vec<&(dyn ToSql + Sync)> = texts
-                .iter()
-                .map(|value| value as &(dyn ToSql + Sync))
-                .collect();
-            self.client.execute(sql, &refs).map_err(failed)
+            let texts = texts(params);
+            self.client.execute(sql, &bound(&texts)).map_err(failed)
         }
 
         fn begin(&mut self) -> Result<(), Refusal> {
@@ -651,15 +755,7 @@ mod pg {
         }
 
         fn has_table(&mut self, table: &str) -> Result<bool, Refusal> {
-            let rows = self.query(
-                "SELECT to_regclass($1::text) IS NOT NULL AS found",
-                &[Value::String(table.to_owned())],
-            )?;
-            Ok(rows
-                .first()
-                .and_then(|row| row.get("found"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false))
+            has_table(self, table)
         }
     }
 }

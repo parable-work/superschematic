@@ -189,7 +189,7 @@ impl Runtime {
             )
         })?;
         if let Some(page) = &page {
-            self.committed(page.wrote, &page.signals);
+            self.announce(page.wrote, &page.signals);
         }
         Ok(page)
     }

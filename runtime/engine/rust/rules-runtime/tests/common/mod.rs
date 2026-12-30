@@ -14,6 +14,8 @@
 pub mod attachments;
 pub mod audience;
 pub mod bucket;
+#[cfg(feature = "postgres")]
+pub mod database;
 pub mod formulas;
 pub mod moves;
 pub mod parity;
