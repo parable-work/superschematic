@@ -1,6 +1,7 @@
 // What an edit of a table writes to the draft, and how the edits of two
 // people merge (#1348). The commands are in tables.test.ts.
 import { expect, test } from 'bun:test';
+import type { LoroText } from 'loro-crdt';
 import type { Node as ProseNode } from 'prosemirror-model';
 
 import { cell, col, draft, para, row, table, type Raw } from './draft.ts';
@@ -302,6 +303,96 @@ test('an edit on both sides of a block that is drawn from two places writes no b
   check(one, 'both');
   expect(outline(one.state.doc)).toBe('doc(callout(paragraph("a") paragraph("new") paragraph("b")) paragraph("x!") paragraph("q"))');
   expect(repairs(one)).toBe(0);
+});
+
+const goneIn = (person: Person, id: unknown): unknown => person.doc.getTree('body').getNodeByID(id as never)!.data.get('gone');
+
+test('a row that stays for its words outlives them', () => {
+  const [one, two] = people(['one', 'two'], [grid(['a', 'b'], ['c', ''])]) as [Person, Person];
+  const row = tableOf(one).node.child(3).attrs['id'];
+  become(one, (columns, rows) => [columns, rows[0]!]);
+  two.type('typed', two.at('c', true) + 2);
+  expect(settle([one, two])).toBe(`doc(${T}(tableColumn() tableColumn() tableRow(tableCell("a") tableCell("b")) tableRow(tableCell() tableCell("typed"))))`);
+  // Its column's other cells are written without a word on the row.
+  one.type('b', one.at('b', true));
+  settle([one, two]);
+  expect(goneIn(one, row)).toBe(true);
+  // Somebody empties its cell, and it does not go: they did not delete it.
+  one.view.dispatch(one.state.tr.delete(one.at('typed'), one.at('typed', true)));
+  expect(settle([one, two])).toBe(`doc(${T}(tableColumn() tableColumn() tableRow(tableCell("a") tableCell("bb")) tableRow(tableCell() tableCell())))`);
+  expect(goneIn(one, row)).toBeUndefined();
+  expect(repairs(one) + repairs(two)).toBe(0);
+});
+
+test('what a table without a row or a column hides does not show beside what it gets', () => {
+  // Two people each delete one of its two rows, and one of them takes that back.
+  const [one, two] = people(['one', 'two'], [grid(['a', 'b'], ['c', 'd'])]) as [Person, Person];
+  become(one, (columns, rows) => [columns, rows[1]!]);
+  become(two, (columns, rows) => [columns, rows[0]!]);
+  expect(settle([one, two])).toBe(`doc(${T}())`);
+  become(one, () => [makes(one).column(), makes(one).row('new')]);
+  expect(settle([one, two])).toBe(`doc(${T}(tableColumn() tableRow(tableCell("new"))))`);
+  // Rows without a column, one of which holds words that show after the table.
+  const three = open(table(row(cell('w', 'x')), row(), row(cell('w')), col('left', { gone: true })), para('p'));
+  expect(outline(three.state.doc)).toBe(`doc(${T}() paragraph("x") paragraph("p"))`);
+  become(three, () => [makes(three).column(), makes(three).row('y')]);
+  check(three, 'rows');
+  expect(outline(three.state.doc)).toBe(`doc(${T}(tableColumn() tableRow(tableCell("y"))) paragraph("x") paragraph("p"))`);
+  // One the document names is the one it was.
+  const four = open(table(col('x', { attrs: { align: 'right' } }), col('y')));
+  const [x, y] = four.doc.getTree('body').getNodes()[0]!.children()!.map(node => node.id);
+  const { schema } = four.binding;
+  become(four, () => [schema.node('tableColumn', { id: x, align: 'right' }), makes(four).row('z')]);
+  check(four, 'named');
+  expect(tableOf(four).node.child(0).attrs['id']).toBe(x);
+  expect(goneIn(four, y)).toBe(true);
+  expect([one, two, three, four].map(repairs)).toEqual([0, 0, 0, 0]);
+});
+
+test('text of a table itself, or of its rows and columns, gets a block of its own when it is written to', () => {
+  const adrift = (): Person => open(para('p'), { ...table(col('x', { text: 'column' }), { ...row(cell('x', 'a')), text: 'row' }), text: 'table' }, para('q'));
+  const shows = (...lines: string[]): string => `doc(paragraph("p") ${T}(tableColumn() tableRow(tableCell("a"))) ${lines.map(line => (line ? `paragraph("${line}")` : 'paragraph()')).join(' ')} paragraph("q"))`;
+  const edits: Record<string, [(one: Person) => void, string]> = {
+    typed: [one => one.type('!', one.at('column', true)), shows('table', 'column!', 'row')],
+    emptied: [one => one.view.dispatch(one.state.tr.delete(one.at('column'), one.at('column', true))), shows('table', '', 'row')],
+    deleted: [one => void one.cut('column'), shows('table', 'row')],
+    'a line after it': [one => one.view.dispatch(one.state.tr.insert(one.at('q') - 1, one.binding.schema.node('paragraph'))), shows('table', 'column', 'row', '')],
+  };
+  for (const [name, [edit, shown]] of Object.entries(edits)) {
+    const one = adrift();
+    expect(outline(one.state.doc)).toBe(shows('table', 'column', 'row'));
+    edit(one);
+    check(one, name);
+    expect(outline(one.state.doc)).toBe(shown);
+    one.state.doc.forEach(node => expect(node.attrs['id']).not.toBeNull());
+    expect(stored(one).split('\n').filter(line => /table(Column|Row)? /.test(line)).every(line => line.endsWith('""'))).toBe(true);
+    expect(repairs(one)).toBe(0);
+  }
+});
+
+test('a cell whose column the server has deleted for good', () => {
+  const [one, two] = people(['one', 'two'], [grid(['a', 'b'], ['c', 'd']), p('z')]) as [Person, Person];
+  const { node } = tableOf(one);
+  const [column, kept] = [node.child(0).attrs['id'], node.child(2).child(0).attrs['id']];
+  const left = node.child(3).child(0).attrs['id'];
+  become(one, (columns, rows) => [columns[1]!, ...rows.map(row => makes(one).with(row, cells => [cells[1]!]))]);
+  settle([one, two]);
+  // One of the column's cells is purged with it, the other is still there.
+  one.doc.getTree('body').delete(left as never);
+  one.doc.getTree('body').delete(column as never);
+  one.doc.commit();
+  expect(settle([one, two])).toBe(`doc(${T}(tableColumn() tableRow(tableCell("b")) tableRow(tableCell("d"))) paragraph("z"))`);
+  two.type('1', two.at('b', true));
+  become(two, (columns, rows) => [columns, makes(two).column(), ...rows.map((row, i) => makes(two).with(row, cells => [...cells, makes(two).cell(`n${i}`)]))]);
+  expect(settle([one, two])).toBe(`doc(${T}(tableColumn() tableColumn() tableRow(tableCell("b1") tableCell("n0")) tableRow(tableCell("d") tableCell("n1"))) paragraph("z"))`);
+  expect(goneIn(two, kept)).toBe(true);
+  // Words somebody still types in it show after the table.
+  (one.doc.getTree('body').getNodeByID(kept as never)!.data.get('text') as LoroText).insert(0, 'late');
+  one.doc.commit();
+  expect(settle([one, two])).toContain('paragraph("late") paragraph("z"))');
+  become(two, (columns, rows) => [columns, rows[1]!]);
+  settle([one, two]);
+  expect(repairs(one) + repairs(two)).toBe(0);
 });
 
 test('columns side by side, written and merged as a list is', () => {

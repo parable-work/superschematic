@@ -384,6 +384,19 @@ export class BlockTree {
     return line.parent !== undefined && line.parent.children.some(row => row.type === 'tableRow' && this.rowOf(row).texted.has(line.id));
   }
 
+  /** Whether a table shows text of its own after it, or of its rows and columns, which have none to show. */
+  spills(table: TreeBlock): boolean {
+    return this.strayText(table) || table.children.some(part => (part.type === 'tableColumn' || part.type === 'tableRow') && this.strayText(part));
+  }
+
+  /** Whether a part stands in a table that shows none, for want of a row or of a column. */
+  isHidden(block: TreeBlock): boolean {
+    const line = block.type === 'tableCell' ? block.parent : block;
+    if (line?.type !== 'tableColumn' && line?.type !== 'tableRow') return false;
+    const table = line.parent;
+    return table?.type === 'table' && !table.gone && table.shown?.[0]?.type.name === 'table' && table.shown[0].childCount === 0;
+  }
+
   /** A block below the deepest, and all that is in it, one after another. */
   private flat(top: TreeBlock): ProseNode[] {
     const out: ProseNode[] = [];

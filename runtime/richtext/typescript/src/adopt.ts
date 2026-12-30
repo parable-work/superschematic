@@ -13,7 +13,9 @@
 import type { LoroMap } from 'loro-crdt';
 
 import {
+  BLOCKS,
   BlockRules,
+  MOST_COLUMNS,
   atomRules,
   codePoints,
   isSafeUrl,
@@ -21,7 +23,6 @@ import {
   record,
   sameJson,
   takeRequired,
-  type AttrRule,
   type RichTextDocument,
   type RichTextMark,
   type RichTextNode,
@@ -33,7 +34,6 @@ export type AdoptSpec = RichTextSpec | { readonly 'x-rich-text'?: RichTextSpec }
 
 const MAX_DEPTH = 32;
 const MAX_NODES = 20000;
-const MAX_COLUMNS = 64;
 /** How deep the other editor's nodes are read one by one. What is deeper is read as text. */
 const MAX_READ = 200;
 
@@ -91,17 +91,11 @@ const TITLES = ['title', 'label', 'summary', 'caption'] as const;
 const WORDS = ['text', 'label', 'alt', 'title', 'caption', 'latex', 'value', 'name'] as const;
 const ADDRESSES = ['href', 'src', 'url'] as const;
 
-const whole =
-  (least: number, most: number) =>
-  (value: unknown): boolean =>
-    typeof value === 'number' && Number.isInteger(value) && value >= least && value <= most;
-
-// What a table's columns and a column of a page take. The spec of the other
-// blocks is spec.ts's.
-const WIDTH: AttrRule = { accepts: whole(1, 100) };
-const COLUMN_WIDTH: AttrRule = { accepts: whole(1, 10000) };
-const ALIGN: AttrRule = { accepts: value => value === 'left' || value === 'center' || value === 'right' };
-const FLAG: AttrRule = { accepts: value => typeof value === 'boolean' };
+// What a table, its columns and a column of a page take.
+const WIDTH = BLOCKS['column']!.attrs['width']!;
+const COLUMN_WIDTH = BLOCKS['tableColumn']!.attrs['width']!;
+const ALIGN = BLOCKS['tableColumn']!.attrs['align']!;
+const FLAG = BLOCKS['table']!.attrs['headerRow']!;
 
 type Attrs = Record<string, unknown>;
 
@@ -560,7 +554,7 @@ class Adopting {
     const { grid, header } = gridOf(rows.map(row => row.cells));
     const width = Math.min(
       grid.reduce((most, row) => Math.max(most, row.length), Math.max(1, columns.length)),
-      MAX_COLUMNS,
+      MOST_COLUMNS,
     );
     if (rows.length * (width + 1) > MAX_NODES) {
       for (const row of rows) for (const cell of row.cells) if (cell.content.some(shows)) strays.push(node('paragraph', {}, joined(cell.content)));
@@ -727,21 +721,21 @@ interface Place {
 /** The rows of cells with every spanned place filled, and the headers the cells make. */
 function gridOf(rows: readonly (readonly Cell[])[]): { grid: (Place | undefined)[][]; header: { row: boolean; column: boolean } } {
   const grid: (Place | undefined)[][] = rows.map(() => []);
-  const span = (value: unknown, most: number): number => Math.min(Math.max(whole(1, Number.MAX_SAFE_INTEGER)(value) ? (value as number) : 1, 1), most);
+  const span = (value: unknown, most: number): number => Math.min(Number.isInteger(value) ? Math.max(value as number, 1) : 1, most);
   rows.forEach((cells, r) => {
     const row = grid[r]!;
     let i = 0;
     for (const cell of cells) {
       while (row[i] !== undefined) i++;
-      if (i >= MAX_COLUMNS) {
+      if (i >= MOST_COLUMNS) {
         // A table has 64 columns at most. What is past them is in the last.
-        const into = row[MAX_COLUMNS - 1]!.of.content;
+        const into = row[MOST_COLUMNS - 1]!.of.content;
         if (into.length > 0 && cell.content.length > 0) into.push({ type: 'hardBreak' });
         add(into, cell.content);
         continue;
       }
       const down = span(cell.attrs['rowspan'], rows.length - r);
-      const across = span(cell.attrs['colspan'], MAX_COLUMNS - i);
+      const across = span(cell.attrs['colspan'], MOST_COLUMNS - i);
       for (let c = 0; c < across && row[i + c] === undefined; c++) {
         for (let d = 0; d < down; d++) grid[r + d]![i + c] = { of: cell, starts: c === 0 && d === 0, column: c };
       }
@@ -781,7 +775,7 @@ function deepText(nodes: readonly unknown[]): string {
 }
 
 /** The blocks that hold blocks two levels down: a list's in its items, a page's columns' in each. */
-const HOLDS_ITEMS: ReadonlySet<string> = new Set(['bulletList', 'orderedList', 'taskList', 'columns']);
+const HOLDS_ITEMS: ReadonlySet<string> = new Set(Object.keys(BLOCKS).filter(name => BLOCKS[name]!.content === 'items'));
 
 /** Puts blocks in a document, within its bounds. */
 class Placing {

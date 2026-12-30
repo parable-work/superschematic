@@ -271,6 +271,7 @@ export class Writer {
         (from !== null && from === until) ||
         (until !== null && this.isAmong(until, after, head, after.childCount - tail)) ||
         (stray && head === 0) ||
+        this.changesOwnText(before, stray && head === 0 ? 1 : head, before.childCount - tail) ||
         // A row and a column added at once may stand in either order.
         (from && until && node.type.name === 'table' && parent!.children.indexOf(from) > parent!.children.indexOf(until));
       if (tangled) {
@@ -309,13 +310,23 @@ export class Writer {
     return { wants, head, after: from ?? undefined, until: until ?? undefined, keepsStray: stray && head > 0 };
   }
 
+  /**
+   * Whether what changed holds a paragraph that is the own text of a block
+   * that has none to show, such as a table two people's edits left with
+   * some. The text gets a block of its own, and leaves the one it was in.
+   */
+  private changesOwnText(before: Fragment, from: number, to: number): boolean {
+    for (let i = from; i < to; i++) if (before.child(i).isTextblock && this.idOf(before.child(i)) === undefined) return true;
+    return false;
+  }
+
   /** The block of the tree a node in the editor is, if it is still free to be it. */
   private claim(node: ProseNode): TreeBlock | undefined {
     const block = this.tree.get(this.idOf(node));
     if (block === undefined || this.claimed.has(block.id)) return undefined;
     // An id outside what changed is a copy's, unless its block left the
-    // document before and now comes back.
-    if (!this.was.has(block.id) && !(block.gone && !this.tree.strayText(block))) return undefined;
+    // document before and now comes back, or the table it is in hid it.
+    if (!this.was.has(block.id) && !(block.gone && !this.tree.strayText(block)) && !this.tree.isHidden(block)) return undefined;
     this.claimed.add(block.id);
     return block;
   }
@@ -519,7 +530,7 @@ export class Writer {
   // Lists of blocks, written.
 
   /** Makes a part of a parent's children what it is to be, moving as few as it can. */
-  private place(parent: TreeBlock | undefined, level: Level): void {
+  private place(parent: TreeBlock | undefined, level: Level, before?: ProseNode): void {
     const siblings = this.tree.childrenOf(parent);
     const start = level.after ? siblings.indexOf(level.after) : -1;
     const stop = level.until ? siblings.indexOf(level.until) : siblings.length;
@@ -536,8 +547,9 @@ export class Writer {
     // kind of list whose content was lifted out of it, has now given its
     // content away.
     // A table's own children have none to give: what it hides is a column
-    // past the last it may show.
-    const empty = parent?.type === 'table' ? [] : siblings.slice(start + 1, Math.max(stop, start + 1)).filter(block => !block.gone && !parts.has(block) && !this.was.has(block.id));
+    // past the last it may show, or all it has while it lacks a row or a
+    // column.
+    const empty = parent?.type === 'table' ? this.unhidden(parent, before, level, parts) : siblings.slice(start + 1, Math.max(stop, start + 1)).filter(block => !block.gone && !parts.has(block) && !this.was.has(block.id));
 
     let cursor = start;
     for (const want of level.wants) {
@@ -550,15 +562,29 @@ export class Writer {
           this.tree.tree.move(want.block.id, parent?.id, cursor);
           this.tree.move(want.block, parent, cursor);
         }
-        // A divider's own text, which shows after it, is now a block's.
-        const stray = this.ruleOf(want.node).content === 'none' && this.tree.strayText(want.block);
+        // A divider's own text, or a table's, which shows after it, is now
+        // a block's.
+        const { content } = this.ruleOf(want.node);
+        const stray = content === 'none' ? this.tree.strayText(want.block) : content === 'table' && this.tree.spills(want.block);
         if (want.before !== want.node || stray) this.rewrite(want.block, want);
       }
       if (!want.level) continue;
-      this.place(want.block, want.level);
+      this.place(want.block, want.level, want.before);
       if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
     }
     for (const block of empty) this.leave(block);
+  }
+
+  /**
+   * The rows and columns of a table that showed nothing and now has a grid.
+   * Columns without a row do not show, nor rows without a column, and beside
+   * the new ones they would.
+   */
+  private unhidden(table: TreeBlock, before: ProseNode | undefined, { wants }: Level, parts: ReadonlySet<TreeBlock | undefined>): TreeBlock[] {
+    if (wants.length === 0 || (before?.type.name === 'table' && before.childCount > 0)) return [];
+    return table.children.filter(
+      block => (block.type === 'tableColumn' || block.type === 'tableRow') && !parts.has(block) && !this.claimed.has(block.id) && (!block.gone || this.tree.holdsText(block)),
+    );
   }
 
   private create(parent: TreeBlock | undefined, index: number, node: ProseNode, pos: number): TreeBlock {
@@ -588,10 +614,12 @@ export class Writer {
     if (before === undefined || (block.gone && back) || !node.sameMarkup(before)) this.writeMarkup(block, node, back);
     if (rule.content === 'text') {
       if (before === undefined || this.reads(before, node)) this.writeContent(block, node, want.pos);
-    } else if (rule.isPart || rule.content === 'table') {
-      // Its own text shows after the table, as a block of its own now that
-      // every block is looked at.
-      if (this.whole) for (const part of [block, ...block.children]) if (part === block || part.type === 'tableColumn' || part.type === 'tableRow') clearText(part.text);
+    } else if (rule.content === 'table') {
+      // The paragraph after the table that shows a text of its own, or of
+      // its rows and columns, is a block by itself in this list.
+      for (const part of [block, ...block.children]) if (part === block || part.type === 'tableColumn' || part.type === 'tableRow') this.clear(part);
+    } else if (rule.isPart) {
+      if (this.whole) this.clear(block);
     } else if (!want.level?.keepsStray) clearText(block.text);
     this.tree.changed(block);
   }
@@ -653,6 +681,12 @@ export class Writer {
     const doubles = this.doublesOf(block);
     this.empty(block);
     for (const double of doubles) this.empty(double);
+  }
+
+  private clear(block: TreeBlock): void {
+    if (!this.tree.strayText(block)) return;
+    clearText(block.text);
+    this.tree.changed(block);
   }
 
   /** Emptied and marked, never deleted. */
