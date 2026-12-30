@@ -860,9 +860,9 @@ development mode and in runtime mode, whoever asks:
   A revision's `data` and a proposal's `patch` are answered without it, and
   a proposal names the secret fields it changes in `secrets`.
 - It is refused as a Tree's `label`, a Collaborative field, an input of a
-  formula or of a derivation, and the `within` of an Ordered field.
-- A rollup or a search over the field shows what the schema has it show, as
-  in a build. Leave a secret out of both.
+  formula or of a derivation, the `within` of an Ordered field, a rollup's
+  `field` or `link`, and the title, the body or the scope of a
+  `@searchable`, as a build refuses it.
 
 Code that needs the value, to call another service say, reads it from the
 database.

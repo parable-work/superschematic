@@ -667,8 +667,10 @@ access ([Per-record access](/superschematic/guides/api-routes/#per-record-access
 A GIN index covers its words, each weighed by where it is: the title
 first, then the body, then the conversation, then the files.
 
-An `Encrypted<T>` field is never indexed: the build refuses `@searchable`
-naming one, since an index row holds its text in the clear.
+A `Secret<T>` or `Encrypted<T>` field is never indexed: the build refuses
+`@searchable` naming one as its title, its body or its scope, since a hit
+shows the title and the text its words matched, and an index row holds both
+in the clear.
 
 ### How the index keeps up
 
@@ -5491,8 +5493,10 @@ this one (`link`), and a function:
 - The build refuses a rollup whose table is no table of the database,
   whose table composes no behavior (the behaviors' core holds only the
   rows of a table that composes one), whose `link` is no to-one relation
-  of it to this table, and a field a function cannot read. `latest` waits
-  for a later step: the core reads no time a row was created at.
+  of it to this table, and a field a function cannot read. A `Secret<T>` or
+  `Encrypted<T>` field is one of those, as the rollup's `field` and as its
+  `link`: whoever reads the row reads the value. `latest` waits for a later
+  step: the core reads no time a row was created at.
 - `gatedStates` names states of the table's one Workflow. A transition
   into one is refused as `not_held` until every rollup that gates it
   holds, whoever asks, with the rollup and its counts in the veto's
