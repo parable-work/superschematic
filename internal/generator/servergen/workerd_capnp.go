@@ -288,10 +288,11 @@ func renderWorkerdCapnpConfig(
 			capnpStr(fmt.Sprintf("SVC_%d", i)), capnpStr("srv-"+workerdSlug(srv.Deployable)))
 	}
 	if len(d1ByBinding) > 0 {
-		if tok, ok := in.Vars["WORKERD_MIGRATE_TOKEN"]; ok && tok != "" {
-			fmt.Fprintf(&b, "        (name = \"WORKERD_MIGRATE_TOKEN\", text = %s),\n", capnpStr(tok))
+		tokenBinding := capnpStr(workerdconfig.MigrateTokenBinding)
+		if tok, ok := in.Vars[workerdconfig.MigrateTokenBinding]; ok && tok != "" {
+			fmt.Fprintf(&b, "        (name = %s, text = %s),\n", tokenBinding, capnpStr(tok))
 		} else {
-			b.WriteString("        (name = \"WORKERD_MIGRATE_TOKEN\", fromEnvironment = \"WORKERD_MIGRATE_TOKEN\"),\n")
+			fmt.Fprintf(&b, "        (name = %s, fromEnvironment = %s),\n", tokenBinding, tokenBinding)
 		}
 		for _, binding := range slices.Sorted(maps.Keys(d1ByBinding)) {
 			db := d1ByBinding[binding]

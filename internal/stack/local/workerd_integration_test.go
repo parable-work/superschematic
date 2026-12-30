@@ -93,7 +93,7 @@ func TestWorkerdProvisionerEndToEndZeroDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Write minimal workspace root so installWorkspace succeeds offline without network.
+	// Write minimal workspace root so InstallWorkspace succeeds offline without network.
 	if err := os.MkdirAll(outputRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}

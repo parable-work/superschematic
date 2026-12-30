@@ -7881,7 +7881,10 @@ since workerd is no boundary for untrusted code) and `workerd-one-site`.
 Migrations run from the deploying machine: Postgres through
 `superschematic-migrate` over `WORKERD_POSTGRES_URL_<SERVICE>` or
 `DATABASE_URL`, and D1 through the bundle's authenticated
-`POST /__superschematic/admin/d1-migrate` hook. `stack dev` runs a workerd
+`POST /__superschematic/admin/d1-migrate` hook. The hook's token is a
+Secrets Store binding of the composed `wrangler.jsonc`, which `workerd` reads
+from `WORKERD_SECRET_WORKERD_MIGRATE_TOKEN`, and a `fromEnvironment` binding
+of `workerd.capnp`, from `WORKERD_MIGRATE_TOKEN`. `stack dev` runs a workerd
 environment's bundle under a local `workerd` (`cli/stack_workerd_dev.go`),
 and the local target's `runtime: "workerd"` runs a local environment's
 TypeScript deployables in one local `workerd` process

@@ -143,6 +143,28 @@ func TestWorkerdBundlesCarryTheirModules(t *testing.T) {
 		t.Fatal(err)
 	}
 	const token = "workerd-modules-token"
+	// migrates posts the build's tables to the admin hook with the token,
+	// and answers the status and the body.
+	migrates := func(t *testing.T, s *started) (int, string) {
+		t.Helper()
+		statements, err := json.Marshal(map[string]any{"binding": "FIXTURE_FORMULAS_DB_DATABASE", "statements": []string{string(tables)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPost, s.base+"/__superschematic/admin/d1-migrate", strings.NewReader(string(statements)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		answer, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(answer)
+	}
 	bundles := func(t *testing.T, environment, dist string) string {
 		t.Helper()
 		dir := servergen.WorkerdDir(built.out, formulasServerStack, environment)
@@ -169,45 +191,20 @@ func TestWorkerdBundlesCarryTheirModules(t *testing.T) {
 	settles := func(t *testing.T, dir, config string) {
 		t.Helper()
 		s := formulasWorkersServe(t, workerd, dir, config)
-		statements, err := json.Marshal(map[string]any{"binding": "FIXTURE_FORMULAS_DB_DATABASE", "statements": []string{string(tables)}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		req, err := http.NewRequest(http.MethodPost, s.base+"/__superschematic/admin/d1-migrate", strings.NewReader(string(statements)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("the admin hook answered %d: %s\n%s", resp.StatusCode, answer, s.out.String())
+		if status, answer := migrates(t, s); status != http.StatusOK {
+			t.Fatalf("the admin hook answered %d: %s\n%s", status, answer, s.out.String())
 		}
 		formulasWorkersSettles(t, s)
 	}
 
 	t.Run("composed", func(t *testing.T) {
 		dir := bundles(t, workerdModulesComposed, "dist")
-		// A wrangler.jsonc binds no variable of the process, so the hook's
-		// token is a var of its own.
-		file := filepath.Join(dir, workerdconfig.DefaultFilename)
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
+		// A process given no token has no hook.
+		s := formulasWorkersServe(t, workerd, dir, workerdconfig.DefaultFilename)
+		if status, answer := migrates(t, s); status != http.StatusNotFound {
+			t.Errorf("the admin hook of a process with no token answered %d: %s\n%s", status, answer, s.out.String())
 		}
-		var config workerdconfig.Config
-		if err := json.Unmarshal(data, &config); err != nil {
-			t.Fatal(err)
-		}
-		config.Vars["WORKERD_MIGRATE_TOKEN"] = token
-		if err := config.WriteFile(file); err != nil {
-			t.Fatal(err)
-		}
+		t.Setenv(workerdconfig.SecretEnvVar(workerdconfig.MigrateTokenSecret), token)
 		settles(t, dir, workerdconfig.DefaultFilename)
 	})
 	t.Run("multi-isolate", func(t *testing.T) {
@@ -215,7 +212,7 @@ func TestWorkerdBundlesCarryTheirModules(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "data", "d1"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("WORKERD_MIGRATE_TOKEN", token)
+		t.Setenv(workerdconfig.MigrateTokenBinding, token)
 		settles(t, dir, "workerd.capnp")
 	})
 }

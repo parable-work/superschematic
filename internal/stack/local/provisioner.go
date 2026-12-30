@@ -1269,7 +1269,7 @@ func (p *Provisioner) startNativeServers(ctx context.Context, req registry.Provi
 			return fmt.Errorf("local: %s %s: %w", s.what(), s.Deployable, err)
 		}
 		if s.Language == LanguageTypeScript {
-			if err := p.installWorkspace(ctx, req.OutputRoot, tools[s.Language]); err != nil {
+			if err := p.InstallWorkspace(ctx, req.OutputRoot, tools[s.Language]); err != nil {
 				return err
 			}
 			builds = append(builds, built{server: s, cmd: Command{Path: tools[s.Language], Args: []string{TypeScriptEntrypoint}, Dir: module, Env: env}})
@@ -1618,7 +1618,7 @@ func rustBinary(dir, what string) (string, error) {
 // a name that stays one file in the target directory.
 var binaryNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// installWorkspace installs the Bun workspace whose root is the output
+// InstallWorkspace installs the Bun workspace whose root is the output
 // root, which links each TypeScript server to the generated packages and
 // the implementations it imports, unless this provisioner installed it
 // already. The build writes the root's package.json; the install writes
@@ -1639,7 +1639,7 @@ var binaryNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // package.json omits the workspace's HTTP runtime package gets a symlink to
 // the workspace's installed copy under its own node_modules, matching a
 // server's Docker image (#807).
-func (p *Provisioner) installWorkspace(ctx context.Context, outputRoot, bun string) error {
+func (p *Provisioner) InstallWorkspace(ctx context.Context, outputRoot, bun string) error {
 	p.mu.Lock()
 	done := p.installed[outputRoot]
 	p.mu.Unlock()

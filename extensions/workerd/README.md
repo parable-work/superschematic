@@ -32,7 +32,7 @@ Environment variables the deploy reads:
 | Variable | Used for |
 | --- | --- |
 | `WORKERD_POSTGRES_URL_<SERVICE>`, else `DATABASE_URL` | migrating a `workerd.postgres` database |
-| `WORKERD_MIGRATE_TOKEN` | the Bearer token of the D1 admin hook |
+| `WORKERD_MIGRATE_TOKEN` | the Bearer token of the D1 admin hook, which the running bundle's process holds too: a composed bundle's in `WORKERD_SECRET_WORKERD_MIGRATE_TOKEN`, a multi-isolate one's in `WORKERD_MIGRATE_TOKEN` |
 | `WORKERD_ADMIN_URL` | the hook's base URL; else `https://<domain>`, else `http://127.0.0.1:<port>` in single mode without `kubernetes` |
 | `SUPERSCHEMATIC_MIGRATE` | the path of `superschematic-migrate`, else `PATH` |
 
