@@ -1,0 +1,27 @@
+name: door-api
+kind: API
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+types:
+  Badge:
+    name: Badge
+    role: APIView
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+operationSets:
+  - name: Badges
+    operations:
+      # superscalar's WebAssembly module reads the id a request names.
+      - name: getBadge
+        typeRef: { name: Badge }
+        required: true
+        httpMethod: GET
+        restPath: badges/{id}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true

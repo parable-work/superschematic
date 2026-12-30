@@ -2019,8 +2019,9 @@ type stackFacts struct {
 	cloudSQL map[string][]string
 
 	// bundles holds the deployables some environment places on a platform
-	// whose artifact is a bundle (D64): a TypeScript server's package then
-	// holds fetch.ts and bundle.ts.
+	// whose artifact is a bundle (D64), or runs in workerd on a managed host
+	// (hostWorkerd): a TypeScript server's package then holds fetch.ts and
+	// bundle.ts.
 	bundles map[string]bool
 
 	// bundleProviders holds, by deployable that has at least one bundle
@@ -2056,7 +2057,7 @@ func environmentFacts(c registry.GenerateContext, st *ir.Stack, services []stack
 		}
 		localWorkerd := env.Target == "local" && env.Values != nil && env.Values["runtime"] == "workerd"
 		for _, d := range env.Deployables {
-			wantsBundle := d.HasBundle() || (localWorkerd && d.Language == APILanguageTypeScript && (d.Kind == ir.DeployableServer || d.Kind == ir.DeployableJob || d.Kind == ir.DeployableWorker))
+			wantsBundle := d.HasBundle() || hostWorkerd(d) || (localWorkerd && d.Language == APILanguageTypeScript && (d.Kind == ir.DeployableServer || d.Kind == ir.DeployableJob || d.Kind == ir.DeployableWorker))
 			if wantsBundle {
 				out.bundles[d.Name] = true
 				byAPI := out.bundleProviders[d.Name]
@@ -2090,6 +2091,14 @@ func environmentFacts(c registry.GenerateContext, st *ir.Stack, services []stack
 		}
 	}
 	return out, nil
+}
+
+// hostWorkerd reports whether d is a TypeScript server a managed host runs
+// in workerd (tailscale.host with runtime: "workerd"). Its artifact is the
+// host's, not a bundle, but its deployer packs what the server's bundle.ts
+// writes.
+func hostWorkerd(d *ir.ResolvedDeployable) bool {
+	return d.HasHost() && d.Host != nil && d.Host.Workerd != nil && d.Kind == ir.DeployableServer && d.Language == APILanguageTypeScript
 }
 
 // derivesCloudSQL reports whether a sql edge's derived value, an

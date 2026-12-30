@@ -1,0 +1,8 @@
+# A TypeScript API with no database, which door-stack runs on a host of its
+# own.
+name: door-api
+kind: API
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT }

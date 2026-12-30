@@ -7886,4 +7886,7 @@ environment's bundle under a local `workerd` (`cli/stack_workerd_dev.go`),
 and the local target's `runtime: "workerd"` runs a local environment's
 TypeScript deployables in one local `workerd` process
 (`internal/stack/local/workerd.go`, #1085). `tailscale.host` with
-`runtime: "workerd"` ships a server's bundle to a BYO host (#1105).
+`runtime: "workerd"` ships a server's bundle to a BYO host (#1105): the
+environment's composed bundle on the workerd target, and on any other the
+one the server's own `bundle.ts` writes, which the build writes for it as
+for a server on Cloudflare Workers (section 18.5).
