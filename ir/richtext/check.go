@@ -26,15 +26,18 @@ const (
 	DuplicateMark  = "duplicate_mark"
 	DuplicateID    = "duplicate_id"
 	BadURL         = "bad_url"
+	BadTable       = "bad_table"
 	EmptyText      = "empty_text"
 	TooDeep        = "too_deep"
 	TooLarge       = "too_large"
 )
 
-// The deepest a block may be, and the most nodes a document may have.
+// The deepest a block may be, the most nodes a document may have, and the
+// most columns a table.
 const (
-	MaxDepth = 32
-	MaxNodes = 20000
+	MaxDepth   = 32
+	MaxNodes   = 20000
+	MaxColumns = 64
 )
 
 // maxSafeInteger bounds an integer attribute to what every language reads
@@ -272,6 +275,10 @@ const (
 	holdsBlocks
 	holdsListItem
 	holdsTaskItem
+	holdsColumn
+	// holdsTable is a table's columns, then its rows.
+	holdsTable
+	holdsTableCell
 )
 
 type attrRule struct {
@@ -299,6 +306,15 @@ func text(least, most int) func(any) string {
 func integer(least, most float64) func(any) string {
 	return func(value any) string {
 		if n, ok := value.(float64); ok && n == math.Trunc(n) && n >= least && n <= most {
+			return ""
+		}
+		return BadAttr
+	}
+}
+
+func oneOf(texts ...string) func(any) string {
+	return func(value any) string {
+		if s, ok := value.(string); ok && slices.Contains(texts, s) {
 			return ""
 		}
 		return BadAttr
@@ -399,6 +415,22 @@ var (
 			"attachment": {required: true, check: text(1, 255)},
 			"name":       {check: text(0, 255)},
 		}},
+		"columns":     {content: holdsColumn},
+		"column":      {content: holdsBlocks, attrs: map[string]attrRule{"width": {check: integer(1, 100)}}},
+		"table":       {content: holdsTable, attrs: map[string]attrRule{"headerRow": {check: boolean}, "headerColumn": {check: boolean}}},
+		"tableColumn": {attrs: map[string]attrRule{"align": {check: oneOf("left", "center", "right")}, "width": {check: integer(1, 10000)}}},
+		"tableRow":    {content: holdsTableCell},
+		"tableCell":   {content: holdsInline},
+	}
+	// partOf are the blocks that stand only in a parent of their own, each
+	// by the content that holds it.
+	partOf = map[string]holds{
+		"listItem":    holdsListItem,
+		"taskItem":    holdsTaskItem,
+		"column":      holdsColumn,
+		"tableColumn": holdsTable,
+		"tableRow":    holdsTable,
+		"tableCell":   holdsTableCell,
 	}
 	inlineRules = map[string]nodeRule{
 		"text":      {},
@@ -506,7 +538,7 @@ func CheckValue(value any, spec *Spec) []Problem {
 		c.report("/attrs", NotADocument)
 	}
 	c.marks(doc["marks"], "/marks", holdsNone)
-	c.content(doc["content"], "/content", holdsBlocks, 1)
+	c.content(doc["content"], "/content", holdsBlocks, 1, nil)
 	return c.problems
 }
 
@@ -617,7 +649,38 @@ func (c *checker) marks(value any, path string, place holds) {
 	}
 }
 
-func (c *checker) content(value any, path string, place holds, depth int) {
+// tableShape is a table as its children are read: what its rows are held
+// to, and whether one of them has been.
+type tableShape struct {
+	columns int
+	bad     bool
+	rows    bool
+}
+
+// table is the shape of a table, and its problem: it is empty, or has
+// columns, no more than it may, and rows (#1348).
+func (c *checker) table(content any, path string) *tableShape {
+	children, _ := content.([]any)
+	shape, rows := &tableShape{}, 0
+	for _, child := range children {
+		child, _ := child.(map[string]any)
+		switch child["type"] {
+		case "tableColumn":
+			shape.columns++
+		case "tableRow":
+			rows++
+		}
+	}
+	if len(children) > 0 && (shape.columns == 0 || shape.columns > MaxColumns || rows == 0) {
+		c.report(path, BadTable)
+		shape.bad = true
+	}
+	return shape
+}
+
+// content checks a node's children. table is the shape of the node when it
+// is a table, else nil.
+func (c *checker) content(value any, path string, place holds, depth int, table *tableShape) {
 	if value == nil {
 		return
 	}
@@ -630,11 +693,11 @@ func (c *checker) content(value any, path string, place holds, depth int) {
 		if c.full {
 			return
 		}
-		c.node(node, fmt.Sprintf("%s/%d", path, i), place, depth)
+		c.node(node, fmt.Sprintf("%s/%d", path, i), place, depth, table)
 	}
 }
 
-func (c *checker) node(value any, path string, place holds, depth int) {
+func (c *checker) node(value any, path string, place holds, depth int, table *tableShape) {
 	c.nodes++
 	if c.nodes > MaxNodes {
 		c.report(path, TooLarge)
@@ -663,18 +726,18 @@ func (c *checker) node(value any, path string, place holds, depth int) {
 		c.report(path, TooDeep)
 		return
 	}
+	part, isPart := partOf[kind]
 	var allowed bool
 	switch place {
+	case holdsNone:
 	case holdsBlocks:
-		allowed = !inline && kind != "listItem" && kind != "taskItem"
+		allowed = !inline && !isPart
 	case holdsInline:
 		allowed = inline
 	case holdsCode:
 		allowed = kind == "text"
-	case holdsListItem:
-		allowed = kind == "listItem"
-	case holdsTaskItem:
-		allowed = kind == "taskItem"
+	default:
+		allowed = isPart && part == place && (kind != "tableColumn" || !table.rows)
 	}
 	if !allowed {
 		c.report(path, WrongPlace)
@@ -683,6 +746,16 @@ func (c *checker) node(value any, path string, place holds, depth int) {
 	// that no rule about depth counts goes no deeper than one.
 	if place == holdsNone {
 		return
+	}
+	if table != nil && kind == "tableRow" {
+		table.rows = true
+		if cells, _ := node["content"].([]any); !table.bad && len(cells) != table.columns {
+			c.report(path, BadTable)
+		}
+	}
+	var shape *tableShape
+	if kind == "table" {
+		shape = c.table(node["content"], path)
 	}
 	if kind == "text" {
 		c.members(node, path, "type", "attrs", "content", "marks", "text")
@@ -706,7 +779,7 @@ func (c *checker) node(value any, path string, place holds, depth int) {
 		depth++
 	}
 	c.marks(node["marks"], path+"/marks", marks)
-	c.content(node["content"], path+"/content", rule.content, depth)
+	c.content(node["content"], path+"/content", rule.content, depth, shape)
 }
 
 func pointer(path, name string) string {

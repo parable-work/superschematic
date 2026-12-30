@@ -32,6 +32,25 @@ export async function repositoryRefuses(orm: FixtureRichTypeDbOrm): Promise<void
   const unknown: Memo['summary'] = { type: 'doc', content: [{ type: 'InvoiceCard', attrs: { invoice: 'i7' } }] };
   if (validateMemo({ title: 'Bad', body, summary: unknown }) === true) throw new Error('the validator takes an unknown block');
 
+  const table: Memo['body'] = {
+    type: 'doc',
+    content: [
+      {
+        type: 'table',
+        attrs: { headerRow: true },
+        content: [
+          { type: 'tableColumn', attrs: { align: 'right', width: 120 } },
+          { type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'text', text: 'a' }] }] },
+        ],
+      },
+      { type: 'columns', content: [{ type: 'column', attrs: { width: 30 }, content: [{ type: 'InvoiceCard', attrs: { invoice: 'i7' } }] }] },
+    ],
+  };
+  if (validateMemo({ title: 'Table', body: table }) !== true) throw new Error('the validator refuses a table');
+  // @ts-expect-error a cell holds inline content, and no block
+  const blocks: Memo['summary'] = { type: 'doc', content: [{ type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph' }] }] }] }] };
+  if (validateMemo({ title: 'Bad', body, summary: blocks }) === true) throw new Error('the validator takes a block in a cell');
+
   const memo = await orm.memo.createOne({ title: 'Typed', body });
   await refused(orm.memo.updateOne(memo.id, { summary: bad as unknown as Memo['summary'] }), 'Memo.summary: /content/0: unknown_type');
   await refused(orm.memo.updateOne(memo.id, { body: null as unknown as Memo['body'] }), 'cannot be null');

@@ -60,6 +60,13 @@ test('the checker stops at the node limit', () => {
   assert.deepStrictEqual(checkRichText({ type: 'doc', content: nodes }), []);
   const more = [...nodes, { type: 'nope' }, { type: 'nope' }];
   assert.deepStrictEqual(checkRichText({ type: 'doc', content: more }), [{ path: '/content/20000', code: 'too_large' }]);
+  // A table, its column, each row and each cell are a node each.
+  const table = (rows) => ({
+    type: 'doc',
+    content: [{ type: 'table', content: [{ type: 'tableColumn' }, ...Array.from({ length: rows }, () => ({ type: 'tableRow', content: [{ type: 'tableCell' }] }))] }],
+  });
+  assert.deepStrictEqual(checkRichText(table(RICH_TEXT_MAX_NODES / 2 - 1)), []);
+  assert.deepStrictEqual(checkRichText(table(RICH_TEXT_MAX_NODES / 2)), [{ path: '/content/0/content/10000', code: 'too_large' }]);
 });
 
 const card = { name: 'Card', content: 'none', attrs: { type: 'object', properties: { code: { type: 'string', pattern: '\\A[a-z]+\\z' } } } };

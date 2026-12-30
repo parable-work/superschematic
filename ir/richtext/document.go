@@ -86,15 +86,16 @@ func (d Document) Decode() (Node, error) {
 // Check returns every problem of the document; see [Check].
 func (d Document) Check(spec *Spec) []Problem { return Check(d, spec) }
 
-// PlainText is the document's text: the text of each text block, an image's
-// alt and a file's name, a line each, empty ones left out.
+// PlainText is the document's text: the text of each text block and of each
+// cell of a table, an image's alt and a file's name, a line each, empty ones
+// left out.
 func (d Document) PlainText() string {
 	var lines []string
 	d.walk(func(node map[string]any) {
 		attrs, _ := node["attrs"].(map[string]any)
 		var line string
 		switch node["type"] {
-		case "paragraph", "heading", "codeBlock":
+		case "paragraph", "heading", "codeBlock", "tableCell":
 			content, _ := node["content"].([]any)
 			for _, child := range content {
 				child, _ := child.(map[string]any)

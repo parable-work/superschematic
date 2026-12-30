@@ -84,7 +84,9 @@ func GoRichTextVar(typeName, field string) string {
 
 // richTextInner are the standard node types a document does not hold
 // directly: they stand inside a block of its own.
-var richTextInner = []string{"doc", "text", "listItem", "taskItem", "hardBreak", "mention"}
+var richTextInner = []string{
+	"doc", "text", "listItem", "taskItem", "column", "tableColumn", "tableRow", "tableCell", "hardBreak", "mention",
+}
 
 // TopBlocks names the blocks the document itself may hold: the standard
 // ones, then the field's own.
@@ -119,6 +121,9 @@ func (r *RichTextInfo) Describe(doc string) string {
 		`{"type":"text","text":"...","marks":[{"type":"bold"}]}, hardBreak and mention. ` +
 		`Marks are bold, italic, underline, strike, code and link (attrs href). ` +
 		`blockquote, callout and toggle hold blocks; bulletList and orderedList hold listItem, taskList holds taskItem (attrs checked), and an item holds blocks. ` +
+		`columns holds column (attrs width, 1 to 100, its share), and a column holds blocks, side by side. ` +
+		`table (attrs headerRow, headerColumn) holds one tableColumn for each column (attrs align left, center or right, width), then tableRow; ` +
+		`a tableRow holds one tableCell for each tableColumn, in their order, and a tableCell holds inline nodes. ` +
 		`horizontalRule, image (attrs src or attachment, alt) and file (attrs attachment, name) hold nothing.`)
 	for _, b := range r.Blocks {
 		holds := "nothing"
