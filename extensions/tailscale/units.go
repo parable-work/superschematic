@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // RenderEnvFile formats runtime environment variables as a POSIX sh export file
@@ -40,10 +41,12 @@ func RenderWrapperScript(envPath, binPath string) string {
 }
 
 // RenderWorkerdWrapperScript renders a POSIX sh exec wrapper (mode 0700) that
-// sources the mode-0600 env file, prepares the local `--data-dir`, optionally
-// resolves the peer's private Tailscale IPv4 (`tailscale ip -4`) for
-// multi-host `workerd` clustering over Tailscale mesh, and execs
-// `workerd serve`.
+// sources the mode-0600 env file, prepares the host's data directory,
+// optionally resolves the peer's private Tailscale IPv4 (`tailscale ip -4`)
+// for multi-host `workerd` clustering over Tailscale mesh, and execs
+// `workerd serve` with the config the bundle holds: a workerd.capnp, or the
+// wrangler.jsonc of an archive the caller made, or of a release an earlier
+// version deployed, which a rollback starts under this script.
 func RenderWorkerdWrapperScript(envPath, bundleLink string, host ir.ResolvedHost) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
@@ -53,16 +56,12 @@ func RenderWorkerdWrapperScript(envPath, bundleLink string, host ir.ResolvedHost
 	b.WriteString("set +a\n")
 
 	workerdBin := "workerd"
-	dataDir := strings.TrimRight(host.InstallDir, "/") + "/data"
 	experimental := false
 	clusterBucket := ""
 	clusterPort := defaultWorkerdClusterPort
 	if host.Workerd != nil {
 		if host.Workerd.WorkerdBin != "" {
 			workerdBin = host.Workerd.WorkerdBin
-		}
-		if host.Workerd.DataDir != "" {
-			dataDir = host.Workerd.DataDir
 		}
 		experimental = host.Workerd.Experimental
 		clusterBucket = host.Workerd.ClusterBucket
@@ -71,7 +70,8 @@ func RenderWorkerdWrapperScript(envPath, bundleLink string, host ir.ResolvedHost
 		}
 	}
 
-	fmt.Fprintf(&b, "mkdir -p %s\n", shellSingleQuote(dataDir))
+	dataDir := hostWorkerdDataDir(host)
+	fmt.Fprintf(&b, "mkdir -p %s\n", shellSingleQuote(hostWorkerdObjectsDir(dataDir)))
 	bindHost := "0.0.0.0"
 	if host.TailscaleServe {
 		bindHost = "127.0.0.1"
@@ -80,39 +80,24 @@ func RenderWorkerdWrapperScript(envPath, bundleLink string, host ir.ResolvedHost
 	if port <= 0 {
 		port = defaultHostPort
 	}
-	socketAddr := fmt.Sprintf("http=%s:%d", bindHost, port)
-	configPath := strings.TrimRight(bundleLink, "/") + "/wrangler.jsonc"
 
+	serve := "exec " + shellSingleQuote(workerdBin) + " serve"
+	if experimental || clusterBucket != "" {
+		serve += " --experimental"
+	}
+	serve += " --socket-addr " + shellSingleQuote(fmt.Sprintf("http=%s:%d", bindHost, port))
 	if clusterBucket != "" {
 		fmt.Fprintf(&b, "export WORKERD_CLUSTER_BUCKET=%s\n", shellSingleQuote(clusterBucket))
 		b.WriteString("TS_IP=\"$(tailscale ip -4 | head -n1)\"\n")
 		b.WriteString("if [ -z \"$TS_IP\" ]; then echo 'failed to resolve Tailscale IPv4 address' >&2; exit 1; fi\n")
-		fmt.Fprintf(&b, "exec %s serve --experimental --socket-addr %s --data-dir %s --cluster-addr \"${TS_IP}:%d\" --cluster-advertise \"${TS_IP}:%d\" %s \"$@\"\n",
-			shellSingleQuote(workerdBin),
-			shellSingleQuote(socketAddr),
-			shellSingleQuote(dataDir),
-			clusterPort,
-			clusterPort,
-			shellSingleQuote(configPath),
-		)
-		return b.String()
+		serve += fmt.Sprintf(` --cluster-addr "${TS_IP}:%d" --cluster-advertise "${TS_IP}:%d"`, clusterPort, clusterPort)
 	}
-
-	if experimental {
-		fmt.Fprintf(&b, "exec %s serve --experimental --socket-addr %s --data-dir %s %s \"$@\"\n",
-			shellSingleQuote(workerdBin),
-			shellSingleQuote(socketAddr),
-			shellSingleQuote(dataDir),
-			shellSingleQuote(configPath),
-		)
-	} else {
-		fmt.Fprintf(&b, "exec %s serve --socket-addr %s --data-dir %s %s \"$@\"\n",
-			shellSingleQuote(workerdBin),
-			shellSingleQuote(socketAddr),
-			shellSingleQuote(dataDir),
-			shellSingleQuote(configPath),
-		)
-	}
+	bundle := strings.TrimRight(bundleLink, "/")
+	config := shellSingleQuote(bundle + "/" + hostWorkerdConfigFile)
+	fmt.Fprintf(&b, "if [ -f %s ]; then\n  %s %s \"$@\"\nfi\n", config, serve, config)
+	// workerd takes --data-dir for a wrangler config alone; a workerd.capnp
+	// names its own directories.
+	fmt.Fprintf(&b, "%s --data-dir %s %s \"$@\"\n", serve, shellSingleQuote(dataDir), shellSingleQuote(bundle+"/"+workerdconfig.DefaultFilename))
 	return b.String()
 }
 
