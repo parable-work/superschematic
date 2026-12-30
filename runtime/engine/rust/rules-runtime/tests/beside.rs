@@ -180,4 +180,5 @@ beside!(
     beside_audience::public_comes_to_a_page,
     beside_audience::levels_come_to_a_page,
     beside_audience::a_page_comes_to_keep_its_deleted,
+    beside_samples::a_draft_is_tried_on_what_its_caller_reads,
 );
