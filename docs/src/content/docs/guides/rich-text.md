@@ -237,10 +237,38 @@ Markdown typed in the editor becomes what it stands for. This is on in an editor
 | `> ` | a quote |
 | <code>\`\`\`ts</code> and a space or Enter | a code block, with its language |
 | `---` | a line across the page |
+| `\|\|\| ` | a table of three rows and three columns |
 | `**bold**`, `__bold__`, `*italic*`, `_italic_`, `~~struck~~`, <code>\`code\`</code> | the marked words |
 | `[words](https://example.com)` | a link, if a document may hold its address |
 
 A shortcut is an edit of its own. One undo gives the characters back. Nothing changes inside a code block or in words marked as code.
+
+### Tables and columns
+
+A table is edited by commands. They are commands of a Tiptap editor, and the package exports each as a ProseMirror command of the same name.
+
+```ts
+editor.chain().focus().insertTable({ rows: 3, columns: 4 }).run();
+editor.commands.addRowAfter();
+editor.commands.setColumnAlign('right');
+```
+
+| Command | Does |
+| --- | --- |
+| `insertTable` | puts in an empty table, with a header row unless you say otherwise |
+| `addRowBefore`, `addRowAfter`, `addColumnBefore`, `addColumnAfter` | adds a row or a column beside the selected cells |
+| `deleteRow`, `deleteColumn`, `deleteTable` | takes out the selected rows, the selected columns or the table |
+| `moveRowUp`, `moveRowDown`, `moveColumnLeft`, `moveColumnRight` | moves the selected rows or columns by one |
+| `toggleHeaderRow`, `toggleHeaderColumn` | makes the first row or column headers, or plain cells again |
+| `setColumnAlign`, `setColumnWidth` | sets a column's alignment, or its width in pixels. `null` takes it away |
+| `insertColumns` | puts in empty columns side by side, two unless you give a number |
+| `addSideColumn`, `removeSideColumn`, `unwrapColumns` | adds a column, takes one away and keeps its blocks, or makes plain blocks of them all |
+
+Tab goes to the next cell, and from the last one to a new row. Shift-Tab goes back. Enter goes to the cell below, and from the last row to a line after the table. Shift-Enter starts a new line in the cell. Delete empties the selected cells and keeps the grid.
+
+Cells copy and paste between tables, and to and from a spreadsheet or a web page. Two people may change one table at once. Where one adds a row and the other a column, both are there.
+
+`style.css` draws a table's lines, and stacks columns on a narrow screen. A page that shows columns from `renderRichText` needs it too.
 
 ### Comments
 
@@ -252,7 +280,11 @@ A shortcut is an edit of its own. One undo gives the characters back. Nothing ch
 
 ### Limits
 
-- An edit you made in a block that someone has moved since cannot be undone. Undo takes back your own edits alone.
+- An edit you made in a block, a row or a column that someone has moved since cannot be undone. Undo takes back your own edits, and with your words also what someone typed in the middle of them.
+- A row, a column or a table you added stays when you undo it after someone wrote in it.
+- A cell holds text, mentions and line breaks. It holds no lists or images, and cells cannot be merged. A table has at most 64 columns.
+- A column's width has a command and no handle to drag.
+- Others do not see your cursor in an empty cell until something is typed there. A comment's phrase stays within one row, or covers whole rows.
 - When two people cut the same block and each pastes it, its text is there twice. Dragging a block moves it, whoever else drags it.
 - Text that someone types right beside a word you are composing with an input method ends the composition, and the word may show twice.
 - A cursor's name comes from the other person's browser, and proves nothing about who it is.

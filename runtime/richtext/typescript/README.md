@@ -98,6 +98,50 @@ project draws it, with a ProseMirror node view or a Tiptap extension over
 the same name, a block shows its name. So does a mention show `@`, since a
 document holds a row's table and key and not its title.
 
+## Tables, and blocks side by side
+
+The edits are ProseMirror commands of the package, and commands of the
+Tiptap editor by the same names:
+
+```ts
+import { addRowAfter, insertTable } from '@superschematic/richtext';
+
+insertTable({ rows: 3, columns: 4, headerRow: true })(view.state, view.dispatch);
+addRowAfter(view.state, view.dispatch);
+// In Tiptap:
+editor.chain().focus().insertTable({ columns: 4 }).run();
+editor.commands.setColumnAlign('right');
+```
+
+| Commands | What they do |
+|----------|--------------|
+| `insertTable(size?)` | An empty table, 3 by 3 with a header row unless `size` says otherwise |
+| `addRowBefore`, `addRowAfter`, `addColumnBefore`, `addColumnAfter` | An empty row or column beside the selected cells |
+| `deleteRow`, `deleteColumn`, `deleteTable` | The rows or the columns of the selected cells, or the whole table |
+| `moveRowUp`, `moveRowDown`, `moveColumnLeft`, `moveColumnRight` | Move the selected rows or columns by one |
+| `toggleHeaderRow`, `toggleHeaderColumn` | Make the first row or column headers, or plain cells again |
+| `setColumnAlign(align)`, `setColumnWidth(pixels)` | `'left'`, `'center'` or `'right'`, and a width of 1 to 10000. `null` takes either away |
+| `goToNextCell`, `goToPreviousCell`, `goToCellBelow` | What Tab, Shift-Tab and Enter do |
+| `insertColumns(count?)` | 2 to 12 empty columns side by side |
+| `addSideColumn`, `removeSideColumn`, `unwrapColumns` | One column more, one less with its blocks kept, or none, with every block kept |
+
+A command answers false where it has no place, as any ProseMirror command
+does, so a menu can grey it out.
+
+A selection from one cell to another is a `CellSelection`, the rectangle
+between the two. Deleting it or typing over it empties the cells and keeps
+the grid. Copied cells paste into other cells from the first selected one
+on, with more rows and columns where the table ends too soon, and into a
+spreadsheet. A table from a web page, a spreadsheet or a word processor
+becomes a full grid: a merged cell is one cell and empty ones, and the
+blocks in a cell are its lines.
+
+No edit leaves a row short. When one person adds a row while another adds a
+column, the cell where they meet is there, and empty.
+
+`style.css` draws the lines of a table and puts columns side by side. Below
+40rem the columns stand one under the other.
+
 ## What it does
 
 | What | How |
@@ -107,16 +151,26 @@ document holds a row's table and key and not its title.
 | A block that is deleted | Emptied and marked in the draft, never removed, so what another person adds to it meanwhile still shows |
 | Undo | One's own last hundred edits. What others wrote stays |
 | A paste | Only the field's nodes, attributes and marks come in, and only urls a document may hold: `http`, `https`, a path from the site's root, and for a link `mailto` and a fragment |
-| Markdown typed | `# `, `- `, `1. `, `[ ] `, `> `, <code>\`\`\`ts</code> and `---` start a block; `**`, `*`, `~~` and <code>\`</code> around words mark them, and `[words](url)` makes a link. One undo gives the characters back. `shortcuts: false`, of `plugins` and of `richTextExtensions`, turns it off |
-| Keys | Enter, Backspace, Tab and Shift-Tab in lists; Shift-Enter; Mod-B, I, U and E, Mod-Shift-S; Mod-Z, and Mod-Shift-Z or Mod-Y |
+| Markdown typed | `# `, `- `, `1. `, `[ ] `, `> `, <code>\`\`\`ts</code> and `---` start a block; `**`, `*`, `~~` and <code>\`</code> around words mark them, and `[words](url)` makes a link. `\|\|\| ` makes a table. One undo gives the characters back. `shortcuts: false`, of `plugins` and of `richTextExtensions`, turns it off |
+| Keys | Enter, Backspace, Tab and Shift-Tab in lists; in a table, Tab and Shift-Tab to the next cell and the one before, with a new row after the last, Enter to the cell below, and the arrows; Shift-Enter; Mod-B, I, U and E, Mod-Shift-S; Mod-Z, and Mod-Shift-Z or Mod-Y |
 
 On a page of 3000 blocks a keystroke costs under 0.1 ms beyond
 ProseMirror's own work, and Enter about 1.2 ms (`bun run bench`).
 
 Some limits:
 
-- An edit you made in a block that another person has moved since cannot be
-  undone.
+- An edit you made in a block, a row or a column that another person has
+  moved since cannot be undone. Neither can a table, a row or a column you
+  added, once another person has written in it.
+- What another person types in the middle of words you typed goes with them
+  when you undo those words. So does what they wrote in a block you pasted
+  or dragged.
+- A cell holds text, mentions and line breaks, and no lists, images or
+  merged cells. A table has at most 64 columns. An image put into a cell
+  goes after the table.
+- A column's width is set by the command. There is no handle to drag.
+- A cursor in an empty cell that nobody has written in is not shown to
+  others. A comment's phrase stays within one row, or covers whole rows.
 - When one person cuts a block and pastes it elsewhere, what another types
   in it between the two stays, beside the pasted text. Dragging moves the
   block at once.
@@ -171,6 +225,10 @@ null for, a mention shows `unavailable` (nothing by default) and a row link
 its text, and the key is in neither. Comments are left out unless `comments`
 is true.
 
+A table is a `<table>` with a `<thead>` for a header row, `scope` on its
+headers, and a `<colgroup>` where a column has a width. Columns side by side
+need `style.css` on the page, and stand one under the other without it.
+
 A block's renderer returns `html`, which escapes what is put in it. A plain
 string is taken as text.
 
@@ -181,7 +239,11 @@ bun run test          # under Bun, and a smoke under Node
 bun run test:browser  # two editors in Chromium, with an input method
 bun run bench         # what an edit costs on a page of 3000 blocks
 bun test/random.ts all offline 200 1 40  # 200 pages of 40 random edits, from seed 1
+bun test/random.ts grid online 200 1 40  # the same in tables
 ```
+
+The random edits come in mixes. `text` and `blocks` take nothing out on
+purpose, and `all` does. `grid` and `cuts` are the same two in tables.
 
 `test:browser` takes the Chromium that `RICHTEXT_BROWSER` names, or one
 Playwright has installed: `bunx playwright-core install chromium-headless-shell`.
