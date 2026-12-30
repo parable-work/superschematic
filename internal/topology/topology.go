@@ -11,7 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/imports"
@@ -85,18 +88,46 @@ type ExternalStackUse struct {
 	URL         string       `json:"url,omitempty"`
 }
 
+// ResourceSpec captures normalized, target-agnostic resource sizing for one
+// deployable declared in an environment's resolved `settings` block.
+// Control planes and cost estimators read these specs directly from `ci/stacks.json`
+// without invoking the compiler or executing project code.
+type ResourceSpec struct {
+	Name             string `json:"name"`
+	Kind             string `json:"kind"`
+	Service          string `json:"service,omitempty"`
+	Import           string `json:"import,omitempty"`
+	Platform         string `json:"platform,omitempty"`
+	Region           string `json:"region,omitempty"`
+	Disabled         bool   `json:"disabled,omitempty"`
+	Existing         bool   `json:"existing,omitempty"`
+	MinInstances     int    `json:"minInstances,omitempty"`
+	MaxInstances     int    `json:"maxInstances,omitempty"`
+	CpuMillicores    int64  `json:"cpuMillicores,omitempty"`
+	MemoryMib        int64  `json:"memoryMib,omitempty"`
+	Tier             string `json:"tier,omitempty"`
+	DiskGib          int64  `json:"diskGib,omitempty"`
+	HighAvailability bool   `json:"highAvailability,omitempty"`
+	NodeType         string `json:"nodeType,omitempty"`
+	ShardCount       int    `json:"shardCount,omitempty"`
+	ReplicaCount     int    `json:"replicaCount,omitempty"`
+	Schedule         string `json:"schedule,omitempty"`
+}
+
 // EnvironmentSummary describes one environment declared on a Stack service
-// after resolving `extends` inheritance for target, domain, parameters, and
-// external stack bindings.
+// after resolving `extends` inheritance for target, domain, parameters,
+// external stack bindings, and declared deployable resources.
 type EnvironmentSummary struct {
 	Name       string             `json:"name"`
 	Extends    string             `json:"extends,omitempty"`
 	Target     string             `json:"target,omitempty"`
 	Local      bool               `json:"local,omitempty"`
+	Region     string             `json:"region,omitempty"`
 	Parameters []string           `json:"parameters,omitempty"`
 	Domain     string             `json:"domain,omitempty"`
 	Uses       []ExternalStackUse `json:"uses,omitempty"`
 	Imports    []string           `json:"imports,omitempty"`
+	Resources  []ResourceSpec     `json:"resources,omitempty"`
 }
 
 // StackSummary describes one SchemaKind.Stack service in the repository.
@@ -397,10 +428,12 @@ func buildEnvironmentSummary(
 	}
 
 	var (
-		target     string
-		domain     string
-		parameters []string
-		mergedUses = map[string]*ir.StackUse{}
+		target         string
+		domain         string
+		region         string
+		parameters     []string
+		mergedUses     = map[string]*ir.StackUse{}
+		mergedSettings = map[string]*mergedSetting{}
 	)
 	for _, step := range chain {
 		if step.Target != "" {
@@ -408,6 +441,9 @@ func buildEnvironmentSummary(
 		}
 		if step.Domain != "" {
 			domain = step.Domain
+		}
+		if r := stringValue(step.Values, "region"); r != "" {
+			region = r
 		}
 		if len(step.Parameters) > 0 {
 			parameters = slices.Clone(step.Parameters)
@@ -417,6 +453,47 @@ func buildEnvironmentSummary(
 				mergedUses[alias] = use
 			}
 		}
+		for _, s := range step.Settings {
+			if s == nil {
+				continue
+			}
+			key := settingKey(s.Of)
+			cur, ok := mergedSettings[key]
+			if !ok {
+				cur = &mergedSetting{
+					of:     s.Of,
+					values: map[string]any{},
+				}
+				mergedSettings[key] = cur
+			}
+			if s.Platform != "" {
+				cur.platform = s.Platform
+			}
+			if s.Schedule != "" {
+				cur.schedule = s.Schedule
+			}
+			if s.Enabled != nil {
+				v := *s.Enabled
+				cur.enabled = &v
+			}
+			if s.Instances != nil {
+				v := *s.Instances
+				cur.instances = &v
+			}
+			if s.MaxInstances != nil {
+				v := *s.MaxInstances
+				cur.maxInstances = &v
+			}
+			for k, v := range s.Values {
+				cur.values[k] = v
+			}
+		}
+	}
+
+	var resources []ResourceSpec
+	for _, key := range slices.Sorted(maps.Keys(mergedSettings)) {
+		spec := buildResourceSpec(mergedSettings[key], target, region)
+		resources = append(resources, spec)
 	}
 
 	envImportSet := maps.Clone(deployImports)
@@ -457,11 +534,285 @@ func buildEnvironmentSummary(
 		Extends:    env.Extends,
 		Target:     target,
 		Local:      target == "local",
+		Region:     region,
 		Parameters: parameters,
 		Domain:     domain,
 		Uses:       uses,
 		Imports:    envImports,
+		Resources:  resources,
 	}, envImports, nil
+}
+
+type mergedSetting struct {
+	of           ir.DeployableRef
+	platform     string
+	schedule     string
+	enabled      *bool
+	instances    *int
+	maxInstances *int
+	values       map[string]any
+}
+
+func settingKey(of ir.DeployableRef) string {
+	var b strings.Builder
+	if of.Service != nil {
+		if of.Service.Import != "" {
+			b.WriteString(of.Service.Import)
+			b.WriteByte(':')
+		}
+		b.WriteString(of.Service.Name)
+		b.WriteByte(':')
+		b.WriteString(string(of.Service.Kind))
+	} else {
+		b.WriteString(of.Deployable)
+	}
+	if of.Worker != "" {
+		b.WriteString("#worker:")
+		b.WriteString(of.Worker)
+	} else if of.Job != "" {
+		b.WriteString("#job:")
+		b.WriteString(of.Job)
+	} else if of.Deriver != "" {
+		b.WriteString("#deriver:")
+		b.WriteString(of.Deriver)
+	} else if of.App != "" {
+		b.WriteString("#app:")
+		b.WriteString(of.App)
+	}
+	return b.String()
+}
+
+func buildResourceSpec(m *mergedSetting, envTarget, envRegion string) ResourceSpec {
+	name := m.of.String()
+	kind := "server"
+	service := ""
+	imp := ""
+	if m.of.Service != nil {
+		service = m.of.Service.Name
+		imp = m.of.Service.Import
+		switch {
+		case m.of.Worker != "":
+			kind = "worker"
+			name = m.of.Service.Name + "/" + m.of.Worker
+		case m.of.Job != "":
+			kind = "job"
+			name = m.of.Service.Name + "/" + m.of.Job
+		case m.of.Deriver != "":
+			kind = "deriver"
+			name = m.of.Service.Name + "/" + m.of.Deriver
+		case m.of.App != "":
+			kind = "app"
+			name = m.of.Service.Name + "/" + m.of.App
+		case m.of.Service.Kind == ir.SchemaKindDB:
+			kind = "database"
+			name = m.of.Service.Name
+		case m.of.Service.Kind == ir.SchemaKindMemoryStore:
+			kind = "memoryStore"
+			name = m.of.Service.Name
+		case m.of.Service.Kind == ir.SchemaKindBucket:
+			kind = "bucket"
+			name = m.of.Service.Name
+		case m.of.Service.Kind == ir.SchemaKindSite:
+			kind = "site"
+			name = m.of.Service.Name
+		default:
+			kind = "server"
+			name = m.of.Service.Name
+		}
+	}
+
+	platform := m.platform
+	if platform == "" {
+		platform = envTarget
+	}
+
+	disabled := boolValue(m.values, "disabled") || (m.enabled != nil && !*m.enabled)
+	existing := stringValue(m.values, "existingInstance") != ""
+
+	minInst := 0
+	maxInst := 0
+	if m.instances != nil {
+		minInst = *m.instances
+	}
+	if m.maxInstances != nil {
+		maxInst = *m.maxInstances
+	}
+	if v, ok := intValue(m.values, "replicas"); ok {
+		minInst = v
+		if maxInst < v {
+			maxInst = v
+		}
+	}
+	if v, ok := intValue(m.values, "minReplicas"); ok {
+		minInst = v
+	}
+	if v, ok := intValue(m.values, "maxReplicas"); ok {
+		maxInst = v
+	}
+	if v, ok := intValue(m.values, "minInstances"); ok {
+		minInst = v
+	}
+	if v, ok := intValue(m.values, "maxInstances"); ok {
+		maxInst = v
+	}
+	if !disabled && (kind == "server" || kind == "app" || kind == "worker" || kind == "deriver") {
+		if minInst == 0 && maxInst == 0 {
+			minInst = 1
+			maxInst = 1
+		} else if maxInst < minInst {
+			maxInst = minInst
+		}
+	}
+
+	cpuMilli := ParseCPUMillicores(stringValue(m.values, "cpu"))
+	memMib := ParseMemoryMiB(stringValue(m.values, "memory"))
+	diskGib, _ := int64Value(m.values, "diskSize")
+	tier := stringValue(m.values, "tier")
+	ha := boolValue(m.values, "highAvailability")
+	nodeType := stringValue(m.values, "nodeType")
+	shardCount, _ := intValue(m.values, "shardCount")
+	replicaCount, _ := intValue(m.values, "replicaCount")
+	schedule := m.schedule
+	if schedule == "" {
+		schedule = stringValue(m.values, "schedule")
+	}
+
+	return ResourceSpec{
+		Name:             name,
+		Kind:             kind,
+		Service:          service,
+		Import:           imp,
+		Platform:         platform,
+		Region:           envRegion,
+		Disabled:         disabled,
+		Existing:         existing,
+		MinInstances:     minInst,
+		MaxInstances:     maxInst,
+		CpuMillicores:    cpuMilli,
+		MemoryMib:        memMib,
+		Tier:             tier,
+		DiskGib:          diskGib,
+		HighAvailability: ha,
+		NodeType:         nodeType,
+		ShardCount:       shardCount,
+		ReplicaCount:     replicaCount,
+		Schedule:         schedule,
+	}
+}
+
+// ParseCPUMillicores parses Kubernetes/Cloud Run CPU quantities such as "250m",
+// "0.5", "1", or "2" into integer millicores. Returns 0 for empty/invalid inputs.
+func ParseCPUMillicores(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	if strings.HasSuffix(s, "m") {
+		v, err := strconv.ParseInt(strings.TrimSuffix(s, "m"), 10, 64)
+		if err != nil || v < 0 {
+			return 0
+		}
+		return v
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return 0
+	}
+	return int64(math.Round(f * 1000.0))
+}
+
+// ParseMemoryMiB parses Kubernetes/Cloud Run memory quantities such as "256Mi",
+// "2Gi", "512M", or "1G" into integer MiB. Returns 0 for empty/invalid inputs.
+func ParseMemoryMiB(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	type suffix struct {
+		unit string
+		mult float64
+	}
+	units := []suffix{
+		{"Gi", 1024},
+		{"Mi", 1},
+		{"Ki", 1.0 / 1024.0},
+		{"Ti", 1024 * 1024},
+		{"G", 1000.0 * 1000.0 / (1024.0 * 1024.0) * 1000.0},
+		{"M", 1000.0 * 1000.0 / (1024.0 * 1024.0)},
+	}
+	for _, u := range units {
+		if strings.HasSuffix(s, u.unit) {
+			num := strings.TrimSuffix(s, u.unit)
+			f, err := strconv.ParseFloat(num, 64)
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+				return 0
+			}
+			return int64(math.Round(f * u.mult))
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return 0
+	}
+	return int64(math.Round(f))
+}
+
+func stringValue(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	switch t := v.(type) {
+	case string:
+		return t
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	default:
+		return ""
+	}
+}
+
+func boolValue(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	b, _ := m[key].(bool)
+	return b
+}
+
+func intValue(m map[string]any, key string) (int, bool) {
+	v, ok := int64Value(m, key)
+	return int(v), ok
+}
+
+func int64Value(m map[string]any, key string) (int64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch t := v.(type) {
+	case int:
+		return int64(t), true
+	case int64:
+		return t, true
+	case float64:
+		return int64(t), true
+	case json.Number:
+		n, err := t.Int64()
+		return n, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // inheritanceChain returns environments from root ancestor down to env.
