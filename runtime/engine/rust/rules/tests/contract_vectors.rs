@@ -66,6 +66,7 @@ fn field_spec() -> FieldSpec {
         unrestored: true,
         required: true,
         structured: true,
+        secret: true,
     }
 }
 

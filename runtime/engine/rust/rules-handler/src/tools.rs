@@ -151,6 +151,10 @@ fn fields_schema(model: &Model, create: bool) -> Value {
                 );
             }
         }
+        // A write takes a secret, and no answer holds one.
+        if field.secret {
+            schema["writeOnly"] = json!(true);
+        }
         if create && field.required && field.default.is_none() {
             required.push(Value::from(field.name.as_str()));
         }

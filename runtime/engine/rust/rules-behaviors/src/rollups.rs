@@ -1299,6 +1299,7 @@ mod tests {
                 unrestored: false,
                 required: false,
                 structured: false,
+                secret: false,
             }],
             validated_by: Vec::new(),
             heard_by: Vec::new(),

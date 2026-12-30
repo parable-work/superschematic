@@ -70,6 +70,12 @@
 //! Whether the proposer may read a type it cites is the host's access
 //! policy's, which the core does not hold.
 //!
+//! A field the host marks [`superschematic_rules::FieldSpec::secret`] is in no
+//! answer. A revision keeps its value, so a restore puts it back, and a
+//! proposal the one it would write, so an approval writes it; `data` and
+//! `patch` are answered without it, and a proposal names the secret fields it
+//! changes in `secrets`, so that its reviewer knows of them.
+//!
 //! The state is the use's: the owned field `revision`, the latest number,
 //! absent before the first; and two sub-tables of the row, `revisions` and
 //! `proposals`, each keyed by its number in ten digits, zero-padded, so the
@@ -187,6 +193,9 @@ pub struct RevisionsConfig {
     /// `keep.days`: how many days a revision with no name stays; `None` for
     /// one that stays.
     pub keep_days: Option<i64>,
+    /// The type's own fields that are secret, whose values a revision keeps
+    /// and no operation answers.
+    pub secrets: Vec<String>,
 }
 
 impl RevisionsConfig {
@@ -208,7 +217,21 @@ impl RevisionsConfig {
             review,
             quiet_minutes: number("fold", "quietMinutes"),
             keep_days: number("keep", "days"),
+            secrets: Vec::new(),
         })
+    }
+
+    // shown is what a caller is answered of own fields a revision or a
+    // proposal holds: every one that is not secret.
+    fn shown(&self, held: &Value) -> Value {
+        match held {
+            Value::Object(held) => held
+                .iter()
+                .filter(|(name, _)| !self.secrets.contains(name))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            _ => held.clone(),
+        }
     }
 }
 
@@ -229,9 +252,18 @@ impl Behavior for Revisions {
     fn parse_config(
         &self,
         raw: &Value,
-        _target: &ConfigTarget<'_>,
+        target: &ConfigTarget<'_>,
     ) -> Result<RevisionsConfig, ConfigError> {
-        RevisionsConfig::parse(raw)
+        let secrets = target
+            .fields()
+            .iter()
+            .filter(|field| field.secret)
+            .map(|field| field.name.clone())
+            .collect();
+        Ok(RevisionsConfig {
+            secrets,
+            ..RevisionsConfig::parse(raw)?
+        })
     }
 
     // See the module's header: removed from a table with rows, its history
@@ -708,8 +740,9 @@ fn is_own(view: &View<'_, RevisionsConfig>, entry: &Value) -> bool {
 }
 
 // revision_of is a revision as the operations return it: revision, data
-// when it was read, createdBy, createdAt, and each other member it has.
-fn revision_of(row: &SubRow) -> Value {
+// when it was read, createdBy, createdAt, and each other member it has. Its
+// data is without the secret fields, which a restore puts back all the same.
+fn revision_of(config: &RevisionsConfig, row: &SubRow) -> Value {
     let mut out = Map::new();
     out.insert(
         "revision".into(),
@@ -728,15 +761,22 @@ fn revision_of(row: &SubRow) -> Value {
         "restoredFrom",
     ] {
         if let Some(value) = row.value(member) {
-            out.insert(member.into(), value.clone());
+            let value = if member == DATA {
+                config.shown(value)
+            } else {
+                value.clone()
+            };
+            out.insert(member.into(), value);
         }
     }
     Value::Object(out)
 }
 
 // proposal_of is a proposal as the operations return it, each member with
-// no value left out, as the engine dropped an undefined member.
-fn proposal_of(row: &SubRow) -> Value {
+// no value left out, as the engine dropped an undefined member. Its patch is
+// without the secret fields, and secrets names the ones it changes, so a
+// reviewer knows of them.
+fn proposal_of(config: &RevisionsConfig, row: &SubRow) -> Value {
     let mut out = Map::new();
     out.insert("id".into(), Value::from(number_of(row).unwrap_or_default()));
     for member in [
@@ -753,8 +793,26 @@ fn proposal_of(row: &SubRow) -> Value {
         "revision",
     ] {
         if let Some(value) = row.value(member) {
-            out.insert(member.into(), value.clone());
+            let value = if member == "patch" {
+                config.shown(value)
+            } else {
+                value.clone()
+            };
+            out.insert(member.into(), value);
         }
+    }
+    let changes = |name: &&String| {
+        row.value("patch")
+            .is_some_and(|patch| patch.get(name.as_str()).is_some())
+    };
+    let secrets: Vec<Value> = config
+        .secrets
+        .iter()
+        .filter(changes)
+        .map(|name| Value::from(name.as_str()))
+        .collect();
+    if !secrets.is_empty() {
+        out.insert("secrets".into(), Value::Array(secrets));
     }
     Value::Object(out)
 }
@@ -782,7 +840,11 @@ fn list_revisions(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
         number_of(row).unwrap_or_default()
     });
     Ok(Page {
-        items: found.items.iter().map(revision_of).collect(),
+        items: found
+            .items
+            .iter()
+            .map(|row| revision_of(cx.config(), row))
+            .collect(),
         next: found.next,
     }
     .into_json())
@@ -802,7 +864,7 @@ fn numbered_page(request: PageRequest, newest: bool) -> SubRowsPage {
 // getRevision reads one revision; one the row has not reached is
 // not_found.
 fn get_revision(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
-    Ok(revision_of(&the_revision(cx, params, true)?))
+    Ok(revision_of(cx.config(), &the_revision(cx, params, true)?))
 }
 
 // the_revision is the revision an operation's parameters name; one the row
@@ -839,7 +901,7 @@ fn name_revision(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
         .map(|name| Value::from(name.trim()));
     if found.value("name") == name.as_ref() {
         cx.unchanged()?;
-        return Ok(revision_of(&found));
+        return Ok(revision_of(cx.config(), &found));
     }
     let mut values = Map::new();
     let named = name.is_some();
@@ -856,7 +918,7 @@ fn name_revision(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
     }
     cx.update_row(REVISIONS, &found.key, values.clone())?;
     found.values.extend(values);
-    Ok(revision_of(&found))
+    Ok(revision_of(cx.config(), &found))
 }
 
 // restoreRevision writes the own fields a revision holds as an update an
@@ -1025,7 +1087,7 @@ fn propose(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
     );
     values.insert("createdAt".into(), Value::from(cx.now()));
     cx.insert_row(PROPOSALS, &key_of(id), values.clone())?;
-    Ok(proposal_of(&SubRow::new(key_of(id), values)))
+    Ok(proposal_of(cx.config(), &SubRow::new(key_of(id), values)))
 }
 
 // evidence_of checks the rows a proposal cites as the run reads them: each
@@ -1246,7 +1308,7 @@ fn settle(
     cx.update_row(PROPOSALS, &found.key, values.clone())?;
     let mut settled = found.values;
     settled.extend(values);
-    Ok(proposal_of(&SubRow::new(found.key, settled)))
+    Ok(proposal_of(cx.config(), &SubRow::new(found.key, settled)))
 }
 
 fn list_proposals(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
@@ -1262,7 +1324,11 @@ fn list_proposals(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
         number_of(row).unwrap_or_default()
     });
     Ok(Page {
-        items: found.items.iter().map(proposal_of).collect(),
+        items: found
+            .items
+            .iter()
+            .map(|row| proposal_of(cx.config(), row))
+            .collect(),
         next: found.next,
     }
     .into_json())

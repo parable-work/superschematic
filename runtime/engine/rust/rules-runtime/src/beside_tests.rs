@@ -24,10 +24,11 @@ const TIME: &str = "Temporal.DateTime";
 
 /// `Page`'s columns beside its key: the field, the column, the IR type
 /// (`[]` after it for a list), and the SQL type of each dialect.
-const PAGE: [(&str, &str, &str, &str, &str); 12] = [
+const PAGE: [(&str, &str, &str, &str, &str); 13] = [
     ("owner", "owner", UUID, "UUID", "TEXT"),
     ("title", "title", "string", "TEXT", "TEXT"),
     ("rank", "rank", "string", "TEXT", "TEXT"),
+    ("pin", "pin", "string", "TEXT", "TEXT"),
     ("folderId", "folder_id", UUID, "UUID", "TEXT"),
     ("deletedAt", "deleted_at", TIME, "TIMESTAMPTZ", "TEXT"),
     ("audience", "audience", "string", "TEXT", "TEXT"),
@@ -170,6 +171,7 @@ fn record(postgres: bool) -> Record {
                     "audience": {"owner": "owner", "default": "private", "levels": ["read", "edit"]},
                     "fields": [key.clone(), field("owner", UUID), field("title", "string"),
                         field("rank", "string"), to("folder", "Folder"), field("deletedAt", TIME),
+                        {"name": "pin", "typeRef": {"name": "string"}, "secret": true},
                         // What the handler has no form of.
                         field("shape", "Geo.Shape"),
                         {"name": "tags", "typeRef": {"name": "Tag", "isArray": true}, "relation": {"type": "Tag"}}]},
@@ -419,6 +421,11 @@ fn a_borrowed_row_is_pointed_at_and_filtered_by_as_its_audience_says() {
                 .expect_err("no field");
             assert!(refusal.message.contains(field), "{refusal:?}");
         }
+        // Nor is a page found by what its service keeps secret.
+        let refusal = both
+            .listed(&ann, json!({"page": {"pin": {"eq": "1234"}}}))
+            .expect_err("a secret");
+        assert!(refusal.message.contains("pin is secret"), "{refusal:?}");
     });
 }
 

@@ -1068,6 +1068,38 @@ fn a_planned_layout_samples_no_other_column() {
 }
 
 #[test]
+fn a_row_is_answered_without_its_secrets() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::secrets::no_row_answers_one(&opener(file("secrets-rows")), &binaries);
+}
+
+#[test]
+fn no_read_asks_about_a_secret() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::secrets::no_read_asks_about_one(&opener(file("secrets-reads")), &binaries);
+}
+
+#[test]
+fn a_history_is_answered_without_its_secrets() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::secrets::no_history_answers_one(&opener(file("secrets-history")), &binaries);
+}
+
+#[test]
+fn a_ready_made_plan_is_held_to_the_same_checks() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::secrets::a_ready_made_plan_answers_none(&opener(file("secrets-planned")), &binaries);
+}
+
+#[test]
 fn a_sample_over_http_and_as_a_tool() {
     let Some(binaries) = binaries() else {
         return skipped();

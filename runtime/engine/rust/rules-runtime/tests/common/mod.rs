@@ -25,6 +25,7 @@ pub mod parity;
 pub mod rowfeatures;
 pub mod samples;
 pub mod search;
+pub mod secrets;
 pub mod share;
 pub mod trees;
 

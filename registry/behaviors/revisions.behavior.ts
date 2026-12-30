@@ -186,6 +186,8 @@ interface ProposeResult {
   /** The proposal's number on the instance: 1, 2, 3, ... */
   id: Integer;
   patch: object;
+  /** The secret fields the patch changes, by name, when patch is answered without them. */
+  secrets?: string[];
   note?: string;
   /** The instances the proposal cites. */
   evidence?: {
@@ -212,6 +214,8 @@ interface ApproveParams {
 interface ApproveResult {
   id: Integer;
   patch: object;
+  /** The secret fields the patch changes, by name, when patch is answered without them. */
+  secrets?: string[];
   note?: string;
   /** The instances the proposal cites. */
   evidence?: {
@@ -240,6 +244,8 @@ interface RejectParams {
 interface RejectResult {
   id: Integer;
   patch: object;
+  /** The secret fields the patch changes, by name, when patch is answered without them. */
+  secrets?: string[];
   note?: string;
   /** The instances the proposal cites. */
   evidence?: {
@@ -270,6 +276,8 @@ interface ListProposalsResult {
   items: {
     id: Integer;
     patch: object;
+    /** The secret fields the patch changes, by name, when patch is answered without them. */
+    secrets?: string[];
     note?: string;
     evidence?: {
       schema: string;

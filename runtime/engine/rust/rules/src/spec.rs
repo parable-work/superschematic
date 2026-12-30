@@ -164,6 +164,11 @@ pub struct FieldSpec {
     /// value itself.
     #[serde(default, skip_serializing_if = "is_false")]
     pub structured: bool,
+    /// Whether the field is a `Secret<T>`, which no operation's result holds:
+    /// an operation that answers a row's own fields as they were or would be
+    /// leaves its value out (Revisions' history and proposals).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret: bool,
 }
 
 /// A to-one relation an own field holds the key of, as the core's spec
@@ -196,6 +201,7 @@ impl FieldSpec {
             unrestored: false,
             required: false,
             structured: false,
+            secret: false,
         }
     }
 
@@ -226,6 +232,12 @@ impl FieldSpec {
     /// The field, whose values are objects or lists (#1314).
     pub fn structured(mut self) -> Self {
         self.structured = true;
+        self
+    }
+
+    /// The field, which no operation's result holds.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
         self
     }
 
