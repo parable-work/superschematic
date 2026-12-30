@@ -225,3 +225,29 @@ test('a value a database cannot hold is none, where the schema says nothing of i
   const one = new Person('one', doc.export({ mode: 'snapshot' }), { spec: cards });
   expect(outline(one.state.doc)).toBe('doc(Card() Card{"extra":{"a":["b"]}}())');
 });
+
+test('an attribute that is no JSON reads as the core reads it', () => {
+  // A list in a map and so on, the outermost at depth 0.
+  const deep = (levels: number): unknown => {
+    let value: unknown = 1;
+    for (let i = levels - 1; i >= 0; i--) value = i % 2 ? [value] : { a: value };
+    return value;
+  };
+  const doc = draft(card({ extra: new Uint8Array([1, 2]) }), card({ extra: { a: new Uint8Array([1, 2]) }, rate: Infinity }), card({ extra: deep(32) }), card({ extra: deep(33) }), { type: 'codeBlock' }, card({}));
+  const [code, last] = doc.getTree('body').roots().slice(-2);
+  code!.data.setContainer('a:language', new LoroText()).insert(0, 'rust');
+  last!.data.setContainer('a:extra', new LoroMap()).set('a', 1);
+  doc.commit();
+  const one = new Person('one', doc.export({ mode: 'snapshot' }), { spec: cards });
+  const shown = JSON.stringify(deep(32));
+  const read = `doc(Card() Card{"extra":{"a":null}}() Card{"extra":${shown}}() Card{"extra":${shown.replace('1', 'null')}}() codeBlock() Card())`;
+  expect(outline(one.state.doc)).toBe(read);
+  // Someone writes in the containers, and no more shows.
+  (code!.data.get('a:language') as LoroText).insert(4, 'y');
+  (last!.data.get('a:extra') as LoroMap).set('b', 1);
+  doc.commit();
+  one.doc.import(doc.export({ mode: 'update', from: one.doc.version() }));
+  check(one, 'after the containers changed');
+  expect(outline(one.state.doc)).toBe(read);
+  expect(one.sent).toBe(0);
+});

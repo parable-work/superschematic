@@ -24,6 +24,9 @@ const ATTR = 'a:';
  */
 const DEEPEST = 64;
 
+/** How many lists and maps deep a value of the draft is read, the core's number. */
+const DEEPEST_VALUE = 32;
+
 /** One node of the tree, as the draft holds it. */
 export interface TreeBlock {
   readonly id: TreeID;
@@ -123,9 +126,9 @@ export class BlockTree {
   }
 
   private setAttr(block: TreeBlock, key: string, value: unknown): void {
-    const plain = isContainer(value as never) ? (value as { toJSON(): unknown }).toJSON() : value;
-    if (plain === null || plain === undefined) block.attrs.delete(key.slice(ATTR.length));
-    else block.attrs.set(key.slice(ATTR.length), plain);
+    const json = jsonOf(value);
+    if (json === null || json === undefined) block.attrs.delete(key.slice(ATTR.length));
+    else block.attrs.set(key.slice(ATTR.length), json);
   }
 
   // The mirror's own changes. The writer calls them beside the same change
@@ -222,8 +225,6 @@ export class BlockTree {
         this.changed(block);
       } else if (event.path.length > 2) {
         any = true;
-        // An attribute kept in a container is no layout of ours, but it reads.
-        if (String(event.path[2]).startsWith(ATTR)) this.readData(block);
         this.changed(block);
       }
     }
@@ -431,6 +432,19 @@ export class BlockTree {
     const content = toContent(this.schema, readText(block.text, false));
     return content.size > 0 ? [this.schema.node(PARAGRAPH, null, content)] : [];
   }
+}
+
+/**
+ * A value of the draft as JSON, as the core reads it. Bytes, a number JSON
+ * has not and a container are no value, and nor is what lies deeper than any
+ * attribute goes: an update can nest a value as deep as it has bytes.
+ */
+function jsonOf(value: unknown, depth = 0): unknown {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'object' || value === null) return value;
+  if (depth === DEEPEST_VALUE || value instanceof Uint8Array || isContainer(value as never)) return null;
+  if (Array.isArray(value)) return value.map(one => jsonOf(one, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, jsonOf(one, depth + 1)]));
 }
 
 const nameIn = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
