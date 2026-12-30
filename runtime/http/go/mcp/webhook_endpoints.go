@@ -19,6 +19,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/bodyargs"
 	"github.com/parable-work/superschematic/runtime/http/go/paging"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/validate"
 )
 
@@ -281,11 +282,14 @@ type webhookScope struct {
 	tenant  string
 }
 
-// scope is the scope of ctx's caller. One without a subject can own no
-// endpoint, so it is refused, whatever it manages.
+// webhookOwnerKinds are the principals an endpoint can belong to.
+var webhookOwnerKinds = []access.Kind{access.KindUser, access.KindParty, access.KindAgent}
+
+// scope is the scope of ctx's caller. One no endpoint can belong to, a share
+// link or a caller without a subject, is refused, whatever it manages.
 func (s *WebhookEndpoints) scope(ctx context.Context) (webhookScope, error) {
 	caller := session.GetCaller(ctx)
-	if caller.Subject == "" {
+	if caller.Subject == "" || !slices.Contains(webhookOwnerKinds, caller.KindOrUser()) {
 		return webhookScope{}, webhookForbidden("A webhook endpoint belongs to a user, a party or an agent, and this caller is none", nil)
 	}
 	tenant, err := s.tenantOf(ctx)

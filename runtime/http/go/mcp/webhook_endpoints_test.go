@@ -395,6 +395,36 @@ func TestWebhookGoManagerSeesTheOrigin(t *testing.T) {
 	}
 }
 
+// TestWebhookGoWhoOwns: an endpoint belongs to a user, a party or an agent. A
+// share link and a caller without a subject are refused each operation before
+// a row is read or written.
+func TestWebhookGoWhoOwns(t *testing.T) {
+	s := newWebhookGoServer(t, webhookGoOpen(t, mcp.SQLite, false), 0)
+	for _, kind := range []access.Kind{access.KindUser, access.KindParty, access.KindAgent, ""} {
+		want := "user:ada"
+		if kind != "" {
+			want = string(kind) + ":ada"
+		}
+		if got := s.create(caller("ada", kind), "https://hooks.example.com/in"); got.Endpoint.Owner != want {
+			t.Errorf("an endpoint of the kind %q has the owner %s, want %s", kind, got.Endpoint.Owner, want)
+		}
+	}
+	for name, ctx := range map[string]context.Context{
+		"a share link": caller("ada", access.KindLink),
+		"an extension": caller("ada", access.KindExtension),
+		"no subject":   caller("", access.KindUser),
+	} {
+		_, listed := s.served.ListWebhookEndpoints(ctx, false, paging.Request{})
+		_, created := s.served.CreateWebhookEndpoint(ctx, mcp.CreateWebhookEndpointInput{Event: "ticket.changed", URL: "https://hooks.example.com/in"})
+		for op, err := range map[string]error{"list": listed, "create": created} {
+			var refused *apperror.AppError
+			if !errors.As(err, &refused) || refused.Code != apperror.ErrCodeForbidden {
+				t.Errorf("%s of %s answers %v, want a 403", op, name, err)
+			}
+		}
+	}
+}
+
 // TestWebhookGoOptions: the service and the deliverer refuse to start without
 // what an endpoint needs.
 func TestWebhookGoOptions(t *testing.T) {
