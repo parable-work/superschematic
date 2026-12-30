@@ -28,8 +28,9 @@ Read this before editing `@stack` definitions, running `stack dev`, deploying to
 ## Calls to another stack's API
 
 - To call an API another stack deploys, name it in the environment's `uses: { <alias>: { services, stack, environment, audience? } }` (or `url` in place of `stack` and `environment`). Set `audience` to the one that server accepts (on gcp `//run.googleapis.com/projects/<project>/locations/<region>/services/<service>`), and the generated client sends the service credential; do not write token code.
-- The other stack must admit each calling workload in its `externalCallers`, by the workload's service account email (`<workload>@<project>.iam.gserviceaccount.com`). A server and its jobs and workers have one each.
-- With no `audience` the calls carry no service credential. Only gcp makes one: any other target refuses `audience`, so leave it out of a local environment.
+- The other stack must admit each calling workload in its `externalCallers`, by the workload's service account email: on gcp `<workload>@<project>.iam.gserviceaccount.com`; on gke `<stack>-<workload>@<project>.iam.gserviceaccount.com`, with the part before the `@` cut to 24 characters, or the workload's `existingGsaEmail`. A server and its jobs and workers have one each, unless they share an `existingGsaEmail`.
+- On gke, a workload that sets `egressRules` must also admit DNS, the other stack's API and the metadata server (`169.254.169.252/32` on port 988; on Dataplane V2 `169.254.169.254/32` on port 80).
+- With no `audience` the calls carry no service credential. Only gcp and gke make one: any other target, `kubernetes` among them, refuses `audience`, so leave it out of a local environment.
 
 ## Target-specific conventions
 

@@ -1053,9 +1053,10 @@ impl Repository<'_> {
     }
 
     /// Refuses a caller who may not change whom the row whose key is `key`
-    /// is shared with, before a link or an invitation is made (#1360).
-    pub(crate) fn require_share(&self, key: &Value) -> Result<(), Error> {
-        finish(self.runner().require_share(key))
+    /// is shared with, before a link or an invitation is made (#1360);
+    /// `include_deleted` asks it of a row in the trash too.
+    pub(crate) fn require_share(&self, key: &Value, include_deleted: bool) -> Result<(), Error> {
+        finish(self.runner().require_share(key, include_deleted))
     }
 
     /// What the caller may do with the live row whose key is `key` (#1400).

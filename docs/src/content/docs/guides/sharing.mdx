@@ -101,6 +101,10 @@ A link has a level:
 
 A link opens its page and the pages that inherit from it.
 
+A link of a page in the trash opens nothing, and works again once the page is
+restored. So `list` and `revoke` take a page in the trash too, for whoever may
+share it. `create` does not: it answers `404`.
+
 ## Open a page with a link
 
 A request carries the token in the header `Share-Link`. Every SDK has a

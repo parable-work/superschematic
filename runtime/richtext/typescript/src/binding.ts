@@ -17,6 +17,7 @@ import { Cursors, type CursorPlace, type PresenceEvent, type RemoteCursor, type 
 import { drawTransaction } from './draw.js';
 import { fromRaw, readText, toRaw } from './inline.js';
 import { clickPlugin, richTextKeys } from './keys.js';
+import { shortcutPlugin } from './shortcuts.js';
 import { pastePlugin } from './paste.js';
 import { richTextSchema } from './schema.js';
 import { BlockRules, EXPANDING_MARKS, type RichTextDocument, type RichTextSpec } from './spec.js';
@@ -41,6 +42,8 @@ export interface RichTextPluginOptions {
   readonly history?: boolean;
   /** The keys of lists, marks, line breaks and undo, and ProseMirror's base keymap. Default true. */
   readonly keys?: boolean;
+  /** Markdown typed at the start of a line or around a phrase becomes the block or mark it stands for. Default true. */
+  readonly shortcuts?: boolean;
 }
 
 export const richTextKey = new PluginKey('superschematic-richtext');
@@ -114,6 +117,7 @@ export class RichTextBinding {
       this.cursors.plugin(tr => tr.getMeta(richTextKey) === DRAW),
       pastePlugin(() => this.rules),
       clickPlugin(),
+      ...(options.shortcuts === false ? [] : [shortcutPlugin()]),
       ...(options.history === false ? [] : [history()]),
       ...(options.keys === false ? [] : [keymap(richTextKeys(this.editorSchema)), keymap(baseKeymap)]),
     ];

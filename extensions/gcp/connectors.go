@@ -102,14 +102,16 @@ func serverAudience(ctx registry.PlatformContext) any {
 	return serviceAudience(valuesOf(ctx.Environment), ctx.Deployable.ResourceName)
 }
 
-// externalCredential is the service credential a Cloud Run workload sends
-// an API outside the stack: a Google ID token for audience from the
-// metadata server, as connectHTTP gives it for a callee of the stack. It
-// names the workload's own service account (serviceAccountEmail), which the
-// callee's stack admits in its externalCallers. The token always travels in
+// ExternalCredential is the service credential a workload that runs as a
+// Google service account sends an API outside the stack: a Google ID token
+// for audience from the metadata server, as connectHTTP gives it for a
+// callee of the stack. It is every Cloud Run workload's here, and every GKE
+// workload's in extensions/gke, through Workload Identity. The token names
+// the workload's service account by its email, which the callee's stack
+// admits in its externalCallers. It always travels in
 // X-Serverless-Authorization too: only the callee's stack knows whether its
 // invoker check is on, which reads the token there.
-func externalCredential(_ registry.PlatformContext, audience string) *ir.ServiceCredential {
+func ExternalCredential(_ registry.PlatformContext, audience string) *ir.ServiceCredential {
 	return &ir.ServiceCredential{
 		Source:   ir.CredentialGoogleIDToken,
 		Audience: audience,

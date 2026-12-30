@@ -53,16 +53,18 @@ function metadataHostOf(options: GoogleIdTokenSourceOptions): string {
 }
 
 /**
- * A Google ID token whose audience is `audience` (the callee's URL), from
- * the metadata server of the Cloud Run service or VM this runs on. It is
- * cached until 5 minutes before its `exp`.
+ * A Google ID token whose audience is `audience` (the callee's), from the
+ * metadata server of the Cloud Run service, GKE pod or VM this runs on. It
+ * asks for the full format, as Google's client libraries do: the one Google
+ * documents with the `email` claim, which a callee knows the caller by. The
+ * token is cached until 5 minutes before its `exp`.
  */
 export function googleIdTokenSource(audience: string, options: GoogleIdTokenSourceOptions = {}): ServiceTokenSource {
   const now = options.now ?? Date.now;
   const request = options.fetch ?? ((url, init) => fetch(url, init));
   let cached: { token: string; refreshAt: number } | undefined;
   const fetchToken = singleFlight(async () => {
-    const url = `http://${metadataHostOf(options)}/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(audience)}`;
+    const url = `http://${metadataHostOf(options)}/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(audience)}&format=full`;
     const response = await request(url, { headers: { 'metadata-flavor': 'Google' } });
     if (!response.ok) throw new Error(`the metadata server answered ${response.status} for an ID token`);
     const token = (await response.text()).trim();

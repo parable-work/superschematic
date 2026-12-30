@@ -542,6 +542,13 @@ func (e Extension) Register(r *registry.Registry) error {
 		},
 	}
 	for _, spec := range platforms {
+		if spec.Kind.RunsCode() {
+			// Every workload runs as a Google service account through
+			// Workload Identity (lowerPod), whose ID token the GKE metadata
+			// server answers with: roles/iam.workloadIdentityUser holds
+			// iam.serviceAccounts.getOpenIdToken.
+			spec.ExternalCredential = gcp.ExternalCredential
+		}
 		if err := r.RegisterPlatform(spec); err != nil {
 			return err
 		}

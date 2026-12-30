@@ -219,7 +219,7 @@ mod tests {
                 urls.lock().unwrap().as_slice(),
                 [
                     "http://metadata.test/computeMetadata/v1/instance/service-accounts/default/\
-                  identity?audience=https%3A%2F%2Fshop-api.run.app"
+                  identity?audience=https%3A%2F%2Fshop-api.run.app&format=full"
                 ]
             );
         } else {

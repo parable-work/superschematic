@@ -797,11 +797,19 @@ func outOfReach(t *testing.T, w *tree) {
 		}
 
 		// ann may write them all. The trash is held to who reads its entry,
-		// and ben restores what ann's delete took: he may write the root.
+		// and ben, who may write the root alone, restores nothing her delete
+		// took with it.
 		w.delete(t, root)
 		if got := titles(w.list(t, w.ben, "trash/"+w.Plural)); !slices.Contains(got, name) {
 			t.Errorf("ben's trash holds %v, want %s among them", got, name)
 		}
+		refused = want(t, ben("POST", w.Plural+"/"+root+"/restore", body{}), "409 out_of_reach")
+		for _, told := range []string{kept, uuid(kept), name + " kept"} {
+			if strings.Contains(refused.text, told) {
+				t.Errorf("the refusal names the row that is out of reach: %s", refused.text)
+			}
+		}
+		w.hold(t, name, fmt.Sprintf("%[1]s deleted; %[1]s ben's live; %[1]s kept deleted with %[1]s; %[1]s plain deleted with %[1]s", name))
 		want(t, w.asks(t, request{as: w.ben, method: "POST", path: w.Plural + "/" + kept + "/restore", body: body{}}), map[string]string{"hidden": "404 not_found", "readonly": "403 forbidden"}[name])
 		w.restore(t, root, nil)
 		w.hold(t, name+" kept", name+" kept live")
