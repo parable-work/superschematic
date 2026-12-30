@@ -1328,7 +1328,13 @@ impl Runtime {
             Some(formulas) => record::Sources::Checked(&**formulas),
             None => record::Sources::Refused,
         };
-        record::serve(&record, &core, &declarations, sources)?;
+        let types = record::serve(&record, &core, &declarations, sources)?;
+        // The compiler holds what a formula or a derivation reads of another
+        // table to its rules as it plans. A plan made elsewhere says nothing
+        // of what the documents beside it were held to, so they are here.
+        if publish.planned.is_some() {
+            superschematic_rules_handler::linked_check(&types.models)?;
+        }
         // The messages of a queued audience are of the tables as they are,
         // and a plan may rename a table or drop its queue, so they run
         // first.

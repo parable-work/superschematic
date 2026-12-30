@@ -181,6 +181,26 @@ scenario!(
     common::samples::a_sample_over_http_and_as_a_tool
 );
 scenario!(
+    a_row_is_answered_without_its_secrets,
+    "secrets_rows",
+    common::secrets::no_row_answers_one
+);
+scenario!(
+    no_read_asks_about_a_secret,
+    "secrets_reads",
+    common::secrets::no_read_asks_about_one
+);
+scenario!(
+    a_history_is_answered_without_its_secrets,
+    "secrets_history",
+    common::secrets::no_history_answers_one
+);
+scenario!(
+    a_ready_made_plan_is_held_to_the_same_checks,
+    "secrets_planned",
+    common::secrets::a_ready_made_plan_answers_none
+);
+scenario!(
     a_drop_is_refused_unless_allowed,
     "drop",
     common::drop_refused_unless_allowed

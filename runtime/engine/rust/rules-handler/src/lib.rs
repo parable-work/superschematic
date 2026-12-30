@@ -96,6 +96,7 @@ pub use handler::{
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 pub use jit::{CompiledFilterKernel, CompiledModel, JitCache};
 pub use memory::MemoryStore;
+pub use publish::linked_check;
 pub use serve::{
     run_due, serve, serve_publishing, Published, Ran as RanDue, CHANGES_IN_TURN, MAX_ATTEMPTS,
     MAX_READ_ROUNDS, MAX_RUNS,

@@ -180,6 +180,7 @@ export interface NoteUses {
         reviewedAt?: number;
         reviewedBy?: string;
         revision?: number;
+        secrets?: string[];
         state: 'pending' | 'approved' | 'rejected';
       };
     };
@@ -198,6 +199,7 @@ export interface NoteUses {
         reviewedAt?: number;
         reviewedBy?: string;
         revision?: number;
+        secrets?: string[];
         state: 'pending' | 'approved' | 'rejected';
       };
     };
@@ -216,6 +218,7 @@ export interface NoteUses {
         reviewedAt?: number;
         reviewedBy?: string;
         revision?: number;
+        secrets?: string[];
         state: 'pending' | 'approved' | 'rejected';
       };
     };
@@ -239,6 +242,7 @@ export interface NoteUses {
           reviewedAt?: number;
           reviewedBy?: string;
           revision?: number;
+          secrets?: string[];
           state: 'pending' | 'approved' | 'rejected';
         }>;
         next: string | null;
@@ -454,6 +458,7 @@ export interface PolicyUses {
         reviewedAt?: number;
         reviewedBy?: string;
         revision?: number;
+        secrets?: string[];
         state: 'pending' | 'approved' | 'rejected';
       };
     };
@@ -472,6 +477,7 @@ export interface PolicyUses {
         reviewedAt?: number;
         reviewedBy?: string;
         revision?: number;
+        secrets?: string[];
         state: 'pending' | 'approved' | 'rejected';
       };
     };
@@ -490,6 +496,7 @@ export interface PolicyUses {
         reviewedAt?: number;
         reviewedBy?: string;
         revision?: number;
+        secrets?: string[];
         state: 'pending' | 'approved' | 'rejected';
       };
     };
@@ -513,6 +520,7 @@ export interface PolicyUses {
           reviewedAt?: number;
           reviewedBy?: string;
           revision?: number;
+          secrets?: string[];
           state: 'pending' | 'approved' | 'rejected';
         }>;
         next: string | null;
