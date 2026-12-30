@@ -59,21 +59,12 @@ const conflictExamples = 3
 // parent's, so it is no conflict.
 func conflicts(a, b *ir.ResolvedEnvironment) []string {
 	var out []string
-	project, _ := a.Values["project"].(string)
-	if other, _ := b.Values["project"].(string); project != "" && project == other {
-		if shared := sharedNames(a, b); len(shared) > 0 {
-			examples := shared[:min(len(shared), conflictExamples)]
-			more := ""
-			if n := len(shared) - len(examples); n > 0 {
-				more = fmt.Sprintf(" and %d more", n)
-			}
-			fix := fmt.Sprintf("set %s: %q in the values of the one that is not deployed yet, or give each a project of its own (setting it on a deployed environment replaces its resources, its databases included)", resourceNamesKey, resourceNamesEnvironment)
-			if a.Values[resourceNamesKey] == resourceNamesEnvironment && b.Values[resourceNamesKey] == resourceNamesEnvironment {
-				fix = "rename one of them, since their names read alike in kebab case, or give each a project of its own"
-			}
-			out = append(out, fmt.Sprintf("environments %s and %s of stack %s are both in project %s and name resources alike: %s%s; only one of them can be deployed there: %s",
-				a.Environment, b.Environment, a.Stack, project, strings.Join(examples, ", "), more, fix))
+	if project, shared := SharedNames(a, b); len(shared) > 0 {
+		fix := fmt.Sprintf("set %s: %q in the values of the one that is not deployed yet, or give each a project of its own (setting it on a deployed environment replaces its resources, its databases included)", resourceNamesKey, resourceNamesEnvironment)
+		if a.Values[resourceNamesKey] == resourceNamesEnvironment && b.Values[resourceNamesKey] == resourceNamesEnvironment {
+			fix = "rename one of them, since their names read alike in kebab case, or give each a project of its own"
 		}
+		out = append(out, NamedAlike(a, b, "project "+project, shared, fix))
 	}
 	if a.Domain != "" && a.Domain == b.Domain {
 		served := map[string]bool{}
@@ -93,9 +84,31 @@ func conflicts(a, b *ir.ResolvedEnvironment) []string {
 	return out
 }
 
-// sharedNames are the resources both environments would make under one
-// name in one place, each as a message names it, in namedTypes' order.
-func sharedNames(a, b *ir.ResolvedEnvironment) []string {
+// NamedAlike is the message of a conflict between two environments of one
+// stack that would both make each of shared in where, such as `project
+// acme-shop`, with fix as the way out. It gives the first few of shared.
+func NamedAlike(a, b *ir.ResolvedEnvironment, where string, shared []string, fix string) string {
+	examples := shared[:min(len(shared), conflictExamples)]
+	more := ""
+	if n := len(shared) - len(examples); n > 0 {
+		more = fmt.Sprintf(" and %d more", n)
+	}
+	return fmt.Sprintf("environments %s and %s of stack %s are both in %s and name resources alike: %s%s; only one of them can be deployed there: %s",
+		a.Environment, b.Environment, a.Stack, where, strings.Join(examples, ", "), more, fix)
+}
+
+// SharedNames are the Google Cloud resources two environments in one
+// project would both make under one name in one place, each as a message
+// names it, in namedTypes' order, and that project. Environments in two
+// projects share none, and a resource an environment inherits or only
+// refers to is not one it makes. A target of another extension whose
+// environments make Google Cloud resources, as extensions/gke's do, finds
+// its conflicts with it too.
+func SharedNames(a, b *ir.ResolvedEnvironment) (string, []string) {
+	project, _ := a.Values["project"].(string)
+	if other, _ := b.Values["project"].(string); project == "" || project != other {
+		return "", nil
+	}
 	var out []string
 	for _, t := range namedTypes {
 		made := map[string]bool{}
@@ -106,11 +119,11 @@ func sharedNames(a, b *ir.ResolvedEnvironment) []string {
 		}
 		for _, res := range b.Resources.Resources {
 			if res.Type == t.typ && !res.Inherited && made[place(res, t.property)] {
-				out = append(out, t.label+" "+nameText(res.Properties[t.property]))
+				out = append(out, t.label+" "+NameText(res.Properties[t.property]))
 			}
 		}
 	}
-	return out
+	return project, out
 }
 
 // place is a resource's name and the region it is in, which is none for a
@@ -128,9 +141,9 @@ func identity(v any) string {
 	return string(data)
 }
 
-// nameText is a name as a message shows it, each parameter as its own name
+// NameText is a name as a message shows it, each parameter as its own name
 // in braces.
-func nameText(name any) string {
+func NameText(name any) string {
 	parts, ok := name.(ir.Concat)
 	if !ok {
 		return fmt.Sprint(name)

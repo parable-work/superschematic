@@ -1704,7 +1704,10 @@ deployed environment, its databases included. The target's `Conflicts`
 hook compares each pair of a stack's environments and says which names, or
 which host, both would take; the build, `check`, `stack plan` and `stack
 deploy` print it as a warning, since a stack may declare two environments
-and deploy one.
+and deploy one. The `gke` target's hook says the same of the Google
+Cloud resources two environments in one project would both make, and of
+workloads under one name in one namespace of a cluster. It has no
+`resourceNames`, so its way out is a project, or a namespace, for each.
 
 Every node sets its `project`, so the provisioner needs no provider
 configuration, and the network lives in the environment's graph rather

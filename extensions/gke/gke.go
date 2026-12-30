@@ -607,9 +607,10 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyNoWildcardRBAC, Check: checkNoWildcardRBAC},
 			{Name: PolicyProductionHA, Check: checkProductionHA},
 		},
-		State:   stateStore{ext: e},
-		Secrets: secretStore{ext: e},
-		Builder: imageBuilder{ext: e},
+		Conflicts: conflicts,
+		State:     stateStore{ext: e},
+		Secrets:   secretStore{ext: e},
+		Builder:   imageBuilder{ext: e},
 	})
 }
 
