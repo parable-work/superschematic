@@ -1,12 +1,14 @@
 // The keys and clicks a document needs beyond ProseMirror's base keymap
-// (#1348): lists, marks, line breaks, undo, a task's box and a toggle's
-// button.
+// (#1348): lists, tables, marks, line breaks, undo, a task's box and a
+// toggle's button.
 
 import { chainCommands, exitCode, toggleMark } from 'prosemirror-commands';
 import { redo, undo } from 'prosemirror-history';
 import { liftListItem, sinkListItem, splitListItem } from 'prosemirror-schema-list';
 import { Plugin, type Command } from 'prosemirror-state';
 import type { NodeType, Schema } from 'prosemirror-model';
+
+import { tableKeys } from './tables.js';
 
 /** Backspace at the start of an item's first block takes the item out of its list. */
 const leaveList =
@@ -27,7 +29,7 @@ export function richTextKeys(schema: Schema): Record<string, Command> {
     dispatch?.(state.tr.replaceSelectionWith(hardBreak!.create()).scrollIntoView());
     return true;
   });
-  return {
+  const keys: Record<string, Command> = {
     Enter: chainCommands(splitListItem(listItem!), splitListItem(taskItem!, { checked: false })),
     Backspace: items(leaveList),
     Tab: items(sinkListItem),
@@ -42,6 +44,9 @@ export function richTextKeys(schema: Schema): Record<string, Command> {
     'Mod-y': redo,
     'Shift-Mod-z': redo,
   };
+  // In a table a key is the table's first: a list around it has the same ones.
+  for (const [key, command] of Object.entries(tableKeys)) keys[key] = keys[key] ? chainCommands(command, keys[key]) : command;
+  return keys;
 }
 
 /** A click on a task's box checks it, and one on a toggle's button opens or closes it. */

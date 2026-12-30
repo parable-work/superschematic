@@ -244,9 +244,9 @@ function standardNodes(rules: BlockRules): Record<string, NodeSpec> {
 /**
  * A table, whose columns are nodes as its rows are. No column, row or cell is
  * selected by itself, so none can be deleted out of the grid, and a cursor
- * stands only in the text of a cell. That a cell is a header, and the side
- * its text stands at, are the table's and the column's to say: look.ts
- * writes them on the cells.
+ * stands only in the text of a cell. The table says which cells are headers,
+ * and a column the side its text stands at: table-plugin.ts writes both on
+ * the cells.
  */
 function tableNodes(attrs: (type: string) => AttrRules): Record<string, NodeSpec> {
   const part = (type: string, spec: NodeSpec): NodeSpec => ({ selectable: false, ...spec, attrs: { id: idAttribute, ...attributes(attrs(type)) } });

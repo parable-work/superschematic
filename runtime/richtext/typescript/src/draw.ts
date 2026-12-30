@@ -8,6 +8,7 @@ import { Fragment, Slice, type Node as ProseNode } from 'prosemirror-model';
 import { NodeSelection, Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { AddMarkStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
 
+import { CellSelection } from './cells.js';
 import { diffText, longestIncreasing, mapPosition } from './diff.js';
 import { columnCount, isFull, isTable } from './grid.js';
 import { ATOM } from './spec.js';
@@ -21,6 +22,11 @@ export interface Ids {
 }
 
 const CARRIED: Ids = { of: node => (typeof node.attrs['id'] === 'string' ? node.attrs['id'] : undefined), hold: false };
+
+/** Makes a block at a position another with the same id, by the steps that come from one to the other. */
+export function redraw(tr: Transaction, pos: number, old: ProseNode, next: ProseNode): void {
+  new Drawing(tr, CARRIED).blocks(old, next, pos + 1);
+}
 
 /**
  * A transaction that shows `next` in the editor, or undefined when it shows
@@ -258,6 +264,11 @@ function keepSelection(state: EditorState, tr: Transaction): void {
     if (!tr.mapping.mapResult(selection.from).deletedAfter || typeof id !== 'string') return;
     const pos = findBlock(tr.doc, id);
     if (pos !== undefined && NodeSelection.isSelectable(tr.doc.nodeAt(pos)!)) tr.setSelection(NodeSelection.create(tr.doc, pos));
+    return;
+  }
+  if (selection instanceof CellSelection) {
+    // The rows of the table may have moved under it.
+    tr.setSelection(CellSelection.create(tr.doc, keepPosition(state, tr, selection.anchor, -1), keepPosition(state, tr, selection.head, -1)));
     return;
   }
   if (!(selection instanceof TextSelection)) return;

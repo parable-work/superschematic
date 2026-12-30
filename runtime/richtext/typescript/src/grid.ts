@@ -25,7 +25,11 @@ export interface CellAt {
   readonly column: number;
 }
 
-export const isTable = (node: ProseNode | null | undefined): node is ProseNode => node?.type.name === 'table';
+export function isTable(node: ProseNode): boolean;
+export function isTable(node: ProseNode | null | undefined): node is ProseNode;
+export function isTable(node: ProseNode | null | undefined): boolean {
+  return node?.type.name === 'table';
+}
 
 /** How many columns a table has. */
 export function columnCount(table: ProseNode): number {

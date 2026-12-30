@@ -21,6 +21,7 @@ import { shortcutPlugin } from './shortcuts.js';
 import { pastePlugin } from './paste.js';
 import { richTextSchema } from './schema.js';
 import { BlockRules, EXPANDING_MARKS, type RichTextDocument, type RichTextSpec } from './spec.js';
+import { tablePlugin } from './table-plugin.js';
 import { BlockTree, type TreeBlock } from './tree.js';
 import { Writer } from './write.js';
 
@@ -115,6 +116,7 @@ export class RichTextBinding {
     return [
       this.syncPlugin(),
       this.cursors.plugin(tr => tr.getMeta(richTextKey) === DRAW),
+      tablePlugin(tr => tr.getMeta(richTextKey) === DRAW),
       pastePlugin(() => this.rules),
       clickPlugin(),
       ...(options.shortcuts === false ? [] : [shortcutPlugin()]),
