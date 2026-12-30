@@ -864,7 +864,8 @@ export function showValue(shape: Shape, value: unknown, record?: { readonly [nam
 
 /**
  * The lines of a rich text document's plain text (#1348): the text of each
- * text block, an image's alt and a file's name, empty ones left out.
+ * text block and of each cell of a table, an image's alt and a file's name,
+ * empty ones left out.
  */
 function documentText(node: unknown): string[] {
   if (typeof node !== 'object' || node === null) {
@@ -882,6 +883,7 @@ function documentText(node: unknown): string[] {
     case 'paragraph':
     case 'heading':
     case 'codeBlock':
+    case 'tableCell':
       return [children.flatMap(documentText).join('')].filter(line => line !== '');
     case 'image':
     case 'file': {

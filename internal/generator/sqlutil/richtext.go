@@ -20,7 +20,7 @@ import (
 // what a node may be, with no path that must exist.
 
 // richTextBlocks are the nodes that give a document's text a line each.
-var richTextBlocks = []string{"paragraph", "heading", "codeBlock", "image", "file"}
+var richTextBlocks = []string{"paragraph", "heading", "codeBlock", "tableCell", "image", "file"}
 
 // PostgresRichTextText is the plain text of the document in column, a
 // JSONB column a statement names with its table: the text of each block in

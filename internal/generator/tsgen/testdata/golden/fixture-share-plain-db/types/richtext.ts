@@ -147,6 +147,45 @@ export interface RichTextFile {
   attrs: RichTextBlockId & { attachment: string; name?: string | null };
 }
 
+/** Blocks side by side, each column a list of them. */
+export interface RichTextColumns<Blocks extends RichTextCustomBlocks = {}> {
+  type: 'columns';
+  attrs?: RichTextBlockId | null;
+  content?: RichTextColumn<Blocks>[] | null;
+}
+/** Its width is its share beside the other columns' shares, 1 to 100; an equal one when absent. */
+export interface RichTextColumn<Blocks extends RichTextCustomBlocks = {}> {
+  type: 'column';
+  attrs?: (RichTextBlockId & { width?: number | null }) | null;
+  content?: RichTextBlock<Blocks>[] | null;
+}
+/**
+ * A table: its columns, at most 64, and then its rows, or nothing at all.
+ * headerRow makes the cells of the first row headers, and headerColumn the
+ * first cell of each row; absent is false.
+ */
+export interface RichTextTable {
+  type: 'table';
+  attrs?: (RichTextBlockId & { headerRow?: boolean | null; headerColumn?: boolean | null }) | null;
+  content?: (RichTextTableColumn | RichTextTableRow)[] | null;
+}
+/** A column of a table: how its cells are aligned, and its width in pixels, 1 to 10000. */
+export interface RichTextTableColumn {
+  type: 'tableColumn';
+  attrs?: (RichTextBlockId & { align?: 'left' | 'center' | 'right' | null; width?: number | null }) | null;
+}
+/** A row of a table: a cell for each of the table's columns, in their order. */
+export interface RichTextTableRow {
+  type: 'tableRow';
+  attrs?: RichTextBlockId | null;
+  content?: RichTextTableCell[] | null;
+}
+export interface RichTextTableCell {
+  type: 'tableCell';
+  attrs?: RichTextBlockId | null;
+  content?: RichTextInline[] | null;
+}
+
 /** One of the project's own blocks: its class's name, and its fields. */
 export type RichTextCustomBlock<Blocks extends RichTextCustomBlocks> = {
   [Name in keyof Blocks & string]: {
@@ -169,6 +208,8 @@ export type RichTextBlock<Blocks extends RichTextCustomBlocks = {}> =
   | RichTextHorizontalRule
   | RichTextImage
   | RichTextFile
+  | RichTextColumns<Blocks>
+  | RichTextTable
   | RichTextCustomBlock<Blocks>;
 
 /** Any node of a document below its root. */
@@ -176,6 +217,10 @@ export type RichTextNode<Blocks extends RichTextCustomBlocks = {}> =
   | RichTextBlock<Blocks>
   | RichTextListItem<Blocks>
   | RichTextTaskItem<Blocks>
+  | RichTextColumn<Blocks>
+  | RichTextTableColumn
+  | RichTextTableRow
+  | RichTextTableCell
   | RichTextInline;
 
 /**
@@ -205,6 +250,7 @@ export type RichTextProblemCode =
   | 'duplicate_mark'
   | 'duplicate_id'
   | 'bad_url'
+  | 'bad_table'
   | 'empty_text'
   | 'too_deep'
   | 'too_large';
@@ -239,15 +285,19 @@ export interface RichTextRef {
   key: string;
 }
 
-/** The deepest a block may be, and the most nodes a document may have. */
+/** The deepest a block may be, the most nodes a document may have, and the most columns a table. */
 export const RICH_TEXT_MAX_DEPTH = 32;
 export const RICH_TEXT_MAX_NODES = 20000;
+export const RICH_TEXT_MAX_COLUMNS = 64;
 
 type Json = Record<string, unknown>;
 type Rule = (value: unknown) => RichTextProblemCode | null;
 type Attrs = Record<string, { required?: boolean; rule: Rule }>;
-type Content = 'none' | 'inline' | 'code' | 'blocks' | 'listItem' | 'taskItem';
+/** What a node holds: a table its columns and then its rows, and the last four the block of that name. */
+type Content = 'none' | 'inline' | 'code' | 'blocks' | 'table' | 'listItem' | 'taskItem' | 'column' | 'tableCell';
 type NodeRule = { content: Content; attrs: Attrs };
+/** A table as its children are read: its columns, null for one refused itself, and whether a row was read. */
+type TableShape = { columns: number | null; rows: boolean };
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const codePoints = (text: string): number => {
@@ -261,6 +311,10 @@ const string =
   (least: number, most: number): Rule =>
   (value) =>
     typeof value === 'string' && codePoints(value) >= least && codePoints(value) <= most && storable(value) ? null : 'bad_attr';
+const oneOf =
+  (...texts: string[]): Rule =>
+  (value) =>
+    typeof value === 'string' && texts.includes(value) ? null : 'bad_attr';
 const boolean: Rule = (value) => (typeof value === 'boolean' ? null : 'bad_attr');
 const integer =
   (least: number, most: number): Rule =>
@@ -329,7 +383,15 @@ const BLOCKS: Record<string, NodeRule> = {
     content: 'none',
     attrs: { attachment: { required: true, rule: string(1, 255) }, name: { rule: string(0, 255) } },
   },
+  columns: { content: 'column', attrs: {} },
+  column: { content: 'blocks', attrs: { width: { rule: integer(1, 100) } } },
+  table: { content: 'table', attrs: { headerRow: { rule: boolean }, headerColumn: { rule: boolean } } },
+  tableColumn: { content: 'none', attrs: { align: { rule: oneOf('left', 'center', 'right') }, width: { rule: integer(1, 10000) } } },
+  tableRow: { content: 'tableCell', attrs: {} },
+  tableCell: { content: 'inline', attrs: {} },
 };
+/** The blocks that stand only in a parent of their own. */
+const PARTS: readonly string[] = ['listItem', 'taskItem', 'column', 'tableColumn', 'tableRow', 'tableCell'];
 const INLINES: Record<string, NodeRule> = {
   text: { content: 'none', attrs: {} },
   hardBreak: { content: 'none', attrs: {} },
@@ -493,16 +555,29 @@ class Checker {
     });
   }
 
-  content(value: unknown, path: string, holds: Content, depth: number): void {
+  /** A table is empty, or has columns, no more than it may, and rows (#1348). */
+  table(content: unknown, path: string): TableShape {
+    const children = Array.isArray(content) ? content : [];
+    const count = (type: string): number => children.filter((child) => isObject(child) && child.type === type).length;
+    const columns = count('tableColumn');
+    if (children.length > 0 && (columns === 0 || columns > RICH_TEXT_MAX_COLUMNS || count('tableRow') === 0)) {
+      this.report(path, 'bad_table');
+      return { columns: null, rows: false };
+    }
+    return { columns, rows: false };
+  }
+
+  /** The children of a node, table its shape when it is a table. */
+  content(value: unknown, path: string, holds: Content, depth: number, table: TableShape | null = null): void {
     if (value === null || value === undefined) return;
     if (!Array.isArray(value)) {
       this.report(path, 'not_a_document');
       return;
     }
-    value.forEach((node, i) => this.node(node, `${path}/${i}`, holds, depth));
+    value.forEach((node, i) => this.node(node, `${path}/${i}`, holds, depth, table));
   }
 
-  node(node: unknown, path: string, holds: Content, depth: number): void {
+  node(node: unknown, path: string, holds: Content, depth: number, table: TableShape | null): void {
     this.nodes += 1;
     if (this.nodes > RICH_TEXT_MAX_NODES) {
       this.report(path, 'too_large');
@@ -524,19 +599,26 @@ class Checker {
       this.report(path, 'too_deep');
       return;
     }
-    const item = type === 'listItem' || type === 'taskItem';
     const allowed =
       holds === 'blocks'
-        ? block && !item
+        ? block && !PARTS.includes(type)
         : holds === 'inline'
           ? !block
           : holds === 'code'
             ? type === 'text'
-            : holds !== 'none' && type === holds;
+            : holds === 'table'
+              ? type === 'tableRow' || (type === 'tableColumn' && !table?.rows)
+              : holds !== 'none' && type === holds;
     if (!allowed) this.report(path, 'wrong_place');
     // What a node that holds nothing holds is not read further, so nesting
     // that no rule about depth counts goes no deeper than one.
     if (holds === 'none') return;
+    if (table !== null && type === 'tableRow') {
+      table.rows = true;
+      const cells = Array.isArray(node.content) ? node.content.length : 0;
+      if (table.columns !== null && cells !== table.columns) this.report(path, 'bad_table');
+    }
+    const shape = type === 'table' ? this.table(node.content, path) : null;
     const text = type === 'text';
     this.members(node, path, text ? ['type', 'attrs', 'content', 'marks', 'text'] : ['type', 'attrs', 'content', 'marks']);
     if (text) {
@@ -545,7 +627,7 @@ class Checker {
     }
     this.attrs(node.attrs, `${path}/attrs`, rule.attrs, block, type);
     this.marks(node.marks, `${path}/marks`, block ? 'none' : holds === 'code' ? 'code' : 'inline');
-    this.content(node.content, `${path}/content`, rule.content, block ? depth + 1 : depth);
+    this.content(node.content, `${path}/content`, rule.content, block ? depth + 1 : depth, shape);
   }
 }
 
@@ -584,16 +666,20 @@ function* walk(node: unknown): Generator<Json> {
   if (Array.isArray(node.content)) for (const child of node.content) yield* walk(child);
 }
 
+/** The nodes that hold inline content, each a line of the plain text. */
+const TEXT_BLOCKS: readonly unknown[] = ['paragraph', 'heading', 'codeBlock', 'tableCell'];
+
 /**
- * A document's plain text: the text of each text block, an image's alt and
- * a file's name, a line each, empty ones left out.
+ * A document's plain text: the text of each text block and of each cell of
+ * a table, an image's alt and a file's name, a line each, empty ones left
+ * out.
  */
 export function richTextPlainText(value: unknown): string {
   const lines: string[] = [];
   for (const node of walk(value)) {
     const attrs = isObject(node.attrs) ? node.attrs : {};
     let line: unknown = '';
-    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'codeBlock') {
+    if (TEXT_BLOCKS.includes(node.type)) {
       line = (Array.isArray(node.content) ? node.content : [])
         .filter(isObject)
         .map((child) => (child.type === 'hardBreak' ? '\n' : child.type === 'text' && typeof child.text === 'string' ? child.text : ''))

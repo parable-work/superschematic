@@ -43,9 +43,17 @@ test('a document shows as its plain text', () => {
       { type: 'heading', content: [{ type: 'text', text: 'One' }, { type: 'hardBreak' }, { type: 'text', text: 'two' }] },
       { type: 'InvoiceCard', attrs: { invoice: 'i1' } },
       { type: 'Panel', attrs: { tone: 'info' }, content: [{ type: 'paragraph' }, { type: 'image', attrs: { src: '/a', alt: 'A cat' } }] },
+      {
+        type: 'table',
+        content: [
+          { type: 'tableColumn' },
+          { type: 'tableColumn' },
+          { type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'text', text: 'Green ' }, { type: 'text', text: 'tea' }] }, { type: 'tableCell' }] },
+        ],
+      },
     ],
   };
-  expect(showValue(field!.shape, body)).toBe('One\ntwo\nA cat');
+  expect(showValue(field!.shape, body)).toBe('One\ntwo\nA cat\nGreen tea');
   expect(showValue(field!.shape, null)).toBe('');
 });
 `

@@ -18773,7 +18773,7 @@ pub const POSTGRES: &str = r#"{
         "uuid": true,
         "title": "title",
         "body": [
-          "(SELECT string_agg(line.t, E'\\n' ORDER BY line.n) FROM (SELECT block.n, CASE block.v->>'type' WHEN 'image' THEN block.v->'attrs'->>'alt' WHEN 'file' THEN block.v->'attrs'->>'name' ELSE (SELECT string_agg(CASE run.v->>'type' WHEN 'text' THEN run.v->>'text' WHEN 'hardBreak' THEN E'\\n' END, '' ORDER BY run.n) FROM jsonb_path_query(block.v, '$.content[*]') WITH ORDINALITY AS run(v, n)) END AS t FROM jsonb_path_query(page.body, 'strict $.** ? (@.type == \"paragraph\" || @.type == \"heading\" || @.type == \"codeBlock\" || @.type == \"image\" || @.type == \"file\")') WITH ORDINALITY AS block(v, n)) AS line WHERE line.t <> '')"
+          "(SELECT string_agg(line.t, E'\\n' ORDER BY line.n) FROM (SELECT block.n, CASE block.v->>'type' WHEN 'image' THEN block.v->'attrs'->>'alt' WHEN 'file' THEN block.v->'attrs'->>'name' ELSE (SELECT string_agg(CASE run.v->>'type' WHEN 'text' THEN run.v->>'text' WHEN 'hardBreak' THEN E'\\n' END, '' ORDER BY run.n) FROM jsonb_path_query(block.v, '$.content[*]') WITH ORDINALITY AS run(v, n)) END AS t FROM jsonb_path_query(page.body, 'strict $.** ? (@.type == \"paragraph\" || @.type == \"heading\" || @.type == \"codeBlock\" || @.type == \"tableCell\" || @.type == \"image\" || @.type == \"file\")') WITH ORDINALITY AS block(v, n)) AS line WHERE line.t <> '')"
         ],
         "deletedAt": "deleted_at",
         "audience": {
@@ -24020,7 +24020,7 @@ pub const SQLITE: &str = r#"{
         "uuid": true,
         "title": "title",
         "body": [
-          "(SELECT group_concat(line.t, char(10)) FROM (SELECT CASE block.k WHEN 'image' THEN json_extract(block.v, '$.attrs.alt') WHEN 'file' THEN json_extract(block.v, '$.attrs.name') ELSE (SELECT group_concat(part.t, '') FROM (SELECT CASE WHEN run.type = 'object' THEN CASE json_extract(run.value, '$.type') WHEN 'text' THEN json_extract(run.value, '$.text') WHEN 'hardBreak' THEN char(10) END END AS t FROM json_each(block.v, '$.content') AS run ORDER BY run.id) AS part) END AS t FROM (SELECT node.id AS n, node.value AS v, CASE WHEN node.type = 'object' THEN json_extract(node.value, '$.type') END AS k FROM json_tree(CASE WHEN json_valid(page.body) THEN page.body END) AS node) AS block WHERE block.k IN ('paragraph', 'heading', 'codeBlock', 'image', 'file') ORDER BY block.n) AS line WHERE line.t <> '')"
+          "(SELECT group_concat(line.t, char(10)) FROM (SELECT CASE block.k WHEN 'image' THEN json_extract(block.v, '$.attrs.alt') WHEN 'file' THEN json_extract(block.v, '$.attrs.name') ELSE (SELECT group_concat(part.t, '') FROM (SELECT CASE WHEN run.type = 'object' THEN CASE json_extract(run.value, '$.type') WHEN 'text' THEN json_extract(run.value, '$.text') WHEN 'hardBreak' THEN char(10) END END AS t FROM json_each(block.v, '$.content') AS run ORDER BY run.id) AS part) END AS t FROM (SELECT node.id AS n, node.value AS v, CASE WHEN node.type = 'object' THEN json_extract(node.value, '$.type') END AS k FROM json_tree(CASE WHEN json_valid(page.body) THEN page.body END) AS node) AS block WHERE block.k IN ('paragraph', 'heading', 'codeBlock', 'tableCell', 'image', 'file') ORDER BY block.n) AS line WHERE line.t <> '')"
         ],
         "deletedAt": "deleted_at",
         "audience": {
