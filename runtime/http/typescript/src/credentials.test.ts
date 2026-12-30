@@ -37,7 +37,7 @@ describe('googleIdTokenSource', () => {
     expect(token).toBe(unsignedToken({ exp: NOW + 3600 }));
     expect(server.calls).toEqual([
       {
-        url: 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fshop-api-abc.a.run.app%2F%3Fx%3D1',
+        url: 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fshop-api-abc.a.run.app%2F%3Fx%3D1&format=full',
         headers: { 'metadata-flavor': 'Google' },
       },
     ]);

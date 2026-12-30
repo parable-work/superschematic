@@ -130,7 +130,7 @@ describe('serviceCredentialFor', () => {
     expect(credential.headers).toEqual(['Service-Authorization', 'X-Serverless-Authorization']);
     expect(await credential.token(false)).toBe('id-token');
     expect(urls).toEqual([
-      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fshop-api-abc-ue.a.run.app',
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fshop-api-abc-ue.a.run.app&format=full',
     ]);
   });
 });

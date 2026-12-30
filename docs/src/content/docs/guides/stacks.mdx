@@ -3933,21 +3933,36 @@ export abstract class Production {}
 | `audience` | the audience of the service credential each call carries: the one the other stack's server accepts |
 
 With an `audience`, the generated client sends the credential on every
-call, with no code of yours. On gcp it is a Google ID token for the calling
-workload's service account, `<workload>@<project>.iam.gserviceaccount.com`,
-which is the `subject` the other stack's `externalCallers` names. Each
-server, job, worker, deriver and app has an account of its own, so name each
-one that calls.
+call, with no code of yours. On gcp and on gke it is a Google ID token for
+the calling workload's service account, whose email is the `subject` the
+other stack's `externalCallers` names:
+
+| Target | The calling workload's service account |
+| --- | --- |
+| `gcp` | `<workload>@<project>.iam.gserviceaccount.com` |
+| `gke` | `<stack>-<workload>@<project>.iam.gserviceaccount.com`, with the part before the `@` cut to 24 characters, or the account the workload's `existingGsaEmail` setting names |
+
+Each server, job, worker, deriver and app has an account of its own, so
+name each one that calls. Workloads on gke that share an
+`existingGsaEmail` are one caller, named once.
 
 Without an `audience`, the calls carry no service credential, which suits
 an API that reads none; an operation that needs one refuses them. The build
 does not look the audience up in the other stack. `stack plan` lists every
 call that leaves the stack, with its audience or with none.
 
-Only gcp makes a credential for another stack's API. On any other target
-an `audience` fails the build as `unrealizable`, so leave it out of a local
-environment. An `audience` on an entry that only sites call fails too,
-since a browser sends no service credential.
+On gke, a workload whose settings list `egressRules` reaches only what they
+name. For these calls they must admit DNS, the other stack's API, and the
+GKE metadata server, which gives the token: `169.254.169.252/32` on port
+988, and on a cluster with Dataplane V2 `169.254.169.254/32` on port 80. The
+metadata server takes a few seconds to answer a new pod, so a call a
+workload makes as it starts can fail; try it again.
+
+Only gcp and gke make a credential for another stack's API. On any other
+target, `kubernetes` and `local` among them, an `audience` fails the build
+as `unrealizable`, so leave it out of a local environment. An `audience` on
+an entry that only sites call fails too, since a browser sends no service
+credential.
 
 ### Key rotation
 

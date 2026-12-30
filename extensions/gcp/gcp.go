@@ -307,7 +307,7 @@ func (e Extension) Register(r *registry.Registry) error {
 		spec.Provider = Provider
 		if spec.Kind.RunsCode() {
 			// Every workload has a service account and the metadata server.
-			spec.ExternalCredential = externalCredential
+			spec.ExternalCredential = ExternalCredential
 		}
 		if err := r.RegisterPlatform(spec); err != nil {
 			return err
