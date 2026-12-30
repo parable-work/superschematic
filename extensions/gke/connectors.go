@@ -188,7 +188,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	attachK8sProvider(v, policy)
 	connResources := []*ir.Resource{k8sProviderResource(v), policy}
 	if v.createNamespace {
-		connResources = append(connResources, namespaceResource(v))
+		connResources = append(connResources, namespaceResource(ctx.Environment))
 	}
 	serves := make([]string, len(from.Services))
 	for i, ref := range from.Services {
