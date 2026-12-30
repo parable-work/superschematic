@@ -167,6 +167,15 @@ func TestHazardClasses(t *testing.T) {
 		{plan: "change-enqueue-on-change-when-no-backfill", op: "replaceFunction", phase: Expand},
 		{plan: "change-enqueue-on-change-when-backfill", op: "replaceFunction", phase: Expand, want: []HazardClass{blockingClass},
 			reason: "backfillOnWhenChange"},
+		// A changed owner or inheritFrom resolves the table's rows under a
+		// lock (D156); the new parent's cascade, and names alone, do not.
+		{plan: "change-audience-owner", op: "replaceFunction", phase: Expand, want: []HazardClass{blockingClass},
+			reason: "every row of product while the new trigger's lock blocks writes to product"},
+		{plan: "change-audience-parent", op: "replaceFunction", subject: "function/order_line_audience", phase: Expand, want: []HazardClass{blockingClass}},
+		{plan: "change-audience-parent", op: "replaceFunction", subject: "function/customer_audience_cascade", phase: Expand},
+		{plan: "remove-audience-parent", op: "replaceFunction", phase: Expand, want: []HazardClass{blockingClass, compat, dataDependent},
+			reason: "SELECT id FROM order_line WHERE audience = 'inherit'"},
+		{plan: "rename-audience-source", op: "replaceFunction", phase: Expand},
 		{plan: "change-enqueue-on-change-same-when-no-backfill", op: "replaceFunction", phase: Expand},
 
 		// A @stateMachine's guard refuses a write (D118): a new one is created

@@ -490,7 +490,7 @@ Each step lists the hazard classes it falls in.
 | `destructive` | deletes data the new version cannot recover | dropping a table, a column or a history table; a narrowing cast that truncates; changing a vector's dimensions, whose stored vectors must be cleared or embedded again; setting a seeded role's permissions, which replaces any an administrator gave it |
 | `blocking` | holds a lock that blocks writes, or reads, for time that grows with the table | a type change that rewrites the table, a column added with a volatile default or as a stored generated column, an index built without `CONCURRENTLY`, seeding a history table, backfilling a queue from a new `@enqueueOnChange` |
 | `compat` | breaks a server built from the previous version, which may still be running | a rename, a retype, a required column without a default, a new unique constraint over columns it writes |
-| `data-dependent` | fails at apply when existing rows violate it, or changes who may read the rows there are | `SET NOT NULL`, a unique constraint, validating a foreign key, a narrowing cast, a required column without a default on a table with rows; turning an `@audience`'s `public` or `links` on or off ([Public rows and share links](#public-rows-and-share-links)) |
+| `data-dependent` | fails at apply when existing rows violate it, or changes who may read the rows there are | `SET NOT NULL`, a unique constraint, validating a foreign key, a narrowing cast, a required column without a default on a table with rows; turning an `@audience`'s `public` or `links` on or off ([Public rows and share links](#public-rows-and-share-links)), or taking its `inheritFrom` off ([Another owner or parent](#another-owner-or-parent)) |
 | `copy-table` | rebuilds the table by copying it, with the tables that reference it | SQLite only: a change its `ALTER TABLE` cannot make |
 | `api-breaking` | drops, renames or retypes a column a deployed reader reads, or changes the columns a projection view publishes | [Readers](#readers) |
 | `history` | changes the shape of rows a history table keeps | retyping a column of a versioned table; changing a version graph member's content columns |
@@ -810,6 +810,45 @@ that a table with rows gains resolves every row's audience in the step
 that creates it (`blocking`: the trigger's lock keeps writes out while it
 runs). A table made `@searchable` with rows in it has no index rows until
 `reindexSearch` builds them.
+
+### Another owner or parent
+
+A row's effective audience is stored, so a new `owner` or `inheritFrom`
+means the rows a table has must be resolved again (D156). The step that
+replaces the `@audience` trigger does so, in `expand`, in one transaction.
+On Postgres that step replaces the trigger's function.
+
+| Change | What it does to existing rows | Hazards |
+| --- | --- | --- |
+| another `owner`, or another `inheritFrom` | Each row is resolved by the new one, with its agents and the lists of its `levels`. The rows that inherit from it follow, down the whole chain. | `blocking` |
+| `inheritFrom` added | The same. A row keeps the `audience` it has, and only the ones made from then on inherit by default. | `blocking` |
+| `inheritFrom` removed | A row whose audience is `inherit` becomes `private`, or `named` on a table with `links`. The reason names the query that shows these rows. | `data-dependent`, `blocking`, `compat`: servers of the previous version can no longer make a row `inherit` |
+
+The new parent's trigger is replaced first, so a write to a parent during
+the deploy also reaches the rows below it.
+
+On Postgres, a renamed column or table resolves nothing, and neither does
+an upgrade of the compiler alone. The planner reads the owner and the parent
+out of the triggers in both models, so it also finds the change against a
+model an older compiler recorded. On SQLite a trigger holds the names of its
+columns, so a rename replaces it and resolves the table's rows.
+
+Plans made before this was fixed replaced the function on Postgres and left
+the rows as they were. If you changed an `owner` or an `inheritFrom` with
+one, resolve the rows once, parents before the tables that inherit from
+them:
+
+```sql
+UPDATE page SET audience = audience;
+```
+
+If you removed an `inheritFrom` with one, first set the audience of the rows
+that still say `inherit`, since the trigger refuses that value. On a table
+with `links`, set it to `named`:
+
+```sql
+UPDATE page SET audience = 'private' WHERE audience = 'inherit';
+```
 
 ### Public rows and share links
 

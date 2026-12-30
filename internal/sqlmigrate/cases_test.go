@@ -846,6 +846,35 @@ var planCases = []planCase{
 		before: audienceLines(ir.AudienceLevels),
 		after:  plBuildOpenLines,
 		rows:   audienceRows("each line is edited by whom its product is", "effective_edit"), noSQLite: "open-audience-sqlite"},
+	// The owner of an @audience changes: the plan resolves the table's rows
+	// again, and the cascade the rows that inherit from them (D156).
+	{name: "change-audience-owner",
+		before: ownedLines("id", "product"),
+		after:  ownedLines("buyer", "product"),
+		rows:   ownedLineRows("each line sees what its product's buyer does", "p.buyer", "p.buyer"), noSQLite: "change-audience-owner-sqlite"},
+	// Its inheritFrom changes to a table that passes its audience on
+	// already: the cascade names the lines before the lines are resolved.
+	{name: "change-audience-parent",
+		before: ownedLines("id", "product"),
+		after:  ownedLines("id", "customer"),
+		rows:   ownedLineRows("each line sees what its customer does", "p.id", "c.id"), noSQLite: "change-audience-parent-sqlite"},
+	// Its inheritFrom goes: a row that inherited is its owner's alone.
+	{name: "remove-audience-parent",
+		before: ownedLines("id", "product"),
+		after:  ownedLines("id", ""),
+		rows:   ownedLineRows("each line is its own alone", "p.id", "l.id"), noSQLite: "remove-audience-parent-sqlite"},
+	// The columns and the table an @audience reads are renamed alone: no
+	// row is resolved again.
+	{name: "rename-audience-source",
+		before: ownedLines("buyer", "product"),
+		after: func(s *ir.Schema) {
+			ownedLines("buyer", "product")(s)
+			fieldNamed(s, "Product", "buyer").Name = "purchaser"
+			typeNamed(s, "Product").Audience.Owner = "purchaser"
+			fieldNamed(s, "OrderLine", "product").Name = "article"
+			typeNamed(s, "OrderLine").Audience.InheritFrom = "article"
+		},
+		renames: []Rename{{From: "product.buyer", To: "product.purchaser"}, {From: "order_line.product_id", To: "order_line.article_id"}}},
 	// Changing fields without changing when does not re-backfill even when
 	// backfillOnWhenChange is true (#667).
 	{name: "change-enqueue-on-change-same-when-no-backfill",
@@ -1562,6 +1591,44 @@ func audienceLines(levels []string) func(*ir.Schema) {
 		typeNamed(s, "Product").Audience = &ir.AudienceDef{Owner: "id", Default: ir.AudiencePrivate, Levels: levels}
 		typeNamed(s, "OrderLine").Audience = &ir.AudienceDef{Owner: "id", InheritFrom: "product", Levels: levels}
 		access.Expand(s)
+	}
+}
+
+// ownedLines gives each order line a product and a customer, one of which,
+// parent, its @audience inherits from, or none when it is empty. A product is
+// its owner's, the field owner; a customer is its own alone, and its orders
+// inherit that.
+func ownedLines(owner, parent string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		productLines(s)
+		addField(s, "Product", &ir.FieldDef{Name: "buyer", TypeRef: ir.TypeRef{Name: "Identity.UUID"}})
+		addField(s, "OrderLine", &ir.FieldDef{Name: "customer", TypeRef: ir.TypeRef{Name: "Customer"}, Relation: &ir.RelationDef{Type: "Customer", OnDelete: "SET NULL"}})
+		typeNamed(s, "Product").Audience = &ir.AudienceDef{Owner: owner, Default: ir.AudiencePrivate}
+		typeNamed(s, "Customer").Audience = &ir.AudienceDef{Owner: "id", Default: ir.AudiencePrivate}
+		typeNamed(s, "Order").Audience = &ir.AudienceDef{Owner: "id", InheritFrom: "customer"}
+		typeNamed(s, "OrderLine").Audience = &ir.AudienceDef{Owner: "id", InheritFrom: parent, Default: ir.AudiencePrivate}
+		if parent != "" {
+			typeNamed(s, "OrderLine").Audience.Default = ir.AudienceInherit
+		}
+		access.Expand(s)
+	}
+}
+
+// ownedLineSeed adds a product of a buyer's to ownedLines, and a line of it
+// for the customer there is, which inherits its audience.
+var ownedLineSeed = []string{
+	`INSERT INTO "product" ("id", "title", "price", "buyer") VALUES ('7a1c2f3e-0b4d-4e5f-8a6b-9c0d1e2f3a4b', 'Second', 1, '8b2d3a4f-1c5e-4f6a-9b7c-0d1e2f3a4b5c')`,
+	`INSERT INTO "order_line" ("id", "sku", "quantity", "product_id", "customer_id", "order_id") VALUES ('9c3e4b5a-2d6f-4a7b-8c8d-1e2f3a4b5c6d', 'second', 1, '7a1c2f3e-0b4d-4e5f-8a6b-9c0d1e2f3a4b', (SELECT "id" FROM "customer"), (SELECT "id" FROM "order"))`,
+}
+
+// ownedLineRows checks on Postgres that the plan resolved each product, p, to
+// the column product, and each line, l, to the column line, of itself, p or
+// its customer, c.
+func ownedLineRows(name, product, line string) extraRows {
+	return extraRows{
+		seed: ownedLineSeed,
+		checks: []seedCheck{{Name: name,
+			SQL: `SELECT count(*) > 0 AND bool_and(p."effective_audience" = ARRAY[` + product + `] AND l."effective_audience" = ARRAY[` + line + `]) FROM "order_line" l JOIN "product" p ON l."product_id" = p."id" JOIN "customer" c ON l."customer_id" = c."id"`}},
 	}
 }
 
