@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::vocab::{self, AttrRule, Holds, Rule, Spec, MAX_DEPTH, MAX_ID, MAX_NODES};
+use crate::vocab::{self, AttrRule, Holds, Rule, Spec, MAX_COLUMNS, MAX_DEPTH, MAX_ID, MAX_NODES};
 
 /// What is wrong at a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -16,6 +16,7 @@ pub enum Code {
     UnknownVersion,
     UnknownType,
     WrongPlace,
+    BadTable,
     UnknownAttr,
     BadAttr,
     UnknownMark,
@@ -35,6 +36,7 @@ impl Code {
             Code::UnknownVersion => "unknown_version",
             Code::UnknownType => "unknown_type",
             Code::WrongPlace => "wrong_place",
+            Code::BadTable => "bad_table",
             Code::UnknownAttr => "unknown_attr",
             Code::BadAttr => "bad_attr",
             Code::UnknownMark => "unknown_mark",
@@ -54,6 +56,9 @@ impl Code {
             Code::UnknownVersion => "is a version of the document this server does not know",
             Code::UnknownType => "is of a type this field does not take",
             Code::WrongPlace => "does not belong where it stands",
+            Code::BadTable => {
+                "makes no table: one has rows and up to 64 columns, and each row a cell for each column"
+            }
             Code::UnknownAttr => "is an attribute its node does not take",
             Code::BadAttr => "is missing, or not a value the attribute takes",
             Code::UnknownMark => "is a mark the text does not take",
@@ -72,6 +77,28 @@ impl Code {
 pub struct Problem {
     pub path: String,
     pub code: Code,
+}
+
+/// Where a node stands: what its parent holds, and, in a table, what of it
+/// came before.
+#[derive(Clone, Copy)]
+struct Place {
+    holds: Holds,
+    /// Whether a row stands before the node: no column comes after one.
+    after_row: bool,
+    /// How many cells a row here has; `None` when its table is none, which is
+    /// the table's problem and not each row's.
+    cells: Option<usize>,
+}
+
+impl From<Holds> for Place {
+    fn from(holds: Holds) -> Self {
+        Place {
+            holds,
+            after_row: false,
+            cells: None,
+        }
+    }
 }
 
 struct Checker<'s> {
@@ -103,6 +130,12 @@ fn pointer(at: &str, name: &str) -> String {
 
 fn type_of(node: &Value) -> Option<&str> {
     node.get("type").and_then(Value::as_str)
+}
+
+// children is a node's content, none when it is no list.
+fn children(node: &Value) -> &[Value] {
+    let content = node.get("content").and_then(Value::as_array);
+    content.map_or(&[], Vec::as_slice)
 }
 
 // named is a node's members that have a value, by name.
@@ -139,7 +172,7 @@ impl Checker<'_> {
             Some(_) => self.add("/attrs", Code::NotADocument),
         }
         self.marks(value, "", Holds::Nothing);
-        self.content(value, "", Holds::Blocks, 1);
+        self.content(value, "", Holds::Blocks.into(), 1);
     }
 
     fn members(&mut self, node: &Map<String, Value>, at: &str, known: &[&str]) {
@@ -152,7 +185,7 @@ impl Checker<'_> {
 
     // content is a node's children. It answers false once the document holds
     // more nodes than it may, past which nothing more is read.
-    fn content(&mut self, parent: &Value, at: &str, place: Holds, depth: usize) -> bool {
+    fn content(&mut self, parent: &Value, at: &str, mut place: Place, depth: usize) -> bool {
         let content = match parent.get("content") {
             None | Some(Value::Null) => return true,
             Some(Value::Array(content)) => content,
@@ -171,11 +204,31 @@ impl Checker<'_> {
             if !self.node(node, &path, place, depth) {
                 return false;
             }
+            place.after_row |= type_of(node) == Some("tableRow");
         }
         true
     }
 
-    fn node(&mut self, node: &Value, at: &str, place: Holds, depth: usize) -> bool {
+    // table is how many cells each row of a table has, `None` for one that is
+    // empty or no table: one has rows and columns, and no more columns than it
+    // may.
+    fn table(&mut self, node: &Value, at: &str) -> Option<usize> {
+        let count = |kind: &str| {
+            let is = |child: &&Value| type_of(child) == Some(kind);
+            children(node).iter().filter(is).count()
+        };
+        if children(node).is_empty() {
+            return None;
+        }
+        let columns = count("tableColumn");
+        let known = (1..=MAX_COLUMNS).contains(&columns) && count("tableRow") > 0;
+        if !known {
+            self.add(at, Code::BadTable);
+        }
+        known.then_some(columns)
+    }
+
+    fn node(&mut self, node: &Value, at: &str, place: Place, depth: usize) -> bool {
         let (Some(kind), Some(members)) = (type_of(node), node.as_object()) else {
             self.add(at, Code::NotADocument);
             return true;
@@ -194,9 +247,11 @@ impl Checker<'_> {
             self.add(at, Code::TooDeep);
             return true;
         }
-        let stands = match place {
-            Holds::Blocks => !inline && !vocab::is_item(kind),
+        let stands = match place.holds {
+            Holds::Blocks => !inline && !vocab::is_item(kind) && !vocab::is_part(kind),
             Holds::Items(item) => kind == item,
+            Holds::Table => kind == "tableRow" || kind == "tableColumn" && !place.after_row,
+            Holds::Cells => kind == "tableCell",
             Holds::Inline => inline,
             Holds::Code => text,
             Holds::Nothing => false,
@@ -206,8 +261,16 @@ impl Checker<'_> {
         }
         // What a node that holds nothing holds is not read, so nesting that
         // no rule about depth counts goes no deeper than one.
-        if place == Holds::Nothing {
+        if place.holds == Holds::Nothing {
             return true;
+        }
+        let mut inside = Place::from(holds);
+        if holds == Holds::Table {
+            inside.cells = self.table(node, at);
+        }
+        let cells = place.cells.filter(|_| kind == "tableRow");
+        if cells.is_some_and(|cells| cells != children(node).len()) {
+            self.add(at, Code::BadTable);
         }
         if text {
             self.members(members, at, &["type", "attrs", "content", "marks", "text"]);
@@ -224,16 +287,16 @@ impl Checker<'_> {
         if inline {
             let rules = vocab::atom_attrs(kind).unwrap_or_default();
             self.few_attrs(node, at, rules);
-            let marks = match place {
+            let marks = match place.holds {
                 Holds::Code => Holds::Code,
                 _ => Holds::Inline,
             };
             self.marks(node, at, marks);
-            return self.content(node, at, Holds::Nothing, depth);
+            return self.content(node, at, Holds::Nothing.into(), depth);
         }
         self.block_attrs(node, kind, at);
         self.marks(node, at, Holds::Nothing);
-        self.content(node, at, holds, depth + 1)
+        self.content(node, at, inside, depth + 1)
     }
 
     fn attrs_of<'v>(&mut self, node: &'v Value, at: &str) -> Option<BTreeMap<&'v str, &'v Value>> {

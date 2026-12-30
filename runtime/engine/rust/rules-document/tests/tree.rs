@@ -157,7 +157,7 @@ fn what_a_reader_leaves_out_a_write_leaves_alone() {
     // A later version's block, its attribute and its mark.
     let node = body.roots()[0];
     let data = body.get_meta(node).expect("the node's data");
-    data.insert("type", "columns").expect("set");
+    data.insert("type", "board").expect("set");
     data.insert("a:gap", 4).expect("set");
     doc.commit();
     let read_now = read(&doc, &spec);
@@ -168,7 +168,7 @@ fn what_a_reader_leaves_out_a_write_leaves_alone() {
     let after = written(&doc, &page(content.clone()), &spec);
     assert_eq!(after["content"], Value::Array(content));
     let kept = data.get("type").and_then(|v| v.into_value().ok());
-    assert_eq!(kept, Some("columns".into()));
+    assert_eq!(kept, Some("board".into()));
     assert!(data.get("a:gap").is_some());
 }
 

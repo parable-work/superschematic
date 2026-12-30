@@ -5,13 +5,15 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use loro::{ExportMode, LoroText, LoroTree, TreeParentId};
+use loro::{ExportMode, LoroText, LoroTree, TreeID, TreeParentId};
 use serde_json::{json, Map, Value};
-use superschematic_rules_document::{check, markdown, tree, Doc, Spec};
+use superschematic_rules_document::model::push_text;
+use superschematic_rules_document::{check, markdown, tree, Block, Body, Doc, Marks, Spec};
 use support::{draft, spec};
 
 fn file(name: &str) -> PathBuf {
@@ -38,11 +40,24 @@ fn kept(name: &str) -> Vec<Value> {
 
 /// Writes nodes as a case states them, whatever they say: `type`, `attrs`,
 /// `text` (words, or runs of `[words, {mark: attrs}]`), `gone`, `data` (keys
-/// of the data map as they are) and `children`.
-fn grow(tree: &LoroTree, parent: TreeParentId, nodes: &Value) {
+/// of the data map as they are) and `children`. A node takes a name with
+/// `as`, and a cell names its column's with `of`.
+fn grow(
+    tree: &LoroTree,
+    parent: TreeParentId,
+    nodes: &Value,
+    names: &mut BTreeMap<String, TreeID>,
+) {
     for node in nodes.as_array().into_iter().flatten() {
         let id = tree.create(parent).expect("a node");
         let data = tree.get_meta(id).expect("its data");
+        if let Some(name) = node["as"].as_str() {
+            names.insert(name.to_owned(), id);
+        }
+        if let Some(column) = node["of"].as_str() {
+            data.insert("column", names[column].to_string())
+                .expect("set");
+        }
         if let Some(kind) = node.get("type") {
             data.insert("type", tree::to_loro(kind)).expect("set");
         }
@@ -78,8 +93,380 @@ fn grow(tree: &LoroTree, parent: TreeParentId, nodes: &Value) {
         if node["gone"] == true {
             data.insert("gone", true).expect("set");
         }
-        grow(tree, TreeParentId::Node(id), &node["children"]);
+        grow(tree, TreeParentId::Node(id), &node["children"], names);
     }
+}
+
+// A column by its name, and a cell of it.
+fn column(name: &str) -> Value {
+    json!({ "type": "tableColumn", "as": name })
+}
+
+fn cell(column: &str, words: &str) -> Value {
+    json!({ "type": "tableCell", "of": column, "text": words })
+}
+
+fn row(cells: &[Value]) -> Value {
+    json!({ "type": "tableRow", "children": cells })
+}
+
+fn table(parts: &[Value]) -> Value {
+    json!({ "type": "table", "children": parts })
+}
+
+// with is a node with some members more.
+fn with(mut node: Value, more: Value) -> Value {
+    for (name, value) in more.as_object().into_iter().flatten() {
+        node[name] = value.clone();
+    }
+    node
+}
+
+fn gone(node: Value) -> Value {
+    with(node, json!({ "gone": true }))
+}
+
+fn holding(node: Value, children: &[Value]) -> Value {
+    with(node, json!({ "children": children }))
+}
+
+/// Tables and columns, a case for each rule their reader has.
+fn grids() -> Vec<(&'static str, Value)> {
+    let para = |words: &str| json!({ "type": "paragraph", "text": words });
+    let atom = |value: Value| json!(["\u{fffc}", { "atom": value }]);
+    // Under so many quotes that left, which show what they hold in their place.
+    let under = |deep: usize, inside: Value| {
+        (0..deep).fold(
+            inside,
+            |held, _| json!({ "type": "blockquote", "gone": true, "children": [held] }),
+        )
+    };
+    let (a, b) = (column("a"), column("b"));
+    let small = table(&[a.clone(), row(&[cell("a", "x")])]);
+    let many: Vec<Value> = (0..67).map(|n| column(&format!("c{n}"))).collect();
+    let across: Vec<Value> = (0..67)
+        .map(|n| cell(&format!("c{n}"), &format!("{n}")))
+        .collect();
+    let left = |mut parts: Vec<Value>, at: usize| {
+        parts[at] = gone(parts[at].clone());
+        parts
+    };
+    vec![
+        (
+            "a table, its columns and its header",
+            json!([
+                { "type": "table", "attrs": { "headerRow": true, "headerColumn": false }, "children": [
+                    { "type": "tableColumn", "as": "a", "attrs": { "align": "left", "width": 120 } },
+                    { "type": "tableColumn", "as": "b", "attrs": { "align": "right" } },
+                    row(&[cell("a", "Item"), cell("b", "Price")]),
+                    row(&[cell("a", "Tea"), cell("b", "3")])
+                ] },
+                para("after")
+            ]),
+        ),
+        (
+            "marks, a mention and a line break in a cell",
+            json!([table(&[
+                a.clone(),
+                row(&[with(
+                    cell("a", ""),
+                    json!({ "text": [
+                ["b", { "bold": {} }], ["c|d", { "code": {}, "comment:t": {} }],
+                atom(json!({ "type": "mention", "attrs": { "table": "Page", "key": "pg_2" } })),
+                atom(json!({ "type": "hardBreak", "attrs": {} })), ["e", {}]
+            ] })
+                )])
+            ])]),
+        ),
+        (
+            "a table with nothing in it",
+            json!([{ "type": "table", "attrs": { "headerRow": true } }]),
+        ),
+        (
+            "an attribute of a table that breaks its rule",
+            json!([{ "type": "table", "attrs": { "headerRow": "yes", "headerColumn": true, "gap": 1 }, "children": [
+                { "type": "tableColumn", "as": "a", "attrs": { "align": "middle", "width": 0 } },
+                { "type": "tableRow", "attrs": { "height": 3 }, "children": [
+                    with(cell("a", "x"), json!({ "attrs": { "align": "left" } }))
+                ] }
+            ] }]),
+        ),
+        (
+            "a cell stands under the column it names, wherever it is in its row",
+            json!([table(&[
+                a.clone(),
+                row(&[cell("a", "1")]),
+                b.clone(),
+                row(&[cell("b", "2b"), cell("a", "2a")])
+            ])]),
+        ),
+        (
+            "a cell nobody made is empty and has no id",
+            json!([table(&[
+                a.clone(),
+                b.clone(),
+                row(&[]),
+                row(&[cell("b", "x")])
+            ])]),
+        ),
+        (
+            "two cells at one place show the words of both under the first's id",
+            json!([table(&[
+                a.clone(),
+                b.clone(),
+                row(&[
+                    cell("a", "one"),
+                    cell("b", "-"),
+                    cell("a", "two"),
+                    cell("a", ""),
+                    cell("a", "three")
+                ]),
+                row(&[cell("a", ""), cell("a", "x"), cell("b", ""), cell("b", "")])
+            ])]),
+        ),
+        (
+            "two cells at one place, the first gone",
+            json!([table(&[
+                a.clone(),
+                b.clone(),
+                row(&[
+                    gone(cell("a", "one")),
+                    cell("a", "two"),
+                    gone(cell("b", "")),
+                    cell("b", "x")
+                ]),
+                row(&[
+                    gone(cell("a", "one")),
+                    gone(cell("a", "two")),
+                    gone(cell("b", ""))
+                ])
+            ])]),
+        ),
+        (
+            "a row that left stays while a cell of it holds words",
+            json!([table(&[
+                a.clone(),
+                b.clone(),
+                gone(row(&[cell("a", ""), gone(cell("b", ""))])),
+                gone(row(&[gone(cell("a", "typed")), gone(cell("b", ""))])),
+                row(&[cell("a", "x"), cell("b", "y")])
+            ])]),
+        ),
+        (
+            "a column that left stays while a cell of it holds words",
+            json!([table(&[
+                gone(a.clone()),
+                with(gone(b.clone()), json!({ "attrs": { "align": "center" } })),
+                column("c"),
+                row(&[
+                    gone(cell("a", "")),
+                    gone(cell("b", "typed")),
+                    cell("c", "x")
+                ]),
+                row(&[gone(cell("a", "")), gone(cell("b", "")), cell("c", "y")])
+            ])]),
+        ),
+        (
+            "a row and a column that both left, with words where they meet",
+            json!([table(&[
+                a.clone(),
+                gone(b.clone()),
+                row(&[cell("a", "x"), gone(cell("b", ""))]),
+                gone(row(&[gone(cell("a", "")), gone(cell("b", "typed"))]))
+            ])]),
+        ),
+        (
+            "what is no text keeps no row",
+            json!([table(&[
+                a.clone(),
+                gone(row(&[with(
+                    cell("a", ""),
+                    json!({ "text": [
+                    ["\0", {}], ["\u{fffc}", {}], atom(json!({ "type": "emoji", "attrs": { "name": "tada" } }))
+                ] })
+                )])),
+                row(&[cell("a", "x")])
+            ])]),
+        ),
+        (
+            "a cell of no column of its table shows after it",
+            json!([
+                small,
+                table(&[
+                    b.clone(),
+                    row(&[
+                        cell("b", "y"),
+                        cell("a", "another's"),
+                        cell("a", ""),
+                        cell_alone("none"),
+                        with(
+                            cell_alone("no such"),
+                            json!({ "data": { "column": "99@9" } })
+                        ),
+                        with(cell_alone("no text"), json!({ "data": { "column": 7 } }))
+                    ]),
+                    gone(row(&[gone(cell("a", "in a row that left"))]))
+                ]),
+                para("after")
+            ]),
+        ),
+        (
+            "blocks under a table, a row, a column and a cell show after it",
+            json!([
+                table(&[
+                    para("under the table"),
+                    holding(
+                        a.clone(),
+                        &[
+                            para("under the column"),
+                            cell("a", "a cell under the column")
+                        ]
+                    ),
+                    holding(
+                        row(&[]),
+                        &[
+                            para("under the row"),
+                            holding(
+                                cell("a", "x"),
+                                &[
+                                    para("under the cell"),
+                                    json!({ "type": "listItem", "children": [para("item")] })
+                                ]
+                            ),
+                            holding(cell("a", ""), &[para("under the second")]),
+                            b.clone(),
+                            row(&[cell("a", "a row under the row")])
+                        ]
+                    ),
+                    gone(holding(
+                        row(&[]),
+                        &[holding(
+                            gone(cell("a", "")),
+                            &[para("under a row that left")]
+                        )]
+                    )),
+                    cell("a", "a cell under the table"),
+                    json!({ "type": "blockquote", "text": "own", "children": [small] }),
+                    gone(para(""))
+                ]),
+                para("after")
+            ]),
+        ),
+        (
+            "the text of a table, a row and a column themselves",
+            json!([with(
+                table(&[
+                    with(a.clone(), json!({ "text": "column" })),
+                    gone(with(b.clone(), json!({ "text": "left column" }))),
+                    with(row(&[cell("a", "x")]), json!({ "text": "row" })),
+                    gone(with(row(&[]), json!({ "text": "left row" })))
+                ]),
+                json!({ "text": "table" })
+            )]),
+        ),
+        (
+            "the parts of a table outside one",
+            json!([
+                cell_alone("a cell"), cell_alone(""), gone(cell_alone("a cell that left")),
+                holding(cell_alone("a cell"), &[para("and under it")]),
+                with(row(&[cell_alone("in a row"), cell_alone(""), para("beside it")]), json!({ "text": "row" })),
+                holding(with(a.clone(), json!({ "text": "column" })), &[para("under a column")]),
+                row(&[]), b.clone(),
+                { "type": "blockquote", "children": [row(&[cell_alone("quoted")])] },
+                { "type": "bulletList", "children": [cell_alone("listed"), row(&[])] }
+            ]),
+        ),
+        (
+            "a table that left with words in it",
+            json!([
+                para("before"),
+                gone(with(
+                    table(&[
+                        gone(a.clone()),
+                        with(b.clone(), json!({ "text": "column" })),
+                        gone(row(&[gone(cell("a", "")), gone(cell("b", "typed"))])),
+                        row(&[cell("a", "added"), cell("b", ""), para("under")]),
+                        para("beside")
+                    ]),
+                    json!({ "text": "table" })
+                )),
+                para("after")
+            ]),
+        ),
+        (
+            "a table with no column that shows",
+            json!([
+                table(&[gone(a.clone()), row(&[cell("a", "")])]),
+                table(&[row(&[cell_alone("x"), cell_alone("")]), row(&[])])
+            ]),
+        ),
+        (
+            "a table with no row that shows",
+            json!([
+                table(&[a.clone(), b.clone()]),
+                table(&[a.clone(), gone(row(&[cell("a", "")]))])
+            ]),
+        ),
+        (
+            "more columns than a table may have",
+            json!([
+                table(
+                    &[
+                        many.clone(),
+                        vec![row(&across), row(&[cell("c1", "y"), cell("c66", "z")])]
+                    ]
+                    .concat()
+                ),
+                table(&[left(many, 2), vec![row(&left_empty(&across, 2))]].concat())
+            ]),
+        ),
+        (
+            "a table as deep as one may show, and one deeper",
+            json!([
+                under(61, small.clone()),
+                under(62, with(small.clone(), json!({ "text": "own" })))
+            ]),
+        ),
+        (
+            "a table in a list, a cell and a quote",
+            json!([
+                { "type": "bulletList", "children": [with(small.clone(), json!({ "text": "own" }))] },
+                { "type": "blockquote", "children": [small] },
+                table(&[a.clone(), row(&[holding(cell("a", "x"), std::slice::from_ref(&small))])])
+            ]),
+        ),
+        (
+            "blocks side by side",
+            json!([{ "type": "columns", "children": [
+                { "type": "column", "attrs": { "width": 30 }, "children": [para("a"), small] },
+                { "type": "column", "children": [para("b")] },
+                { "type": "column", "attrs": { "width": 101 } }
+            ] }]),
+        ),
+        (
+            "a block straight in columns, an item in them, and a column outside",
+            json!([
+                { "type": "columns", "text": "own", "children": [
+                    para("a"), { "type": "column", "children": [para("b")] },
+                    { "type": "listItem", "children": [para("c"), para("d")] },
+                    gone(json!({ "type": "column", "children": [para("e")] })), small
+                ] },
+                { "type": "column", "children": [para("f"), para("g")] },
+                { "type": "bulletList", "children": [{ "type": "column", "children": [para("h")] }] },
+                { "type": "columns" }
+            ]),
+        ),
+    ]
+}
+
+fn cell_alone(words: &str) -> Value {
+    json!({ "type": "tableCell", "text": words })
+}
+
+fn left_empty(cells: &[Value], at: usize) -> Vec<Value> {
+    let mut cells = cells.to_vec();
+    cells[at]["text"] = json!("");
+    cells
 }
 
 fn trees() -> Vec<(&'static str, Value)> {
@@ -338,7 +725,7 @@ fn trees() -> Vec<(&'static str, Value)> {
         (
             "a type this version has none of is a paragraph",
             json!([
-                { "type": "columns", "text": "a", "attrs": { "gap": 4 }, "children": [para("b")] },
+                { "type": "board", "text": "a", "attrs": { "gap": 4 }, "children": [para("b")] },
                 { "type": "video", "attrs": { "src": "/a.mp4" } }
             ]),
         ),
@@ -421,12 +808,119 @@ fn trees() -> Vec<(&'static str, Value)> {
     ]
 }
 
+type Edits = Vec<Box<dyn Fn(&mut Doc)>>;
+
+/// Two people at once, each edit whole: a page, and what each makes of it.
+fn pairs(spec: &Spec) -> Vec<(&'static str, Doc, Edits, Edits)> {
+    let one = |edit: fn(&mut Doc)| -> Edits { vec![Box::new(edit)] };
+    let list = markdown::parse("- one\n- two\n\nend\n", spec);
+    let known = spec.clone();
+    let more = move |page: &mut Doc| {
+        let mut next = markdown::parse("- one, *still*\n- two\n- three\n\nend\n", &known);
+        next.adopt(page, &known);
+        *page = next;
+    };
+    let words = |words: &str| match words {
+        "" => json!({ "type": "tableCell" }),
+        words => json!({ "type": "tableCell", "content": [{ "type": "text", "text": words }] }),
+    };
+    let lines = |lines: &[[&str; 2]]| -> Doc {
+        let rows = lines
+            .iter()
+            .map(|line| json!({ "type": "tableRow", "content": [words(line[0]), words(line[1])] }));
+        let columns = [
+            json!({ "type": "tableColumn" }),
+            json!({ "type": "tableColumn" }),
+        ];
+        let parts: Vec<Value> = columns.into_iter().chain(rows).collect();
+        let table = json!({ "type": "table", "attrs": { "headerRow": true }, "content": parts });
+        Doc::of_json(&json!({ "type": "doc", "content": [table] }), spec)
+    };
+    let small = lines(&[["a", "b"], ["c", ""]]);
+    vec![
+        (
+            "a list one person deleted while another wrote in it",
+            list,
+            one(|page| drop(page.blocks.remove(0))),
+            vec![Box::new(more)],
+        ),
+        (
+            "a row one person deleted while another wrote in it",
+            small.clone(),
+            one(|page| drop(parts(page).remove(3))),
+            one(|page| type_in(&mut parts(page)[3], 1, "typed")),
+        ),
+        (
+            "a column one person deleted while another wrote in it",
+            small.clone(),
+            one(|page| {
+                for part in &mut parts(page)[2..] {
+                    cells(part).remove(1);
+                }
+                parts(page).remove(1);
+            }),
+            one(|page| type_in(&mut parts(page)[3], 1, "typed")),
+        ),
+        (
+            "a row and a column added at once",
+            small.clone(),
+            one(|page| {
+                let mut row = parts(page)[3].clone();
+                row.id = None;
+                for cell in cells(&mut row) {
+                    *cell = Block::new("tableCell", Body::Text(Vec::new()));
+                }
+                type_in(&mut row, 0, "row");
+                parts(page).insert(3, row);
+            }),
+            one(|page| {
+                for part in &mut parts(page)[2..] {
+                    cells(part).push(Block::new("tableCell", Body::Text(Vec::new())));
+                    type_in(part, 2, "column");
+                }
+                parts(page).insert(2, Block::new("tableColumn", Body::Nothing));
+            }),
+        ),
+        (
+            "a table one person deleted while another added a row to it",
+            small,
+            one(|page| page.blocks.clear()),
+            one(|page| {
+                let mut row = Block::new("tableRow", Body::Blocks(Vec::new()));
+                for _ in 0..2 {
+                    cells(&mut row).push(Block::new("tableCell", Body::Text(Vec::new())));
+                }
+                type_in(&mut row, 1, "added");
+                parts(page).push(row);
+            }),
+        ),
+    ]
+}
+
+fn cells(row: &mut Block) -> &mut Vec<Block> {
+    match &mut row.body {
+        Body::Blocks(cells) => cells,
+        other => panic!("no row: {other:?}"),
+    }
+}
+
+// The columns and the rows of the page's first table.
+fn parts(page: &mut Doc) -> &mut Vec<Block> {
+    cells(&mut page.blocks[0])
+}
+
+fn type_in(row: &mut Block, at: usize, words: &str) {
+    if let Body::Text(runs) = &mut cells(row)[at].body {
+        push_text(runs, words, &Marks::new());
+    }
+}
+
 #[test]
 fn every_tree_reads_as_the_file_says() {
     let spec = Spec::standard(support::holds);
     let field = "body";
     let mut made = Vec::new();
-    for (name, nodes) in trees() {
+    for (name, nodes) in trees().into_iter().chain(grids()) {
         let doc = draft(7);
         // A mark of a later version is one its own browser knows.
         doc.config_default_text_style(Some(loro::StyleConfig {
@@ -434,7 +928,7 @@ fn every_tree_reads_as_the_file_says() {
         }));
         let tree = doc.get_tree(field);
         tree.enable_fractional_index(0);
-        grow(&tree, TreeParentId::Root, &nodes);
+        grow(&tree, TreeParentId::Root, &nodes, &mut BTreeMap::new());
         doc.commit();
         let read = tree::read(&tree, &spec).to_json();
         let snapshot = doc.export(ExportMode::Snapshot).expect("a snapshot");
@@ -442,34 +936,31 @@ fn every_tree_reads_as_the_file_says() {
             "name": name, "field": field, "snapshot": BASE64.encode(snapshot), "doc": read
         }));
     }
-    // Two people at once, each edit whole: a list one took apart while the
-    // other wrote in it.
-    let ann = draft(11);
-    let mut page = markdown::parse("- one\n- two\n\nend\n", &spec);
-    tree::write(&ann.get_tree(field), &page, &spec).expect("written");
-    ann.commit();
-    let bob = draft(12);
-    bob.import(&ann.export(ExportMode::Snapshot).expect("a snapshot"))
-        .expect("loaded");
-    page = tree::read(&ann.get_tree(field), &spec);
-    page.blocks.remove(0);
-    tree::write(&ann.get_tree(field), &page, &spec).expect("written");
-    ann.commit();
-    let mut other = tree::read(&bob.get_tree(field), &spec);
-    let more = markdown::parse("- one, *still*\n- two\n- three\n\nend\n", &spec);
-    let mut next = more;
-    next.adopt(&other, &spec);
-    other = next;
-    tree::write(&bob.get_tree(field), &other, &spec).expect("written");
-    bob.commit();
-    ann.import(&bob.export(ExportMode::all_updates()).expect("the edits"))
-        .expect("merged");
-    made.push(json!({
-        "name": "a list one person deleted while another wrote in it",
-        "field": field,
-        "snapshot": BASE64.encode(ann.export(ExportMode::Snapshot).expect("a snapshot")),
-        "doc": tree::read(&ann.get_tree(field), &spec).to_json()
-    }));
+    for (name, base, ann, bob) in pairs(&spec) {
+        let (one, two) = (draft(11), draft(12));
+        let tree = one.get_tree(field);
+        tree::write(&tree, &base, &spec).expect("written");
+        one.commit();
+        two.import(&one.export(ExportMode::Snapshot).expect("a snapshot"))
+            .expect("loaded");
+        for (doc, edits) in [(&one, ann), (&two, bob)] {
+            for edit in edits {
+                let tree = doc.get_tree(field);
+                let mut page = tree::read(&tree, &spec);
+                edit(&mut page);
+                tree::write(&tree, &page, &spec).expect("written");
+                doc.commit();
+            }
+        }
+        one.import(&two.export(ExportMode::all_updates()).expect("the edits"))
+            .expect("merged");
+        made.push(json!({
+            "name": name,
+            "field": field,
+            "snapshot": BASE64.encode(one.export(ExportMode::Snapshot).expect("a snapshot")),
+            "doc": tree::read(&tree, &spec).to_json()
+        }));
+    }
     assert!(made.len() >= 30);
     if updating() {
         keep("tree.json", &made);
@@ -498,12 +989,9 @@ fn every_tree_reads_as_the_file_says() {
         assert_eq!(read.to_json(), case["doc"], "{}", case["name"]);
         // What is read is a document, but for an image whose address was
         // left out, and written back it is no edit.
-        let bad: Vec<String> = check(&case["doc"], &spec)
-            .into_iter()
-            .map(|one| one.path)
-            .collect();
+        let bad = check(&case["doc"], &spec);
         assert!(
-            bad.iter().all(|path| path.ends_with("/attrs/src")),
+            bad.iter().all(|one| one.path.ends_with("/attrs/src")),
             "{}: {bad:?}",
             case["name"]
         );
@@ -572,6 +1060,31 @@ fn texts() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
             "<mention table=\"Page\" key=\"pg_1\" /> <row-link table=\"Page\" key=\"pg_2\">a **b**</row-link> <comment thread=\"t1\">c</comment>\n", None),
         ("two comments that cross",
             "<comment thread=\"1\">a<comment thread=\"2\">b</comment></comment><comment thread=\"2\">c</comment>\n", None),
+        ("a table", "| Item | Price |  |\n| --- | ---: | :---: |\n| Tea | 3 | **x** |\n|  |  |  |\n", None),
+        ("a pipe, a line break and a mention in a cell",
+            "| a \\| b | `c\\|d` |\n| --- | --- |\n| e<br>f | <mention table=\"Page\" key=\"pg\\|1\" /> &#32; |\n",
+            None),
+        ("a table as people write one",
+            "a:\na|b\n| c | d |\n|:-|-|\ne\nf|g|h\n\ni",
+            Some("a: a|b\n\n| c | d |\n| :--- | --- |\n| e |  |\n| f | g |\n\ni\n")),
+        ("a table that says more than its lines can",
+            "<table headerRow={false} headerColumn={true} widths={[120,null]}>\n| a | b |\n| --- | --- |\n| c | d |\n</table>\n",
+            None),
+        ("a table with nothing in it",
+            "<table>\n</table>\n\n<table headerRow={false}>\n</table>\n", None),
+        ("a table's tag with more in it than a table",
+            "<table widths=\"wide\" border={1}>\na\n\n| b |\n| - |\n\n- c\n</table>\n",
+            Some("| b |\n| --- |\n\na\n\n- c\n")),
+        ("a table in an item and in a quote",
+            "- | a |\n  | --- |\n  | b |\n\n> | c |\n> | --- |\n", None),
+        ("words that look like a table",
+            "a | b\\\n\\--- | ---\n\n| c |\n\n\\- | -\n\n- a | b\n\n  - | -\n", None),
+        ("columns",
+            "<columns>\n<column width={30}>\n# a\n</column>\n\n<column>\n- b\n\n| c |\n| --- |\n</column>\n</columns>\n\n<columns>\n</columns>\n",
+            None),
+        ("a block straight in columns, and columns in none",
+            "<columns>\na\n\n- b\n</columns>\n\n<column>c</column><column>d</column>\n",
+            Some("<columns>\n<column>\na\n</column>\n\n<column>\n- b\n</column>\n</columns>\n\n<columns>\n<column>\nc\n</column>\n\n<column>\nd\n</column>\n</columns>\n")),
         ("tags that are no tags of this form",
             "<div class=\"a\">b</div> <u>c <script>d</script>\n",
             Some("\\<div class=\"a\">b\\</div> \\<u>c \\<script>d\\</script>\n")),
@@ -600,6 +1113,11 @@ fn every_text_form_reads_and_writes_as_the_file_says() {
     made.push(json!({
         "name": "the ids of blocks and of items", "spec": schema, "markdown": ids, "ids": true,
         "doc": markdown::parse(ids, &spec).to_json(), "written": ids_written
+    }));
+    let ids = "<!-- id: 0@1 -->\n<table headerColumn={true} columns={[\"1@1\",\"2@1\"]} rows={[\"3@1\",null]}>\n| a | b |\n| --- | --- |\n| c | d |\n</table>\n\n<!-- id: 4@1 -->\n| e |\n| --- |\n";
+    made.push(json!({
+        "name": "the ids of a table, its columns and its rows", "spec": schema, "markdown": ids,
+        "ids": true, "doc": markdown::parse(ids, &spec).to_json()
     }));
     if updating() {
         keep("markdown.json", &made);

@@ -151,6 +151,17 @@ pub fn atom(kind: &str, attrs: &Value) -> Option<Piece> {
     })
 }
 
+/// A line break under no mark.
+pub fn line_break() -> Inline {
+    Inline {
+        piece: Piece::Atom {
+            kind: "hardBreak".into(),
+            attrs: Map::new(),
+        },
+        marks: Marks::new(),
+    }
+}
+
 /// A value with its numbers in one form and its members in one order: a
 /// whole number has no fraction, however it was written.
 pub fn canonical(value: &Value) -> Value {
@@ -366,7 +377,7 @@ impl Block {
         }
         let body = match holds {
             Holds::Inline | Holds::Code => Body::Text(runs_of_json(content().flatten())),
-            Holds::Blocks | Holds::Items(_) => Body::Blocks(
+            Holds::Blocks | Holds::Items(_) | Holds::Table | Holds::Cells => Body::Blocks(
                 content()
                     .flatten()
                     .map(|child| Block::of_json(child, spec))
