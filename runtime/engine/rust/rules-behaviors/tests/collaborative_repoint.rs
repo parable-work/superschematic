@@ -12,7 +12,7 @@ use loro::{ExportMode, LoroDoc, LoroValue, TreeID, ValueOrContainer, VersionVect
 use serde_json::{json, Value};
 use superschematic_rules::{Action, Caller, ChangeSet, FieldSpec, RowWrite, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::core;
-use superschematic_rules_document::{derive, tree, Body, Doc, Spec};
+use superschematic_rules_document::{derive, tree, Block, Body, Doc, Spec};
 use support::{caller, changed, Host, START};
 
 const PAGE: &str = "p1";
@@ -167,7 +167,7 @@ impl Page {
     }
 }
 
-// names is each row a document names, as `Table key`, in their order.
+// names is each row a document names, as `Table key`, sorted.
 fn names(value: &Value) -> Vec<String> {
     derive::references(&Doc::of_json(value, &spec()), &spec())
         .into_iter()
@@ -320,6 +320,135 @@ fn every_place_that_names_the_row_names_the_one_it_became() {
     );
     let contributors = page.host.sub_rows(PAGE, "Collaborative", "contributors");
     assert!(contributors.is_empty(), "{contributors:?}");
+}
+
+fn table(rows: &[&[&[Value]]]) -> Value {
+    let columns = rows[0].iter().map(|_| json!({ "type": "tableColumn" }));
+    let rows = rows.iter().map(|row| {
+        let cells: Vec<Value> = row.iter().map(|cell| node("tableCell", cell)).collect();
+        node("tableRow", &cells)
+    });
+    node("table", &columns.chain(rows).collect::<Vec<_>>())
+}
+
+// parts are what the table that starts a document holds: its columns, and
+// then its rows.
+fn parts(doc: &mut Doc) -> &mut Vec<Block> {
+    held(&mut doc.blocks[0])
+}
+
+fn held(block: &mut Block) -> &mut Vec<Block> {
+    match &mut block.body {
+        Body::Blocks(blocks) => blocks,
+        other => panic!("it holds no blocks: {other:?}"),
+    }
+}
+
+// The cells of a table are text as any other: a link and a mention in one
+// name the row that stays, in the row and in the draft.
+#[test]
+fn a_cell_of_a_table_names_the_row_it_became() {
+    let body = |mine: &str, base62: &str| {
+        doc_of(&[table(&[
+            &[&[text("See "), link("it", "Topic", mine)], &[text(FROM)]],
+            &[
+                &[mention("Topic", base62), mention("Topic", OTHER)],
+                &[link("theirs", "Person", FROM)],
+            ],
+        ])])
+    };
+    let mut page = Page::new(json!({}), body(FROM, FROM_BASE62), Value::Null);
+    assert_eq!(page.repoint("Topic", FROM, INTO)["committed"], true);
+    assert_eq!(page.row("body"), body(INTO, INTO_BASE62));
+    let named = vec![
+        format!("Person {FROM}"),
+        format!("Topic {INTO}"),
+        format!("Topic {INTO_BASE62}"),
+        format!("Topic {OTHER}"),
+    ];
+    assert_eq!(page.named("body"), (named.clone(), named));
+}
+
+// One adds a column while another adds a row, and both type in the cell
+// where they meet, which neither had made: the draft has two cells for one
+// place, which show as one. Each names the row that stays, so the one that
+// is left when somebody types on does too.
+#[test]
+fn a_cell_that_two_people_made_at_once_names_it_in_both() {
+    let start = doc_of(&[table(&[&[&[text("a")]], &[&[text("b")]]])]);
+    let mut page = Page::new(json!({}), start, Value::Null);
+    let mut ann = Editor::open(&mut page, "ann", 7);
+    let mut ben = Editor::open(&mut page, "ben", 8);
+    let empty = || Block::new("tableCell", Body::Text(Vec::new()));
+    ann.write("body", |doc| {
+        parts(doc).insert(1, Block::new("tableColumn", Body::Nothing));
+        parts(doc)[2..]
+            .iter_mut()
+            .for_each(|row| held(row).push(empty()));
+    });
+    ben.write("body", |doc| {
+        parts(doc).push(Block::new("tableRow", Body::Blocks(vec![empty()])));
+    });
+    ann.send(&mut page);
+    ben.send(&mut page);
+    ann.hear(&page);
+    ben.hear(&page);
+    // The last row's second cell, which no editor made.
+    let types = |editor: &Editor, content: &[Value]| {
+        let typed = Doc::of_json(&doc_of(&[para(content)]), &spec());
+        editor.write("body", |doc| {
+            let cell = &mut held(&mut parts(doc)[4])[1];
+            assert_eq!(cell.id, None);
+            cell.body = typed.blocks[0].body.clone();
+        });
+    };
+    types(&ann, &[text("See "), link("it", "Topic", FROM)]);
+    types(&ben, &[mention("Topic", FROM_BASE62)]);
+    ann.send(&mut page);
+    ben.send(&mut page);
+    ann.hear(&page);
+    ben.hear(&page);
+    // How many texts of the draft hold each form of the key.
+    let said = |editor: &Editor| {
+        let tree = editor.doc.get_tree("body");
+        let texts = tree.get_nodes(false).into_iter().filter_map(|node| {
+            let data = tree.get_meta(node.id).expect("its data");
+            match data.get("text") {
+                Some(ValueOrContainer::Container(loro::Container::Text(text))) => {
+                    Some(format!("{:?}", text.to_delta()))
+                }
+                _ => None,
+            }
+        });
+        let texts: Vec<String> = texts.collect();
+        let naming = |key: &str| texts.iter().filter(|text| text.contains(key)).count();
+        (naming(FROM), naming(FROM_BASE62), naming(INTO))
+    };
+    assert_eq!(said(&ann), (1, 1, 0));
+
+    let done = page.repoint("Topic", FROM, INTO);
+    assert_eq!(
+        (&done["changed"], &done["committed"]),
+        (&json!(true), &json!(true))
+    );
+    ann.hear(&page);
+    ben.hear(&page);
+    assert_eq!(said(&ann), (0, 0, 1));
+    assert_eq!(ann.read("body"), ben.read("body"));
+    let named = vec![format!("Topic {INTO}"), format!("Topic {INTO_BASE62}")];
+    assert_eq!(page.named("body"), (named.clone(), named.clone()));
+
+    // Typing on makes one cell of the two.
+    let more = Doc::of_json(&doc_of(&[para(&[text(" and more")])]), &spec());
+    ann.write("body", |doc| {
+        let cell = &mut held(&mut parts(doc)[4])[1];
+        match (&mut cell.body, &more.blocks[0].body) {
+            (Body::Text(runs), Body::Text(typed)) => runs.extend(typed.iter().cloned()),
+            other => panic!("no text: {other:?}"),
+        }
+    });
+    ann.send(&mut page);
+    assert_eq!(page.named("body"), (named.clone(), named));
 }
 
 // A row whose documents name neither the row nor its table is not written,
