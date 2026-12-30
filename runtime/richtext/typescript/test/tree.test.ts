@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 import { LoroDoc, LoroMap, LoroText, type LoroTreeNode } from 'loro-crdt';
 
 import { cell, col, draft, marked, para, row, table, type Raw } from './draft.ts';
-import { outline, Person, plain } from './lib.ts';
+import { outline, Person, plain, type Json } from './lib.ts';
 import { check } from './random.ts';
 
 const T = (headerRow = false, headerColumn = false): string => `table${JSON.stringify({ headerRow, headerColumn })}`;
@@ -250,4 +250,14 @@ test('an attribute that is no JSON reads as the core reads it', () => {
   check(one, 'after the containers changed');
   expect(outline(one.state.doc)).toBe(read);
   expect(one.sent).toBe(0);
+});
+
+test('a copy of a table takes no row that stays for its text', () => {
+  const gone = { gone: true };
+  const one = new Person('one', draft(table(col('x'), col('y', gone), { ...row(cell('x', 'a', gone), cell('y', 'b', gone)), ...gone }, row(cell('x', 'c')))).export({ mode: 'snapshot' }));
+  const ids = outline(one.state.doc, true);
+  one.view.dispatch(one.state.tr.insert(one.state.doc.content.size, one.state.doc.child(0)));
+  check(one, 'copied');
+  expect(plain(one.state.doc).split('\n')).toEqual(['a', 'b', 'c', '', 'a', 'b', 'c', '']);
+  expect(outline(one.state.doc, true)).toStartWith(ids.slice(0, -1));
 });

@@ -390,8 +390,23 @@ export class BlockTree {
     return this.strayText(table) || table.children.some(part => (part.type === 'tableColumn' || part.type === 'tableRow') && this.strayText(part));
   }
 
+  /** Whether a block is nowhere in the document: it left, or the table it is in hides it. */
+  isAway(block: TreeBlock): boolean {
+    return this.isHidden(block) || (block.gone && !this.strayText(block) && !this.isKept(block));
+  }
+
+  /** Whether a part that is gone shows in its table all the same: a row or a column for its text, a cell for its place. */
+  private isKept(block: TreeBlock): boolean {
+    if (this.rules.get(block.type)?.isPart !== true || !this.inTable(block)) return false;
+    const row = block.parent!;
+    if (block.type !== 'tableCell') return this.holdsText(block);
+    if (row.type !== 'tableRow' || (row.gone && !this.holdsText(row)) || !row.parent?.columns?.includes(block.column ?? '')) return false;
+    const here = this.cellsAt(row, block.column);
+    return (here.find(cell => !cell.gone) ?? here[0]) === block;
+  }
+
   /** Whether a part stands in a table that shows none, for want of a row or of a column. */
-  isHidden(block: TreeBlock): boolean {
+  private isHidden(block: TreeBlock): boolean {
     const line = block.type === 'tableCell' ? block.parent : block;
     if (line?.type !== 'tableColumn' && line?.type !== 'tableRow') return false;
     const table = line.parent;

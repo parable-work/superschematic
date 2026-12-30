@@ -329,7 +329,7 @@ export class Writer {
     if (block === undefined || this.claimed.has(block.id)) return undefined;
     // An id outside what changed is a copy's, unless its block left the
     // document before and now comes back, or the table it is in hid it.
-    if (!this.was.has(block.id) && !(block.gone && !this.tree.strayText(block)) && !this.tree.isHidden(block)) return undefined;
+    if (!this.was.has(block.id) && !this.tree.isAway(block)) return undefined;
     this.claimed.add(block.id);
     return block;
   }
