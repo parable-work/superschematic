@@ -318,8 +318,9 @@ export class RichTextBinding {
     for (let depth = at.depth; depth > 0; depth--) {
       const block = this.tree.get(this.writer.idOf(at.node(depth)));
       if (block !== undefined) return block;
-      // A block's own text shows as the first paragraph in it.
-      if (at.index(depth - 1) !== 0) return undefined;
+      // A cell nobody has typed in is not in the tree yet. A block's own
+      // text shows as the first paragraph in it.
+      if (at.node(depth).type.name === 'tableCell' || at.index(depth - 1) !== 0) return undefined;
     }
     return undefined;
   }

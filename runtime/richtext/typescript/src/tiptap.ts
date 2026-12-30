@@ -45,13 +45,13 @@ const attributes = (spec: NodeSpec | MarkSpec): Record<string, Record<string, un
   Object.fromEntries(Object.entries(spec.attrs ?? {}).map(([name, one]) => [name, attribute(name, one)]));
 
 function node(name: string, spec: NodeSpec): AnyExtension {
-  const { content, marks, group, inline, atom, selectable, draggable, code, defining, linebreakReplacement, parseDOM, toDOM, leafText } = spec;
+  const { content, marks, group, inline, atom, selectable, draggable, code, defining, isolating, linebreakReplacement, parseDOM, toDOM, leafText } = spec;
   return Node.create({
     name,
     ...(name === 'doc' ? { topNode: true } : {}),
     // Tiptap makes the first block of the schema where it needs one.
     ...(name === 'paragraph' ? { priority: 1000 } : {}),
-    ...present({ content, marks, group, inline, atom, selectable, draggable, code, defining, linebreakReplacement }),
+    ...present({ content, marks, group, inline, atom, selectable, draggable, code, defining, isolating, linebreakReplacement }),
     addAttributes: () => attributes(spec),
     ...(parseDOM ? { parseHTML: () => parseDOM as never } : {}),
     ...(toDOM ? { renderHTML: ({ node: one }: { node: Parameters<typeof toDOM>[0] }): DOMOutputSpec => toDOM(one) } : {}),

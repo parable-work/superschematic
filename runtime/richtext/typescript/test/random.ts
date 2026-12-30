@@ -30,7 +30,7 @@ export function check(person: Person, note: string): void {
   const fresh = new BlockTree(person.doc, 'body', person.binding.rules, person.binding.schema);
   const shape = (tree: BlockTree): string => {
     const line = (one: (typeof tree.roots)[number]): string =>
-      `${one.id} ${JSON.stringify(one.type)} ${one.gone} ${JSON.stringify([...one.attrs].sort())} ${one.text?.id}[${one.children.map(line).join(',')}]`;
+      `${one.id} ${JSON.stringify(one.type)} ${one.gone} ${JSON.stringify([...one.attrs].sort())} ${one.column} ${one.text?.id}[${one.children.map(line).join(',')}]`;
     return tree.roots.map(line).join('\n');
   };
   if (shape(fresh) !== shape(binding.tree)) throw new Error(`${note}: the mirror differs\n${shape(fresh)}\n--\n${shape(binding.tree)}`);
