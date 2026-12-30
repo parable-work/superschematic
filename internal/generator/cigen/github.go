@@ -1034,7 +1034,7 @@ func (g github) scriptlessPackages() []step {
 // the cloud jobs of environments need (D47, amended): it installs the
 // schemas root's packages, builds every service, installs the output
 // root's workspace when an environment builds a site or a bundle (after
-// the packages of formulasBundlePackages, #1314), and runs
+// the packages of bundlePackages, D103, #1314), and runs
 // `stack prepare` for the environments, which evaluates the sidecar
 // documents, writes each image's build context, and builds each site and
 // bundle, into a directory it uploads as an artifact. It holds no
@@ -1057,7 +1057,7 @@ func (g github) prepare(environments []string, previews bool) job {
 	}
 	var builds []step
 	builds = append(builds, g.buildSteps()...)
-	builds = append(builds, g.formulasBundlePackages(environments)...)
+	builds = append(builds, g.bundlePackages(environments)...)
 	if bun {
 		builds = append(builds, g.typeScriptWorkspace())
 	}
@@ -1086,6 +1086,42 @@ func (g github) prepare(environments []string, previews bool) job {
 		with: [][2]string{{"name", preparedArtifact}, {"path", preparedDir}, {"if-no-files-found", "error"}, {"retention-days", "1"}},
 	})
 	return job{id: "prepare", name: "prepare", cond: cond, steps: steps}
+}
+
+// bundlePackages are the packages the prepare job builds in the repository
+// before it installs the workspace, for the servers, jobs and workers one
+// of environments runs from a bundle, which `stack prepare` bundles on the
+// runner: the behaviors' core's, for one of the stack's RulesTypeScript
+// (D103), and the formula evaluator's, for one of its FormulasTypeScript
+// (#1314). The workspace takes each from the checkout the naming file's
+// [paths] names, whose dist/ no build has written, and the bundle holds
+// its WebAssembly module. A deployable that runs from an image needs
+// neither here: the image's build stage builds them.
+func (g github) bundlePackages(environments []string) []step {
+	st := g.req.Stack
+	var bundles []deployable
+	for _, env := range g.req.Environments {
+		if !slices.Contains(environments, env.Environment.Environment) {
+			continue
+		}
+		for _, d := range env.Environment.Deployables {
+			if d.HasBundle() {
+				bundles = append(bundles, deployable{d.Kind, d.Name})
+			}
+		}
+	}
+	var steps []step
+	if linksRules(bundles, st.RulesTypeScript) {
+		// buildSteps set Rust up for a stack with a Rust deployable.
+		if len(g.deployables(registry.APILanguageRust)) == 0 {
+			steps = append(steps, setupRust())
+		}
+		steps = append(steps, rulesTypeScriptPackage(st.RulesCheckout))
+	}
+	if linksRules(bundles, st.FormulasTypeScript) {
+		steps = append(steps, formulasTypeScriptPackage(st.FormulasPackage))
+	}
+	return steps
 }
 
 // setupBun installs Bun at the release tools.env pins, the one a

@@ -679,7 +679,7 @@ pub(crate) fn formula_from(entry: &Value) -> impl Iterator<Item = &str> {
 
 /// The fields of its type a set reads of each row: the field it folds, the
 /// fields it hands and the own fields its conditions hold, each once.
-fn set_reads(set: &Value) -> Vec<&str> {
+pub(crate) fn set_reads(set: &Value) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
     let named = set.get("field").and_then(Value::as_str).into_iter();
     let handed = set

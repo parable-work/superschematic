@@ -19,7 +19,7 @@ use super::{ask, create, document, host, ok, Clock, Open};
 
 /// The evaluator every host of the scenarios shares, with a budget a debug
 /// build works off at once.
-fn evaluator() -> Arc<Evaluator> {
+pub(super) fn evaluator() -> Arc<Evaluator> {
     Arc::new(
         Evaluator::with(Options {
             steps: 2_000_000,
@@ -29,21 +29,21 @@ fn evaluator() -> Arc<Evaluator> {
     )
 }
 
-fn publish(runtime: &mut Runtime, types: Value) -> Value {
+pub(super) fn publish(runtime: &mut Runtime, types: Value) -> Value {
     runtime
         .publish(&Publish::of(vec![document(types)]))
         .unwrap_or_else(|refusal| panic!("the publish was refused: {refusal:?}"))
 }
 
-fn field(name: &str, type_name: &str) -> Value {
+pub(super) fn field(name: &str, type_name: &str) -> Value {
     json!({"name": name, "typeRef": {"name": type_name}})
 }
 
-fn required(name: &str, type_name: &str) -> Value {
+pub(super) fn required(name: &str, type_name: &str) -> Value {
     json!({"name": name, "typeRef": {"name": type_name}, "required": true})
 }
 
-fn formulas(config: Value) -> Value {
+pub(super) fn formulas(config: Value) -> Value {
     let mut config = config;
     config["permission"] = json!("lines.compute");
     json!({"name": "Formulas", "implements": true, "config": config})
@@ -62,7 +62,7 @@ fn lines(source: &str) -> Value {
 const TIMES: &str = "({ quantity, price }) => quantity * price";
 const TAXED: &str = "({ quantity, price }) => quantity * price * 2";
 
-fn id_of(row: &Value) -> String {
+pub(super) fn id_of(row: &Value) -> String {
     row["id"].as_str().expect("a key").to_owned()
 }
 

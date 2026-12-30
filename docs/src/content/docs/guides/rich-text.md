@@ -224,6 +224,24 @@ const editor = new Editor({ element, extensions: richTextExtensions(binding) });
 - With ProseMirror alone, give `binding.plugins()` to the editor's state and open it on `binding.document()`.
 - A mention shows `@`, and a block of your own its name, until you draw it with a node view. A document holds a row's id and not its title.
 
+### Markdown shortcuts
+
+Markdown typed in the editor becomes what it stands for. This is on in an editor over ProseMirror and over Tiptap. `binding.plugins({ shortcuts: false })` and `richTextExtensions(binding, { shortcuts: false })` turn it off.
+
+| Typed | Makes |
+| --- | --- |
+| `# ` to `###### ` at the start of a paragraph | a heading of that level |
+| `- `, `* ` or `+ ` | a list. It goes on in the list right before it |
+| `1. ` or `1) ` | a numbered list that starts at that number |
+| `[ ] ` or `[x] `, also after `- ` | a task |
+| `> ` | a quote |
+| <code>\`\`\`ts</code> and a space or Enter | a code block, with its language |
+| `---` | a line across the page |
+| `**bold**`, `__bold__`, `*italic*`, `_italic_`, `~~struck~~`, <code>\`code\`</code> | the marked words |
+| `[words](https://example.com)` | a link, if a document may hold its address |
+
+A shortcut is an edit of its own. One undo gives the characters back. Nothing changes inside a code block or in words marked as code.
+
 ### Comments
 
 `annotate` hangs a comment's thread on a phrase, and `binding.selectedPhrase()` reads the selection as `annotate` takes it. `commentRanges(editor.state.doc)` lists the phrases under comments, for a sidebar. A person with the level `comment` may annotate a document they cannot edit. Any of them may also take away the mark of another person's thread.
@@ -237,5 +255,4 @@ const editor = new Editor({ element, extensions: richTextExtensions(binding) });
 - An edit you made in a block that someone has moved since cannot be undone. Undo takes back your own edits alone.
 - When two people cut the same block and each pastes it, its text is there twice. Dragging a block moves it, whoever else drags it.
 - Text that someone types right beside a word you are composing with an input method ends the composition, and the word may show twice.
-- There are no Markdown shortcuts: `# ` at the start of a line makes no heading.
 - A cursor's name comes from the other person's browser, and proves nothing about who it is.

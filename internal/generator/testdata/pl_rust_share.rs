@@ -1176,10 +1176,60 @@ async fn whoever_may_share_a_page_runs_its_operations() {
         assert_eq!(got.status, 404, "another page's link: {}", got.text);
         let got = world.ask(&pages.owner, "POST", &format!("/api/note/{key}/links/{link}/revoke"), Some(json!({}))).await;
         assert_eq!(got.status, 404, "another table's link: {}", got.text);
-        // A deleted page is not there.
+    })
+    .await;
+}
+
+/// What a page in the trash was given is listed and taken back by whoever may
+/// share it, and nothing new is given to it. Once it is restored, only what is
+/// left opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_page_in_the_trash_was_given_is_taken_back() {
+    over(|world| async move {
+        let pages = Pages::new(&world).await;
+        let key = Pages::key("named");
+        // The link of the asker who has nothing else, another page's.
+        world.link(1, "read", ("Page", &Pages::key("public"))).await;
+        let (kept, kept_token) = world.made(&pages, &key, "read").await;
+        let (link, token) = world.made(&pages, &key, "read").await;
+        let (edit, edit_token) = world.made(&pages, &key, "edit").await;
+        let at = |path: &str| format!("/api/page/{key}/{path}");
+        let address = json!({ "email": "x@example.com", "level": "read" });
+        let invited = world.ask(&pages.owner, "POST", &at("invitations"), Some(address.clone())).await;
+        let invited = invited.data()["id"].as_str().unwrap().to_owned();
         world.store.exec(&format!("UPDATE page SET deleted_at = '2020-01-01T00:00:00.000Z' WHERE id = '{key}'")).await;
-        let got = world.ask(&pages.owner, "GET", &format!("/api/page/{key}/links"), None).await;
-        assert_eq!(got.status, 404, "a deleted page: {}", got.text);
+        // The database counts that write itself.
+        let before = world.page(&key, "_version").await;
+        for (path, body) in [("links", json!({ "level": "read" })), ("invitations", address)] {
+            let got = world.ask(&pages.owner, "POST", &at(path), Some(body)).await;
+            assert_eq!(got.status, 404, "{path} of a page in the trash: {}", got.text);
+        }
+        let revokes = [format!("links/{link}/revoke"), format!("links/{edit}/revoke"), format!("invitations/{invited}/revoke")];
+        // Who may share it last: what the others ask changes nothing.
+        for (caller, want) in askers(&pages).into_iter().rev() {
+            for path in ["links", "invitations"] {
+                let got = world.ask(&caller, "GET", &at(path), None).await;
+                assert_eq!(got.status, want, "{}: the {path}: {}", caller.name, got.text);
+            }
+            for path in &revokes {
+                let got = world.ask(&caller, "POST", &at(path), Some(json!({}))).await;
+                assert_eq!(got.status, want, "{}: {path}: {}", caller.name, got.text);
+                assert!(want != 200 || got.data()["revokedAt"].is_string(), "{}", got.text);
+            }
+        }
+        let listed = world.ask(&pages.owner, "GET", &at("links"), None).await;
+        assert_eq!(listed.data().as_array().map(Vec::len), Some(3), "{}", listed.text);
+        assert_eq!(world.page(&key, "_version").await, before, "a page in the trash was written");
+        world.store.exec(&format!("UPDATE page SET deleted_at = NULL WHERE id = '{key}'")).await;
+        let read = format!("/api/pages/{key}");
+        assert_eq!(world.holding(&token, "GET", &read, None).await.code(), "link_ended");
+        let accept = Some(json!({ "token": edit_token }));
+        let guest = Caller::guest("a guest", &id("a", 41));
+        assert_eq!(world.ask(&guest, "POST", "/api/page/links/accept", accept).await.code(), "link_ended");
+        assert_eq!(world.holding(&kept_token, "GET", &read, None).await.status, 200);
+        let got = world.ask(&pages.owner, "POST", &at(&format!("links/{kept}/revoke")), Some(json!({}))).await;
+        assert_eq!(got.status, 200, "{}", got.text);
+        assert_eq!(world.holding(&kept_token, "GET", &read, None).await.code(), "link_ended");
     })
     .await;
 }

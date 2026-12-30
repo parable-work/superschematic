@@ -34,12 +34,14 @@
 //! the environment follows a publish with no restart. A plan in progress
 //! serves no request. [`Runtime::plan`] answers a publish's plan, its steps
 //! and each step's hazards, without applying it: the plan as a route and a
-//! tool ([`Runtime::answer`], [`tools`]). A list's page, a unique key's
-//! holders and the rows a delete reaches are queries of the type's table,
-//! and a soft-deletable table serves its live rows alone. The index of a
-//! `@searchable` table, the references of a row and its files are served by
-//! the generated ORM's own statements (#1325), the files in the bucket the
-//! host passes in ([`Runtime::with_bucket`]).
+//! tool ([`Runtime::answer`], [`tools`]), which also tries the documents'
+//! formulas on a few rows when asked to ([`Runtime::plan_sampled_in`],
+//! #1320). A list's page, a unique key's holders and the rows a delete
+//! reaches are queries of the type's table, and a soft-deletable table
+//! serves its live rows alone. The index of a `@searchable` table, the
+//! references of a row and its files are served by the generated ORM's own
+//! statements (#1325), the files in the bucket the host passes in
+//! ([`Runtime::with_bucket`]).
 //!
 //! A database may hold a service a build made and deploys beside the
 //! published one (#1325), and the published types may point at its types,
@@ -95,6 +97,7 @@ mod references;
 mod replay;
 mod requests;
 pub mod runner;
+mod samples;
 mod search;
 #[cfg(feature = "server")]
 pub mod server;
@@ -132,6 +135,7 @@ pub use crate::runner::{
     Applied, Applying, Directory, Execution, JobDatabase, JobRunner, JobStore, Launch, PlanRunner,
     ProcessLaunch, Started,
 };
+pub use crate::samples::MAX_SAMPLE;
 pub use crate::store::RuntimeStore;
 pub use crate::values::Dialect;
 pub use crate::within::{After, HostTransaction, Within};
@@ -265,6 +269,26 @@ struct Checked {
     layout: Layout,
     refused: Vec<Value>,
     recorded: Option<Record>,
+    /// What the publish makes stale, each entry of the summary's `stale` in
+    /// its order.
+    stale: Vec<record::StaleRows>,
+}
+
+impl Checked {
+    /// What a publish of the plan records.
+    fn record(&self, publish: &Publish) -> Record {
+        Record {
+            service: self.service.clone(),
+            model_hash: self.plan.to.clone(),
+            versions: record::versions_after(
+                self.recorded.as_ref(),
+                &publish.documents,
+                &self.layout,
+            ),
+            documents: publish.documents.clone(),
+            layout: self.layout.clone(),
+        }
+    }
 }
 
 /// The runtime host: the handler over a runtime store in one process, with
@@ -839,13 +863,15 @@ impl Runtime {
     }
 
     /// Answers a request as its JSON: `plan` and `publish` with a
-    /// [`Publish`]'s members, the routes and the tools of runtime mode
-    /// ([`tools`]), and any other kind as the handler's [`Request`].
+    /// [`Publish`]'s members, a plan with its `sample` too, the routes and
+    /// the tools of runtime mode ([`tools`]), and any other kind as the
+    /// handler's [`Request`].
     pub fn answer(&mut self, caller: &Caller, request: &Value) -> Result<Value, Refusal> {
         match request.get("kind").and_then(Value::as_str) {
             Some("plan") => {
-                let publish = publish_of(request)?;
-                self.plan_as(caller, &publish)
+                let (publish, sample) = plan_of(request)?;
+                let primary = self.primary_namespace.clone();
+                self.plan_sampled_in(&primary, caller, &publish, sample)
             }
             Some("publish") => {
                 let publish = publish_of(request)?;
@@ -1043,6 +1069,7 @@ impl Runtime {
             &record::versions_after(recorded.as_ref(), &publish.documents, &layout),
         );
         let mut stale = Vec::new();
+        let mut asked = Vec::new();
         if let (Some(store), Some(recorded)) = (store, recorded.as_ref()) {
             let (core, declarations) = (store.core.clone(), store.declarations.clone());
             let db = &mut store.db;
@@ -1053,7 +1080,7 @@ impl Runtime {
                 )?;
                 Ok(!held.is_empty())
             };
-            let asked = record::config_changes(
+            asked = record::config_changes(
                 recorded,
                 &publish.documents,
                 &layout,
@@ -1062,7 +1089,7 @@ impl Runtime {
                 &declarations,
                 &mut has_rows,
             )?;
-            for rows in asked {
+            for rows in &asked {
                 stale.push(json!({
                     "type": rows.type_name,
                     "use": rows.used.use_id,
@@ -1092,6 +1119,7 @@ impl Runtime {
             layout,
             refused,
             recorded,
+            stale: asked,
         })
     }
 
@@ -1185,6 +1213,18 @@ impl Runtime {
 
     /// The plan a publish would apply in `namespace`, without applying it.
     pub fn plan_in(&mut self, namespace: &str, publish: &Publish) -> Result<Value, Refusal> {
+        self.plan_with(namespace, publish, None)
+    }
+
+    /// The plan of a publish and, for `sampled`, what its draft formulas
+    /// compute of so many rows of each type as that caller may read them
+    /// ([`samples`], #1320).
+    pub(crate) fn plan_with(
+        &mut self,
+        namespace: &str,
+        publish: &Publish,
+        sampled: Option<(&Caller, usize)>,
+    ) -> Result<Value, Refusal> {
         let dialect = self.dialect();
         let binaries = self.binaries.clone();
         let has_bucket = self.store.bucket.is_some();
@@ -1195,10 +1235,12 @@ impl Runtime {
             declarations: &declarations,
             formulas: formulas.as_deref(),
         };
+        let (policy, runner, now) = (self.policy.clone(), self.runner.clone(), (self.clock)());
         let beside = self.beside.clone();
-        let store = self.store_for_mut(namespace, false)?;
-        let checked = Self::check_on(
-            store,
+        let ns = self.effective_namespace(namespace).to_owned();
+        let mut store = self.store_for_mut(&ns, false)?;
+        let mut checked = Self::check_on(
+            store.as_deref_mut(),
             dialect,
             &binaries,
             publish,
@@ -1206,7 +1248,31 @@ impl Runtime {
             beside.as_deref(),
             host,
         )?;
-        let mut summary = checked.summary;
+        let mut summary = std::mem::take(&mut checked.summary);
+        if let (Some(store), Some((caller, rows))) = (store, sampled) {
+            let sampling = samples::Sampling {
+                caller,
+                namespace: &ns,
+                rows,
+                core: &core,
+                declarations: &declarations,
+                policy: &policy,
+                formulas: formulas.as_deref(),
+                runner: &runner,
+                now,
+            };
+            let drafted = samples::Drafted {
+                record: checked.record(publish),
+                stale: &checked.stale,
+                subjects: checked
+                    .plan
+                    .steps
+                    .iter()
+                    .map(|step| step.subject.as_str())
+                    .collect(),
+            };
+            samples::sample(store, &sampling, &drafted, &mut summary["stale"])?;
+        }
         if let Value::Object(members) = &mut summary {
             members.insert("applies".into(), Value::Bool(checked.refused.is_empty()));
         }
@@ -1301,17 +1367,7 @@ impl Runtime {
                 )
             });
         }
-        let record = Record {
-            service: checked.service.clone(),
-            model_hash: checked.plan.to.clone(),
-            versions: record::versions_after(
-                checked.recorded.as_ref(),
-                &publish.documents,
-                &checked.layout,
-            ),
-            documents: publish.documents.clone(),
-            layout: checked.layout,
-        };
+        let record = checked.record(publish);
         // The handler must serve every table over the plan's layout before
         // the plan runs.
         let sources = match &formulas {
@@ -1521,7 +1577,38 @@ fn shown(hash: &str) -> String {
     }
 }
 
+/// The publish a plan is of, and the rows of each type it computes with its
+/// draft formulas (`sample`, #1320); `None` for none.
+fn plan_of(request: &Value) -> Result<(Publish, Option<usize>), Refusal> {
+    let publish = members_of(request)?;
+    let sample = match request.get("sample") {
+        None | Some(Value::Null) => None,
+        Some(given) => Some(
+            given
+                .as_u64()
+                .and_then(|rows| usize::try_from(rows).ok())
+                .filter(|rows| (1..=MAX_SAMPLE).contains(rows))
+                .ok_or_else(|| {
+                    Refusal::invalid_argument(format!(
+                        "not a plan: sample is {given}; want a whole number of rows, 1 to {MAX_SAMPLE}"
+                    ))
+                })?,
+        ),
+    };
+    Ok((publish, sample))
+}
+
+/// A publish by its members. It computes no sample, which its plan does.
 fn publish_of(request: &Value) -> Result<Publish, Refusal> {
+    if request.get("sample").is_some_and(|given| !given.is_null()) {
+        return Err(Refusal::invalid_argument(
+            "not a publish: sample is a plan's member; plan the documents to try their formulas on rows",
+        ));
+    }
+    members_of(request)
+}
+
+fn members_of(request: &Value) -> Result<Publish, Refusal> {
     serde_json::from_value(request.clone()).map_err(|error| {
         Refusal::invalid_argument(format!(
             "not a publish: {error}; want documents, and service, renames, allow and planned if any"
@@ -1531,7 +1618,8 @@ fn publish_of(request: &Value) -> Result<Publish, Refusal> {
 
 /// The tools of runtime mode an MCP server lists beside the handler's:
 /// `plan`, which answers a publish's plan without applying it, and
-/// `publish`, which applies it. Each takes a [`Publish`]'s members.
+/// `publish`, which applies it. Each takes a [`Publish`]'s members, and
+/// `plan` the rows its draft formulas are tried on (`sample`, #1320).
 pub fn tools() -> Vec<Value> {
     let input = json!({
         "type": "object",
@@ -1564,11 +1652,18 @@ pub fn tools() -> Vec<Value> {
             }
         }
     });
+    let mut planned = input.clone();
+    planned["properties"]["sample"] = json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": MAX_SAMPLE,
+        "description": "The rows of each type to try the documents' formula sources on, the first in key order the caller may read: each stale entry then gives samples, with the value or the error each source computes of a row beside the value the row holds, or samplesSkipped, why it computes none. Nothing is written."
+    });
     vec![
         json!({
             "name": "plan",
-            "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, the ids of the hazards a publish refuses unless it allows them, the types whose definition changes, and the fields a behavior's config change makes stale, a formula's say, with the rows each table holds. A change of a behavior's config that its rule refuses is refused as the publish would refuse it.",
-            "inputSchema": input,
+            "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, the ids of the hazards a publish refuses unless it allows them, the types whose definition changes, and the fields a behavior's config change makes stale, a formula's say, with the rows each table holds. With sample, it also gives what the documents' formula sources compute of a few of those rows. A change of a behavior's config that its rule refuses is refused as the publish would refuse it.",
+            "inputSchema": planned,
             "annotations": superschematic_rules_handler::tools::annotations(true, false, false),
         }),
         json!({
@@ -1617,6 +1712,27 @@ mod tests {
                 "idempotentHint": false,
             })
         );
+    }
+
+    /// The plan's tool takes a sample and the publish's does not (#1320).
+    #[test]
+    fn the_plan_tool_alone_takes_a_sample() {
+        let listed = tools();
+        let properties = |at: usize| listed[at]["inputSchema"]["properties"].clone();
+        let mut plan = properties(0);
+        let sample = plan
+            .as_object_mut()
+            .and_then(|members| members.shift_remove("sample"))
+            .expect("the plan's sample");
+        assert_eq!(sample["type"], "integer");
+        assert_eq!(
+            (&sample["minimum"], &sample["maximum"]),
+            (&json!(1), &json!(20))
+        );
+        assert_eq!(plan, properties(1));
+        assert!(listed[0]["description"]
+            .as_str()
+            .is_some_and(|said| said.contains("With sample")));
     }
 
     /// A plan of no step is recorded over the record it was checked

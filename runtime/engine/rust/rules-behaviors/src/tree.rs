@@ -52,7 +52,10 @@
 //!
 //! A delete that would take a row its caller may not edit is refused, and
 //! says so without naming the row: taking it would put another person's row
-//! in the trash, and the cost is that the caller learns one is there.
+//! in the trash, and the cost is that the caller learns one is there. A
+//! restore that would bring such a row back is refused alike. A row in the
+//! trash has the audience it had, one it inherits from a row deleted with it
+//! too, so whoever may delete rows together may restore them.
 //!
 //! # A copy
 //!
@@ -847,8 +850,9 @@ fn delete(cx: &Cx<'_, TreeConfig>) -> Hook<Along> {
     })
 }
 
-// deleted_below is every deleted row below the row, the nearest first.
-fn deleted_below<'r>(cx: &Cx<'r, TreeConfig>) -> Hook<Vec<&'r KeyedRow>> {
+// deleted_below is every deleted row below the row that walk keeps, the
+// nearest first.
+fn deleted_below<'r>(cx: &Cx<'r, TreeConfig>, walk: Walk) -> Hook<Vec<&'r KeyedRow>> {
     let key = cx.key().unwrap_or_default();
     let mut rows: Vec<&KeyedRow> = Vec::new();
     loop {
@@ -862,7 +866,7 @@ fn deleted_below<'r>(cx: &Cx<'r, TreeConfig>) -> Hook<Vec<&'r KeyedRow>> {
             EVERY_LEVEL,
             PAGE,
             after,
-            Walk::deleted(),
+            walk.of_deleted(),
         )?;
         rows.extend(&page.rows);
         if !page.more {
@@ -872,7 +876,10 @@ fn deleted_below<'r>(cx: &Cx<'r, TreeConfig>) -> Hook<Vec<&'r KeyedRow>> {
 }
 
 // restore brings back the rows the same delete took, reached through rows
-// that come back, and puts the row at the top when its parent is not live.
+// that come back, each one the caller may edit, and puts the row at the top
+// when its parent is not live. The rows the caller may edit are read before
+// the rows there are: a purge takes no lock, and one that took the rows
+// between the two reads would leave rows that seem out of reach.
 fn restore(cx: &Cx<'_, TreeConfig>) -> Hook<Along> {
     let config = cx.config();
     let key = cx.key().unwrap_or_default();
@@ -888,7 +895,12 @@ fn restore(cx: &Cx<'_, TreeConfig>) -> Hook<Along> {
         Some(parent) => asked.take(chain(cx, parent))?,
         None => None,
     };
-    let below = asked.take(deleted_below(cx))?.unwrap_or_default();
+    let writable = asked
+        .take(deleted_below(cx, Walk::writable()))?
+        .unwrap_or_default();
+    let below = asked
+        .take(deleted_below(cx, Walk::default()))?
+        .unwrap_or_default();
     asked.done()?;
 
     let mut back = BTreeSet::from([key.to_owned()]);
@@ -906,6 +918,19 @@ fn restore(cx: &Cx<'_, TreeConfig>) -> Hook<Along> {
                 .rows
                 .push(AlongRow::new(&row.key, row.row.clone()).with(DELETED_WITH, Value::Null));
         }
+    }
+    let writable: BTreeSet<&str> = writable.iter().map(|row| row.key.as_str()).collect();
+    if along
+        .rows
+        .iter()
+        .any(|row| !writable.contains(row.key.as_str()))
+    {
+        return Err(cx.veto(
+            Veto::new(
+                "its delete took rows the caller may not edit, which its restore would bring back",
+            )
+            .with_code(OUT_OF_REACH),
+        ));
     }
     let levels = match (&parent, above) {
         (Some(parent), Some(Chain::Meets)) => return Err(cx.veto(cycle(cx, parent))),
@@ -931,7 +956,7 @@ fn restore(cx: &Cx<'_, TreeConfig>) -> Hook<Along> {
 // at one that goes. More than the most: the deepest go now, which no row
 // points at, and the row stays and comes due again at once.
 fn purge(cx: &Cx<'_, TreeConfig>) -> Hook<Along> {
-    let below = deleted_below(cx)?;
+    let below = deleted_below(cx, Walk::default())?;
     let mut along = Along::default();
     let over = below.len().saturating_sub(cx.config().max_rows);
     if over > 0 {

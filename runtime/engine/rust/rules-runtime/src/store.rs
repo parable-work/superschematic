@@ -431,6 +431,19 @@ impl<C: Db> RuntimeStore<C> {
         Arc::clone(&self.types)
     }
 
+    /// Answers one read over the types of a draft, whose tables are the ones
+    /// the database holds (#1320), in place of the ones the store serves.
+    pub(crate) fn read_as(
+        &mut self,
+        types: &Arc<Types>,
+        read: &StoreRead,
+    ) -> Result<StoreAnswer, Refusal> {
+        let served = std::mem::replace(&mut self.types, Arc::clone(types));
+        let answer = self.read(read);
+        self.types = served;
+        answer
+    }
+
     /// Refreshes the cached types from the database's published record when
     /// the recorded model has moved since last read.
     pub(crate) fn refresh(&mut self) -> Result<(), Refusal> {

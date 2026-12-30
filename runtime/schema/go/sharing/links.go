@@ -243,7 +243,7 @@ func (s *Store) Links(ctx context.Context, typeName, key string) ([]Link, error)
 	if s == nil || s.def.Links == nil {
 		return nil, ErrNoDatabase
 	}
-	if _, err := s.sharer(ctx, s.host, typeName, key); err != nil {
+	if err := s.keeper(ctx, s.host, typeName, key); err != nil {
 		return nil, err
 	}
 	c := s.def.Links.Columns
@@ -273,7 +273,7 @@ func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link,
 	}
 	var link Link
 	err := s.host.Transaction(ctx, func(h Host) error {
-		if _, err := s.sharer(ctx, h, typeName, key); err != nil {
+		if err := s.keeper(ctx, h, typeName, key); err != nil {
 			return err
 		}
 		c := s.def.Links.Columns
@@ -282,7 +282,8 @@ func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link,
 		}
 		one := s.oneOf(c.ID, s.ofRow(c.TargetType, c.TargetID, typeName, key), id)
 		// The row before its links, as CreateLink and AcceptLink take them.
-		if _, _, err := s.lockTarget(ctx, h, typeName, access.UUIDText(key)); err != nil {
+		_, live, err := s.lockTarget(ctx, h, typeName, access.UUIDText(key))
+		if err != nil {
 			return err
 		}
 		found, err := s.links(ctx, h, one, words(h).forUpdate())
@@ -304,8 +305,9 @@ func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link,
 		}
 		link = found[0]
 		at, err := s.levelOf(typeName, link.Level)
-		if err != nil || link.Level == levelEdit {
-			// A level the table dropped has no list to leave.
+		if err != nil || link.Level == levelEdit || !live {
+			// A level the table dropped has no list to leave, and the id a row
+			// in the trash keeps in its list names a link that opens nothing.
 			return nil
 		}
 		return h.Change(ctx, typeName, key, Change{Field: at.Field, Remove: []string{link.ID}})

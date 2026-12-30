@@ -463,8 +463,41 @@ describe(`the share operations on ${dialect}`, () => {
     expect(listed.at(-1).revokedAt).toBeDefined();
     expect(JSON.stringify(listed)).not.toMatch(/hash|link_/iu);
     expect(Object.keys(listed[0]).sort()).toEqual(['createdAt', 'createdBy', 'id', 'level', 'targetId', 'targetType']);
+  });
+
+  test('what a page in the trash was given is listed and taken back, and nothing new is given to it', async () => {
+    const page = await newPage('Trashed', { audience: 'named', audienceNamed: [READER], audienceEdit: [EDITOR] });
+    const [links, invitations] = [`page/${page.id}/links`, `page/${page.id}/invitations`];
+    const kept = await linkTo(`page/${page.id}`, 'read');
+    const read = await linkTo(`page/${page.id}`, 'read');
+    const edit = await linkTo(`page/${page.id}`, 'edit');
+    const invited = await ok('POST', invitations, owner, { email: 'trash@example.test', level: 'read' });
     await ok('DELETE', `pages/${page.id}`, owner);
-    expect(await said('GET', path, owner)).toBe('404 not_found');
+    expect(await said('POST', links, owner, { level: 'read' })).toBe('404 not_found');
+    expect(await said('POST', invitations, owner, { email: 'late@example.test', level: 'read' })).toBe('404 not_found');
+    const revokes = [`${links}/${read.link.id}/revoke`, `${links}/${edit.link.id}/revoke`, `${invitations}/${invited.id}/revoke`];
+    const asked: [string, Asks, string][] = [
+      ['a stranger', { as: STRANGER }, '404 not_found'],
+      ['a reader', { as: READER }, '403 forbidden'],
+      ['an editor', { as: EDITOR }, '403 forbidden'],
+      ['an editor with the permission', { as: `${EDITOR}:pages.share` }, '200'],
+      ['the owner', owner, '200'],
+    ];
+    for (const [what, who, want] of asked) {
+      for (const path of [links, invitations]) expect(`${what} lists ${path}: ${await said('GET', path, who)}`).toBe(`${what} lists ${path}: ${want}`);
+      for (const path of revokes) expect(`${what}: ${path}: ${await said('POST', path, who)}`).toBe(`${what}: ${path}: ${want}`);
+    }
+    expect((await ok('GET', links, owner)).map((each: any) => [each.id, each.revokedAt !== undefined])).toEqual([
+      [edit.link.id, true],
+      [read.link.id, true],
+      [kept.link.id, false]
+    ]);
+    await sql(`UPDATE page SET deleted_at = NULL WHERE title = 'Trashed'`);
+    expect(await said('GET', `pages/${page.id}`, { link: read.token })).toBe('403 link_ended');
+    expect(await said('POST', 'page/links/accept', { as: STRANGER }, { token: edit.token })).toBe('403 link_ended');
+    expect(await said('GET', `pages/${page.id}`, { link: kept.token })).toBe('200');
+    await ok('POST', `${links}/${kept.link.id}/revoke`, owner);
+    expect(await said('GET', `pages/${page.id}`, { link: kept.token })).toBe('403 link_ended');
   });
 
   test("a link's id goes into its level's list, on each audience, and comes out when it is revoked", async () => {

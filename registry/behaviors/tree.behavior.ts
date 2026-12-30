@@ -47,8 +47,8 @@ enum TreeVeto {
   too_deep,
   /**
    * A move or a copy to a parent the caller may read and not edit, or a delete
-   * of a row with rows below it the caller may not edit, which it does not
-   * name.
+   * or a restore that would take along rows the caller may not edit, which it
+   * does not name.
    */
   out_of_reach,
   /** A delete or a copy of more than maxRows rows. */

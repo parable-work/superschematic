@@ -137,7 +137,7 @@ func (s *Store) Invitations(ctx context.Context, typeName, key string) ([]Invita
 	if s == nil || s.def.Invitations == nil {
 		return nil, ErrNoDatabase
 	}
-	if _, err := s.sharer(ctx, s.host, typeName, key); err != nil {
+	if err := s.keeper(ctx, s.host, typeName, key); err != nil {
 		return nil, err
 	}
 	c := s.def.Invitations.Columns
@@ -153,7 +153,7 @@ func (s *Store) RevokeInvitation(ctx context.Context, typeName, key, id string) 
 	}
 	var out Invitation
 	err := s.host.Transaction(ctx, func(h Host) error {
-		if _, err := s.sharer(ctx, h, typeName, key); err != nil {
+		if err := s.keeper(ctx, h, typeName, key); err != nil {
 			return err
 		}
 		if access.UUIDText(id) == "" {

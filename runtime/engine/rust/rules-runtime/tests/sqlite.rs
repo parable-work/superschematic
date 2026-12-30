@@ -998,3 +998,79 @@ fn a_sets_path_reads_what_the_set_reads() {
         &binaries,
     );
 }
+
+#[test]
+fn a_plan_tries_a_draft_on_sample_rows() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_plan_tries_a_draft(&opener(file("samples")), &binaries);
+}
+
+#[test]
+fn a_sample_is_a_plans_and_bounded() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_sample_is_a_plans_and_bounded(&opener(file("samples-bounds")), &binaries);
+}
+
+#[test]
+fn a_plan_that_changes_a_table_samples_no_row_of_it() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_plan_that_changes_a_table_skips_its_type(
+        &opener(file("samples-skipped")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_sample_runs_a_total_down_its_rows() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_sample_runs_a_total_down_its_rows(
+        &opener(file("samples-running")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_sample_keeps_to_the_callers_audience() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_sample_keeps_to_the_callers_audience(
+        &opener(file("samples-audience")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_sample_keeps_to_the_policy() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_sample_keeps_to_the_policy(&opener(file("samples-policy")), &binaries);
+}
+
+#[test]
+fn a_planned_layout_samples_no_other_column() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_planned_layout_reads_no_other_column(
+        &opener(file("samples-planned")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_sample_over_http_and_as_a_tool() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::samples::a_sample_over_http_and_as_a_tool(&opener(file("samples-http")), &binaries);
+}
