@@ -877,8 +877,9 @@ A published type then names a compiled type as it names one of its own:
 
 ```json
 { "name": "Record", "role": "DBTable",
-  "audience": { "inheritFrom": "page" },
+  "audience": { "owner": "owner", "inheritFrom": "page" },
   "fields": [
+    { "name": "owner", "typeRef": { "name": "Identity.UUID" }, "required": true },
     { "name": "title", "typeRef": { "name": "string" }, "required": true },
     { "name": "page", "typeRef": { "name": "Page" }, "required": true,
       "relation": { "type": "Page", "onDelete": "CASCADE" } }
@@ -903,6 +904,20 @@ It may point at one in three ways:
   then names the compiled service's class of share links.
 - **A `@references` without a list** covers the published service's own
   tables. Name a compiled type to have it covered.
+
+The plan refuses, by name, what a publish could not keep true:
+
+- a behavior, a formula or a derived field that reads a compiled row, since
+  nothing tells the runtime when that row changes;
+- a list of compiled rows whose table would have to hold the published
+  type's key;
+- a relation to a `@tenantScoped` table, since a caller of runtime mode
+  names no tenant;
+- a type, a table or an index that has the name of one of the other
+  service's.
+
+The published types have a search index of their own, so one search covers
+one service's rows.
 
 ### What a caller reads of a compiled row
 
