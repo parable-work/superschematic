@@ -51,6 +51,13 @@ interface Pair {
   readonly j: number;
 }
 
+/** The children that stay: so many at the start, so many at the end, and some of those between, in order. */
+interface Staying {
+  readonly head: number;
+  readonly between: readonly Pair[];
+  readonly tail: number;
+}
+
 /** The steps from one document to another, added to a transaction. */
 class Drawing {
   constructor(
@@ -82,7 +89,7 @@ class Drawing {
   }
 
   /** The children of the one that become children of the other, in order. */
-  private staying(old: ProseNode, next: ProseNode): Pair[] {
+  private staying(old: ProseNode, next: ProseNode): Staying {
     const most = Math.min(old.childCount, next.childCount);
     let head = 0;
     while (head < most && (old.child(head) === next.child(head) || this.pairs(old.child(head), next.child(head)))) head++;
@@ -101,25 +108,27 @@ class Drawing {
       both.push({ i, j });
     }
     const rising = longestIncreasing(both.map(one => one.i));
-    const ends = (count: number, i: number, j: number): Pair[] => Array.from({ length: count }, (_, n) => ({ i: i + n, j: j + n }));
-    return [...ends(head, 0, 0), ...both.filter((_, n) => rising.has(n)), ...ends(tail, old.childCount - tail, next.childCount - tail)];
+    return { head, between: both.filter((_, n) => rising.has(n)), tail };
   }
 
   /** Draws the children, from the last to the first, so the positions before a change still hold. */
-  private draw(old: ProseNode, next: ProseNode, start: number, stay: readonly Pair[], cells?: readonly Pair[]): void {
+  private draw(old: ProseNode, next: ProseNode, start: number, stay: Staying, cells?: Staying): void {
     const positions = [start];
     old.forEach(child => void positions.push(positions.at(-1)! + child.nodeSize));
     let i = old.childCount;
     let j = next.childCount;
-    for (const pair of [...stay].reverse()) {
-      this.replace(old, next, positions, pair.i + 1, i, pair.j + 1, j);
-      this.block(old.child(pair.i), next.child(pair.j), positions[pair.i]!, cells);
-      ({ i, j } = pair);
-    }
+    const kept = (oldIndex: number, nextIndex: number): void => {
+      this.replace(old, next, positions, oldIndex + 1, i, nextIndex + 1, j);
+      this.block(old.child(oldIndex), next.child(nextIndex), positions[oldIndex]!, cells);
+      [i, j] = [oldIndex, nextIndex];
+    };
+    for (let n = 1; n <= stay.tail; n++) kept(old.childCount - n, next.childCount - n);
+    for (let n = stay.between.length - 1; n >= 0; n--) kept(stay.between[n]!.i, stay.between[n]!.j);
+    for (let n = stay.head - 1; n >= 0; n--) kept(n, n);
     this.replace(old, next, positions, 0, i, 0, j);
   }
 
-  private block(old: ProseNode, next: ProseNode, pos: number, cells?: readonly Pair[]): void {
+  private block(old: ProseNode, next: ProseNode, pos: number, cells?: Staying): void {
     if (old === next) return;
     if (old.isTextblock) drawInline(this.tr, old, next, pos + 1);
     else if (cells !== undefined && old.type.name === 'tableRow') this.draw(old, next, pos + 1, cells);
@@ -191,10 +200,10 @@ class Drawing {
  * cell nobody had made has no id, and is the same cell once it has one: the
  * cursor in it stays when somebody else is the first to type there.
  */
-function cellsStaying(old: ProseNode, next: ProseNode, stay: readonly Pair[]): readonly Pair[] | undefined {
+function cellsStaying(old: ProseNode, next: ProseNode, stay: Staying): Staying | undefined {
   if (!isFull(old) || !isFull(next)) return undefined;
   const columns = columnCount(old);
-  return stay.filter(({ i }) => i < columns);
+  return { head: Math.min(stay.head, columns), between: stay.between.filter(({ i }) => i < columns), tail: Math.max(0, columns - (old.childCount - stay.tail)) };
 }
 
 function sameAttr(a: unknown, b: unknown): boolean {

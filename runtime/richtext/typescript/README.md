@@ -155,7 +155,9 @@ column, the cell where they meet is there, and empty.
 | Keys | Enter, Backspace, Tab and Shift-Tab in lists; in a table, Tab and Shift-Tab to the next cell and the one before, with a new row after the last, Enter to the cell below, and the arrows; Shift-Enter; Mod-B, I, U and E, Mod-Shift-S; Mod-Z, and Mod-Shift-Z or Mod-Y |
 
 On a page of 3000 blocks a keystroke costs under 0.1 ms beyond
-ProseMirror's own work, and Enter about 1.2 ms (`bun run bench`).
+ProseMirror's own work, and Enter about 1.2 ms. In a table of 300 rows and
+10 columns a keystroke costs as little, a new row about 1 ms and a new
+column about 30 ms (`bun run bench`).
 
 Some limits:
 
