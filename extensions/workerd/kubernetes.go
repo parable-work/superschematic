@@ -21,7 +21,8 @@ const clusterLabelKey = "superschematic.dev/workerd-cluster"
 //     `--cluster-advertise $(POD_IP):7000` in cluster mode, `/readyz`
 //     startup+readiness probes, `/healthz` liveness probe,
 //     `WORKERD_CLUSTER_BUCKET`, `WORKERD_CLUSTER_KEY` (from Secret), and this
-//     deployable's `WORKERD_SECRET_*` env vars (least-privilege Secrets)
+//     deployable's `WORKERD_SECRET_*` env vars (least-privilege Secrets),
+//     with the D1 admin hook's token on a server that binds a D1 database
 //   - Per-deployable HTTP Service (`ClusterIP`, or `LoadBalancer` only when exposed)
 //   - Per-deployable HTTP NetworkPolicy enforcing `public-only-if-exposed`
 //   - In cluster mode, shared headless cluster Service (`clusterIP: "None"`,
@@ -121,6 +122,23 @@ func lowerKubernetesRuntime(ctx registry.PlatformContext, v envValues) (registry
 				"secretKeyRef": map[string]any{
 					"name": secretK8sName(env.Stack, sec),
 					"key":  "value",
+				},
+			},
+		})
+	}
+
+	// The D1 admin hook's token (migrations.go), from a Secret the operator
+	// may create: without it the pod starts and the hook answers 404. It is
+	// not among the environment's secrets, which a deploy checks have a
+	// value.
+	if d.Kind == ir.DeployableServer && slices.ContainsFunc(d.Bindings, bindsD1) {
+		envVars = append(envVars, map[string]any{
+			"name": workerdconfig.SecretEnvVar(workerdconfig.MigrateTokenSecret),
+			"valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{
+					"name":     secretK8sName(env.Stack, workerdconfig.MigrateTokenSecret),
+					"key":      "value",
+					"optional": true,
 				},
 			},
 		})
@@ -314,4 +332,10 @@ func lowerKubernetesRuntime(ctx registry.PlatformContext, v envValues) (registry
 		Resources: resources,
 		Secrets:   secrets,
 	}, nil
+}
+
+// bindsD1 reports whether a binding is a D1 database's (connectD1).
+func bindsD1(b *ir.Binding) bool {
+	value, _ := b.Value.(map[string]any)
+	return b.Source == ir.BindingDerived && value["d1"] != nil
 }

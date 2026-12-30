@@ -27,13 +27,14 @@ import (
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/procexec"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 const (
 	workerdTargetName     = "workerd"
 	workerdDevDefaultPort = 8080
 	workerdAdminD1Path    = "/__superschematic/admin/d1-migrate"
-	workerdDevMigrateEnv  = "WORKERD_MIGRATE_TOKEN"
+	workerdDevMigrateEnv  = workerdconfig.MigrateTokenBinding
 	workerdBinaryEnvVar   = "SUPERSCHEMATIC_WORKERD"
 )
 
@@ -85,6 +86,13 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The build rewrote the servers' packages, and with them the links to
+	// what they import, so the workspace is installed again, as the local
+	// target does before it runs a TypeScript server.
+	if err := (&local.Provisioner{Out: out}).InstallWorkspace(ctx, p.outputRoot, bunBin); err != nil {
+		return err
+	}
+
 	_, _ = fmt.Fprintf(out, "Bundling workerd environment %s/%s...\n", env.Stack, env.Environment)
 	// The bundle runs the build's plugins over the project's code, so it
 	// gets no credential in its environment and a scratch home (childenv,
@@ -117,6 +125,9 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	var args []string
 	var configLabel string
+	// The variable the bundle's configuration reads the token from: a
+	// wrangler.jsonc binds it as a secret, a workerd.capnp by its name.
+	tokenEnv := workerdconfig.SecretEnvVar(workerdconfig.MigrateTokenSecret)
 	if isMultiIsolate {
 		capnpPath := filepath.Join(bundleDir, "workerd.capnp")
 		for _, sub := range []string{"d1", "do", "r2"} {
@@ -130,6 +141,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 			capnpPath,
 		}
 		configLabel = "workerd.capnp (multi-isolate)"
+		tokenEnv = workerdconfig.MigrateTokenBinding
 	} else {
 		wranglerPath := filepath.Join(bundleDir, "wrangler.jsonc")
 		args = []string{
@@ -143,7 +155,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	run := exec.Command(workerdBin, args...)
 	run.Dir = bundleDir
-	run.Env = append(os.Environ(), workerdDevMigrateEnv+"="+migrateToken)
+	run.Env = append(os.Environ(), tokenEnv+"="+migrateToken)
 	run.Stdout = workerdOut
 	run.Stderr = workerdErr
 	// In a process group of its own, as the local target starts a server:

@@ -237,7 +237,7 @@ func (p *Provisioner) startSites(ctx context.Context, req registry.ProvisionRequ
 		if info, err := os.Stat(filepath.Join(dir, "package.json")); err != nil || info.IsDir() {
 			return fmt.Errorf("local: site %s: no package at %s; the site's build scaffolds it (docs/stack-model.md, section 8.10)", s.Deployable, dir)
 		}
-		if err := p.installWorkspace(ctx, req.OutputRoot, bun); err != nil {
+		if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 			return err
 		}
 		if s.Dev != nil && !p.BuildSites {

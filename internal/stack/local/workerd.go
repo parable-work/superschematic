@@ -684,7 +684,7 @@ func (p *Provisioner) syncWorkerd(ctx context.Context, req registry.ProvisionReq
 	if err != nil {
 		return err
 	}
-	if err := p.installWorkspace(ctx, req.OutputRoot, bun); err != nil {
+	if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 		return err
 	}
 	workerdBin, err := p.workerdBinary(req.RepositoryRoot)
@@ -1323,7 +1323,7 @@ func (p *Provisioner) runStandaloneWorkerdJob(ctx context.Context, req registry.
 	if err != nil {
 		return err
 	}
-	if err := p.installWorkspace(ctx, req.OutputRoot, bun); err != nil {
+	if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 		return err
 	}
 	workerdBin, err := p.workerdBinary(req.RepositoryRoot)
