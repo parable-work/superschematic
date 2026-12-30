@@ -18,12 +18,15 @@
 //!   hashes over it, byte for byte the Go runner's.
 //! - [`read_plan`] and [`read_model`]: a plan and a model, checked before
 //!   anything runs.
-//! - [`Runner`]: `apply`, `status` and `adopt` over one connection.
+//! - [`Runner`]: `apply`, `status` and `adopt` over one connection. `apply`
+//!   refuses a plan that would break types published beside the plan's
+//!   tables (#1325).
 //! - [`start`]: what a binary that carries its plans does to each file
 //!   before it serves a request: take it forward plan by plan, copy it
 //!   first when a contract step will run, adopt a file built by hand, and
 //!   refuse a file no carried plan starts from.
 
+mod beside;
 mod canonical;
 mod error;
 mod json;

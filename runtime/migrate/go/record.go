@@ -12,7 +12,7 @@ import (
 // layout document the compiler wrote for them, each type's version, and
 // the model its plan ends at. `apply --record` and a job database's record
 // write it into RecordTable in the transaction that finishes the plan
-// (Runner.Finish), so a server never reads the model moved before the
+// (Runner.Record), so a server never reads the model moved before the
 // layout it serves the new tables through. runtime/migrate/README.md,
 // "Runtime records", is the contract with runtime mode's store
 // (runtime/engine/rust/rules-runtime).

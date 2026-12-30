@@ -2389,6 +2389,6 @@ pub(crate) fn write_sqlite_record(
 }
 
 /// A value's JSON text, for the record's columns.
-fn json_text(value: &impl serde::Serialize) -> Result<String, Refusal> {
+pub(crate) fn json_text(value: &impl serde::Serialize) -> Result<String, Refusal> {
     serde_json::to_string(value).map_err(|error| internal(format!("a value is no JSON: {error}")))
 }

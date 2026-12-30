@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
+use crate::beside::{self, Borrowed};
 use crate::error::{refuse, BoxError, Error, GaveUp, StepError};
 use crate::plan::{Dialect, Model, Phase, Plan, Step};
-use crate::state::{self, LoggedStep, State, PLAN_PHASE_EXPAND, PLAN_PHASE_EXPANDED};
+use crate::state::{self, describe_phase, LoggedStep, State, PLAN_PHASE_EXPANDED};
 
 /// The pauses before each retry of a step that hit a lock timeout. The step
 /// fails after the last retry.
@@ -37,6 +38,7 @@ pub struct Runner<'c> {
     sleep: Box<dyn FnMut(Duration) + 'c>,
     after_step: Option<AfterStep<'c>>,
     finish: Option<Finish<'c>>,
+    borrows: Option<Borrowed>,
 }
 
 /// Receives the runner's lines.
@@ -85,8 +87,8 @@ pub struct Status {
     /// `None` until the expand steps of the plan in progress have
     /// finished, then [`PLAN_PHASE_EXPANDED`] when `model_hash` is the
     /// plan's expanded model, which a plan from it supersedes, or
-    /// [`PLAN_PHASE_EXPAND`] when the plan has none and `model_hash` is
-    /// still its `from`.
+    /// [`PLAN_PHASE_EXPAND`](crate::PLAN_PHASE_EXPAND) when the plan has
+    /// none and `model_hash` is still its `from`.
     pub plan_phase: Option<String>,
     /// When the row last changed, as RFC 3339 UTC text; empty when there
     /// is no row.
@@ -111,6 +113,7 @@ impl<'c> Runner<'c> {
             sleep: Box::new(std::thread::sleep),
             after_step: None,
             finish: None,
+            borrows: None,
         })
     }
 
@@ -125,6 +128,16 @@ impl<'c> Runner<'c> {
     pub fn finish(mut self, hook: impl FnMut(&Connection) -> Result<(), BoxError> + 'c) -> Self {
         self.finish = Some(Box::new(hook));
         self
+    }
+
+    /// Names the layout document of the record [`Runner::finish`] writes.
+    /// When it borrows tables of a compiled service, whose types the publish
+    /// has relations to (D117, #1325), [`Runner::apply`] checks before any
+    /// step that the file still holds them as the publish was planned
+    /// against, and refuses the plan when it does not.
+    pub fn layout(mut self, layout: &[u8]) -> Result<Self, Error> {
+        self.borrows = Borrowed::read(layout)?;
+        Ok(self)
     }
 
     /// Sets how long the connection waits for another connection's lock
@@ -167,7 +180,9 @@ impl<'c> Runner<'c> {
     /// Runs the steps of `plan` in `phase` that have not run yet, as
     /// `runtime/migrate/README.md` describes ("`apply`"). A refusal is
     /// [`Error::Refused`]; a failed step is [`Error::Step`], and the next
-    /// apply of the same plan resumes at it.
+    /// apply of the same plan resumes at it. A plan that would break a
+    /// service published beside its own is refused before any step, as it
+    /// starts and as it resumes.
     pub fn apply(&mut self, plan: &Plan, phase: Phase) -> Result<Applied, Error> {
         if plan.dialect != Dialect::Sqlite {
             return Err(refuse!(
@@ -178,6 +193,7 @@ impl<'c> Runner<'c> {
         }
         self.create_tables()?;
 
+        let borrows = self.borrows.clone();
         let (decision, superseded) = self.write(|conn| {
             let st = state::read_state(conn, &plan.service)?;
             let mut started = false;
@@ -207,6 +223,12 @@ impl<'c> Runner<'c> {
                 }
                 expand_finished(conn, plan)?;
             }
+            let finished = if resume {
+                state::finished_steps(conn, &plan.hash)?
+            } else {
+                BTreeSet::new()
+            };
+            beside::check(conn, plan, borrows.as_ref(), &finished)?;
             if !resume {
                 state::start_plan(conn, plan)?;
             }
@@ -287,6 +309,7 @@ impl<'c> Runner<'c> {
                 return Err(not_in_progress(plan));
             }
             let finished = state::finished_steps(conn, &plan.hash)?;
+            beside::check(conn, plan, borrows.as_ref(), &finished)?;
             advance(conn, plan, &st, &finished, &mut finish)
         });
         self.finish = finish;
@@ -412,7 +435,13 @@ impl<'c> Runner<'c> {
         let mut attempt = 0;
         loop {
             let began = Instant::now();
-            let err = match transactional_step(self.conn, plan, step, &mut self.finish) {
+            let err = match transactional_step(
+                self.conn,
+                plan,
+                step,
+                self.borrows.as_ref(),
+                &mut self.finish,
+            ) {
                 Ok(outcome) => {
                     match outcome {
                         StepOutcome::Ran => {
@@ -616,11 +645,13 @@ impl From<Error> for StepFailure<'_> {
 }
 
 /// Runs a step and its log row in one transaction. The transaction is the
-/// lock, so it checks the state again first.
+/// lock, so it checks the state, and what is beside the plan's service,
+/// again first.
 fn transactional_step(
     conn: &Connection,
     plan: &Plan,
     step: &Step,
+    borrows: Option<&Borrowed>,
     finish: &mut Option<Finish<'_>>,
 ) -> Result<StepOutcome, StepError> {
     let transaction = if step.foreign_keys_off {
@@ -640,6 +671,7 @@ fn transactional_step(
         if finished.contains(&step.index) {
             return Ok(StepOutcome::AlreadyRan);
         }
+        beside::check(conn, plan, borrows, &finished)?;
         let started_at = state::now();
         for statement in &step.statements {
             // One call runs the statement, and every statement of a text
@@ -781,14 +813,6 @@ fn describe_model(hash: &str) -> String {
         "an empty database".to_string()
     } else {
         format!("model {hash}")
-    }
-}
-
-fn describe_phase(phase: &str) -> &'static str {
-    if phase == PLAN_PHASE_EXPAND || phase == PLAN_PHASE_EXPANDED {
-        "its expand steps are done"
-    } else {
-        "its expand steps are not all done"
     }
 }
 

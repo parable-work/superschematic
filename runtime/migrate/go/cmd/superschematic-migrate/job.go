@@ -124,17 +124,12 @@ func runJobDatabase(ctx context.Context, j *migrate.Job, db *migrate.JobDatabase
 		}
 		runner := o.runner(driver)
 		runner.WidenOnly, runner.AllowCompensatingReverse = db.WidenOnly, db.AllowCompensatingReverse
-		if record != nil {
-			// The record, and the privileges on the plan's new tables, move
-			// with the model, so a server follows the publish only once it
+		runner.Record = record
+		if record != nil && db.Privileges != nil {
+			// The privileges on the plan's new tables move with the record
+			// and the model, so a server follows the publish only once it
 			// may read and write them.
 			runner.Finish = func(ctx context.Context, conn migrate.Conn) error {
-				if err := migrate.WriteRecord(ctx, conn, plan.Dialect, record); err != nil {
-					return err
-				}
-				if db.Privileges == nil {
-					return nil
-				}
 				_, err := granter.GrantReadWriteIn(ctx, conn, db.Privileges.ReadWrite, migrate.GrantExcept(db.Privileges))
 				return err
 			}

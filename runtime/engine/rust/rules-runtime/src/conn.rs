@@ -379,7 +379,11 @@ impl SqliteConn {
         record: &Record,
     ) -> Result<(), Refusal> {
         let conn = Connection::open(&self.path).map_err(sqlite_failed)?;
+        // What the layout borrows of a compiled service (#1325) the runner
+        // checks against the model the file is at.
+        let layout = crate::store::json_text(&record.layout)?;
         let mut runner = superschematic_migrate::Runner::new(&conn)
+            .and_then(|runner| runner.layout(layout.as_bytes()))
             .map_err(apply_refusal)?
             .finish(|conn| {
                 crate::store::write_sqlite_record(conn, record)
