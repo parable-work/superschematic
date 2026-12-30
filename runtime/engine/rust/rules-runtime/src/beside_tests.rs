@@ -566,6 +566,56 @@ fn a_column_the_compiled_service_takes_is_no_field_of_the_borrowed_type() {
     });
 }
 
+/// The runner may commit a step between a request's reading of its types and
+/// that of its rows: a request that finds one did reads both again.
+#[test]
+fn a_request_a_deploy_overtakes_reads_its_types_again() {
+    on_both("overtakes", |both| {
+        both.seed();
+        let known = |store: &mut RuntimeStore| {
+            let types = store.types();
+            let page = &types.models["Page"];
+            page.field("rank").is_some()
+        };
+        let mut steps = vec![
+            "ALTER TABLE page DROP COLUMN rank",
+            "UPDATE superschematic_schema_state SET plan_hash = 'a plan' WHERE service = 'pages-db'",
+        ];
+        let mut runs = 0;
+        let mut ask = |both: &mut Both, step: Option<&str>| {
+            runs = 0;
+            let answer = both.runtime.store.overtaking(|store| {
+                store.refresh()?;
+                runs += 1;
+                let answer = known(store);
+                if let Some(step) = step.filter(|_| runs == 1) {
+                    store.db.execute(step, &[])?;
+                }
+                Ok(store.beside_holds()?.then_some(answer))
+            });
+            (answer.expect("an answer"), runs)
+        };
+        // A plan that has only begun changed nothing.
+        assert_eq!(ask(both, steps.pop()), (true, 1));
+        assert_eq!(ask(both, steps.pop()), (false, 2));
+        assert_eq!(ask(both, None), (false, 1));
+
+        // One overtaken each time is refused, to be asked again.
+        let mut holds = false;
+        let busy = both.runtime.store.overtaking(|store| {
+            store.refresh()?;
+            let step = if holds { "DROP" } else { "ADD" };
+            let of = if holds { "" } else { "TEXT" };
+            holds = !holds;
+            store
+                .db
+                .execute(&format!("ALTER TABLE page {step} COLUMN rank {of}"), &[])?;
+            Ok(store.beside_holds()?.then_some(()))
+        });
+        assert_eq!(busy.expect_err("overtaken").code, Code::Busy);
+    });
+}
+
 #[test]
 fn a_borrowed_row_is_held_to_its_audience_or_is_not_there() {
     on_both("guards", |both| {

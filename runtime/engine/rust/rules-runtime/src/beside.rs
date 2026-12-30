@@ -17,6 +17,28 @@
 //! deploy that takes a column the database needs for what the published
 //! service made, and a database migrated past that refusal serves nothing.
 //!
+//! A deploy may also change what a stored value means and leave its column
+//! as it was. A type's audience resolves into lists the runtime reads by
+//! what the type declared at the publish, and the published rows that
+//! inherit hold copies of them, so both are read by what the database
+//! resolves them to now, and closed where the two differ ([`Moved`]):
+//!
+//! - A type whose rows may no longer be public resolves everyone, signed in,
+//!   to a list with no value, which was anybody's. Such a list admits
+//!   members only.
+//! - A type that takes no share link any more is opened by none, whatever
+//!   ids its lists still hold.
+//! - A type that comes to take either resolves everyone to the members'
+//!   principal, which a member then reads by. Nobody else reads more: a row
+//!   that is public since is there for a guest from the next publish on.
+//! - A type that comes to list levels says who reads a row, and no more that
+//!   they may change it: no request writes a row that inherits from it.
+//! - A type that comes to keep its deleted rows has those there no more.
+//!
+//! An owner that moves to another field, and an audience inherited through
+//! another relation, change what the database writes in the lists and not
+//! what they say.
+//!
 //! A publish that points at a compiled type is planned with that service's
 //! documents, which the host has and passes ([`Runtime::with_beside`]), and
 //! with the model the database records of it. A publisher gives neither.
@@ -27,10 +49,10 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Code, Refusal};
-use superschematic_rules_adapter::{Borrowed, Layout, Table};
-use superschematic_rules_handler::audience;
+use superschematic_rules_adapter::{Borrowed, Layout, Live, Table};
+use superschematic_rules_handler::audience::{self, Unwritten};
 use superschematic_rules_handler::document::{self, Field, Kind};
-use superschematic_rules_handler::{Declarations, StoreWrite, Unit};
+use superschematic_rules_handler::{Declarations, StoreWrite, Unit, MAX_ATTEMPTS};
 
 use crate::db::{placeholder, quote, Db};
 use crate::record::{type_document, Record, Served, Types};
@@ -196,13 +218,84 @@ fn unpassed(service: &str, borrowed: &Borrowed) -> Refusal {
 /// its type declares an audience.
 const AUDIENCE_COLUMN: &str = "effective_audience";
 
-/// What the database no longer holds as a publish recorded it: the columns
-/// of each borrowed table that are gone, or of another type.
+/// The column that says when a row was deleted, in a table that keeps its
+/// deleted rows.
+const DELETED_COLUMN: &str = "deleted_at";
+
+/// The column of the level everyone holds, which a table has where its
+/// type's audience lists levels.
+const EVERYONE_COLUMN: &str = "audience_everyone";
+
+/// What the audience trigger of a table says where its type's rows may be
+/// public, on both databases (`internal/generator/sqlgen`'s audience.go and
+/// audience_sqlite.go): a list with no value is a public row's alone.
+const PUBLIC_IS_NULL: &str = "WHEN 'public' THEN NULL";
+
+/// What it says where a share link may open them: a row that inherits adds
+/// its own lists to its parent's, and has them alone where it has none.
+const LINKS_ADD: &str = " = 'inherit' THEN ";
+
+/// What the database no longer holds as a publish recorded it, or no longer
+/// means by it. Empty for one that is as it was.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Moved {
+    /// The columns of each borrowed table that are gone, or of another type.
     columns: BTreeMap<String, BTreeSet<String>>,
     /// The tables that hold a type's audience and did not.
     guarded: BTreeSet<String>,
+    /// The tables whose audience resolves otherwise than their types
+    /// declared, and whether a row may be public and be opened by a link
+    /// now.
+    resolves: BTreeMap<String, Outside>,
+    /// The tables whose audience lists levels and listed none.
+    levelled: BTreeSet<String>,
+    /// The tables that keep their deleted rows and kept none.
+    keeping: BTreeSet<String>,
+}
+
+/// Whom an audience lets in who is no member (#1360).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Outside {
+    public: bool,
+    links: bool,
+}
+
+impl Outside {
+    /// What a type of a borrowed document declares; `None` for one with no
+    /// audience.
+    fn declared(type_def: &Value) -> Option<Outside> {
+        let audience = type_def.get("audience")?.as_object()?;
+        Some(Outside {
+            public: audience.get("public").and_then(Value::as_bool) == Some(true),
+            links: audience
+                .get("links")
+                .and_then(Value::as_str)
+                .is_some_and(|links| !links.is_empty()),
+        })
+    }
+
+    /// What the triggers that resolve a table's audience do. SQLite has one
+    /// for an insert and one for an update, which a deploy replaces in turn,
+    /// so each must say it. A table with none resolves nothing, and nobody
+    /// is let in by what it holds.
+    fn resolved(triggers: &[&str]) -> Outside {
+        let each = |says: &str| {
+            !triggers.is_empty() && triggers.iter().all(|trigger| trigger.contains(says))
+        };
+        Outside {
+            public: each(PUBLIC_IS_NULL),
+            links: each(LINKS_ADD),
+        }
+    }
+}
+
+/// The definition of a borrowed type, as the compiled service's documents
+/// give it.
+fn defined<'a>(borrowed: &'a Borrowed, type_name: &str) -> Option<&'a Value> {
+    borrowed
+        .documents
+        .iter()
+        .find_map(|document| document.get("types")?.get(type_name))
 }
 
 impl Moved {
@@ -292,6 +385,14 @@ fn moved(
         if open && holds.contains_key(AUDIENCE_COLUMN) {
             moved.guarded.insert(name.clone());
         }
+        let came = |column: &str| holds.contains_key(column) && !table.columns.contains_key(column);
+        if !open && came(EVERYONE_COLUMN) {
+            moved.levelled.insert(name.clone());
+        }
+        let kept = borrowed.types.get(&table.type_name);
+        if kept.is_some_and(|table| table.live.is_none()) && came(DELETED_COLUMN) {
+            moved.keeping.insert(name.clone());
+        }
         if !gone.is_empty() {
             moved.columns.insert(name.clone(), gone);
         }
@@ -349,6 +450,7 @@ impl<C: Db> RuntimeStore<C> {
         };
         if at.migrating || at.model.is_empty() {
             at.moved = moved(borrowed, |table| self.columns_held(borrowed, table))?;
+            at.moved.resolves = self.audiences_held(borrowed)?;
         } else if at.model != borrowed.model {
             if let Some(known) = known.filter(|known| known.model == at.model && !known.migrating) {
                 return Ok(known.clone());
@@ -366,8 +468,45 @@ impl<C: Db> RuntimeStore<C> {
                 ))
             })?;
             at.moved = moved(borrowed, |table| Ok(of_model(&model, borrowed, table)))?;
+            at.moved.resolves = self.audiences_held(borrowed)?;
         }
         Ok(at)
+    }
+
+    /// The borrowed tables whose audience the database resolves otherwise
+    /// than their types declare, by the trigger each has now: no column
+    /// says so, and a model names none of it before its plan is done.
+    fn audiences_held(
+        &mut self,
+        borrowed: &Borrowed,
+    ) -> Result<BTreeMap<String, Outside>, Refusal> {
+        let mut resolves = BTreeMap::new();
+        for (name, table) in &borrowed.tables {
+            let declared = defined(borrowed, &table.type_name).and_then(Outside::declared);
+            let Some(declared) = declared else {
+                continue;
+            };
+            let trigger = format!("trg_{name}_audience");
+            let rows = match self.dialect() {
+                Dialect::Sqlite => self.db.query(
+                    "SELECT sql AS source FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1 AND name IN (?2 || '_insert', ?2 || '_update')",
+                    &[Value::from(name.as_str()), Value::from(trigger)],
+                )?,
+                Dialect::Postgres => self.db.query(
+                    "SELECT p.prosrc AS source FROM pg_trigger AS t JOIN pg_proc AS p ON p.oid = t.tgfoid WHERE t.tgrelid = to_regclass($1::text) AND t.tgname = $2::text AND t.tgenabled <> 'D'",
+                    &[Value::from(quote(name)), Value::from(trigger)],
+                )?,
+            };
+            let triggers: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row.get("source").and_then(Value::as_str))
+                .collect();
+            let now = Outside::resolved(&triggers);
+            if now != declared {
+                resolves.insert(name.clone(), now);
+            }
+        }
+        Ok(resolves)
     }
 
     /// What the database itself says it holds of a borrowed table: each
@@ -439,6 +578,150 @@ impl<C: Db> RuntimeStore<C> {
         };
         Ok(self.at(&beside.borrowed, Some(&beside.at))? == beside.at)
     }
+
+    /// Whether the compiled service's tables still hold and mean what the
+    /// types served say, once a request has read them. A deploy on Postgres
+    /// takes no lock the requests take, so one may commit a step between the
+    /// request's reading of its types and that of its rows, and the rows
+    /// would be read by what their lists meant before it.
+    pub(crate) fn beside_holds(&mut self) -> Result<bool, Refusal> {
+        let types = self.types();
+        let Some(beside) = &types.beside else {
+            return Ok(true);
+        };
+        let now = self.at(&beside.borrowed, Some(&beside.at))?;
+        Ok(now.moved == beside.at.moved)
+    }
+
+    /// Runs a request that is not the handler's, again each time a deploy
+    /// overtook it, as the handler's own run again
+    /// ([`superschematic_rules_handler::Store::stands`]). `run` reads the
+    /// types, answers by them, and answers `None` where they no longer hold.
+    pub(crate) fn overtaking<T>(
+        &mut self,
+        mut run: impl FnMut(&mut Self) -> Result<Option<T>, Refusal>,
+    ) -> Result<T, Refusal> {
+        for _ in 0..MAX_ATTEMPTS {
+            match run(self) {
+                Ok(Some(done)) => return Ok(done),
+                Ok(None) => {}
+                Err(refusal) if self.beside_holds().unwrap_or(true) => return Err(refusal),
+                Err(_) => {}
+            }
+        }
+        Err(Refusal::new(
+            Code::Busy,
+            format!(
+                "a deploy changed the tables the published types point at while the request read them; it ran {MAX_ATTEMPTS} times and nothing was written, so it may be tried again"
+            ),
+        ))
+    }
+}
+
+/// What the lists of each borrowed type mean now, of those that mean
+/// something else than the type declared: what changed of its own audience
+/// and of each it inherits from, since a list with no value is handed down
+/// as it is.
+fn audiences(borrowed: &Borrowed, moved: &Moved) -> BTreeMap<String, audience::Moved> {
+    let tables: BTreeMap<&str, &str> = borrowed
+        .tables
+        .iter()
+        .map(|(name, table)| (table.type_name.as_str(), name.as_str()))
+        .collect();
+    let mut audiences = BTreeMap::new();
+    for name in borrowed.types.keys() {
+        let mut found: Option<audience::Moved> = None;
+        let mut seen = BTreeSet::new();
+        let mut next = Some(name.as_str());
+        while let Some(type_name) = next.filter(|name| seen.insert(*name)) {
+            let Some(type_def) = defined(borrowed, type_name) else {
+                break;
+            };
+            next = parent_of(type_def);
+            let (Some(declared), Some(table)) =
+                (Outside::declared(type_def), tables.get(type_name))
+            else {
+                continue;
+            };
+            let now = moved.resolves.get(*table);
+            let levelled = moved.levelled.contains(*table);
+            if now.is_none() && !levelled {
+                continue;
+            }
+            let now = now.copied().unwrap_or(declared);
+            let of_table = audience::Moved {
+                public: now.public,
+                links: now.links,
+                members: [declared, now].iter().any(|of| of.public || of.links),
+                unwritten: if levelled {
+                    Unwritten::Every
+                } else {
+                    Unwritten::None
+                },
+            };
+            found = Some(match found {
+                None => of_table,
+                Some(own) => audience::Moved {
+                    public: own.public && of_table.public,
+                    links: own.links && of_table.links,
+                    members: own.members || of_table.members,
+                    unwritten: if own.unwritten == Unwritten::None {
+                        of_table.unwritten
+                    } else {
+                        own.unwritten
+                    },
+                },
+            });
+        }
+        if let Some(found) = found {
+            audiences.insert(name.clone(), found);
+        }
+    }
+    audiences
+}
+
+/// The type a type's rows inherit their audience from.
+fn parent_of(type_def: &Value) -> Option<&str> {
+    let from = type_def.get("audience")?.get("inheritFrom")?.as_str()?;
+    type_def
+        .get("fields")?
+        .as_array()?
+        .iter()
+        .find(|field| field.get("name").and_then(Value::as_str) == Some(from))?
+        .get("relation")?
+        .get("type")?
+        .as_str()
+}
+
+/// Reads the audiences of the published types that inherit from a borrowed
+/// one as those now are, through the published types between them too: a
+/// row that inherits holds the lists of its parent.
+pub(crate) fn pass_down(beside: &Beside, types: &mut BTreeMap<String, Served>) {
+    let mut moved = audiences(&beside.borrowed, &beside.at.moved);
+    while !moved.is_empty() {
+        let mut below = BTreeMap::new();
+        for (name, served) in types.iter_mut() {
+            let Some(audience) = &mut served.model.audience else {
+                continue;
+            };
+            let from = audience
+                .parent
+                .as_ref()
+                .and_then(|parent| moved.get(&parent.target));
+            let Some(from) =
+                from.filter(|_| served.borrowed.is_none() && audience.moved().is_none())
+            else {
+                continue;
+            };
+            let mut of_type = *from;
+            if of_type.unwritten != Unwritten::None {
+                of_type.unwritten = Unwritten::Inheriting;
+            }
+            audience.follow(of_type);
+            below.insert(name.clone(), of_type);
+        }
+        moved = below;
+    }
 }
 
 /// A borrowed type without what the database no longer holds of it; `None`
@@ -448,9 +731,10 @@ fn lend(
     borrowed: &Borrowed,
     (type_name, table): (&str, &Table),
     lent: &BTreeSet<&str>,
-    moved: &Moved,
+    moved: (&Moved, &BTreeMap<String, audience::Moved>),
     declarations: &Declarations,
 ) -> Result<Option<Served>, Refusal> {
+    let (moved, audiences) = moved;
     let holds = |column: &str| moved.holds(&table.table, column);
     if !holds(&table.key.column) || moved.guarded.contains(&table.table) {
         return Ok(None);
@@ -459,6 +743,11 @@ fn lend(
     table.own.retain(|column| holds(&column.column));
     if table.live.as_ref().is_some_and(|live| !holds(&live.column)) {
         table.live = None;
+    }
+    if moved.keeping.contains(&table.table) {
+        table.live = Some(Live {
+            column: DELETED_COLUMN.to_owned(),
+        });
     }
     if !holds(&table.version) {
         table.version = String::new();
@@ -491,6 +780,9 @@ fn lend(
         }
     }
     let mut model = document::read_borrowed(&document, declarations)?;
+    if let (Some(audience), Some(now)) = (&mut model.audience, audiences.get(type_name)) {
+        audience.follow(*now);
+    }
     for field in &mut model.fields {
         keyed(field, borrowed);
     }
@@ -573,6 +865,7 @@ pub(crate) fn lent(
     declarations: &Declarations,
 ) -> Result<BTreeMap<String, Served>, Refusal> {
     let Beside { borrowed, at } = beside;
+    let audiences = audiences(borrowed, &at.moved);
     let mut names: BTreeSet<&str> = borrowed.types.keys().map(String::as_str).collect();
     // A type that cannot be read takes the relations to it out of the
     // others, which may leave another with no audience to hold its rows to.
@@ -586,7 +879,7 @@ pub(crate) fn lent(
                 borrowed,
                 (type_name, table),
                 &names,
-                &at.moved,
+                (&at.moved, &audiences),
                 declarations,
             )?;
             if let Some(served) = read {

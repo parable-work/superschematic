@@ -126,7 +126,44 @@ pub struct Audience {
     pub links: bool,
     default: String,
     agents: String,
+    /// What the type's lists mean where that is not what it declares.
+    moved: Option<Moved>,
 }
+
+/// What the resolved lists of a type mean once a compiled service changed
+/// the audience they come from (#1325): its own of a borrowed type, or that
+/// of a borrowed row a published type's rows inherit from. The published
+/// type still declares what it was published with until the next publish,
+/// so what it declares holds only as far as the lists still say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moved {
+    /// Whether a list with no value is still a public row's alone. Where it
+    /// is not it may be everyone's, signed in, so it admits members only.
+    pub public: bool,
+    /// Whether a share link still opens the rows.
+    pub links: bool,
+    /// Whether a list may name [`MEMBERS_PRINCIPAL`], or did.
+    pub members: bool,
+    /// The rows that whoever reads them wrote, and does no more.
+    pub unwritten: Unwritten,
+}
+
+/// Which rows of a type with no levels take no write, because the audience
+/// they are read by has come to list levels (#1325): a list says who reads
+/// the row, and not who of them may change it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Unwritten {
+    #[default]
+    None,
+    /// Those that inherit their audience.
+    Inheriting,
+    Every,
+}
+
+/// The value of [`AUDIENCE`] on a row that has its parent's.
+pub const INHERIT: &str = "inherit";
 
 fn text(given: &Map<String, Value>, name: &str) -> Option<String> {
     given
@@ -238,7 +275,7 @@ impl Audience {
         }
         let default = text(given, "default").unwrap_or_else(|| {
             if parent.is_some() {
-                "inherit"
+                INHERIT
             } else {
                 "everyone"
             }
@@ -265,6 +302,7 @@ impl Audience {
             links,
             default,
             agents: text(given, "agents").unwrap_or_else(|| AGENT_ACCESSES[0].to_owned()),
+            moved: None,
         })
     }
 
@@ -274,7 +312,7 @@ impl Audience {
     pub fn fields(&self) -> Vec<Field> {
         let mut audiences = vec!["everyone", "private", "named"];
         if self.parent.is_some() {
-            audiences.push("inherit");
+            audiences.push(INHERIT);
         }
         if self.public {
             audiences.push("public");
@@ -385,9 +423,44 @@ impl Audience {
 
     /// Whom the type lets in beside the principals its lists name.
     pub fn opens(&self) -> Opens {
-        Opens {
-            public: self.public,
-            links: self.links,
+        match self.moved {
+            None => Opens {
+                public: self.public,
+                links: self.links,
+                members: false,
+            },
+            Some(moved) => Opens {
+                public: self.public && moved.public,
+                links: self.links && moved.links,
+                members: moved.members,
+            },
+        }
+    }
+
+    /// Reads the type's lists as a compiled service left them (#1325).
+    pub fn follow(&mut self, moved: Moved) {
+        self.moved = Some(moved);
+    }
+
+    /// What they mean where that is not what the type declares.
+    pub fn moved(&self) -> Option<Moved> {
+        self.moved
+    }
+
+    /// Which rows take no write, whoever reads them (#1325).
+    pub fn unwritten(&self) -> Unwritten {
+        self.moved
+            .filter(|_| self.levels.is_empty())
+            .map(|moved| moved.unwritten)
+            .unwrap_or_default()
+    }
+
+    // keeps is whether a row takes no write, whoever reads it.
+    fn keeps(&self, data: &Map<String, Value>) -> bool {
+        match self.unwritten() {
+            Unwritten::None => false,
+            Unwritten::Inheriting => data.get(AUDIENCE).and_then(Value::as_str) == Some(INHERIT),
+            Unwritten::Every => true,
         }
     }
 
@@ -537,11 +610,15 @@ pub struct Opens {
     /// Whether a share link may open a row.
     #[serde(default, skip_serializing_if = "is_false")]
     pub links: bool,
+    /// Whether the lists hold every member's id though the type takes
+    /// neither: a compiled service changed what they mean (#1325).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub members: bool,
 }
 
 impl Opens {
     fn members(self) -> bool {
-        self.public || self.links
+        self.public || self.links || self.members
     }
 }
 
@@ -716,7 +793,11 @@ pub fn reach(
         return Reach::Hidden;
     };
     if reader.admitted(audience, data, need) {
-        return Reach::Held;
+        return if need.writes() && audience.keeps(data) {
+            Reach::Lacks(LEVELS[2].to_owned())
+        } else {
+            Reach::Held
+        };
     }
     match audience.level(need).filter(|level| *level != LEVELS[0]) {
         Some(level) if reader.admitted(audience, data, &Need::Read) => {
@@ -833,7 +914,8 @@ pub(crate) fn members_issues(
     model: &Model,
     own: &Map<String, Value>,
 ) -> Vec<superschematic_rules::ValidationIssue> {
-    if !model.audience.as_ref().is_some_and(Audience::members) {
+    let holds = |audience: &Audience| audience.opens().members();
+    if !model.audience.as_ref().is_some_and(holds) {
         return Vec::new();
     }
     let names = |value: &Value| value.as_str().is_some_and(is_members);
@@ -1136,6 +1218,107 @@ mod tests {
         );
         let bare = row(json!({"owner": OWNER}));
         assert_eq!(reach_of(&caller(OWNER), &bare, Need::Read), Reach::Hidden);
+    }
+
+    // What a compiled service made of the lists since they were published
+    // holds over what the type declares, and only closes (#1325).
+    #[test]
+    fn a_type_whose_lists_mean_something_else_now_lets_in_whom_both_say() {
+        let read_by = |audience: Value, moved: Option<Moved>, ids: Value| {
+            let mut model = model(audience);
+            if let Some(moved) = moved {
+                model.audience.as_mut().expect("an audience").follow(moved);
+            }
+            let row = row(json!({"effectiveAudience": ids, "effectiveAgents": "followRole"}));
+            let readers = Readers::of(&model, Some(&row)).expect("readers");
+            [
+                caller("alice"),
+                caller(OTHER).of_kind("guest"),
+                caller(TEAM).of_kind("link"),
+                caller(""),
+            ]
+            .map(|caller| {
+                let read = reads(&model, &row, Reader::of(&caller).as_ref());
+                assert_eq!(readers.admit(&caller), read, "a signal of the row");
+                read
+            })
+        };
+        let open = || json!({"owner": "owner", "levels": ["read", "edit"], "public": true, "links": "ShareLink"});
+        let shut = || json!({"owner": "owner", "levels": ["read", "edit"]});
+        let now = |public: bool, links: bool| {
+            Some(Moved {
+                public,
+                links,
+                members: true,
+                unwritten: Unwritten::None,
+            })
+        };
+        let members = || json!([MEMBERS_PRINCIPAL]);
+        let linked = || json!([TEAM]);
+        let only_members = [true, false, false, false];
+        for (declared, moved, ids, read) in [
+            (open(), None, Value::Null, [true; 4]),
+            (open(), now(true, true), Value::Null, [true; 4]),
+            (open(), now(false, true), Value::Null, only_members),
+            (open(), now(false, false), Value::Null, only_members),
+            (open(), now(false, false), members(), only_members),
+            (open(), now(true, false), linked(), [false; 4]),
+            (
+                open(),
+                now(false, true),
+                linked(),
+                [false, false, true, false],
+            ),
+            // What the type does not declare opens nothing more.
+            (shut(), None, Value::Null, [true, false, false, true]),
+            (shut(), None, members(), [false; 4]),
+            (shut(), now(true, true), Value::Null, only_members),
+            (shut(), now(true, true), members(), only_members),
+            (shut(), now(true, true), linked(), [false; 4]),
+        ] {
+            let said = format!("{declared} as {moved:?}, {ids}");
+            assert_eq!(read_by(declared, moved, ids), read, "{said}");
+        }
+    }
+
+    // A list that has come to say who reads a row, and not who changes it,
+    // lets nobody write a row that has it (#1325).
+    #[test]
+    fn a_row_whose_list_no_more_says_who_writes_it_is_read_alone() {
+        let reached = |audience: Value, unwritten: Unwritten, of_row: &str, need: Need| {
+            let mut model = model(audience);
+            model.audience.as_mut().expect("an audience").follow(Moved {
+                public: false,
+                links: false,
+                members: false,
+                unwritten,
+            });
+            let row = row(json!({"audience": of_row, "effectiveAudience": [OWNER],
+                "effectiveEdit": [OWNER], "effectiveAgents": "followRole"}));
+            reach(
+                &model,
+                &row.data,
+                Reader::of(&caller(OWNER)).as_ref(),
+                &need,
+            )
+        };
+        let flat = || json!({"owner": "owner"});
+        let lacks = || Reach::Lacks("edit".to_owned());
+        for (unwritten, inherits, own) in [
+            (Unwritten::None, Reach::Held, Reach::Held),
+            (Unwritten::Inheriting, lacks(), Reach::Held),
+            (Unwritten::Every, lacks(), lacks()),
+        ] {
+            assert_eq!(reached(flat(), unwritten, INHERIT, Need::Write), inherits);
+            assert_eq!(reached(flat(), unwritten, "private", Need::Write), own);
+            assert_eq!(reached(flat(), unwritten, INHERIT, Need::Read), Reach::Held);
+            // A type that lists levels has a list of who changes a row.
+            let levels = json!({"owner": "owner", "levels": ["read", "edit"]});
+            assert_eq!(
+                reached(levels, unwritten, INHERIT, Need::Write),
+                Reach::Held
+            );
+        }
     }
 
     // A signal's readers say whom their type lets in, so a stream of a host

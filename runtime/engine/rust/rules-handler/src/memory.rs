@@ -206,6 +206,7 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
             }
             versions.push(Version {
                 borrowed: None,
+                audience: None,
                 type_name: type_name.clone(),
                 version: *version,
                 document: document.clone(),

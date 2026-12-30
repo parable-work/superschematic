@@ -134,6 +134,50 @@ func TestAudienceLevelsTriggers(t *testing.T) {
 	}
 }
 
+// TestRuntimeReadsWhatAnAudienceResolves: runtime mode tells from the
+// trigger a database has whether a list with no value is still a public
+// row's alone, and whether a share link still opens the rows, on the table
+// of a service deployed since the types that point at it were published
+// (#1325). It looks for these two texts (PUBLIC_IS_NULL and LINKS_ADD in
+// runtime/engine/rust/rules-runtime/src/beside.rs), so each trigger holds
+// one exactly where its table's @audience says so.
+func TestRuntimeReadsWhatAnAudienceResolves(t *testing.T) {
+	const publicIsNull, linksAdd = "WHEN 'public' THEN NULL", " = 'inherit' THEN "
+	for _, public := range []bool{false, true} {
+		for _, links := range []bool{false, true} {
+			for _, parent := range []string{"", "folder"} {
+				trigger := AudienceTrigger{
+					Origin: "Page", Table: "page", QuotedTable: "page", Key: "id",
+					FunctionName: "page_audience", TriggerName: "trg_page_audience",
+					Audience: "audience", Named: "audience_named", Agents: "agent_access",
+					Effective: "effective_audience", EffectiveAgents: "effective_agents", Owner: "owner",
+					Everyone: "audience_everyone",
+					Levels:   []AudienceLevel{{Name: "edit", Named: "audience_edit", Effective: "effective_edit"}},
+					Public:   public, Links: links,
+				}
+				if parent != "" {
+					trigger.Parent, trigger.ParentKey, trigger.ParentColumn = parent, "id", "folder_id"
+				}
+				texts := map[string]string{"the function": trigger.FunctionSQL()}
+				for _, each := range trigger.SQLiteTriggers(sqliteQuote) {
+					texts[each.Name] = each.Definition
+				}
+				if len(texts) != 3 {
+					t.Fatalf("the table has %d triggers' texts, not Postgres's and SQLite's two", len(texts))
+				}
+				for name, text := range texts {
+					if got := strings.Contains(text, publicIsNull); got != public {
+						t.Errorf("%s of public %v, links %v, parent %q has %s: %v\n%s", name, public, links, parent, publicIsNull, got, text)
+					}
+					if got := strings.Contains(text, linksAdd); got != links {
+						t.Errorf("%s of public %v, links %v, parent %q has %s: %v\n%s", name, public, links, parent, linksAdd, got, text)
+					}
+				}
+			}
+		}
+	}
+}
+
 // TestAudienceIndexOfTheFixture: each @audience table of fixture-access-db
 // has a GIN index over its effective audience, which create.sql writes
 // (D156).

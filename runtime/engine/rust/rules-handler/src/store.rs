@@ -414,6 +414,10 @@ pub struct Version {
     /// reach its rows, and no request is of one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub borrowed: Option<String>,
+    /// What the lists of its rows' audience mean, where that service has
+    /// changed it since the document was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<crate::audience::Moved>,
 }
 
 /// A type's version defined and not published yet.
@@ -894,6 +898,14 @@ pub trait Store {
     /// and a refusal, with none applied, when the unit cannot apply as it
     /// stands (a row of the id exists).
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal>;
+    /// Whether what the store read of its types as the request began still
+    /// says what their rows mean: false where it does not, and the request
+    /// runs again as one whose rows moved does. A store whose transaction
+    /// holds its types still, any but one that reads another service's
+    /// tables (#1325), has nothing to ask.
+    fn stands(&mut self) -> Result<bool, Refusal> {
+        Ok(true)
+    }
 }
 
 /// The refusal of a store that removes what a delete deletes, development

@@ -14,6 +14,7 @@
 pub mod attachments;
 pub mod audience;
 pub mod beside;
+pub mod beside_audience;
 pub mod bucket;
 #[cfg(feature = "postgres")]
 pub mod database;

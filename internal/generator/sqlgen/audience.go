@@ -414,6 +414,11 @@ func (t AudienceTrigger) FunctionSQL() string {
 			t.Effective, columns.String(), t.EffectiveAgents, into.String(), t.Parent, parentWhere)
 	}
 	fmt.Fprintf(&b, "  NEW.%s := CASE NEW.%s\n", t.Effective, t.Audience)
+	// Runtime mode reads this arm, and the one of links below, back out of
+	// the database's trigger to know what a list with no value says of a
+	// table whose service was deployed since the types that point at it were
+	// published (#1325; rules-runtime's beside.rs): both are written so on
+	// each dialect, and TestRuntimeReadsWhatAnAudienceResolves holds them.
 	if t.Public {
 		b.WriteString("    -- Null is anyone, signed in or not (#1360).\n    WHEN 'public' THEN NULL\n")
 	}

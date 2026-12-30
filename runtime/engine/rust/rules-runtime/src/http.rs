@@ -547,7 +547,6 @@ impl Runtime {
         let Some(store) = self.store_for_mut(&ns, false)? else {
             return Ok(Vec::new());
         };
-        store.refresh()?;
         let may_read = |name: &str| {
             policy.allows(
                 &Question::new(caller, AccessAction::Read, name).in_namespace(ns.clone()),
@@ -555,7 +554,11 @@ impl Runtime {
             )
         };
         let asking = Asking::new(caller, &may_read);
-        store.events_for(cursor, Some(&asking))
+        store.overtaking(|store| {
+            store.refresh()?;
+            let events = store.events_for(cursor, Some(&asking))?;
+            Ok(store.beside_holds()?.then_some(events))
+        })
     }
 
     /// A page of the event queue as the caller may read it.

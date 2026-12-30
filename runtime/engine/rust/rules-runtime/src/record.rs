@@ -290,6 +290,9 @@ pub(crate) fn serve(
             ));
         }
     }
+    if let Some(beside) = &beside {
+        crate::beside::pass_down(beside, &mut types);
+    }
     let models = types
         .iter()
         .map(|(name, served)| (name.clone(), served.model.clone()))

@@ -32,7 +32,7 @@ use serde_json::{Map, Value};
 use superschematic_rules::{Cursor, Refusal, Side};
 use superschematic_rules_adapter::Convert;
 use superschematic_rules_handler::aggregate::{self, Bucket, Group, Op, Plan};
-use superschematic_rules_handler::audience::{self, Need, Reader};
+use superschematic_rules_handler::audience::{self, Need, Reader, Unwritten};
 use superschematic_rules_handler::document::{kind_of_ir, Kind, Model};
 use superschematic_rules_handler::filter::{self, Cond, Order, Place, Sort};
 use superschematic_rules_handler::values::{instant_of, iso_of, uuid_of};
@@ -337,6 +337,18 @@ pub(crate) fn admits_to(
             (false, true) => format!("({list} IS NULL OR {named})"),
             (false, false) => named,
         });
+    }
+    // A list that says who reads a row, and no more who may change it, lets
+    // nobody write (#1325).
+    match audience.unwritten() {
+        _ if !need.writes() => {}
+        Unwritten::None => {}
+        Unwritten::Inheriting => conditions.push(format!(
+            "{} <> '{}'",
+            column(audience::AUDIENCE)?,
+            audience::INHERIT
+        )),
+        Unwritten::Every => conditions.push(FALSE.to_owned()),
     }
     if reader.agent {
         let agents = column(audience::EFFECTIVE_AGENTS)?;

@@ -40,12 +40,12 @@ pub trait Site {
     fn transact(&self, work: &mut dyn FnMut(HostTransaction<'_>) -> bool);
 }
 
-const LEVELS: [&str; 3] = ["read", "comment", "edit"];
+pub(super) const LEVELS: [&str; 3] = ["read", "comment", "edit"];
 
 /// `pages-db`: pages in a tree, each with the audience of the page above it
 /// unless it has its own, in a space anyone reads. `more` are fields a
 /// version of it has beside the ones the published types need.
-fn pages(more: &[Value]) -> Value {
+pub(super) fn pages(more: &[Value]) -> Value {
     let field = |name: &str, of: &str| json!({"name": name, "typeRef": {"name": of}});
     let mut fields = vec![
         key(),
@@ -65,13 +65,13 @@ fn pages(more: &[Value]) -> Value {
     }})
 }
 
-fn field(name: &str, of: &str) -> Value {
+pub(super) fn field(name: &str, of: &str) -> Value {
     json!({"name": name, "typeRef": {"name": of}})
 }
 
 /// `records-db`: a record goes with its page and has its audience, a pin
 /// outlives its page, a hold keeps it, and a link is a reference to it.
-fn records() -> Value {
+pub(super) fn records() -> Value {
     let to = |target: &str, on_delete: &str| json!({"name": target.to_lowercase(), "typeRef": {"name": target}, "relation": {"type": target, "onDelete": on_delete}});
     let owner = || json!({"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true});
     let title = || json!({"name": "title", "typeRef": {"name": "string"}, "required": true});
@@ -90,24 +90,24 @@ fn records() -> Value {
     }})
 }
 
-fn person(n: u128) -> Caller {
+pub(super) fn person(n: u128) -> Caller {
     Caller::new(uuid(n), Vec::<String>::new())
 }
 
 /// A key as its column's text holds it.
-fn column(n: u128) -> String {
+pub(super) fn column(n: u128) -> String {
     uuid::Uuid::from_u128((0x4000_u128 << 64) | (0x8000_u128 << 48) | n).to_string()
 }
 
-const ANN: u128 = 0xa1;
-const BEN: u128 = 0xb2;
+pub(super) const ANN: u128 = 0xa1;
+pub(super) const BEN: u128 = 0xb2;
 const CAL: u128 = 0xc3;
 
 /// The pages: Ann's, which Ben reads and Cal edits, with one under it that
 /// has the same audience; one Ann keeps; and Ben's own.
-const SHARED: u128 = 1;
+pub(super) const SHARED: u128 = 1;
 const UNDER: u128 = 2;
-const KEPT: u128 = 3;
+pub(super) const KEPT: u128 = 3;
 const BENS: u128 = 4;
 const SPACE: u128 = 0x5a;
 
@@ -121,7 +121,7 @@ fn dialect(site: &dyn Site) -> &'static str {
 
 /// The plan of a deploy of `pages-db`, from the model the database records
 /// of it.
-fn deploy_plan(site: &dyn Site, binaries: &Binaries, document: &Value) -> Value {
+pub(super) fn deploy_plan(site: &dyn Site, binaries: &Binaries, document: &Value) -> Value {
     let state = if site.postgres() {
         "SELECT coalesce(to_regclass('superschematic_schema_state')::text, '')"
     } else {
@@ -145,15 +145,28 @@ fn deploy_plan(site: &dyn Site, binaries: &Binaries, document: &Value) -> Value 
 }
 
 /// Deploys `pages-db` as its build does, by the runner's binary.
-fn deploy(site: &dyn Site, binaries: &Binaries, document: &Value) {
+pub(super) fn deploy(site: &dyn Site, binaries: &Binaries, document: &Value) {
     let plan = deploy_plan(site, binaries, document);
     applied(binaries, &site.url(), &plan).unwrap_or_else(|refused| panic!("{refused}"));
 }
 
 /// Applies a plan by the runner's binary, or answers what it refused.
 fn applied(binaries: &Binaries, url: &str, plan: &Value) -> Result<(), String> {
+    ran(binaries, url, plan, "all")
+}
+
+/// Runs a phase of a plan by the runner's binary.
+pub(super) fn ran(binaries: &Binaries, url: &str, plan: &Value, phase: &str) -> Result<(), String> {
     let mut child = Command::new(&binaries.migrate)
-        .args(["apply", "--plan", "-", "--database-url", url])
+        .args([
+            "apply",
+            "--plan",
+            "-",
+            "--phase",
+            phase,
+            "--database-url",
+            url,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -174,7 +187,7 @@ fn applied(binaries: &Binaries, url: &str, plan: &Value) -> Result<(), String> {
 }
 
 /// A list of keys as SQL writes one.
-fn list(site: &dyn Site, ids: &[u128]) -> String {
+pub(super) fn list(site: &dyn Site, ids: &[u128]) -> String {
     let ids: Vec<String> = ids.iter().map(|n| column(*n)).collect();
     if site.postgres() {
         format!("'{{{}}}'::uuid[]", ids.join(","))
@@ -183,18 +196,18 @@ fn list(site: &dyn Site, ids: &[u128]) -> String {
     }
 }
 
-fn sql(site: &dyn Site, statement: &str) {
+pub(super) fn sql(site: &dyn Site, statement: &str) {
     site.run(statement)
         .unwrap_or_else(|error| panic!("{statement}: {error}"));
 }
 
 /// A database of both services, with a runtime that serves the published
 /// one.
-struct Both<'a> {
-    site: &'a dyn Site,
-    binaries: &'a Binaries,
-    clock: Clock,
-    runtime: Runtime,
+pub(super) struct Both<'a> {
+    pub site: &'a dyn Site,
+    pub binaries: &'a Binaries,
+    pub clock: Clock,
+    pub runtime: Runtime,
 }
 
 impl<'a> Both<'a> {
@@ -202,7 +215,7 @@ impl<'a> Both<'a> {
         Both::of(site, binaries, compiled, records())
     }
 
-    fn of(
+    pub fn of(
         site: &'a dyn Site,
         binaries: &'a Binaries,
         compiled: &Value,
@@ -244,6 +257,16 @@ impl<'a> Both<'a> {
                 ),
             );
         }
+        Both::over(site, binaries, compiled, published)
+    }
+
+    /// The published service beside the one the database holds.
+    pub fn over(
+        site: &'a dyn Site,
+        binaries: &'a Binaries,
+        compiled: &Value,
+        published: Value,
+    ) -> Both<'a> {
         let clock = Clock::now();
         let mut runtime = host(&|| site.open(), binaries, &clock)
             .with_drain(Drain::WhenAsked)
@@ -260,12 +283,12 @@ impl<'a> Both<'a> {
 
     /// Another server of the environment, given none of the compiled
     /// service's documents.
-    fn another(&self) -> Runtime {
+    pub fn another(&self) -> Runtime {
         host(&|| self.site.open(), self.binaries, &self.clock).with_drain(Drain::WhenAsked)
     }
 
     /// A row of a published type about a page, made by a caller.
-    fn make(&mut self, caller: &Caller, type_name: &str, title: &str, page: u128) -> String {
+    pub fn make(&mut self, caller: &Caller, type_name: &str, title: &str, page: u128) -> String {
         let made = does(
             &mut self.runtime,
             caller,
@@ -279,12 +302,12 @@ impl<'a> Both<'a> {
         titles(&mut self.runtime, caller, type_name, filter)
     }
 
-    fn sql(&self, statement: &str) {
+    pub fn sql(&self, statement: &str) {
         sql(self.site, statement);
     }
 }
 
-fn about(type_name: &str, title: &str, caller: &Caller, page: u128) -> Value {
+pub(super) fn about(type_name: &str, title: &str, caller: &Caller, page: u128) -> Value {
     let mut data = json!({"title": title, "pageId": uuid(page)});
     if type_name == "Record" {
         data["owner"] = json!(super::audience::of(caller));
@@ -292,7 +315,12 @@ fn about(type_name: &str, title: &str, caller: &Caller, page: u128) -> Value {
     create(type_name, data)
 }
 
-fn titles(runtime: &mut Runtime, caller: &Caller, type_name: &str, filter: Value) -> Vec<String> {
+pub(super) fn titles(
+    runtime: &mut Runtime,
+    caller: &Caller,
+    type_name: &str,
+    filter: Value,
+) -> Vec<String> {
     let page = does(
         runtime,
         caller,
@@ -513,15 +541,15 @@ pub fn a_deleted_page_leaves_what_each_relation_says(site: &dyn Site, binaries: 
     );
 }
 
-fn row(type_name: &str, id: &str) -> Value {
+pub(super) fn row(type_name: &str, id: &str) -> Value {
     json!({"table": type_name, "key": id})
 }
 
-fn points(kind: &str, link: &str, to: Value) -> Value {
+pub(super) fn points(kind: &str, link: &str, to: Value) -> Value {
     json!({"kind": kind, "type": "Link", "id": link, "to": to})
 }
 
-fn keys(rows: &Value, member: &str) -> Vec<String> {
+pub(super) fn keys(rows: &Value, member: &str) -> Vec<String> {
     let mut keys: Vec<String> = rows
         .as_array()
         .unwrap_or_else(|| panic!("{rows} is no list"))

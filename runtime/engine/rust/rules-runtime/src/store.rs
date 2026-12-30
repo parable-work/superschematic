@@ -1051,6 +1051,11 @@ impl<C: Db> RuntimeStore<C> {
                 version: served.version,
                 document: served.document.clone(),
                 borrowed: served.borrowed.clone(),
+                audience: served
+                    .model
+                    .audience
+                    .as_ref()
+                    .and_then(|audience| audience.moved()),
             })
             .collect()
     }
@@ -2372,6 +2377,10 @@ impl<C: Db> Store for RuntimeStore<C> {
         }
         self.db.batch("RELEASE SAVEPOINT runtime_unit")?;
         Ok(true)
+    }
+
+    fn stands(&mut self) -> Result<bool, Refusal> {
+        self.beside_holds()
     }
 }
 

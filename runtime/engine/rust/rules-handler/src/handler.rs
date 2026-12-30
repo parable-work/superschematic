@@ -1201,14 +1201,14 @@ impl<'a> Handler<'a> {
         let mut live = Live::default();
         for version in versions {
             if let Some(service) = &version.borrowed {
-                let model = document::read_borrowed(&version.document, self.declarations).map_err(
-                    |refusal| {
+                let mut model = document::read_borrowed(&version.document, self.declarations)
+                    .map_err(|refusal| {
                         Refusal::internal(format!(
                             "{service}'s {} does not read: {}",
                             version.type_name, refusal.message
                         ))
-                    },
-                )?;
+                    })?;
+                follow(&mut model, version);
                 live.borrowed
                     .insert(version.type_name.clone(), service.clone());
                 live.models.insert(version.type_name.clone(), model);
@@ -1221,12 +1221,13 @@ impl<'a> Handler<'a> {
                 Reading::Queries => None,
             };
             let document = stripped.as_ref().unwrap_or(&version.document);
-            let model = document::read(document, self.declarations).map_err(|refusal| {
+            let mut model = document::read(document, self.declarations).map_err(|refusal| {
                 Refusal::internal(format!(
                     "the stored version {} of {} no longer reads: {}",
                     version.version, version.type_name, refusal.message
                 ))
             })?;
+            follow(&mut model, version);
             if stripped.is_some()
                 && version
                     .document
@@ -3243,6 +3244,13 @@ fn held<'r>(
 ) -> Result<&'r StoredRow, Refusal> {
     row.ok_or_else(|| not_found(&model.name, id))
         .and_then(|row| audience::hold(model, row, reader, need).map(|()| row))
+}
+
+// follow reads the lists of a type's rows as its version says they are.
+fn follow(model: &mut Model, version: &Version) {
+    if let (Some(audience), Some(moved)) = (&mut model.audience, version.audience) {
+        audience.follow(moved);
+    }
 }
 
 // holds is how a command's reads are held to its caller; none when no live

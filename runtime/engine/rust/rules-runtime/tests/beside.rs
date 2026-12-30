@@ -129,7 +129,7 @@ impl Site for Database {
 
 /// A scenario on each database, a test each.
 macro_rules! beside {
-    ($($scenario:ident),* $(,)?) => {
+    ($($from:ident::$scenario:ident),* $(,)?) => {
         mod sqlite {
             $(#[test]
             fn $scenario() {
@@ -137,7 +137,7 @@ macro_rules! beside {
                     return super::skipped();
                 };
                 let file = super::File::new(stringify!($scenario));
-                super::common::beside::$scenario(&file, &binaries);
+                super::common::$from::$scenario(&file, &binaries);
             })*
         }
 
@@ -153,25 +153,30 @@ macro_rules! beside {
                 let Some(database) = super::Database::new(&name) else {
                     return;
                 };
-                super::common::beside::$scenario(&database, &binaries);
+                super::common::$from::$scenario(&database, &binaries);
             })*
         }
     };
 }
 
 beside!(
-    rows_answer_as_their_page_says,
-    a_public_page_is_there_for_a_guest_and_a_link,
-    a_deleted_page_leaves_what_each_relation_says,
-    a_page_is_referenced_and_has_backlinks,
-    a_search_finds_published_rows,
-    no_request_is_of_a_compiled_type,
-    a_deploy_goes_on_under_the_runtime,
-    a_deploy_in_progress_stops_no_request,
-    a_deploy_that_takes_what_is_pointed_at_is_refused,
-    a_publish_is_refused_once_the_compiled_service_moved,
-    a_host_writes_a_page_and_its_record_together_or_neither,
-    a_host_transaction_follows_the_compiled_service,
-    a_publish_is_made_where_the_documents_are,
-    a_database_without_the_compiled_service,
+    beside::rows_answer_as_their_page_says,
+    beside::a_public_page_is_there_for_a_guest_and_a_link,
+    beside::a_deleted_page_leaves_what_each_relation_says,
+    beside::a_page_is_referenced_and_has_backlinks,
+    beside::a_search_finds_published_rows,
+    beside::no_request_is_of_a_compiled_type,
+    beside::a_deploy_goes_on_under_the_runtime,
+    beside::a_deploy_in_progress_stops_no_request,
+    beside::a_deploy_that_takes_what_is_pointed_at_is_refused,
+    beside::a_publish_is_refused_once_the_compiled_service_moved,
+    beside::a_host_writes_a_page_and_its_record_together_or_neither,
+    beside::a_host_transaction_follows_the_compiled_service,
+    beside::a_publish_is_made_where_the_documents_are,
+    beside::a_database_without_the_compiled_service,
+    beside_audience::public_goes_and_links_stay,
+    beside_audience::public_goes_with_links,
+    beside_audience::public_comes_to_a_page,
+    beside_audience::levels_come_to_a_page,
+    beside_audience::a_page_comes_to_keep_its_deleted,
 );
