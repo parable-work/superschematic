@@ -245,8 +245,9 @@ type TypeScriptInput struct {
 	Worker *WorkerInput
 
 	// Workers is true when some environment of the stack places the server
-	// on a platform whose artifact is a bundle, Cloudflare Workers (D64):
-	// its package gets fetch.ts and bundle.ts beside main.ts, which stack
+	// on a platform whose artifact is a bundle, Cloudflare Workers (D64), or
+	// runs it in workerd, on a managed host or in local development: its
+	// package gets fetch.ts and bundle.ts beside main.ts, which stack
 	// dev still runs on Bun; a job's gets scheduled.ts in place of
 	// fetch.ts, for Cron Triggers, and a worker's drain.ts (D92).
 	Workers bool

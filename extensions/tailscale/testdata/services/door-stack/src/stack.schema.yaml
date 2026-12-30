@@ -1,0 +1,31 @@
+# door-api on workerd on a host of the Mesh tailnet, in an environment of
+# another target (testcloud, sidecarTargetExtension's). So the build writes
+# no composed workerd bundle, which is the workerd target's, and the
+# deployer packs the server's own.
+kind: Stack
+types:
+  Door:
+    name: Door
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: door-api, kind: API }
+  Mesh:
+    name: Mesh
+    role: EmbeddedStruct
+    network:
+      members:
+        - service: { name: door-api, kind: API }
+      peers:
+        box: { os: linux, ssh: true }
+  Production:
+    name: Production
+    role: EmbeddedStruct
+    environment:
+      target: testcloud
+      networks:
+        - { of: Mesh, provider: tailscale, values: { tailnetId: T123CNTRL } }
+      settings:
+        - of: { service: { name: door-api, kind: API } }
+          platform: tailscale.host
+          values: { host: box, os: linux, runtime: workerd }

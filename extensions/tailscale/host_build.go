@@ -192,8 +192,9 @@ func (d hostDeployer) buildWorkerdHostArtifact(ctx context.Context, req registry
 		return "", err
 	}
 
-	// Prefer a pre-generated composed workerd bundle if present; otherwise
-	// bundle `<srcDir>/fetch.ts` (or `main.ts`) and emit a standalone wrangler.jsonc.
+	// An environment of the workerd target has a composed bundle, which the
+	// host runs. Every other's servers each have a bundle of their own, which
+	// a wrangler.jsonc written here runs.
 	composedDir := ""
 	if req.Run.Environment != nil {
 		cand := filepath.Join(req.OutputRoot, "workerd", req.Run.Environment.Stack, req.Run.Environment.Environment)
@@ -215,30 +216,16 @@ func (d hostDeployer) buildWorkerdHostArtifact(ctx context.Context, req registry
 			}
 		}
 	} else {
-		entrypoint := filepath.Join(srcDir, "fetch.ts")
-		if !fileExists(entrypoint) {
-			alt := filepath.Join(srcDir, "main.ts")
-			if fileExists(alt) {
-				entrypoint = alt
-			} else {
-				return "", fmt.Errorf("TypeScript workerd entrypoint not found at %s (or main.ts)", entrypoint)
+		// The server's own bundle.ts bundles its fetch.ts, and writes each
+		// WebAssembly module the bundle imports beside main.js under the
+		// name main.js imports it by, since workerd compiles none from bytes.
+		for _, name := range []string{"fetch.ts", "bundle.ts"} {
+			if !fileExists(filepath.Join(srcDir, name)) {
+				return "", fmt.Errorf("server %s has no %s in %s, which the stack's build writes for a server an environment runs in workerd; build the stack again", req.Deployable.Name, name, srcDir)
 			}
 		}
-		out, err := d.runLocal(
-			ctx,
-			srcDir,
-			nil,
-			"bun", "build", entrypoint,
-			"--target=browser",
-			"--format=esm",
-			"--conditions=workerd",
-			"--external=cloudflare:*",
-			"--external=node:*",
-			"--outdir="+distDir,
-			"--entry-naming=main.[ext]",
-		)
-		if err != nil {
-			return "", fmt.Errorf("bun build workerd %s: %w: %s", entrypoint, err, strings.TrimSpace(string(out)))
+		if out, err := d.runLocal(ctx, srcDir, nil, "bun", "bundle.ts", distDir); err != nil {
+			return "", fmt.Errorf("bun bundle.ts in %s: %w: %s", srcDir, err, strings.TrimSpace(string(out)))
 		}
 		cfg := workerdconfig.Config{
 			Name:               slug(req.Deployable.Name),
