@@ -1,5 +1,5 @@
 import { Generic, Identity } from "superscalar";
-import { Nullable } from "@superschematic/schema";
+import { Nullable, Secret } from "@superschematic/schema";
 import { Authenticated, HttpMethod, auth, behaviorOperations, behaviorWorker, rest, source, tableOperation } from "@superschematic/api";
 import { Memo } from "@schemas/fixture-pv-core-db";
 
@@ -17,6 +17,7 @@ export abstract class MemoView {
 export abstract class CreateMemoInput {
   title: string;
   body: Nullable<Generic.JSON>;
+  passcode: Nullable<Secret<string>>;
   audience: Nullable<string>;
   audienceNamed: Nullable<Identity.UUID[]>;
   audienceEdit: Nullable<Identity.UUID[]>;
@@ -27,6 +28,7 @@ export abstract class CreateMemoInput {
 export abstract class UpdateMemoInput {
   title: Nullable<string>;
   body: Nullable<Generic.JSON>;
+  passcode: Nullable<Secret<string>>;
 }
 
 export class Memos extends Authenticated {

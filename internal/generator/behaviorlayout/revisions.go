@@ -11,24 +11,26 @@ import (
 const revisionsBehavior = "Revisions"
 
 // revisionsSpec adds to the core's spec of t, the layout of td, what
-// revisions.restoreRevision reads of its fields (#1360): the ones a restore
-// leaves as they are, and the ones that take no null. A table with no
-// Revisions is left as it is.
+// Revisions reads of its fields: the ones a restore leaves as they are and
+// the ones that take no null (#1360), and the secret ones, which a revision
+// keeps and no operation answers. A table with no Revisions is left as it is.
 func revisionsSpec(td *ir.TypeDef, model *sqlutil.TableModel, t *Table) {
 	if useOf(td, revisionsBehavior) == nil {
 		return
 	}
 	unrestored := unrestoredFields(td, model)
-	required := map[string]bool{}
+	required, secret := map[string]bool{}, map[string]bool{}
 	for _, c := range model.Columns {
-		if c.Required {
-			required[specName(c)] = true
-		}
+		required[specName(c)] = c.Required
+		// The model says it of an Encrypted<T> column too, whose envelope the
+		// core holds, and leaves it to the field for a relation's key.
+		secret[specName(c)] = c.Secret || c.Def != nil && c.Def.Secret
 	}
 	for i := range t.Spec.Fields {
 		spec := &t.Spec.Fields[i]
 		spec.Unrestored = unrestored[spec.Name]
 		spec.Required = required[spec.Name] && !spec.Unrestored
+		spec.Secret = secret[spec.Name]
 	}
 }
 

@@ -662,6 +662,10 @@ type FieldSpec struct {
 	// of a schema with a Formulas use (structuredSpec), whose formulas may
 	// read any of them, false on any other.
 	Structured bool `json:"structured,omitempty"`
+	// Secret marks a Secret<T> field, an Encrypted<T> one among them, given
+	// as Unrestored is: a revision and a proposal keep its value, and are
+	// answered without it.
+	Secret bool `json:"secret,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the

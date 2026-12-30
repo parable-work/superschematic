@@ -5652,6 +5652,19 @@ breaks it is kept and fails at its approval. A `@versioned` table keeps a
 history of its own on Postgres: Revisions adds the review step, and keeps
 its log on SQLite and D1 too.
 
+#### Secret fields in a history
+
+A revision keeps a `Secret<T>` or `Encrypted<T>` field, so a restore puts
+it back, and a proposal keeps the value it would write, so an approval
+writes it. No operation answers one:
+
+- A revision's `data` and a proposal's `patch` leave the secret fields out.
+- A proposal's `secrets` names the ones it changes, so its reviewer knows
+  of them.
+
+This holds for every caller. Read a value a revision keeps from the
+database.
+
 #### Folding changes into one revision
 
 An editor that saves as a person types makes a revision for each pause.
