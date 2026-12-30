@@ -576,6 +576,8 @@ export class Writer {
       }
       if (!want.level) continue;
       this.place(want.block, want.level, want.before);
+      // What was before it here may be in it now.
+      cursor = siblings.lastIndexOf(want.block, cursor);
       if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
     }
     for (const block of empty) this.leave(block);

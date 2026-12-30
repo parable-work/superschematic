@@ -3,6 +3,7 @@
 // under a tree that ProseMirror's own Yjs binding or a plain nested map
 // would keep.
 import { expect, test } from 'bun:test';
+import type { Node as ProseNode } from 'prosemirror-model';
 import { joinBackward, lift, setBlockType, splitBlock, toggleMark, wrapIn } from 'prosemirror-commands';
 import { wrapInList } from 'prosemirror-schema-list';
 
@@ -188,6 +189,16 @@ test('an edit writes no more than it changed', () => {
   expect(cost(() => toEnd('in')(one))).toEqual(['move']);
   expect(cost(() => wrap('blockquote')(one))).toEqual(['create', 'insert type', 'insert text', 'move']);
   expect(cost(() => one.view.dispatch(one.state.tr.setSelection(one.state.selection)))).toEqual([]);
+});
+
+test('a block goes into the list after it while one is made below', () => {
+  const [one] = people(['one'], [p('a'), p('b'), list(item(p('c')))]) as [Person];
+  const { doc, schema, tr } = one.state;
+  const [a, b, held] = doc.content.content as [ProseNode, ProseNode, ProseNode];
+  const taken = held.copy(schema.node('bulletList', null, [held.child(0).copy(held.child(0).content.addToEnd(a))]).content);
+  one.view.dispatch(tr.replaceWith(0, doc.content.size, [b, taken, schema.node('paragraph', null, schema.text('new'))]));
+  check(one, 'moved');
+  expect(outline(one.state.doc)).toBe('doc(paragraph("b") bulletList(listItem(paragraph("c") paragraph("a"))) paragraph("new"))');
 });
 
 test('a block that goes and comes back is the same block', () => {
