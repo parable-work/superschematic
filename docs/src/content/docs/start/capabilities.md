@@ -255,6 +255,7 @@ rows over HTTP, an event stream and MCP (D117, #590).
 | States and transitions, comments, revisions, rollups, approvals, timers, numbering | `@behavior("Workflow", { ... })` and the others on a type | [Beyond plain tables](/superschematic/guides/database-tables/#beyond-plain-tables) |
 | Claimable work: leases, worker heartbeats, stamped children, budgets, retries | the work-queue behaviors: `Lease`, `Presence`, `Blueprint`, `Budget`, `Retries` | [Work queues](/superschematic/guides/work-queues/) |
 | Selling counted stock and booking time, with holds, payments and refunds | the commerce behaviors: `Stock`, `Calendar`, `Holds`, `Payments` | [Selling and booking](/superschematic/guides/commerce/) |
+| Types people publish that belong to a row of a table you built | runtime mode in the build's own database, given the build's documents with `with_beside`; a published relation or `inheritFrom` then names a compiled table | [Beside a build's tables](/superschematic/guides/runtime-mode/#beside-a-builds-tables) |
 
 The same schemas run in two modes. In
 [development mode](/superschematic/guides/development-mode/) a project's
