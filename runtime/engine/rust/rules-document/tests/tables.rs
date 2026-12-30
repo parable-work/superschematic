@@ -10,7 +10,7 @@ use std::time::Instant;
 use loro::{ExportMode, LoroDoc, LoroText, LoroTree, TreeID, TreeParentId};
 use serde_json::json;
 use superschematic_rules_document::model::push_text;
-use superschematic_rules_document::{check, tree, Block, Body, Doc, Marks, Spec};
+use superschematic_rules_document::{check, markdown, tree, Block, Body, Doc, Marks, Spec};
 use support::{draft, spec, Rng};
 
 fn read(doc: &LoroDoc, spec: &Spec) -> Doc {
@@ -445,6 +445,169 @@ fn a_row_that_stays_for_its_words_outlives_them() {
 
 /// A row costs a draft some forty bytes and shows a cell for each of its
 /// table's columns, which is why a table shows no more than 64 of them.
+// names is the id of each part of a page's one table, in order.
+fn names(page: &Doc) -> Vec<Option<String>> {
+    let mut names = Vec::new();
+    page.walk(&mut |block| names.push(block.id.clone()));
+    names
+}
+
+fn lines_of(page: &Doc) -> String {
+    let mut page = page.clone();
+    let spec = spec();
+    page.blocks[0].id = None;
+    markdown::render(&page, true, &spec)
+}
+
+fn nameless(block: &mut Block) {
+    block.id = None;
+    if let Body::Blocks(children) = &mut block.body {
+        children.iter_mut().for_each(nameless);
+    }
+}
+
+#[test]
+fn a_table_written_without_ids_moves_no_cell_others_type_in() {
+    let spec = spec();
+    let (doc, page) = one_table(&[&["a", "b"], &["1", "2"], &["1", "2"]], &spec);
+    let other = draft(2);
+    other
+        .import(&doc.export(ExportMode::Snapshot).expect("a snapshot"))
+        .expect("it reads");
+
+    // One person types in the last cell and in one of the first column, and
+    // adds a row, while an agent writes the lines it read with a column and
+    // a row more.
+    let mut typed = page.clone();
+    let parts = held(&mut typed.blocks[0]);
+    let id = held(&mut parts[4])[1].id.clone();
+    held(&mut parts[4])[1] = Block { id, ..cell("2nd") };
+    let id = held(&mut parts[3])[0].id.clone();
+    held(&mut parts[3])[0] = Block { id, ..cell("1st") };
+    parts.push(row(&["x", "y"]));
+    write(&other, &typed, &spec);
+
+    let text = "| a | new | b |\n|-|-|-|\n| 1 | p | 2 |\n| 0 | 0 | 0 |\n| 1 | q | 2 |\n";
+    let mut wanted = markdown::parse(text, &spec);
+    wanted.blocks[0].attrs.clear();
+    wanted.adopt(&page, &spec);
+    write(&doc, &wanted, &spec);
+
+    doc.import(&other.export(ExportMode::all_updates()).expect("updates"))
+        .expect("they read");
+    other
+        .import(&doc.export(ExportMode::all_updates()).expect("updates"))
+        .expect("they read");
+    let read_by = |doc| markdown::render(&read(doc, &spec), false, &spec);
+    assert_eq!(read_by(&doc), read_by(&other));
+    let rows: Vec<String> = read_by(&doc)
+        .lines()
+        .filter(|line| line.starts_with('|') && !line.contains("---"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "| a | new | b |",
+            "| 1st | p | 2 |",
+            "| 0 | 0 | 0 |",
+            "| 1 | q | 2nd |",
+            "| x |  | y |"
+        ]
+    );
+}
+
+#[test]
+fn a_table_written_without_ids_is_the_one_it_was() {
+    let spec = spec();
+    for seed in 1..500 {
+        let mut rng = Rng(seed);
+        let (tall, across) = (2 + rng.below(4), 1 + rng.below(4));
+        let mut next = 0;
+        let mut word = || {
+            next += 1;
+            format!("w{next}")
+        };
+        let lines: Vec<Vec<String>> = (0..tall)
+            .map(|_| (0..across).map(|_| word()).collect())
+            .collect();
+        let lines: Vec<Vec<&str>> = lines
+            .iter()
+            .map(|line| line.iter().map(String::as_str).collect())
+            .collect();
+        let lines: Vec<&[&str]> = lines.iter().map(Vec::as_slice).collect();
+        let (_, page) = one_table(&lines, &spec);
+
+        // Columns come and go, and rows below the first, or cells of theirs
+        // say something else.
+        let mut wanted = page.clone();
+        let parts = held(&mut wanted.blocks[0]);
+        for _ in 0..rng.below(3) {
+            let columns = parts.iter().filter(|part| part.kind == "tableColumn");
+            let count = columns.clone().count();
+            // One stays, for without any there is nothing to tell rows by.
+            let kept = columns.filter(|part| part.id.is_some()).count();
+            let add = kept == 1 || rng.one_in(2);
+            let at = rng.below(count + usize::from(add));
+            if add {
+                parts.insert(at, column());
+            } else {
+                parts.remove(at);
+            }
+            let rows = if add { count + 1 } else { count - 1 };
+            for row in &mut parts[rows..] {
+                if add {
+                    held(row).insert(at, cell(&word()));
+                } else {
+                    held(row).remove(at);
+                }
+            }
+        }
+        let first = parts
+            .iter()
+            .filter(|part| part.kind == "tableColumn")
+            .count()
+            + 1;
+        let across = first - 1;
+        if rng.one_in(2) {
+            for _ in 0..rng.below(3) {
+                let at = first + rng.below(parts.len() - first + 1);
+                if at < parts.len() && rng.one_in(2) {
+                    parts.remove(at);
+                } else {
+                    let words: Vec<String> = (0..across).map(|_| word()).collect();
+                    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                    parts.insert(at, row(&words));
+                }
+            }
+        } else {
+            for part in &mut parts[first..] {
+                let at = rng.below(across);
+                let changed = &mut held(part)[at];
+                *changed = Block {
+                    id: changed.id.clone(),
+                    ..cell(&word())
+                };
+            }
+        }
+
+        let mut bare = wanted.clone();
+        bare.blocks.iter_mut().for_each(nameless);
+        bare.adopt(&page, &spec);
+        // What is new has taken the id of what went, or none: neither is
+        // another's.
+        let (got, want) = (names(&bare), names(&wanted));
+        for (got, want) in got.iter().zip(&want) {
+            if want.is_some() {
+                let (had, wanted) = (lines_of(&page), lines_of(&wanted));
+                assert_eq!(got, want, "seed {seed}:\n{had}\n{wanted}");
+            }
+        }
+        let known: HashSet<&String> = got.iter().flatten().collect();
+        assert_eq!(known.len(), got.iter().flatten().count(), "seed {seed}");
+    }
+}
+
 #[test]
 fn many_rows_of_one_cell_under_many_columns_read_in_time() {
     const ROWS: usize = 10_000;
