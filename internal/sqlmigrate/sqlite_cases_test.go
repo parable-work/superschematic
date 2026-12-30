@@ -136,6 +136,19 @@ var sqliteOnlyCases = []planCase{
 			enqueueShip(s, []string{"insert", "update"}, "note")
 			fieldNamed(s, "OrderShipped", "orderId").Required = false
 		}},
+	// Two tables gain an audience and become @versioned: the seed of each
+	// history goes after the rows are resolved.
+	{name: "versioned-on-with-audience-sqlite", before: productLines, after: func(s *ir.Schema) {
+		audienceLines(nil)(s)
+		versioned(s, "Product", nil)
+		versioned(s, "OrderLine", nil)
+	}, rows: resolvedLines("each line sees what its product does", "effective_audience")},
+	// The table that becomes @versioned is copied too, which leaves its
+	// history to the seed.
+	{name: "versioned-on-with-rebuild", after: func(s *ir.Schema) {
+		versioned(s, "OrderLine", nil)
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = numberRef
+	}},
 	{name: "change-audience-owner-sqlite", before: ownedLines("id", "product"), after: ownedLines("buyer", "product"),
 		rows: ownedLinesResolved("each line sees what its product's buyer does", "p.buyer", "p.buyer")},
 	{name: "change-audience-parent-sqlite", before: ownedLines("id", "product"), after: ownedLines("id", "customer"),

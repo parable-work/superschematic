@@ -1,0 +1,103 @@
+{
+  "dialect": "sqlite",
+  "from": "f6a02131c6a2b653e9638f95c04dcd94c88df06d46ddc01bb88453b97db31e13",
+  "hash": "7634853a475fade661254bafc4031fb04b7ffc645fb1ae29e9eab69a890e1b13",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE \"order_history\" (\n  \"history_id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"id\" TEXT NOT NULL,\n  \"_version\" INTEGER NOT NULL,\n  \"operation\" TEXT NOT NULL,\n  \"data\" TEXT NOT NULL,\n  \"recorded_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"history_id\")\n)"
+      ],
+      "subject": "table/order_history",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" ADD COLUMN \"_version\" INTEGER DEFAULT 1 NOT NULL"
+      ],
+      "subject": "table/order/column/_version",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_order_history_id_recorded\" ON \"order_history\" (\"id\", \"recorded_at\")"
+      ],
+      "subject": "table/order_history/index/idx_order_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX \"uq_order_history_id_version\" ON \"order_history\" (\"id\", \"_version\")"
+      ],
+      "subject": "table/order_history/index/uq_order_history_id_version",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/order/trg_order_enqueue_order_shipped_insert",
+          "reason": "Backfilling trg_order_enqueue_order_shipped_insert after its when conditions changed enqueues a message for every row of order that meets the new conditions while the step's lock blocks writes to order; for a large table, change when without backfillOnWhenChange and run stack queue backfill.",
+          "subject": "trigger/order/trg_order_enqueue_order_shipped_insert"
+        }
+      ],
+      "index": 5,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_enqueue_order_shipped_insert\"",
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nWHEN NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND",
+        "INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\")\nSELECT src.\"id\", src.\"note\"\nFROM \"order\" AS src\nWHERE src.\"note\" IS NOT NULL\nON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+      ],
+      "subject": "trigger/order/trg_order_enqueue_order_shipped_insert",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_enqueue_order_shipped_update\" AFTER UPDATE ON \"order\" FOR EACH ROW\nWHEN (OLD.\"note\" IS NOT NEW.\"note\") AND NEW.\"note\" IS NOT NULL\nBEGIN\n  INSERT INTO \"order_shipped_queue\" (\"order_id\", \"note\") VALUES (NEW.\"id\", NEW.\"note\")\n    ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');\nEND"
+      ],
+      "subject": "trigger/order/trg_order_enqueue_order_shipped_update",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_history",
+          "reason": "Seeding order_history writes one image of every row of order while the step holds the database's write lock.",
+          "subject": "table/order_history"
+        }
+      ],
+      "index": 7,
+      "op": "seedHistory",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_bump_version\" AFTER UPDATE ON \"order\" FOR EACH ROW WHEN NEW._version = OLD._version BEGIN UPDATE \"order\" SET _version = OLD._version + 1 WHERE rowid = NEW.rowid; END",
+        "CREATE TRIGGER \"trg_order_capture_history_delete\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"order_history\" (\"id\", _version, operation, data) VALUES (OLD.\"id\", OLD._version + 1, 'DELETE', json_object('id', OLD.\"id\", 'code', OLD.\"code\", 'customer_id', OLD.\"customer_id\", 'total', OLD.\"total\", 'reference', OLD.\"reference\", 'note', OLD.\"note\", 'placed_at', OLD.\"placed_at\", '_version', OLD._version + 1));\nEND",
+        "CREATE TRIGGER \"trg_order_capture_history_write_insert\" AFTER INSERT ON \"order\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"order_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'code', \"code\", 'customer_id', \"customer_id\", 'total', \"total\", 'reference', \"reference\", 'note', \"note\", 'placed_at', \"placed_at\", '_version', \"_version\") FROM \"order\" WHERE rowid = NEW.rowid;\nEND",
+        "CREATE TRIGGER \"trg_order_capture_history_write_update\" AFTER UPDATE ON \"order\" FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  INSERT INTO \"order_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'UPDATE', json_object('id', \"id\", 'code', \"code\", 'customer_id', \"customer_id\", 'total', \"total\", 'reference', \"reference\", 'note', \"note\", 'placed_at', \"placed_at\", '_version', \"_version\") FROM \"order\" WHERE rowid = NEW.rowid;\nEND",
+        "INSERT INTO \"order_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'code', \"code\", 'customer_id', \"customer_id\", 'total', \"total\", 'reference', \"reference\", 'note', \"note\", 'placed_at', \"placed_at\", '_version', \"_version\") FROM \"order\""
+      ],
+      "subject": "table/order_history",
+      "transactional": true
+    }
+  ],
+  "to": "11682201f5945b40b8fcbfad07edf83c517345b58e6eb74e091efb280355996a",
+  "toModel": null,
+  "version": 1
+}

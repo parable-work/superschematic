@@ -1,0 +1,368 @@
+{
+  "dialect": "postgres",
+  "from": "3f59bf24e1c53116298004efbba67f4cf5e231af0ad99f5b439b445fac852e59",
+  "hash": "4fcdd111d07b2c7df8d38222d7ccd07f4369724c1ba1bba31c28d4ed86b4406c",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE order_line_history (\n  history_id UUID DEFAULT gen_random_uuid() NOT NULL,\n  id UUID NOT NULL,\n  _version BIGINT NOT NULL,\n  operation TEXT NOT NULL,\n  \"data\" JSONB NOT NULL,\n  recorded_at TIMESTAMPTZ DEFAULT clock_timestamp() NOT NULL,\n  CONSTRAINT order_line_history_pkey PRIMARY KEY (history_id)\n)",
+        "COMMENT ON TABLE order_line_history IS 'Version history for order_line'"
+      ],
+      "subject": "table/order_line_history",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE product_history (\n  history_id UUID DEFAULT gen_random_uuid() NOT NULL,\n  id UUID NOT NULL,\n  _version BIGINT NOT NULL,\n  operation TEXT NOT NULL,\n  \"data\" JSONB NOT NULL,\n  recorded_at TIMESTAMPTZ DEFAULT clock_timestamp() NOT NULL,\n  CONSTRAINT product_history_pkey PRIMARY KEY (history_id)\n)",
+        "COMMENT ON TABLE product_history IS 'Version history for product'"
+      ],
+      "subject": "table/product_history",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN _version BIGINT DEFAULT 1 NOT NULL"
+      ],
+      "subject": "table/order_line/column/_version",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN agent_access TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/order_line/column/agent_access",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN audience TEXT DEFAULT 'inherit' NOT NULL"
+      ],
+      "subject": "table/order_line/column/audience",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN audience_named UUID[]"
+      ],
+      "subject": "table/order_line/column/audience_named",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN effective_agents TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/order_line/column/effective_agents",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN effective_audience UUID[]"
+      ],
+      "subject": "table/order_line/column/effective_audience",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN _version BIGINT DEFAULT 1 NOT NULL"
+      ],
+      "subject": "table/product/column/_version",
+      "transactional": true
+    },
+    {
+      "index": 10,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN agent_access TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/product/column/agent_access",
+      "transactional": true
+    },
+    {
+      "index": 11,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN audience TEXT DEFAULT 'private' NOT NULL"
+      ],
+      "subject": "table/product/column/audience",
+      "transactional": true
+    },
+    {
+      "index": 12,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN audience_named UUID[]"
+      ],
+      "subject": "table/product/column/audience_named",
+      "transactional": true
+    },
+    {
+      "index": 13,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN effective_agents TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/product/column/effective_agents",
+      "transactional": true
+    },
+    {
+      "index": 14,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN effective_audience UUID[]"
+      ],
+      "subject": "table/product/column/effective_audience",
+      "transactional": true
+    },
+    {
+      "index": 15,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_line_effective_audience"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_order_line_effective_audience ON order_line USING GIN (effective_audience)"
+      ],
+      "subject": "table/order_line/index/idx_order_line_effective_audience",
+      "transactional": false
+    },
+    {
+      "index": 16,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX idx_order_line_history_id_recorded ON order_line_history USING BTREE (id, recorded_at)"
+      ],
+      "subject": "table/order_line_history/index/idx_order_line_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 17,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX uq_order_line_history_id_version ON order_line_history USING BTREE (id, _version)"
+      ],
+      "subject": "table/order_line_history/index/uq_order_line_history_id_version",
+      "transactional": true
+    },
+    {
+      "index": 18,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_product_effective_audience"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_product_effective_audience ON product USING GIN (effective_audience)"
+      ],
+      "subject": "table/product/index/idx_product_effective_audience",
+      "transactional": false
+    },
+    {
+      "index": 19,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX idx_product_history_id_recorded ON product_history USING BTREE (id, recorded_at)"
+      ],
+      "subject": "table/product_history/index/idx_product_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 20,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX uq_product_history_id_version ON product_history USING BTREE (id, _version)"
+      ],
+      "subject": "table/product_history/index/uq_product_history_id_version",
+      "transactional": true
+    },
+    {
+      "index": 21,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION order_line_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of OrderLine (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named', 'inherit') THEN\n    RAISE EXCEPTION 'order_line.audience is none of everyone, private, named, inherit: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'order_line.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  IF NEW.audience = 'inherit' AND NEW.product_id IS NOT NULL THEN\n    SELECT p.effective_audience, p.effective_agents INTO parent_audience, parent_agents\n      FROM product p WHERE p.id = NEW.product_id;\n    has_parent := FOUND;\n  END IF;\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/order_line_audience",
+      "transactional": true
+    },
+    {
+      "index": 22,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION order_line_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO order_line_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO order_line_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/order_line_capture_history",
+      "transactional": true
+    },
+    {
+      "index": 23,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of Product (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN\n    RAISE EXCEPTION 'product.audience is none of everyone, private, named: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'product.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_audience",
+      "transactional": true
+    },
+    {
+      "index": 24,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_audience_cascade() RETURNS trigger AS $$\nBEGIN\n  -- The children that inherit the audience of Product (D156), resolved\n  -- again when its own resolved audience changes.\n  IF NEW.effective_audience IS DISTINCT FROM OLD.effective_audience OR NEW.effective_agents IS DISTINCT FROM OLD.effective_agents THEN\n    UPDATE order_line SET audience = audience WHERE product_id = NEW.id AND audience = 'inherit';\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_audience_cascade",
+      "transactional": true
+    },
+    {
+      "index": 25,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO product_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO product_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_capture_history",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/order_line/trg_order_line_audience",
+          "reason": "Backfilling trg_order_line_audience resolves the audience of every row of order_line while the new trigger's lock blocks writes to order_line.",
+          "subject": "trigger/order_line/trg_order_line_audience"
+        }
+      ],
+      "index": 26,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_order_line_audience\n  BEFORE INSERT OR UPDATE ON order_line\n  FOR EACH ROW EXECUTE FUNCTION order_line_audience()",
+        "UPDATE order_line SET audience = audience"
+      ],
+      "subject": "trigger/order_line/trg_order_line_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/product/trg_product_audience",
+          "reason": "Backfilling trg_product_audience resolves the audience of every row of product while the new trigger's lock blocks writes to product.",
+          "subject": "trigger/product/trg_product_audience"
+        }
+      ],
+      "index": 27,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_product_audience\n  BEFORE INSERT OR UPDATE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_audience()",
+        "UPDATE product SET audience = audience"
+      ],
+      "subject": "trigger/product/trg_product_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/product/trg_product_audience_cascade",
+          "reason": "Backfilling trg_product_audience_cascade resolves the audience of every row that inherits from product while the new trigger's lock blocks writes to product.",
+          "subject": "trigger/product/trg_product_audience_cascade"
+        }
+      ],
+      "index": 28,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_product_audience_cascade\n  AFTER UPDATE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_audience_cascade()",
+        "UPDATE order_line SET audience = audience WHERE audience = 'inherit'"
+      ],
+      "subject": "trigger/product/trg_product_audience_cascade",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line_history",
+          "reason": "Seeding order_line_history writes one image of every row of order_line while the new triggers' lock blocks writes to it.",
+          "subject": "table/order_line_history"
+        }
+      ],
+      "index": 29,
+      "op": "seedHistory",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_order_line_bump_version\n  BEFORE UPDATE ON order_line\n  FOR EACH ROW EXECUTE FUNCTION order_line_capture_history()",
+        "CREATE TRIGGER trg_order_line_capture_history_write\n  AFTER INSERT OR UPDATE ON order_line\n  FOR EACH ROW EXECUTE FUNCTION order_line_capture_history()",
+        "CREATE TRIGGER trg_order_line_capture_history_delete\n  AFTER DELETE ON order_line\n  FOR EACH ROW EXECUTE FUNCTION order_line_capture_history()",
+        "INSERT INTO order_line_history (id, _version, operation, data)\nSELECT src.id, src._version, 'INSERT', to_jsonb(src)\nFROM order_line AS src"
+      ],
+      "subject": "table/order_line_history",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/product_history",
+          "reason": "Seeding product_history writes one image of every row of product while the new triggers' lock blocks writes to it.",
+          "subject": "table/product_history"
+        }
+      ],
+      "index": 30,
+      "op": "seedHistory",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_product_bump_version\n  BEFORE UPDATE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_capture_history()",
+        "CREATE TRIGGER trg_product_capture_history_write\n  AFTER INSERT OR UPDATE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_capture_history()",
+        "CREATE TRIGGER trg_product_capture_history_delete\n  AFTER DELETE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_capture_history()",
+        "INSERT INTO product_history (id, _version, operation, data)\nSELECT src.id, src._version, 'INSERT', to_jsonb(src)\nFROM product AS src"
+      ],
+      "subject": "table/product_history",
+      "transactional": true
+    }
+  ],
+  "to": "66fe7da5987c2d37f23654b932feebeac07c29b4ff819d98dcafd28773379256",
+  "toModel": null,
+  "version": 1
+}

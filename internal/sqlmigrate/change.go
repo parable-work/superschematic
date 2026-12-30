@@ -154,9 +154,14 @@ var rank = map[op]int{
 // write (D118): it goes after the renames, by the names they leave, and
 // before the functions, so its function is never replaced under it. What
 // resolves the rows of an @audience table whose new parent gains its own in
-// the plan goes after the parent's triggers.
+// the plan goes after the parent's triggers. The history of a table that
+// becomes versioned is seeded after all of these: a trigger's backfill may
+// write the table's rows, or those of one that inherits from it, and each
+// row's one image is of the row as they leave it, at its version.
 func rankOf(c *change) int {
 	switch {
+	case c.op == opSeedHistory:
+		return rank[opCreateTrigger]*10 + 7
 	case c.afterTriggers:
 		return rank[opCreateTrigger]*10 + 5
 	case c.op == opDropTrigger && c.phase == Expand:
@@ -328,9 +333,9 @@ type regeneration struct {
 type historySeed struct {
 	source  *Table // as the new model has it
 	history *Table
-	// triggers are the source table's history triggers; replaced are those
-	// of them a trigger of the same name already holds (the bump trigger of
-	// a table that was @optimistic).
+	// triggers are the source table's history triggers, and no other of its
+	// triggers (seedOf); replaced are those of them a trigger of the same
+	// name already holds (the bump trigger of a table that was @optimistic).
 	triggers []*Trigger
 	replaced map[string]bool
 }
