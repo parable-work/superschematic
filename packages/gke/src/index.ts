@@ -20,6 +20,8 @@ export interface GkeGatewayConfig {
   readonly name: string;
   readonly namespace?: string;
   readonly gatewayClassName?: string;
+  /** Optional Gateway listener name (e.g. "https") for HTTPRoute parentRefs[0].sectionName. */
+  readonly sectionName?: string;
 }
 
 export interface GkeValues {

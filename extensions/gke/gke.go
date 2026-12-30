@@ -95,7 +95,8 @@ const targetValues = `{
       "properties": {
         "name": {"type": "string", "minLength": 1},
         "namespace": {"type": "string", "minLength": 1},
-        "gatewayClassName": {"type": "string", "minLength": 1}
+        "gatewayClassName": {"type": "string", "minLength": 1},
+        "sectionName": {"type": "string", "minLength": 1}
       },
       "additionalProperties": false
     }
@@ -633,6 +634,7 @@ type gatewayConfig struct {
 	name             string
 	namespace        string
 	gatewayClassName string
+	sectionName      string
 }
 
 type values struct {
@@ -719,6 +721,7 @@ func valuesOf(env registry.StackEnvironment) values {
 		g.name, _ = gw["name"].(string)
 		g.namespace, _ = gw["namespace"].(string)
 		g.gatewayClassName, _ = gw["gatewayClassName"].(string)
+		g.sectionName, _ = gw["sectionName"].(string)
 		if g.name != "" {
 			v.gateway = g
 		}

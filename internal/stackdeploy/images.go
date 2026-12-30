@@ -67,11 +67,11 @@ func SplitImage(image string) (repository, digest string, err error) {
 
 // runsImage reports whether the environment runs d's image, so that a
 // deploy needs, builds and pins one: d has an image (HasImage) and is not
-// an app the environment turns off (D78). Such an app lowers to no node
-// that holds an image; the manifest keeps the image it last ran, for when
-// it is turned on again.
+// an app the environment turns off (D78) or a deployable disabled via settings.
+// Such a deployable lowers to no node that holds an image; the manifest keeps
+// the image it last ran, for when it is turned on again.
 func runsImage(d *ir.ResolvedDeployable) bool {
-	return d.HasImage() && !appOff(d)
+	return d.HasImage() && !appOff(d) && !deployableDisabled(d)
 }
 
 // appOff reports whether d is an app the environment turns off (D78).
@@ -79,11 +79,20 @@ func appOff(d *ir.ResolvedDeployable) bool {
 	return d.Kind == ir.DeployableApp && d.App != nil && !d.App.Enabled
 }
 
+// deployableDisabled reports whether d is disabled in its environment settings.
+func deployableDisabled(d *ir.ResolvedDeployable) bool {
+	if d == nil || d.Settings == nil {
+		return false
+	}
+	disabled, _ := d.Settings["disabled"].(bool)
+	return disabled
+}
+
 // checkImages refuses an image for a deployable env does not have or that
 // has no image, a database or a server whose platform builds a bundle
-// (D64), or an app the environment turns off, and returns the servers,
-// jobs, workers and apps that run an image images names none for, sorted
-// by name.
+// (D64), an app the environment turns off, or a deployable disabled in its
+// settings, and returns the servers, jobs, workers and apps that run an image
+// images names none for, sorted by name.
 func checkImages(env *ir.ResolvedEnvironment, images map[string]string) (missing []string, err error) {
 	var withImages []string
 	for _, d := range env.Deployables {
@@ -101,6 +110,8 @@ func checkImages(env *ir.ResolvedEnvironment, images map[string]string) (missing
 			return nil, fmt.Errorf("--image names %s, which is no server or job of environment %s that runs an image (its servers and jobs that do: %s)", name, env.Environment, strings.Join(withImages, ", "))
 		case appOff(d):
 			return nil, fmt.Errorf("--image names app %s, which environment %s turns off, so it runs no image; turn it on in the environment's settings, or leave its image out", name, env.Environment)
+		case deployableDisabled(d):
+			return nil, fmt.Errorf("--image names %s %s, which environment %s disables, so it runs no image; enable it in the environment's settings, or leave its image out", d.Kind, name, env.Environment)
 		}
 	}
 	return missing, nil

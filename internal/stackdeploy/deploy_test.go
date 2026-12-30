@@ -440,6 +440,33 @@ func TestDeployRefusals(t *testing.T) {
 	}
 }
 
+func TestDisabledDeployableSkipsImageRequirement(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(t, "Staging")
+	orders := env.Deployable("Orders")
+	if orders == nil {
+		t.Fatal("missing Orders deployable")
+	}
+	if orders.Settings == nil {
+		orders.Settings = map[string]any{}
+	}
+	orders.Settings["disabled"] = true
+	f.ready(t, env)
+
+	// Passing an image for a disabled deployable is refused clearly.
+	o := deployOptions(f, t, env, nil, &planner{to: 1}, images(1))
+	if _, err := stackdeploy.Deploy(context.Background(), o); err == nil || !strings.Contains(err.Error(), "which environment Staging disables") {
+		t.Fatalf("deploy with image for disabled deployable = %v, want disabled error", err)
+	}
+
+	// Omitting the disabled deployable's image succeeds with --no-build.
+	o2 := deployOptions(f, t, env, nil, &planner{to: 1}, images(1))
+	delete(o2.Images, "Orders")
+	if _, err := stackdeploy.Deploy(context.Background(), o2); err != nil {
+		t.Fatalf("deploy omitting disabled deployable image: %v", err)
+	}
+}
+
 // TestPlanNamesExternalCallers: a plan says who from outside the stack a
 // deploy lets in (#1409).
 func TestPlanNamesExternalCallers(t *testing.T) {
