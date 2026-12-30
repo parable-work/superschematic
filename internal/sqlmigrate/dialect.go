@@ -84,6 +84,10 @@ type tableRebuild struct {
 	// run before dropping and renaming the rebuilt tables, in reverse run
 	// order (D83).
 	dropRawSQL []*RawSQL
+	// takeDown are the triggers on other tables that name one of these: the
+	// step drops them before it copies, and creates bringBack after
+	// (takeDownTriggers).
+	takeDown, bringBack []*Trigger
 }
 
 // rebuiltTable is one table of a tableRebuild.
@@ -162,13 +166,18 @@ func dialectFor(d Dialect) (dialect, error) {
 // owner, naming); the model holds exactly what sqlgen.Generate and
 // create.sql produce for them. A schema with no tables gives a model with
 // no objects. A schema that uses a feature the dialect does not support
-// fails, with the feature and the dialect named.
+// fails, with the feature and the dialect named. The model of a schema that
+// borrows another service's types holds none of their tables (#1325).
 func BuildModel(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) (*Model, error) {
 	impl, err := dialectFor(dialect)
 	if err != nil {
 		return nil, err
 	}
-	return impl.model(schema, opts)
+	model, err := impl.model(schema, opts)
+	if err != nil {
+		return nil, err
+	}
+	return model, checkBorrowed(schema, model)
 }
 
 // dialectTitles name each dialect in the header of CreateSQL's script.

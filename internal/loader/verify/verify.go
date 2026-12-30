@@ -160,6 +160,10 @@ type Input struct {
 	// expansion reads.
 	SearchFoldsDiacritics bool
 
+	// SearchIndexTable is the table of the database's search index where it
+	// is not ir.SearchIndexTable (#1325).
+	SearchIndexTable string
+
 	// SQLEncryption reports a DB service whose outputs.sql.encryption
 	// names its field keys (D85): the notifications expansion seals a push
 	// device's token at rest then (#932).

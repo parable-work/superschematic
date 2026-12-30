@@ -76,6 +76,9 @@ type Request struct {
 	// reader service's documents) whose @source views read the database's
 	// tables.
 	Readers [][]json.RawMessage `json:"readers,omitempty"`
+	// Beside is the service a build made whose tables stand in the same
+	// database (#1325): a document may point at one of its types.
+	Beside *Beside `json:"beside,omitempty"`
 	// DatabaseURL names a Postgres server whose role may create a database,
 	// used to prepare Postgres @query declarations on the new model (D86).
 	DatabaseURL string `json:"databaseUrl,omitempty"`
@@ -301,6 +304,11 @@ func Answer(req *Request, env Env) (*Response, error) {
 			readers = append(readers, readerSources)
 		}
 		env.Readers = readers
+	}
+	if req.Beside != nil {
+		if env.Beside, err = besideOf(req.Beside); err != nil {
+			return nil, err
+		}
 	}
 	if req.DatabaseURL != "" && env.QueryCheck == nil {
 		env.QueryCheck = &QueryCheck{DatabaseURL: req.DatabaseURL}

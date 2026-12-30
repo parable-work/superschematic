@@ -213,6 +213,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 			}
 			refs.Targets[name] = target
 		}
+		listOwnTargets(schema, refs)
 	}
 	var atts *rustAttachments
 	if list := schema.AttachmentsTables(); len(list) > 0 {
@@ -276,6 +277,31 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 		}
 	}
 	return refs, atts, nil
+}
+
+// listOwnTargets lists the tables a holder that lists none may point at,
+// where the targets hold a borrowed one (#1325): those of its own service,
+// since the plan writes a borrowed table a trigger that clears a
+// reference to its rows only for a holder that lists it.
+func listOwnTargets(schema *ir.Schema, refs *rustRowReferences) {
+	var own []string
+	borrows := false
+	for _, name := range slices.Sorted(maps.Keys(refs.Targets)) {
+		if schema.Types[name].Borrowed != "" {
+			borrows = true
+			continue
+		}
+		own = append(own, name)
+	}
+	if !borrows {
+		return
+	}
+	for name, holder := range refs.Holders {
+		if len(holder.Tables) == 0 {
+			holder.Tables = own
+			refs.Holders[name] = holder
+		}
+	}
 }
 
 // referenceTarget reports whether a reference may point at td's rows: a

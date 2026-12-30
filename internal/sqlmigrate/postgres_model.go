@@ -25,6 +25,10 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 	if out == nil {
 		return m, nil
 	}
+	// A cascade a published service writes on a table it borrows reads the
+	// table's own levels, which the service's output leaves out (#1325).
+	resolved := out.AudienceTriggers
+	out = out.Owned(schema)
 
 	m.Extensions = append([]string(nil), out.Extensions...)
 	sort.Strings(m.Extensions)
@@ -201,6 +205,11 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 	// resolves the children, which a plan may have resolved before their
 	// parent.
 	levels := map[string]string{}
+	for _, a := range resolved {
+		if key := a.LevelsKey(); key != "" {
+			levels[a.Table] = key
+		}
+	}
 	for _, a := range out.AudienceTriggers {
 		m.Functions = append(m.Functions, &Function{Name: a.FunctionName, Definition: a.FunctionSQL(), Origin: a.Origin})
 		trigger, err := modelTrigger(a.Trigger(), a.Origin)
@@ -211,7 +220,6 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s while the new trigger's lock blocks writes to %s.", a.TriggerName, a.Table, a.Table)
 		if key := a.LevelsKey(); key != "" {
 			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
-			levels[a.Table] = key
 		}
 		if a.Public || a.Links {
 			trigger.Audience = modelAudience(a)
@@ -228,6 +236,16 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row that inherits from %s while the new trigger's lock blocks writes to %s.", c.TriggerName, c.Table, c.Table)
 		if key := levels[c.Table]; key != "" {
 			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
+		}
+		if c.Published {
+			// A child that comes to inherit from a borrowed table another
+			// child inherits from already changes the function alone (#1325).
+			children := make([]string, len(c.Children))
+			for i, child := range c.Children {
+				children[i] = child.QuotedTable + "." + child.ParentColumn
+			}
+			trigger.When = strings.TrimSpace(trigger.When + " " + strings.Join(children, " "))
+			trigger.BackfillOnWhenChange = trigger.Backfill
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}

@@ -167,7 +167,7 @@ func crossTablesOf(schema *ir.Schema, tables []sqlutil.TableModel, sqlite bool) 
 				def := searchable[name]
 				def.Document = ""
 				def.Config = ""
-				def.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
+				def.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable(sqlutil.Unquote(def.Index)))
 				if def.Body, err = sqlutil.SearchBody(schema.Types[name], byType[name], true); err != nil {
 					return nil, err
 				}
