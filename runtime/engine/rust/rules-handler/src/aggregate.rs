@@ -233,6 +233,9 @@ pub fn compile(
         if keys.iter().any(|key| key.field == *field) {
             return Err(refused(name, format!("groupBy names {field} twice")));
         }
+        if let Some(why) = filter::secret_problem(model, field) {
+            return Err(refused(name, why));
+        }
         let Some((place, kind, list)) = filter::place_of(model, field) else {
             return Err(refused(
                 name,
@@ -280,6 +283,9 @@ pub fn compile(
                 ))
             }
             (Some(field), _) => {
+                if let Some(why) = filter::secret_problem(model, field) {
+                    return Err(refused(name, format!("measure {named}: {why}")));
+                }
                 let Some((place, kind, list)) = filter::place_of(model, field) else {
                     return Err(refused(
                         name,

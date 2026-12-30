@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -117,6 +118,11 @@ type AudienceCascade struct {
 
 	TenantScoped bool
 
+	// Published is set on the cascade a published service writes on a table
+	// it borrows (#1325): its children are the service's own tables alone,
+	// and the table's own cascade is its build's.
+	Published bool
+
 	Children []AudienceChild
 }
 
@@ -218,18 +224,29 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 			}
 			t.Parent, t.ParentKey = parent.QuotedName, parent.PrimaryKey
 			t.ParentTenantScoped = parent.TenantScoped
-			cascade := cascades[parent.Name]
+			suffix, published := cascadeSuffix, parentType.Borrowed != "" && td.Borrowed == ""
+			if published {
+				suffix = publishedInfix + cascadeSuffix
+			}
+			name := parent.Name + suffix
+			cascade := cascades[name]
 			if cascade == nil {
 				cascade = &AudienceCascade{
 					Origin:       parentType.Name,
 					Table:        parent.Name,
 					QuotedTable:  parent.QuotedName,
 					Key:          t.ParentKey,
-					FunctionName: parent.Name + cascadeSuffix,
-					TriggerName:  "trg_" + parent.Name + cascadeSuffix,
+					FunctionName: name,
+					TriggerName:  "trg_" + name,
 					TenantScoped: parent.TenantScoped,
+					Published:    published,
 				}
-				cascades[parent.Name] = cascade
+				if published {
+					if err := publishedNameFits(parentType, parent.Name, cascade.TriggerName, "that passes its audience to "+td.Name); err != nil {
+						return nil, nil, err
+					}
+				}
+				cascades[name] = cascade
 			}
 			child := AudienceChild{Origin: td.Name, Table: t.Table, QuotedTable: t.QuotedTable, Audience: t.Audience, ParentColumn: t.ParentColumn, TenantScoped: t.TenantScoped}
 			if name := td.Audience.Queue; name != "" {
@@ -263,8 +280,26 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 		out = append(out, *cascade)
 	}
 	slices.SortStableFunc(triggers, func(a, b AudienceTrigger) int { return strings.Compare(a.Table, b.Table) })
-	slices.SortStableFunc(out, func(a, b AudienceCascade) int { return strings.Compare(a.Table, b.Table) })
+	slices.SortFunc(out, func(a, b AudienceCascade) int {
+		return cmp.Or(strings.Compare(a.Table, b.Table), strings.Compare(a.TriggerName, b.TriggerName))
+	})
 	return triggers, out, nil
+}
+
+// publishedInfix sets apart, in the name of a function and its trigger, what
+// a published service writes on a table it borrows (#1325) from what the
+// table's own build writes there: page_published_audience_cascade beside
+// page_audience_cascade.
+const publishedInfix = "_published"
+
+// publishedNameFits refuses a borrowed table whose name leaves no room for
+// that of the trigger a published service writes on it.
+func publishedNameFits(td *ir.TypeDef, table, trigger, what string) error {
+	if len(trigger) <= sqlutil.PostgresIdentifierLimit {
+		return nil
+	}
+	return fmt.Errorf("sqlgen: the trigger on %s, the table of %s's %s, %s is %s, %d bytes, over PostgreSQL's %d-byte limit; publish the type without it, or give %s's table a shorter name (#1325)",
+		table, td.Borrowed, td.Name, what, trigger, len(trigger), sqlutil.PostgresIdentifierLimit, td.Name)
 }
 
 // ownerField is the field that holds an @audience table's owner: the one
@@ -379,6 +414,11 @@ func (t AudienceTrigger) FunctionSQL() string {
 			t.Effective, columns.String(), t.EffectiveAgents, into.String(), t.Parent, parentWhere)
 	}
 	fmt.Fprintf(&b, "  NEW.%s := CASE NEW.%s\n", t.Effective, t.Audience)
+	// Runtime mode reads this arm, and the one of links below, back out of
+	// the database's trigger to know what a list with no value says of a
+	// table whose service was deployed since the types that point at it were
+	// published (#1325; rules-runtime's beside.rs): both are written so on
+	// each dialect, and TestRuntimeReadsWhatAnAudienceResolves holds them.
 	if t.Public {
 		b.WriteString("    -- Null is anyone, signed in or not (#1360).\n    WHEN 'public' THEN NULL\n")
 	}

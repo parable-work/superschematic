@@ -158,7 +158,9 @@ from the record, not from generated code.
 A platform that cannot spawn the planner, a Worker say, has the plan made
 where the compiler is, by a CLI or the platform's own service, and sends
 it with the schemas in `planned`, beside its layout. The publish holds it
-to the database it meets as it holds its own plans.
+to the database it meets as it holds its own plans, and holds what the
+schemas' formulas and derivations read of other tables to the compiler's
+rules itself.
 
 ### A behavior's config
 
@@ -368,6 +370,13 @@ restart, and that includes a publish that moved no model.
   database serves no request until a publish of the same documents
   resumes it, once the rows are fixed.
 
+## Secret fields
+
+A row is answered without its `Secret<T>` and `Encrypted<T>` fields, and no
+filter, sort, group, measure or lookup takes one, as in development mode
+([Secret fields](/superschematic/guides/development-mode/#secret-fields)).
+The column holds the value, so code that needs it reads the table.
+
 ## Lists, unique fields and relations in SQL
 
 Development mode answers a list, a unique field and a relation from every
@@ -529,6 +538,10 @@ the `Caller` decides which rows it reads:
   what your host verified. An `Acting-For` header that names a subject
   the host did not is refused to an agent run without the permission
   `actFor`, in a namespace where a type declares an audience.
+- `kind` is also `guest`, for someone outside the organisation, and `link`,
+  for a share link with nobody signed in. `everyone` is every member, and
+  neither of these ([Public rows, guests and share
+  links](#public-rows-guests-and-share-links)).
 - The background's own caller, `system`, runs the deadlines and the
   change queue and reads and writes every row, as a compiled server's
   jobs do. Authenticate no caller under that name.
@@ -537,17 +550,32 @@ An owner is the type's own field, `createdBy` unless the decorator names
 another. A create that gives no `createdBy` stamps the caller's subject.
 One that names another principal gives the row away.
 
+### Public rows, guests and share links
+
+An `@audience` with `public` or `links` publishes too (#1360), and its rows
+are read as a compiled server reads them
+([Sharing](/superschematic/guides/sharing/)). Your host does what a
+compiled server's authenticator and `/sharing` routes do:
+
+- It makes the share links, and finds the ones a request carries. Put each
+  one's id among the caller's `teams`, whoever is signed in. For a request
+  with a link and nobody signed in, give a caller of the kind `link`.
+- It marks a guest with the kind `guest`, and an agent run that acts for
+  one with `acting_for_kind`.
+- It gives every request a `subject`, a visitor's to a public page too.
+
+A caller of the kind `link` reads only the types whose audience has
+`links`. It changes no row's own fields, whatever level the link has,
+since everyone who holds the link is one caller.
+
 ### What is refused
 
-- [Development mode](/superschematic/guides/development-mode/) takes no
-  type with an audience: it keeps rows in JSON columns, where no trigger
-  resolves one. Add the decorator when you publish to runtime mode. A
-  [move with rows](#from-development-mode-with-its-rows) gives each row
-  the declaration's default, or the audience its own `audience` and
-  `audienceNamed` fields give.
-- A publish refuses an `@audience` with `public` or `links` (#1360). The host
-  resolves no share link and marks no guest
-  ([Sharing](/superschematic/guides/sharing/)).
+[Development mode](/superschematic/guides/development-mode/) takes no type
+with an audience: it keeps rows in JSON columns, where no trigger resolves
+one. Add the decorator when you publish to runtime mode. A [move with
+rows](#from-development-mode-with-its-rows) gives each row the
+declaration's default, or the audience its own `audience` and
+`audienceNamed` fields give.
 
 ## Search
 
@@ -833,6 +861,200 @@ neither. Where one parent has very many rows, drain when asked and call
 `run_due` from a loop of your own: a message that has started is
 finished.
 
+## Beside a build's tables
+
+One database can hold both kinds of table: those a build made, whose
+operations a person wrote, and those of the types people publish while it
+runs (#1325). In a workspace the pages may be a compiled table and each
+team's record types published ones, where a record belongs to a page.
+
+Each of the two services keeps its own model and its own migrations. The
+published types may point at the compiled tables, and the compiled service
+knows nothing of them.
+
+### Point at a compiled table
+
+Give the host every schema document of the compiled service, each as
+`superschematic format --to=json` writes it:
+
+```rust
+let pages: Vec<serde_json::Value> = serde_json::from_str(include_str!("pages-db.json"))?;
+let mut runtime = Runtime::postgres(url)?.with_beside(pages)?;
+```
+
+A published type then names a compiled type as it names one of its own:
+
+```json
+{ "name": "Record", "role": "DBTable",
+  "audience": { "owner": "owner", "inheritFrom": "page" },
+  "fields": [
+    { "name": "owner", "typeRef": { "name": "Identity.UUID" }, "required": true },
+    { "name": "title", "typeRef": { "name": "string" }, "required": true },
+    { "name": "page", "typeRef": { "name": "Page" }, "required": true,
+      "relation": { "type": "Page", "onDelete": "CASCADE" } }
+  ] }
+```
+
+It may point at one in three ways:
+
+| Member | What the publish makes |
+|--------|------------------------|
+| a to-one or a many-to-many relation | a foreign key from the published table, with the `onDelete` you give |
+| an `@audience`'s `inheritFrom` | the key, and a trigger on the compiled table that passes its audience on |
+| a table that `@references` lists | a trigger on the compiled table that clears the references to a deleted row |
+
+- **Deploy first.** The compiled service's deploy comes before the publish
+  that points at it, and the documents are those of the deployed version.
+  A publish of any other is refused, and says so.
+- **Only the publishing host needs the documents.** A server that only
+  serves reads what it needs from the record. No request can name them.
+- **An inherited audience agrees with its parent.** Give the published type
+  the same `levels`, `public` and `links` as the compiled one. `links`
+  then names the compiled service's class of share links.
+- **A `@references` without a list** covers the published service's own
+  tables. Name a compiled type to have it covered.
+
+The plan refuses, by name, what a publish could not keep true:
+
+- a behavior, a formula or a derived field that reads a compiled row, since
+  nothing tells the runtime when that row changes;
+- a list of compiled rows whose table would have to hold the published
+  type's key;
+- a relation to a `@tenantScoped` table, since a caller of runtime mode
+  names no tenant;
+- a type, a table or an index that has the name of one of the other
+  service's.
+
+The published types have a search index of their own, so one search covers
+one service's rows.
+
+### What a caller reads of a compiled row
+
+A published row points at the compiled rows its caller may read, by the
+compiled type's own `@audience`. Any other row is one that is not there,
+for a relation written and for a filter through one. A row the compiled
+service deleted softly is not there either.
+
+A record that inherits its page's audience has it at once. When the
+compiled server changes whom a page is for, the trigger resolves the
+page's records in the same transaction.
+
+Runtime mode never writes a compiled row, and takes no request of a
+compiled type but the backlinks of one row, where a published type may
+reference it. Your compiled server serves the rest.
+
+### Write to both in one transaction
+
+A compiled Rust server can write a row of its own and a published row in
+one transaction, over the database connection its repositories use:
+
+```rust
+let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+tx.execute("INSERT INTO invoice (id, total) VALUES ('i1', 120)", [])?;
+let within = runtime.answer_within(HostTransaction::Sqlite(&tx), "", &me,
+    &json!({ "kind": "create", "type": "Order", "data": { "title": "Desk" } }))?;
+let order = within.response?;   // a refusal drops tx, and the invoice with it
+tx.commit()?;
+runtime.committed(within.after)?;
+```
+
+- `answer_within` takes a request as JSON and `request_within` a typed one.
+  Neither commits. On Postgres, pass `HostTransaction::Postgres(&tx)`.
+- A refused request leaves nothing of itself in the transaction, and you
+  may still commit the rest.
+- Call `committed` after the commit. It runs the queues and sends the
+  signals. After a rollback, drop `after`.
+- Ask that runtime nothing else between the first request and the commit:
+  it would wait for the lock your transaction holds.
+- A plan, a publish and a request for a file's bucket are refused there.
+
+Open a SQLite transaction with `BEGIN IMMEDIATE`, on a connection with
+`foreign_keys` on. A Postgres one is `READ COMMITTED`, on a multi-threaded
+tokio runtime.
+
+A server in another language has no such call. Write the compiled row
+first and the published one after it, and make the second safe to repeat.
+
+### Deploy the compiled service
+
+Its deploys need no restart of the runtime. A column that goes, or changes
+type, stops being a field of the compiled type, and a filter on it is
+refused. A new one is a field from the next publish on.
+
+A deploy that would break what is published is refused before its first
+step, by the migration runner:
+
+- one that drops, renames or retypes a column the published tables need: a
+  key they point at, or an audience they inherit;
+- on SQLite, one that rebuilds such a table. SQLite changes most of a table
+  by making it again, and the drop would run the `onDelete` of every
+  published row;
+- one that makes such a table `@tenantScoped`, since a caller of runtime
+  mode names no tenant;
+- one that adds a table with the name of a published one.
+
+For the first three, the refusal names the published members. Publish the
+types without them, deploy, then publish them again. A publish without a
+relation drops its column, so copy the keys first if you need them. For the
+last, give one of the two types another name.
+
+A deploy may also change whom its rows let in. Until the next publish, the
+published types take the narrower of the two readings:
+
+- A page that may no longer be public is its members' alone, and a share
+  link opens nothing where the type no longer takes links.
+- A page made public is there for a guest only after the next publish.
+- Where a type gains levels it did not have, no request writes a row that
+  inherits from it.
+
+One change is not narrowed. A field the deploy makes `Secret<T>` stays one a
+filter may name until the next publish.
+
+So publish again after such a deploy, with the documents of the version you
+deployed. A plan or a publish with those of another version is refused.
+
+### Roles on Postgres
+
+The triggers run as whoever writes the compiled row, so the two services'
+roles need something of each other's tables:
+
+| Role | Needs |
+|------|-------|
+| the compiled server's | `SELECT` and `UPDATE` on a published table that inherits an audience from its own; `SELECT` and `DELETE` on the references that point at it, and `INSERT` on their `cleared` queue |
+| the runtime server's | `SELECT` on the compiled tables it points at, and on `superschematic_schema_state` |
+| the one a publish migrates with | to own the compiled tables it points at, or hold `SELECT`, `REFERENCES` and `TRIGGER` on them |
+| the one a deploy migrates with | `SELECT` on `superschematic_runtime` |
+
+Without the last one the runner cannot see what is published. It logs that
+and applies the deploy unchecked, so grant it. Without one of the compiled
+server's, its write fails and changes nothing.
+
+It is simplest to migrate both services with one role, which then owns
+every table. A migration job gives the roles it names their privileges on
+every table its own role owns, and takes them from every other, so name
+both servers in both jobs. With a role each, the one that did not make the
+runner's `superschematic_schema_state` and `superschematic_migrations` needs
+`SELECT`, `INSERT` and `UPDATE` on the first, and `SELECT`, `INSERT`,
+`UPDATE` and `DELETE` on the second.
+
+### Tables that do not point at each other
+
+The two kinds of table can also share a database with no relation between
+them. Pass `with_beside` all the same: the plan then refuses a name both
+services would use, and gives the published search index a table of its
+own. Your host joins the rows:
+
+- **A row in two halves.** Give the compiled row and the published one the
+  same id. The compiled half holds what your operations read, and the
+  published half the fields a person added.
+- **Whom a row is for.** Read the compiled row as its caller first, by the
+  compiled server, and ask the runtime for the published one only if it is
+  there. The published type's own audience knows nothing of the other.
+- **One search over both.** Read the published types' [event
+  stream](/superschematic/guides/development-mode/#the-event-stream) with a worker,
+  and write each row's text to a compiled `@searchable` table with the id
+  of its page. A search there finds both, a moment after each change.
+
 ## Moving between modes
 
 A project moves one way, development to runtime to compiled, and its
@@ -905,6 +1127,12 @@ are. The export reads the database through the runner's `record`
 command, since the compiler holds no database driver. Clients move to the
 generated routes.
 
+A service whose types [point at a build's
+tables](#beside-a-builds-tables) is not exported, since a build resolves a
+relation within one service. The refusal names the members that point.
+Write those types into the compiled service's own schemas, or publish them
+without the members first.
+
 ## What is left
 
 - A runtime environment on gcp: its server process, the job's documents
@@ -919,3 +1147,7 @@ generated routes.
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a
   create makes again beside the ones it made in development mode.
+- Beside a build's tables: a compiled type whose rows hold a published
+  type's key, a behavior or a formula that reads a compiled row, one
+  search over both services' tables, and an export of types that point at
+  a compiled service.

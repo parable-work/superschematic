@@ -446,13 +446,13 @@ fn checked_steps(steps: Vec<Option<RawStep>>, dialect: Dialect) -> Result<Vec<St
 /// An object's members, read as Go's decoder reads them into a struct: a
 /// member that is absent or null is its zero value, and a member of another
 /// type stops the read with an error that begins with `reading`.
-struct Members<'a> {
+pub(crate) struct Members<'a> {
     object: &'a BTreeMap<String, Value>,
     reading: &'static str,
 }
 
 impl<'a> Members<'a> {
-    fn of(object: &'a BTreeMap<String, Value>, reading: &'static str) -> Self {
+    pub(crate) fn of(object: &'a BTreeMap<String, Value>, reading: &'static str) -> Self {
         Members { object, reading }
     }
 
@@ -460,7 +460,7 @@ impl<'a> Members<'a> {
         Error::Document(format!("{}: {name} is not {wants}", self.reading))
     }
 
-    fn string(&self, name: &str) -> Result<String, Error> {
+    pub(crate) fn string(&self, name: &str) -> Result<String, Error> {
         match self.object.get(name) {
             None | Some(Value::Null) => Ok(String::new()),
             Some(Value::String(text)) => Ok(text.clone()),
@@ -486,7 +486,7 @@ impl<'a> Members<'a> {
         }
     }
 
-    fn array(&self, name: &str) -> Result<&'a [Value], Error> {
+    pub(crate) fn array(&self, name: &str) -> Result<&'a [Value], Error> {
         match self.object.get(name) {
             None | Some(Value::Null) => Ok(&[]),
             Some(Value::Array(items)) => Ok(items),
@@ -494,7 +494,7 @@ impl<'a> Members<'a> {
         }
     }
 
-    fn strings(&self, name: &str) -> Result<Vec<String>, Error> {
+    pub(crate) fn strings(&self, name: &str) -> Result<Vec<String>, Error> {
         self.array(name)?
             .iter()
             .map(|item| match item {
@@ -507,11 +507,57 @@ impl<'a> Members<'a> {
 
     /// The members of an element of the array `name`, or `None` for a null
     /// element.
-    fn object_or_null(&self, item: &'a Value, name: &str) -> Result<Option<Members<'a>>, Error> {
+    pub(crate) fn object_or_null(
+        &self,
+        item: &'a Value,
+        name: &str,
+    ) -> Result<Option<Members<'a>>, Error> {
         match item {
             Value::Null => Ok(None),
             Value::Object(object) => Ok(Some(Members::of(object, self.reading))),
             _ => Err(self.mistyped(name, "an array of objects")),
         }
+    }
+
+    /// The members of each object of the array `name`; a null one is left
+    /// out.
+    pub(crate) fn elements(&self, name: &str) -> Result<Vec<Members<'a>>, Error> {
+        let mut elements = Vec::new();
+        for item in self.array(name)? {
+            elements.extend(self.object_or_null(item, name)?);
+        }
+        Ok(elements)
+    }
+
+    /// The members of the object `name`, or `None` when it is absent or
+    /// null.
+    pub(crate) fn object(&self, name: &str) -> Result<Option<Members<'a>>, Error> {
+        match self.object.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Object(object)) => Ok(Some(Members::of(object, self.reading))),
+            Some(_) => Err(self.mistyped(name, "an object")),
+        }
+    }
+
+    /// The members of each object the object `name` holds, by its key.
+    pub(crate) fn objects(&self, name: &str) -> Result<Vec<(String, Members<'a>)>, Error> {
+        let Some(members) = self.object(name)? else {
+            return Ok(Vec::new());
+        };
+        let mut objects = Vec::new();
+        for key in members.object.keys() {
+            if let Some(object) = members.object(key)? {
+                objects.push((key.clone(), object));
+            }
+        }
+        Ok(objects)
+    }
+
+    /// Every member, each a string.
+    pub(crate) fn all_strings(&self) -> Result<BTreeMap<String, String>, Error> {
+        self.object
+            .keys()
+            .map(|key| Ok((key.clone(), self.string(key)?)))
+            .collect()
     }
 }

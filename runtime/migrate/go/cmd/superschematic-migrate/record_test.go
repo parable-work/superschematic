@@ -54,6 +54,39 @@ func TestApplyWritesTheRecordWithThePlan(t *testing.T) {
 		expect(t, exitUsage, "--record takes a file")
 }
 
+// TestBtApplyAndJobCheckWhatARecordBorrows: apply --record and a job's
+// record are checked against the compiled service whose tables the layout
+// borrows (#1325) before anything runs.
+func TestBtApplyAndJobCheckWhatARecordBorrows(t *testing.T) {
+	create := readFixture(t, migrate.SQLite, "01-create")
+	doc, err := json.Marshal(&migrate.Record{
+		Version: migrate.RecordVersion, Service: create.Service, ModelHash: create.To,
+		Documents: json.RawMessage(`[]`), Versions: json.RawMessage(`{}`),
+		Layout: json.RawMessage(`{"borrowed": {"service": "pages-db", "tables": {"page": {"columns": {"id": "TEXT"}, "pinned": ["id"], "by": ["Order.page"]}}}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(record, doc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "app.db")
+	path, err := filepath.Abs(fixturePath(migrate.SQLite, "01-create"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := writeJob(t, &migrate.Job{Version: migrate.JobVersion, Phase: migrate.All, Databases: []*migrate.JobDatabase{{
+		Service: create.Service, DatabaseURL: db, Plan: path, Record: record,
+	}}})
+	const want = "service shop points at tables of service pages-db, and the database records no applied model of it"
+	invoke(t, nil, "apply", "--plan", path, "--record", record, "--database-url", db).expect(t, exitFailed, want)
+	invoke(t, nil, "job", "--job", job).expect(t, exitFailed, want)
+	if got := testdb.Strings(t, db, "SELECT count(*) FROM sqlite_master WHERE name = 'customer'"); got[0] != "0" {
+		t.Fatal("a refused publish ran its plan")
+	}
+}
+
 // TestJobWritesARuntimeRecordAndItsReads runs a runtime publish's job on
 // Postgres: the plan, its record and the servers' privileges, which the
 // transaction that finishes the plan gives with the record, and the reads

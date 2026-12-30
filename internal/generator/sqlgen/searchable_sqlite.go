@@ -34,9 +34,6 @@ import (
 // SQLiteConflict, which skips a row that holds a ready message already.
 // A key is compared as text, CAST(... AS TEXT), as Postgres's ::text.
 
-// SearchFTSTable is the FTS5 table of the search index's words on SQLite
-const SearchFTSTable = sqlutil.SearchFTSTable
-
 // SearchFTSColumns are the FTS5 table's columns in order: the four texts a
 // search ranks, weighed as the columns of SearchFTSWeights; ref, a token
 // that names the index row (searchFTSRef), which its triggers find the
@@ -73,7 +70,7 @@ func searchFTSRef(row string) string {
 // were read with before.
 func SearchFTS(index string, quote func(string) string, fold bool) (up, down []string) {
 	table := quote(index)
-	fts := quote(SearchFTSTable)
+	fts := quote(sqlutil.SearchFTSTable(index))
 	columns := make([]string, len(SearchFTSColumns))
 	for i, c := range SearchFTSColumns {
 		columns[i] = c
@@ -88,7 +85,7 @@ func SearchFTS(index string, quote func(string) string, fold bool) (up, down []s
 	remove := func(row string) string {
 		return fmt.Sprintf("  DELETE FROM %s WHERE %s MATCH 'ref : \"' || %s || '\"';\n", fts, fts, searchFTSRef(row))
 	}
-	name := func(event string) string { return quote(SearchFTSTable + "_" + event) }
+	name := func(event string) string { return quote(sqlutil.SearchFTSTable(index) + "_" + event) }
 	tokenizer := SearchFTSTokenizer
 	if fold {
 		tokenizer = SearchFTSFoldingTokenizer

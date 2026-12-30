@@ -8,10 +8,13 @@ mod common;
 
 use common::{admin, object, Host};
 use serde_json::{json, Map, Value};
-use superschematic_rules::{Caller, Code};
+use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::filter::Sort;
 use superschematic_rules_handler::values::uuid_of;
-use superschematic_rules_handler::{Request, Store, StoreWrite, Unit};
+use superschematic_rules_handler::{
+    serve, Context, DueDeadline, Handler, MemoryStore, QueuedChange, QueuedEvent, Request, Store,
+    StoreAnswer, StoreRead, StoreWrite, Unit, MAX_ATTEMPTS,
+};
 
 const HOUR: i64 = 3_600_000;
 
@@ -266,7 +269,7 @@ fn a_field_that_holds_a_part_of_its_enum_refuses_the_other_members() {
     };
     let mut host = Host::new();
     host.publish(notice(json!(["email", "push"])));
-    let rule = |answer: Result<Value, superschematic_rules::Refusal>| {
+    let rule = |answer: Result<Value, Refusal>| {
         let refusal = answer.expect_err("refused");
         let issue = refusal.details.as_ref().expect("details")["issues"][0].clone();
         (issue["rule"].clone(), issue["message"].clone())
@@ -1532,4 +1535,102 @@ fn development_mode_takes_no_audience() {
     host.create("Page", json!({"id": id, "owner": id}))
         .expect("a page");
     assert_eq!(host.list("Order", Value::Null).len(), 1);
+}
+
+/// A store whose types stop standing while a request runs, as many times as
+/// it is told.
+struct Overtaken<'a> {
+    store: &'a mut MemoryStore,
+    times: usize,
+    began: usize,
+}
+
+impl Store for Overtaken<'_> {
+    fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal> {
+        self.store.due(now)
+    }
+
+    fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
+        self.store.queued()
+    }
+
+    fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
+        self.store.events(after)
+    }
+
+    fn begin(&mut self) -> Result<(), Refusal> {
+        self.began += 1;
+        self.store.begin()
+    }
+
+    fn commit(&mut self) -> Result<(), Refusal> {
+        self.store.commit()
+    }
+
+    fn rollback(&mut self) -> Result<(), Refusal> {
+        self.store.rollback()
+    }
+
+    fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
+        self.store.read(read)
+    }
+
+    fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
+        self.store.apply(unit)
+    }
+
+    fn stands(&mut self) -> Result<bool, Refusal> {
+        Ok(self.began > self.times)
+    }
+}
+
+/// A request that read its types before another service's deploy changed
+/// what their rows mean, and its rows after (#1325), runs again with what it
+/// wrote undone, a read among them and one refused for it.
+#[test]
+fn a_request_whose_types_no_longer_stand_runs_again() {
+    let mut host = Host::new();
+    host.publish(order());
+    let made = host
+        .create("Order", json!({"title": "Desk"}))
+        .expect("an order");
+    let id = made["id"].as_str().expect("an id").to_owned();
+    let mut ask = |request: Value, times: usize| {
+        let request: Request = serde_json::from_value(request).expect("a request");
+        let mut store = Overtaken {
+            store: &mut host.store,
+            times,
+            began: 0,
+        };
+        let handler = Handler::new(&host.core, &host.declarations);
+        let context = Context::new(admin(), host.now, "r".to_owned(), 7);
+        let answer = serve(&handler, &mut store, &request, &context);
+        (answer, store.began)
+    };
+    let list = || json!({"kind": "list", "type": "Order"});
+    let create = || json!({"kind": "create", "type": "Order", "data": {"title": "Lamp"}});
+    let count =
+        |answer: Result<Value, Refusal>| answer.expect("a list")["items"].as_array().map(Vec::len);
+    let get = json!({"kind": "get", "type": "Order", "id": id});
+    assert_eq!(ask(get.clone(), 0).1, 1);
+    let (answer, began) = ask(get, 2);
+    assert_eq!(
+        (answer.expect("the row")["title"].clone(), began),
+        (json!("Desk"), 3)
+    );
+
+    let (_, began) = ask(create(), 1);
+    assert_eq!(began, 2);
+    assert_eq!(count(ask(list(), 0).0), Some(2));
+    let refused = json!({"kind": "get", "type": "Order", "id": "none"});
+    let (answer, began) = ask(refused, 1);
+    let code = answer.expect_err("no row").code;
+    assert_eq!((code, began), (Code::NotFound, 2));
+
+    let (answer, began) = ask(create(), usize::MAX);
+    assert_eq!(
+        (answer.expect_err("busy").code, began),
+        (Code::Busy, MAX_ATTEMPTS)
+    );
+    assert_eq!(count(ask(list(), 0).0), Some(2));
 }

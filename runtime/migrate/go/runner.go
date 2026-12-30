@@ -39,12 +39,19 @@ type Runner struct {
 	// error it returns stops the run as a failed step does. Tests use it
 	// to stop a run part-way.
 	AfterStep func(ctx context.Context, step *Step) error
+	// Record, when set, is runtime mode's record of the publish the plan is
+	// (D117, apply --record). Apply writes it in the transaction that
+	// finishes the plan, after the state records the plan's model as the
+	// applied one, so no server sees the model move without the layout it
+	// serves it through. It first checks that no other service of the
+	// database has a table, a view or an index of a name the publish takes
+	// (#1325) and, when the layout borrows tables of a compiled service,
+	// that the database still holds them as the publish was planned against.
+	Record *Record
 	// Finish, when set, runs in the transaction that finishes a plan,
-	// after the state records the plan's model as the applied one: what
-	// must change with the model or not at all, such as runtime mode's
-	// record of the layout its servers read and their privileges on the
-	// plan's new tables (D117, apply --record), so no server sees the
-	// model move without them. An error it returns rolls that transaction
+	// after the state and Record: what must change with the model or not
+	// at all, such as the privileges of runtime mode's servers on the
+	// plan's new tables (D117). An error it returns rolls that transaction
 	// back, the plan's last transactional step with it, and fails the
 	// run; the next Apply of the plan resumes there.
 	Finish func(ctx context.Context, conn Conn) error
@@ -86,7 +93,10 @@ type Result struct {
 // not run yet, as runtime/migrate/README.md describes. plan comes from
 // ReadPlan. A refusal wraps ErrRefused; a failed step is a *StepError, and
 // the next Apply of the same plan resumes at it. With WidenOnly it first
-// refuses a plan whose steps do not all widen the schema, in any phase.
+// refuses a plan whose steps do not all widen the schema, in any phase. A
+// plan that would break a service published beside its own, or that takes a
+// name such a service has, is refused before any step, as it starts and as
+// it resumes (beside.go).
 func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, error) {
 	if plan.model == nil {
 		return nil, errors.New("migrate: Apply takes a plan ReadPlan returned")
@@ -111,6 +121,16 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 	if err := r.checkWidenOnly(plan); err != nil {
 		return nil, err
 	}
+	var borrows *borrowed
+	if r.Record != nil {
+		if err := CheckRecord(plan, r.Record); err != nil {
+			return nil, err
+		}
+		var err error
+		if borrows, err = readBorrowed(r.Record.Service, r.Record.Layout); err != nil {
+			return nil, err
+		}
+	}
 	sql := stateSQL[plan.Dialect]
 
 	unlock, err := r.Driver.Lock(ctx, plan.Service)
@@ -121,6 +141,11 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 	if err := r.createTables(ctx, sql); err != nil {
 		return nil, err
 	}
+	release, err := r.holdCompiled(ctx, sql, plan, borrows)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = release(context.WithoutCancel(ctx)) }()
 
 	result := &Result{}
 	var resume bool
@@ -161,6 +186,15 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 				return err
 			}
 		}
+		var finished map[int]bool
+		if resume {
+			if finished, err = finishedSteps(ctx, conn, plan.Hash); err != nil {
+				return err
+			}
+		}
+		if err := r.checkBeside(ctx, conn, sql, plan, borrows, finished); err != nil {
+			return err
+		}
 		if resume {
 			return nil
 		}
@@ -189,7 +223,7 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 		if phase != All && step.Phase != phase {
 			continue
 		}
-		outcome, err := r.runStep(ctx, sql, plan, step)
+		outcome, err := r.runStep(ctx, sql, plan, borrows, step)
 		if err != nil {
 			return result, err
 		}
@@ -225,6 +259,11 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 		finished, err := finishedSteps(ctx, conn, plan.Hash)
 		if err != nil {
 			return err
+		}
+		if plan.Dialect == SQLite {
+			if err := r.checkBeside(ctx, conn, sql, plan, borrows, finished); err != nil {
+				return err
+			}
 		}
 		return r.advance(ctx, conn, plan, st, finished, result)
 	})
@@ -315,7 +354,8 @@ func expandFinished(ctx context.Context, conn Conn, plan *Plan, resume bool) err
 // advance is step 8 of apply: when every expand step has finished and the
 // plan has contract steps, plan_phase records it, with the plan's expanded
 // model as the applied model when it has one; when every step has
-// finished, the plan's model becomes the applied model.
+// finished, the plan's model becomes the applied model, and Record and
+// Finish go with it.
 func (r *Runner) advance(ctx context.Context, conn Conn, plan *Plan, st state, finished map[int]bool, result *Result) error {
 	expandDone, allDone := true, true
 	for _, step := range plan.Steps {
@@ -332,6 +372,11 @@ func (r *Runner) advance(ctx context.Context, conn Conn, plan *Plan, st state, f
 		result.Finished = true
 		if err := setModel(ctx, conn, plan.model); err != nil {
 			return err
+		}
+		if r.Record != nil {
+			if err := WriteRecord(ctx, conn, plan.Dialect, r.Record); err != nil {
+				return fmt.Errorf("finish plan %s: %w", plan.Hash, err)
+			}
 		}
 		if r.Finish != nil {
 			if err := r.Finish(ctx, conn); err != nil {
@@ -358,7 +403,7 @@ const (
 )
 
 // runStep runs one step, retrying it after a lock timeout.
-func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, step *Step) (stepOutcome, error) {
+func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrows *borrowed, step *Step) (stepOutcome, error) {
 	waits := r.Waits
 	if waits == nil {
 		waits = DefaultWaits
@@ -369,7 +414,7 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, step *
 		var outcome stepOutcome
 		var err error
 		if step.Transactional {
-			outcome, err = r.transactionalStep(ctx, sql, plan, step)
+			outcome, err = r.transactionalStep(ctx, sql, plan, borrows, step)
 		} else {
 			outcome, err = r.sessionStep(ctx, plan, step)
 		}
@@ -400,8 +445,9 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, step *
 }
 
 // transactionalStep runs a step and its log row in one transaction. On
-// SQLite the transaction is the lock, so it checks the state again first.
-func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Plan, step *Step) (stepOutcome, error) {
+// SQLite the transaction is the lock, so it checks the state, and what is
+// beside the plan's service, again first.
+func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Plan, borrows *borrowed, step *Step) (stepOutcome, error) {
 	outcome := ran
 	result := &Result{}
 	err := r.Driver.Transact(ctx, TxOptions{ForeignKeysOff: step.ForeignKeysOff}, func(ctx context.Context, conn Conn) error {
@@ -423,6 +469,11 @@ func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Pl
 		if finished[step.Index] {
 			outcome = alreadyRan
 			return nil
+		}
+		if plan.Dialect == SQLite {
+			if err := r.checkBeside(ctx, conn, sql, plan, borrows, finished); err != nil {
+				return err
+			}
 		}
 		startedAt := now()
 		for _, statement := range step.Statements {

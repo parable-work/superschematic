@@ -647,6 +647,13 @@
           "revision": {
             "type": "integer"
           },
+          "secrets": {
+            "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "state": {
             "enum": [
               "pending",
@@ -742,6 +749,13 @@
           "revision": {
             "description": "The instance's revision after the approval.",
             "type": "integer"
+          },
+          "secrets": {
+            "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "state": {
             "enum": [
@@ -844,6 +858,13 @@
           },
           "revision": {
             "type": "integer"
+          },
+          "secrets": {
+            "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "state": {
             "enum": [
@@ -954,6 +975,13 @@
                 },
                 "revision": {
                   "type": "integer"
+                },
+                "secrets": {
+                  "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "state": {
                   "enum": [

@@ -409,6 +409,15 @@ pub struct Version {
     pub type_name: String,
     pub version: i64,
     pub document: Value,
+    /// The service that defines the type, when it is another than the one
+    /// the store publishes (#1325): the types' relations and references
+    /// reach its rows, and no request is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borrowed: Option<String>,
+    /// What the lists of its rows' audience mean, where that service has
+    /// changed it since the document was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<crate::audience::Moved>,
 }
 
 /// A type's version defined and not published yet.
@@ -661,6 +670,34 @@ pub enum StoreWrite {
     Dequeue { seq: i64 },
 }
 
+impl StoreWrite {
+    /// The type the write is of; `None` for one a queue's number names.
+    pub fn type_name(&self) -> Option<&str> {
+        match self {
+            StoreWrite::PutDraft { type_name, .. }
+            | StoreWrite::PutVersion { type_name, .. }
+            | StoreWrite::Insert { type_name, .. }
+            | StoreWrite::Update { type_name, .. }
+            | StoreWrite::Rewrite { type_name, .. }
+            | StoreWrite::Delete { type_name, .. }
+            | StoreWrite::Restore { type_name, .. }
+            | StoreWrite::Purge { type_name, .. }
+            | StoreWrite::Gone { type_name, .. }
+            | StoreWrite::SubRow { type_name, .. }
+            | StoreWrite::SharedRow { type_name, .. }
+            | StoreWrite::DropUse { type_name, .. }
+            | StoreWrite::Arm { type_name, .. }
+            | StoreWrite::Clear { type_name, .. }
+            | StoreWrite::ClearUse { type_name, .. }
+            | StoreWrite::Spend { type_name, .. }
+            | StoreWrite::Release { type_name, .. }
+            | StoreWrite::Event { type_name, .. }
+            | StoreWrite::Change { type_name, .. } => Some(type_name),
+            StoreWrite::Dequeue { .. } => None,
+        }
+    }
+}
+
 /// The writes a store applies as one unit, in order, all of them or none,
 /// and the signals the host publishes once they commit (D77's primitive 2):
 /// stored nowhere, dropped with a rollback. Absent in JSON when there are
@@ -861,6 +898,14 @@ pub trait Store {
     /// and a refusal, with none applied, when the unit cannot apply as it
     /// stands (a row of the id exists).
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal>;
+    /// Whether what the store read of its types as the request began still
+    /// says what their rows mean: false where it does not, and the request
+    /// runs again as one whose rows moved does. A store whose transaction
+    /// holds its types still, any but one that reads another service's
+    /// tables (#1325), has nothing to ask.
+    fn stands(&mut self) -> Result<bool, Refusal> {
+        Ok(true)
+    }
 }
 
 /// The refusal of a store that removes what a delete deletes, development

@@ -107,6 +107,35 @@ var sqliteOnlyCases = []planCase{
 		rows: resolvedLines("each line is commented on by whom its product is", "effective_comment")},
 	{name: "open-audience-sqlite", before: audienceLines(ir.AudienceLevels), after: plBuildOpenLines,
 		rows: resolvedLines("each line is edited by whom its product is", "effective_edit")},
+	// A copied table that a trigger of another names, which the step takes
+	// down first (#1325): product's passes its audience on to its lines.
+	{name: "rebuild-inheriting-table", before: audienceLines(nil), after: func(s *ir.Schema) {
+		audienceLines(nil)(s)
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = numberRef
+	}, rows: resolvedLines("each line sees what its product does", "effective_audience")},
+	// Expand copies it for the type and keeps the trigger, and contract
+	// copies it without the columns the trigger names, and drops it.
+	{name: "rebuild-table-that-stops-inheriting", before: audienceLines(nil), after: func(s *ir.Schema) {
+		typeNamed(s, "Product").Audience = &ir.AudienceDef{Owner: "id", Default: ir.AudiencePrivate}
+		access.Expand(s)
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = numberRef
+	}},
+	// The trigger's text names the column as it was: the step that replaces
+	// it creates it.
+	{name: "rebuild-inheriting-table-by-renamed-column", before: audienceLines(nil), after: func(s *ir.Schema) {
+		audienceLines(nil)(s)
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = numberRef
+		fieldNamed(s, "OrderLine", "product").Name = "item"
+		typeNamed(s, "OrderLine").Audience.InheritFrom = "item"
+	}, renames: []Rename{{From: "order_line.product_id", To: "order_line.item_id"}}},
+	// A queue's table, that order's trigger enqueues on.
+	{name: "rebuild-queue-a-trigger-enqueues-on",
+		before: func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") },
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			fieldNamed(s, "OrderShipped", "orderId").Required = false
+		}},
 	// A table that other tables reference, renamed and rebuilt: order
 	// references it with ON DELETE RESTRICT, which dropping the old table
 	// would refuse with foreign keys on.

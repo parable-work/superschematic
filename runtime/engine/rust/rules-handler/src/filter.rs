@@ -109,6 +109,9 @@ pub fn from_query(model: &Model, given: &Value) -> Result<Value, Refusal> {
                 "each of the query's filters is [field, op, text]",
             ));
         };
+        if let Some(why) = secret_problem(model, field) {
+            return Err(refused(&model.name, why));
+        }
         let Some((_, kind, _)) = place_of(model, field) else {
             return Err(refused(
                 &model.name,
@@ -180,7 +183,8 @@ pub fn from_query(model: &Model, given: &Value) -> Result<Value, Refusal> {
 }
 
 /// What a filter may name of a type: each own field, each owned field by
-/// the name a row's response gives it, and the key.
+/// the name a row's response gives it, and the key. A secret field is one of
+/// them, for a caller to refuse by name ([`secret_problem`]).
 pub(crate) fn place_of(model: &Model, name: &str) -> Option<(Place, Kind, bool)> {
     if name == model.key.name {
         return Some((Place::Key, model.key.kind.clone(), false));
@@ -199,6 +203,17 @@ pub(crate) fn place_of(model: &Model, name: &str) -> Option<(Place, Kind, bool)>
             false,
         )
     })
+}
+
+/// Why no read is asked by a field, or by the relation that holds one, or
+/// `None` when one may be: a filter, a sort, a group or a total of a secret
+/// would say what it is.
+pub(crate) fn secret_problem(model: &Model, name: &str) -> Option<String> {
+    model
+        .field(name)
+        .or_else(|| model.relation(name))
+        .filter(|field| field.secret)
+        .map(|_| format!("{name} is secret, and a read is asked by no secret"))
 }
 
 /// A filter compiled against a type and the types its relations reach.
@@ -260,6 +275,9 @@ pub fn compile(
                 ))
             }
             _ => {
+                if let Some(why) = secret_problem(model, name) {
+                    return Err(refused(&model.name, why));
+                }
                 if let Some(field) = model.relation(name) {
                     let target = field
                         .relation
@@ -616,6 +634,12 @@ pub struct Order {
 pub fn ordering(model: &Model, sorts: &[Sort]) -> Result<Order, Refusal> {
     let mut terms = Vec::new();
     for sort in sorts {
+        if let Some(why) = secret_problem(model, &sort.field) {
+            return Err(Refusal::invalid_argument(format!(
+                "sort of {}: {why}",
+                model.name
+            )));
+        }
         let Some((place, kind, list)) = place_of(model, &sort.field) else {
             return Err(Refusal::invalid_argument(format!(
                 "sort of {}: {} has no field {}",
@@ -773,11 +797,13 @@ impl Order {
 /// A row as a type's response gives it, as a table's row reads: its key,
 /// its own fields in the type's order, each use's owned fields by the
 /// names the table gives them (an instant as `toISOString`'s text), and
-/// `_version`, the version a write is held to.
+/// `_version`, the version a write is held to. A secret field is left out,
+/// whoever asks and whatever it holds: a write takes one, and no answer
+/// holds it.
 pub fn render(model: &Model, row: &StoredRow) -> Value {
     let mut out = Map::new();
     out.insert(model.key.name.clone(), Value::String(row.id.clone()));
-    for field in &model.fields {
+    for field in model.fields.iter().filter(|field| !field.secret) {
         if let Some(value) = row.data.get(&field.name).filter(|value| !value.is_null()) {
             out.insert(field.name.clone(), value.clone());
         }

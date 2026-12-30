@@ -14,8 +14,11 @@ use superschematic_rules::{
 };
 use superschematic_rules_adapter::{Column, Layout, Table};
 use superschematic_rules_handler::document::{self, Field, Model};
-use superschematic_rules_handler::{Context, Declarations, Handler, HandlerStep, Reading, Request};
+use superschematic_rules_handler::{
+    not_published, Context, Declarations, Handler, HandlerStep, Reading, Request,
+};
 
+use crate::beside::Beside;
 use crate::features::Features;
 
 /// The table a runtime database keeps its record in, one row per DB
@@ -78,6 +81,9 @@ pub(crate) struct Served {
     /// The type's document as the handler reads it.
     pub document: Value,
     pub version: i64,
+    /// The compiled service the type is of, for one the published types
+    /// point at ([`crate::beside`]).
+    pub borrowed: Option<String>,
 }
 
 /// The types of a record, by name, as the store serves them, and their
@@ -95,6 +101,9 @@ pub(crate) struct Types {
     pub models: BTreeMap<String, Model>,
     /// The features of the tables that are no behavior's.
     pub features: Features,
+    /// What the record borrows of a compiled service, whose types are among
+    /// `types`, and where that service was when they were read.
+    pub beside: Option<Beside>,
 }
 
 impl Types {
@@ -104,6 +113,24 @@ impl Types {
                 "type {type_name} is no table of the published schemas"
             ))
         })
+    }
+
+    /// Refuses a request of a type of the compiled service's: none is
+    /// served but, of a table a published type's references point at, the
+    /// rows that do (`backlinks`).
+    pub fn asked(&self, type_name: &str, backlinks: bool) -> Result<(), Refusal> {
+        let service = self
+            .types
+            .get(type_name)
+            .and_then(|served| served.borrowed.as_ref());
+        let referenced = || {
+            let references = self.features.references.as_ref();
+            references.is_some_and(|references| references.targets.contains_key(type_name))
+        };
+        match service {
+            Some(service) if !(backlinks && referenced()) => Err(not_published(type_name, service)),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -177,13 +204,20 @@ pub(crate) enum Sources<'a> {
 /// A type whose Formulas gives a source (#1314) is refused by a host with no
 /// evaluator, and by one whose evaluator refuses the source, as `sources`
 /// says.
+///
+/// Beside them are the types the record borrows of a compiled service
+/// (#1325), as its database stands (`beside`).
 pub(crate) fn serve(
     record: &Record,
     core: &superschematic_rules::Core,
     declarations: &Declarations,
     sources: Sources<'_>,
+    beside: Option<Beside>,
 ) -> Result<Types, Refusal> {
-    let mut types = BTreeMap::new();
+    let mut types = match &beside {
+        Some(beside) => crate::beside::lent(beside, declarations)?,
+        None => BTreeMap::new(),
+    };
     for (type_name, table) in &record.layout.types {
         let document = type_document(&record.documents, type_name).ok_or_else(|| {
             invalid(
@@ -194,6 +228,11 @@ pub(crate) fn serve(
         define(document.clone(), core, declarations, sources)?;
         let mut model = document::read(&document, declarations)?;
         resolve(&mut model, &record.documents, declarations);
+        if let Some(borrowed) = &record.layout.borrowed {
+            for field in &mut model.fields {
+                crate::beside::keyed(field, borrowed);
+            }
+        }
         if model.key.name != table.key.field {
             return Err(invalid(
                 type_name,
@@ -233,7 +272,7 @@ pub(crate) fn serve(
                 ));
             }
         }
-        types.insert(
+        let served = types.insert(
             type_name.clone(),
             Served {
                 model,
@@ -241,8 +280,18 @@ pub(crate) fn serve(
                 own,
                 document,
                 version: record.versions.get(type_name).copied().unwrap_or(1),
+                borrowed: None,
             },
         );
+        if served.is_some() {
+            return Err(invalid(
+                type_name,
+                "the layout names it both a published type and a borrowed one",
+            ));
+        }
+    }
+    if let Some(beside) = &beside {
+        crate::beside::pass_down(beside, &mut types);
     }
     let models = types
         .iter()
@@ -255,6 +304,7 @@ pub(crate) fn serve(
         types,
         models,
         features: Features::of(&record.layout)?,
+        beside,
     })
 }
 

@@ -155,7 +155,9 @@ declare queries (@query) is refused, since it would not prepare them.
 --request answers a plan request for a library that runs this binary: a
 JSON object, in the file it names or on stdin (-), with version (1),
 dialect, documents, from (the recorded model, or null for an empty
-database), and optional service, renames, failOn and allow. It prints
+database), and optional service, renames, failOn and allow. Its beside
+holds the documents and the recorded model of a compiled service in the
+same database, whose types the documents may then point at. It prints
 one line of JSON: version, plan, hazards and refused, the ids of the
 hazards of a failOn class that allow does not name; or, exiting 1,
 version and error.

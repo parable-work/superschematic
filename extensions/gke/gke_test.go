@@ -1410,3 +1410,87 @@ func TestGKEAppNameServiceAccountAndNetworkPolicyOverrides(t *testing.T) {
 		t.Fatalf("cronjob NetworkPolicy podSelector = %v, want cleanup-sweep", got)
 	}
 }
+
+func TestGKEEnvIntegerFormattingAndGatewaySectionName(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "billing-api", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "billing-stack",
+		Deploy: []ir.ServiceRef{api},
+		Expose: []ir.DeployableRef{{Service: &api}},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "acme-staging",
+				"region":    "us-east1",
+				"cluster":   "acme-staging-cluster",
+				"namespace": "acme-apps",
+				"gateway": map[string]any{
+					"name":        "acme-gateway",
+					"namespace":   "acme-apps",
+					"sectionName": "https",
+				},
+			},
+			Settings: []*ir.DeployableSettings{{
+				Of: ir.DeployableRef{Service: &api},
+				Values: map[string]any{
+					"hostname": "billing.staging.example.com",
+				},
+				Env: map[string]ir.EnvValue{
+					"DAILY_LIMIT":     {Value: float64(10000000)},
+					"PER_RUN_LIMIT":   {Value: float64(3000000)},
+					"FEATURE_ENABLED": {Value: true},
+				},
+			}},
+		}},
+	}
+	services := []stack.Service{{
+		Name:       "billing-api",
+		Kind:       ir.SchemaKindAPI,
+		Language:   registry.APILanguageGo,
+		Operations: []stack.Operation{{Name: "Billing.ping"}},
+		Config: &stack.Config{
+			Type: "BillingApiConfig",
+			Fields: []stack.ConfigField{
+				{Name: "DAILY_LIMIT"},
+				{Name: "PER_RUN_LIMIT"},
+				{Name: "FEATURE_ENABLED"},
+			},
+		},
+	}}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	dep := env.Resources.Resource("billing-api.deployment")
+	if dep == nil {
+		t.Fatal("missing billing-api.deployment")
+	}
+	containers := dep.Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+	envList := containers[0].(map[string]any)["env"].([]any)
+	gotEnv := map[string]any{}
+	for _, raw := range envList {
+		m := raw.(map[string]any)
+		gotEnv[m["name"].(string)] = m["value"]
+	}
+	if gotEnv["DAILY_LIMIT"] != "10000000" {
+		t.Fatalf("DAILY_LIMIT = %q, want 10000000 (not scientific notation)", gotEnv["DAILY_LIMIT"])
+	}
+	if gotEnv["PER_RUN_LIMIT"] != "3000000" {
+		t.Fatalf("PER_RUN_LIMIT = %q, want 3000000 (not scientific notation)", gotEnv["PER_RUN_LIMIT"])
+	}
+	if gotEnv["FEATURE_ENABLED"] != "true" {
+		t.Fatalf("FEATURE_ENABLED = %q, want true", gotEnv["FEATURE_ENABLED"])
+	}
+	route := env.Resources.Resource("billing-api.httproute")
+	if route == nil {
+		t.Fatal("missing billing-api.httproute")
+	}
+	objs := route.Properties["objs"].([]any)
+	routeObj := objs[0].(map[string]any)
+	parentRef := routeObj["spec"].(map[string]any)["parentRefs"].([]any)[0].(map[string]any)
+	if parentRef["sectionName"] != "https" {
+		t.Fatalf("HTTPRoute parentRefs[0].sectionName = %v, want https", parentRef["sectionName"])
+	}
+}

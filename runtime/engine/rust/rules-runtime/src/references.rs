@@ -40,7 +40,7 @@ pub(crate) struct Cleared {
     pub event: QueuedEvent,
 }
 
-impl RuntimeStore {
+impl<C: Db> RuntimeStore<C> {
     /// Holds a caller to a row as a request needs it: not found for one it
     /// may not read, and forbidden for one it reads and may not write.
     pub(crate) fn hold_row(

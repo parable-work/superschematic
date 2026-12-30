@@ -488,11 +488,7 @@ func apply(ctx context.Context, args []string, o options) error {
 	defer closeDriver()
 	runner := o.runner(driver)
 	runner.WidenOnly, runner.AllowCompensatingReverse = *widenOnly, *allowReverse
-	if record != nil {
-		runner.Finish = func(ctx context.Context, conn migrate.Conn) error {
-			return migrate.WriteRecord(ctx, conn, plan.Dialect, record)
-		}
-	}
+	runner.Record = record
 	_, err = runner.Apply(ctx, plan, migrate.Phase(*phase))
 	return err
 }

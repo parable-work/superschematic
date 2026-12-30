@@ -37,7 +37,8 @@
         "owner": true,
         "unrestored": true,
         "required": true,
-        "structured": true
+        "structured": true,
+        "secret": true
       }
     ],
     "CoreRelationSpec": [
@@ -79,7 +80,8 @@
             "owner": true,
             "unrestored": true,
             "required": true,
-            "structured": true
+            "structured": true,
+            "secret": true
           }
         ],
         "validatedBy": [
@@ -150,7 +152,8 @@
               "owner": true,
               "unrestored": true,
               "required": true,
-              "structured": true
+              "structured": true,
+              "secret": true
             }
           ],
           "validatedBy": [
@@ -662,7 +665,8 @@
               "owner": true,
               "unrestored": true,
               "required": true,
-              "structured": true
+              "structured": true,
+              "secret": true
             }
           ],
           "validatedBy": [
@@ -763,7 +767,8 @@
                 "owner": true,
                 "unrestored": true,
                 "required": true,
-                "structured": true
+                "structured": true,
+                "secret": true
               }
             ],
             "validatedBy": [

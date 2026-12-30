@@ -2,7 +2,7 @@
   "dialect": "sqlite",
   "expanded": "c9538ceeac0a8205cc814c8284c55f394efb68f9428c5e25769af229fbfb9612",
   "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
-  "hash": "073223f3b15eee44f640a2883f8bec2d44e31cd2dbb616b3b7bafb9568a0b81c",
+  "hash": "309142ed7c6bd3983ca99bf333fbf6a57192dbad3e95f543da36323660233909",
   "renames": [
     "order_line=item"
   ],
@@ -46,7 +46,7 @@
       "phase": "expand",
       "statements": [
         "PRAGMA defer_foreign_keys = ON",
-        "DROP TRIGGER \"trg_order_line_moved_from_set_null\"",
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\"",
         "CREATE TABLE \"_new_item\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"moved_from\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"region\", \"moved_from\") REFERENCES \"order\" (\"region\", \"id\") ON DELETE NO ACTION,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
         "INSERT INTO \"_new_item\" (\"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\"\nFROM \"item\"",
         "DROP TABLE \"item\"",

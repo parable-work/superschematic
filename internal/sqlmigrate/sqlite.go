@@ -416,10 +416,8 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	for _, p := range rb.dropRawSQL {
 		statements = append(statements, p.Down...)
 	}
-	// SQLite gives a new table no name that a trigger of another table uses
-	// while no table has it, so such a trigger goes and comes back.
-	for _, t := range rb.outside {
-		statements = append(statements, "DROP TRIGGER "+qs(t.Name))
+	for _, t := range rb.takeDown {
+		statements = append(statements, "DROP TRIGGER IF EXISTS "+qs(t.Name))
 	}
 	for _, rt := range kept {
 		statements = append(statements, sqliteCreateTableSQL(withTempRefs(rt.after, temp), temp[rt.name]))
@@ -464,7 +462,7 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 			statements = append(statements, t.Definition)
 		}
 	}
-	for _, t := range rb.outsideAfter {
+	for _, t := range rb.bringBack {
 		statements = append(statements, t.Definition)
 	}
 	// A trigger the plan adds with backfill, or replaces with a

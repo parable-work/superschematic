@@ -196,6 +196,48 @@ type Layout struct {
 	// publish's layout has it (`migrate plan --request` with layout), and
 	// only for a schema that declares one.
 	Features json.RawMessage `json:"features,omitempty"`
+	// Borrowed is what the types point at of the service a build made in the
+	// same database (#1325). Only a publish's layout has it, and only when
+	// one of its types points there.
+	Borrowed *Borrowed `json:"borrowed,omitempty"`
+}
+
+// Borrowed is what a published service's types borrow of a compiled service
+// that stands in the same database (#1325): the tables they point at, which
+// that service's build made and migrates, and those its tables point at in
+// turn. A runtime environment reads a row of one, held to its type's own
+// audience, and writes none.
+type Borrowed struct {
+	// Service is the compiled service, and Model the hash of the model its
+	// database records, which the columns below were read from.
+	Service string `json:"service"`
+	Model   string `json:"model"`
+	// Types lays each borrowed table out as a table that composes no
+	// behavior, by its type's name.
+	Types map[string]*Table `json:"types"`
+	// Documents are the types' declarations, reduced to what a read of
+	// their tables needs, as schema documents of the service.
+	Documents []json.RawMessage `json:"documents"`
+	// Tables are the tables, by name.
+	Tables map[string]*BorrowedTable `json:"tables"`
+}
+
+// BorrowedTable is a table a published service borrows (#1325): what the
+// runtime reads of it, and what a later deploy of its own service must
+// keep.
+type BorrowedTable struct {
+	// Type is the table's type.
+	Type string `json:"type"`
+	// Columns are the columns the type's fields are read from, each with its
+	// SQL type as the recorded model spells it.
+	Columns map[string]string `json:"columns"`
+	// Pinned are the columns the database itself needs for what the
+	// published service made, sorted: the key a foreign key of it
+	// references, and the columns its triggers read. By are the published
+	// members that point at the table, sorted ("Record.page"). Both are
+	// empty for a table only another borrowed one points at.
+	Pinned []string `json:"pinned"`
+	By     []string `json:"by"`
 }
 
 // Table is the layout of one table that composes behaviors: where the core's

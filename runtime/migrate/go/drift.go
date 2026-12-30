@@ -24,7 +24,10 @@ and a column's type and default as format_type and pg_get_expr write them,
 a type followed by the column's COLLATE when it is not the type's own;
 the diff compares a model's in those forms. SQLite names no constraint, so
 on SQLite it compares the tables, their columns and the indexes alone. The
-runner's own tables are not the service's, and are left out.
+runner's own tables are not the service's, and are left out, and so is what
+the models of the database's other services hold: a compiled service's
+database with types published beside its tables (#1325) holds two services,
+and neither is the other's drift.
 */
 
 // driftModel is the part of a model document the diff reads.
@@ -123,12 +126,95 @@ func (r *Runner) Drift(ctx context.Context, model *Model) ([]string, error) {
 		} else {
 			live, err = readSQLite(ctx, conn)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		others, err := r.otherModels(ctx, conn, model)
+		if err != nil {
+			return err
+		}
+		for _, other := range others {
+			live.leaveOut(other, m)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the database's schema: %w", err)
 	}
 	return drift(m, live, model.Dialect), nil
+}
+
+// otherModels reads the models the state records for the database's other
+// services. A role that may not read the state gets none, and is told so.
+func (r *Runner) otherModels(ctx context.Context, conn Conn, model *Model) ([]driftModel, error) {
+	access, err := accessTo(ctx, conn, model.Dialect, stateTable)
+	if err != nil {
+		return nil, err
+	}
+	switch access {
+	case tableMissing:
+		return nil, nil
+	case tableUnreadable:
+		r.logf("the runner's role may not read %s, so what another service of the database holds shows as a difference", stateTable)
+		return nil, nil
+	}
+	recorded, err := recordedModels(ctx, conn, model.Service)
+	if err != nil {
+		return nil, err
+	}
+	others := make([]driftModel, len(recorded))
+	for i, other := range recorded {
+		if err := json.Unmarshal([]byte(other.model), &others[i]); err != nil {
+			return nil, fmt.Errorf("read the model of service %s: %w", other.service, err)
+		}
+	}
+	return others, nil
+}
+
+// driftNames are the names of what a model holds, as a liveSchema keys
+// them.
+type driftNames struct{ tables, indexes, functions, triggers, views map[string]bool }
+
+func (m driftModel) names() driftNames {
+	n := driftNames{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for _, t := range m.Tables {
+		n.tables[t.Name] = true
+		// SQLite keeps a unique constraint as an index of its name.
+		for _, group := range [][]struct{ Name string }{t.Indexes, t.Uniques} {
+			for _, ix := range group {
+				n.indexes[ix.Name] = true
+			}
+		}
+	}
+	for _, f := range m.Functions {
+		n.functions[f.Name] = true
+	}
+	for _, t := range m.Triggers {
+		n.triggers[t.Table+"."+t.Name] = true
+	}
+	for _, v := range m.Views {
+		n.views[v.Schema+"."+v.Name] = true
+	}
+	return n
+}
+
+// leaveOut takes from live what another service's model holds and m, the
+// model the database is compared with, does not.
+func (live *liveSchema) leaveOut(other, m driftModel) {
+	theirs, ours := other.names(), m.names()
+	leaveOut(live.tables, theirs.tables, ours.tables)
+	leaveOut(live.indexes, theirs.indexes, ours.indexes)
+	leaveOut(live.functions, theirs.functions, ours.functions)
+	leaveOut(live.triggers, theirs.triggers, ours.triggers)
+	leaveOut(live.views, theirs.views, ours.views)
+}
+
+func leaveOut[V any](live map[string]V, theirs, ours map[string]bool) {
+	for name := range theirs {
+		if !ours[name] {
+			delete(live, name)
+		}
+	}
 }
 
 func drift(m driftModel, live *liveSchema, dialect Dialect) []string {

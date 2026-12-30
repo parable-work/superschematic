@@ -2,7 +2,7 @@
   "dialect": "sqlite",
   "expanded": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
   "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
-  "hash": "84bb2fc8b7e578eb7524c0f500939343a793997153a53d4d2fa63da5ee3fce13",
+  "hash": "5458d8855d721584006f0d1cb84bc9626e9705815304b5716e8ec98ddcafcb5b",
   "service": "shop-db",
   "steps": [
     {
@@ -31,7 +31,7 @@
       "phase": "contract",
       "statements": [
         "PRAGMA defer_foreign_keys = ON",
-        "DROP TRIGGER \"trg_order_line_moved_from_set_null\"",
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\"",
         "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL CHECK (length(\"sku\") \u003c= 100),\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"moved_from\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"region\", \"moved_from\") REFERENCES \"order\" (\"region\", \"id\") ON DELETE NO ACTION,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
         "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\"\nFROM \"order_line\"",
         "DROP TABLE \"order_line\"",

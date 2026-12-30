@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use crate::declarations::Declarations;
 use crate::document::{Kind, Model, OnDelete};
 
-fn ops(kind: &Kind, list: bool) -> Value {
-    if list {
+fn ops(kind: &Kind, none: bool) -> Value {
+    if none {
         return json!([]);
     }
     json!(kind.filter_ops())
@@ -29,8 +29,8 @@ pub fn describe(model: &Model, version: i64, declarations: &Declarations) -> Val
                 "list": field.list,
                 "required": field.required,
                 "unique": field.unique,
-                "filter": ops(&field.kind, field.list),
-                "sorts": !field.list && field.kind.sorts(),
+                "filter": ops(&field.kind, field.list || field.secret),
+                "sorts": !field.list && !field.secret && field.kind.sorts(),
             });
             if let Some(relation) = &field.relation {
                 entry["relation"] = json!({
@@ -45,6 +45,10 @@ pub fn describe(model: &Model, version: i64, declarations: &Declarations) -> Val
             }
             if !field.description.is_empty() {
                 entry["description"] = Value::String(field.description.clone());
+            }
+            // A value a write takes and no answer holds.
+            if field.secret {
+                entry["secret"] = json!(true);
             }
             // A value the store sets whatever a write gives it: an audience
             // resolved (D156).

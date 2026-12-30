@@ -3235,8 +3235,10 @@ The rows that inherit follow their parents'.
 holds a type's rows to its audience and levels by the same rule, on
 Postgres and SQLite. Its host passes the caller's teams, and its
 [background](/superschematic/guides/runtime-mode/#the-background) passes
-an audience down where it names a `queue`. It refuses an audience with
-`public` or `links`. Development mode takes no type with an audience.
+an audience down where it names a `queue`. An audience with `public` or
+`links` needs [more of the
+host](/superschematic/guides/runtime-mode/#public-rows-guests-and-share-links).
+Development mode takes no type with an audience.
 
 #### On SQLite and D1
 

@@ -54,6 +54,27 @@ impl From<Refusal> for Stop {
     }
 }
 
+impl<C: Db> RuntimeStore<C> {
+    /// Runs one step of the pass, or a request of a feature, in a
+    /// transaction of its own, rolled back when it refuses.
+    pub(crate) fn unit<T, E: From<Refusal>>(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.begin()?;
+        match step(self) {
+            Ok(done) => {
+                self.commit()?;
+                Ok(done)
+            }
+            Err(error) => {
+                self.rollback()?;
+                Err(error)
+            }
+        }
+    }
+}
+
 impl RuntimeStore {
     /// Runs the background's steps in turn until none has work left, or as
     /// many rounds as the pass takes. A database a publish migrates, or
@@ -131,25 +152,6 @@ impl RuntimeStore {
         }
         self.unit(|store| queue.prune(&mut store.db))?;
         Ok(!messages.is_empty())
-    }
-
-    /// Runs one step of the pass in a transaction of its own, rolled back
-    /// when it refuses.
-    pub(crate) fn unit<T, E: From<Refusal>>(
-        &mut self,
-        step: impl FnOnce(&mut Self) -> Result<T, E>,
-    ) -> Result<T, E> {
-        self.begin()?;
-        match step(self) {
-            Ok(done) => {
-                self.commit()?;
-                Ok(done)
-            }
-            Err(error) => {
-                self.rollback()?;
-                Err(error)
-            }
-        }
     }
 
     /// Resolves again the rows of a table that inherit their audience from

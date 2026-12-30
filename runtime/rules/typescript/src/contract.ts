@@ -44,6 +44,8 @@ export interface FieldSpec {
   readonly required?: boolean;
   /** Whether every value of the field is an object or a list, which a store may keep, and its adapter give, as its JSON text; given for the types of a schema with formulas (#1314). */
   readonly structured?: boolean;
+  /** Whether the field is a Secret<T>, which no operation's result holds: Revisions leaves its value out of a revision and a proposal. */
+  readonly secret?: boolean;
 }
 
 /** A to-one relation an own field holds the key of (superschematic_rules::RelationSpec): the relation field's name and the type it points at. */

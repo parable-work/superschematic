@@ -112,6 +112,9 @@ type FieldSpec struct {
 	// list, which a store may keep, and its adapter give, as its JSON text;
 	// given for the types of a schema with formulas (#1314).
 	Structured bool `json:"structured,omitempty"`
+	// Secret is true for a Secret<T> field, which no operation's result
+	// holds: Revisions leaves its value out of a revision and a proposal.
+	Secret bool `json:"secret,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the

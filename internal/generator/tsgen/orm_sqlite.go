@@ -151,7 +151,7 @@ func sqliteSearchable(postgres string, body []string) (string, error) {
 	}
 	s.Document = ""
 	s.Config = ""
-	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
+	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable(sqlutil.Unquote(s.Index)))
 	s.KeyType = "text"
 	s.Body = body
 	s.IndexAudience = &ormSearchIndexAudience{Contains: sqlutil.SQLiteAudienceContains, Placeholder: sqlutil.SQLiteAudiencePlaceholder}

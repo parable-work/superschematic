@@ -96,8 +96,8 @@ func compilerManagedFTSOwner(p *RawSQL) (string, bool) {
 	if p == nil {
 		return "", false
 	}
-	if p.ID == SearchFTSPiece {
-		return "search_index", true
+	if index, ok := sqlutil.SearchIndexOfFTS(p.ID); ok {
+		return index, true
 	}
 	if tbl, ok := strings.CutSuffix(p.ID, sqlutil.SearchTextFTSSuffix); ok && tbl != "" {
 		if len(p.Reads) == 1 && p.Reads[0].Table == tbl && p.Reads[0].Column == sqlgen.SearchTextColumn {
@@ -264,11 +264,7 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 		}
 		rb.triggers[name] = d.phaseTriggers(phase, name)
 	}
-	if d.dialect.name() == SQLite {
-		if err := d.outsideTriggers(phase, out); err != nil {
-			return nil, err
-		}
-	}
+	d.takeDownTriggers(phase, changes, out)
 
 	// Collect dependent raw SQL pieces to take down before each rebuild.
 	var uniqueRebuilds []*tableRebuild
@@ -436,87 +432,109 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 	return out
 }
 
-// outsideTriggers finds, for each rebuild of a phase, the triggers of the
-// tables it does not copy that name one it does: a link's SET NULL trigger is
-// the target's and writes the rows of the table that holds the link, and
-// @enqueueOnChange's is a table's and writes its queue's.
+// takeDownTriggers has each of a phase's rebuilds take down the triggers on
+// tables it does not copy that name one it does: the parent's that passes
+// its audience on to the copied table (D156), one that enqueues on it. When
+// the copy takes the table's name, SQLite checks every trigger of the
+// database, and refuses one that names a table that is gone, as the old one
+// then is. A trigger on a table the step copies goes with it, and comes
+// back with it.
 //
-// Those are the triggers that stand when the rebuild runs: what the last phase
-// left, with the changes this one makes before the rebuild. Each comes back as
-// the phase leaves it. One that the phase drops later does not, since it may
-// name a column that the rebuild drops.
-func (d *differ) outsideTriggers(phase Phase, rebuilds map[string]*tableRebuild) error {
-	begins := d.from.Triggers
-	names := map[string]string{}
-	for _, t := range d.to.Tables {
-		names[strings.ToLower(t.Name)] = t.Name
+// Expand brings each back as it was, for the previous version's servers,
+// and the step that replaces it does so after. One whose text a rename has
+// made stale is left for that step to create, but a link's, which comes back
+// with the new names: no step replaces it before contract. Contract may drop
+// a column that the old one names, so it brings back the new model's, or
+// none.
+func (d *differ) takeDownTriggers(phase Phase, changes []*change, rebuilds map[string]*tableRebuild) {
+	if len(rebuilds) == 0 {
+		return
 	}
-	for _, t := range d.from.Tables {
-		// A trigger of the previous model names the tables as they were,
-		// which SQLite renames in it.
-		names[strings.ToLower(t.Name)] = d.renames.table(t.Name)
-	}
-	if phase == Contract {
-		between, err := d.expandedModel()
-		if err != nil {
-			return err
+	// The triggers the database has when the phase starts, by name, then as
+	// each change leaves them.
+	found := map[string]*Trigger{}
+	if phase == Expand {
+		for _, t := range d.from.Triggers {
+			found[t.Name] = t
 		}
-		begins = between.Triggers
+	} else {
+		for _, t := range slices.Concat(d.from.Triggers, d.to.Triggers) {
+			for _, left := range d.phaseTriggers(Expand, d.renames.table(t.Table)) {
+				found[left.Name] = left
+			}
+		}
 	}
-	steps := map[*tableRebuild]bool{}
-	for _, table := range slices.Sorted(maps.Keys(rebuilds)) {
-		rb := rebuilds[table]
-		if rb.at == nil || steps[rb] {
+	after := map[string]*Trigger{}
+	for _, t := range d.to.Triggers {
+		after[t.Name] = t
+	}
+	for _, c := range changes {
+		rb := d.rebuildOf(c, rebuilds)
+		if rb == nil {
+			if c.op == opRenameTrigger || c.op == opReplaceTrigger {
+				delete(found, c.oldName)
+			}
+			if c.oldTrigger != nil {
+				delete(found, c.oldTrigger.Name)
+			}
+			if c.trigger != nil {
+				found[c.trigger.Name] = c.trigger
+			}
 			continue
 		}
-		steps[rb] = true
-		copied := map[string]bool{}
+		if rb.at != c {
+			continue
+		}
+		copied, names := map[string]bool{}, map[string]string{}
 		for _, rt := range rb.tables {
 			copied[rt.name] = true
-		}
-		standing := map[string]*Trigger{}
-		for _, t := range begins {
-			if phase == Expand {
-				renamed, err := d.renamedTrigger(t, d.renames.table(t.Table), t.Name)
-				if err != nil {
-					return err
-				}
-				t = renamed
-			}
-			standing[t.Table+"/"+t.Name] = t
-		}
-		for _, c := range d.changes {
-			if c.phase != phase || rankOf(c) >= rankOf(rb.at) {
-				continue
-			}
-			switch c.op {
-			case opCreateTrigger, opReplaceTrigger:
-				standing[c.trigger.Table+"/"+c.trigger.Name] = c.trigger
-				delete(standing, c.trigger.Table+"/"+c.oldName)
-			case opRenameTrigger:
-				delete(standing, c.table+"/"+c.oldName)
-			case opDropTrigger:
-				delete(standing, c.table+"/"+c.oldTrigger.Name)
+			for _, name := range []string{rt.name, d.renames.prevTable(rt.name)} {
+				names[strings.ToLower(name)] = rt.name
 			}
 		}
-		for _, key := range slices.Sorted(maps.Keys(standing)) {
-			t := standing[key]
-			if copied[t.Table] {
+		for _, name := range slices.Sorted(maps.Keys(found)) {
+			t := found[name]
+			if copied[d.renames.table(t.Table)] {
+				delete(found, name)
 				continue
 			}
-			_, reads := scanTriggerTables(t.Definition, names)
-			if !slices.ContainsFunc(reads, func(table string) bool { return copied[table] }) {
+			if _, refs := scanTriggerTables(t.Definition, names); len(refs) == 0 {
 				continue
 			}
-			rb.outside = append(rb.outside, t)
-			for _, left := range d.phaseTriggers(phase, t.Table) {
-				if left.Name == t.Name {
-					rb.outsideAfter = append(rb.outsideAfter, left)
-				}
+			rb.takeDown = append(rb.takeDown, t)
+			left := t
+			switch {
+			case phase == Contract:
+				left = after[name]
+			case d.renamed(t):
+				left = d.renamedLinkTrigger(t)
+			}
+			if left == nil {
+				delete(found, name)
+				continue
+			}
+			found[name] = left
+			rb.bringBack = append(rb.bringBack, left)
+		}
+		for name := range copied {
+			for _, t := range rb.triggers[name] {
+				found[t.Name] = t
 			}
 		}
 	}
-	return nil
+}
+
+// renamed reports whether the plan renames a table t's definition names, or
+// a column of one.
+func (d *differ) renamed(t *Trigger) bool {
+	names := map[string]string{}
+	for _, table := range d.from.Tables {
+		names[strings.ToLower(table.Name)] = table.Name
+	}
+	_, refs := scanTriggerTables(t.Definition, names)
+	return slices.ContainsFunc(refs, func(table string) bool {
+		return d.renames.table(table) != table || len(d.renames.columnTo[table]) > 0
+	})
 }
 
 // rebuildOf returns the rebuild that makes c, or nil: c changes a table a

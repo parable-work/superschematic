@@ -1,0 +1,931 @@
+{
+  "dialect": "postgres",
+  "compiled": {
+    "service": "pages-db",
+    "tables": {
+      "page": {
+        "id": "UUID",
+        "space_id": "UUID",
+        "title": "TEXT",
+        "effective_agents": "TEXT",
+        "effective_audience": "UUID[]"
+      },
+      "page_file": {
+        "id": "UUID",
+        "page_id": "UUID",
+        "name": "TEXT"
+      },
+      "space": {
+        "id": "UUID",
+        "name": "TEXT"
+      }
+    }
+  },
+  "published": {
+    "service": "records-db",
+    "tables": {
+      "record": {
+        "id": "UUID",
+        "page_id": "UUID",
+        "effective_agents": "TEXT"
+      },
+      "search_index": {
+        "id": "UUID"
+      }
+    },
+    "layout": {
+      "borrowed": {
+        "service": "pages-db",
+        "model": "the hash of the model above",
+        "types": {},
+        "documents": [],
+        "tables": {
+          "page": {
+            "type": "Page",
+            "columns": {
+              "id": "UUID",
+              "space_id": "UUID",
+              "title": "TEXT",
+              "effective_agents": "TEXT",
+              "effective_audience": "UUID[]"
+            },
+            "pinned": [
+              "effective_agents",
+              "effective_audience",
+              "id"
+            ],
+            "by": [
+              "Record.page",
+              "Record.references"
+            ]
+          },
+          "space": {
+            "type": "Space",
+            "columns": {
+              "id": "UUID",
+              "name": "TEXT"
+            },
+            "pinned": [],
+            "by": []
+          }
+        }
+      },
+      "features": {},
+      "types": {}
+    },
+    "indexes": {
+      "record": [
+        "idx_record_page_id"
+      ]
+    }
+  },
+  "setup": [
+    "CREATE TABLE \"space\" (\"id\" UUID NOT NULL PRIMARY KEY, \"name\" TEXT)",
+    "CREATE TABLE \"page\" (\"id\" UUID NOT NULL PRIMARY KEY, \"space_id\" UUID REFERENCES \"space\" (\"id\"), \"title\" TEXT, \"effective_agents\" TEXT, \"effective_audience\" UUID[])",
+    "CREATE TABLE \"page_file\" (\"id\" UUID NOT NULL PRIMARY KEY, \"page_id\" UUID REFERENCES \"page\" (\"id\") ON DELETE CASCADE, \"name\" TEXT)",
+    "CREATE TABLE \"record\" (\"id\" UUID NOT NULL PRIMARY KEY, \"page_id\" UUID REFERENCES \"page\" (\"id\") ON DELETE CASCADE, \"effective_agents\" TEXT)",
+    "CREATE INDEX \"idx_record_page_id\" ON \"record\" (\"page_id\")",
+    "CREATE TABLE \"search_index\" (\"id\" UUID NOT NULL PRIMARY KEY)",
+    "CREATE FUNCTION page_published_audience_cascade() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE \"record\" SET \"effective_agents\" = NEW.\"effective_agents\" WHERE \"page_id\" = NEW.\"id\"; RETURN NULL; END $$",
+    "CREATE TRIGGER trg_page_published_audience_cascade AFTER UPDATE OF \"effective_agents\", \"effective_audience\" ON \"page\" FOR EACH ROW EXECUTE FUNCTION page_published_audience_cascade()",
+    "CREATE FUNCTION record_audience_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.\"effective_agents\" := (SELECT \"effective_agents\" FROM \"page\" WHERE \"id\" = NEW.\"page_id\"); RETURN NEW; END $$",
+    "CREATE TRIGGER trg_record_audience_insert BEFORE INSERT ON \"record\" FOR EACH ROW EXECUTE FUNCTION record_audience_insert()",
+    "INSERT INTO \"space\" (\"id\", \"name\") VALUES ('11111111-1111-4111-8111-111111111111', 'Team')",
+    "INSERT INTO \"page\" (\"id\", \"space_id\", \"title\", \"effective_agents\", \"effective_audience\") VALUES ('22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111', 'Home', 'all', '{}')",
+    "INSERT INTO \"page_file\" (\"id\", \"page_id\", \"name\") VALUES ('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'plan.pdf')",
+    "INSERT INTO \"record\" (\"id\", \"page_id\") VALUES ('44444444-4444-4444-8444-444444444444', '22222222-2222-4222-8222-222222222222')"
+  ],
+  "plans": [
+    {
+      "name": "a column added",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]",
+          "summary": "TEXT"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/page/column/summary",
+          "statements": [
+            "ALTER TABLE \"page\" ADD COLUMN \"summary\" TEXT"
+          ]
+        }
+      ],
+      "refusal": null
+    },
+    {
+      "name": "a column no publish pins dropped",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "contract",
+          "subject": "table/page/column/title",
+          "statements": [
+            "ALTER TABLE \"page\" DROP COLUMN \"title\""
+          ]
+        }
+      ],
+      "refusal": null
+    },
+    {
+      "name": "a column of a table only another borrowed type points at dropped",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID"
+        }
+      },
+      "steps": [
+        {
+          "phase": "contract",
+          "subject": "table/space/column/name",
+          "statements": [
+            "ALTER TABLE \"space\" DROP COLUMN \"name\""
+          ]
+        }
+      ],
+      "refusal": null
+    },
+    {
+      "name": "a type spelled otherwise",
+      "tables": {
+        "page": {
+          "id": "uuid",
+          "space_id": "uuid",
+          "title": "text",
+          "effective_agents": "text",
+          "effective_audience": "uuid[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [],
+      "refusal": null
+    },
+    {
+      "name": "a table that references a pinned one dropped",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "contract",
+          "subject": "table/page_file",
+          "statements": [
+            "DROP TABLE \"page_file\""
+          ]
+        }
+      ],
+      "refusal": null
+    },
+    {
+      "name": "a pinned column dropped",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "contract",
+          "subject": "table/page/column/effective_agents",
+          "statements": [
+            "ALTER TABLE \"page\" DROP COLUMN \"effective_agents\""
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has no column page.effective_agents, which Record.page and Record.references need; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
+      "name": "a pinned column renamed",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_audience": "UUID[]",
+          "agents": "TEXT"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/page/column/agents",
+          "statements": [
+            "ALTER TABLE \"page\" RENAME COLUMN \"effective_agents\" TO \"agents\""
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has no column page.effective_agents, which Record.page and Record.references need; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
+      "name": "a pinned column of another type",
+      "tables": {
+        "page": {
+          "id": "BIGINT",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "contract",
+          "subject": "table/page/column/id",
+          "statements": [
+            "ALTER TABLE \"page\" ALTER COLUMN \"id\" TYPE BIGINT USING 1"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has column page.id as BIGINT, which Record.page and Record.references need as UUID; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
+      "name": "the table renamed",
+      "tables": {
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "sheet": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        }
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/sheet",
+          "statements": [
+            "ALTER TABLE \"page\" RENAME TO \"sheet\""
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has no table page, which Record.page and Record.references need; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
+      "name": "the table dropped",
+      "tables": {
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "steps": [
+        {
+          "phase": "contract",
+          "subject": "table/page",
+          "statements": [
+            "DROP TABLE \"page\" CASCADE"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has no table page, which Record.page and Record.references need; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
+      "name": "the table given to tenants",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]",
+          "tenant_id": "UUID"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "tenants": [
+        "page"
+      ],
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/page/column/tenant_id",
+          "statements": [
+            "ALTER TABLE \"page\" ADD COLUMN \"tenant_id\" UUID"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has table page @tenantScoped, which Record.page and Record.references need, and a caller of a published type names no tenant; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
+      "name": "a table of a published name",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT",
+          "note": "TEXT"
+        },
+        "record": {
+          "id": "UUID"
+        }
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/space/column/note",
+          "statements": [
+            "ALTER TABLE \"space\" ADD COLUMN \"note\" TEXT"
+          ]
+        },
+        {
+          "phase": "expand",
+          "subject": "table/record",
+          "statements": [
+            "CREATE TABLE \"record\" (\"id\" UUID NOT NULL PRIMARY KEY)"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table record has the name of records-db's table record; give one of the two types another name"
+    },
+    {
+      "name": "a table of a name that a service that borrows nothing publishes",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "record": {
+          "id": "UUID"
+        }
+      },
+      "record": "plain",
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/record",
+          "statements": [
+            "CREATE TABLE \"record\" (\"id\" UUID NOT NULL PRIMARY KEY)"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table record has the name of records-db's table record; give one of the two types another name"
+    },
+    {
+      "name": "a table of a published name in another case",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "Record": {
+          "id": "UUID"
+        }
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/Record",
+          "statements": [
+            "CREATE TABLE \"Record\" (\"id\" UUID NOT NULL PRIMARY KEY)"
+          ]
+        }
+      ],
+      "refusal": null
+    },
+    {
+      "name": "the table of both services' @searchable types",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "search_index": {
+          "id": "UUID"
+        }
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/search_index",
+          "statements": [
+            "CREATE TABLE \"search_index\" (\"id\" UUID NOT NULL PRIMARY KEY)"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table search_index has the name of records-db's table search_index; publish records-db's types without @searchable, then again with pages-db's documents beside them, which gives their search index a table of its own"
+    },
+    {
+      "name": "two tables of published names",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "record": {
+          "id": "UUID"
+        },
+        "search_index": {
+          "id": "UUID"
+        }
+      },
+      "indexes": {
+        "record": [
+          "idx_record_page_id"
+        ]
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/record",
+          "statements": [
+            "CREATE TABLE \"record\" (\"id\" UUID NOT NULL PRIMARY KEY)"
+          ]
+        },
+        {
+          "phase": "expand",
+          "subject": "table/search_index",
+          "statements": [
+            "CREATE TABLE \"search_index\" (\"id\" UUID NOT NULL PRIMARY KEY)"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table record has the name of records-db's table record; its table search_index has the name of records-db's table search_index; give one of the two types another name, and publish records-db's types without @searchable, then again with pages-db's documents beside them, which gives their search index a table of its own"
+    },
+    {
+      "name": "an index of a published name",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "indexes": {
+        "page_file": [
+          "idx_record_page_id"
+        ]
+      },
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/page_file/index/idx_record_page_id",
+          "statements": [
+            "CREATE INDEX \"idx_record_page_id\" ON \"page_file\" (\"page_id\")"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its index idx_record_page_id has the name of records-db's index idx_record_page_id; give one of the two types another name"
+    },
+    {
+      "name": "a view of a published name",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "views": [
+        "record"
+      ],
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "view/record",
+          "statements": [
+            "CREATE VIEW \"record\" AS SELECT \"id\" FROM \"page\""
+          ]
+        }
+      ],
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its view record has the name of records-db's table record; give one of the two types another name"
+    },
+    {
+      "name": "a table two builds share",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT",
+          "note": "TEXT"
+        },
+        "record": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "effective_agents": "TEXT"
+        }
+      },
+      "record": "none",
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/space/column/note",
+          "statements": [
+            "ALTER TABLE \"space\" ADD COLUMN \"note\" TEXT"
+          ]
+        }
+      ],
+      "refusal": null
+    }
+  ],
+  "publishes": [
+    {
+      "name": "the model it was planned against",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "refusal": null
+    },
+    {
+      "name": "a model that moved elsewhere",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "refusal": null
+    },
+    {
+      "name": "a model without a pinned column",
+      "tables": {
+        "page": {
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "refusal": "service records-db points at tables of service pages-db, which has changed since plan {plan} was made: its model {compiled} has no column page.id, which Record.page and Record.references need; plan the publish again"
+    },
+    {
+      "name": "a model with two pinned columns otherwise",
+      "tables": {
+        "page": {
+          "id": "BIGINT",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "refusal": "service records-db points at tables of service pages-db, which has changed since plan {plan} was made: its model {compiled} has no column page.effective_agents, which Record.page and Record.references need; its model {compiled} has column page.id as BIGINT, which Record.page and Record.references need as UUID; plan the publish again"
+    },
+    {
+      "name": "a model without the table",
+      "tables": {
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "refusal": "service records-db points at tables of service pages-db, which has changed since plan {plan} was made: its model {compiled} has no table page, which Record.page and Record.references need; plan the publish again"
+    },
+    {
+      "name": "no model",
+      "tables": null,
+      "refusal": "service records-db points at tables of service pages-db, and the database records no applied model of it; migrate service pages-db first, or record the model the database holds with superschematic-migrate adopt"
+    },
+    {
+      "name": "a model with a table the publish has",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "record": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "effective_agents": "TEXT"
+        }
+      },
+      "refusal": "plan {plan} of service records-db cannot run beside service pages-db, whose tables are in this database: its table record has the name of pages-db's table record; give one of the two types another name"
+    },
+    {
+      "name": "a model with a table that a publish that borrows nothing has",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        },
+        "record": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "effective_agents": "TEXT"
+        }
+      },
+      "record": "plain",
+      "refusal": "plan {plan} of service records-db cannot run beside service pages-db, whose tables are in this database: its table record has the name of pages-db's table record; give one of the two types another name"
+    },
+    {
+      "name": "a model with an index the publish has",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "indexes": {
+        "page_file": [
+          "idx_record_page_id"
+        ]
+      },
+      "refusal": "plan {plan} of service records-db cannot run beside service pages-db, whose tables are in this database: its index idx_record_page_id has the name of pages-db's index idx_record_page_id; give one of the two types another name"
+    },
+    {
+      "name": "a publish that borrows nothing",
+      "tables": {
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "record": "plain",
+      "refusal": null
+    },
+    {
+      "name": "no model, and a publish that borrows nothing",
+      "tables": null,
+      "record": "plain",
+      "refusal": null
+    }
+  ]
+}

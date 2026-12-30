@@ -998,6 +998,10 @@ field writes its `Debug` by hand instead of deriving it (#1211): `{:?}`
 prints `[secret]` for each secret field and every other field's value. A
 type with no secret field derives `Debug`.
 
+[Development mode and runtime mode](/superschematic/guides/development-mode/#secret-fields)
+answer a row without its `Secret<T>` fields. A generated server answers the
+fields its operations' result types name.
+
 `Secret<T>` does not encrypt a value: a DB table's `Secret<T>` field is
 stored as it is, and anyone who reads the database, a backup or a replica
 reads it. A field that must be encrypted at rest is `Encrypted<string>`

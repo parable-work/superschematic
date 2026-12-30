@@ -234,6 +234,8 @@ func (a sqliteAudience) resolved(row string) string {
 		everyone = a.membersOf(row, 0)
 	}
 	if a.public {
+		// Runtime mode reads this, and links' arm in resolvedLevel, as it
+		// does the Postgres function's (AudienceTrigger.FunctionSQL, #1325).
 		everyone += " WHEN 'public' THEN NULL"
 	}
 	fmt.Fprintf(&b, "CASE %s.%s WHEN 'everyone' THEN %s WHEN 'private' THEN %s WHEN 'named' THEN %s", row, a.audience, everyone, a.own(row), a.namedOf(row, 0))

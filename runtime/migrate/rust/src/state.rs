@@ -61,6 +61,15 @@ pub const PLAN_PHASE_EXPAND: &str = "expand";
 /// a plan from it supersedes.
 pub const PLAN_PHASE_EXPANDED: &str = "expanded";
 
+/// How far the plan in progress has come, for a refusal that names it.
+pub(crate) fn describe_phase(phase: &str) -> &'static str {
+    if phase == PLAN_PHASE_EXPAND || phase == PLAN_PHASE_EXPANDED {
+        "its expand steps are done"
+    } else {
+        "its expand steps are not all done"
+    }
+}
+
 /// The time a row records, as RFC 3339 UTC text with microseconds
 /// (`2026-10-04T16:42:18.146632Z`), which SQLite stores as written.
 pub(crate) fn now() -> String {
@@ -132,6 +141,24 @@ FROM superschematic_schema_state WHERE service = ?1",
     .map_err(Error::database(format!(
         "read the state of service {service}"
     )))
+}
+
+/// The models the state records for every service but `except`, each with
+/// its service, by service.
+pub(crate) fn recorded_models(
+    conn: &Connection,
+    except: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    let models = || -> rusqlite::Result<Vec<(String, String)>> {
+        conn.prepare(&format!(
+            "SELECT service, model FROM {STATE_TABLE} WHERE service <> ?1 AND model IS NOT NULL ORDER BY service"
+        ))?
+        .query_map(params![except], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+    };
+    models().map_err(Error::database(
+        "read the models of the database's other services",
+    ))
 }
 
 /// Records `plan` as in progress and deletes the log rows an earlier

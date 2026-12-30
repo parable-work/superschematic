@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
   "from": "c1d3ac0399b4b1ae2b3406b761b4419207cce412b7d425d95fb3eed68b0f388a",
-  "hash": "fb1ef165ccfb6baac645f0ed6e396ff2fd7df9f39ac3ba2704fc257b4396f5ac",
+  "hash": "204645f236f8aa71c59e1a1bfb378f90199cfd290a8f6e7a00a3e9d160974540",
   "service": "shop-db",
   "steps": [
     {
@@ -24,8 +24,8 @@
       "phase": "expand",
       "statements": [
         "PRAGMA defer_foreign_keys = ON",
-        "DROP TRIGGER \"trg_order_enqueue_order_shipped_insert\"",
-        "DROP TRIGGER \"trg_order_enqueue_order_shipped_update\"",
+        "DROP TRIGGER IF EXISTS \"trg_order_enqueue_order_shipped_insert\"",
+        "DROP TRIGGER IF EXISTS \"trg_order_enqueue_order_shipped_update\"",
         "CREATE TABLE \"_new_order_shipped_queue\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"order_id\" TEXT,\n  \"note\" TEXT,\n  \"state\" TEXT DEFAULT 'ready' NOT NULL,\n  \"attempts\" INTEGER DEFAULT 0 NOT NULL,\n  \"due_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"claim_expires_at\" TEXT,\n  \"claim_token\" TEXT,\n  \"last_error\" TEXT,\n  \"traceparent\" TEXT,\n  \"created_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  \"updated_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
         "INSERT INTO \"_new_order_shipped_queue\" (\"id\", \"order_id\", \"note\", \"state\", \"attempts\", \"due_at\", \"claim_expires_at\", \"claim_token\", \"last_error\", \"traceparent\", \"created_at\", \"updated_at\")\nSELECT \"id\", \"order_id\", \"note\", \"state\", \"attempts\", \"due_at\", \"claim_expires_at\", \"claim_token\", \"last_error\", \"traceparent\", \"created_at\", \"updated_at\"\nFROM \"order_shipped_queue\"",
         "DROP TABLE \"order_shipped_queue\"",
