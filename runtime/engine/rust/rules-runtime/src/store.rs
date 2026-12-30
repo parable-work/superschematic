@@ -430,7 +430,42 @@ impl RuntimeStore {
     /// it this way, and the runner applies the plan as it does any other:
     /// a plan is in progress, the runner's state or the record is at
     /// another model, or this server's role may not write the record.
-    pub(crate) fn record_alone(&mut self, record: &Record) -> Result<bool, Refusal> {
+    ///
+    /// `checked` is the record the publish was checked against. A host
+    /// whose runner is a job holds no lock from there to here, so the
+    /// transaction reads it again, and refuses the publish where another
+    /// landed between them (`conflict`, class `PlanBaselineError`, as a
+    /// plan from a model the database has left is): its versions and what
+    /// it says is stale are of a record that is gone.
+    pub(crate) fn record_alone(
+        &mut self,
+        record: &Record,
+        checked: &Record,
+    ) -> Result<bool, Refusal> {
+        self.db.begin()?;
+        match self.replace_record(record, checked) {
+            Ok(true) => {
+                self.db.commit()?;
+                Ok(true)
+            }
+            Ok(false) => {
+                self.db.rollback()?;
+                Ok(false)
+            }
+            Err(refusal) => {
+                let _ = self.db.rollback();
+                if refusal.class == crate::conn::PRIVILEGE_CLASS {
+                    Ok(false)
+                } else {
+                    Err(refusal)
+                }
+            }
+        }
+    }
+
+    /// Replaces the record in the caller's transaction, as
+    /// [`Self::record_alone`] says.
+    fn replace_record(&mut self, record: &Record, checked: &Record) -> Result<bool, Refusal> {
         let Some(state) = self.state()? else {
             return Ok(false);
         };
@@ -439,6 +474,18 @@ impl RuntimeStore {
             || state.model_hash.as_deref() != Some(record.model_hash.as_str())
         {
             return Ok(false);
+        }
+        if !self.read_record()?.is_some_and(|held| held.same(checked)) {
+            return Err(Refusal {
+                class: "PlanBaselineError".to_owned(),
+                ..Refusal::new(
+                    Code::Conflict,
+                    format!(
+                        "another publish of {} was recorded while this one was checked: publish again",
+                        record.service
+                    ),
+                )
+            });
         }
         let dialect = self.dialect();
         let now = match dialect {
@@ -460,25 +507,7 @@ impl RuntimeStore {
             Value::String(record.service.clone()),
             Value::String(record.model_hash.clone()),
         ];
-        self.db.begin()?;
-        match self.db.execute(&sql, &params) {
-            Ok(1) => {
-                self.db.commit()?;
-                Ok(true)
-            }
-            Ok(_) => {
-                self.db.rollback()?;
-                Ok(false)
-            }
-            Err(refusal) => {
-                let _ = self.db.rollback();
-                if refusal.class == crate::conn::PRIVILEGE_CLASS {
-                    Ok(false)
-                } else {
-                    Err(refusal)
-                }
-            }
-        }
+        Ok(self.db.execute(&sql, &params)? == 1)
     }
 
     /// How many rows a recorded type's table holds, for a plan's account

@@ -183,17 +183,6 @@ pub(crate) fn serve(
     declarations: &Declarations,
     sources: Sources<'_>,
 ) -> Result<Types, Refusal> {
-    // The tables the publish leaves hold their rows to an audience, so a
-    // type may declare one.
-    let publisher = Caller::new("runtime-publish", Vec::<String>::new());
-    let handler = Handler::new(core, declarations).with_reading(Reading::Queries);
-    let none_refused = BTreeMap::new();
-    let handler = match sources {
-        Sources::Refused => handler,
-        Sources::Published => handler.with_formula_sources(&none_refused),
-        Sources::Checked(formulas) => handler.with_formulas(formulas, &publisher),
-    };
-    let context = Context::new(publisher.clone(), 0, String::new(), 0);
     let mut types = BTreeMap::new();
     for (type_name, table) in &record.layout.types {
         let document = type_document(&record.documents, type_name).ok_or_else(|| {
@@ -202,17 +191,7 @@ pub(crate) fn serve(
                 "the layout names a table no published document defines",
             )
         })?;
-        // The core's define check of its uses and configs, and the
-        // handler's reading of its document.
-        if let HandlerStep::Done(done) = handler.run(
-            &Request::Define {
-                document: document.clone(),
-            },
-            &context,
-            &Default::default(),
-        ) {
-            done.response?;
-        }
+        define(document.clone(), core, declarations, sources)?;
         let mut model = document::read(&document, declarations)?;
         resolve(&mut model, &record.documents, declarations);
         if model.key.name != table.key.field {
@@ -277,6 +256,31 @@ pub(crate) fn serve(
         models,
         features: Features::of(&record.layout)?,
     })
+}
+
+/// The core's define check of a type's uses and configs, and the handler's
+/// reading of its document, with its Formulas' sources held to `sources`.
+pub(crate) fn define(
+    document: Value,
+    core: &superschematic_rules::Core,
+    declarations: &Declarations,
+    sources: Sources<'_>,
+) -> Result<(), Refusal> {
+    // The tables the publish leaves hold their rows to an audience, so a
+    // type may declare one.
+    let publisher = Caller::new("runtime-publish", Vec::<String>::new());
+    let handler = Handler::new(core, declarations).with_reading(Reading::Queries);
+    let none_refused = BTreeMap::new();
+    let handler = match sources {
+        Sources::Refused => handler,
+        Sources::Published => handler.with_formula_sources(&none_refused),
+        Sources::Checked(formulas) => handler.with_formulas(formulas, &publisher),
+    };
+    let context = Context::new(publisher.clone(), 0, String::new(), 0);
+    match handler.run(&Request::Define { document }, &context, &Default::default()) {
+        HandlerStep::Done(done) => done.response.map(|_| ()),
+        HandlerStep::Read(_) => Ok(()),
+    }
 }
 
 /// Gives each relation's member its target's key type, as the handler's
@@ -368,14 +372,73 @@ impl Source for HeldRows<'_> {
     }
 }
 
+/// The type of a publish's layout that holds a recorded type's rows once
+/// its plan is applied (#1320), so a type the publish renames is asked
+/// about as the type it was. Rows are a table's, so the table decides, as
+/// the planner's renames do (`resolveRenames`, internal/sqlmigrate): the
+/// table a rename the plan was given takes the recorded one to (`old=new`,
+/// the database's names, as the plan records them); else the table of the
+/// same name, whatever its type is now called (a type renamed over a table
+/// name it keeps); else the type of the same name in a table that is no
+/// other's, which the plan renames itself (`@table` given, changed or taken
+/// away). `None` for a recorded type the publish drops: a table the
+/// documents lose and gain under another name with no rename said is a
+/// drop and a create, and the new table holds no row of the old.
+fn successor(
+    previous: &Layout,
+    type_name: &str,
+    layout: &Layout,
+    renames: &[String],
+) -> Option<String> {
+    // A rename of a column names its table on both sides
+    // (`table.old=table.new`); a table's has no dot.
+    let renames = || {
+        renames
+            .iter()
+            .filter_map(|rename| rename.split_once('='))
+            .filter(|(_, new)| !new.contains('.'))
+    };
+    let table = previous.types.get(type_name)?.table.as_str();
+    let holds = |name: &str| {
+        layout
+            .types
+            .iter()
+            .find(|(_, now)| now.table == name)
+            .map(|(type_name, _)| type_name.clone())
+    };
+    if let Some((_, new)) = renames().find(|(old, _)| *old == table) {
+        return holds(new);
+    }
+    holds(table).or_else(|| {
+        let now = layout.types.get(type_name)?.table.as_str();
+        let of_another = previous.types.values().any(|held| held.table == now)
+            || renames().any(|(_, new)| new == now);
+        (!of_another).then(|| type_name.to_owned())
+    })
+}
+
+/// What a behavior says a publish makes stale on a recorded table's rows:
+/// the type as the publish names it, the table that holds its rows until
+/// the plan is applied, and the use with its fields.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StaleRows {
+    pub type_name: String,
+    pub table: String,
+    pub used: StaleUse,
+}
+
 /// What the behaviors say of a publish of `documents` over a record
-/// (#1320), for each type the record and the documents both hold whose
-/// definition differs, in name order. First the core's publish check
-/// (`Action::Publish` from the recorded type), which asks each use's
-/// `config_change` rule about a config that changed, and about a use added
-/// to or removed from a table with rows; `has_rows` answers whether a
-/// recorded table holds one. Then what each use's change makes stale on the
-/// rows the table holds (`Core::config_stale`), by type.
+/// (#1320), for each recorded type the publish keeps whose definition
+/// differs, in the recorded names' order. A type the publish renames is
+/// matched to its recorded type ([`successor`], by `layout`, the publish's
+/// own, and the `renames` its plan was given), so a rename with a config
+/// edit is asked as the same edit with no rename is. First the core's
+/// publish check (`Action::Publish` from the recorded type), which asks
+/// each use's `config_change` rule about a config that changed, and about
+/// a use added to or removed from a table with rows; `has_rows` answers
+/// whether a recorded table holds one. Then what each use's change makes
+/// stale on the rows the table holds (`Core::config_stale`), by the type's
+/// name in the documents.
 ///
 /// The rules' refusals are gathered into one (`incompatible_change`, class
 /// `PlanConfigChangeError`): each change with its path
@@ -385,10 +448,12 @@ impl Source for HeldRows<'_> {
 pub(crate) fn config_changes(
     previous: &Record,
     documents: &[Value],
+    layout: &Layout,
+    renames: &[String],
     core: &Core,
     declarations: &Declarations,
     has_rows: &mut dyn FnMut(&Table) -> Result<bool, Refusal>,
-) -> Result<Vec<(String, StaleUse)>, Refusal> {
+) -> Result<Vec<StaleRows>, Refusal> {
     let entry = |document: &Value, type_name: &str| {
         document
             .get("types")
@@ -397,15 +462,21 @@ pub(crate) fn config_changes(
     };
     let mut refused: Vec<Value> = Vec::new();
     let mut stale = Vec::new();
-    for (type_name, table) in &previous.layout.types {
+    for (recorded_name, table) in &previous.layout.types {
+        let Some(type_name) = successor(&previous.layout, recorded_name, layout, renames) else {
+            continue;
+        };
+        let type_name = &type_name;
         let (Some(before), Some(after)) = (
-            type_document(&previous.documents, type_name),
+            type_document(&previous.documents, recorded_name),
             type_document(documents, type_name),
         ) else {
             continue;
         };
-        // A type whose own definition stays changes no use's config.
-        if entry(&before, type_name) == entry(&after, type_name) {
+        // A type whose own definition stays changes no use's config. A
+        // renamed type's differs by its name at least, and the check below
+        // asks nothing of a use whose config stays.
+        if entry(&before, recorded_name) == entry(&after, type_name) {
             continue;
         }
         let from = document::read(&before, declarations)?.spec();
@@ -441,7 +512,11 @@ pub(crate) fn config_changes(
             Outcome::Refused(refusal) => return Err(refusal),
         }
         for used in core.config_stale(&spec, &from)? {
-            stale.push((type_name.clone(), used));
+            stale.push(StaleRows {
+                type_name: type_name.clone(),
+                table: table.table.clone(),
+                used,
+            });
         }
     }
     if refused.is_empty() {
@@ -595,13 +670,22 @@ mod tests {
         sheets(formulas, Some(json!({"within": "sheet"})), 1000)
     }
 
+    /// A layout of the types named, each with its table.
+    fn tables(of: &[(&str, &str)]) -> Layout {
+        let types: Map<String, Value> = of
+            .iter()
+            .map(|(name, table)| {
+                let laid = json!({"type": name, "table": table,
+                    "key": {"field": "id", "column": "id", "type": "Identity.UUID"},
+                    "version": "_version", "own": [], "uses": [],
+                    "spec": {"name": name, "fields": [], "uses": []}});
+                ((*name).to_owned(), laid)
+            })
+            .collect();
+        serde_json::from_value(json!({"types": types})).expect("a layout")
+    }
+
     fn recorded(documents: Vec<Value>, versions: &[(&str, i64)]) -> Record {
-        let table = |name: &str| {
-            json!({"type": name, "table": name.to_lowercase(),
-                   "key": {"field": "id", "column": "id", "type": "Identity.UUID"},
-                   "version": "_version", "own": [], "uses": [],
-                   "spec": {"name": name, "fields": [], "uses": []}})
-        };
         Record {
             service: "shop-db".to_owned(),
             model_hash: "m1".to_owned(),
@@ -610,11 +694,12 @@ mod tests {
                 .map(|(name, version)| ((*name).to_owned(), *version))
                 .collect(),
             documents,
-            layout: serde_json::from_value(json!({"types": {
-                "Line": table("Line"), "Order": table("Order"),
-                "Provision": table("Provision"), "Row": table("Row")
-            }}))
-            .expect("a layout"),
+            layout: tables(&[
+                ("Line", "line"),
+                ("Order", "order"),
+                ("Provision", "provision"),
+                ("Row", "row"),
+            ]),
         }
     }
 
@@ -626,13 +711,35 @@ mod tests {
         documents: &[Value],
         with_rows: &[&str],
     ) -> Result<Vec<(String, String, Vec<String>)>, Refusal> {
+        asked_over(before, documents, &before.layout, &[], with_rows)
+    }
+
+    /// The same of a publish whose layout and renames are given: one that
+    /// renames a type or a table.
+    fn asked_over(
+        before: &Record,
+        documents: &[Value],
+        layout: &Layout,
+        renames: &[&str],
+        with_rows: &[&str],
+    ) -> Result<Vec<(String, String, Vec<String>)>, Refusal> {
         let core = superschematic_rules_behaviors::core();
         let declarations = Declarations::ported();
+        let renames: Vec<String> = renames.iter().map(|rename| (*rename).to_owned()).collect();
         let mut has_rows = |table: &Table| Ok(with_rows.contains(&table.table.as_str()));
-        config_changes(before, documents, &core, &declarations, &mut has_rows).map(|stale| {
+        config_changes(
+            before,
+            documents,
+            layout,
+            &renames,
+            &core,
+            &declarations,
+            &mut has_rows,
+        )
+        .map(|stale| {
             stale
                 .into_iter()
-                .map(|(type_name, used)| (type_name, used.use_id, used.fields))
+                .map(|rows| (rows.type_name, rows.used.use_id, rows.used.fields))
                 .collect()
         })
     }
@@ -838,6 +945,285 @@ mod tests {
             vec![
                 json!("Provision.behaviors.ExternalAction"),
                 json!("Row.behaviors.rank")
+            ]
+        );
+    }
+
+    /// The documents with a type under another name, as a rename of it
+    /// writes them.
+    fn retyped(mut documents: Vec<Value>, from: &str, to: &str) -> Vec<Value> {
+        for document in &mut documents {
+            let Some(types) = document.get_mut("types").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if let Some(mut entry) = types.remove(from) {
+                entry["name"] = json!(to);
+                types.insert(to.to_owned(), entry);
+            }
+        }
+        documents
+    }
+
+    /// The documents with every member and value of one name under
+    /// another: a field renamed, wherever the documents name it.
+    fn renamed(documents: &[Value], from: &str, to: &str) -> Vec<Value> {
+        let text = serde_json::to_string(documents).expect("JSON");
+        serde_json::from_str(&text.replace(&format!("\"{from}\""), &format!("\"{to}\"")))
+            .expect("JSON")
+    }
+
+    /// A type the publish renames is asked about as its recorded type
+    /// (#1320): a config edit beside the rename is refused or allowed as
+    /// the same edit with no rename is, on the rows the recorded table
+    /// holds, and the answers name the type as the documents do. The table
+    /// decides which type is which: the rename the plan was given, a table
+    /// name the type keeps, or a type whose table the plan renames itself.
+    #[test]
+    fn a_renamed_type_is_asked_as_its_recorded_type() {
+        let subtotal =
+            |function: &str| json!({"subtotal": {"from": ["quantity"], "function": function}});
+        let within = |field: &str| Some(json!({"within": field}));
+        let before = recorded(
+            sheets(subtotal("lines.subtotal"), within("sheet"), 1000),
+            &[("Line", 1), ("Order", 1), ("Provision", 1), ("Row", 1)],
+        );
+        // Row is renamed Entry, and its table row is renamed entry.
+        let entries = tables(&[
+            ("Entry", "entry"),
+            ("Line", "line"),
+            ("Order", "order"),
+            ("Provision", "provision"),
+        ]);
+        let entry = |ordered: Option<Value>| {
+            retyped(
+                sheets(subtotal("lines.subtotal"), ordered, 1000),
+                "Row",
+                "Entry",
+            )
+        };
+
+        // The rename alone changes no config.
+        assert_eq!(
+            asked_over(
+                &before,
+                &entry(within("sheet")),
+                &entries,
+                &["row=entry"],
+                &EVERY_TABLE
+            ),
+            Ok(vec![])
+        );
+        // An edit of within beside it is refused over the rows the recorded
+        // table holds, as it is with no rename, and names the new type.
+        let refused = asked_over(
+            &before,
+            &entry(Some(json!({}))),
+            &entries,
+            &["row=entry"],
+            &["row"],
+        )
+        .expect_err("within over the renamed table's rows");
+        assert_eq!(refused.class, "PlanConfigChangeError");
+        assert_eq!(
+            refused.message,
+            "the publish makes config changes a behavior's rule refuses: behavior Ordered on field rank of type Entry cannot change its config from {\"within\":\"sheet\"} to {}: the instances hold positions within sheet, which stays while there are instances: within the whole table two of them may hold one position"
+        );
+        assert_eq!(
+            refused
+                .details
+                .as_deref()
+                .map(|details| details["changes"][0]["path"].clone()),
+            Some(json!("Entry.behaviors.rank"))
+        );
+        // The rows asked after are the recorded table's: the new name holds
+        // none before the plan is applied.
+        assert_eq!(
+            asked_over(
+                &before,
+                &entry(Some(json!({}))),
+                &entries,
+                &["row=entry"],
+                &["entry", "line"]
+            ),
+            Ok(vec![])
+        );
+        // A column's rename is no rename of its table.
+        assert_eq!(
+            asked_over(
+                &before,
+                &entry(Some(json!({}))),
+                &entries,
+                &["row.title=entry.title"],
+                &EVERY_TABLE
+            ),
+            Ok(vec![])
+        );
+        // With no rename said the table is dropped and another created:
+        // the hazard of the drop is what a publish refuses, and no rule is
+        // asked of a table with no row of the old one.
+        assert_eq!(
+            asked_over(
+                &before,
+                &entry(Some(json!({}))),
+                &entries,
+                &[],
+                &EVERY_TABLE
+            ),
+            Ok(vec![])
+        );
+
+        // A type renamed over the table name it keeps is the same table,
+        // with no rename said.
+        let kept = tables(&[
+            ("Entry", "row"),
+            ("Line", "line"),
+            ("Order", "order"),
+            ("Provision", "provision"),
+        ]);
+        let refused = asked_over(&before, &entry(Some(json!({}))), &kept, &[], &["row"])
+            .expect_err("within over the kept table's rows");
+        assert_eq!(
+            refused
+                .details
+                .as_deref()
+                .map(|details| details["changes"][0]["path"].clone()),
+            Some(json!("Entry.behaviors.rank"))
+        );
+        // A table the plan renames itself, under the type's name, is the
+        // same type.
+        let moved = tables(&[
+            ("Line", "line"),
+            ("Order", "order"),
+            ("Provision", "provision"),
+            ("Row", "rows"),
+        ]);
+        let refused = asked_over(
+            &before,
+            &sheets(subtotal("lines.subtotal"), Some(json!({})), 1000),
+            &moved,
+            &[],
+            &["row"],
+        )
+        .expect_err("within over the rows of the table as it was named");
+        assert_eq!(
+            refused
+                .details
+                .as_deref()
+                .map(|details| details["changes"][0]["path"].clone()),
+            Some(json!("Row.behaviors.rank"))
+        );
+
+        // A type of the same name over another recorded type's table holds
+        // that type's rows, whether the plan renames the table or not, and
+        // the recorded type of its name is dropped.
+        for (table, renames) in [("line", vec![]), ("item", vec!["line=item"])] {
+            let taken = tables(&[("Row", table)]);
+            assert_eq!(
+                asked_over(
+                    &before,
+                    &sheets(subtotal("lines.subtotal"), Some(json!({})), 1000),
+                    &taken,
+                    &renames,
+                    &["row"],
+                ),
+                Ok(vec![]),
+                "{table}"
+            );
+        }
+
+        // What a renamed type's config change makes stale is named by the
+        // new type, for the rows of the recorded table.
+        let items = tables(&[
+            ("Item", "item"),
+            ("Order", "order"),
+            ("Provision", "provision"),
+            ("Row", "row"),
+        ]);
+        let core = superschematic_rules_behaviors::core();
+        let declarations = Declarations::ported();
+        let stale = config_changes(
+            &before,
+            &retyped(
+                sheets(subtotal("lines.net"), within("sheet"), 1000),
+                "Line",
+                "Item",
+            ),
+            &items,
+            &["line=item".to_owned()],
+            &core,
+            &declarations,
+            &mut |_| Ok(true),
+        )
+        .expect("Formulas allows the change");
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert_eq!(
+            (
+                stale[0].type_name.as_str(),
+                stale[0].table.as_str(),
+                stale[0].used.use_id.as_str(),
+                &stale[0].used.fields
+            ),
+            ("Item", "line", "Formulas", &vec!["subtotal".to_owned()])
+        );
+    }
+
+    /// A column's rename is not followed into a config (#1320): a config
+    /// that names the field changes with it, and a use anchored on it is
+    /// one use taken off and another added, each asked of its rule as any
+    /// such change is. Formulas allows it, and what it names stale is what
+    /// is: a row keeps what it settled by field name, and a formula's hash
+    /// names its inputs.
+    #[test]
+    fn a_renamed_column_is_the_config_change_it_reads_as() {
+        let formulas = json!({
+            "subtotal": {"from": ["quantity"], "function": "lines.subtotal"},
+            "total": {"from": ["subtotal"], "function": "lines.total"}
+        });
+        let before = recorded(
+            sheets(formulas, Some(json!({"within": "sheet"})), 1000),
+            &[("Line", 1), ("Order", 1), ("Provision", 1), ("Row", 1)],
+        );
+        let after = |from: &str, to: &str| {
+            asked(&before, &renamed(&before.documents, from, to), &EVERY_TABLE)
+        };
+        // A formula field: it is stale under its new name, and so is the
+        // field that reads it.
+        assert_eq!(
+            after("subtotal", "net"),
+            Ok(vec![stale("Line", &["net", "total"])])
+        );
+        // An input: each field that reads it is stale.
+        assert_eq!(
+            after("quantity", "units"),
+            Ok(vec![stale("Line", &["subtotal"])])
+        );
+        // The field Ordered's within names: a change of within, which stays
+        // while the table has rows.
+        let refused = after("sheet", "page").expect_err("within over rows");
+        assert!(
+            refused.message.contains(
+                "cannot change its config from {\"within\":\"sheet\"} to {\"within\":\"page\"}"
+            ),
+            "{}",
+            refused.message
+        );
+        // The field a use is anchored on: Ordered leaves and joins a table
+        // with rows, and Workflow does neither.
+        assert_eq!(after("rank", "position"), Ok(vec![]));
+        let refused = after("status", "state").expect_err("a Workflow off and on");
+        let paths: Vec<Value> = refused
+            .details
+            .as_deref()
+            .and_then(|details| details["changes"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|change| change["path"].clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                json!("Line.behaviors.state"),
+                json!("Line.behaviors.status")
             ]
         );
     }

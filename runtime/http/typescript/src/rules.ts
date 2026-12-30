@@ -191,6 +191,8 @@ export interface CoreFieldSpec {
   readonly unrestored?: boolean;
   /** Whether the field takes no null, given where unrestored is, for a type that composes Revisions (#1360). */
   readonly required?: boolean;
+  /** Whether every value of the field is an object or a list, which a store may keep, and its adapter give, as its JSON text; given for the types of a schema with formulas (#1314). */
+  readonly structured?: boolean;
 }
 
 /** A to-one relation an own field holds the key of: superschematic_rules::RelationSpec. */

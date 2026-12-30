@@ -108,6 +108,10 @@ type FieldSpec struct {
 	// Required is true for a field that takes no null, given where
 	// Unrestored is, for a type that composes Revisions (#1360).
 	Required bool `json:"required,omitempty"`
+	// Structured is true for a field whose every value is an object or a
+	// list, which a store may keep, and its adapter give, as its JSON text;
+	// given for the types of a schema with formulas (#1314).
+	Structured bool `json:"structured,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the

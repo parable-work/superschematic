@@ -111,6 +111,16 @@ scenario!(
     common::formulas::sources
 );
 scenario!(
+    a_formulas_source_is_held_to_its_types,
+    "formulas_types",
+    common::formulas::source_types
+);
+scenario!(
+    a_formulas_source_reads_objects_and_lists,
+    "formulas_objects",
+    common::formulas::objects_and_lists
+);
+scenario!(
     a_publish_that_moves_a_source_computes_the_rows_again,
     "formulas_moved",
     common::formulas::a_moved_source
@@ -149,6 +159,11 @@ scenario!(
     a_publish_asks_each_behaviors_config_change_rule,
     "config_rules",
     common::config_change_rules
+);
+scenario!(
+    a_renamed_type_is_asked_as_its_recorded_type,
+    "renamed_type",
+    common::renamed_type_rules
 );
 scenario!(
     an_audience_answers_as_a_compiled_server_does,

@@ -39,6 +39,10 @@ fn field(name: &str, type_name: &str) -> Value {
     json!({"name": name, "typeRef": {"name": type_name}})
 }
 
+fn required(name: &str, type_name: &str) -> Value {
+    json!({"name": name, "typeRef": {"name": type_name}, "required": true})
+}
+
 fn formulas(config: Value) -> Value {
     let mut config = config;
     config["permission"] = json!("lines.compute");
@@ -50,7 +54,7 @@ fn lines(source: &str) -> Value {
     json!({"Line": {"name": "Line", "role": "DBTable",
         "behaviors": [formulas(json!({"fields": {
             "total": {"from": ["quantity", "price"], "source": source}}}))],
-        "fields": [super::key(), field("quantity", "number"), field("price", "number"), field("total", "number"),
+        "fields": [super::key(), required("quantity", "number"), required("price", "number"), field("total", "number"),
             field("deletedAt", "Temporal.DateTime")]
     }})
 }
@@ -145,6 +149,154 @@ pub fn sources(open: Open<'_>, binaries: &Binaries) {
     );
 }
 
+/// A source with a type error is refused at a publish and at its plan, as
+/// one that does not compile is: the field, why, and where in the source. One
+/// that does not compile is refused once, in the evaluator's words. What a
+/// source is held to is what this host hands it: the text of a date-time and
+/// a decimal as a number. A date-time it gives is text too, held as the row
+/// gives one, and text that is none fails its field alone. So does a
+/// fraction given for a scalar of whole numbers, whose column holds none.
+pub fn source_types(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock).with_formulas(evaluator());
+    let stays = |label: &str, cost: &str| {
+        let mut stays = document(json!({"Stay": {"name": "Stay", "role": "DBTable",
+            "behaviors": [
+                {"name": "Constants", "implements": true, "config": {"fields": ["room"]}},
+                formulas(json!({"fields": {
+                    "label": {"from": ["at", "nights"], "source": label},
+                    "noon": {"from": ["at"], "source": "({ at }) => `${at.slice(0, 10)}T12:00+01:00`"},
+                    "fee": {"from": ["rate", "nights"], "source": "({ rate, nights = 1 }) => rate * nights"},
+                    "share": {"from": ["rate"], "source": "({ rate }) => rate"},
+                    "roomAt": {"from": ["room"], "source": "({ room = '' }) => room"},
+                    "cost": {"from": ["rate", "nights"], "source": cost}}}))],
+            "fields": [super::key(), required("at", "Temporal.DateTime"), required("rate", "Generic.Decimal"),
+                field("nights", "number"), field("room", "string"), field("label", "string"), field("cost", "number"),
+                field("noon", "Temporal.DateTime"), field("roomAt", "Temporal.DateTime"),
+                field("fee", "Finance.Money"), field("share", "Finance.Money")]
+        }}));
+        stays["scalars"]["Generic.Decimal"] = json!({"name": "Generic.Decimal", "languagePrimitive": "number", "typeMappings": {"sql": "NUMERIC"}});
+        stays["scalars"]["Finance.Money"] = json!({"name": "Finance.Money", "languagePrimitive": "number", "typeMappings": {"sql": "BIGINT", "json_schema": "integer"}});
+        Publish::of(vec![stays])
+    };
+    let (label, cost) = (
+        "({ at }) => at.slice(0, 10)",
+        "({ rate, nights = 1 }) => rate * nights",
+    );
+    let message = "type Stay: behavior Formulas config: fields: cost's source is refused: line 2, column 10: 'nights' is possibly 'undefined'.";
+    let wrong = stays(label, "({ rate, nights }) =>\n  rate * nights");
+    for refused in [
+        runtime.plan(&wrong).expect_err("its plan"),
+        runtime.publish(&wrong).expect_err("its publish"),
+    ] {
+        assert_eq!(refused.code, Code::InvalidSchema, "{refused:?}");
+        assert_eq!(refused.class, "SchemaDocumentError");
+        assert_eq!(refused.message, message);
+        let details = refused.details.expect("the issue");
+        assert_eq!(
+            details["issues"],
+            json!([{"use": "Formulas", "index": 1, "behavior": "Formulas", "kind": "rule", "path": "/config", "message": message}])
+        );
+    }
+
+    let broken = runtime
+        .publish(&stays("({ at }) => at.nights", "({ rate }) => {"))
+        .expect_err("a source that does not compile");
+    assert!(
+        broken.message.starts_with(
+            "type Stay: behavior Formulas config: fields: cost's source is refused: SyntaxError"
+        ),
+        "{broken:?}"
+    );
+    assert_eq!(
+        broken.message.matches("is refused").count(),
+        1,
+        "{broken:?}"
+    );
+    let plain = host(open, binaries, &clock)
+        .publish(&wrong)
+        .expect_err("no evaluator");
+    assert!(
+        plain.message.contains("this host has no evaluator"),
+        "{plain:?}"
+    );
+
+    runtime
+        .publish(&stays(label, cost))
+        .expect("both are right");
+    let stay = create(
+        &mut runtime,
+        "Stay",
+        json!({"at": "2026-03-04T05:06:07.000Z", "rate": 12.5, "nights": 2, "room": "blue"}),
+    );
+    for stay in [stay.clone(), get(&mut runtime, "Stay", &id_of(&stay))] {
+        assert_eq!(stay["label"], "2026-03-04", "{stay}");
+        assert_eq!(stay["cost"], json!(25), "{stay}");
+        assert_eq!(stay["noon"], "2026-03-04T11:00:00.000Z", "{stay}");
+        assert_eq!(stay["roomAt"], Value::Null, "{stay}");
+        assert_eq!(stay["fee"], json!(25), "{stay}");
+        assert_eq!(stay["share"], Value::Null, "{stay}");
+        assert_eq!(stay["formulasStale"], json!([]), "{stay}");
+        assert_eq!(
+            stay["formulasErrors"],
+            json!({
+                "roomAt": {"class": "invalid", "message": "expected a date-time of a year from 1 to 9999"},
+                "share": {"class": "invalid", "message": "expected an integer"}
+            }),
+            "{stay}"
+        );
+    }
+}
+
+/// An object and a list reach a source as such on every store, from the row,
+/// from a linked row and from a set's: SQLite keeps each as text, which this
+/// host reads by the document's type before the core sees it (#1314).
+pub fn objects_and_lists(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock).with_formulas(evaluator());
+    let to = |name: &str, target: &str| json!({"name": name, "typeRef": {"name": target}, "relation": {"type": target, "onDelete": "CASCADE"}});
+    let beds = json!({"name": "beds", "typeRef": {"name": "number", "isArray": true}});
+    publish(
+        &mut runtime,
+        json!({
+            "Address": {"name": "Address", "role": "EmbeddedStruct", "jsonField": true, "fields": [field("city", "string"), field("no", "number")]},
+            "Hotel": {"name": "Hotel", "role": "DBTable", "fields": [super::key(), field("address", "Address")]},
+            "Extra": {"name": "Extra", "role": "DBTable",
+                "behaviors": [{"name": "Constants", "implements": true, "config": {"fields": ["note"]}}],
+                "fields": [super::key(), to("stay", "Stay"), field("from", "Address"), field("note", "string")]},
+            "Stay": {"name": "Stay", "role": "DBTable",
+                "behaviors": [formulas(json!({
+                    "sets": {"extras": {"schema": "Extra", "link": "stay", "fields": ["from"]}},
+                    "fields": {
+                        "own": {"from": ["home", "beds"], "source": "({ home, beds = [] }) => `${home?.city} ${beds.length}`"},
+                        "linked": {"from": ["hotel.address"], "source": "row => row['hotel.address']?.city"},
+                        "listed": {"from": ["extras"], "source": "({ extras }) => extras.map(extra => extra.from?.city).join()"}}}))],
+                "fields": [super::key(), to("hotel", "Hotel"), field("home", "Address"), beds,
+                    field("own", "string"), field("linked", "string"), field("listed", "string")]}
+        }),
+    );
+    let hotel = create(&mut runtime, "Hotel", json!({"address": {"city": "Oslo"}}));
+    let stay = create(
+        &mut runtime,
+        "Stay",
+        json!({"hotelId": id_of(&hotel), "home": {"city": "Bergen", "no": 7}, "beds": [1, 2, 3]}),
+    );
+    create(
+        &mut runtime,
+        "Extra",
+        json!({"stayId": id_of(&stay), "from": {"city": "Voss"}}),
+    );
+    while runtime.is_recalculating("") {
+        runtime.run_due().expect("a pass");
+    }
+    let stay = get(&mut runtime, "Stay", &id_of(&stay));
+    assert_eq!(stay["own"], "Bergen 3", "{stay}");
+    assert_eq!(stay["linked"], "Oslo", "{stay}");
+    assert_eq!(stay["listed"], "Voss", "{stay}");
+    // A jsonb column gives an object's members in an order of its own.
+    assert_eq!(stay["formulasStale"], json!([]), "{stay}");
+}
+
 /// A publish that moves a source answers first. The host that published
 /// computes the rows again a page a pass, and another server settles by the
 /// new source from its next request.
@@ -229,7 +381,7 @@ fn sheets(rate_audience: Option<Value>) -> Value {
                         "running": {"from": ["net", "previous.running"], "source": "row => row.net + (row['previous.running'] ?? 0)"}
                     }}))],
             "fields": [super::key(), field("sheet", "string"), field("code", "string"),
-                field("amount", "number"), field("net", "number"), field("running", "number")]
+                required("amount", "number"), field("net", "number"), field("running", "number")]
     }})
 }
 

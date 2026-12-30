@@ -74,6 +74,10 @@ fn a_job_applies_the_publishes_of_a_sqlite_file() {
         &sqlite_opener(dir.join("behaviors.db"), bucket.clone()),
         &binaries,
     );
+    common::renamed_type_rules(
+        &sqlite_opener(dir.join("renamed.db"), bucket.clone()),
+        &binaries,
+    );
 
     // The job read its plan, the record and its job document from the
     // bucket, never from stdin.
@@ -89,6 +93,41 @@ fn a_job_applies_the_publishes_of_a_sqlite_file() {
     assert_eq!(database["record"], "record.json", "{job}");
     let beside = jobs[0].parent().expect("its directory");
     assert!(beside.join("plan.json").exists() && beside.join("record.json").exists());
+}
+
+/// How many steps each plan given to the job has, for the plans in a
+/// bucket.
+fn steps_given(bucket: &Path) -> Vec<usize> {
+    let mut steps: Vec<usize> = files(bucket)
+        .into_iter()
+        .filter(|path| path.ends_with("plan.json"))
+        .map(|path| {
+            let plan: Value = serde_json::from_slice(&std::fs::read(&path).expect("a plan"))
+                .expect("a plan is JSON");
+            plan["steps"].as_array().map_or(0, Vec::len)
+        })
+        .collect();
+    steps.sort_unstable();
+    steps
+}
+
+/// A plan of no step starts no job where the server may write the record
+/// (#1320), as it may in a SQLite file: the two publishes with steps are
+/// the job's, and the publishes of a config between them are the server's.
+#[test]
+fn a_plan_of_no_step_starts_no_job_where_the_server_writes_the_record() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let dir = scratch("config");
+    let bucket = dir.join("bucket");
+    common::config_only_publish(
+        &sqlite_opener(dir.join("config.db"), bucket.clone()),
+        &binaries,
+    );
+    let given = steps_given(&bucket);
+    assert_eq!(given.len(), 2, "{given:?}");
+    assert!(!given.contains(&0), "{given:?}");
 }
 
 fn files(dir: &Path) -> Vec<PathBuf> {
@@ -282,18 +321,24 @@ mod on_postgres {
         /// A server of the environment: the server role's connection, whose
         /// publish the job applies as the migrator.
         fn opener(&self, bucket: PathBuf) -> impl Fn() -> Runtime + '_ {
+            self.opened(bucket, |runner| runner.with_servers([self.server.clone()]))
+        }
+
+        /// The same, with the job's runner as `runner` makes it.
+        fn opened<'a>(
+            &'a self,
+            bucket: PathBuf,
+            runner: impl Fn(JobRunner) -> JobRunner + 'a,
+        ) -> impl Fn() -> Runtime + 'a {
             move || {
                 let binaries = binaries().expect("the binaries");
                 Runtime::postgres(&self.url(&self.server))
                     .expect("the server role opens the database")
-                    .with_plan_runner(
-                        job_runner(
-                            &binaries,
-                            &bucket,
-                            JobDatabase::Url(self.url(&self.migrator)),
-                        )
-                        .with_servers([self.server.clone()]),
-                    )
+                    .with_plan_runner(runner(job_runner(
+                        &binaries,
+                        &bucket,
+                        JobDatabase::Url(self.url(&self.migrator)),
+                    )))
             }
         }
     }
@@ -388,6 +433,15 @@ mod on_postgres {
         assert_eq!(note["body"], "Sanded");
         check_grants(&roles, &["note", "task"]);
 
+        // A table a publish renames stays the server's to read and write,
+        // and a behavior's config-change rule is asked of the type it was
+        // (#1320).
+        let Some(roles) = Roles::new("renamed") else {
+            return;
+        };
+        common::renamed_type_rules(&roles.opener(dir.join("renamed")), &binaries);
+        check_grants(&roles, &["entry", "parts", "sheet"]);
+
         let Some(roles) = Roles::new("behaviors") else {
             return;
         };
@@ -402,6 +456,56 @@ mod on_postgres {
                 "invoice",
             ],
         );
+    }
+
+    /// A plan of no step is the job's where the server's role may not write
+    /// the record (#1320), as D46's grants leave it: the refused write goes
+    /// to the job, the role is given nothing for it, and another server
+    /// follows the publish.
+    #[test]
+    fn a_plan_of_no_step_is_the_jobs_where_the_server_may_not_write_the_record() {
+        let Some(binaries) = binaries() else {
+            return skipped();
+        };
+        let dir = scratch("postgres-config");
+        let Some(roles) = Roles::new("config") else {
+            return;
+        };
+        common::config_only_publish_by_runner(&roles.opener(dir.join("bucket")), &binaries);
+        check_grants(&roles, &["line", "project"]);
+        // The first publish, the config's, the same documents again, whose
+        // plan is the config's, and the column's.
+        let given = steps_given(&dir.join("bucket"));
+        assert_eq!(given.first(), Some(&0), "{given:?}");
+        assert_eq!(given.len(), 3, "{given:?}");
+    }
+
+    /// The same publishes on an environment whose migrator gives the server
+    /// its privileges itself, the record's writes among them: the server
+    /// records a plan of no step, and the job is given the other two.
+    #[test]
+    fn a_plan_of_no_step_starts_no_job_where_the_servers_role_writes_the_record() {
+        let Some(binaries) = binaries() else {
+            return skipped();
+        };
+        let dir = scratch("postgres-config-written");
+        let Some(roles) = Roles::new("written") else {
+            return;
+        };
+        connect(&roles.url(&roles.migrator))
+            .expect("migrator")
+            .batch_execute(&format!(
+                "ALTER DEFAULT PRIVILEGES GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {}",
+                roles.server
+            ))
+            .expect("the migrator gives its tables");
+        common::config_only_publish(
+            &roles.opened(dir.join("bucket"), |runner| runner),
+            &binaries,
+        );
+        let given = steps_given(&dir.join("bucket"));
+        assert_eq!(given.len(), 2, "{given:?}");
+        assert!(!given.contains(&0), "{given:?}");
     }
 
     /// A document with a Note table beside its own.

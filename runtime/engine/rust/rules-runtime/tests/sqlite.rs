@@ -77,6 +77,14 @@ fn a_publish_asks_each_behaviors_config_change_rule() {
 }
 
 #[test]
+fn a_renamed_type_is_asked_as_its_recorded_type() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::renamed_type_rules(&opener(file("renamed-type")), &binaries);
+}
+
+#[test]
 fn an_audience_answers_as_a_compiled_server_does() {
     let Some(binaries) = binaries() else {
         return skipped();
@@ -919,6 +927,22 @@ fn a_formulas_source_is_checked_and_settled() {
         return skipped();
     };
     common::formulas::sources(&opener(file("formulas-sources")), &binaries);
+}
+
+#[test]
+fn a_formulas_source_is_held_to_its_types() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::source_types(&opener(file("formulas-types")), &binaries);
+}
+
+#[test]
+fn a_formulas_source_reads_objects_and_lists() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::objects_and_lists(&opener(file("formulas-objects")), &binaries);
 }
 
 #[test]

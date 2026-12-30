@@ -75,11 +75,14 @@ type PendingTimer struct {
 // BehaviorBaseline recovers the rules absent from a recorded SQL model.
 // Checking the model catches mismatched documents, but two rule sets can
 // have the same model, so the caller must supply the published documents.
+// The sources their formulas give are not checked (#1314): they are what
+// the database serves, whatever a check would say of them now.
 func BehaviorBaseline(sources []Source, from *sqlmigrate.Model, env Env) (*ir.Schema, error) {
 	if from == nil {
 		return nil, fmt.Errorf("previous documents require a recorded model in from")
 	}
 	env.Service = from.Service
+	env.checkFormulas = false
 	schema, err := Load(sources, from.Dialect, env)
 	if err != nil {
 		return nil, err

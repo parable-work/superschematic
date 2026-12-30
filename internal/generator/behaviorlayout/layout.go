@@ -593,9 +593,10 @@ type FieldSpec struct {
 	DateTime bool          `json:"dateTime,omitempty"`
 	Relation *RelationSpec `json:"relation,omitempty"`
 	// Schema is the field's JSON Schema, given for a field a Derived use
-	// of the table derives: the output a deriver asks for (D73,
-	// DerivedOutput), for one a Collaborative use names, and for a RichText
-	// field of a table that composes Tree, whose copy rewrites the
+	// of the table derives, the output a deriver asks for (D73,
+	// DerivedOutput), for one a Formulas use computes, what its value is
+	// held to (FormulaOutput), for one a Collaborative use names, and for a
+	// RichText field of a table that composes Tree, whose copy rewrites the
 	// document's references (#1360); absent for any other field.
 	Schema json.RawMessage `json:"schema,omitempty"`
 	// Uncopied marks a field a copy of a row leaves out (#1360), so the new
@@ -613,6 +614,12 @@ type FieldSpec struct {
 	// Required marks a field that takes no null, given as Unrestored is:
 	// restoring a version from before the field was there leaves its value.
 	Required bool `json:"required,omitempty"`
+	// Structured marks a field whose every value is an object or a list
+	// (#1314), which SQLite keeps as its JSON text and an adapter may give
+	// so: a formula reads the value and not the text. Given for the tables
+	// of a schema with a Formulas use (structuredSpec), whose formulas may
+	// read any of them, false on any other.
+	Structured bool `json:"structured,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1176,6 +1183,7 @@ func readTableOf(schema *ir.Schema, name string, tables []sqlutil.TableModel) (*
 		return nil, fmt.Errorf("table %s has no key column", name)
 	}
 	t.Spec = TypeSpec{Name: name, Uses: []UseSpec{}, Fields: fieldSpecs(t.Own, relations)}
+	structuredSpec(schema, td, t)
 	return t, nil
 }
 
@@ -1234,16 +1242,18 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 		return nil, fmt.Errorf("behaviorlayout: table %s has no key column", td.Name)
 	}
 	t.Spec = TypeSpec{Name: td.Name, Uses: []UseSpec{}, Fields: fieldSpecs(t.Own, relations)}
-	// A field a Derived use derives, or a Collaborative use names, carries its
-	// JSON Schema so the core holds values to the field's scalars and Validate
-	// constraints (D73, #697).
+	// A field a Derived use derives, a Formulas use computes or a
+	// Collaborative use names carries its JSON Schema so the core holds
+	// values to the field's scalars and Validate constraints (D73, #697).
 	for i, spec := range t.Spec.Fields {
-		if output := DerivedOutput(schema, td, spec.Name); output != nil {
-			t.Spec.Fields[i].Schema = output
-		} else if output := CollaborativeOutput(schema, td, spec.Name); output != nil {
-			t.Spec.Fields[i].Schema = output
+		for _, output := range []func(*ir.Schema, *ir.TypeDef, string) json.RawMessage{DerivedOutput, FormulaOutput, CollaborativeOutput} {
+			if text := output(schema, td, spec.Name); text != nil {
+				t.Spec.Fields[i].Schema = text
+				break
+			}
 		}
 	}
+	structuredSpec(schema, td, t)
 	for _, c := range t.Audit {
 		t.Spec.Fields = append(t.Spec.Fields, FieldSpec{Name: c.Field, Type: c.Type, DateTime: c.Convert == ConvertEpochMillis})
 	}
@@ -1602,6 +1612,46 @@ func AuditFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 	return auditColumns(model)
 }
 
+// structuredSpec marks the own fields of t, the layout of td, whose every
+// value is an object or a list, when a table of schema composes Formulas.
+func structuredSpec(schema *ir.Schema, td *ir.TypeDef, t *Table) {
+	if !composesFormulas(schema) {
+		return
+	}
+	for i := range t.Spec.Fields {
+		fd := fieldNamed(td, t.Spec.Fields[i].Name)
+		t.Spec.Fields[i].Structured = fd != nil && structured(schema, fd)
+	}
+}
+
+func composesFormulas(schema *ir.Schema) bool {
+	for _, td := range schema.Types {
+		if slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool { return ref.Name == "Formulas" }) {
+			return true
+		}
+	}
+	return false
+}
+
+// structured reports whether every value of the field fd is an object or a
+// list: a list or a map of any type, a value of a @jsonField class or of a
+// union, and a scalar that is one (Generic.StringMap). A Generic.JSON may
+// be a text as well, and an adapter reads one itself.
+func structured(schema *ir.Schema, fd *ir.FieldDef) bool {
+	ref := fd.TypeRef
+	object := schema.Types[ref.Name]
+	switch {
+	case fd.EncryptedAtRest:
+		// The core holds the envelope, which is a text (#609).
+		return false
+	case ref.IsArray, ref.IsMap, ref.IsArrayOfArrays:
+		return true
+	case object != nil:
+		return fd.JsonField || object.JsonField
+	}
+	return sqlutil.IsUnionType(schema, ref.Name) || schema.Scalars[ref.Name].StructuredJSONType() != ""
+}
+
 // DerivedOutput is the JSON Schema of the own field name of td when a
 // Derived use td implements derives it (D73): the output a deriver asks
 // for, as the engine's describe wrote a field's (toolsutil's
@@ -1609,56 +1659,114 @@ func AuditFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 // primitive's type and words, an enum's values, a whole-number scalar an
 // integer and a decimal one a number, described by its name, and any other
 // type a string described by its name; a field that is not required admits
-// null. Its members are in key order, as the core hashes them. A field a
-// Formulas use computes carries the same (#1312): what its function's value
-// is held to, and whether the field may hold none. nil for a field neither
-// derives nor computes.
+// null. Its members are in key order, as the core hashes them. nil for a
+// field no Derived use derives.
+//
+// A derivation is kept under a hash of this text, so another text for a
+// type derives every row of it again, a call to a model each. That holds
+// for the use order too: a Formulas use td lists after its Derived one has
+// always left the derived fields no output.
 func DerivedOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessage {
 	derived := false
 	for _, ref := range td.TableBehaviors() {
-		if (ref.Name != "Derived" && ref.Name != "Formulas") || ref.FieldAnchored() {
-			continue
-		}
-		var config struct {
-			Fields map[string]json.RawMessage `json:"fields"`
-		}
-		if json.Unmarshal(ref.Config, &config) == nil {
-			_, derived = config.Fields[name]
+		switch {
+		case ref.FieldAnchored():
+		case ref.Name == "Derived":
+			derived = writesField(ref, name)
+		case ref.Name == "Formulas":
+			derived = false
 		}
 	}
-	if !derived {
+	field := fieldNamed(td, name)
+	if !derived || field == nil {
 		return nil
 	}
-	var field *ir.FieldDef
+	kind, description := outputKind(field.TypeRef.Name)
+	return outputSchema(schema, field, kind, description)
+}
+
+// FormulaOutput is the JSON Schema of the own field name of td when a
+// Formulas use td implements computes it (#1312): what its function's value
+// is held to, and whether the field may hold none. It is what DerivedOutput
+// gives a field of the type, but for two whose column takes no string: a
+// date-time, which is a number of epoch milliseconds to an adapter
+// (ConvertEpochMillis), as an input of a function is; and a scalar whose
+// name does not say that its values are numbers, or whole ones
+// (Finance.Money). nil for a field no Formulas use computes.
+func FormulaOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessage {
+	computed := slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool {
+		return ref.Name == "Formulas" && !ref.FieldAnchored() && writesField(ref, name)
+	})
+	field := fieldNamed(td, name)
+	if !computed || field == nil {
+		return nil
+	}
+	ref := field.TypeRef
+	kind, description := outputKind(ref.Name)
+	scalar := schema.Scalars[ref.Name]
+	switch {
+	case ref.IsArray || ref.IsMap || kind != "string":
+	case ConvertOf(ref.Name) == ConvertEpochMillis:
+		kind, description = "number", description+", in epoch milliseconds"
+	case scalar != nil && scalar.LanguagePrimitive == ir.LanguageNumber:
+		kind = "number"
+		if scalar.TypeMappings["json_schema"] == "integer" {
+			kind = "integer"
+		}
+	}
+	return outputSchema(schema, field, kind, description)
+}
+
+// writesField reports whether the config of ref, a Derived or a Formulas
+// use, names name among the fields it writes.
+func writesField(ref ir.BehaviorRef, name string) bool {
+	var config struct {
+		Fields map[string]json.RawMessage `json:"fields"`
+	}
+	if json.Unmarshal(ref.Config, &config) != nil {
+		return false
+	}
+	_, writes := config.Fields[name]
+	return writes
+}
+
+func fieldNamed(td *ir.TypeDef, name string) *ir.FieldDef {
 	for _, fd := range td.Fields {
 		if fd != nil && fd.Name == name {
-			field = fd
+			return fd
 		}
 	}
-	if field == nil {
-		return nil
-	}
-	typeName := field.TypeRef.Name
-	kind, description := "string", fmt.Sprintf("A %s value", typeName)
+	return nil
+}
+
+// outputKind is the JSON Schema type of a value of the type typeName, by
+// its name alone, and the words that describe one.
+func outputKind(typeName string) (kind, description string) {
 	switch typeName {
 	case "string", "String", "ID":
-		description = "A string value"
+		return "string", "A string value"
 	case "number", "Float":
-		kind, description = "number", "A numeric value"
+		return "number", "A numeric value"
 	case "boolean", "Boolean":
-		kind, description = "boolean", "A boolean value (true or false)"
+		return "boolean", "A boolean value (true or false)"
 	case "Int":
-		kind, description = "integer", "An integer value"
-	default:
-		switch {
-		case strings.HasPrefix(typeName, "Generic.Int") || strings.HasPrefix(typeName, "Generic.UInt"):
-			kind = "integer"
-		case strings.HasPrefix(typeName, "Generic.Float") || strings.HasPrefix(typeName, "Generic.Decimal"):
-			kind = "number"
-		}
+		return "integer", "An integer value"
 	}
+	description = fmt.Sprintf("A %s value", typeName)
+	switch {
+	case strings.HasPrefix(typeName, "Generic.Int"), strings.HasPrefix(typeName, "Generic.UInt"):
+		return "integer", description
+	case strings.HasPrefix(typeName, "Generic.Float"), strings.HasPrefix(typeName, "Generic.Decimal"):
+		return "number", description
+	}
+	return "string", description
+}
+
+// outputSchema writes the output of field: its description, its values when
+// it is of an enum, and its kind, beside null when it is not required.
+func outputSchema(schema *ir.Schema, field *ir.FieldDef, kind, description string) json.RawMessage {
 	output := map[string]any{"description": description}
-	if enum := schema.Enums[typeName]; enum != nil && len(enum.Values) > 0 {
+	if enum := schema.Enums[field.TypeRef.Name]; enum != nil && len(enum.Values) > 0 {
 		values := make([]any, 0, len(enum.Values)+1)
 		for _, value := range enum.Values {
 			if value.SerializedAs != "" {

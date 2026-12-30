@@ -99,6 +99,13 @@ func versionNaming(schemasRoot, namingPath string) (naming.Naming, error) {
 	return naming.Default(), nil
 }
 
+// leaveFormulas leaves the sources of the version's formulas unchecked
+// (#1314): a previous version is what a database runs, and a plan away from
+// one whose source has a type error is how the error is put right.
+func (v *schemaVersion) leaveFormulas() {
+	v.loadOpts = append(v.loadOpts, loader.WithUncheckedFormulas())
+}
+
 func (v *schemaVersion) close() {
 	if v != nil && v.programs != nil {
 		v.programs.Close()
@@ -309,6 +316,7 @@ func openPrevious(cmd *cobra.Command, a *app, flags *migratePlanFlags, current *
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
+		version.leaveFormulas()
 		service, err := version.serviceAt(dir)
 		if err == nil && service.Name != name {
 			err = fmt.Errorf("it is service %s, not %s", service.Name, name)
@@ -346,6 +354,7 @@ func openPrevious(cmd *cobra.Command, a *app, flags *migratePlanFlags, current *
 			prev.close()
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
+		version.leaveFormulas()
 		prev.version = version
 		if _, prev.found = version.service(name); !prev.found {
 			_, _ = fmt.Fprintf(stderr, "migrate plan: at %s there is no service %s; planning from an empty database\n", flags.fromRef, name)

@@ -1298,6 +1298,7 @@ mod tests {
                 owner: false,
                 unrestored: false,
                 required: false,
+                structured: false,
             }],
             validated_by: Vec::new(),
             heard_by: Vec::new(),

@@ -568,6 +568,18 @@ fn lines(revision: &str, note: bool) -> Value {
 /// new config at its next request; the same documents again move nothing;
 /// and a publish that adds a column is a migration as before.
 pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
+    config_only(open, binaries, false);
+}
+
+/// The same publishes by a server whose role may read the record and not
+/// write it, as D46's grants leave one beside a job (#1320): the runner
+/// takes the plan of no step, and the publish answers `migrated` true.
+/// Everything else is as it is where the server writes the record.
+pub fn config_only_publish_by_runner(open: Open<'_>, binaries: &Binaries) {
+    config_only(open, binaries, true);
+}
+
+fn config_only(open: Open<'_>, binaries: &Binaries, by_runner: bool) {
     let clock = Clock::now();
     let mut runtime = host(open, binaries, &clock);
     let first = runtime
@@ -605,7 +617,7 @@ pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
 
     let published = runtime.publish(&moved).expect("the revision publishes");
     assert_eq!(published["applied"], true, "{published}");
-    assert_eq!(published["migrated"], false, "{published}");
+    assert_eq!(published["migrated"], by_runner, "{published}");
     assert_eq!(published["versions"], json!({"Line": 2, "Project": 1}));
     assert_eq!(revision(&mut runtime), (json!(2), json!("2")));
     // The other server follows a publish that moved no model.
@@ -619,7 +631,7 @@ pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
 
     // The same documents again change nothing.
     let again = runtime.publish(&moved).expect("the same documents");
-    assert_eq!(again["migrated"], false, "{again}");
+    assert_eq!(again["migrated"], by_runner, "{again}");
     assert_eq!(again["changed"], json!([]), "{again}");
     assert_eq!(again["stale"], json!([]), "{again}");
     assert_eq!(again["versions"], json!({"Line": 2, "Project": 1}));
@@ -696,25 +708,35 @@ impl Sheets {
 /// read, each one's subtotal computed, and settled with the basis read.
 /// It answers how many rows were stale.
 fn settle_lines(runtime: &mut Runtime) -> usize {
+    settle_lines_of(runtime, "Line")
+}
+
+/// The same of the lines' type under the name a publish gave it.
+fn settle_lines_of(runtime: &mut Runtime, type_name: &str) -> usize {
+    settle_field_of(runtime, type_name, "quantity", "subtotal")
+}
+
+/// The same where a publish renamed the formula's input or its field.
+fn settle_field_of(runtime: &mut Runtime, type_name: &str, input: &str, field: &str) -> usize {
     let computer = Caller::new("computer", ["lines.compute"]);
     let pulled = runtime
         .answer(
             &computer,
-            &json!({"kind": "tableOperation", "type": "Line", "use": "Formulas",
+            &json!({"kind": "tableOperation", "type": type_name, "use": "Formulas",
                     "operation": "staleFormulas", "params": {"all": true}}),
         )
         .expect("the stale lines");
     let rows = pulled["items"].as_array().cloned().unwrap_or_default();
     for row in &rows {
-        let quantity = row["items"][0]["inputs"]["quantity"]
+        let quantity = row["items"][0]["inputs"][input]
             .as_f64()
             .unwrap_or_default();
         runtime
             .answer(
                 &computer,
-                &json!({"kind": "operation", "type": "Line", "id": row["id"], "use": "Formulas",
+                &json!({"kind": "operation", "type": type_name, "id": row["id"], "use": "Formulas",
                         "operation": "settle",
-                        "params": {"basis": row["basis"], "values": {"subtotal": quantity * 2.0}}}),
+                        "params": {"basis": row["basis"], "values": {field: quantity * 2.0}}}),
             )
             .expect("the line settles");
     }
@@ -901,6 +923,287 @@ pub fn config_change_rules(open: Open<'_>, binaries: &Binaries) {
     let again = runtime.publish(&at.publish()).expect("the same documents");
     assert_eq!(again["changed"], json!([]), "{again}");
     assert_eq!(again["stale"], json!([]), "{again}");
+}
+
+/// A document with a type under another name, as a rename of it writes
+/// it. `table` names its table (`sqlName`), as `@table` does.
+fn retyped(mut document: Value, from: &str, to: &str, table: Option<&str>) -> Value {
+    if let Some(types) = document["types"].as_object_mut() {
+        if let Some(mut entry) = types.remove(from) {
+            entry["name"] = json!(to);
+            if let Some(table) = table {
+                entry["sqlName"] = json!(table);
+            }
+            types.insert(to.to_owned(), entry);
+        }
+    }
+    document
+}
+
+/// A type the publish renames is asked about as its recorded type (#1320),
+/// by its plan and by its publish alike: a config edit beside a rename is
+/// refused or allowed as the same edit with no rename is, on the rows the
+/// table held under its old name, and `stale` and a refusal name the type
+/// as the documents do. The table decides which type is which: a rename the
+/// publish says (`old=new`), a type renamed over the table name it keeps,
+/// whose plan renames no table, and a table renamed under its type. A
+/// column's rename is the config change it reads as.
+pub fn renamed_type_rules(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    let at = Sheets {
+        formula: json!({"from": ["quantity"], "function": "lines.subtotal"}),
+        within: Some(Some("sheet")),
+        lease_ms: 1000,
+        columns: 0,
+    };
+    runtime.publish(&at.publish()).expect("the first publish");
+    for quantity in [2, 3] {
+        create(&mut runtime, "Line", json!({"quantity": quantity}));
+    }
+    let sheet = create(&mut runtime, "Sheet", json!({"name": "Plan"}));
+    for title in ["a", "b"] {
+        create(
+            &mut runtime,
+            "Row",
+            json!({"title": title, "sheetId": sheet["id"]}),
+        );
+    }
+    assert_eq!(settle_lines(&mut runtime), 2);
+
+    row_renamed_entry(&mut runtime, &at);
+    line_renamed_twice(&mut runtime, &at);
+    provision_renamed_job(&mut runtime, &at);
+    columns_renamed(&mut runtime, &at);
+}
+
+/// How many rows of a type a list answers.
+fn count(runtime: &mut Runtime, type_name: &str) -> Option<usize> {
+    let listed = ok(runtime, json!({"kind": "list", "type": type_name}));
+    listed["items"].as_array().map(Vec::len)
+}
+
+/// Where the first change a config rule refused is.
+fn refused_at(refused: &Refusal) -> Option<Value> {
+    refused
+        .details
+        .as_deref()
+        .map(|details| details["changes"][0]["path"].clone())
+}
+
+/// What a plan and a publish name stale: one formula field of the lines'
+/// type, on their two rows.
+fn stale_lines(type_name: &str, field: &str) -> Value {
+    json!([{"type": type_name, "use": "Formulas", "fields": [field], "rows": 2}])
+}
+
+/// The documents with Row renamed Entry, and Line renamed.
+fn lines_as(config: &Sheets, name: &str, table: Option<&str>) -> Value {
+    retyped(
+        retyped(config.document(), "Row", "Entry", None),
+        "Line",
+        name,
+        table,
+    )
+}
+
+/// The function the scenario moves the lines' formula to.
+fn net(at: &Sheets) -> Sheets {
+    Sheets {
+        formula: json!({"from": ["quantity"], "function": "lines.net"}),
+        ..at.clone()
+    }
+}
+
+/// Publishes documents that make a formula field stale, and answers their
+/// plan: both name the same rows.
+fn publish_stale(runtime: &mut Runtime, publish: &Publish, stale: &Value) -> Value {
+    let plan = runtime.plan(publish).expect("the plan");
+    assert_eq!(&plan["stale"], stale, "{plan}");
+    let published = runtime.publish(publish).expect("the publish");
+    assert_eq!(published["migrated"], true, "{published}");
+    assert_eq!(&published["stale"], stale, "{published}");
+    plan
+}
+
+/// Row is renamed Entry: its table, and the table of its Ordered's ends.
+fn row_renamed_entry(runtime: &mut Runtime, at: &Sheets) {
+    let entries = |config: &Sheets| {
+        Publish::of(vec![retyped(config.document(), "Row", "Entry", None)])
+            .rename("row=entry")
+            .rename("row_rank_ends=entry_rank_ends")
+    };
+    // An edit of within beside the rename is refused as it is with no
+    // rename, over the rows the table holds under its old name, and names
+    // the type as the documents do. Nothing is applied.
+    let whole = Sheets {
+        within: Some(None),
+        ..at.clone()
+    };
+    let unrenamed = runtime
+        .publish(&whole.publish())
+        .expect_err("within over rows");
+    assert_eq!(refused_at(&unrenamed), Some(json!("Row.behaviors.rank")));
+    let planned = runtime
+        .plan(&entries(&whole))
+        .expect_err("the plan of within over the renamed table's rows");
+    let published = runtime
+        .publish(&entries(&whole))
+        .expect_err("within over the renamed table's rows");
+    assert_eq!(planned, published);
+    assert_eq!(published.code, Code::IncompatibleChange);
+    assert_eq!(published.class, "PlanConfigChangeError");
+    assert_eq!(refused_at(&published), Some(json!("Entry.behaviors.rank")));
+    assert_eq!(
+        published.message,
+        unrenamed.message.replace("type Row", "type Entry"),
+        "the same refusal, of the type's new name"
+    );
+    assert_eq!(count(runtime, "Row"), Some(2), "a refused publish applied");
+
+    // The rename alone asks nothing, and the rows go with the table.
+    let plan = runtime.plan(&entries(at)).expect("the rename's plan");
+    assert_plans(&plan, &["table/entry"]);
+    assert_eq!(plan["applies"], true, "{plan}");
+    assert_eq!(plan["stale"], json!([]), "{plan}");
+    let renamed = runtime.publish(&entries(at)).expect("the rename");
+    assert_eq!(renamed["migrated"], true, "{renamed}");
+    assert_eq!(count(runtime, "Entry"), Some(2));
+    let gone = ask(runtime, json!({"kind": "list", "type": "Row"})).expect_err("no Row");
+    assert_eq!(gone.code, Code::NotFound);
+    // And the rule still holds the table under its new name.
+    let again = runtime
+        .publish(&Publish::of(vec![retyped(
+            whole.document(),
+            "Row",
+            "Entry",
+            None,
+        )]))
+        .expect_err("within over Entry's rows");
+    assert_eq!(again.message, published.message);
+}
+
+/// Line is renamed with its function edited, each way a table is matched:
+/// Formulas allows it, and the fields it makes stale are the new type's, on
+/// the rows the table holds before the plan renames it.
+fn line_renamed_twice(runtime: &mut Runtime, at: &Sheets) {
+    let items = Publish::of(vec![lines_as(&net(at), "Item", None)]).rename("line=item");
+    let plan = publish_stale(runtime, &items, &stale_lines("Item", "subtotal"));
+    assert_plans(&plan, &["table/item"]);
+    assert_eq!(settle_lines_of(runtime, "Item"), 2);
+    assert_eq!(settle_lines_of(runtime, "Item"), 0);
+
+    // Item is renamed Part over the table name it keeps, with no rename
+    // said and no table renamed: the same table, so the same type. The
+    // model names the type, so the plan is the runner's, with no step on
+    // SQLite and the table's comment on Postgres.
+    let parts = Publish::of(vec![lines_as(at, "Part", Some("item"))]);
+    let plan = publish_stale(runtime, &parts, &stale_lines("Part", "subtotal"));
+    assert_eq!(plan["renames"], json!([]), "{plan}");
+    assert!(
+        plan["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().all(|step| step["op"] != "renameTable")),
+        "{plan}"
+    );
+    assert_ne!(plan["from"], plan["to"], "{plan}");
+    assert_eq!(settle_lines_of(runtime, "Part"), 2);
+
+    // Part's table is renamed under it, a rename the plan derives itself:
+    // the same type by its name.
+    let moved = Publish::of(vec![lines_as(&net(at), "Part", Some("parts"))]);
+    let plan = publish_stale(runtime, &moved, &stale_lines("Part", "subtotal"));
+    assert_plans(&plan, &["table/parts"]);
+    assert_eq!(settle_lines_of(runtime, "Part"), 2);
+}
+
+/// A behavior with no rule of its own allows no change of its config under
+/// a rename either, rows or none.
+fn provision_renamed_job(runtime: &mut Runtime, at: &Sheets) {
+    let leased = Sheets {
+        lease_ms: 2000,
+        ..net(at)
+    };
+    let jobs = Publish::of(vec![retyped(
+        lines_as(&leased, "Part", Some("parts")),
+        "Provision",
+        "Job",
+        None,
+    )])
+    .rename("provision=job");
+    let planned = runtime.plan(&jobs).expect_err("the plan of a lease");
+    let refused = runtime.publish(&jobs).expect_err("a lease moved");
+    assert_eq!(planned, refused);
+    assert_eq!(refused.class, "PlanConfigChangeError");
+    assert_eq!(
+        refused_at(&refused),
+        Some(json!("Job.behaviors.ExternalAction"))
+    );
+    assert!(
+        refused
+            .message
+            .contains("behavior ExternalAction on type Job cannot change its config from")
+            && refused.message.ends_with(": it allows no config change"),
+        "{}",
+        refused.message
+    );
+    // With no rename said, the table is dropped and another created: the
+    // drop's hazard refuses the publish, and no rule is asked.
+    let mut dropped = jobs;
+    dropped.renames.clear();
+    let plan = runtime.plan(&dropped).expect("the plan of a drop");
+    assert_eq!(plan["applies"], false);
+    assert!(
+        plan["refused"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&json!("destructive:table/provision"))),
+        "{}",
+        plan["refused"]
+    );
+}
+
+/// A column's rename is not followed into a config: Formulas' config names
+/// the field, so it changes with it. Formulas allows that, and what the plan
+/// names stale is what is: the formula's field under its new name, since a
+/// row keeps what it settled by field name, and then the field that reads a
+/// renamed input, which its hash names.
+fn columns_renamed(runtime: &mut Runtime, at: &Sheets) {
+    let named = |document: Value, from: &str, to: &str| -> Value {
+        let text = document.to_string();
+        serde_json::from_str(&text.replace(&format!("\"{from}\""), &format!("\"{to}\"")))
+            .expect("JSON")
+    };
+    let stale = stale_lines("Part", "net");
+    let field = named(lines_as(&net(at), "Part", Some("parts")), "subtotal", "net");
+    publish_stale(
+        runtime,
+        &Publish::of(vec![field.clone()]).rename("parts.subtotal=parts.net"),
+        &stale,
+    );
+    assert_eq!(settle_field_of(runtime, "Part", "quantity", "net"), 2);
+    assert_eq!(settle_field_of(runtime, "Part", "quantity", "net"), 0);
+    publish_stale(
+        runtime,
+        &Publish::of(vec![named(field, "quantity", "units")]).rename("parts.quantity=parts.units"),
+        &stale,
+    );
+    assert_eq!(settle_field_of(runtime, "Part", "units", "net"), 2);
+    let listed = ok(runtime, json!({"kind": "list", "type": "Part"}));
+    let mut values: Vec<(Option<i64>, Option<i64>)> = listed["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            let whole = |field: &str| row[field].as_f64().map(|value| value as i64);
+            (whole("units"), whole("net"))
+        })
+        .collect();
+    values.sort_unstable();
+    assert_eq!(
+        values,
+        [(Some(2), Some(4)), (Some(3), Some(6))],
+        "the renames kept the values"
+    );
 }
 
 /// The plan and the layout the CLI answers for documents from a model:
