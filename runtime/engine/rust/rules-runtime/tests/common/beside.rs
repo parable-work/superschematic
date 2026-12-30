@@ -629,12 +629,20 @@ pub fn a_page_is_referenced_and_has_backlinks(site: &dyn Site, binaries: &Binari
 }
 
 /// A search finds the published rows, each held to its page's audience, and
-/// no page.
+/// no page, though the compiled service keeps an index of its own.
 pub fn a_search_finds_published_rows(site: &dyn Site, binaries: &Binaries) {
-    let mut at = Both::open(site, binaries, &pages(&[]));
+    let mut compiled = pages(&[]);
+    compiled["types"]["Page"]["searchable"] = json!({"title": "title", "queue": "PageIndexing"});
+    compiled["types"]["PageIndexing"] = json!({"name": "PageIndexing", "role": "EmbeddedStruct", "queue": {"retries": 1}, "fields": []});
+    let mut at = Both::open(site, binaries, &compiled);
     let (ann, ben, cal) = (person(ANN), person(BEN), person(CAL));
     let shared = at.make(&ann, "Record", "oak shared", SHARED);
     let kept = at.make(&ann, "Record", "oak kept", KEPT);
+    // What the compiled service's own server indexes of a page.
+    let page = column(SHARED);
+    at.sql(&format!(
+        "INSERT INTO search_index (id, source_table, source_key, title, agents, indexed_at) VALUES ('{page}', 'Page', '{page}', 'oak page', 'follow-role', '2026-12-30T00:00:00Z')"
+    ));
     at.runtime.run_due().expect("the background");
     let search = json!({"kind": "search", "q": "oak"});
     let mut found = |caller: &Caller| {
@@ -663,6 +671,10 @@ pub fn a_search_finds_published_rows(site: &dyn Site, binaries: &Binaries) {
     };
     assert_eq!((found(&ben), found(&cal)), (Some(0), Some(0)));
     assert_eq!(found(&system_caller()), Some(2));
+    // Its index and its queue are as its server left them.
+    assert_eq!(site.read("SELECT source_table FROM search_index"), ["Page"]);
+    let queued = "SELECT DISTINCT source_table FROM page_indexing_queue";
+    assert_eq!(site.read(queued), ["Page"]);
 }
 
 /// No request is of a compiled type, over the handler, the routes and the
