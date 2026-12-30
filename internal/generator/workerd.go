@@ -100,8 +100,12 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	seenSecrets := map[string]bool{}
 
 	for _, d := range env.Deployables {
-		if ts := tsByName[d.Name]; ts != nil && ts.NodeCompat() {
-			in.NodeCompat = true
+		var modules []string
+		if ts := tsByName[d.Name]; ts != nil {
+			modules = ts.BundleModuleFiles()
+			if ts.NodeCompat() {
+				in.NodeCompat = true
+			}
 		}
 		switch d.Kind {
 		case ir.DeployableServer:
@@ -120,6 +124,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 				Exposed:     d.Exposed,
 				Services:    services,
 				Vars:        map[string]string{},
+				Modules:     modules,
 			}
 			for _, b := range d.Bindings {
 				switch b.Source {
@@ -194,6 +199,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 				ModuleRel:  fmt.Sprintf("../../../server/%s/%s/scheduled.ts", stackName, d.Name),
 				Schedule:   d.Job.Schedule,
 				ClassName:  "JobRun_" + workerdPascalName(d.Name),
+				Modules:    modules,
 			})
 		case ir.DeployableWorker:
 			if d.Language != APILanguageTypeScript || d.Worker == nil {
@@ -207,6 +213,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 				ModuleRel:  fmt.Sprintf("../../../server/%s/%s/drain.ts", stackName, d.Name),
 				Schedule:   "* * * * *",
 				ClassName:  "QueueWake_" + workerdPascalName(d.Name),
+				Modules:    modules,
 			})
 		case ir.DeployableDatabase:
 			if d.Dialect == "postgres" {

@@ -69,7 +69,7 @@ func TestWorkerdRouterQuotesItsPaths(t *testing.T) {
 			t.Errorf("router.ts holds a raw %q", raw)
 		}
 	}
-	if bundle := renderWorkerdCapnpBundleTS(in); !strings.Contains(bundle, "{ name: \"api\", entry: resolve(\"./isolates/api.ts\") }") {
+	if bundle := renderWorkerdCapnpBundleTS(in); !strings.Contains(bundle, "{ name: \"api\", entry: resolve(\"./isolates/api.ts\"), modules: [] }") {
 		t.Errorf("bundle.ts lacks the isolate's target:\n%s", bundle)
 	}
 	bundle, err := planWorkerdMultiIsolate(in, 8080, "2026-01-01")
