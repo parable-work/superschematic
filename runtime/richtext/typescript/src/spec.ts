@@ -216,6 +216,12 @@ export class BlockRules {
   }
 }
 
+/** Whether a database can hold every text in a value, one the schema says nothing of too: none holds a NUL. */
+function isStorable(value: unknown): boolean {
+  if (typeof value === 'string') return !value.includes('\0');
+  return typeof value !== 'object' || value === null || Object.values(value).every(isStorable);
+}
+
 function customRule(block: CustomBlockSpec): BlockRule {
   const schema = typeof block.attrs === 'object' ? block.attrs : {};
   const properties = record(schema['properties']) ?? {};
@@ -225,7 +231,7 @@ function customRule(block: CustomBlockSpec): BlockRule {
     if (name === 'id') continue;
     const value = property as JsonSchema;
     attrs[name] = {
-      accepts: candidate => matches(value, candidate, schema),
+      accepts: candidate => isStorable(candidate) && matches(value, candidate, schema),
       ...(typeof value === 'object' && value['default'] !== undefined && value['default'] !== null ? { default: value['default'] } : {}),
       ...(needed.includes(name) ? { required: true } : {}),
     };
@@ -311,7 +317,6 @@ export function matches(schema: JsonSchema, value: unknown, root: JsonSchema = s
     return typeof limit !== 'number' || holds(limit);
   };
   if (typeof value === 'string') {
-    if (value.includes('\0')) return false;
     if (!bound('minLength', n => codePoints(value) >= n) || !bound('maxLength', n => codePoints(value) <= n)) return false;
     if (typeof schema['pattern'] === 'string') {
       try {

@@ -214,3 +214,14 @@ test('a draft with other data beside the field', () => {
   one.doc.commit();
   expect(one.state).toBe(before);
 });
+
+const card = (attrs: Record<string, unknown>): Raw => ({ type: 'Card', attrs });
+const cards = {
+  blocks: [{ name: 'Card', content: 'none', attrs: { type: 'object', properties: { extra: { type: 'object' }, rate: { type: 'number' } }, additionalProperties: false } }],
+} as const;
+
+test('a value a database cannot hold is none, where the schema says nothing of it too', () => {
+  const doc = draft(card({ extra: { a: ['b\0'] } }), card({ extra: { a: ['b'] } }));
+  const one = new Person('one', doc.export({ mode: 'snapshot' }), { spec: cards });
+  expect(outline(one.state.doc)).toBe('doc(Card() Card{"extra":{"a":["b"]}}())');
+});
