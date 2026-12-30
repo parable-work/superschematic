@@ -1704,7 +1704,10 @@ deployed environment, its databases included. The target's `Conflicts`
 hook compares each pair of a stack's environments and says which names, or
 which host, both would take; the build, `check`, `stack plan` and `stack
 deploy` print it as a warning, since a stack may declare two environments
-and deploy one.
+and deploy one. The `gke` target's hook says the same of the Google
+Cloud resources two environments in one project would both make, and of
+workloads under one name in one namespace of a cluster. It has no
+`resourceNames`, so its way out is a project, or a namespace, for each.
 
 Every node sets its `project`, so the provisioner needs no provider
 configuration, and the network lives in the environment's graph rather
@@ -7881,9 +7884,15 @@ since workerd is no boundary for untrusted code) and `workerd-one-site`.
 Migrations run from the deploying machine: Postgres through
 `superschematic-migrate` over `WORKERD_POSTGRES_URL_<SERVICE>` or
 `DATABASE_URL`, and D1 through the bundle's authenticated
-`POST /__superschematic/admin/d1-migrate` hook. `stack dev` runs a workerd
+`POST /__superschematic/admin/d1-migrate` hook. The hook's token is a
+Secrets Store binding of the composed `wrangler.jsonc`, which `workerd` reads
+from `WORKERD_SECRET_WORKERD_MIGRATE_TOKEN`, and a `fromEnvironment` binding
+of `workerd.capnp`, from `WORKERD_MIGRATE_TOKEN`. `stack dev` runs a workerd
 environment's bundle under a local `workerd` (`cli/stack_workerd_dev.go`),
 and the local target's `runtime: "workerd"` runs a local environment's
 TypeScript deployables in one local `workerd` process
 (`internal/stack/local/workerd.go`, #1085). `tailscale.host` with
-`runtime: "workerd"` ships a server's bundle to a BYO host (#1105).
+`runtime: "workerd"` ships a server's bundle to a BYO host (#1105): the
+environment's composed bundle on the workerd target, and on any other the
+one the server's own `bundle.ts` writes, which the build writes for it as
+for a server on Cloudflare Workers (section 18.5).

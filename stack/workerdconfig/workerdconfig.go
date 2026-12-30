@@ -25,6 +25,20 @@ const DefaultCompatibilityDate = "2026-09-15"
 // `workerd test`.
 const DefaultFilename = "wrangler.jsonc"
 
+// The Bearer token of a self-hosted bundle's D1 admin hook,
+// `POST /__superschematic/admin/d1-migrate`, which refuses every request
+// while its process has none.
+const (
+	// MigrateTokenBinding is the binding the hook reads the token from. A
+	// workerd.capnp binds it from the environment variable of the same name.
+	MigrateTokenBinding = "WORKERD_MIGRATE_TOKEN"
+
+	// MigrateTokenSecret is the secret_name a wrangler.jsonc, which binds
+	// no environment variable, gives that binding: workerd reads its value
+	// from SecretEnvVar(MigrateTokenSecret).
+	MigrateTokenSecret = "Workerd.MIGRATE_TOKEN"
+)
+
 var compatDateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 // Config is a wrangler.json / wrangler.jsonc configuration consumed natively

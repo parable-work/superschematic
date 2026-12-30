@@ -1595,7 +1595,7 @@ func checkServiceCredential(t *testing.T, f *fixture, api, orders []string) {
 
 // TestApplyLinksHTTPRuntimeIntoExternalPathProvider (#807): when a TypeScript
 // API lists a runtime provider by a path outside the project whose package.json
-// does not declare @superschematic/http-runtime, stack dev's installWorkspace
+// does not declare @superschematic/http-runtime, stack dev's InstallWorkspace
 // links the workspace's installed runtime into the provider's node_modules
 // after bun install so Bun resolves @superschematic/http-runtime/providers to
 // the same runtime module instance the server runs.
@@ -1666,7 +1666,7 @@ export default defineProvider({
 `)
 
 	// Place a stale broken symlink in the provider's node_modules to verify
-	// installWorkspace replaces it cleanly.
+	// InstallWorkspace replaces it cleanly.
 	staleLink := filepath.Join(providerDir, "node_modules", "@superschematic", "http-runtime")
 	if err := os.MkdirAll(filepath.Dir(staleLink), 0o755); err != nil {
 		t.Fatal(err)

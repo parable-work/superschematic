@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,44 @@ func TestPlanAndWriteWorkerdBundle(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(outDir, name)); err != nil {
 			t.Errorf("WriteWorkerd missing %s: %v", name, err)
 		}
+	}
+}
+
+// TestWorkerdComposedBindsTheMigrateToken: the composed wrangler.jsonc of a
+// bundle with a D1 database binds the admin hook's token as a secret, by
+// name alone, unless a config of its servers holds the name already; one
+// with no D1 database binds none.
+func TestWorkerdComposedBindsTheMigrateToken(t *testing.T) {
+	d1 := []WorkerdD1Input{{Binding: "NOTES_DB", DatabaseName: "notes-db"}}
+	token := workerdconfig.SecretsStoreSecret{Binding: "WORKERD_MIGRATE_TOKEN", StoreID: "default", SecretName: "Workerd.MIGRATE_TOKEN"}
+	own := workerdconfig.SecretsStoreSecret{Binding: "WORKERD_MIGRATE_TOKEN", StoreID: "default", SecretName: "NotesConfig.WORKERD_MIGRATE_TOKEN"}
+	for _, tc := range []struct {
+		name string
+		in   WorkerdInput
+		want []workerdconfig.SecretsStoreSecret
+	}{
+		{"a D1 database", WorkerdInput{D1Databases: d1}, []workerdconfig.SecretsStoreSecret{token}},
+		{"no D1 database", WorkerdInput{}, nil},
+		{"a var of the name", WorkerdInput{D1Databases: d1, Vars: map[string]string{"WORKERD_MIGRATE_TOKEN": "mine"}}, nil},
+		{"a secret of the name", WorkerdInput{D1Databases: d1, Secrets: []WorkerdSecretInput{{Binding: own.Binding, SecretName: own.SecretName}}}, []workerdconfig.SecretsStoreSecret{own}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.in.Stack, tc.in.Environment = "notes", "Edge"
+			bundle, err := PlanWorkerd(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg workerdconfig.Config
+			if err := json.Unmarshal(bundle.Files["wrangler.jsonc"], &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.SecretsStoreSecrets, tc.want) {
+				t.Errorf("secrets_store_secrets = %+v, want %+v", cfg.SecretsStoreSecrets, tc.want)
+			}
+		})
+	}
+	if got, want := workerdconfig.SecretEnvVar(token.SecretName), "WORKERD_SECRET_WORKERD_MIGRATE_TOKEN"; got != want {
+		t.Errorf("workerd reads the token from %s, want %s", got, want)
 	}
 }
 

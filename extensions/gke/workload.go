@@ -164,9 +164,23 @@ func checkGSAID(env registry.StackEnvironment, d ir.ResolvedDeployable, id any) 
 		n, accountIDMax, env.Name, strings.Join(env.Parameters, ", "), d.Name)
 }
 
+func labelNameOf(d ir.ResolvedDeployable) any {
+	if override, ok := d.Settings["appName"].(string); ok && override != "" {
+		return override
+	}
+	return d.ResourceName
+}
+
+func ksaNameOf(d ir.ResolvedDeployable) any {
+	if override, ok := d.Settings["serviceAccountName"].(string); ok && override != "" {
+		return override
+	}
+	return d.ResourceName
+}
+
 func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
 	out := map[string]any{
-		nameLabel:      d.ResourceName,
+		nameLabel:      labelNameOf(d),
 		partOfLabel:    kebab(env.Stack),
 		managedByLabel: managedBy,
 	}
@@ -183,7 +197,7 @@ func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable
 		"name":      name,
 		"namespace": v.namespace,
 		"labels": map[string]any{
-			nameLabel:      d.ResourceName,
+			nameLabel:      labelNameOf(d),
 			partOfLabel:    kebab(env.Stack),
 			managedByLabel: managedBy,
 		},
@@ -191,7 +205,7 @@ func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable
 }
 
 func selectorOf(d ir.ResolvedDeployable) map[string]any {
-	return map[string]any{nameLabel: d.ResourceName}
+	return map[string]any{nameLabel: labelNameOf(d)}
 }
 
 func settingString(m map[string]any, key, def string) string {
@@ -321,8 +335,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
 	var gsaEmailVal any
+	ksaName := ksaNameOf(d)
 	existingGsaEmail, _ := d.Settings["existingGsaEmail"].(string)
 	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
+	existingSA, _ := d.Settings["existingServiceAccount"].(bool)
 	if existingGsaEmail != "" {
 		gsaEmailVal = existingGsaEmail
 		if !existingWI {
@@ -333,7 +349,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				Properties: map[string]any{
 					"serviceAccountId": fmt.Sprintf("projects/%s/serviceAccounts/%s", v.project, existingGsaEmail),
 					"role":             "roles/iam.workloadIdentityUser",
-					"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", d.ResourceName, "]"),
+					"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", ksaName, "]"),
 				},
 			})
 		}
@@ -360,33 +376,41 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			Properties: map[string]any{
 				"serviceAccountId": ir.Output{Resource: gsaNodeID, Name: "name"},
 				"role":             "roles/iam.workloadIdentityUser",
-				"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", d.ResourceName, "]"),
+				"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", ksaName, "]"),
 			},
 		})
 		gsaEmailVal = ir.Output{Resource: gsaNodeID, Name: "email"}
 	}
 
 	ksaNodeID := d.Name + ".account"
-	ksaMeta := metadataOf(env, v, d, d.ResourceName)
-	ksaAnn := map[string]any{
-		"iam.gke.io/gcp-service-account": gsaEmailVal,
-	}
-	if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
-		for _, k := range slices.Sorted(maps.Keys(extra)) {
-			ksaAnn[k] = extra[k]
+	var ksaRef any = ksaName
+	if !existingSA {
+		ksaMeta := metadataOf(env, v, d, ksaName)
+		ksaAnn := map[string]any{
+			"iam.gke.io/gcp-service-account": gsaEmailVal,
 		}
+		if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
+			for _, k := range slices.Sorted(maps.Keys(extra)) {
+				ksaAnn[k] = extra[k]
+			}
+		}
+		ksaMeta["annotations"] = ksaAnn
+		add(&ir.Resource{
+			ID:         ksaNodeID,
+			Type:       kubernetes.TypeServiceAccount,
+			Phase:      ir.PhaseInfrastructure,
+			Properties: map[string]any{"metadata": ksaMeta},
+		})
+		ksaRef = ir.Output{Resource: ksaNodeID, Name: "metadata.name"}
 	}
-	ksaMeta["annotations"] = ksaAnn
-	add(&ir.Resource{
-		ID:         ksaNodeID,
-		Type:       kubernetes.TypeServiceAccount,
-		Phase:      ir.PhaseInfrastructure,
-		Properties: map[string]any{"metadata": ksaMeta},
-	})
 
 	// 2. Scoped K8s RBAC (Role + RoleBinding, optional ClusterRole + ClusterRoleBinding).
 	if rawRules, ok := d.Settings["rbac"].([]any); ok && len(rawRules) > 0 {
 		roleName := resname.Join(d.ResourceName, "-role")
+		rbDeps := []string{d.Name + ".role"}
+		if !existingSA {
+			rbDeps = append([]string{ksaNodeID}, rbDeps...)
+		}
 		add(
 			&ir.Resource{
 				ID:    d.Name + ".role",
@@ -401,12 +425,12 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				ID:        d.Name + ".rolebinding",
 				Type:      TypeRoleBinding,
 				Phase:     ir.PhaseInfrastructure,
-				DependsOn: []string{ksaNodeID, d.Name + ".role"},
+				DependsOn: rbDeps,
 				Properties: map[string]any{
 					"metadata": metadataOf(env, v, d, roleName),
 					"subjects": []any{map[string]any{
 						"kind":      "ServiceAccount",
-						"name":      ir.Output{Resource: ksaNodeID, Name: "metadata.name"},
+						"name":      ksaRef,
 						"namespace": v.namespace,
 					}},
 					"roleRef": map[string]any{
@@ -420,6 +444,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 	if rawClusterRules, ok := d.Settings["clusterRbac"].([]any); ok && len(rawClusterRules) > 0 {
 		crName := resname.Join(v.namespace, "-", d.ResourceName, "-cluster-role")
+		crbDeps := []string{d.Name + ".clusterrole"}
+		if !existingSA {
+			crbDeps = append([]string{ksaNodeID}, crbDeps...)
+		}
 		add(
 			&ir.Resource{
 				ID:    d.Name + ".clusterrole",
@@ -429,7 +457,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 					"metadata": map[string]any{
 						"name": crName,
 						"labels": map[string]any{
-							nameLabel:      d.ResourceName,
+							nameLabel:      labelNameOf(d),
 							partOfLabel:    kebab(env.Stack),
 							managedByLabel: managedBy,
 						},
@@ -441,19 +469,19 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				ID:        d.Name + ".clusterrolebinding",
 				Type:      TypeClusterRoleBinding,
 				Phase:     ir.PhaseInfrastructure,
-				DependsOn: []string{ksaNodeID, d.Name + ".clusterrole"},
+				DependsOn: crbDeps,
 				Properties: map[string]any{
 					"metadata": map[string]any{
 						"name": crName,
 						"labels": map[string]any{
-							nameLabel:      d.ResourceName,
+							nameLabel:      labelNameOf(d),
 							partOfLabel:    kebab(env.Stack),
 							managedByLabel: managedBy,
 						},
 					},
 					"subjects": []any{map[string]any{
 						"kind":      "ServiceAccount",
-						"name":      ir.Output{Resource: ksaNodeID, Name: "metadata.name"},
+						"name":      ksaRef,
 						"namespace": v.namespace,
 					}},
 					"roleRef": map[string]any{
@@ -925,6 +953,12 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	var initContainers []any
 	if (len(managedCloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || len(existingCloudSQLArgs) > 0 {
 		proxyArgs := []any{"--auto-iam-authn", "--structured-logs"}
+		if v.cloudSqlPrivateIp {
+			proxyArgs = append(proxyArgs, "--private-ip")
+		}
+		if nativeSidecar {
+			proxyArgs = append(proxyArgs, "--max-sigterm-delay=30s", "--http-address=0.0.0.0", "--http-port=9090", "--health-check")
+		}
 		needsSocket := (len(managedCloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || existingNeedsUnixSocket
 		var proxyMounts []any
 		if needsSocket {
@@ -966,6 +1000,12 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			// receives SIGTERM automatically when main containers exit so CronJobs
 			// terminate cleanly instead of hanging on the proxy.
 			proxyContainer["restartPolicy"] = "Always"
+			proxyContainer["startupProbe"] = map[string]any{
+				"httpGet":          map[string]any{"path": "/startup", "port": 9090},
+				"periodSeconds":    2,
+				"timeoutSeconds":   2,
+				"failureThreshold": 30,
+			}
 			initContainers = append(initContainers, proxyContainer)
 		} else {
 			containers = append(containers, proxyContainer)
@@ -976,7 +1016,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	spec := map[string]any{
-		"serviceAccountName": ir.Output{Resource: ksaNodeID, Name: "metadata.name"},
+		"serviceAccountName": ksaRef,
 		"securityContext": map[string]any{
 			"runAsNonRoot":   true,
 			"runAsUser":      65532,
@@ -1267,6 +1307,13 @@ func lowerIngressRule(rm map[string]any) map[string]any {
 			continue
 		}
 		peer := map[string]any{}
+		if cidr, ok := pm["cidr"].(string); ok && cidr != "" {
+			ipBlock := map[string]any{"cidr": cidr}
+			if except, ok := settingStringSlice(pm, "except"); ok && len(except) > 0 {
+				ipBlock["except"] = except
+			}
+			peer["ipBlock"] = ipBlock
+		}
 		if ns, ok := pm["namespace"].(string); ok && ns != "" {
 			peer["namespaceSelector"] = map[string]any{
 				"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
@@ -1614,11 +1661,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	// NetworkPolicy: deny-by-default unless exposed or explicit ingressRules are configured
 	// (in-stack callers add their own per-edge NetworkPolicy resources).
 	ingress := []any{}
-	if d.Exposed {
-		ingress = []any{map[string]any{}}
-	}
-	if rawRules, ok := d.Settings["ingressRules"].([]any); ok {
-		for _, item := range rawRules {
+	rawIngressRules, hasExplicitIngress := d.Settings["ingressRules"].([]any)
+	if hasExplicitIngress {
+		for _, item := range rawIngressRules {
 			rm, ok := item.(map[string]any)
 			if !ok {
 				continue
@@ -1627,6 +1672,8 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				ingress = append(ingress, rule)
 			}
 		}
+	} else if d.Exposed {
+		ingress = []any{map[string]any{}}
 	}
 	npSpec := map[string]any{
 		"podSelector": map[string]any{"matchLabels": selectorOf(d)},
@@ -1805,10 +1852,22 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 	if n, ok := d.Settings["replicas"]; ok {
 		replicas = n
 	}
+	bgIngress := []any{}
+	if rawRules, ok := d.Settings["ingressRules"].([]any); ok {
+		for _, item := range rawRules {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rule := lowerIngressRule(rm); rule != nil {
+				bgIngress = append(bgIngress, rule)
+			}
+		}
+	}
 	bgNPSpec := map[string]any{
 		"podSelector": map[string]any{"matchLabels": selectorOf(d)},
 		"policyTypes": []any{"Ingress"},
-		"ingress":     []any{},
+		"ingress":     bgIngress,
 	}
 	if egress, hasEgress := lowerEgressRules(d); hasEgress {
 		bgNPSpec["policyTypes"] = []any{"Ingress", "Egress"}
@@ -1919,6 +1978,41 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	attachK8sProvider(v, cronRes)
 	out.Resources = append(out.Resources, cronRes)
+
+	rawCronIngress, hasCronIngress := d.Settings["ingressRules"].([]any)
+	cronEgress, hasCronEgress := lowerEgressRules(d)
+	if hasCronIngress || hasCronEgress {
+		cronIngress := []any{}
+		for _, item := range rawCronIngress {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if rule := lowerIngressRule(rm); rule != nil {
+				cronIngress = append(cronIngress, rule)
+			}
+		}
+		npSpec := map[string]any{
+			"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+			"policyTypes": []any{"Ingress"},
+			"ingress":     cronIngress,
+		}
+		if hasCronEgress {
+			npSpec["policyTypes"] = []any{"Ingress", "Egress"}
+			npSpec["egress"] = cronEgress
+		}
+		npRes := &ir.Resource{
+			ID:    d.Name + ".ingress",
+			Type:  kubernetes.TypeNetworkPolicy,
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"spec":     npSpec,
+			},
+		}
+		attachK8sProvider(v, npRes)
+		out.Resources = append(out.Resources, npRes)
+	}
 	return out, nil
 }
 

@@ -229,7 +229,7 @@ func (p *Provisioner) buildJob(ctx context.Context, req registry.ProvisionReques
 		if err != nil {
 			return nil, err
 		}
-		if err := p.installWorkspace(ctx, req.OutputRoot, bun); err != nil {
+		if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 			return nil, err
 		}
 		return &builtJob{job: j, binary: bun, args: []string{TypeScriptEntrypoint}, module: module, env: env}, nil

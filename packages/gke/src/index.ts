@@ -42,6 +42,8 @@ export interface GkeValues {
   readonly production?: boolean;
   readonly mirrorImages?: boolean;
   readonly cloudSqlMode?: "proxy" | "private-ip";
+  /** Passes --private-ip to cloud-sql-proxy when connecting to private-IP Cloud SQL instances. */
+  readonly cloudSqlPrivateIp?: boolean;
   readonly cloudSqlProxyImage?: string;
   readonly secretsMode?: "secret-manager" | "kubernetes";
   readonly gateway?: GkeGatewayConfig;
@@ -121,6 +123,8 @@ export interface GkeSidecarContainer {
 }
 
 export interface GkeIngressPeer {
+  readonly cidr?: string;
+  readonly except?: readonly string[];
   readonly namespace?: string;
   readonly podLabels?: Readonly<Record<string, string>>;
   readonly podNames?: readonly string[];
@@ -167,6 +171,8 @@ export interface GkeBackgroundSettings {
   readonly image?: string;
   /** Overrides the default Kubernetes resource name derived from the workload name (DNS-1123 label). */
   readonly resourceName?: string;
+  /** Overrides the `app.kubernetes.io/name` label and selector independently of `resourceName` (DNS-1123 label). */
+  readonly appName?: string;
   readonly cpu?: string;
   readonly cpuLimit?: string;
   readonly memory?: string;
@@ -182,6 +188,10 @@ export interface GkeBackgroundSettings {
   readonly terminationGracePeriodSeconds?: number;
   readonly existingGsaEmail?: string;
   readonly existingWorkloadIdentity?: boolean;
+  /** Overrides the Kubernetes ServiceAccount name independently of `resourceName` (DNS-1123 label). */
+  readonly serviceAccountName?: string;
+  /** References an existing Kubernetes ServiceAccount without creating a ServiceAccount resource. */
+  readonly existingServiceAccount?: boolean;
   readonly serviceAccountAnnotations?: Readonly<Record<string, string>>;
   readonly podLabels?: Readonly<Record<string, string>>;
   readonly podAnnotations?: Readonly<Record<string, string>>;
@@ -201,6 +211,7 @@ export interface GkeBackgroundSettings {
 }
 
 export interface GkeWorkerSettings extends GkeBackgroundSettings {
+  readonly ingressRules?: readonly GkeIngressRule[];
   readonly egressRules?: readonly GkeEgressRule[];
 }
 
@@ -234,6 +245,8 @@ export interface GkeCronJobSettings extends GkeBackgroundSettings {
   readonly backoffLimit?: number;
   readonly successfulJobsHistoryLimit?: number;
   readonly failedJobsHistoryLimit?: number;
+  readonly ingressRules?: readonly GkeIngressRule[];
+  readonly egressRules?: readonly GkeEgressRule[];
 }
 
 export interface GkeCloudSqlSettings {

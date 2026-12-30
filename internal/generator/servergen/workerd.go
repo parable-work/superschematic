@@ -248,6 +248,13 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 			SecretName: s.SecretName,
 		})
 	}
+	if in.bindsMigrateToken() {
+		cfg.SecretsStoreSecrets = append(cfg.SecretsStoreSecrets, workerdconfig.SecretsStoreSecret{
+			Binding:    workerdconfig.MigrateTokenBinding,
+			StoreID:    "default",
+			SecretName: workerdconfig.MigrateTokenSecret,
+		})
+	}
 	if in.Site != nil {
 		runFirst := []string{"/__superschematic/*", "/.well-known/*"}
 		for _, o := range in.Site.Origin {
@@ -321,6 +328,16 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 		Dir:         in.Dir,
 		Files:       files,
 	}, nil
+}
+
+// bindsMigrateToken reports whether the composed wrangler.jsonc binds the D1
+// admin hook's token as a secret of its own: when the bundle has a D1
+// database to migrate, and no config of its servers holds the name.
+func (in WorkerdInput) bindsMigrateToken() bool {
+	_, isVar := in.Vars[workerdconfig.MigrateTokenBinding]
+	return len(in.D1Databases) > 0 && !isVar && !slices.ContainsFunc(in.Secrets, func(s WorkerdSecretInput) bool {
+		return s.Binding == workerdconfig.MigrateTokenBinding
+	})
 }
 
 // WriteWorkerd writes a planned WorkerdBundle into dir, replacing any previous
@@ -429,8 +446,20 @@ async function checkReady(request: Request, env: Record<string, unknown>, ctx: E
   });
 }
 
+// The admin hook's token, empty when the process was given none: a Secrets
+// Store binding, whose get() then throws, or a var.
+async function migrateToken(env: Record<string, unknown>): Promise<string> {
+  const bound = env.WORKERD_MIGRATE_TOKEN as string | { get(): Promise<string> } | undefined;
+  if (bound === undefined || typeof bound === 'string') return bound ?? '';
+  try {
+    return await bound.get();
+  } catch {
+    return '';
+  }
+}
+
 async function handleD1AdminMigrate(request: Request, env: Record<string, unknown>): Promise<Response> {
-  const token = typeof env.WORKERD_MIGRATE_TOKEN === 'string' ? env.WORKERD_MIGRATE_TOKEN : '';
+  const token = await migrateToken(env);
   if (!token || request.headers.get('authorization') !== 'Bearer ' + token) {
     return new Response('not found\n', { status: 404 });
   }

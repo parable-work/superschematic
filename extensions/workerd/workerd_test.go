@@ -236,6 +236,22 @@ func TestResolveKubernetesClusterLowering(t *testing.T) {
 		}
 	}
 
+	// The server that binds the D1 database may be given its admin hook's
+	// token, from a Secret the pod starts without, and pricing-api, on
+	// Postgres, is not. The environment's secrets, which a deploy checks,
+	// leave it out.
+	if want := `{"name":"WORKERD_SECRET_WORKERD_MIGRATE_TOKEN","valueFrom":{"secretKeyRef":{"key":"value","name":"acme-stack-workerd-migrate-token","optional":true}}}`; !strings.Contains(depStr, want) {
+		t.Errorf("notes-api.deployment missing %s:\n%s", want, depStr)
+	}
+	if pricing, _ := json.Marshal(resByID["pricing-api.deployment"].Properties); strings.Contains(string(pricing), "MIGRATE_TOKEN") {
+		t.Errorf("pricing-api.deployment, which binds no D1 database, takes the migrate token:\n%s", pricing)
+	}
+	for _, secret := range env.Secrets {
+		if strings.Contains(secret.ID, "MIGRATE_TOKEN") {
+			t.Errorf("the environment's secrets hold %s", secret.ID)
+		}
+	}
+
 	// Exposed server gets LoadBalancer; internal pricing-api gets ClusterIP.
 	notesSvc := resByID["notes-api.service"]
 	if notesSvc == nil || notesSvc.Properties["spec"].(map[string]any)["type"] != "LoadBalancer" {
