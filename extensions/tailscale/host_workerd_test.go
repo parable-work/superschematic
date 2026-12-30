@@ -42,7 +42,8 @@ func TestTailscaleHostWorkerdWrapperAndClusterACL(t *testing.T) {
 	singleScript := RenderWorkerdWrapperScript("/opt/superschematic/env/api.env", "/opt/superschematic/bin/api", singleHost)
 	for _, want := range []string{
 		". '/opt/superschematic/env/api.env'",
-		"mkdir -p '/opt/superschematic/data/api'",
+		"mkdir -p '/opt/superschematic/data/api/do'",
+		"if [ -f '/opt/superschematic/bin/api/workerd.capnp' ]; then\n  exec '/usr/local/bin/workerd' serve --experimental --socket-addr 'http=0.0.0.0:8090' '/opt/superschematic/bin/api/workerd.capnp' \"$@\"\nfi\n",
 		"exec '/usr/local/bin/workerd' serve --experimental --socket-addr 'http=0.0.0.0:8090' --data-dir '/opt/superschematic/data/api' '/opt/superschematic/bin/api/wrangler.jsonc'",
 	} {
 		if !strings.Contains(singleScript, want) {

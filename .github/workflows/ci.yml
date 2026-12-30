@@ -1508,9 +1508,10 @@ jobs:
       # (#1088), whose tests run on a temporary directory, the S3 and
       # Azurite runs skipping here;
       # memorystore-redis, a memory store on Redis (D75), whose tests run
-      # on the Valkey above, alone and beside a worker's two; and otel, a
-      # deployable's trace export, alone and with postgres, as a worker
-      # builds it, whose message spans a test reads (D67).
+      # on the Valkey above, alone and beside a worker's two, and with otel,
+      # which alone builds the tests of the metrics the store records; and
+      # otel, a deployable's trace export, alone and with postgres, as a
+      # worker builds it, whose message spans a test reads (D67).
       - name: fmt / clippy / test (the http runtime alone, and with its client, identity, postgres and logging)
         if: matrix.part == 'http'
         working-directory: runtime/http/rust
@@ -1555,6 +1556,8 @@ jobs:
           cargo clippy --all-targets --features memorystore-redis -- -D warnings
           cargo test --features memorystore-redis
           cargo clippy --all-targets --features memorystore-redis,postgres,logging -- -D warnings
+          cargo clippy --all-targets --features memorystore-redis,otel -- -D warnings
+          cargo test --features memorystore-redis,otel --test memorystore_redis
           cargo clippy --all-targets --features otel -- -D warnings
           cargo test --features otel
           cargo clippy --all-targets --features postgres,otel -- -D warnings

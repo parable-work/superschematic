@@ -5,12 +5,58 @@ scalars:
     name: Identity.UUID
     languagePrimitive: string
 types:
+  DoorConfig:
+    name: DoorConfig
+    role: EmbeddedStruct
+    envVars: true
+    fields:
+      - name: DOOR_NAME
+        typeRef: { name: string }
+        required: true
+      - name: DOOR_SITE
+        typeRef: { name: string }
+        required: true
+      - name: CAMERA_URL
+        typeRef: { name: string }
+        required: true
+      - name: DOOR_KEY
+        typeRef: { name: string }
+        required: true
+        secret: true
   Badge:
     name: Badge
     role: APIView
     fields:
       - name: id
         typeRef: { name: Identity.UUID }
+        required: true
+  # The server's config as it reads it.
+  Door:
+    name: Door
+    role: APIView
+    fields:
+      - name: name
+        typeRef: { name: string }
+        required: true
+      - name: site
+        typeRef: { name: string }
+        required: true
+      - name: camera
+        typeRef: { name: string }
+        required: true
+      - name: key
+        typeRef: { name: string }
+        required: true
+  # What lock-api answers door-api.
+  DoorLock:
+    name: DoorLock
+    role: APIView
+    fields:
+      - name: door
+        typeRef: { name: string }
+        required: true
+      - name: state
+        typeRef: { name: string }
         required: true
 operationSets:
   - name: Badges
@@ -25,3 +71,15 @@ operationSets:
           - name: id
             typeRef: { name: Identity.UUID }
             required: true
+  - name: Doors
+    operations:
+      - name: getDoor
+        typeRef: { name: Door }
+        required: true
+        httpMethod: GET
+        restPath: door
+      - name: getDoorLock
+        typeRef: { name: DoorLock }
+        required: true
+        httpMethod: GET
+        restPath: door/lock

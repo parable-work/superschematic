@@ -1,0 +1,10 @@
+# A TypeScript API only a calling service may call, which door-stack runs on
+# a host of its own and door-api calls.
+name: lock-api
+kind: API
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT }
+  sdk:
+    typescript: { enabled: true }

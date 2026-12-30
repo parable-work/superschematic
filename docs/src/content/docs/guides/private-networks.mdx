@@ -244,22 +244,25 @@ Managed BYO host deployables:
   atomically, reload `launchd` (macOS) or `systemd` (Linux), verify `/healthz`,
   and roll back automatically on failure.
 - Run a TypeScript server under `workerd` in place of a Bun executable
-  when its settings say `runtime: 'workerd'` (#1105). The deploy ships a
-  `.tar.gz` of `wrangler.jsonc` and `dist/`, which holds `main.js` and each
-  WebAssembly module it imports. In an environment on the `workerd` target
-  it is the environment's composed
-  [workerd bundle](/superschematic/guides/stacks/#self-host-on-workerd).
-  On any other target it is the server's own: the stack's build writes
-  `fetch.ts` and `bundle.ts` beside its `main.ts`, and the deploy runs
-  `bun bundle.ts`. The server's own `wrangler.jsonc` binds no variables
-  yet, so a server whose config requires one does not start from it. The
-  wrapper script runs `workerd serve` with the host's `workerd`
-  (`workerd.workerdBin`, `workerd` by default) and its data in
+  when its settings say `runtime: 'workerd'` (#1105). The stack's build
+  writes `fetch.ts` and `bundle.ts` beside the server's `main.ts`, and the
+  deploy runs `bun bundle.ts` and ships a `.tar.gz` of `dist/`, which holds
+  `main.js` and each WebAssembly module it imports, `workerd.capnp` and
+  `secrets.js`. The host runs the one server placed on it, so an
+  environment on the `workerd` target ships the same archive and not its
+  composed [workerd bundle](/superschematic/guides/stacks/#self-host-on-workerd).
+  `workerd.capnp` names each variable the server's config reads and holds
+  the value of none: `workerd` takes them, secrets included, from the
+  mode-`0600` env file when it starts, with no `--experimental`. The
+  server reaches the APIs it calls over the network, and its own `fetch`
+  reaches the tailnet's addresses only when its settings give it a
+  `{ peer }`. The wrapper script runs `workerd serve` with the host's
+  `workerd` (`workerd.workerdBin`, `workerd` by default) and its data in
   `workerd.dataDir` (`<installDir>/data/<server>` by default).
-  `workerd.clusterBucket`, an `s3://` or `gs://` URL, clusters the hosts
-  that share it: each binds `--cluster-addr` and `--cluster-advertise` to
-  its Tailscale IPv4 on `workerd.clusterPort` (7000), and the ACL grants
-  those hosts that port to one another. A `workerd` block without
+  `workerd.clusterBucket`, an `s3://` or `gs://` URL, clusters the hosts that
+  share it: each binds `--cluster-addr` and `--cluster-advertise` to its
+  Tailscale IPv4 on `workerd.clusterPort` (7000), and the ACL grants those
+  hosts that port to one another. A `workerd` block without
   `runtime: 'workerd'`, or `runtime: 'workerd'` on a Go or Rust server, is
   refused.
 - Are inspected and controlled from any machine on the tailnet via:

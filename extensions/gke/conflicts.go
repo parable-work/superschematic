@@ -32,10 +32,8 @@ func conflicts(a, b *ir.ResolvedEnvironment) []string {
 // and that namespace. A workload is known by its Kubernetes ServiceAccount:
 // each has one, named as its other objects are, and a disabled one has none.
 func sharedWorkloads(a, b *ir.ResolvedEnvironment) (string, []string) {
-	for _, key := range []string{"project", "region", "cluster", "namespace"} {
-		if a.Values[key] != b.Values[key] {
-			return "", nil
-		}
+	if !sameNamespace(a.Values, b.Values) {
+		return "", nil
 	}
 	var out []string
 	for _, name := range workloadNames(b) {
@@ -47,6 +45,17 @@ func sharedWorkloads(a, b *ir.ResolvedEnvironment) (string, []string) {
 		}
 	}
 	return fmt.Sprintf("namespace %v of cluster %v", a.Values["namespace"], a.Values["cluster"]), out
+}
+
+// sameNamespace reports whether two environments' values name one namespace
+// of one cluster.
+func sameNamespace(a, b map[string]any) bool {
+	for _, key := range []string{"project", "region", "cluster", "namespace"} {
+		if a[key] != b[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // workloadNames are the names of the workloads env makes in its namespace.
