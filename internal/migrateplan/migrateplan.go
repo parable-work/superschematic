@@ -268,7 +268,14 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 	} else {
 		loaderOpts = append(loaderOpts, loader.WithUncheckedFormulas())
 	}
-	return loader.LoadDocuments(docs, loaderOpts...)
+	schema, err := loader.LoadDocuments(docs, loaderOpts...)
+	if err != nil || compiled == nil {
+		return schema, err
+	}
+	if err := compiled.checkLoaded(schema); err != nil {
+		return nil, err
+	}
+	return schema, nil
 }
 
 // lowered lowers documents that are all General, development mode's, to
