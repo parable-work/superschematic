@@ -450,9 +450,12 @@ func main() {
 		`{"kind":"update","type":"Line","id":"a","patch":{"quantity":-1}}`)
 	run.Dir = dir
 	run.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	out, err := run.CombinedOutput()
+	// go run writes the modules it downloads to stderr.
+	var stderr strings.Builder
+	run.Stderr = &stderr
+	out, err := run.Output()
 	if err != nil {
-		t.Fatalf("the program: %v\n%s", err, out)
+		t.Fatalf("the program: %v\n%s%s", err, out, stderr.String())
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) != 5 {
