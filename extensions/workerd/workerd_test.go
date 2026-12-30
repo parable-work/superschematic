@@ -350,6 +350,38 @@ func TestResolveKubernetesSingleLowering(t *testing.T) {
 		})
 	}
 
+	// A browser is outside the cluster: it is given the environment's domain,
+	// and the environment's own servers the Service's name.
+	t.Run("a domain is the public address", func(t *testing.T) {
+		for domain, public := range map[string]string{
+			"acme.example": "https://acme.example",
+			"":             "http://acme-stack-prod-workerd.acme-prod.svc.cluster.local",
+		} {
+			prod := environment(workerd.IsolateModeComposed, nil)
+			prod.Domain = domain
+			env, err := resolve(t, fullTSServices(), fullStack(prod))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[ir.DeployableKind]bool{}
+			for _, d := range env.Deployables {
+				if d.Kind != ir.DeployableServer && d.Kind != ir.DeployableSite || d.Kind == ir.DeployableServer && !d.Exposed {
+					continue
+				}
+				seen[d.Kind] = true
+				if want := "http://acme-stack-prod-workerd.acme-prod.svc.cluster.local"; d.Address != want {
+					t.Errorf("domain %q: %s's address = %v, want %s", domain, d.Name, d.Address, want)
+				}
+				if d.PublicAddress != public {
+					t.Errorf("domain %q: %s's public address = %v, want %s", domain, d.Name, d.PublicAddress, public)
+				}
+			}
+			if !seen[ir.DeployableServer] || !seen[ir.DeployableSite] {
+				t.Fatalf("the stack has no exposed server or no site: %v", seen)
+			}
+		}
+	})
+
 	t.Run("replicas do not share a disk", func(t *testing.T) {
 		_, err := resolve(t, fullTSServices(), fullStack(environment(workerd.IsolateModeComposed, map[string]any{"replicas": float64(2)})))
 		if err == nil || !strings.Contains(err.Error(), workerd.PolicySingleReplica) {
