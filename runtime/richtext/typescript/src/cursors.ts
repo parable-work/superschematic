@@ -7,6 +7,9 @@ import type { Node as ProseNode } from 'prosemirror-model';
 import { Plugin, PluginKey, type EditorState } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 
+import { areaBetween } from './cells.js';
+import { cellsOf } from './grid.js';
+
 /** Who is typing, as the others see them. */
 export interface RichTextUser {
   readonly name?: string;
@@ -252,7 +255,10 @@ function decorate(doc: ProseNode, at: readonly Drawn[]): Cursoring {
   for (const { peer, anchor, head } of at) {
     const { name, color } = peer.user;
     const style = `--richtext-user: ${color}`;
-    if (anchor !== head) out.push(Decoration.inline(Math.min(anchor, head), Math.max(anchor, head), { class: 'richtext-selection', style }));
+    // From cell to cell a person has selected the rectangle between them.
+    const area = anchor === head || doc.resolve(anchor).sameParent(doc.resolve(head)) ? undefined : areaBetween(doc.resolve(anchor), doc.resolve(head));
+    if (area) out.push(...cellsOf(area).map(({ node, pos }) => Decoration.node(pos, pos + node.nodeSize, { class: 'richtext-selection', style })));
+    else if (anchor !== head) out.push(Decoration.inline(Math.min(anchor, head), Math.max(anchor, head), { class: 'richtext-selection', style }));
     if (doc.resolve(head).parent.inlineContent) {
       // On the far side of this person's own cursor: a browser composes no
       // word right behind an element.

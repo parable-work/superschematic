@@ -12,7 +12,7 @@ import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import { CellSelection, TableSpan, areaOf, tableSelection } from './cells.js';
 import { findBlock, redraw } from './draw.js';
 import { cellAround, cellsOf, columnCount, inlineOf, isBlank, isFull, isTable, linePos, mend, partsOf, rowCount, type Area } from './grid.js';
-import { MOST_COLUMNS } from './spec.js';
+import { MOST_COLUMNS, equalShare } from './spec.js';
 import { LineStep } from './steps.js';
 import { clipboardSerializer } from './table-html.js';
 
@@ -189,12 +189,6 @@ function cellLooks(table: ProseNode, pos: number): Decoration[] {
 function shares(columns: ProseNode, pos: number): Decoration[] {
   const equal = equalShare(columns.content.content.map(column => column.attrs['width'] as number | null));
   return equal === undefined ? [] : [Decoration.node(pos, pos + columns.nodeSize, { style: `--richtext-equal: ${equal}` })];
-}
-
-/** The share a column with no width has, or undefined where all are alike. */
-export function equalShare(widths: readonly (number | null | undefined)[]): number | undefined {
-  const given = widths.filter(width => typeof width === 'number').length;
-  return given === 0 || given === widths.length ? undefined : Math.round(10_000 / widths.length) / 100;
 }
 
 // What comes in, and goes out.

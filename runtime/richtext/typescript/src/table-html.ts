@@ -59,6 +59,8 @@ const idIn = (dom: Element | null | undefined): { id?: string } => {
   return id && id.length <= 64 ? { id } : {};
 };
 
+const idOf = (node: ProseNode): Record<string, string> => (typeof node.attrs['id'] === 'string' ? { [ID_ATTRIBUTE]: node.attrs['id'] } : {});
+
 const isOurs = (table: HTMLElement): boolean => table.hasAttribute(HEADER_ROW);
 
 /** Which cells of a table's element are headers, or undefined when it has no row and is none of ours. */
@@ -134,15 +136,19 @@ export function clipboardSerializer(schema: Schema): DOMSerializer {
         const columns = table.content.content.slice(0, count);
         const rows = table.content.content.slice(count).map((row, y) => [
           'tr',
+          idOf(row),
           ...row.content.content.map((cell, x) => {
             const align = columns[x]?.attrs['align'] as string | undefined;
             const header = (headerRow === true && y === 0) || (headerColumn === true && x === 0);
-            return [header ? 'th' : 'td', align ? { style: `text-align: ${align}` } : {}, made.serializeFragment(cell.content)];
+            const dom = document.createElement(header ? 'th' : 'td');
+            for (const [name, value] of Object.entries(idOf(cell))) dom.setAttribute(name, value);
+            if (align) dom.style.textAlign = align;
+            return made.serializeFragment(cell.content, {}, dom);
           }),
         ]);
         return [
           'table',
-          { [HEADER_ROW]: String(headerRow === true), [HEADER_COLUMN]: String(headerColumn === true) },
+          { ...idOf(table), [HEADER_ROW]: String(headerRow === true), [HEADER_COLUMN]: String(headerColumn === true) },
           ['colgroup', ...columns.map(column => nodes['tableColumn']!(column))],
           ['tbody', ...rows],
         ];

@@ -248,6 +248,12 @@ export function takeAttrs(rules: Readonly<Record<string, AttrRule>>, given: (nam
   return out;
 }
 
+/** For blocks side by side, the share of the width one has that names none, or undefined where all are alike. */
+export function equalShare(widths: readonly unknown[]): number | undefined {
+  const given = widths.filter(width => typeof width === 'number').length;
+  return given === 0 || given === widths.length ? undefined : Math.round(10_000 / widths.length) / 100;
+}
+
 /** An atom's or a mark's attributes, or undefined when one it requires is missing or refused. */
 export function takeRequired(rules: Readonly<Record<string, AttrRule>>, given: unknown): Record<string, unknown> | undefined {
   const values = record(given) ?? {};

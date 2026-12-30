@@ -291,6 +291,19 @@ test('a cell and a row copied, ids and all', () => {
   expect(plain(one.state.doc).split('\n')).toEqual(['a', 'b', 'c', 'd', 'a', 'b', 'a', 'b', 'c', 'd', 'a', 'b']);
 });
 
+test('an edit on both sides of a block that is drawn from two places writes no block twice', () => {
+  // A block two people nested in a paragraph shows after it. A list it is in
+  // is laid out anew, and what stays in the callout beside it stays as it is.
+  const one = open({ type: 'callout', text: '', kids: [para('a'), para('b')] }, para('x', para('q')));
+  const { tr, schema } = one.state;
+  tr.insertText('!', one.at('x', true));
+  tr.insert(one.at('a', true) + 1, schema.node('paragraph', null, schema.text('new')));
+  one.view.dispatch(tr);
+  check(one, 'both');
+  expect(outline(one.state.doc)).toBe('doc(callout(paragraph("a") paragraph("new") paragraph("b")) paragraph("x!") paragraph("q"))');
+  expect(repairs(one)).toBe(0);
+});
+
 test('columns side by side, written and merged as a list is', () => {
   const side = block('columns', { ...block('column', p('a')), attrs: { width: 30 } }, block('column', p('b')));
   const [one, two] = people(['one', 'two'], [side, p(text('z'))]) as [Person, Person];

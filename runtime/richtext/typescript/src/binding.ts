@@ -13,8 +13,10 @@ import type { EditorView } from 'prosemirror-view';
 import { Cursor, type LoroDoc, type LoroEventBatch } from 'loro-crdt';
 
 import { phraseBetween, type Phrase } from './comments.js';
+import { CellSelection } from './cells.js';
 import { Cursors, type CursorPlace, type PresenceEvent, type RemoteCursor, type RichTextUser, type SendPresence } from './cursors.js';
 import { drawTransaction } from './draw.js';
+import { columnCount } from './grid.js';
 import { fromRaw, readText, toRaw } from './inline.js';
 import { clickPlugin, richTextKeys } from './keys.js';
 import { shortcutPlugin } from './shortcuts.js';
@@ -162,11 +164,19 @@ export class RichTextBinding {
     return this.cursors.subscribe(listener);
   }
 
-  /** The selected phrase, as the annotate operation takes it, or undefined when no text is selected. */
+  /**
+   * The selected phrase, as the annotate operation takes it, or undefined
+   * when no text is selected. A phrase goes from one place to another, so
+   * cells selected in a table are one only within a row, or as whole rows.
+   */
   selectedPhrase(state: EditorState | undefined = this.view?.state): Phrase | undefined {
     if (state === undefined || state.selection instanceof NodeSelection) return undefined;
-    const { from, to } = state.selection;
-    return phraseBetween(state.doc, from, to, at => this.owner(at)?.id);
+    const { ranges } = state.selection;
+    if (state.selection instanceof CellSelection) {
+      const { table, top, bottom, left, right } = state.selection.area;
+      if (top !== bottom && right - left + 1 < columnCount(table)) return undefined;
+    }
+    return phraseBetween(state.doc, ranges[0]!.$from.pos, ranges.at(-1)!.$to.pos, at => this.owner(at)?.id);
   }
 
   private open(): [BlockTree, Writer] {

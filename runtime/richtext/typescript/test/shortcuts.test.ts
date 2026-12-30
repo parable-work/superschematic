@@ -11,7 +11,7 @@ import { LoroDoc } from 'loro-crdt';
 
 import { bindRichText, type RichTextBinding, type RichTextPluginOptions } from '../dist/index.js';
 import { richTextExtensions } from '../dist/tiptap.js';
-import { outline, p, people, text, type Json } from './lib.ts';
+import { outline, p, people, text, type Json, type Person } from './lib.ts';
 
 const open: { destroy(): void }[] = [];
 afterEach(() => {
@@ -97,13 +97,16 @@ test('a line starts with what Markdown starts it with', () => {
   expect(typed('[ ] a')).toBe('taskList(taskItem{"checked":false}(paragraph("a")))');
   expect(typed('[x] a')).toBe('taskList(taskItem{"checked":true}(paragraph("a")))');
   expect(typed('---a')).toBe('horizontalRule() paragraph("a")');
+  expect(typed('||| a')).toBe(
+    `table{"headerRow":true,"headerColumn":false}(${'tableColumn() '.repeat(3)}tableRow(tableCell("a") tableCell() tableCell()) ${Array(2).fill('tableRow(tableCell() tableCell() tableCell())').join(' ')})`,
+  );
   expect(typed('``` a')).toBe('codeBlock("a")');
   expect(typed('```ts a')).toBe('codeBlock{"language":"ts"}("a")');
   expect(typed('```ts\na')).toBe('codeBlock{"language":"ts"}("a")');
 });
 
 test('a line that only looks like it stays as it is', () => {
-  for (const line of ['#a', '####### a', 'a # b', 'a - b', '-a', '1.a', '1234567890. a', '[] a', '--', 'a---', '>a']) {
+  for (const line of ['#a', '####### a', 'a # b', 'a - b', '-a', '1.a', '1234567890. a', '[] a', '--', 'a---', '>a', '|| a', '|||a']) {
     expect(typed(line)).toBe(`paragraph(${JSON.stringify(line)})`);
   }
   expect(typed('# # a')).toBe('heading{"level":1}("# a")');
@@ -195,6 +198,33 @@ test('an undo gives the characters back, and the next takes them away', () => {
     expect(shows(one)).not.toContain('b**');
     expect(shows(one)).not.toContain('# ');
   }
+});
+
+test('an undo of a table somebody else has typed in leaves it', () => {
+  const one = desk();
+  type(one, '||| ');
+  const table = shows(one);
+  undo(one.view.state, one.view.dispatch);
+  expect(shows(one)).toBe('paragraph("||| ")');
+  redo(one.view.state, one.view.dispatch);
+  expect(shows(one)).toBe(table);
+  const [two] = people(['two'], []) as [Person];
+  const other = new LoroDoc();
+  other.import(one.binding.doc.export({ mode: 'snapshot' }));
+  two.binding.rebind(other);
+  two.type('b', 6);
+  one.binding.doc.import(other.export({ mode: 'update', from: one.binding.doc.version() }));
+  expect(shows(one)).toContain('tableCell("b")');
+  const typedIn = shows(one);
+  while (undo(one.view.state, one.view.dispatch)) shows(one);
+  expect(shows(one)).toBe(typedIn);
+  // Text after the signs keeps the line a line, and a cell has no table.
+  const rest = desk([p('b')]);
+  type(rest, '||| ');
+  expect(shows(rest)).toBe('paragraph("||| b")');
+  const cell = desk();
+  type(cell, '||| ||| ');
+  expect(shows(cell)).toContain('tableCell("||| ")');
 });
 
 test('a block a shortcut changes is the block it was', () => {
