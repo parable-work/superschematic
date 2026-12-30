@@ -376,6 +376,9 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	for _, p := range rb.dropRawSQL {
 		statements = append(statements, p.Down...)
 	}
+	for _, t := range rb.takeDown {
+		statements = append(statements, "DROP TRIGGER IF EXISTS "+qs(t.Name))
+	}
 	for _, rt := range kept {
 		statements = append(statements, sqliteCreateTableSQL(withTempRefs(rt.after, temp), temp[rt.name]))
 	}
@@ -401,6 +404,9 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 		for _, t := range rb.triggers[rt.name] {
 			statements = append(statements, t.Definition)
 		}
+	}
+	for _, t := range rb.bringBack {
+		statements = append(statements, t.Definition)
 	}
 	// A trigger the plan adds with backfill, or replaces with a
 	// when-change backfill, enqueues for the rows the copy kept, once

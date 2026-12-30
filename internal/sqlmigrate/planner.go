@@ -264,6 +264,7 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 		}
 		rb.triggers[name] = d.phaseTriggers(phase, name)
 	}
+	d.takeDownBorrowed(phase, changes, out)
 
 	// Collect dependent raw SQL pieces to take down before each rebuild.
 	var uniqueRebuilds []*tableRebuild
@@ -425,8 +426,12 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 
 // rebuildOf returns the rebuild that makes c, or nil: c changes a table a
 // rebuild copies, or drops one, and is not a rename of a table or of a
-// column.
+// column; or it changes a trigger on a borrowed table that the rebuild takes
+// down (takeDownBorrowed).
 func (d *differ) rebuildOf(c *change, rebuilds map[string]*tableRebuild) *tableRebuild {
+	if c.rebuild != nil {
+		return c.rebuild
+	}
 	rb := rebuilds[c.table]
 	if rb == nil || c.op == opRenameTable || c.op == opRenameColumn {
 		return nil

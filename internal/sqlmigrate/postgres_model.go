@@ -237,6 +237,16 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		if key := levels[c.Table]; key != "" {
 			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
 		}
+		if c.Published {
+			// A child that comes to inherit from a borrowed table another
+			// child inherits from already changes the function alone (#1325).
+			children := make([]string, len(c.Children))
+			for i, child := range c.Children {
+				children[i] = child.QuotedTable + "." + child.ParentColumn
+			}
+			trigger.When = strings.TrimSpace(trigger.When + " " + strings.Join(children, " "))
+			trigger.BackfillOnWhenChange = trigger.Backfill
+		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
 

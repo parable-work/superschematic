@@ -237,3 +237,130 @@ func bpAudienceOf(dialect sqlmigrate.Dialect, table string) string {
 	}
 	return `SELECT COALESCE(array_to_string(effective_audience, ','), 'null') FROM ` + table + ` ORDER BY id`
 }
+
+// bpOwn are the lines of a catalog that name nothing of the published
+// service: the compiled service's own objects.
+func bpOwn(lines []string) []string {
+	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		return strings.Contains(line, "record") || strings.Contains(line, "_published_")
+	})
+}
+
+// TestBesideLaterPublishes: a second publish of the same documents plans
+// nothing; one that drops the relation drops the published foreign key and
+// triggers, and one that points it at another table moves them; neither
+// touches an object of the compiled service.
+func TestBesideLaterPublishes(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		beside := bpBeside(compiled.model, pages...)
+		inherits := bpRecord(`, "audience": {"owner": "owner", "inheritFrom": "page"}`, bpRelation("page", "Page", ""))
+		first := bpPlan(t, dialect, nil, beside, inherits)
+		again := bpPlan(t, dialect, first.model, beside, inherits)
+		assert.Contains(t, string(again.Plan), `"steps":[]`)
+
+		for name, second := range map[string]string{
+			"without the relation":        bpRecord(`, "audience": {"owner": "owner"}`),
+			"without the audience's path": bpRecord(`, "audience": {"owner": "owner"}`, bpRelation("page", "Page", "")),
+			"with another target":         bpRecord(`, "audience": {"owner": "owner"}`, bpRelation("space", "Space", "")),
+			"with no audience":            bpRecord("", bpRelation("page", "Space", "")),
+		} {
+			t.Run(name, func(t *testing.T) {
+				next := bpPlan(t, dialect, first.model, beside, second)
+				fresh := bpPlan(t, dialect, nil, beside, second)
+				back := bpPlan(t, dialect, next.model, beside, inherits)
+				seed := bpExec(
+					`INSERT INTO page (id, title, owner, audience) VALUES ('`+bpTop+`', 'top', '`+bpAnn+`', 'private')`,
+					`INSERT INTO record (id, owner, audience) VALUES ('`+bpRec1+`', '`+bpBob+`', 'private')`,
+				)
+				var before, between, after, last, clean []string
+				bpRun(t, dialect,
+					bpApply("compiled", compiled.Plan),
+					bpInto(&before, bpCatalog(dialect)),
+					bpApply("first", first.Plan),
+					seed,
+					bpInto(&between, bpCatalog(dialect)),
+					bpApply("next", next.Plan),
+					bpInto(&after, bpCatalog(dialect)),
+					bpQuery(`SELECT CAST(count(*) AS TEXT) FROM record`, "1"),
+					bpExec(`UPDATE page SET audience = 'everyone' WHERE id = '`+bpTop+`'`),
+					bpApply("back", back.Plan),
+					bpInto(&last, bpCatalog(dialect)),
+				)
+				bpRun(t, dialect, bpApply("compiled", compiled.Plan), bpApply("fresh", fresh.Plan), bpInto(&clean, bpCatalog(dialect)))
+				assert.Equal(t, before, bpOwn(between))
+				assert.Equal(t, before, bpOwn(after))
+				assert.Equal(t, before, bpOwn(last))
+				names := func(lines []string) []string {
+					var out []string
+					for _, line := range lines {
+						if strings.HasPrefix(line, "trigger ") || strings.HasPrefix(line, "function ") {
+							out = append(out, line)
+						}
+					}
+					return out
+				}
+				assert.Equal(t, names(clean), names(after), "the triggers are those of a first publish of the second documents")
+				assert.Equal(t, names(between), names(last))
+			})
+		}
+	})
+}
+
+// TestBesideRetarget: rows that come to inherit from a borrowed table are
+// resolved by the publish that makes them, whether the table had a
+// published trigger or gets one, and a deploy of the compiled service that
+// copies another of its tables on SQLite leaves the published trigger be.
+func TestBesideRetarget(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		beside := bpBeside(compiled.model, pages...)
+		docs := func(record, memo string) string {
+			member := func(from string) string { return `, "audience": {"owner": "owner", "inheritFrom": "` + from + `"}` }
+			fields := []string{bpRelation("page", "Page", ""), bpRelation("draft", "Page", "")}
+			doc := bpRecord(member(record), fields...)
+			table := bpRecord(member(memo), fields...)
+			table = table[strings.Index(table, `"Record": `)+len(`"Record": `) : len(table)-2]
+			table = strings.Replace(table, `"name": "Record"`, `"name": "Memo"`, 1)
+			return doc[:len(doc)-2] + `, "Memo": ` + table + `}}`
+		}
+		none := strings.ReplaceAll(docs("page", "page"), `, "inheritFrom": "page"`, "")
+		plain := bpPlan(t, dialect, nil, beside, none)
+		one := bpPlan(t, dialect, plain.model, beside, strings.Replace(docs("page", "page"), `, "inheritFrom": "page"`, "", 1))
+		both := bpPlan(t, dialect, one.model, beside, docs("page", "page"))
+		moved := bpPlan(t, dialect, both.model, beside, docs("draft", "page"))
+		later := strings.Replace(pages[0], `{"name": "path", "typeRef": {"name": "string"}, "required": true}`, `{"name": "path", "typeRef": {"name": "number"}, "required": true}`, 1)
+		require.NotEqual(t, pages[0], later)
+		deploy := bpPlan(t, dialect, compiled.model, nil, later, pages[1])
+
+		insert := func(table, id string) string {
+			return `INSERT INTO ` + table + ` (id, owner, audience, page_id, draft_id) VALUES ('` + id + `', '` + bpBob + `', 'private', '` + bpTop + `', '` + bpMid + `')`
+		}
+		bpRun(t, dialect,
+			bpApply("compiled", compiled.Plan),
+			bpExec(
+				`INSERT INTO page (id, title, owner, audience) VALUES ('`+bpTop+`', 'top', '`+bpAnn+`', 'private')`,
+				`INSERT INTO page (id, title, owner, audience) VALUES ('`+bpMid+`', 'mid', '`+bpTop+`', 'private')`,
+			),
+			bpApply("plain", plain.Plan),
+			bpExec(insert("record", bpRec1), insert("memo", bpRec2)),
+			bpQuery(bpAudienceOf(dialect, "record"), bpBob),
+			bpApply("one", one.Plan),
+			bpApply("both", both.Plan),
+			bpExec(`UPDATE record SET audience = 'inherit'`, `UPDATE memo SET audience = 'inherit'`),
+			bpQuery(bpAudienceOf(dialect, "record"), bpAnn),
+			bpQuery(bpAudienceOf(dialect, "memo"), bpAnn),
+			bpApply("moved", moved.Plan),
+			bpQuery(bpAudienceOf(dialect, "record"), bpTop),
+			bpQuery(bpAudienceOf(dialect, "memo"), bpAnn),
+			bpExec(`UPDATE page SET owner = '`+bpLow+`' WHERE id = '`+bpMid+`'`),
+			bpQuery(bpAudienceOf(dialect, "record"), bpLow),
+			bpApply("deploy", deploy.Plan),
+			bpExec(`UPDATE page SET owner = '`+bpBob+`'`),
+			bpQuery(bpAudienceOf(dialect, "record"), bpBob),
+			bpQuery(bpAudienceOf(dialect, "memo"), bpBob),
+		)
+	})
+}
