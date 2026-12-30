@@ -108,8 +108,8 @@ use serde_json::{Map, Value};
 
 pub use host::{settle_formulas_with, Host, ReadFilter, TenantScope, WAKE_HORIZON_MS};
 pub use layout::{
-    Changes, Column, Convert, Deadlines, Events, Fence, Layout, Live, Operation, OwnedField,
-    Permissions, SharedTable, SubTable, Table, Use,
+    Borrowed, BorrowedTable, Changes, Column, Convert, Deadlines, Events, Fence, Layout, Live,
+    Operation, OwnedField, Permissions, SharedTable, SubTable, Table, Use,
 };
 pub use superschematic_rules::formulas::{FormulaError, FormulaRunner};
 pub use superschematic_rules::{

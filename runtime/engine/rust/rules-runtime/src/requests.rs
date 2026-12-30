@@ -480,6 +480,11 @@ impl Runtime {
         // are not those it declared.
         let step = store.unit(|store| {
             store.refresh()?;
+            let types = store.types();
+            let backlinks = matches!(request, FeatureRequest::Backlinks { .. });
+            for (type_name, _) in request.asks() {
+                types.asked(type_name, backlinks)?;
+            }
             let done = match request {
                 FeatureRequest::Search(search) => answer(store.search(search, &asking)?),
                 FeatureRequest::References(row) => answer(store.references_of(row, &asking)?),

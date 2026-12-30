@@ -138,11 +138,15 @@ fn text(given: &Map<String, Value>, name: &str) -> Option<String> {
 
 impl Audience {
     /// Reads a type's `audience` against its fields, pushing each issue it
-    /// finds; `None` for a type that declares none.
+    /// finds; `None` for a type that declares none. Of a type another
+    /// service defines (`borrowed`, #1325), whose document may lack a
+    /// field, the owner and the parent it does not hold are left out: a
+    /// read compares the resolved columns alone.
     pub fn read(
         given: Option<&Value>,
         path: &str,
         fields: &[Field],
+        borrowed: bool,
         issues: &mut Vec<SchemaIssue>,
     ) -> Option<Audience> {
         let given = given.filter(|given| !given.is_null())?;
@@ -166,6 +170,7 @@ impl Audience {
             {
                 field.name.clone()
             }
+            _ if borrowed => String::new(),
             _ => {
                 issues.push(SchemaIssue::new(
                     format!("{path}/owner"),
@@ -184,7 +189,7 @@ impl Audience {
                         target: relation.target.clone(),
                     })
                 });
-                if found.is_none() {
+                if found.is_none() && !borrowed {
                     issues.push(SchemaIssue::new(
                         format!("{path}/inheritFrom"),
                         format!("{name} is no to-one relation of the type"),

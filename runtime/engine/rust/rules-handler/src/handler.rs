@@ -595,7 +595,12 @@ impl<'a> Reads<'a> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Live {
     pub models: BTreeMap<String, Model>,
+    /// The version of each type the store serves.
     pub versions: BTreeMap<String, i64>,
+    /// The types of `models` another service defines, each with that
+    /// service (#1325): what the served types' relations and references
+    /// reach, and no type a request is of.
+    pub borrowed: BTreeMap<String, String>,
     pub specs: BTreeMap<String, TypeSpec>,
     pub hearing: BTreeSet<String>,
     /// The types whose deleted rows the store keeps (#1360): those with
@@ -618,9 +623,19 @@ impl Live {
     /// A type's version, for what reads no row for a caller: a describe, a
     /// publish, and the background's own runs.
     pub fn published(&self, type_name: &str) -> Result<&Model, Refusal> {
+        if let Some(service) = self.borrowed.get(type_name) {
+            return Err(not_published(type_name, service));
+        }
         self.models
             .get(type_name)
             .ok_or_else(|| Refusal::not_found(format!("type {type_name} has no published version")))
+    }
+
+    /// The models of the types the store serves, by name.
+    pub fn served(&self) -> impl Iterator<Item = (&String, &Model)> {
+        self.models
+            .iter()
+            .filter(|(name, _)| !self.borrowed.contains_key(*name))
     }
 
     /// The refusal of a request about rows while a live type declares an
@@ -708,6 +723,14 @@ impl Live {
         }
         out
     }
+}
+
+/// The refusal of a request of a type another service of the database
+/// defines (#1325).
+pub fn not_published(type_name: &str, service: &str) -> Refusal {
+    Refusal::not_found(format!(
+        "type {type_name} is {service}'s, and is not published here"
+    ))
 }
 
 /// Whether a key a relation's member holds names a row's id: a UUID by its
@@ -1177,6 +1200,20 @@ impl<'a> Handler<'a> {
         };
         let mut live = Live::default();
         for version in versions {
+            if let Some(service) = &version.borrowed {
+                let model = document::read_borrowed(&version.document, self.declarations).map_err(
+                    |refusal| {
+                        Refusal::internal(format!(
+                            "{service}'s {} does not read: {}",
+                            version.type_name, refusal.message
+                        ))
+                    },
+                )?;
+                live.borrowed
+                    .insert(version.type_name.clone(), service.clone());
+                live.models.insert(version.type_name.clone(), model);
+                continue;
+            }
             // A store that holds no row to an audience reads the version as
             // it reads its rows, and says so (Live::held).
             let stripped = match self.reading {
@@ -1205,10 +1242,9 @@ impl<'a> Handler<'a> {
         live.resolve(self.core);
         if self.reading == Reading::Queries {
             live.keeps = live
-                .models
-                .values()
-                .filter(|model| model.field(bridge::DELETE_STAMPS[0]).is_some())
-                .map(|model| model.name.clone())
+                .served()
+                .filter(|(_, model)| model.field(bridge::DELETE_STAMPS[0]).is_some())
+                .map(|(name, _)| name.clone())
                 .collect();
         }
         Ok(Some(live))

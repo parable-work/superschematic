@@ -409,6 +409,11 @@ pub struct Version {
     pub type_name: String,
     pub version: i64,
     pub document: Value,
+    /// The service that defines the type, when it is another than the one
+    /// the store publishes (#1325): the types' relations and references
+    /// reach its rows, and no request is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borrowed: Option<String>,
 }
 
 /// A type's version defined and not published yet.
@@ -659,6 +664,34 @@ pub enum StoreWrite {
     /// Spends a message of the change queue a change command ran, by the
     /// number the queue gave it. Moved when the queue holds none of it.
     Dequeue { seq: i64 },
+}
+
+impl StoreWrite {
+    /// The type the write is of; `None` for one a queue's number names.
+    pub fn type_name(&self) -> Option<&str> {
+        match self {
+            StoreWrite::PutDraft { type_name, .. }
+            | StoreWrite::PutVersion { type_name, .. }
+            | StoreWrite::Insert { type_name, .. }
+            | StoreWrite::Update { type_name, .. }
+            | StoreWrite::Rewrite { type_name, .. }
+            | StoreWrite::Delete { type_name, .. }
+            | StoreWrite::Restore { type_name, .. }
+            | StoreWrite::Purge { type_name, .. }
+            | StoreWrite::Gone { type_name, .. }
+            | StoreWrite::SubRow { type_name, .. }
+            | StoreWrite::SharedRow { type_name, .. }
+            | StoreWrite::DropUse { type_name, .. }
+            | StoreWrite::Arm { type_name, .. }
+            | StoreWrite::Clear { type_name, .. }
+            | StoreWrite::ClearUse { type_name, .. }
+            | StoreWrite::Spend { type_name, .. }
+            | StoreWrite::Release { type_name, .. }
+            | StoreWrite::Event { type_name, .. }
+            | StoreWrite::Change { type_name, .. } => Some(type_name),
+            StoreWrite::Dequeue { .. } => None,
+        }
+    }
 }
 
 /// The writes a store applies as one unit, in order, all of them or none,

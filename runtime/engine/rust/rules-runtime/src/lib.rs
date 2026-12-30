@@ -65,6 +65,7 @@
 
 mod attachments;
 mod background;
+mod beside;
 mod conn;
 mod db;
 mod features;
@@ -1265,7 +1266,8 @@ impl Runtime {
             Some(formulas) => record::Sources::Checked(&**formulas),
             None => record::Sources::Refused,
         };
-        record::serve(&record, &core, &declarations, sources)?;
+        let beside = store.beside(record.layout.borrowed.as_ref())?;
+        record::serve(&record, &core, &declarations, sources, beside)?;
         // The messages of a queued audience are of the tables as they are,
         // and a plan may rename a table or drop its queue, so they run
         // first.
@@ -1525,6 +1527,9 @@ pub fn tools() -> Vec<Value> {
 
 #[cfg(test)]
 mod audience_tests;
+
+#[cfg(test)]
+mod beside_tests;
 
 #[cfg(test)]
 mod walk_tests;

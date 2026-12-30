@@ -361,8 +361,8 @@ impl Handler<'_> {
         };
         let namespace = context.namespace();
         let types: Vec<Value> = live
-            .models
-            .keys()
+            .served()
+            .map(|(name, _)| name)
             .filter(|name| self.may(context, Action::Read, name, None))
             .map(|name| {
                 json!({
@@ -435,9 +435,8 @@ impl Handler<'_> {
         ];
         // A batch is offered to a caller who may write a row of some type.
         if live
-            .models
-            .keys()
-            .any(|name| self.may(context, Action::Write, name, None))
+            .served()
+            .any(|(name, _)| self.may(context, Action::Write, name, None))
         {
             tools.push(tool(
                 policy,
@@ -472,7 +471,7 @@ impl Handler<'_> {
             ));
         }
         let id = json!({"type": "string", "description": "The row's key"});
-        for (name, model) in &live.models {
+        for (name, model) in live.served() {
             let snake = snake_case(name);
             let call = |kind: &str| json!({"kind": kind, "type": name});
             if self.may(context, Action::Write, name, None) {

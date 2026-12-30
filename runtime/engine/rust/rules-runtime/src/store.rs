@@ -211,7 +211,11 @@ impl RuntimeStore {
     }
 
     pub(crate) fn live_types(&self) -> Vec<String> {
-        self.types.types.keys().cloned().collect()
+        let types = self.types.types.iter();
+        types
+            .filter(|(_, served)| served.borrowed.is_none())
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// The record of the database's last publish, read in the caller's
@@ -398,13 +402,21 @@ impl RuntimeStore {
             && !at.is_empty()
             && versions.is_none_or(|versions| versions == self.types.versions)
             && state.published == self.types.published
+            && self.beside_stands()?
         {
             return Ok(());
         }
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        let mut types = record::serve(&record, &self.core, &self.declarations, self.sources())?;
+        let beside = self.beside(record.layout.borrowed.as_ref())?;
+        let mut types = record::serve(
+            &record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+            beside,
+        )?;
         types.published = state.published;
         self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -526,11 +538,13 @@ impl RuntimeStore {
     /// Serves the types of a record from now, as a publish that recorded it
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
+        let beside = self.beside(record.layout.borrowed.as_ref())?;
         self.types = Arc::new(record::serve(
             record,
             &self.core,
             &self.declarations,
             self.sources(),
+            beside,
         )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
@@ -1034,6 +1048,7 @@ impl RuntimeStore {
                 type_name: type_name.clone(),
                 version: served.version,
                 document: served.document.clone(),
+                borrowed: served.borrowed.clone(),
             })
             .collect()
     }
@@ -2314,6 +2329,7 @@ impl Store for RuntimeStore {
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
         let types = self.types.clone();
+        crate::beside::hold_writes(&types, unit)?;
         self.stamp = None;
         self.db.batch("SAVEPOINT runtime_unit")?;
         for write in &unit.writes {

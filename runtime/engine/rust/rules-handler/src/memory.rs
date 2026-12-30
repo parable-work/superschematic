@@ -205,6 +205,7 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
                 return Err(Stop::Moved);
             }
             versions.push(Version {
+                borrowed: None,
                 type_name: type_name.clone(),
                 version: *version,
                 document: document.clone(),

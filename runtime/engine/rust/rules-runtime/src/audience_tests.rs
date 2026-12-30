@@ -128,6 +128,7 @@ fn page(runtime: &Runtime, audience: Option<Value>) -> record::Served {
         &runtime.core,
         &runtime.declarations,
         record::Sources::Published,
+        None,
     )
     .expect("the page is served");
     types.types.remove("Page").expect("the page")
