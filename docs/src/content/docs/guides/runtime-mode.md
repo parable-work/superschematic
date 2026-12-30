@@ -1010,15 +1010,20 @@ roles need something of each other's tables:
 |------|-------|
 | the compiled server's | `SELECT` and `UPDATE` on a published table that inherits an audience from its own; `SELECT` and `DELETE` on the references that point at it, and `INSERT` on their `cleared` queue |
 | the runtime server's | `SELECT` on the compiled tables it points at, and on `superschematic_schema_state` |
-| the one a publish migrates with | to own the compiled tables it points at, or hold `REFERENCES` and `TRIGGER` on them |
+| the one a publish migrates with | to own the compiled tables it points at, or hold `SELECT`, `REFERENCES` and `TRIGGER` on them |
 | the one a deploy migrates with | `SELECT` on `superschematic_runtime` |
 
 Without the last one the runner cannot see what is published. It logs that
-and applies the deploy unchecked, so grant it.
+and applies the deploy unchecked, so grant it. Without one of the compiled
+server's, its write fails and changes nothing.
 
-A migration job gives the roles it names their privileges on every table
-its own role owns, and takes them from every other. Where both services'
-jobs migrate with one role, name both servers in both.
+It is simplest to migrate both services with one role, which then owns
+every table. A migration job gives the roles it names their privileges on
+every table its own role owns, and takes them from every other, so name
+both servers in both jobs. With a role each, the one that did not make the
+runner's `superschematic_schema_state` and `superschematic_migrations` needs
+`SELECT`, `INSERT` and `UPDATE` on the first, and `SELECT`, `INSERT`,
+`UPDATE` and `DELETE` on the second.
 
 ### Tables that do not point at each other
 
