@@ -2237,6 +2237,19 @@ deletes the old ones, or fails on a database whose deletion protection is
 on and on a bucket that holds objects. Where one environment is deployed
 and one is not, set it on the one that is not; one of the two is enough.
 
+**On gke** the same commands warn of two environments in one project. Their
+service accounts, Cloud SQL instances, buckets, memory stores and networks
+have the same names, and gke has no `resourceNames`, so give each
+environment a project of its own. Do it before the first deploy: an
+environment that is already deployed makes its resources anew in another
+project, with empty databases. A second warning is of workloads with one name
+in one namespace of one cluster: give each environment a `namespace` of its
+own. An account an environment names in `existingGsaEmail` and an instance it
+names in `existingInstance` are not its own to make, so two environments may
+share them without a warning. A value `stack secrets set` stores in Secret
+Manager is one for every environment of the stack in the project, and no
+warning says so.
+
 ### Scale a worker with its queue
 
 A Cloud Run worker pool runs the count of instances it is given, and
