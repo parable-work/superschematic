@@ -35,8 +35,9 @@ use crate::state::{self, PLAN_PHASE_EXPANDED};
 /// tables.
 const RECORD_TABLE: &str = "superschematic_runtime";
 
-/// The table every service with `@searchable` types has, by that name: it
-/// comes from no type that could take another.
+/// The table of a service's `@searchable` types, which comes from no type
+/// that could take another name. Types published beside a compiled service's
+/// documents have `published_search_index` instead.
 const SEARCH_INDEX: &str = "search_index";
 
 /// The SQL type of each column of each table a model holds.
@@ -332,10 +333,10 @@ fn names_of(canonical: &str) -> Result<BTreeMap<String, Taken>, Error> {
     Ok(names)
 }
 
-/// Refuses a plan whose model holds a name that `model`, the one recorded
-/// for the service `other`, holds. `place` says how that service is in the
-/// file.
-fn check_names(plan: &Plan, other: &str, model: &str, place: &str) -> Result<(), Error> {
+/// Refuses a plan whose model holds a name that another service's recorded
+/// model holds. `publish` says that the plan is the publish of the two, else
+/// the other service is published.
+fn check_names(plan: &Plan, other: &str, model: &str, publish: bool) -> Result<(), Error> {
     let theirs = names_of(model).map_err(|err| err.within(&format!("service {other}")))?;
     // A table that clashes takes its indexes with it, so an index is named
     // only when nothing else is.
@@ -368,10 +369,20 @@ fn check_names(plan: &Plan, other: &str, model: &str, place: &str) -> Result<(),
         ways.push("give one of the two types another name".to_string());
     }
     if search {
+        let (published, compiled) = if publish {
+            (plan.service.as_str(), other)
+        } else {
+            (other, plan.service.as_str())
+        };
         ways.push(format!(
-            "keep @searchable to one of the two services, since each with it has a table {SEARCH_INDEX}"
+            "publish {published}'s types without @searchable, then again with {compiled}'s documents beside them, which gives their search index a table of its own"
         ));
     }
+    let place = if publish {
+        "whose tables are in this database"
+    } else {
+        "which is published in this database"
+    };
     Err(refuse!(
         "plan {} of service {} cannot run beside service {other}, {place}: {}; {}",
         plan.hash,
@@ -395,7 +406,7 @@ pub(crate) fn check(
             check_compiled(conn, plan, borrows)?;
         }
         for (other, model) in state::recorded_models(conn, &plan.service)? {
-            check_names(plan, &other, &model, "whose tables are in this database")?;
+            check_names(plan, &other, &model, true)?;
         }
     }
     check_published(conn, plan, finished, publish.is_none())
@@ -469,7 +480,7 @@ fn check_published(
     }
     for (other, model) in state::recorded_models(conn, &plan.service)? {
         if records.iter().any(|(published, _)| *published == other) {
-            check_names(plan, &other, &model, "which is published in this database")?;
+            check_names(plan, &other, &model, false)?;
         }
     }
     Ok(())

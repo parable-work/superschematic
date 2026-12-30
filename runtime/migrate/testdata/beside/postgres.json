@@ -385,6 +385,41 @@
       "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has no table page, which Record.page and Record.references need; publish records-db's types without Record.page and Record.references, then deploy pages-db"
     },
     {
+      "name": "the table given to tenants",
+      "tables": {
+        "page": {
+          "id": "UUID",
+          "space_id": "UUID",
+          "title": "TEXT",
+          "effective_agents": "TEXT",
+          "effective_audience": "UUID[]",
+          "tenant_id": "UUID"
+        },
+        "page_file": {
+          "id": "UUID",
+          "page_id": "UUID",
+          "name": "TEXT"
+        },
+        "space": {
+          "id": "UUID",
+          "name": "TEXT"
+        }
+      },
+      "tenants": [
+        "page"
+      ],
+      "steps": [
+        {
+          "phase": "expand",
+          "subject": "table/page/column/tenant_id",
+          "statements": [
+            "ALTER TABLE \"page\" ADD COLUMN \"tenant_id\" UUID"
+          ]
+        }
+      ],
+      "refusal": "plan {plan} would break service records-db, which is published beside service pages-db: its model has table page @tenantScoped, which Record.page and Record.references need, and a caller of a published type names no tenant; publish records-db's types without Record.page and Record.references, then deploy pages-db"
+    },
+    {
       "name": "a table of a published name",
       "tables": {
         "page": {
@@ -527,7 +562,7 @@
           ]
         }
       ],
-      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table search_index has the name of records-db's table search_index; keep @searchable to one of the two services, since each with it has a table search_index"
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table search_index has the name of records-db's table search_index; publish records-db's types without @searchable, then again with pages-db's documents beside them, which gives their search index a table of its own"
     },
     {
       "name": "two tables of published names",
@@ -576,7 +611,7 @@
           ]
         }
       ],
-      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table record has the name of records-db's table record; its table search_index has the name of records-db's table search_index; give one of the two types another name, and keep @searchable to one of the two services, since each with it has a table search_index"
+      "refusal": "plan {plan} of service pages-db cannot run beside service records-db, which is published in this database: its table record has the name of records-db's table record; its table search_index has the name of records-db's table search_index; give one of the two types another name, and publish records-db's types without @searchable, then again with pages-db's documents beside them, which gives their search index a table of its own"
     },
     {
       "name": "an index of a published name",

@@ -29,6 +29,8 @@ type btHolds struct {
 	// Indexes are the names of each table's indexes.
 	Indexes map[string][]string `json:"indexes"`
 	Views   []string            `json:"views"`
+	// Tenants are the tables that are @tenantScoped, on Postgres.
+	Tenants []string `json:"tenants"`
 }
 
 // btRecord is the published service's record in a case: of a publish that
@@ -120,10 +122,11 @@ func (v *btVectors) modelOf(t *testing.T, service string, holds btHolds) *migrat
 		Name    string   `json:"name"`
 		Columns []column `json:"columns"`
 		Indexes []named  `json:"indexes,omitempty"`
+		RLS     bool     `json:"rls,omitempty"`
 	}
 	list := []table{}
 	for _, name := range slices.Sorted(maps.Keys(holds.Tables)) {
-		entry := table{Name: name}
+		entry := table{Name: name, RLS: slices.Contains(holds.Tenants, name)}
 		for _, c := range slices.Sorted(maps.Keys(holds.Tables[name])) {
 			entry.Columns = append(entry.Columns, column{c, holds.Tables[name][c]})
 		}

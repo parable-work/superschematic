@@ -535,9 +535,10 @@ the publish borrows or not:
 
 Names compare as the database compares them, so SQLite's without regard to
 case. The refusal names the plan's table and the other service's, and the
-way out: give one of the two types another name. Every service with
-`@searchable` types has a table `search_index`, so only one of the two may
-have them. Two builds in one database, with no record of either, are not
+way out: give one of the two types another name. The search index of types
+published beside a compiled service's documents is `published_search_index`,
+so both may have one; types published without them have `search_index`, and
+the refusal says to publish them again beside the documents. Two builds in one database, with no record of either, are not
 compared, since they may share a table on purpose. Nor is a build whose
 service has the record itself: it took the database over from the runtime
 environment.

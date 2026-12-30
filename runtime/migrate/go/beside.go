@@ -96,12 +96,19 @@ func (b *broken) add(by []string, format string, args ...any) {
 	}
 }
 
-// modelTables returns the SQL type of each column of each table a model
-// holds.
-func modelTables(canonical []byte) (map[string]map[string]string, error) {
+// heldTable is a table as a model holds it: the SQL type of each column, and
+// whether its rows are tenants' (@tenantScoped, a Postgres model's rls).
+type heldTable struct {
+	columns map[string]string
+	tenants bool
+}
+
+// modelTables returns the tables a model holds.
+func modelTables(canonical []byte) (map[string]heldTable, error) {
 	var m struct {
 		Tables []struct {
 			Name    string `json:"name"`
+			RLS     bool   `json:"rls"`
 			Columns []struct {
 				Name string `json:"name"`
 				Type string `json:"type"`
@@ -111,26 +118,33 @@ func modelTables(canonical []byte) (map[string]map[string]string, error) {
 	if err := json.Unmarshal(canonical, &m); err != nil {
 		return nil, fmt.Errorf("read the model's tables: %w", err)
 	}
-	tables := map[string]map[string]string{}
+	tables := map[string]heldTable{}
 	for _, t := range m.Tables {
 		columns := map[string]string{}
 		for _, c := range t.Columns {
 			columns[c.Name] = c.Type
 		}
-		tables[t.Name] = columns
+		tables[t.Name] = heldTable{columns: columns, tenants: t.RLS}
 	}
 	return tables, nil
 }
 
 // against adds to found what a model that holds tables, which the reasons
-// call holder, no longer has of b's pinned columns.
-func (b *borrowed) against(tables map[string]map[string]string, holder string, dialect Dialect, found *broken) {
+// call holder, no longer has of b's pinned columns, and each pinned table it
+// gives to tenants: a caller of a published type names none, so no publish
+// points at such a table. On SQLite that builds the table again, which
+// dropped finds.
+func (b *borrowed) against(tables map[string]heldTable, holder string, dialect Dialect, found *broken) {
 	for _, name := range b.pinned() {
 		t := b.Tables[name]
-		columns, ok := tables[name]
+		held, ok := tables[name]
 		if !ok {
 			found.add(t.By, "%s has no table %s, which %s", holder, name, needed(t.By))
 			continue
+		}
+		columns := held.columns
+		if held.tenants {
+			found.add(t.By, "%s has table %s @tenantScoped, which %s, and a caller of a published type names no tenant", holder, name, needed(t.By))
 		}
 		for _, column := range slices.Sorted(slices.Values(t.Pinned)) {
 			typ, ok := columns[column]
@@ -184,7 +198,7 @@ func droppedTable(statement string) string {
 // reference it are no part of the plan: the drop deletes its rows first,
 // which runs the ON DELETE actions of the published rows, and takes the
 // published triggers on the table with it.
-func (b *borrowed) dropped(plan *Plan, tables map[string]map[string]string, finished map[int]bool, published string, found *broken) {
+func (b *borrowed) dropped(plan *Plan, tables map[string]heldTable, finished map[int]bool, published string, found *broken) {
 	for _, name := range b.pinned() {
 		if _, ok := tables[name]; !ok {
 			continue
@@ -247,8 +261,9 @@ func accessTo(ctx context.Context, conn Conn, dialect Dialect, name string) (tab
 	return access, nil
 }
 
-// searchIndex is the table every service with @searchable types has, by
-// that name: it comes from no type that could take another.
+// searchIndex is the table of a service's @searchable types, which comes
+// from no type that could take another name. Types published beside a
+// compiled service's documents have published_search_index instead.
 const searchIndex = "search_index"
 
 // takenName is a name of the namespace a dialect's tables, views and
@@ -312,9 +327,9 @@ func asciiLower(s string) string {
 }
 
 // checkNames refuses a plan whose model holds a name that another service's
-// recorded model holds. where says of that service how it is in the
-// database.
-func checkNames(plan *Plan, other recordedModel, where string) error {
+// recorded model holds. publish says that the plan is the publish of the
+// two, else the other service is published.
+func checkNames(plan *Plan, other recordedModel, publish bool) error {
 	ours, err := namesOf(plan.model.Canonical, plan.Dialect)
 	if err != nil {
 		return err
@@ -355,7 +370,15 @@ func checkNames(plan *Plan, other recordedModel, where string) error {
 		ways = append(ways, "give one of the two types another name")
 	}
 	if search {
-		ways = append(ways, "keep @searchable to one of the two services, since each with it has a table "+searchIndex)
+		published, compiled := other.service, plan.Service
+		if publish {
+			published, compiled = compiled, published
+		}
+		ways = append(ways, fmt.Sprintf("publish %s's types without @searchable, then again with %s's documents beside them, which gives their search index a table of its own", published, compiled))
+	}
+	where := "which is published in this database"
+	if publish {
+		where = "whose tables are in this database"
 	}
 	return refusef("plan %s of service %s cannot run beside service %s, %s: %s; %s",
 		plan.Hash, plan.Service, other.service, where, strings.Join(clashes, "; "), strings.Join(ways, ", and "))
@@ -437,7 +460,7 @@ func (r *Runner) checkPublished(ctx context.Context, conn Conn, plan *Plan, fini
 		if !slices.ContainsFunc(records, func(p published) bool { return p.service == other.service }) {
 			continue
 		}
-		if err := checkNames(plan, other, "which is published in this database"); err != nil {
+		if err := checkNames(plan, other, false); err != nil {
 			return err
 		}
 	}
@@ -506,7 +529,7 @@ func (r *Runner) checkBeside(ctx context.Context, conn Conn, sql dialectSQL, pla
 			return err
 		}
 		for _, other := range models {
-			if err := checkNames(plan, other, "whose tables are in this database"); err != nil {
+			if err := checkNames(plan, other, true); err != nil {
 				return err
 			}
 		}
