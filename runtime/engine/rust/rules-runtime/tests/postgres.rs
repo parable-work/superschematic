@@ -211,6 +211,16 @@ scenario!(
     common::audience::a_queue_passes_an_audience_down
 );
 scenario!(
+    guests_and_links_read_what_is_theirs,
+    "share_reads",
+    common::share::guests_and_links_read_what_is_theirs
+);
+scenario!(
+    guests_and_links_write_what_is_theirs,
+    "share_writes",
+    common::share::guests_and_links_write_what_is_theirs
+);
+scenario!(
     a_search_answers_as_a_compiled_server_does,
     "search_parity",
     common::search::answers_as_a_compiled_server

@@ -638,11 +638,10 @@ impl Live {
     }
 
     /// Who a caller is to the audiences of the live types (D156): `None`
-    /// when none declares one, and for the background `system` caller.
+    /// when none declares one, but for a share link, which has no row of a
+    /// type without (#1360), and for the background `system` caller.
     pub fn reader(&self, caller: &Caller) -> Option<Reader> {
-        self.models
-            .values()
-            .any(|model| model.audience.is_some())
+        (audience::is_link(caller) || self.models.values().any(|model| model.audience.is_some()))
             .then(|| Reader::of(caller))
             .flatten()
     }
@@ -881,6 +880,17 @@ impl<'a> Handler<'a> {
         data: &Map<String, Value>,
         mode: Mode,
     ) -> (Map<String, Value>, Vec<ValidationIssue>) {
+        let (stored, mut issues) = self.own_fields(model, data, mode);
+        issues.extend(audience::members_issues(model, &stored));
+        (stored, issues)
+    }
+
+    fn own_fields(
+        &self,
+        model: &Model,
+        data: &Map<String, Value>,
+        mode: Mode,
+    ) -> (Map<String, Value>, Vec<ValidationIssue>) {
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         if let Some(jit) = &self.jit {
             return jit.own_fields(model, data, mode);
@@ -889,6 +899,21 @@ impl<'a> Handler<'a> {
     }
 
     fn validate_patched_fields(
+        &self,
+        model: &Model,
+        before: &Map<String, Value>,
+        patch: &Map<String, Value>,
+    ) -> Result<validate::Patched, Vec<ValidationIssue>> {
+        let patched = self.patched(model, before, patch)?;
+        let issues = audience::members_issues(model, &patched.patch);
+        if issues.is_empty() {
+            Ok(patched)
+        } else {
+            Err(issues)
+        }
+    }
+
+    fn patched(
         &self,
         model: &Model,
         before: &Map<String, Value>,
@@ -2295,7 +2320,14 @@ impl<'a> Handler<'a> {
         } = &action
         {
             let needs = self.operation_needs(model, use_id, operation);
-            if expected_version.is_some() || (needs.is_some() && reader.is_some()) {
+            // What only a level to edit allows, no share link does (#1360).
+            if needs
+                .as_ref()
+                .is_some_and(|needs| audience::edits(model, needs))
+            {
+                audience::refuse_link(&context.caller, type_name, "change a row")?;
+            }
+            if expected_version.is_some() || audience::holds(model, reader.as_ref()) {
                 let Some(row) = reads.row(type_name, key) else {
                     return Ok(take(reads).wait());
                 };
@@ -2421,6 +2453,9 @@ impl<'a> Handler<'a> {
         self.ask_behavior(namespace, &context.caller, asked, behavior, operation)?;
         live.held()?;
         let reader = live.reader(&context.caller);
+        if writes == Some(true) {
+            audience::refuse_link(&context.caller, behavior, "write across the namespace")?;
+        }
         // A write across the namespace names no row a caller was held to.
         if writes == Some(true) && reader.is_some() {
             if let Some(model) = live.models.values().find(|model| {
@@ -2552,7 +2587,7 @@ impl<'a> Handler<'a> {
         let model = live.model(type_name)?;
         let action = self.signal_action(model, behavior, id, name, data, context)?;
         let reader = live.reader(&context.caller);
-        if model.audience.is_some() && reader.is_some() {
+        if audience::holds(model, reader.as_ref()) {
             let Some(row) = reads.row(type_name, id) else {
                 return Ok(take(reads).wait());
             };
@@ -2895,7 +2930,7 @@ impl<'a> Handler<'a> {
             let Some(model) = live
                 .models
                 .get(type_name)
-                .filter(|model| model.audience.is_some() && reader.is_some())
+                .filter(|model| audience::holds(model, reader))
             else {
                 continue;
             };

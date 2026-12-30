@@ -263,9 +263,11 @@ fn kept(served: &Served, alias: &str) -> Option<String> {
 
 /// The condition of the rows a reader may read, under an alias, as a
 /// compiled repository writes it (`audienceConditions`): the resolved
-/// audience is no value, for everyone, or lists one of the reader's ids,
-/// and an agent run's row lets an agent in. `None` for a read held to no
-/// one and for a table with no audience.
+/// audience is no value, where that is the reader's to read
+/// ([`Reader::open`]), or lists one of the reader's ids, and an agent run's
+/// row lets an agent in. A reader no part admits is held to no row, never
+/// to no condition. `None` for a read held to no one and for a table whose
+/// rows no audience holds the reader to.
 pub(crate) fn admits(
     statement: &mut Statement,
     served: &Served,
@@ -279,15 +281,25 @@ pub(crate) fn admits(
 /// handler's `audience::reach` holds one row: every list the need compares
 /// admits the reader, and a need to write is no agent run's on a row that
 /// only lets one read (#1360).
-fn admits_to(
+pub(crate) fn admits_to(
     statement: &mut Statement,
     served: &Served,
     alias: &str,
     reader: Option<&Reader>,
     need: &Need,
 ) -> Result<Option<String>, Refusal> {
-    let (Some(audience), Some(reader)) = (&served.model.audience, reader) else {
+    let Some(reader) = reader.filter(|_| audience::holds(&served.model, reader)) else {
         return Ok(None);
+    };
+    // A share link with nobody signed in has no row of a table no link
+    // opens (#1360).
+    let Some(audience) = served
+        .model
+        .audience
+        .as_ref()
+        .filter(|audience| !reader.shut_out(audience.opens()))
+    else {
+        return Ok(Some(FALSE.to_owned()));
     };
     let column = |name: &str| {
         served
@@ -302,24 +314,28 @@ fn admits_to(
                 ))
             })
     };
+    let opens = audience.opens();
     let ids: Vec<String> = reader
-        .ids
-        .iter()
-        .map(|id| statement.bind(&Kind::Uuid, Value::String(id.clone())))
+        .ids_on(opens)
+        .into_iter()
+        .map(|id| statement.bind(&Kind::Uuid, Value::String(id)))
         .collect();
     let ids = ids.join(", ");
     let mut conditions = Vec::new();
     for list in audience.lists(need) {
+        let open = reader.open(opens, list == audience::EFFECTIVE_AUDIENCE);
         let list = column(&list)?;
-        conditions.push(if ids.is_empty() {
-            format!("{list} IS NULL")
-        } else {
-            match statement.dialect {
-                Dialect::Postgres => format!("({list} IS NULL OR {list} && ARRAY[{ids}])"),
-                Dialect::Sqlite => format!(
-                    "({list} IS NULL OR EXISTS (SELECT 1 FROM json_each({list}) AS named WHERE named.value IN ({ids})))"
-                ),
-            }
+        let named = match statement.dialect {
+            Dialect::Postgres => format!("{list} && ARRAY[{ids}]"),
+            Dialect::Sqlite => format!(
+                "EXISTS (SELECT 1 FROM json_each({list}) AS named WHERE named.value IN ({ids}))"
+            ),
+        };
+        conditions.push(match (ids.is_empty(), open) {
+            (true, true) => format!("{list} IS NULL"),
+            (true, false) => FALSE.to_owned(),
+            (false, true) => format!("({list} IS NULL OR {named})"),
+            (false, false) => named,
         });
     }
     if reader.agent {

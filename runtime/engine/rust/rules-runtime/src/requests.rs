@@ -14,7 +14,6 @@ use superschematic_http_runtime::orm::search_tables::{
 };
 use superschematic_rules::{Caller, Refusal};
 use superschematic_rules_handler::access::{is_valid_namespace, Action, Question};
-use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::http::{
     decode_segment, problem, query_pairs, refusal_problem, required_body, HttpRequest,
     HttpResponse, JSON,
@@ -475,11 +474,8 @@ impl Runtime {
         let Some(store) = self.store_for_mut(&ns, false)? else {
             return Err(Refusal::not_found(format!("nothing is published in {ns}")));
         };
-        let asking = Asking {
-            caller,
-            reader: Reader::of(caller),
-            may_read: &|name| allows(Action::Read, name),
-        };
+        let may_read = |name: &str| allows(Action::Read, name);
+        let asking = Asking::new(caller, &may_read);
         // The inner refusal is one whose work stays: an upload's whose bytes
         // are not those it declared.
         let step = store.unit(|store| {

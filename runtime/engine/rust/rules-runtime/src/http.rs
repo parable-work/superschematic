@@ -14,7 +14,6 @@ use superschematic_rules::{Caller, Refusal};
 use superschematic_rules_handler::access::{
     is_valid_namespace, Action as AccessAction, Question, ACT_FOR_PERMISSION,
 };
-use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::events::EventsQuery;
 use superschematic_rules_handler::http::{
     caller_with_acting_for, decode_segment, problem, refusal_problem, respond, route, unauthorized,
@@ -514,16 +513,13 @@ impl Runtime {
             return Ok(Vec::new());
         };
         store.refresh()?;
-        let asking = Asking {
-            caller,
-            reader: Reader::of(caller),
-            may_read: &|name| {
-                policy.allows(
-                    &Question::new(caller, AccessAction::Read, name).in_namespace(ns.clone()),
-                    core.matcher(),
-                )
-            },
+        let may_read = |name: &str| {
+            policy.allows(
+                &Question::new(caller, AccessAction::Read, name).in_namespace(ns.clone()),
+                core.matcher(),
+            )
         };
+        let asking = Asking::new(caller, &may_read);
         store.events_for(cursor, Some(&asking))
     }
 

@@ -150,6 +150,22 @@ fn a_publish_resolves_the_audience_of_every_row() {
 }
 
 #[test]
+fn guests_and_links_read_what_is_theirs() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::share::guests_and_links_read_what_is_theirs(&opener(file("share-reads")), &binaries);
+}
+
+#[test]
+fn guests_and_links_write_what_is_theirs() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::share::guests_and_links_write_what_is_theirs(&opener(file("share-writes")), &binaries);
+}
+
+#[test]
 fn an_audience_a_queue_passes_down_is_resolved_in_the_background() {
     let Some(binaries) = binaries() else {
         return skipped();

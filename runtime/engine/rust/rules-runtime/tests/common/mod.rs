@@ -19,6 +19,7 @@ pub mod moves;
 pub mod parity;
 pub mod rowfeatures;
 pub mod search;
+pub mod share;
 pub mod trees;
 
 use std::path::PathBuf;

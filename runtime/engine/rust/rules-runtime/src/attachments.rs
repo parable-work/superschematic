@@ -339,11 +339,7 @@ impl RuntimeStore {
         let object = message.text(OBJECT_KEY)?;
         let system = system_caller();
         let freed = self.unit(|store| {
-            let asking = Asking {
-                caller: &system,
-                reader: None,
-                may_read: &|_| true,
-            };
+            let asking = Asking::new(&system, &|_| true);
             // Files a publish has since dropped name no object, and leave
             // it to who dropped them, as a build's migration does.
             if store.types().features.attachments.is_none() {

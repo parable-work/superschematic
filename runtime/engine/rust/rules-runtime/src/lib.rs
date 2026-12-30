@@ -1524,6 +1524,9 @@ pub fn tools() -> Vec<Value> {
 }
 
 #[cfg(test)]
+mod audience_tests;
+
+#[cfg(test)]
 mod walk_tests;
 
 #[cfg(test)]
