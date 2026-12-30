@@ -26,11 +26,11 @@ use crate::diff;
 use crate::model::{self, Block, Body, Doc, Inline, MarkKey, Marks, Piece};
 use crate::vocab::{self, Holds, Spec, ATOM};
 
-const TYPE: &str = "type";
-const TEXT: &str = "text";
+pub(crate) const TYPE: &str = "type";
+pub(crate) const TEXT: &str = "text";
 const GONE: &str = "gone";
-const ATTR: &str = "a:";
-const ATOM_MARK: &str = "atom";
+pub(crate) const ATTR: &str = "a:";
+pub(crate) const ATOM_MARK: &str = "atom";
 
 /// How deep in the tree a block is still shown inside its parent. A valid
 /// document is half as deep; below it a hostile tree's blocks show one after

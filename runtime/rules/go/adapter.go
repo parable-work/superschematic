@@ -596,7 +596,7 @@ func wakeQueues(host Host, changes *ChangeSet, now int64) {
 
 // collaborativeMerges are the operations of a Collaborative that merge into
 // the row's draft and then commit it.
-var collaborativeMerges = map[string]bool{"applyUpdate": true, "editDocument": true, "annotate": true, "removeAnnotation": true}
+var collaborativeMerges = map[string]bool{"applyUpdate": true, "editDocument": true, "annotate": true, "removeAnnotation": true, "repointLinks": true}
 
 // deferCommitReason is the parameter by which a host tells such an operation
 // to keep its merge in the draft, for the reason it gives. No caller may

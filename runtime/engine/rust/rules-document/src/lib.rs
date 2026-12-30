@@ -8,6 +8,7 @@
 //! - [`adopt`]: which blocks of a document without ids are the draft's.
 //! - [`edit`]: the edits an operation makes by a block, a heading or words.
 //! - [`markdown`]: its text form, read and written.
+//! - [`repoint`]: a row it names that became another.
 
 pub mod adopt;
 pub mod check;
@@ -16,6 +17,7 @@ mod diff;
 pub mod edit;
 pub mod markdown;
 pub mod model;
+pub mod repoint;
 pub mod tree;
 pub mod vocab;
 

@@ -944,7 +944,7 @@
               "additionalProperties": false,
               "properties": {
                 "after": {
-                  "description": "Id of the block that insert or move puts its blocks after.",
+                  "description": "Id of the block that insert or move puts its blocks after; of a row for rows, of a column for columns.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -956,12 +956,12 @@
                   ]
                 },
                 "before": {
-                  "description": "Id of the block that insert or move puts its blocks before.",
+                  "description": "Id of the block that insert or move puts its blocks before; of a row for rows, of a column for columns.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "delete": {
-                  "description": "Deletes the block of this id.",
+                  "description": "Deletes the block of this id. A row or a column goes with its cells, and the last one with its table; a cell is emptied and stays.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -971,20 +971,20 @@
                   "type": "string"
                 },
                 "insert": {
-                  "description": "Adds this content at the place that before, after, into or at names."
+                  "description": "Adds this content at the place that before, after, into or at names. Rows go beside a row or into a table, and columns beside a column, given as a table."
                 },
                 "into": {
-                  "description": "Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list.",
+                  "description": "Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list, or a table, which takes rows.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "move": {
-                  "description": "Moves the block of this id to the place that before, after, into or at names.",
+                  "description": "Moves the block of this id to the place that before, after, into or at names: a row beside a row or into a table of as many columns, a column beside another of its table.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "replace": {
-                  "description": "Puts the content of with in the place of the block of this id.",
+                  "description": "Puts the content of with in the place of the block of this id. A row's place takes rows and a column's takes columns, given as a table; a cell's takes text.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -1365,12 +1365,104 @@
       },
       "writes": true,
       "level": "comment"
+    },
+    {
+      "name": "repointLinks",
+      "description": "Makes the row's documents name one row of a table where they name another: its links, mentions and the attributes of a project's blocks. A merge of the two (mergeInto) does it for each row whose documents named the one merged away. Only keys change, in the draft and in the row's committed documents alike, so edits that wait to commit go on waiting. It counts against no editor's rate.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "Key of the row that is no more. A UUID is found in both of its forms, and the new key is written in the form the old one had.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "into": {
+            "description": "Key of the row to name in its place.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "table": {
+            "description": "The table the row that is no more was of, by its type's name: what a link, a mention or an attribute of a project's block names.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "from",
+          "into"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "description": "False when no document named the row, and nothing was written.",
+            "type": "boolean"
+          },
+          "committed": {
+            "description": "True when the row holds all that the draft does.",
+            "type": "boolean"
+          },
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "True when the draft holds edits the row does not have: those that waited before, and the new key when the row's write was refused.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Sequence number of the draft with the new key.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "committedSeq",
+          "committed",
+          "pending",
+          "pendingReasons",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "level": "edit"
     }
   ],
   "signals": [
     {
       "name": "draftUpdate",
-      "description": "Delivered to open streams on the row after an update of its draft commits, whoever made it (applyUpdate, editDocument, annotate, a write of the row's own collaborative fields), carrying the sequence number, author, inline update (when small), and pending validation state.",
+      "description": "Delivered to open streams on the row after an update of its draft commits, whoever made it (applyUpdate, editDocument, annotate, repointLinks, a write of the row's own collaborative fields), carrying the sequence number, author, inline update (when small), and pending validation state.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
