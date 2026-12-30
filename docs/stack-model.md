@@ -4755,9 +4755,17 @@ edge hands to both sides, needs both sides in one graph. So:
   Kubernetes one is bound to through Workload Identity, whose
   `roles/iam.workloadIdentityUser` holds the permission an ID token needs
   (`iam.serviceAccounts.getOpenIdToken`). It is an account of the
-  workload's own, whose id is `<stack>-<workload>` cut to 24 characters,
-  or the one its `existingGsaEmail` adopts, and workloads that adopt one
-  account are one caller to the callee. The target's NetworkPolicies
+  workload's own, or the one its `existingGsaEmail` adopts, and workloads
+  that adopt one account are one caller to the callee. An account of the
+  workload's own has the id `<stack>-<workload>`, up to 24 of the 30
+  characters Google allows. A longer name is shortened to 24 (D97): a
+  prefix of it, a hyphen and seven hex digits of the SHA-256 of the whole.
+  In a member of a parameterized environment the parameter's name and
+  value follow, and a shortened name gives up the characters `-<parameter>`
+  takes, so six are left for the value. A name of 24 or fewer stays whole
+  as long as a value has one character left, and is shortened alike when
+  it has none; parameters whose names leave too little to shorten are
+  refused (`unrealizable`). The target's NetworkPolicies
   govern ingress alone, so the pod reaches the metadata server and the
   callee, until its settings list `egressRules`. Those must then admit
   DNS, the callee, and the metadata server: 169.254.169.252/32 on port
