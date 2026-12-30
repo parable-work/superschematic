@@ -1502,6 +1502,15 @@ the three.
 
 ### Webhook subscriptions and deliveries
 
+This is how an MCP client subscribes. A system that speaks no MCP registers a
+URL over REST, with `@mcpEvents("subscriptions", { endpoints: true })` and a
+`@webhookEndpointOperations` set ([Webhooks](/superschematic/guides/webhooks/),
+#821). Its endpoint is a row of the same table, so what follows holds for both.
+An endpoint differs in five ways: it does not expire; `events/unsubscribe` does
+not end it, and answers `unsubscribed: false`; its secret may be changed, with
+both secrets signing for a while; a test delivery that fails does not count
+toward disabling it; and once disabled it is kept, for its owner to enable.
+
 `events/subscribe` records the subscriber in `callerSubject` as JSON: the
 caller, the principal's subject and kind, and its permissions.
 `events/unsubscribe` matches the caller; in Rust it still matches a row that

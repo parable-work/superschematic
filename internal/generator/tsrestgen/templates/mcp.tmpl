@@ -139,6 +139,38 @@ export function mcpEventDeliverer(
 ): McpWebhookDeliverer {
   return mcpWebhookDeliverer({ ...options, db, deliveries: {{ .MCPEventDeliveriesConst }}, subscriptionTable: mcpEventSubscriptions, policy: options.policy ?? loadWebhookPolicy() });
 }
+{{- if .HasWebhookEndpointService }}
+
+/**
+ * What the @webhookEndpointOperations routes run through (#821,
+ * RouterOptions.webhookEndpoints), over db, {{ .Deps.Database }}'s connection: an
+ * endpoint is a row of mcpEventSubscriptions that a caller registered over
+ * REST, its secret sealed with options.fieldKeys, and its log the messages
+ * of {{ .Deps.MCPEvents.Deliveries }}. A caller registers for an event whose
+ * mcpEventRequirements its principal meets, by options.permissionMatcher,
+ * the implementation's, and a URL the webhook target policy takes:
+ * options.webhookPolicy, or the MCP_WEBHOOK_ALLOW_* settings'
+ * (loadWebhookPolicy).
+ */
+export function webhookEndpointService(
+  db: McpStoreDatabase,
+  options: Pick<WebhookEndpointsOptions, 'fieldKeys' | 'webhookPolicy' | 'permissionMatcher' | 'authorizeEvent' | 'now'>,
+): WebhookEndpoints {
+  const permitted = mcpEventAuthorizer(mcpEventRequirements, options.permissionMatcher);
+  return new WebhookEndpoints(db, {
+    ...options,
+    definitions: mcpEvents,
+    log: mcpEventLog,
+    subscriptionTable: mcpEventSubscriptions,
+    deliveries: {{ .MCPEventDeliveriesConst }},
+{{- if .WebhookEndpointManagePermission }}
+    managePermission: {{ tsString .WebhookEndpointManagePermission }},
+{{- end }}
+    webhookPolicy: options.webhookPolicy ?? loadWebhookPolicy(),
+    authorizeEvent: (caller, def, who) => permitted(caller, def, who) && (options.authorizeEvent?.(caller, def, who) ?? true),
+  });
+}
+{{- end }}
 
 /**
  * The principal a webhook subscriber is now, which narrows what it

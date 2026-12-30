@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ActingFor, GrantReach, Principal, PrincipalKind } from './auth.js';
+import type { RequestContext } from './operation.js';
 import { refuseMembersPrincipal } from './share.js';
 
 /*
@@ -113,6 +114,16 @@ export function currentCaller(): string | undefined {
 /** The caller of the operation being run as the reads hold it (D156), or undefined outside any operation. */
 export function currentAccess(): AccessCaller | undefined {
   return callers.getStore();
+}
+
+/**
+ * Who is calling, as one text: the principal's subject and the calling
+ * service's deployable the gate established, as JSON, null for each it did
+ * not. A confirmation is bound to it (D93), and a webhook subscription's
+ * subscriber holds it (#1106, #821).
+ */
+export function callerKeyOf(ctx: Pick<RequestContext, 'principal' | 'serviceCaller'>): string {
+  return JSON.stringify([ctx.principal?.subject ?? null, ctx.serviceCaller?.deployable ?? null]);
 }
 
 /**

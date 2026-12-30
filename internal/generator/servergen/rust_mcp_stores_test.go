@@ -49,6 +49,26 @@ func TestRustMcpOptionsWireTheDurableStores(t *testing.T) {
 	}
 }
 
+// TestRustRouterOptionsWireTheWebhookEndpoints: a server passes its router
+// what Wired built for the API's webhook endpoints (#821), on lines rustfmt
+// leaves, and an API that serves none passes nothing of them.
+func TestRustRouterOptionsWireTheWebhookEndpoints(t *testing.T) {
+	long := "a_service_with_a_name_of_many_words_that_goes_on"
+	for wired, want := range map[string]string{
+		"api_wired":     "        webhook_endpoints: Some(api_wired.webhook_endpoints()),\n",
+		long + "_wired": "        webhook_endpoints: Some(\n            " + long + "_wired.webhook_endpoints(),\n        ),\n",
+	} {
+		api := &RustAPI{RouterOptions: "options", Alias: "api", Wiring: &RustWiring{Wired: wired, WebhookEndpoints: true}}
+		if got := api.RouterOptionsLet(); !strings.Contains(got, want) {
+			t.Errorf("RouterOptionsLet lacks %s:\n%s", want, got)
+		}
+	}
+	api := &RustAPI{RouterOptions: "options", Alias: "api", Wiring: &RustWiring{Wired: "api_wired", McpEvents: true}}
+	if got := api.RouterOptionsLet(); strings.Contains(got, "webhook_endpoints") {
+		t.Errorf("an API with no webhook endpoints passes a service of them:\n%s", got)
+	}
+}
+
 // TestRustServerNarrowsMcpTasksByIdentity: a server whose API keeps MCP
 // tasks and signs its users in with the identity runtime narrows each
 // task to the roles its user holds in the identity store now (#1106), and

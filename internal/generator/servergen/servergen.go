@@ -700,6 +700,11 @@ type API struct {
 	// database.
 	Erasure bool
 
+	// WebhookEndpoints is true when the API serves
+	// @webhookEndpointOperations (#821), which run through the service the
+	// API package builds from what its MCP endpoint's event store has.
+	WebhookEndpoints bool
+
 	// CORS is true when a site of the stack calls the API, whose server
 	// then answers CORS for the origins its CORS field lists, with
 	// CORSMethods, the methods of its operations, sorted (D55).
@@ -1282,6 +1287,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].Triage = o.HasTriageEndpoints()
 				apis[i].Moderation = o.HasModerationService()
 				apis[i].Erasure = o.HasErasureService()
+				apis[i].WebhookEndpoints = o.HasWebhookEndpoints()
 				apis[i].Importers = o.HasImporters()
 				apis[i].Attachments = o.RowFeatureBucket() != ""
 				// A provider that calls the app with its key runs as itself on
@@ -1520,6 +1526,9 @@ func Plan(in Input) (*Server, error) {
 		// A job, worker, deriver or app does not mount the API's generated router.
 		api.ClientVersions = o.HasEnvConfig() && o.EnvConfig.ClientVersions && !s.Background() && s.App == nil
 		planMCP(api, o, s)
+		if api.WebhookEndpoints && api.MCPEvents == nil {
+			return nil, fmt.Errorf("stack %s: server %s serves %s, whose webhook endpoints are kept in the MCP event tables of its database (#821), and it opens no connection to it", in.Stack, in.Server, o.SchemaName)
+		}
 		if api.MCPEvents != nil {
 			if api.Database.SQLite {
 				// The SQLite file's commit hook wakes events/stream.

@@ -132,6 +132,10 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 			events.Subscriptions, events.SubscriptionType, events.SubscriptionColumns = sqlutil.TableName(sub), sub.Name, renamedColumns(sub)
 			events.SubscriptionTenant = tenantColumn(sub)
 			events.FieldKeys = output.Deps.FieldKeys
+			events.Endpoints = sub.KeepsWebhookEndpoints()
+			if set := r.Schema.WebhookEndpointSet(); set != nil {
+				events.Registers, events.ManagePermission = true, set.WebhookEndpointOperations.ManagePermission
+			}
 		}
 		if deliveries := schema.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
 			events.Deliveries, events.DeliveryQueue, events.DeliveryColumns = sqlutil.QueueTableName(deliveries), deliveries.Name, renamedColumns(deliveries)

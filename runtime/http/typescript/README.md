@@ -224,7 +224,14 @@ Its entry points:
   `McpConfirmations` (`src/mcpconfirm.ts`) signs and redeems both under
   `confirmationKey`. `src/mcp-parity.test.ts` replays the engine's MCP
   corpus through the transport, and `src/mcpconfirm.test.ts` holds the
-  confirmations.
+  confirmations. `WebhookEndpoints` (`src/webhook-endpoints.ts`) runs the
+  operations of an API's `@webhookEndpointOperations` set (#821), which a
+  router mounts with `webhookEndpointOperation`: another system's URL for an
+  event is a row of the event store's subscriptions, sent what a publish
+  fans out by `mcpWebhookDeliverer`. The routes run in a Worker over D1
+  (`test/workerd/fixtures/d1-webhook-endpoints`), and the deliverer in a
+  container. `src/webhook-endpoints-parity.test.ts` holds both to the Go and
+  Rust runtimes (`runtime/http/testdata/webhook_endpoints_parity.json`).
 - `@superschematic/http-runtime/vfs`, a read-only virtual filesystem and
   in-memory POSIX bash session (`createVfsSession`, `projectMcpOps`,
   `createApiCommand`, `createVfsDataFs`, `inferDataBindings`, `ReadOnlyFs`,

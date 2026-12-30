@@ -8000,6 +8000,10 @@
     "MCPEventsDef": {
       "additionalProperties": false,
       "properties": {
+        "endpoints": {
+          "default": false,
+          "type": "boolean"
+        },
         "part": {
           "enum": [
             "log",
@@ -8722,6 +8726,9 @@
         },
         "userSessions": {
           "$ref": "#/$defs/UserSessionsConfig"
+        },
+        "webhookEndpointOperations": {
+          "$ref": "#/$defs/WebhookEndpointOperationsConfig"
         }
       },
       "required": [
@@ -8828,6 +8835,9 @@
         },
         "userSessions": {
           "$ref": "#/$defs/UserSessionsConfig"
+        },
+        "webhookEndpointOperations": {
+          "$ref": "#/$defs/WebhookEndpointOperationsConfig"
         }
       },
       "required": [
@@ -11654,6 +11664,22 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "WebhookEndpointOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "managePermission": {
+          "default": "",
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
       "type": "object"
     },
     "Worker": {

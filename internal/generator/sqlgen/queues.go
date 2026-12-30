@@ -33,7 +33,8 @@ func QueueTableName(td *ir.TypeDef) string {
 
 // convertQueueToTable builds the table of the queue typeDef declares.
 func convertQueueToTable(typeDef *ir.TypeDef, schema *ir.Schema, deps map[string]*ir.Schema, scalarMapping map[string]string, compositeDefaults map[string]*ir.CompositeDefaultDef, policy sqlutil.DDLPolicy) (Table, error) {
-	message, err := convertTypeToTable(typeDef, schema, deps, scalarMapping, compositeDefaults, policy)
+	messageDef, logIndexes := splitQueueIndexes(typeDef)
+	message, err := convertTypeToTable(messageDef, schema, deps, scalarMapping, compositeDefaults, policy)
 	if err != nil {
 		return Table{}, err
 	}
@@ -108,6 +109,13 @@ func convertQueueToTable(typeDef *ir.TypeDef, schema *ir.Schema, deps map[string
 		return Table{}, fmt.Errorf("queue %s: %w", typeDef.Name, err)
 	}
 	indexes = append(indexes, keyIndexes...)
+	for _, idx := range logIndexes {
+		added, err := queueLogIndex(name, typeDef, idx)
+		if err != nil {
+			return Table{}, fmt.Errorf("queue %s: %w", typeDef.Name, err)
+		}
+		indexes = append(indexes, added)
+	}
 	if behaviorIndexes {
 		// Each is named for the queue's table, not the message's.
 		for i, idx := range message.Indexes {
@@ -210,6 +218,52 @@ func queueKeyIndexes(table string, td *ir.TypeDef, tenantScoped bool) ([]Index, 
 		if err := add(queueClaimedKeyPurpose, true, state(ir.QueueStateClaimed)); err != nil {
 			return nil, err
 		}
+	}
+	return out, nil
+}
+
+// splitQueueIndexes takes from a queue's class the indexes the loader gave it
+// that a message cannot have alone, since a key of theirs is a column the
+// queue keeps: the deliveries' by endpoint and created_at (#821). The class
+// it returns has the rest, and is td itself when there are none.
+func splitQueueIndexes(td *ir.TypeDef) (*ir.TypeDef, []ir.IndexDef) {
+	if !slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool { return keysQueueColumn(td, idx) }) {
+		return td, nil
+	}
+	message := *td
+	message.Indexes = nil
+	var kept []ir.IndexDef
+	for _, idx := range td.Indexes {
+		if keysQueueColumn(td, idx) {
+			kept = append(kept, idx)
+		} else {
+			message.Indexes = append(message.Indexes, idx)
+		}
+	}
+	return &message, kept
+}
+
+// keysQueueColumn reports whether a key of idx, an index the loader added, is
+// a column the queue keeps and no field of its message.
+func keysQueueColumn(td *ir.TypeDef, idx ir.IndexDef) bool {
+	return idx.Origin != "" && slices.ContainsFunc(idx.Keys, func(key string) bool {
+		return sqlutil.FieldNamed(td, key) == nil && slices.Contains(ir.QueueColumns(), sqlutil.ColumnNameOf(key))
+	})
+}
+
+// queueLogIndex is idx, an index of splitQueueIndexes, on the queue's table.
+// No author can give it another name, so one over PostgreSQL's limit is
+// shortened, as an expansion's index is (sqlutil.GeneratedIndexNameIn).
+func queueLogIndex(table string, td *ir.TypeDef, idx ir.IndexDef) (Index, error) {
+	out := Index{Name: sqlutil.ShortIdentifier("idx_" + table + "_" + idx.Name), Type: "BTREE"}
+	for _, key := range idx.Keys {
+		column := sqlutil.ColumnNameOf(key)
+		if fd := sqlutil.FieldNamed(td, key); fd != nil {
+			column = sqlutil.ColumnName(fd)
+		} else if !slices.Contains(ir.QueueColumns(), column) {
+			return Index{}, fmt.Errorf("index key %q names no field of the message and no column the queue keeps", key)
+		}
+		out.Columns = append(out.Columns, sqlutil.QuoteIdentifier(column))
 	}
 	return out, nil
 }

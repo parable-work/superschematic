@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/runtime/http/go/worker"
 )
 
@@ -31,6 +34,16 @@ import (
 // A delivery whose subscription is gone or expired is dropped. On tables
 // tenancy scopes every statement keeps to the delivery's tenant, which
 // the worker restores from the message it claimed (#1166).
+//
+// The subscriptions may hold webhook endpoints too (EventTables.Endpoints,
+// #821), which another system registers over REST and which stay. Theirs
+// differ in four ways. While a rotated secret's overlap lasts, a delivery is
+// signed with both, the new one first. A delivery that waited when its
+// endpoint was disabled is dead rather than dropped, so its owner can send it
+// again. An endpoint's deaths are the dead deliveries past its lastSeq, since
+// one sent again may be older than what it took since, and a test, whose
+// cursor is 0, is none of them. And an endpoint disabled for them says so, in
+// disabledAt and disabledReason.
 
 // DefaultWebhookTimeout bounds a delivery's POST, connecting included.
 const DefaultWebhookTimeout = 10 * time.Second
@@ -47,6 +60,10 @@ type WebhookDeliveryOptions struct {
 	// OpenSecret opens a subscription's sealed signing secret, the row
 	// whose key, hyphenated, is row.
 	OpenSecret func(row, sealed string) (string, error)
+	// OpenPreviousSecret opens the secret an endpoint's rotation replaced,
+	// which is sealed as its own field, previousSecret (#821). Tables that
+	// hold endpoints need it.
+	OpenPreviousSecret func(row, sealed string) (string, error)
 	// Policy is what a callback URL and the addresses it resolves to are
 	// checked against (LoadWebhookPolicy).
 	Policy WebhookPolicy
@@ -66,6 +83,8 @@ type WebhookDeliveries struct {
 	sqlStore
 	subs, deliveries sqlTable
 	open             func(row, sealed string) (string, error)
+	openPrevious     func(row, sealed string) (string, error)
+	endpoints        bool
 	policy           WebhookPolicy
 	timeout          time.Duration
 	client           *http.Client
@@ -81,6 +100,11 @@ type handledDelivery struct {
 	subscription string
 	tenant       string
 	permanent    string
+	// endpoint reports that the subscription is a webhook endpoint, and seq
+	// is the occurrence's in the log, which says whether the delivery's death
+	// counts toward disabling one (#821).
+	endpoint bool
+	seq      int64
 }
 
 // WebhookDeliveryError is a delivery's failure. A permanent one is not
@@ -104,6 +128,9 @@ func NewWebhookDeliveries(db *sql.DB, opts WebhookDeliveryOptions) (*WebhookDeli
 	if opts.OpenSecret == nil {
 		return nil, fmt.Errorf("mcp: webhook deliveries need the database's field keys, which open their signing secrets")
 	}
+	if opts.Tables.Endpoints && opts.OpenPreviousSecret == nil {
+		return nil, fmt.Errorf("mcp: webhook deliveries to endpoints need the database's field keys, which open a rotated secret too")
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -113,6 +140,8 @@ func NewWebhookDeliveries(db *sql.DB, opts WebhookDeliveryOptions) (*WebhookDeli
 		subs:         opts.Tables.subscriptionTable(),
 		deliveries:   opts.Tables.deliveryTable(),
 		open:         opts.OpenSecret,
+		openPrevious: opts.OpenPreviousSecret,
+		endpoints:    opts.Tables.Endpoints,
 		policy:       opts.Policy,
 		timeout:      opts.Timeout,
 		client:       opts.Client,
@@ -138,7 +167,7 @@ func (d *WebhookDeliveries) Deliver(ctx context.Context, id string) error {
 	if key == "" {
 		return nil
 	}
-	q, s := d.deliveries, d.subs
+	q := d.deliveries
 	tenant, err := d.tenantOf(ctx)
 	if err != nil {
 		return err
@@ -154,42 +183,46 @@ func (d *WebhookDeliveries) Deliver(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	sub := textOf(subscription)
-	d.mu.Lock()
-	d.handled[key] = handledDelivery{subscription: sub, tenant: tenant}
-	d.mu.Unlock()
-	var callback, sealed, expires any
-	inTenant, tenantArgs = s.where(tenant)
-	err = d.within(ctx, s.tenant != "", tenant, func(db querier) error {
-		return d.queryRow(ctx, db, "SELECT "+s.c("callbackUrl")+", "+s.c("secret")+", "+s.c("expiresAt")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?"+inTenant, append([]any{sub}, tenantArgs...)...).Scan(&callback, &sealed, &expires)
-	})
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !timeOf(expires).After(d.clock())) {
-		// Unsubscribed, expired or disabled: nothing to deliver to.
-		return nil
-	}
+	handled := handledDelivery{subscription: textOf(subscription), tenant: tenant, seq: int64Of(cursor)}
+	sub, found, err := d.subscription(ctx, tenant, handled.subscription)
 	if err != nil {
 		return err
+	}
+	handled.endpoint = sub.endpoint
+	d.mu.Lock()
+	d.handled[key] = handled
+	d.mu.Unlock()
+	switch {
+	case !found:
+		// Unsubscribed, or an endpoint that was deleted: nothing to deliver
+		// to.
+		return nil
+	case sub.disabled:
+		return d.permanent(key, 0, "the webhook endpoint is disabled")
+	case !sub.expires.After(d.clock()):
+		// An MCP client's subscription, expired or disabled.
+		return nil
 	}
 	body, err := deliveryBody(payload)
 	if err != nil {
 		return d.permanent(key, 0, fmt.Sprintf("the delivery's payload: %v", err))
 	}
-	if _, err := d.policy.CheckURL(textOf(callback)); err != nil {
-		return d.permanent(key, 0, "the callback URL is refused: "+err.Error())
+	if _, err := d.policy.CheckURL(sub.callback); err != nil {
+		return d.permanent(key, 0, "the callback URL is refused: "+refusalWithoutURL(err))
 	}
-	secret, err := d.open(sub, textOf(sealed))
+	secrets, err := d.secrets(handled.subscription, sub)
 	if err != nil {
-		return fmt.Errorf("mcp: open the webhook's signing secret: %w", err)
+		return err
 	}
-	headers, err := SignStandardWebhook(secret, wireIDOf(eventID), d.clock().Unix(), body)
+	headers, err := SignStandardWebhookAll(secrets, wireIDOf(eventID), d.clock().Unix(), body)
 	if err != nil {
 		return d.permanent(key, 0, fmt.Sprintf("the webhook's signing secret: %v", err))
 	}
 	postCtx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, textOf(callback), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, sub.callback, bytes.NewReader(body))
 	if err != nil {
-		return d.permanent(key, 0, "the callback URL: "+err.Error())
+		return d.permanent(key, 0, "the callback URL: "+withoutURL(err).Error())
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("webhook-id", headers.WebhookID)
@@ -201,18 +234,98 @@ func (d *WebhookDeliveries) Deliver(ctx context.Context, id string) error {
 		if errors.As(err, &refusal) {
 			return d.permanent(key, 0, "the callback's address is refused: "+refusal.Error())
 		}
-		return &WebhookDeliveryError{Message: "the POST to the callback failed: " + err.Error()}
+		return &WebhookDeliveryError{Message: "the POST to the callback failed: " + withoutURL(err).Error()}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 	switch status := resp.StatusCode; {
 	case status >= 200 && status < 300:
-		return d.delivered(ctx, tenant, sub, int64Of(cursor))
+		return d.delivered(ctx, handled)
 	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500:
 		return &WebhookDeliveryError{Status: status, Message: "the callback answered " + strconv.Itoa(status)}
 	default:
 		return d.permanent(key, status, "the callback answered "+strconv.Itoa(status))
 	}
+}
+
+// withoutURL is err without the URL that net/http and net/url put in front
+// of one: a delivery's lastError is shown to an endpoint's manager, who sees
+// only the origin of its URL (#821), and a callback URL often carries a token
+// in its path or its query.
+func withoutURL(err error) error {
+	var of *url.Error
+	if errors.As(err, &of) {
+		return of.Err
+	}
+	return err
+}
+
+// refusalWithoutURL is why the policy refuses a callback URL, without the
+// URL a refusal of one it cannot read quotes.
+func refusalWithoutURL(err error) string {
+	var refusal *WebhookRefusal
+	if errors.As(err, &refusal) && refusal.Reason == WebhookRefusedInvalidURL {
+		return "it is no URL a webhook is sent to"
+	}
+	return err.Error()
+}
+
+// deliveryTarget is the subscription a delivery is sent to. disabled is an
+// endpoint's own; an MCP client's subscription that was disabled is only
+// expired.
+type deliveryTarget struct {
+	callback, sealed   string
+	expires            time.Time
+	endpoint, disabled bool
+	previousSealed     string
+	previousUntil      time.Time
+}
+
+// subscription reads the subscription id of tenant; false when it is gone.
+func (d *WebhookDeliveries) subscription(ctx context.Context, tenant, id string) (deliveryTarget, bool, error) {
+	s := d.subs
+	columns := []string{"callbackUrl", "secret", "expiresAt"}
+	if d.endpoints {
+		columns = append(columns, "endpoint", "disabledAt", "previousSecret", "previousSecretUntil")
+	}
+	names, cells, ptrs := make([]string, len(columns)), make([]any, 7), make([]any, len(columns))
+	for i, column := range columns {
+		names[i], ptrs[i] = s.c(column), &cells[i]
+	}
+	inTenant, tenantArgs := s.where(tenant)
+	err := d.within(ctx, s.tenant != "", tenant, func(db querier) error {
+		return d.queryRow(ctx, db, "SELECT "+strings.Join(names, ", ")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?"+inTenant, append([]any{id}, tenantArgs...)...).Scan(ptrs...)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return deliveryTarget{}, false, nil
+	}
+	if err != nil {
+		return deliveryTarget{}, false, err
+	}
+	target := deliveryTarget{callback: textOf(cells[0]), sealed: textOf(cells[1]), expires: timeOf(cells[2])}
+	if boolOf(cells[3]) {
+		target.endpoint, target.disabled = true, cells[4] != nil
+		target.previousSealed, target.previousUntil = textOf(cells[5]), timeOf(cells[6])
+	}
+	return target, true, nil
+}
+
+// secrets are what a delivery to target, the subscription id, is signed
+// with: its secret and then, while a rotation's overlap lasts, the one it
+// replaced.
+func (d *WebhookDeliveries) secrets(id string, target deliveryTarget) ([]string, error) {
+	secret, err := d.open(id, target.sealed)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: open the webhook's signing secret: %w", err)
+	}
+	if target.previousSealed == "" || !target.previousUntil.After(d.clock()) {
+		return []string{secret}, nil
+	}
+	previous, err := d.openPrevious(id, target.previousSealed)
+	if err != nil {
+		return nil, fmt.Errorf("mcp: open the webhook's previous signing secret: %w", err)
+	}
+	return []string{secret, previous}, nil
 }
 
 // tenantOf is the tenant of ctx when the subscriptions or the deliveries
@@ -248,14 +361,20 @@ func (d *WebhookDeliveries) permanent(key string, status int, message string) er
 	return &WebhookDeliveryError{Permanent: true, Status: status, Message: message}
 }
 
-// delivered records that the subscription took the occurrence at seq: its
-// lastSeq, and its updatedAt, which its dead deliveries count from.
-func (d *WebhookDeliveries) delivered(ctx context.Context, tenant, subscription string, seq int64) error {
+// delivered records that h's subscription took its occurrence: its lastSeq,
+// which never goes back, and an MCP client's updatedAt, which its dead
+// deliveries count from. An endpoint's count from its lastSeq, so its
+// updatedAt stays when it was last changed, and a test, whose cursor is 0,
+// changes nothing of it (#821).
+func (d *WebhookDeliveries) delivered(ctx context.Context, h handledDelivery) error {
 	s := d.subs
-	inTenant, tenantArgs := s.where(tenant)
-	return d.within(ctx, s.tenant != "", tenant, func(db querier) error {
-		_, err := d.exec(ctx, db, "UPDATE "+s.name+" SET "+s.c("lastSeq")+" = CASE WHEN "+s.c("lastSeq")+" < ? THEN ? ELSE "+s.c("lastSeq")+" END, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ?"+inTenant,
-			append([]any{seq, seq, d.at(d.clock()), subscription}, tenantArgs...)...)
+	inTenant, tenantArgs := s.where(h.tenant)
+	set, args := s.c("lastSeq")+" = CASE WHEN "+s.c("lastSeq")+" < ? THEN ? ELSE "+s.c("lastSeq")+" END", []any{h.seq, h.seq}
+	if !h.endpoint {
+		set, args = set+", "+s.c("updatedAt")+" = ?", append(args, d.at(d.clock()))
+	}
+	return d.within(ctx, s.tenant != "", h.tenant, func(db querier) error {
+		_, err := d.exec(ctx, db, "UPDATE "+s.name+" SET "+set+" WHERE "+s.c("id")+" = ?"+inTenant, append(append(args, h.subscription), tenantArgs...)...)
 		return err
 	})
 }
@@ -299,7 +418,11 @@ func (d *WebhookDeliveries) WorkerQueue(q worker.Queue) worker.Queue {
 			}
 		}
 		if dead && h.subscription != "" {
-			if err := d.disableIfRepeated(ctx, h.tenant, h.subscription); err != nil {
+			disable := d.disableIfRepeated
+			if h.endpoint {
+				disable = d.disableEndpointIfRepeated
+			}
+			if err := disable(ctx, h); err != nil {
 				return dead, err
 			}
 		}
@@ -332,11 +455,12 @@ func (d *WebhookDeliveries) deadLetter(ctx context.Context, tenant, id, token, c
 	return nil
 }
 
-// disableIfRepeated expires the subscription when DisableAfter of its
-// deliveries died since it last took one, or since it was made, in
-// tenant, the delivery's.
-func (d *WebhookDeliveries) disableIfRepeated(ctx context.Context, tenant, subscription string) error {
+// disableIfRepeated expires h's subscription, an MCP client's, when
+// DisableAfter of its deliveries died since it last took one, or since it
+// was made, in the delivery's tenant.
+func (d *WebhookDeliveries) disableIfRepeated(ctx context.Context, h handledDelivery) error {
 	q, s := d.deliveries, d.subs
+	tenant, subscription := h.tenant, h.subscription
 	inDeliveries, deliveryArgs := q.where(tenant)
 	inSubscriptions, subscriptionArgs := s.where(tenant)
 	if tenant == "" {
@@ -354,6 +478,44 @@ func (d *WebhookDeliveries) disableIfRepeated(ctx context.Context, tenant, subsc
 		now := d.at(d.clock())
 		if _, err := d.exec(ctx, db, "UPDATE "+s.name+" SET "+s.c("expiresAt")+" = ?, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ? AND "+s.c("expiresAt")+" > ?"+inSubscriptions, append([]any{now, now, subscription, now}, subscriptionArgs...)...); err != nil {
 			return fmt.Errorf("mcp: disable the webhook subscription: %w", err)
+		}
+		return nil
+	})
+}
+
+// disableEndpointIfRepeated disables h's endpoint for its failures when
+// DisableAfter of its deliveries died past its lastSeq, h's among them: a
+// test, whose cursor is 0, and a delivery older than one the endpoint took
+// since, count toward nothing, and an endpoint disabled already keeps when
+// and why (#821).
+func (d *WebhookDeliveries) disableEndpointIfRepeated(ctx context.Context, h handledDelivery) error {
+	q, s := d.deliveries, d.subs
+	inDeliveries, deliveryArgs := q.where(h.tenant)
+	inSubscriptions, subscriptionArgs := s.where(h.tenant)
+	return d.within(ctx, q.tenant != "" || s.tenant != "", h.tenant, func(db querier) error {
+		var last any
+		err := d.queryRow(ctx, db, "SELECT "+s.c("lastSeq")+" FROM "+s.name+" WHERE "+s.c("id")+" = ?"+inSubscriptions, append([]any{h.subscription}, subscriptionArgs...)...).Scan(&last)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("mcp: read the webhook endpoint: %w", err)
+		}
+		if h.seq <= int64Of(last) {
+			return nil
+		}
+		var count any
+		if err := d.queryRow(ctx, db, "SELECT COUNT(*) FROM "+q.name+" WHERE "+q.c("subscriptionId")+" = ? AND "+q.c("state")+" = 'dead' AND CAST("+q.c("cursor")+" AS BIGINT) > ?"+inDeliveries,
+			append([]any{h.subscription, int64Of(last)}, deliveryArgs...)...).Scan(&count); err != nil {
+			return fmt.Errorf("mcp: count the webhook endpoint's dead deliveries: %w", err)
+		}
+		if int64Of(count) < int64(d.disableAfter) {
+			return nil
+		}
+		now := d.at(d.clock())
+		if _, err := d.exec(ctx, db, "UPDATE "+s.name+" SET "+s.c("disabledAt")+" = ?, "+s.c("disabledReason")+" = ?, "+s.c("expiresAt")+" = ?, "+s.c("updatedAt")+" = ? WHERE "+s.c("id")+" = ? AND "+s.c("disabledAt")+" IS NULL"+inSubscriptions,
+			append([]any{now, ir.WebhookEndpointDisabledByFailures, now, now, h.subscription}, subscriptionArgs...)...); err != nil {
+			return fmt.Errorf("mcp: disable the webhook endpoint: %w", err)
 		}
 		return nil
 	})

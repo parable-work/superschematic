@@ -761,6 +761,12 @@ With `outputs.api.mcp` on, the options carry the MCP endpoint's too, as
 the store of its confirmations
 ([A Rust API's endpoint](/superschematic/reference/mcp-tools/#a-rust-apis-endpoint)).
 
+An API with a `@webhookEndpointOperations` set takes the service its routes
+run through as `webhook_endpoints` (#821). A stack's server passes
+`wired.webhook_endpoints()`, which the crate's wiring builds from the MCP
+endpoint's event set. A server of your own passes the same. Without it, each
+of those routes answers 500, and the log names the option.
+
 A registry is meant for one app's operations. It keys each limiter by
 the operation's method, path, namespace, name and rate, so two APIs'
 operations of one name on different routes keep their own budgets; an

@@ -34,9 +34,9 @@ name: ci
 # docs build. The full tier adds the Go tests without -short, the CLI smoke,
 # examples/migrations, the acme job (which also runs examples/deploy-smoke
 # on Dev), examples/linked-pages, examples/support-desk,
-# examples/workspace-sign-in, examples/engine-notes, examples/engine-jobs
-# and every version-graph scenario through the Go,
-# Rust, TypeScript and Python engines. It runs when release.yml calls this
+# examples/webhook-endpoints, examples/workspace-sign-in,
+# examples/engine-notes, examples/engine-jobs and every version-graph
+# scenario through the Go, Rust, TypeScript and Python engines. It runs when release.yml calls this
 # workflow: before every release, on a dry run, and twice a day as the
 # release candidate on main (release-candidate.yml).
 # A step or job that belongs to the full tier carries
@@ -603,6 +603,14 @@ jobs:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
           SUPPORT_DESK_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: examples/support-desk/scripts/check.sh
+
+      # Webhook endpoints (#821): the generated server and its two workers on a
+      # SQLite file, and another system that checks each delivery's signature.
+      - name: examples/webhook-endpoints (generate the server and tell another system)
+        if: inputs.tier == 'full' && matrix.shard == 'rest'
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        run: examples/webhook-endpoints/scripts/check.sh
 
       # Google sign-in over the built-in sessions, with no password route.
       # The tests play Google.

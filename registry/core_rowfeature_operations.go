@@ -51,6 +51,8 @@ func applyRowFeatureOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@rowFeatureOperations contradicts @erasureOperations on the same class: a class takes one of them")
 	case set.ModerationOperations != nil:
 		return fmt.Errorf("@rowFeatureOperations contradicts @moderationOperations on the same class: a class takes one of them")
+	case set.WebhookEndpointOperations != nil:
+		return fmt.Errorf("@rowFeatureOperations contradicts @webhookEndpointOperations on the same class: a class takes one of them")
 	case set.Importer != nil:
 		return fmt.Errorf("@rowFeatureOperations contradicts @importer on the same class: a class takes one of them")
 	}

@@ -1,0 +1,22 @@
+{
+  "name": "@schemas/fixture-webhook-endpoints-api-implementation",
+  "version": "0.0.0",
+  "description": "The implementation of the fixture-webhook-endpoints-api API.",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@schemas/fixture-webhook-endpoints-api-api": "workspace:*",
+    "@schemas/fixture-webhook-endpoints-api-types": "workspace:*",
+    "@schemas/fixture-webhook-endpoints-db-types": "workspace:*",
+    "@superschematic/http-runtime": "*"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.9",
+    "typescript": "7.0.2"
+  }
+}

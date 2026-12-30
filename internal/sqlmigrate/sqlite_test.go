@@ -297,6 +297,8 @@ func TestSQLiteHazardClasses(t *testing.T) {
 		{plan: "rename-column-by-override", op: "renameIndex", phase: Expand, want: []HazardClass{blockingClass}},
 
 		{plan: "add-index", op: "createIndex", phase: Expand, want: []HazardClass{blockingClass}},
+		{plan: "add-webhook-endpoints", op: "addColumn", phase: Expand},
+		{plan: "add-webhook-endpoints", op: "createIndex", phase: Expand, want: []HazardClass{blockingClass}},
 		{plan: "add-unique-index", op: "createIndex", phase: Expand, want: []HazardClass{blockingClass, compat, dataDependent}},
 		{plan: "drop-index", op: "dropIndex", phase: Contract},
 		{plan: "add-unique", op: "addUnique", phase: Expand, want: []HazardClass{blockingClass, compat, dataDependent}},

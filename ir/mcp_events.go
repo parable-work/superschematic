@@ -51,6 +51,13 @@ var MCPEventNamePattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*
 // backing tables (@mcpEvents("<part>")).
 type MCPEventsDef struct {
 	Part string `json:"part" yaml:"part" jsonschema:"enum=log,enum=subscriptions,enum=deliveries"`
+
+	// Endpoints is @mcpEvents("subscriptions", { endpoints: true }) (#821):
+	// the table also keeps the webhook endpoints an API registers over REST
+	// (@webhookEndpointOperations). The loader adds their columns to it, and
+	// an index to the deliveries for an endpoint's log. False on every other
+	// part.
+	Endpoints bool `json:"endpoints,omitempty" yaml:"endpoints,omitempty"`
 }
 
 // DB backing parts for @mcpEvents("<part>").

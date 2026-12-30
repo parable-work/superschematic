@@ -1,0 +1,1769 @@
+{
+  "components": {
+    "schemas": {
+      "CreateTicketInput": {
+        "description": "What a caller sets to open a ticket.",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "CreateWebhookEndpointInput": {
+        "description": "The webhook endpoint to register.",
+        "properties": {
+          "description": {
+            "description": "What the endpoint is for.",
+            "nullable": true,
+            "type": "string"
+          },
+          "event": {
+            "description": "The event it receives: one name of listWebhookEvents.",
+            "type": "string"
+          },
+          "filter": {
+            "description": "Keeps the events whose data holds these values, by the event's filterSchema; every one the caller may see unless given.",
+            "nullable": true
+          },
+          "secret": {
+            "description": "The signing secret, whsec_ and base64, or text of 16 characters or more; one is made unless given.",
+            "nullable": true,
+            "type": "string"
+          },
+          "url": {
+            "description": "Where its deliveries are sent, an https URL that no private address answers.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "url"
+        ],
+        "type": "object"
+      },
+      "ProblemDetails": {
+        "description": "An error response in the Problem Details format (RFC 9457).",
+        "properties": {
+          "code": {
+            "description": "The stable error code, when the problem has one.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "What went wrong with this request.",
+            "type": "string"
+          },
+          "details": {
+            "description": "Structured facts about the refusal, such as the entity or the path it concerns. Only some refusals have it."
+          },
+          "errors": {
+            "description": "The fields or filters that failed validation. Only a validation or filter error has it."
+          },
+          "requestId": {
+            "description": "The ID of the request, when the problem has one.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code.",
+            "example": 400,
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary, usually the text of the HTTP status.",
+            "example": "Bad Request",
+            "type": "string"
+          },
+          "type": {
+            "description": "The problem type. It is `about:blank`: the status and `code` identify the problem.",
+            "example": "about:blank",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "properties": {
+          "requestId": {
+            "description": "Unique identifier for the request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "type": "object"
+      },
+      "RotateWebhookEndpointSecretInput": {
+        "description": "The rotation of a webhook endpoint's signing secret.",
+        "properties": {
+          "overlapSeconds": {
+            "description": "How long the old secret still signs beside the new one, in seconds; 86400 unless given, and 0 for no time.",
+            "format": "int64",
+            "maximum": 604800,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "secret": {
+            "description": "The new secret; one is made unless given.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TicketView": {
+        "description": "A ticket as the API answers it, and as an event sends it.",
+        "properties": {
+          "id": {
+            "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "UpdateTicketInput": {
+        "description": "What a caller may change of a ticket.",
+        "properties": {
+          "status": {
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateWebhookEndpointInput": {
+        "description": "What to change of a webhook endpoint; a member left out stays.",
+        "properties": {
+          "description": {
+            "description": "What the endpoint is for; null for none.",
+            "nullable": true,
+            "type": "string"
+          },
+          "filter": {
+            "description": "The filter; null for every event the owner may see.",
+            "nullable": true
+          },
+          "url": {
+            "description": "Where its deliveries are sent.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WebhookDelivery": {
+        "description": "One event sent, or to be sent, to a webhook endpoint.",
+        "properties": {
+          "attempts": {
+            "description": "How many times it was tried.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "When it was queued.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "endpointId": {
+            "description": "The endpoint it is sent to.",
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "event": {
+            "description": "The event's name; webhook.test for a test.",
+            "type": "string"
+          },
+          "eventId": {
+            "description": "The event's id, an opaque string: the same in the webhook-id header and in the body, each time the event is sent.",
+            "type": "string"
+          },
+          "id": {
+            "description": "The delivery's id.",
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "lastError": {
+            "description": "Why the last try failed.",
+            "nullable": true,
+            "type": "string"
+          },
+          "nextAttemptAt": {
+            "description": "When a waiting one is tried next.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "payload": {
+            "description": "The body it sends. Only getWebhookDelivery answers it, to the endpoint's owner.",
+            "nullable": true
+          },
+          "state": {
+            "$ref": "#/components/schemas/WebhookDeliveryState",
+            "description": "Where it is."
+          },
+          "test": {
+            "description": "Whether testWebhookEndpoint sent it.",
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "description": "When it last changed.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "endpointId",
+          "event",
+          "eventId",
+          "state",
+          "attempts",
+          "test",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "WebhookDeliveryState": {
+        "description": "Where a delivery is: waiting for its next try, being sent, answered by its receiver, or given up.",
+        "enum": [
+          "waiting",
+          "sending",
+          "delivered",
+          "dead"
+        ],
+        "type": "string"
+      },
+      "WebhookEndpoint": {
+        "description": "A URL that receives an event of the API.",
+        "properties": {
+          "createdAt": {
+            "description": "When it was registered.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "description": "What it is for.",
+            "nullable": true,
+            "type": "string"
+          },
+          "disabledAt": {
+            "description": "When it was disabled.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "disabledReason": {
+            "description": "Who or what disabled it: its owner, a manager, or deliveries that failed on every try.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WebhookEndpointDisabledReason"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "string"
+              }
+            ]
+          },
+          "event": {
+            "description": "The event it receives.",
+            "type": "string"
+          },
+          "filter": {
+            "description": "The filter its events pass; absent for none.",
+            "nullable": true
+          },
+          "id": {
+            "description": "The endpoint's id.",
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "mine": {
+            "description": "Whether the caller is its owner.",
+            "type": "boolean"
+          },
+          "owner": {
+            "description": "Who registered it, as \u003ckind\u003e:\u003csubject\u003e: what it receives is what they may read.",
+            "type": "string"
+          },
+          "previousSecretUntil": {
+            "description": "Until when the secret it had before the last rotation still signs its deliveries.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WebhookEndpointStatus",
+            "description": "Whether it receives its events."
+          },
+          "updatedAt": {
+            "description": "When it last changed.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "description": "Where its deliveries are sent; its origin alone for a caller who does not own it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "url",
+          "owner",
+          "mine",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "WebhookEndpointDisabledReason": {
+        "description": "Who or what disabled a webhook endpoint.",
+        "enum": [
+          "owner",
+          "manager",
+          "failures"
+        ],
+        "type": "string"
+      },
+      "WebhookEndpointSecret": {
+        "description": "A webhook endpoint and its signing secret.",
+        "properties": {
+          "endpoint": {
+            "$ref": "#/components/schemas/WebhookEndpoint",
+            "description": "The endpoint."
+          },
+          "secret": {
+            "description": "The secret that signs its deliveries. It is answered once; the database keeps it encrypted, and no other route reads it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "secret"
+        ],
+        "type": "object"
+      },
+      "WebhookEndpointStatus": {
+        "description": "Whether a webhook endpoint receives its events.",
+        "enum": [
+          "active",
+          "disabled"
+        ],
+        "type": "string"
+      },
+      "WebhookEvent": {
+        "description": "An event a webhook endpoint may receive.",
+        "properties": {
+          "description": {
+            "description": "What happened when it is sent.",
+            "nullable": true,
+            "type": "string"
+          },
+          "filterSchema": {
+            "description": "The JSON Schema of the filter an endpoint may give, whose properties are the filter's keys; absent for an event that takes none.",
+            "nullable": true
+          },
+          "name": {
+            "description": "The event's name, which an endpoint is registered for.",
+            "type": "string"
+          },
+          "payloadSchema": {
+            "description": "The JSON Schema of the data each delivery holds."
+          }
+        },
+        "required": [
+          "name",
+          "payloadSchema"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "REST API generated from the fixture-webhook-endpoints-api schema",
+    "title": "Fixture-Webhook-Endpoints-Api API",
+    "version": "__OPENAPI_VERSION__"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/api/tickets": {
+      "post": {
+        "description": "Opens a ticket.",
+        "operationId": "TicketsCreateTicketHandler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTicketInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/TicketView"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create ticket",
+        "tags": [
+          "tickets"
+        ],
+        "x-superschematic-docs": {
+          "capability": "tickets.create-ticket",
+          "description": "Opens a ticket.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Create ticket",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/tickets/{id}": {
+      "patch": {
+        "description": "Changes a ticket.",
+        "operationId": "TicketsUpdateTicketHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTicketInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/TicketView"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Update ticket",
+        "tags": [
+          "tickets"
+        ],
+        "x-superschematic-docs": {
+          "capability": "tickets.update-ticket",
+          "description": "Changes a ticket.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Update ticket",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints": {
+      "get": {
+        "description": "Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them.",
+        "operationId": "WebhooksListWebhookEndpointsHandler",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "The `next` of the previous page; absent for the first page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The most items the page holds: 1 to 200, 50 when absent.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/WebhookEndpoint"
+                          },
+                          "type": "array"
+                        },
+                        "next": {
+                          "description": "The cursor of the next page, to send as cursor; null after the last page.",
+                          "nullable": true,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "next"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Webhook endpoints",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.list",
+          "description": "Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Webhook endpoints",
+          "visibility": "public"
+        }
+      },
+      "post": {
+        "description": "Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again.",
+        "operationId": "WebhooksCreateWebhookEndpointHandler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhookEndpointInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookEndpointSecret"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.create",
+          "description": "Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Create webhook endpoint",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}": {
+      "delete": {
+        "description": "Deletes a webhook endpoint. What was still to be sent to it is not sent.",
+        "operationId": "WebhooksDeleteWebhookEndpointHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "type": "boolean"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Delete webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.delete",
+          "description": "Deletes a webhook endpoint. What was still to be sent to it is not sent.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Delete webhook endpoint",
+          "visibility": "public"
+        }
+      },
+      "get": {
+        "description": "Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.",
+        "operationId": "WebhooksGetWebhookEndpointHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookEndpoint"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.read",
+          "description": "Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Webhook endpoint",
+          "visibility": "public"
+        }
+      },
+      "patch": {
+        "description": "Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.",
+        "operationId": "WebhooksUpdateWebhookEndpointHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWebhookEndpointInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookEndpoint"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Update webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.update",
+          "description": "Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Update webhook endpoint",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/deliveries": {
+      "get": {
+        "description": "Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state.",
+        "operationId": "WebhooksListWebhookDeliveriesHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/WebhookDeliveryState"
+            }
+          },
+          {
+            "description": "The `next` of the previous page; absent for the first page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The most items the page holds: 1 to 200, 50 when absent.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/WebhookDelivery"
+                          },
+                          "type": "array"
+                        },
+                        "next": {
+                          "description": "The cursor of the next page, to send as cursor; null after the last page.",
+                          "nullable": true,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "next"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Webhook deliveries",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.deliveries.list",
+          "description": "Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Webhook deliveries",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/deliveries/{deliveryId}": {
+      "get": {
+        "description": "Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.",
+        "operationId": "WebhooksGetWebhookDeliveryHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          },
+          {
+            "description": "deliveryId parameter",
+            "in": "path",
+            "name": "deliveryId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookDelivery"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Webhook delivery",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.deliveries.read",
+          "description": "Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Webhook delivery",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/deliveries/{deliveryId}/redeliver": {
+      "post": {
+        "description": "Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.",
+        "operationId": "WebhooksRedeliverWebhookDeliveryHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          },
+          {
+            "description": "deliveryId parameter",
+            "in": "path",
+            "name": "deliveryId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookDelivery"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Redeliver",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.deliveries.redeliver",
+          "description": "Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Redeliver",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/disable": {
+      "post": {
+        "description": "Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.",
+        "operationId": "WebhooksDisableWebhookEndpointHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookEndpoint"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Disable webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.disable",
+          "description": "Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Disable webhook endpoint",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/enable": {
+      "post": {
+        "description": "Enables the caller's endpoint again. It receives what happens from now on, and nothing of what happened while it was disabled.",
+        "operationId": "WebhooksEnableWebhookEndpointHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookEndpoint"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Enable webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.enable",
+          "description": "Enables the caller's endpoint again. It receives what happens from now on, and nothing of what happened while it was disabled.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Enable webhook endpoint",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/rotate-secret": {
+      "post": {
+        "description": "Gives the caller's endpoint a new signing secret, answered once. The old one signs each delivery beside it for overlapSeconds, so a receiver can change over without missing one.",
+        "operationId": "WebhooksRotateWebhookEndpointSecretHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateWebhookEndpointSecretInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookEndpointSecret"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Rotate webhook secret",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.rotate-secret",
+          "description": "Gives the caller's endpoint a new signing secret, answered once. The old one signs each delivery beside it for overlapSeconds, so a receiver can change over without missing one.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Rotate webhook secret",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-endpoints/{endpointId}/test": {
+      "post": {
+        "description": "Sends one delivery of the event webhook.test, with no data, to the caller's endpoint, signed as any other.",
+        "operationId": "WebhooksTestWebhookEndpointHandler",
+        "parameters": [
+          {
+            "description": "endpointId parameter",
+            "in": "path",
+            "name": "endpointId",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WebhookDelivery"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Test webhook endpoint",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.endpoints.test",
+          "description": "Sends one delivery of the event webhook.test, with no data, to the caller's endpoint, signed as any other.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "title": "Test webhook endpoint",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/webhook-events": {
+      "get": {
+        "description": "Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.",
+        "operationId": "WebhooksListWebhookEventsHandler",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/WebhookEvent"
+                      },
+                      "type": "array"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Webhook events",
+        "tags": [
+          "webhooks"
+        ],
+        "x-superschematic-docs": {
+          "capability": "webhook.events.list",
+          "description": "Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Webhook events",
+          "visibility": "public"
+        }
+      }
+    }
+  },
+  "servers": [
+    {
+      "description": "Runtime server",
+      "url": "__OPENAPI_BASE_URL__"
+    }
+  ]
+}

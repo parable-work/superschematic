@@ -73,14 +73,42 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitModerationOperationsSet(set, owner)
 		return
 	}
+	if set.IsWebhookEndpointOperations() {
+		e.emitWebhookEndpointOperationsSet(set, owner)
+		return
+	}
 	if set.IsMCPEvents() {
 		e.emitMCPEventsSet(set, owner)
 		return
 	}
 	if set.Auth || len(set.Permissions) > 0 || set.Public {
-		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations, @accessGrantsOperations, @shareLinkOperations or @invitationOperations set", owner)
+		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations, @accessGrantsOperations, @shareLinkOperations, @invitationOperations or @webhookEndpointOperations set", owner)
 	}
 
+	heritage := e.operationSetHeritage(set, owner)
+
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitOperationSetMCPDecorator(set.MCP)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+
+	fmt.Fprintf(&e.body, "export class %s%s {\n", e.ident(set.Name, "operation set"), heritage)
+
+	for i, op := range set.Operations {
+		if i > 0 {
+			e.body.WriteString("\n")
+		}
+		e.emitOperation(set.Name, op)
+	}
+	e.body.WriteString("}\n")
+}
+
+// operationSetHeritage is the extends clause of a class with methods. The
+// Authenticated base is in the IR only as each operation's auth, so a class
+// written without it would open every operation that names no permission.
+func (e *emitter) operationSetHeritage(set *ir.OperationSet, owner string) string {
 	auth := false
 	for i, op := range set.Operations {
 		if i == 0 {
@@ -92,29 +120,13 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 	if auth && set.Encrypted {
 		e.failf("%s: a class extends either Authenticated or Encrypted, not both", owner)
 	}
-
-	e.body.WriteString("\n")
-	e.comment("", set.Comment)
-	e.emitMiddlewareDecorators("", set.Middleware)
-	e.emitServiceCallersDecorator("", set.ServiceCallers)
-	e.emitOperationSetMCPDecorator(set.MCP)
-	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
-
-	heritage := ""
 	if auth {
-		heritage = " extends " + e.use("Authenticated")
-	} else if set.Encrypted {
-		heritage = " extends " + e.use("Encrypted")
+		return " extends " + e.use("Authenticated")
 	}
-	fmt.Fprintf(&e.body, "export class %s%s {\n", e.ident(set.Name, "operation set"), heritage)
-
-	for i, op := range set.Operations {
-		if i > 0 {
-			e.body.WriteString("\n")
-		}
-		e.emitOperation(set.Name, op)
+	if set.Encrypted {
+		return " extends " + e.use("Encrypted")
 	}
-	e.body.WriteString("}\n")
+	return ""
 }
 
 // emitIdentityRoutesSet renders a user model route set (D50): its
@@ -1162,7 +1174,7 @@ func (e *emitter) emitMCPEventsSet(set *ir.OperationSet, owner string) {
 	}
 	e.emitMiddlewareDecorators("", set.Middleware)
 	e.emitServiceCallersDecorator("", set.ServiceCallers)
-	fmt.Fprintf(&e.body, "export class %s {\n", e.ident(set.Name, "operation set"))
+	fmt.Fprintf(&e.body, "export class %s%s {\n", e.ident(set.Name, "operation set"), e.operationSetHeritage(set, owner))
 	for i, op := range set.Operations {
 		if i > 0 {
 			e.body.WriteString("\n")
@@ -1327,6 +1339,53 @@ func (e *emitter) emitShareOperationsSet(set *ir.OperationSet, owner, decorator,
 	e.body.WriteString("\n")
 	e.comment("", set.Comment)
 	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use(decorator), args)
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s([%s])\n", e.use("requirePermission"), quotedList(set.Permissions))
+	}
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+// emitWebhookEndpointOperationsSet renders webhook endpoints as routes
+// (#821): the decorator with the table that keeps them, which the document's
+// imports name, and its options, and the set's clause, service clause and
+// middleware, on an abstract class with no members. Its operations are the
+// loader's, which the writer leaves out (withoutExpansion), so the reader
+// expands it again.
+func (e *emitter) emitWebhookEndpointOperationsSet(set *ir.OperationSet, owner string) {
+	if len(set.Operations) > 0 {
+		e.failf("%s: a @webhookEndpointOperations class has no members; write the set the loader has not filled", owner)
+	}
+	if set.Encrypted {
+		e.failf("%s: a @webhookEndpointOperations class is not Encrypted", owner)
+	}
+	if set.Public {
+		e.failf("%s: a @webhookEndpointOperations class is no @publicRoute", owner)
+	}
+	cfg := set.WebhookEndpointOperations
+	imported := false
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, cfg.Table) {
+			e.importSymbol(imp.Package, cfg.Table)
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		e.failf("%s: the table %s is not covered by the document's imports", owner, cfg.Table)
+	}
+	args := e.ident(cfg.Table, "table")
+	if cfg.ManagePermission != "" {
+		args += ", { managePermission: " + strconv.Quote(cfg.ManagePermission) + " }"
+	}
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("webhookEndpointOperations"), args)
 	if set.Auth {
 		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
 	}

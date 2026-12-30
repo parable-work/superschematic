@@ -123,6 +123,9 @@ var goldenSDKs = map[string]func(t *testing.T) goldenSDK{
 	poolAPI:        poolAPIGolden,
 	rowFeaturesAPI: rowFeaturesAPIGolden,
 	variantAPI:     variantAPIGolden,
+
+	webhookEndpointsAPI: webhookEndpointsAPIGolden,
+
 	sdktest.UnionListsService: func(t *testing.T) goldenSDK {
 		schema, apiOutput, parseable := loadUnionListsAPI(t)
 		return goldenSDK{apiOutput: apiOutput, parseable: parseable, clock: nestedArraysClock, types: apiTypes(sdktest.UnionListsService, schema)}

@@ -1,0 +1,31 @@
+{
+  "tools": [
+    {
+      "name": "tickets.createTicket",
+      "description": "Opens a ticket.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {"description":"A string value","type":"string"},
+          "title": {"description":"A string value","type":"string"}
+        },
+        "required": ["status", "title"]
+      }
+    },
+    {
+      "name": "tickets.updateTicket",
+      "description": "Changes a ticket.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "status": {"description":"A string value","type":["string","null"]},
+          "title": {"description":"A string value","type":["string","null"]}
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}

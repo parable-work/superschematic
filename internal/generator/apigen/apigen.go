@@ -536,6 +536,10 @@ type APIOutput struct {
 	// an API with no moderation operation, and for one generated without its
 	// database's schema.
 	Moderation *sqlutil.Moderation
+	// WebhookEndpoints are the operations of the API's
+	// @webhookEndpointOperations set (#821), which webhook_endpoints.go serves
+	// through Config.WebhookEndpoints.
+	WebhookEndpoints []EndpointInfo
 
 	// RepeatedEndpoints are the API's batches (#819) and exports (#820)
 	// whose handlers run what serves the operation they repeat:
@@ -756,10 +760,10 @@ func (o *APIOutput) TypesModuleReplaces() []string {
 // TableEndpoints, in Generate's order (by path, then method). Without the
 // last three they are Endpoints.
 func (o *APIOutput) RoutedEndpoints() []EndpointInfo {
-	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.ShareEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 && len(o.ImporterEndpoints) == 0 {
+	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.ShareEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.WebhookEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 && len(o.ImporterEndpoints) == 0 {
 		return o.Endpoints
 	}
-	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.ShareEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.RepeatedEndpoints, o.ImporterEndpoints)
+	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.ShareEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.WebhookEndpoints, o.RepeatedEndpoints, o.ImporterEndpoints)
 }
 
 // ManualEndpoints are the @manualRouteRegistration endpoints among

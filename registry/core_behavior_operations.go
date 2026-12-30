@@ -51,6 +51,8 @@ func applyBehaviorOperations(args []any, set *ir.OperationSet, invocation ToolIn
 		return fmt.Errorf("@behaviorOperations contradicts @erasureOperations on the same class: a class takes one of them")
 	case set.ModerationOperations != nil:
 		return fmt.Errorf("@behaviorOperations contradicts @moderationOperations on the same class: a class takes one of them")
+	case set.WebhookEndpointOperations != nil:
+		return fmt.Errorf("@behaviorOperations contradicts @webhookEndpointOperations on the same class: a class takes one of them")
 	case set.Importer != nil:
 		return fmt.Errorf("@behaviorOperations contradicts @importer on the same class: a class takes one of them")
 	}

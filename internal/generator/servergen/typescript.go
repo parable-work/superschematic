@@ -728,6 +728,11 @@ type TypeScriptAPI struct {
 	// ModerationService gives the router the API package's moderation
 	// service, which its @moderationOperations routes run through (#931).
 	ModerationService bool
+	// WebhookEndpoints gives the router the API package's
+	// webhookEndpointService, over the database and the field keys of its
+	// event store, which its @webhookEndpointOperations routes run through
+	// (#821).
+	WebhookEndpoints bool
 
 	// ErasureService gives the router the API package's erasure service,
 	// which its @erasureOperations routes run through (#926).
@@ -1577,6 +1582,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				api.MCPEventStore = d.Var
 				api.MCPEventWebhooks = o.WebhookMCPEvents()
+				api.WebhookEndpoints = o.HasWebhookEndpointService() && api.MCPEventFieldKeys != ""
 			}
 			if o.HasSubscribable() && mountRoutes {
 				if d.SubscriptionsHub == "" {
@@ -1692,6 +1698,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		// The moderation operations run through the API package's
 		// moderation service, over the repositories (#931).
 		api.ModerationService = o.HasModerationService() && needsRouter
+		if o.HasWebhookEndpoints() && needsRouter && !api.WebhookEndpoints {
+			return nil, fmt.Errorf("stack %s: server %s serves %s, whose webhook endpoints (#821) are kept with its MCP events' webhook subscriptions, their secrets sealed with the keys of its config, and it has no such store: it needs the database with its @mcpEvents parts, an event with webhook delivery, and outputs.sql.encryption", in.Stack, in.Server, o.SchemaName)
+		}
 		// So do the erasure operations through its erasure service (#926).
 		api.ErasureService = o.HasErasureService() && needsRouter
 		if o.HasImporters() && needsRouter {
@@ -2027,6 +2036,15 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 			arg = ", { store: " + a.Database.Store + " }"
 		}
 		out = append(out, "moderation: "+a.Module+".moderationService("+a.Impl+", "+a.Deps+arg+")")
+	}
+	if a.WebhookEndpoints {
+		// Its @webhookEndpointOperations routes run through the API
+		// package's service, over what its event store has (#821).
+		opts := "fieldKeys: " + a.MCPEventFieldKeys
+		if a.Authenticate != "" || a.Identity != "" {
+			opts += ", permissionMatcher: " + a.Module + ".matcherOptionsOf(" + a.Impl + ").permissionMatcher"
+		}
+		out = append(out, "webhookEndpoints: "+a.Module+".webhookEndpointService("+a.MCPEventStore+", { "+opts+" })")
 	}
 	if a.ErasureService {
 		// Its @erasureOperations routes run through the API package's

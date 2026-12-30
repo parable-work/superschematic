@@ -1,0 +1,74 @@
+name: webhook-endpoints-ts
+kind: API
+imports:
+  - package: "@schemas/webhook-endpoints-ts-db"
+    types: [McpEventDelivery, McpEventSubscription, NoticeWork, Ticket]
+types:
+  WebhookEndpointsTsKeys:
+    name: WebhookEndpointsTsKeys
+    role: EmbeddedStruct
+    envVars: true
+    providerSlots: { CHANNEL: channel }
+    fields:
+      - name: CHANNEL
+        typeRef: { name: string }
+      - name: WEBHOOK_ENDPOINTS_TS_FIELD_KEYS
+        typeRef: { name: string }
+        required: true
+        secret: true
+  # A ticket as a caller opens it, and as ticket.opened sends it.
+  TicketView:
+    name: TicketView
+    role: APIView
+    source: { target: webhook-endpoints-ts-db.Ticket }
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+      - name: status
+        typeRef: { name: string }
+        required: true
+operationSets:
+  - name: Tickets
+    operations:
+      - name: openTicket
+        typeRef: { name: TicketView }
+        required: true
+        httpMethod: POST
+        restPath: tickets
+        permissions: [tickets.write]
+        arguments:
+          - name: id
+            typeRef: { name: string }
+            required: true
+          - name: status
+            typeRef: { name: string }
+            required: true
+  - name: TicketEvents
+    mcpEvents: { table: Ticket }
+    operations:
+      - name: opened
+        typeRef: { name: TicketView }
+        required: true
+        permissions: [tickets.read]
+        arguments:
+          - name: status
+            typeRef: { name: string }
+        mcpEvent: { name: ticket.opened, event: ticket.opened, description: A ticket was opened., modes: [poll, webhook] }
+  # The webhook endpoints: a caller who may use webhooks keeps its own, and one
+  # who may manage them sees and stops everyone's.
+  - name: Webhooks
+    permissions: [webhooks.use]
+    webhookEndpointOperations: { table: McpEventSubscription, managePermission: webhooks.manage }
+    operations: []
+workers:
+  # Routes ticket.opened into the log and out to the endpoints.
+  - name: Notify
+    queue: NoticeWork
+    concurrency: 1
+    grace: 2s
+  # Posts each delivery, signed.
+  - name: DeliverEvents
+    queue: McpEventDelivery
+    concurrency: 2
+    grace: 2s

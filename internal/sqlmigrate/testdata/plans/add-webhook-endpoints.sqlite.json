@@ -1,0 +1,117 @@
+{
+  "dialect": "sqlite",
+  "from": "8e52f6c0bca6a40887488ffea1bd07316c85bfec1dd893e06dc0c18a21fd05ca",
+  "hash": "95e793d74f61f4ff45a9e7663bc21060baf256170e280ae5789197287d998a36",
+  "service": "fixture-webhook-endpoints-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"description\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/description",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"disabled_at\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/disabled_at",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"disabled_reason\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/disabled_reason",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"endpoint\" INTEGER DEFAULT 0 NOT NULL"
+      ],
+      "subject": "table/mcp_event_subscription/column/endpoint",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"owner\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/owner",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"previous_secret\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/previous_secret",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"mcp_event_subscription\" ADD COLUMN \"previous_secret_until\" TEXT"
+      ],
+      "subject": "table/mcp_event_subscription/column/previous_secret_until",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/mcp_event_delivery_queue/index/idx_mcp_event_delivery_queue_subscription_created",
+          "reason": "Building the index holds the database's write lock for time that grows with mcp_event_delivery_queue.",
+          "subject": "table/mcp_event_delivery_queue/index/idx_mcp_event_delivery_queue_subscription_created"
+        }
+      ],
+      "index": 8,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_mcp_event_delivery_queue_subscription_created\" ON \"mcp_event_delivery_queue\" (\"subscription_id\", \"created_at\")"
+      ],
+      "subject": "table/mcp_event_delivery_queue/index/idx_mcp_event_delivery_queue_subscription_created",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/mcp_event_subscription/index/idx_mcp_event_subscription_owner_created",
+          "reason": "Building the index holds the database's write lock for time that grows with mcp_event_subscription.",
+          "subject": "table/mcp_event_subscription/index/idx_mcp_event_subscription_owner_created"
+        }
+      ],
+      "index": 9,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_mcp_event_subscription_owner_created\" ON \"mcp_event_subscription\" (\"owner\", \"created_at\")"
+      ],
+      "subject": "table/mcp_event_subscription/index/idx_mcp_event_subscription_owner_created",
+      "transactional": true
+    }
+  ],
+  "to": "a9ee2b4c3b173ac6809814bc5141fc62a181db8fdc5546365bdd4d080f708bf1",
+  "toModel": null,
+  "version": 1
+}

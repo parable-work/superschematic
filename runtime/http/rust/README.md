@@ -109,6 +109,14 @@ This crate provides:
   (D140). `RouterOptions.mcp`, an `mcp::EndpointOptions`, sets its
   server info, its own rate limit and timeout, and the key and the store
   of its confirmations; `tests/mcp_mount.rs` holds it
+- `mcp::WebhookEndpoints`, with `postgres` or `sqlite`: the operations of an
+  API's `@webhookEndpointOperations` set (#821), which a router runs through
+  `RouterOptions.webhook_endpoints`. Another system's URL for an event is a
+  row of the event set's subscriptions, so the bridge fans an event out to
+  it and `McpWebhookDeliveries` signs and sends each POST.
+  `SqlEventSet::webhook_endpoints` builds it.
+  `src/mcp/webhook_endpoints/parity.rs` holds both to the Go and TypeScript
+  runtimes (`runtime/http/testdata/webhook_endpoints_parity.json`)
 - `Authenticator` and `Principal`: how a service tells the router who the
   caller is, and the dotted-path permission rule (`has_any_permission`)
 - `ServiceAuthenticator` and `ServiceCaller` (D37): which deployable is

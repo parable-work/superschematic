@@ -1,0 +1,24 @@
+{
+  "name": "@issues/issues-api-implementation",
+  "version": "0.0.0",
+  "description": "The implementation of the issues-api API.",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test ./test"
+  },
+  "dependencies": {
+    "@issues/issues-api-api": "workspace:*",
+    "@issues/issues-api-types": "workspace:*",
+    "@issues/issues-db-types": "workspace:*",
+    "@superschematic/http-runtime": "*"
+  },
+  "devDependencies": {
+    "@issues/issues-api-sdk": "workspace:*",
+    "@types/bun": "1.4.0",
+    "typescript": "7.0.2"
+  }
+}

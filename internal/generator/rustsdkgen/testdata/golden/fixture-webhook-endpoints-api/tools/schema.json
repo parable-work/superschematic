@@ -1,0 +1,622 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FixtureWebhookEndpointsApiSdk Tool Definitions",
+  "description": "LLM tool calling bindings for fixture-webhook-endpoints-api API",
+  "tools": [
+    {
+      "name": "tickets.createTicket",
+      "operationId": "TicketsCreateTicketHandler",
+      "title": "Create ticket",
+      "mcp": {
+        "hidden": false,
+        "name": "Create ticket",
+        "handle": "create_ticket",
+        "description": "Opens a ticket.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "tickets.create-ticket",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Opens a ticket.",
+      "namespace": "tickets",
+      "methodName": "create_ticket",
+      "httpMethod": "POST",
+      "httpPath": "/api/tickets",
+      "requiresAuth": true,
+      "requiredPermissions": ["tickets.write"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:f4fcea278565e7477641b7f3bfab31a4c90a65e04a9cb5986a00c2082b9f1369",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {"description":"A string value","type":"string"},
+          "title": {"description":"A string value","type":"string"}
+        },
+        "required": ["status", "title"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "TicketView object"
+      }
+    },
+    {
+      "name": "tickets.updateTicket",
+      "operationId": "TicketsUpdateTicketHandler",
+      "title": "Update ticket",
+      "mcp": {
+        "hidden": false,
+        "name": "Update ticket",
+        "handle": "update_ticket",
+        "description": "Changes a ticket.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "tickets.update-ticket",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Changes a ticket.",
+      "namespace": "tickets",
+      "methodName": "update_ticket",
+      "httpMethod": "PATCH",
+      "httpPath": "/api/tickets/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": ["tickets.write"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:e6242e2a8c5481770cb0170585b1e347340eaa5b94159366a7d744f04f50cfeb",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "status": {"description":"A string value","type":["string","null"]},
+          "title": {"description":"A string value","type":["string","null"]}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "TicketView object"
+      }
+    },
+    {
+      "name": "webhooks.createWebhookEndpoint",
+      "operationId": "WebhooksCreateWebhookEndpointHandler",
+      "title": "Create webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.create",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again.",
+      "namespace": "webhooks",
+      "methodName": "create_webhook_endpoint",
+      "httpMethod": "POST",
+      "httpPath": "/api/webhook-endpoints",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:0f80878d74a2b7966c548b3c34de8e2d22a421508f5f0866674f25cb3d5e7551",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": {"description":"What the endpoint is for.","type":["string","null"]},
+          "event": {"description":"The event it receives: one name of listWebhookEvents.","type":"string"},
+          "filter": {"description":"Keeps the events whose data holds these values, by the event's filterSchema; every one the caller may see unless given.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
+          "secret": {"description":"The signing secret, whsec_ and base64, or text of 16 characters or more; one is made unless given.","type":["string","null"]},
+          "url": {"description":"Where its deliveries are sent, an https URL that no private address answers.","type":"string"}
+        },
+        "required": ["event", "url"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookEndpointSecret object"
+      }
+    },
+    {
+      "name": "webhooks.deleteWebhookEndpoint",
+      "operationId": "WebhooksDeleteWebhookEndpointHandler",
+      "title": "Delete webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.delete",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Deletes a webhook endpoint. What was still to be sent to it is not sent.",
+      "namespace": "webhooks",
+      "methodName": "delete_webhook_endpoint",
+      "httpMethod": "DELETE",
+      "httpPath": "/api/webhook-endpoints/{endpointId}",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "boolean",
+        "description": "A boolean value (true or false)"
+      }
+    },
+    {
+      "name": "webhooks.disableWebhookEndpoint",
+      "operationId": "WebhooksDisableWebhookEndpointHandler",
+      "title": "Disable webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.disable",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.",
+      "namespace": "webhooks",
+      "methodName": "disable_webhook_endpoint",
+      "httpMethod": "POST",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/disable",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookEndpoint object"
+      }
+    },
+    {
+      "name": "webhooks.enableWebhookEndpoint",
+      "operationId": "WebhooksEnableWebhookEndpointHandler",
+      "title": "Enable webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.enable",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Enables the caller's endpoint again. It receives what happens from now on, and nothing of what happened while it was disabled.",
+      "namespace": "webhooks",
+      "methodName": "enable_webhook_endpoint",
+      "httpMethod": "POST",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/enable",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookEndpoint object"
+      }
+    },
+    {
+      "name": "webhooks.getWebhookDelivery",
+      "operationId": "WebhooksGetWebhookDeliveryHandler",
+      "title": "Webhook delivery",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.deliveries.read",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.",
+      "namespace": "webhooks",
+      "methodName": "get_webhook_delivery",
+      "httpMethod": "GET",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/deliveries/{deliveryId}",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:cc93d6a1cfb46a6eefbaf5af56cebbe5d2f940a9e326ce04a89d596c8d6028bf",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "deliveryId": {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["deliveryId", "endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookDelivery object"
+      }
+    },
+    {
+      "name": "webhooks.getWebhookEndpoint",
+      "operationId": "WebhooksGetWebhookEndpointHandler",
+      "title": "Webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.read",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.",
+      "namespace": "webhooks",
+      "methodName": "get_webhook_endpoint",
+      "httpMethod": "GET",
+      "httpPath": "/api/webhook-endpoints/{endpointId}",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookEndpoint object"
+      }
+    },
+    {
+      "name": "webhooks.listWebhookDeliveries",
+      "operationId": "WebhooksListWebhookDeliveriesHandler",
+      "title": "Webhook deliveries",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.deliveries.list",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's `next` back as `cursor` for the next page; `next` is null after the last.",
+      "namespace": "webhooks",
+      "methodName": "list_webhook_deliveries",
+      "httpMethod": "GET",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/deliveries",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:3a4e5cea2c4d50f3227c6b1ae30b801ba71c860c4c7d80b6d0f065734d8126d2",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+          "state": {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "A page of WebhookDelivery",
+        "properties": {
+          "items": {"description":"Array of WebhookDelivery","items":{"description":"WebhookDelivery object","type":"object"},"type":"array"},
+          "next": {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]}
+        },
+        "required": ["items", "next"]
+      }
+    },
+    {
+      "name": "webhooks.listWebhookEndpoints",
+      "operationId": "WebhooksListWebhookEndpointsHandler",
+      "title": "Webhook endpoints",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.list",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's `next` back as `cursor` for the next page; `next` is null after the last.",
+      "namespace": "webhooks",
+      "methodName": "list_webhook_endpoints",
+      "httpMethod": "GET",
+      "httpPath": "/api/webhook-endpoints",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:7b609c0b02e14d2fd34f6484470c8e55d86360e804413abf64d2041933be3aec",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "all": {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
+          "cursor": {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+          "limit": {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"}
+        }
+      },
+      "returns": {
+        "type": "object",
+        "description": "A page of WebhookEndpoint",
+        "properties": {
+          "items": {"description":"Array of WebhookEndpoint","items":{"description":"WebhookEndpoint object","type":"object"},"type":"array"},
+          "next": {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]}
+        },
+        "required": ["items", "next"]
+      }
+    },
+    {
+      "name": "webhooks.listWebhookEvents",
+      "operationId": "WebhooksListWebhookEventsHandler",
+      "title": "Webhook events",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.events.list",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.",
+      "namespace": "webhooks",
+      "methodName": "list_webhook_events",
+      "httpMethod": "GET",
+      "httpPath": "/api/webhook-events",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+        }
+      },
+      "returns": {
+        "type": "array",
+        "description": "Array of WebhookEvent",
+        "items": {
+          "type": "object",
+          "description": "WebhookEvent object"
+        }
+      }
+    },
+    {
+      "name": "webhooks.redeliverWebhookDelivery",
+      "operationId": "WebhooksRedeliverWebhookDeliveryHandler",
+      "title": "Redeliver",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.deliveries.redeliver",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.",
+      "namespace": "webhooks",
+      "methodName": "redeliver_webhook_delivery",
+      "httpMethod": "POST",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/deliveries/{deliveryId}/redeliver",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:cc93d6a1cfb46a6eefbaf5af56cebbe5d2f940a9e326ce04a89d596c8d6028bf",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "deliveryId": {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["deliveryId", "endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookDelivery object"
+      }
+    },
+    {
+      "name": "webhooks.rotateWebhookEndpointSecret",
+      "operationId": "WebhooksRotateWebhookEndpointSecretHandler",
+      "title": "Rotate webhook secret",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.rotate-secret",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Gives the caller's endpoint a new signing secret, answered once. The old one signs each delivery beside it for overlapSeconds, so a receiver can change over without missing one.",
+      "namespace": "webhooks",
+      "methodName": "rotate_webhook_endpoint_secret",
+      "httpMethod": "POST",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/rotate-secret",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:d1ee4b640c447b1b112f8a797a397c4fa8657da3d401037d34d7b9bc4d3ba8b4",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "overlapSeconds": {"description":"How long the old secret still signs beside the new one, in seconds; 86400 unless given, and 0 for no time.","maximum":604800,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "secret": {"description":"The new secret; one is made unless given.","type":["string","null"]}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookEndpointSecret object"
+      }
+    },
+    {
+      "name": "webhooks.testWebhookEndpoint",
+      "operationId": "WebhooksTestWebhookEndpointHandler",
+      "title": "Test webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.test",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Sends one delivery of the event webhook.test, with no data, to the caller's endpoint, signed as any other.",
+      "namespace": "webhooks",
+      "methodName": "test_webhook_endpoint",
+      "httpMethod": "POST",
+      "httpPath": "/api/webhook-endpoints/{endpointId}/test",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookDelivery object"
+      }
+    },
+    {
+      "name": "webhooks.updateWebhookEndpoint",
+      "operationId": "WebhooksUpdateWebhookEndpointHandler",
+      "title": "Update webhook endpoint",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821)."
+      },
+      "capability": "webhook.endpoints.update",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.",
+      "namespace": "webhooks",
+      "methodName": "update_webhook_endpoint",
+      "httpMethod": "PATCH",
+      "httpPath": "/api/webhook-endpoints/{endpointId}",
+      "requiresAuth": true,
+      "requiredPermissions": ["webhooks.use"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:ad8608859521857c271a1681b47322b4940a2907fce70c369292d0875580231f",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "description": {"description":"What the endpoint is for; null for none.","type":["string","null"]},
+          "endpointId": {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "filter": {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
+          "url": {"description":"Where its deliveries are sent.","type":["string","null"]}
+        },
+        "required": ["endpointId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "WebhookEndpoint object"
+      }
+    }
+  ]
+}

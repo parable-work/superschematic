@@ -24,6 +24,7 @@ func init() {
 	symbolPackages["classification"] = "@superschematic/db"
 	symbolPackages["mcpTasks"] = "@superschematic/db"
 	symbolPackages["mcpEvent"] = "@superschematic/api"
+	symbolPackages["webhookEndpointOperations"] = "@superschematic/api"
 }
 
 // emitTableFeatureDecorators writes the declarations of a DB class that

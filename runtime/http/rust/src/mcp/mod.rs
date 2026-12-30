@@ -73,6 +73,7 @@ mod tasks_sql;
 mod transport;
 #[cfg(all(feature = "http-client", any(feature = "postgres", feature = "sqlite")))]
 mod webhook_deliveries;
+mod webhook_endpoints;
 mod webhook_policy;
 
 use crate::BoxError;
@@ -90,14 +91,15 @@ pub use confirm::{
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
 pub use events::{
-    default_event_filter_match, event_row_id, sign_standard_webhook, validate_webhook_callback_url,
-    validate_webhook_callback_url_with_policy, verify_standard_webhook, EventAuthorizer,
-    EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
-    EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
-    EventSubscribeResult, EventSubscriber, EventUnsubscribeResult, MemoryEventStore,
-    StandardWebhookHeaders, WebhookBody, DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS,
-    DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS, EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH,
-    EVENT_DELIVERY_WEBHOOK, EVENT_ID_NAMESPACE, MCP_EVENTS_EXTENSION,
+    default_event_filter_match, event_row_id, sign_standard_webhook, sign_standard_webhook_with,
+    validate_webhook_callback_url, validate_webhook_callback_url_with_policy,
+    verify_standard_webhook, EventAuthorizer, EventClock, EventDefinition, EventError,
+    EventFilterMatcher, EventOccurrence, EventPollRequest, EventPollResult, EventSet,
+    EventStreamRequest, EventStreamResult, EventSubscribeRequest, EventSubscribeResult,
+    EventSubscriber, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders, WebhookBody,
+    DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS, DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
+    EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK, EVENT_ID_NAMESPACE,
+    MCP_EVENTS_EXTENSION,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use events_bridge::{
@@ -107,7 +109,7 @@ pub use events_bridge::{
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use events_sql::{
     EventPublish, EventSubjectAuthorizer, McpEventLogColumns, McpEventLogTable,
-    McpEventSubscriptionColumns, McpEventSubscriptionTable, SqlEventSet,
+    McpEventSubscriptionColumns, McpEventSubscriptionTable, McpWebhookEndpointColumns, SqlEventSet,
     DEFAULT_EVENT_RETENTION_SECONDS, DEFAULT_EVENT_STREAM_FALLBACK, DEFAULT_EVENT_STREAM_WAIT,
     MCP_EVENTS_NOTICE_CHANNEL,
 };
@@ -146,6 +148,15 @@ pub use transport::serve;
 pub use webhook_deliveries::{
     McpWebhookDeliveries, WebhookDeliveryError, WebhookDeliveryQueue,
     DEFAULT_WEBHOOK_DISABLE_AFTER, DEFAULT_WEBHOOK_TIMEOUT,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use webhook_endpoints::WebhookEndpoints;
+pub use webhook_endpoints::{
+    CreateWebhookEndpointInput, Operations as WebhookEndpointOperations,
+    RotateWebhookEndpointSecretInput, UpdateWebhookEndpointInput, WebhookDelivery,
+    WebhookDeliveryState, WebhookEndpoint, WebhookEndpointCaller, WebhookEndpointDisabledReason,
+    WebhookEndpointHandler, WebhookEndpointSecret, WebhookEndpointStatus, WebhookEvent,
+    DEFAULT_WEBHOOK_SECRET_OVERLAP_SECONDS, MAX_WEBHOOK_SECRET_OVERLAP_SECONDS, WEBHOOK_TEST_EVENT,
 };
 #[cfg(feature = "http-client")]
 pub use webhook_policy::{

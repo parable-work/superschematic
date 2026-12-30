@@ -523,6 +523,9 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	if err := o.checkMcpWebhookKeys(&deps); err != nil {
 		return err
 	}
+	if err := o.checkWebhookEndpointService(&deps); err != nil {
+		return err
+	}
 	hasNotifier := deps.Wiring != nil && deps.Wiring.Notifier()
 	for i := range o.BehaviorWorkers {
 		if o.BehaviorWorkers[i].Behavior != nil {

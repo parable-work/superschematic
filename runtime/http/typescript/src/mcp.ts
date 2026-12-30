@@ -1,7 +1,7 @@
 import type { Context, Env, Hono } from 'hono';
 import { isHiddenLifecycleHookName } from './agents-lifecycle.js';
 import { authorize } from './auth.js';
-import { withBridgedPrincipal } from './caller.js';
+import { callerKeyOf, withBridgedPrincipal } from './caller.js';
 import { checkRoute, mountManualOperation, type RouterRuntimeOptions } from './hono.js';
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAY_HEADER, IdempotencyCode, isIdempotencyKey } from './idempotency.js';
 import { logInternalError } from './internal-error.js';
@@ -111,6 +111,27 @@ export {
   mcpWebhookDeliverer,
 } from './mcp-webhook-deliveries.js';
 export type { McpWebhookDeliverer, McpWebhookDeliveryClaim, McpWebhookDelivererOptions, McpWebhookTarget } from './mcp-webhook-deliveries.js';
+export {
+  DEFAULT_WEBHOOK_SECRET_OVERLAP_SECONDS,
+  WEBHOOK_TEST_EVENT,
+  WebhookEndpoints,
+  webhookEndpointOperation,
+} from './webhook-endpoints.js';
+export type {
+  CreateWebhookEndpointInput,
+  RotateWebhookEndpointSecretInput,
+  UpdateWebhookEndpointInput,
+  WebhookDelivery,
+  WebhookDeliveryState,
+  WebhookEndpoint,
+  WebhookEndpointCaller,
+  WebhookEndpointDisabledReason,
+  WebhookEndpointOperationName,
+  WebhookEndpointRequest,
+  WebhookEndpointSecret,
+  WebhookEndpointsOptions,
+  WebhookEvent,
+} from './webhook-endpoints.js';
 export { DeadLetter, isDeadLetter } from './queue-core.js';
 export type { PermissionMatcher } from './auth.js';
 /** The database a durable MCP set is built over: a pg Pool, a SqlDatabase (SQLite, D1), or a runner (ormMcpSql). */
@@ -1586,7 +1607,7 @@ export function mountMcp<E extends Env>(
     const alone = ctx.principal?.kind === 'link';
     return serveMcp(c.req.raw, withServedTools(routerTools(app, byName, runtime, mount, c, ctx, options.callGate), alone ? none : served, ctx), {
       ...(alone ? linkServer : server),
-      caller: callerOf(ctx),
+      caller: callerKeyOf(ctx),
       principal: ctx.principal,
       deployable: ctx.serviceCaller?.deployable ?? null,
       requestId: ctx.requestId,
@@ -1978,15 +1999,6 @@ export function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, M
     ...(openAPI !== undefined ? { openAPI } : {}),
     ...rest,
   };
-}
-
-/**
- * Who is calling, which a confirmation is bound to (D93): the principal's
- * subject and the calling service's deployable the gate established, as
- * JSON, null for each it did not.
- */
-function callerOf(ctx: RequestContext): string {
-  return JSON.stringify([ctx.principal?.subject ?? null, ctx.serviceCaller?.deployable ?? null]);
 }
 
 /**
