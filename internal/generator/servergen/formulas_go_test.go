@@ -198,30 +198,30 @@ func TestFormulasGoServerLeavesOtherServersAlone(t *testing.T) {
 	}
 }
 
-// formulasGoNamesFunctions gives each formula of Line a function's name in
-// place of its source.
+// formulasGoNamesFunctions gives each formula of the database a function's
+// name in place of its source.
 func formulasGoNamesFunctions(t *testing.T, db *ir.Schema) {
 	t.Helper()
-	for i, ref := range db.Types["Line"].Behaviors {
-		if ref.Name != "Formulas" {
-			continue
+	for _, table := range []string{"Line", "Stay"} {
+		refs := db.Types[table].Behaviors
+		i := slices.IndexFunc(refs, func(ref ir.BehaviorRef) bool { return ref.Name == "Formulas" })
+		if i < 0 {
+			t.Fatalf("%s composes no Formulas", table)
 		}
 		var config map[string]any
-		if err := json.Unmarshal(ref.Config, &config); err != nil {
+		if err := json.Unmarshal(refs[i].Config, &config); err != nil {
 			t.Fatal(err)
 		}
 		for name, field := range config["fields"].(map[string]any) {
 			delete(field.(map[string]any), "source")
-			field.(map[string]any)["function"] = "lines." + name
+			field.(map[string]any)["function"] = strings.ToLower(table) + "s." + name
 		}
 		named, err := json.Marshal(config)
 		if err != nil {
 			t.Fatal(err)
 		}
-		db.Types["Line"].Behaviors[i].Config = named
-		return
+		refs[i].Config = named
 	}
-	t.Fatal("Line composes no Formulas")
 }
 
 // formulasGoServes builds the fixture on dialects with this checkout's
@@ -238,6 +238,7 @@ func formulasGoServes(t *testing.T, dialects []any, environment func(t *testing.
 	f := loadFormulasGoFixture(t, dialects...)
 	f.build(t, repoRoot, testpaths.Local(t), formulasGoOrder...)
 	formulasGoAuthenticates(t, repoRoot, formulasServerAPI)
+	formulasGoImplementsStays(t, repoRoot)
 	out := filepath.Join(repoRoot, "schemas", "dist")
 	dir := servergen.ServerDir(out, formulasGoStack, formulasServerAPI)
 	binary := formulasGoBuild(t, dir)
@@ -264,6 +265,62 @@ func formulasGoAuthenticates(t *testing.T, repoRoot, api string) {
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 `)
+}
+
+// formulasGoStays is what a project writes for the operations of Stay, whose
+// view holds an object, a map and a list of lists: the Go server leaves such
+// a table operation to the implementation (D106).
+const formulasGoStays = `package fixtureformulasapi
+
+import (
+	"context"
+
+	orm "example.com/schemas/orm/fixture-formulas-db"
+	types "example.com/schemas/types/go/fixture-formulas-api"
+	db "example.com/schemas/types/go/fixture-formulas-db"
+)
+
+func (impl *Stays) create(ctx context.Context, input *types.CreateStayInput) (*types.StayView, error) {
+	return stayView(impl.deps.DB.GetStayRepository().CreateOne(ctx, &orm.StayCreate{
+		CheckIn: input.CheckIn, Nights: input.Nights, Rate: input.Rate,
+		Guest: db.StayGuest{Name: input.Guest.Name, Tags: input.Guest.Tags},
+		Beds:  input.Beds, Extras: input.Extras,
+	}))
+}
+
+func (impl *Stays) get(ctx context.Context, id types.IdentityUUID) (*types.StayView, error) {
+	return stayView(impl.deps.DB.GetStayRepository().GetOne(ctx, id, nil))
+}
+
+func (impl *Stays) update(ctx context.Context, id types.IdentityUUID, input *types.UpdateStayInput) (*types.StayView, error) {
+	return stayView(impl.deps.DB.GetStayRepository().UpdateOne(ctx, id, &orm.StayUpdate{Nights: &input.Nights}))
+}
+
+func stayView(row *db.Stay, err error) (*types.StayView, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &types.StayView{
+		Id: *row.Id, CheckIn: row.CheckIn, Nights: row.Nights, Rate: row.Rate,
+		Guest: types.StayGuest{Name: row.Guest.Name, Tags: row.Guest.Tags},
+		Beds:  row.Beds, Extras: row.Extras,
+		CheckOut: row.CheckOut, Price: row.Price, Deposit: row.Deposit, Summary: row.Summary,
+	}, nil
+}
+`
+
+// formulasGoImplementsStays writes formulasGoStays into the scaffolded
+// implementation, whose methods answer 501.
+func formulasGoImplementsStays(t *testing.T, repoRoot string) {
+	t.Helper()
+	dir := naming.Default().GoImplementationDir(repoRoot, formulasServerAPI)
+	moderationImplementation(t, filepath.Join(dir, "implementation.go"),
+		"return nil, api.NotImplementedError(\"Stays.CreateStay\")", "return impl.create(ctx, input)",
+		"return nil, api.NotImplementedError(\"Stays.GetStay\")", "return impl.get(ctx, id)",
+		"return nil, api.NotImplementedError(\"Stays.UpdateStay\")", "return impl.update(ctx, id, input)")
+	if err := os.WriteFile(filepath.Join(dir, "stays.go"), []byte(formulasGoStays), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // formulasGoBuild builds the entrypoint at dir as its Dockerfile and stack
