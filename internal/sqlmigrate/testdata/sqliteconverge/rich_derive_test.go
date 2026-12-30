@@ -6,19 +6,22 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
 // richDeriveStep is one step of a script the sqlmigrate package writes of
 // what a database derives from a RichText column (#1348): a file or a plan
 // to apply, or a statement, which must give the rows it wants, each its
-// columns joined by a space, when it wants any.
+// columns joined by a space, when it wants any. One with fails must fail,
+// with that in its error.
 type richDeriveStep struct {
-	Name string   `json:"name"`
-	File string   `json:"file"`
-	Plan string   `json:"plan"`
-	SQL  string   `json:"sql"`
-	Want []string `json:"want"`
+	Name  string   `json:"name"`
+	File  string   `json:"file"`
+	Plan  string   `json:"plan"`
+	SQL   string   `json:"sql"`
+	Want  []string `json:"want"`
+	Fails string   `json:"fails"`
 }
 
 // TestRichDeriveScripts runs each script under SQLITECONVERGE_RICH_DERIVE, a directory's
@@ -52,8 +55,12 @@ func TestRichDeriveScripts(t *testing.T) {
 				case step.File != "":
 					execScript(t, ctx, conn, dir, step.File)
 				case step.Plan != "":
-					if err := applyPlan(ctx, conn, filepath.Join(dir, step.Plan)); err != nil {
-						t.Fatalf("%s: %v", step.Name, err)
+					err := applyPlan(ctx, conn, filepath.Join(dir, step.Plan))
+					if step.Fails != "" && err != nil && strings.Contains(err.Error(), step.Fails) {
+						continue
+					}
+					if err != nil || step.Fails != "" {
+						t.Fatalf("%s: %v, want the error %q", step.Name, err, step.Fails)
 					}
 				case step.Want == nil:
 					exec(t, ctx, conn, step.SQL)
