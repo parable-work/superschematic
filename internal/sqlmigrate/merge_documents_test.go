@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -20,11 +21,11 @@ import (
 // them for the repositories of every language, run on both databases beside
 // the triggers that read the documents again.
 
-// mergeDocPlan is the merge of a table of fixture-rich-derive-db, whose
-// tables are all marked Mergeable here.
-func mergeDocPlan(t *testing.T, dialect Dialect, name string) *sqlutil.MergePlan {
+// mergeDocPlan is the merge of a table of a fixture, marked Mergeable here
+// when it is not there.
+func mergeDocPlan(t *testing.T, dialect Dialect, fixture, name string) *sqlutil.MergePlan {
 	t.Helper()
-	schema, err := loader.LoadService(filepath.Join(sqlgenFixtures, richDeriveFixture))
+	schema, err := loader.LoadService(filepath.Join(sqlgenFixtures, fixture))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,7 @@ func TestMergeDocDocuments(t *testing.T) {
 					[]string{"NULL", richDeriveDoc(richDeriveMention("Topic", "intro")), richDeriveDoc(richDeriveMention("Invoice", richDeriveID(11)))}[i%3],
 					[]string{"NULL", "'2026-01-01T00:00:00Z'"}[i%2])})
 			}
-			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, "Invoice"), richDeriveID(11), richDeriveID(12), "")...)
+			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, richDeriveFixture, "Invoice"), richDeriveID(11), richDeriveID(12), "")...)
 			for i, name := range names {
 				body, id := cases[name], richDeriveID(1000+i)
 				want := mergeDocWant(t, body, "Invoice", cards, mergeDocForms(11, 12))
@@ -341,8 +342,8 @@ func TestMergeDocKeysOfEachType(t *testing.T) {
 			body := richDeriveDoc(richDeriveLink("Topic", "it's"), richDeriveMention("Release", "7"), richDeriveLink("Release", "007"), richDeriveMention("Topic", "It's"), richDeriveMention("Release", "70"), richDeriveMention("Release", "seven"), richDeriveMention("Release", ""))
 			steps := append([]richDeriveStep{{Name: "create", File: "create.sql"}}, richDeriveSeed()...)
 			steps = append(steps, richDeriveStep{Name: "a page", SQL: fmt.Sprintf(`INSERT INTO page (id, title, owner, body) VALUES ('%s', 'p', '%s', %s)`, richDeriveID(3), richDeriveID(99), body)})
-			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, "Topic"), "it's", "intro", "")...)
-			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, "Release"), "7", "9007199254740991", "")...)
+			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, richDeriveFixture, "Topic"), "it's", "intro", "")...)
+			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, richDeriveFixture, "Release"), "7", "9007199254740991", "")...)
 
 			// Keys that a pattern and a replacement would read as more than
 			// their characters.
@@ -352,7 +353,7 @@ func TestMergeDocKeysOfEachType(t *testing.T) {
 			}
 			steps = append(steps, topic(odd), topic(plain), topic(even), richDeriveStep{Name: "a page of odd keys", SQL: fmt.Sprintf(`INSERT INTO page (id, title, owner, body) VALUES ('%s', 'odd', '%s', %s)`, richDeriveID(4), richDeriveID(99),
 				richDeriveDoc(richDeriveLink("Topic", odd), richDeriveMention("Topic", plain), richDeriveMention("Topic", odd)))})
-			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, "Topic"), odd, even, "")...)
+			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, richDeriveFixture, "Topic"), odd, even, "")...)
 			oddWant := richDeriveDoc(richDeriveLink("Topic", even), richDeriveMention("Topic", plain), richDeriveMention("Topic", even))
 			want := richDeriveDoc(richDeriveLink("Topic", "intro"), richDeriveMention("Release", "9007199254740991"), richDeriveLink("Release", "9007199254740991"), richDeriveMention("Topic", "It's"), richDeriveMention("Release", "70"), richDeriveMention("Release", "seven"), richDeriveMention("Release", ""))
 			read := func(want string) string {
@@ -393,7 +394,7 @@ func TestMergeDocOfTheTableItself(t *testing.T) {
 				page(3, richDeriveLink("Page", richDeriveWire(1)), richDeriveLink("Page", richDeriveWire(2))),
 				richDeriveStep{Name: "an app's", SQL: fmt.Sprintf(`INSERT INTO page_references (page_id, target_table, target_key, role) VALUES ('%s', 'Page', '%s', 'see')`, richDeriveID(3), richDeriveID(1))},
 			)
-			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, "Page"), richDeriveID(1), richDeriveID(2), "")...)
+			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, richDeriveFixture, "Page"), richDeriveID(1), richDeriveID(2), "")...)
 			text := "body::text"
 			if dialect == SQLite {
 				text = "body"
@@ -413,6 +414,74 @@ func TestMergeDocOfTheTableItself(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "self", "create.sql"), []byte(create))
 			writeJSON(t, filepath.Join(dir, "self", "script.json"), steps)
+			runRichDeriveScripts(t, dialect, dir)
+		})
+	}
+}
+
+// TestMergeDocMentions merges a person into another and holds the merge to
+// telling nobody of it, on both databases: the rows of the @mentions
+// sub-table are the other's before the documents change. It also holds what
+// the documents' statement stamps, and that a table's drafted fields are not
+// its to write.
+func TestMergeDocMentions(t *testing.T) {
+	const fixture = "fixture-merge-doc-db"
+	from, into, writer, merger := richDeriveID(11), richDeriveID(12), richDeriveID(21), richDeriveID(22)
+	for _, dialect := range []Dialect{Postgres, SQLite} {
+		t.Run(string(dialect), func(t *testing.T) {
+			schema, err := loader.LoadService(filepath.Join(sqlgenFixtures, fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			model, err := BuildModel(schema, sqlgen.Options{SchemaName: fixture}, dialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			create, err := CreateSQL(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			person := func(id, email string) string { return fmt.Sprintf("('%s', '%s', '%s')", id, email, email) }
+			page := func(n int, nodes ...string) richDeriveStep {
+				return richDeriveStep{Name: fmt.Sprintf("page %d", n), SQL: fmt.Sprintf(`INSERT INTO page (id, title, owner, created_by, updated_at, body) VALUES ('%s', 'p%d', '%s', '%s', '2026-01-01T00:00:00Z', %s)`,
+					richDeriveID(n), n, writer, writer, richDeriveDoc(nodes...))}
+			}
+			write := func(n int, nodes ...string) richDeriveStep {
+				return richDeriveStep{Name: fmt.Sprintf("page %d again", n), SQL: fmt.Sprintf("UPDATE page SET body = %s WHERE id = '%s'", richDeriveDoc(nodes...), richDeriveID(n))}
+			}
+			one, two := richDeriveMention("Person", from), richDeriveMention("Person", richDeriveWire(12))
+			held := func(n int) string {
+				return fmt.Sprintf("SELECT person, CASE WHEN removed_at IS NULL THEN 'held' ELSE 'out' END FROM page_mentioned_people WHERE page_id = '%s' ORDER BY person", richDeriveID(n))
+			}
+			steps := []richDeriveStep{
+				{Name: "create", File: "create.sql"},
+				{Name: "the people", SQL: "INSERT INTO person (id, email, name) VALUES " + strings.Join([]string{person(from, "a@a.example"), person(into, "b@a.example"), person(writer, "c@a.example"), person(merger, "d@a.example")}, ", ")},
+				page(1, one), page(2, one, two), page(3, one, two), page(4, one, two), page(5, one, two), page(6, two),
+				// One mention of the two is taken out, or both.
+				write(3, two), write(4, one), write(5, richDeriveMention("Topic", "none")),
+				{Name: "a board", SQL: fmt.Sprintf(`INSERT INTO board (id, title, owner, created_by, updated_at, status, body, notes) VALUES ('%s', 'b', '%s', '%s', '2026-01-01T00:00:00Z', 'open', %s, %s)`, richDeriveID(31), writer, writer, richDeriveDoc(one), richDeriveDoc(one))},
+				{Name: "whom the writes told", SQL: "SELECT count(*) FROM page_mentions_queue", Want: []string{"6"}},
+				{Name: "no more to tell", SQL: "DELETE FROM page_mentions_queue"},
+				{Name: "the times", SQL: "CREATE TABLE times AS SELECT page_id, person, mentioned_at FROM page_mentioned_people"},
+			}
+			steps = append(steps, mergeDocMerge(dialect, mergeDocPlan(t, dialect, fixture, "Person"), from, into, merger)...)
+			steps = append(steps,
+				richDeriveStep{Name: "the merge tells nobody", SQL: "SELECT count(*) FROM page_mentions_queue", Want: []string{"0"}},
+				richDeriveStep{Name: "one that named the person merged away", SQL: held(1), Want: richDeriveRows(into + " held")},
+				richDeriveStep{Name: "one that named both", SQL: held(2), Want: richDeriveRows(into + " held")},
+				richDeriveStep{Name: "one that named the one who stays", SQL: held(3), Want: richDeriveRows(into + " held")},
+				richDeriveStep{Name: "one that had taken out the one who stays", SQL: held(4), Want: richDeriveRows(into + " held")},
+				richDeriveStep{Name: "one that had taken out both", SQL: held(5), Want: richDeriveRows(into + " out")},
+				richDeriveStep{Name: "one that never named the person", SQL: held(6), Want: richDeriveRows(into + " held")},
+				richDeriveStep{Name: "their references", SQL: "SELECT count(*), count(DISTINCT target_key) FROM page_references WHERE target_table = 'Person' AND role = '@document'", Want: []string{"5 1"}},
+				richDeriveStep{Name: "who wrote the documents changed", SQL: fmt.Sprintf("SELECT title FROM page WHERE updated_by = '%s' AND updated_at > '2026-06-01T00:00:00Z' ORDER BY title", merger), Want: richDeriveRows("p1", "p2", "p4")},
+				richDeriveStep{Name: "the board's notes alone", SQL: fmt.Sprintf("SELECT CASE WHEN body = %s THEN 'as it was' ELSE 'written' END, CASE WHEN notes = %s THEN 'as it was' ELSE 'written' END FROM board", richDeriveDoc(one), richDeriveDoc(one)), Want: []string{"as it was written"}},
+				write(5, two),
+				richDeriveStep{Name: "a mention put back soon tells nobody", SQL: "SELECT count(*) FROM page_mentions_queue", Want: []string{"0"}},
+			)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "mentions", "create.sql"), []byte(create))
+			writeJSON(t, filepath.Join(dir, "mentions", "script.json"), steps)
 			runRichDeriveScripts(t, dialect, dir)
 		})
 	}
