@@ -3,7 +3,6 @@ package generator
 import (
 	_ "embed"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -81,10 +80,10 @@ func webhookEndpointsBuild(t *testing.T, change func(db, api *schemaconfig.Schem
 	return root, nil
 }
 
-// TestWebhookEndpointsServedOrRefused: a server of a language that runs no
-// webhook endpoints yet is refused, and so is any whose MCP endpoint is off,
-// which records no event to send. Without its server the API builds: its
-// types and its SDKs say what the endpoints take.
+// TestWebhookEndpointsServedOrRefused: a server of each language builds, and
+// one whose MCP endpoint is off, which records no event to send, is refused.
+// Without its server the API builds: its types and its SDKs say what the
+// endpoints take.
 func TestWebhookEndpointsServedOrRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -98,10 +97,6 @@ func TestWebhookEndpointsServedOrRefused(t *testing.T) {
 		{"no server", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			language, _ := tc.api["language"].(string)
-			if tc.want == "" && language != "" && !webhookEndpointServers[language] {
-				tc.want = fmt.Sprintf("schema fixture-webhook-endpoints-api: Webhooks declares @webhookEndpointOperations (#821), and a %s server does not serve webhook endpoints yet; remove the set, or turn outputs.api off to build the types and the SDKs alone", language)
-			}
 			change := func(_, api *schemaconfig.SchemaConfig) {
 				delete(api.Outputs, "api")
 				if tc.api != nil {
