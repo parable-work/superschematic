@@ -201,17 +201,36 @@ plan to find out before you publish. No hazard id allows such a change.
 [Development mode](/superschematic/guides/development-mode/#publishing-with-no-compatibility-rule)
 asks no behavior: its publish has no compatibility rule.
 
+A type the publish renames is asked about as the type it was. The table
+that keeps the rows says which type that is: a rename the publish names
+(`line=item`), a table name the renamed type keeps, or a table the plan
+renames under the type's own name. So a rename with a change of config is
+refused or allowed as that change is with no rename, and the refusal
+names the type's new name. A table the documents drop and add under
+another name, with no rename named, is another table.
+
+A renamed column is not followed into a config that names its field.
+Formulas allows that change, and `stale` lists the renamed formula field
+and the fields that read a renamed input. Ordered refuses it for its
+`within` while the table has rows, and a behavior with no rule refuses it
+always.
+
 ### A publish that migrates nothing
 
 A change of what a behavior is configured with changes no table: the
 function a [formula](/superschematic/guides/formulas/) names, say, or its
 `revision`. The planner answers such documents with a plan of no step,
-from the model the database is at to the same model. A server that
-applies its own plans then skips steps 4 and 5. It writes the documents,
-the layout and each type's next version to `superschematic_runtime` in
-one transaction, with no runner, and answers `"migrated": false`. A
-server whose runner is a job still gives it the plan. Each behavior's
-rule for its config is asked first, as it is for a plan with steps.
+from the model the database is at to the same model. The server then
+skips steps 4 and 5. It writes the documents, the layout and each type's
+next version to `superschematic_runtime` in one transaction, with no
+runner, and answers `"migrated": false`. A server whose runner is a job
+starts no execution for it. Where the server's database role may not
+write the record, the runner applies the plan as any other, and the
+answer is `"migrated": true`. Each behavior's rule for its config is
+asked first, as it is for a plan with steps.
+
+If another publish is recorded while this one is checked, this one is
+refused (`409 conflict`, class `PlanBaselineError`). Publish again.
 
 A plan and a publish also answer what moves besides the tables:
 
@@ -227,7 +246,8 @@ A plan and a publish also answer what moves besides the tables:
 
 `changed` lists the types whose definition differs from the recorded
 one. `stale` lists what each behavior says its config's change makes
-stale, by recorded type and use, and how many rows the table holds.
+stale, by type and use, and how many rows the table holds. A type the
+publish renames is listed under its new name.
 Formulas names the formula fields whose formula the documents add or
 change: every row holds such a field stale after the publish. Ask for the
 plan to read the count before you publish.
@@ -243,8 +263,12 @@ let evaluator = std::sync::Arc::new(superschematic_formulas::Evaluator::new()?);
 let runtime = Runtime::postgres(url)?.with_formulas(evaluator);
 ```
 
-- **A publish checks each source** the documents add or change. One that
-  does not compile, or is not a function, refuses the publish.
+- **A publish checks each source** the documents give. One that does not
+  compile, is not a function, or
+  [does not fit the types of its fields](/superschematic/guides/formulas/#check-a-source-against-its-fields)
+  refuses the publish and its plan, with the field, the line and the
+  column. The planner checks the types. One older than the check leaves
+  them unchecked.
 - **A write settles the row** in its own transaction, as the server's
   runner with the permission the config names.
 - **A publish answers first**, and the server that made it then computes
@@ -627,6 +651,11 @@ let mut runtime = Runtime::postgres("postgres://tasks-api@db/tasks")?.with_plan_
 The job writes the record, and gives each server role its privileges on
 the plan's new tables, in the transaction that finishes the plan. A
 server that follows the publish may already read and write them.
+
+A [plan of no step](#a-publish-that-migrates-nothing) starts no job when
+the server's role may write `superschematic_runtime`. The grants
+`with_servers` gives let a server read that table and not write it
+([Server roles](#server-roles)), so there the job still takes the plan.
 
 `JobStore`, `Launch` and `Execution` are the platform's half. `Directory`
 and `ProcessLaunch` keep the documents in a directory and run the job as a

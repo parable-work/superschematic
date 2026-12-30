@@ -151,7 +151,7 @@ func TestFormulasFunctionOrSource(t *testing.T) {
 		return doc
 	}
 	from := []string{"quantity", "unitPrice"}
-	source := "({ quantity, unitPrice }) => quantity * unitPrice"
+	source := "({ quantity = 0, unitPrice = 0 }) => quantity * unitPrice"
 	if _, err := loader.LoadService(writeDerivedService(t, with(map[string]any{"from": from, "source": source}), "DB")); err != nil {
 		t.Fatalf("LoadService failed for a formula that gives its source: %v", err)
 	}

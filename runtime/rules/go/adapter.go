@@ -87,6 +87,10 @@ import (
 // rows the adapter learns, and each row's rows of the sub-tables it names,
 // one query per sub-table per page.
 //
+// On a host with a formula evaluator (Host.Formulas, SettleFormulasWith), the
+// rows a unit left with a stale formula that gives its source are settled
+// once the unit applied, in the same transaction (settleStale, #1314).
+//
 // A generated repository calls it: each use's operations run
 // RunOperation, or RunTableOperation for one of the table, and a table
 // that composes behaviors creates, updates and deletes its rows through
@@ -165,6 +169,17 @@ type Host struct {
 	// rolls back (#1169). Layout.SignalRow names each one's row as a
 	// subscription notice does. Nil drops them.
 	Signals func(signals []Signal)
+	// Formulas is an evaluator that runs the source of a Formulas field
+	// (#1314) and who settles with it: a command that leaves a row with a
+	// stale formula of a type that gives one settles it in the command's
+	// own transaction. Nil takes the process's (SettleFormulasWith), and
+	// with neither such a row stays stale until a host with one, or its own
+	// code, settles it.
+	Formulas *FormulaSettling
+
+	// settle is whether the host runs a settle's own commands, which settle
+	// nothing more.
+	settle bool
 }
 
 // WakeHorizon is how far ahead of a command's time a deadline it arms
@@ -456,6 +471,11 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 			if host.Signals != nil && len(changes.Signals) > 0 {
 				host.Signals(changes.Signals)
 			}
+			if settling := host.settling(); settling != nil {
+				if err := settleStale(ctx, host, settling, staleRows(host.Layout, run, changes, reads), run.Now); err != nil {
+					return nil, err
+				}
+			}
 			result := changes.Result
 			if len(result) == 0 {
 				result = json.RawMessage(`null`)
@@ -642,6 +662,7 @@ func heldInDraft(table *Table, run Command, err error) (Command, error) {
 func busyOr(err error, typeName string, command Command, attempts int) error {
 	if errors.Is(err, ErrBusy) {
 		refusal := BusyRefusal(typeName, command, attempts)
+		refusal.fromStore = true
 		var state interface{ SQLState() string }
 		refusal.ended = errors.As(err, &state) && (state.SQLState() == "40001" || state.SQLState() == "40P01")
 		return refusal

@@ -122,10 +122,26 @@ type ServeOptions struct {
 	Policy any
 	// Respond asks for the HTTP response the answer is written as.
 	Respond *Respond
+	// Formulas is the host's formula evaluator (#1314). With it a define
+	// takes a Formulas field that gives its source, and a request that
+	// leaves a row with a stale formula settles the row's sources in its own
+	// transaction. Without it the handler refuses such a define. Recalculate
+	// computes a type's rows again after a publish.
+	Formulas *FormulaSettling
 }
 
 // errMoved is a run whose unit's fence did not hold.
 var errMoved = errors.New("moved")
+
+// requestRun is one request as Serve runs it: what every run made for it
+// shares.
+type requestRun struct {
+	store         Store
+	context       Context
+	options       ServeOptions
+	policy        []byte
+	maxReadRounds int
+}
 
 // Serve runs one request to its outcome over a store, in a transaction of
 // its own: committed when its unit applies (a refused request's unit, a
@@ -147,38 +163,28 @@ func Serve(ctx context.Context, store Store, request any, rc Context, options Se
 	if policy == nil {
 		policy = "allowAll"
 	}
-	requestText, err := encode(request)
-	if err != nil {
-		return Outcome{}, err
-	}
-	contextText, err := encode(rc)
-	if err != nil {
-		return Outcome{}, err
-	}
 	policyText, err := encode(policy)
 	if err != nil {
 		return Outcome{}, err
 	}
-	head := `{"request":` + string(requestText) + `,"context":` + string(contextText) + `,"policy":` + string(policyText)
-	if options.Respond != nil {
-		respondText, err := encode(options.Respond)
-		if err != nil {
-			return Outcome{}, err
-		}
-		head += `,"respond":` + string(respondText)
+	requestText, err := encode(request)
+	if err != nil {
+		return Outcome{}, err
 	}
+	r := &requestRun{store: store, context: rc, options: options, policy: policyText, maxReadRounds: layout.MaxReadRounds}
 	kind := kindOf(requestText)
-	items := batchItems(requestText)
+	items := r.batchItems(requestText)
+	head, err := r.head(requestText, rc, options.Respond)
+	if err != nil {
+		return Outcome{}, err
+	}
 	for attempt := 0; attempt < layout.MaxAttempts; attempt++ {
 		var outcome Outcome
 		var err error
 		if items != nil {
-			itemHead := func(offset int) string {
-				return fmt.Sprintf(`{"request":{"kind":"batch","items":[%s],"offset":%d,"total":%d},"context":%s,"policy":%s`, items[offset], offset, len(items), contextText, policyText)
-			}
-			outcome, err = attemptBatch(ctx, store, len(items), itemHead, layout.MaxReadRounds, options.Respond)
+			outcome, err = r.attemptBatch(ctx, items)
 		} else {
-			outcome, err = attemptOnce(ctx, store, kind, head, layout.MaxReadRounds)
+			outcome, err = r.attemptOnce(ctx, requestText, kind, head)
 		}
 		if errors.Is(err, errMoved) {
 			continue
@@ -195,17 +201,48 @@ func Serve(ctx context.Context, store Store, request any, rc Context, options Se
 	return Outcome{Refused: &busy}, nil
 }
 
+// head is the handler's input for a request, up to its answers. A host with
+// an evaluator says so with "sources" (#1314): the sources of a define's
+// document its evaluator refuses, and none for any other request.
+func (r *requestRun) head(request []byte, rc Context, respond *Respond) (string, error) {
+	contextText, err := encode(rc)
+	if err != nil {
+		return "", err
+	}
+	head := `{"request":` + string(request) + `,"context":` + string(contextText) + `,"policy":` + string(r.policy)
+	if r.options.Formulas != nil {
+		sources, err := encode(refusedSources(r.options.Formulas.Evaluator, request))
+		if err != nil {
+			return "", err
+		}
+		head += `,"sources":` + string(sources)
+	}
+	if respond != nil {
+		respondText, err := encode(respond)
+		if err != nil {
+			return "", err
+		}
+		head += `,"respond":` + string(respondText)
+	}
+	return head, nil
+}
+
 // batchItems is the items of a batch (#1317) a host runs one at a time: a
-// batch of two items or more that is not itself one item of another's run.
-// Nil for any other request.
-func batchItems(request []byte) []json.RawMessage {
+// batch of two items or more that is not itself one item of another's run,
+// and with a formula evaluator a batch of one too, whose row is read again
+// once it is settled. Nil for any other request.
+func (r *requestRun) batchItems(request []byte) []json.RawMessage {
 	var head struct {
 		Kind   string            `json:"kind"`
 		Items  []json.RawMessage `json:"items"`
 		Offset int               `json:"offset"`
 		Total  *int              `json:"total"`
 	}
-	if err := json.Unmarshal(request, &head); err != nil || head.Kind != "batch" || len(head.Items) < 2 || head.Offset != 0 || head.Total != nil {
+	fewest := 2
+	if r.options.Formulas != nil {
+		fewest = 1
+	}
+	if err := json.Unmarshal(request, &head); err != nil || head.Kind != "batch" || len(head.Items) < fewest || head.Offset != 0 || head.Total != nil {
 		return nil
 	}
 	return head.Items
@@ -216,37 +253,36 @@ func batchItems(request []byte) []json.RawMessage {
 var errUndone = errors.New("undone")
 
 // attemptBatch runs a batch's items once in the store's own transaction,
-// one at a time, each a batch of one that says where it stands (itemHead),
-// its unit applied before the next item reads, so an item reads what the
-// ones before it wrote: each item's result in order, committed, when every
-// item's unit applied; the first refusal, rolled back; errMoved, rolled
-// back, when a fence did not hold.
-func attemptBatch(ctx context.Context, store Store, items int, itemHead func(offset int) string, maxReadRounds int, respond *Respond) (outcome Outcome, err error) {
-	if err := store.Begin(ctx); err != nil {
+// one at a time, each a batch of one that says where it stands, its unit
+// applied before the next item reads, so an item reads what the ones before
+// it wrote: each item's result in order, committed, when every item's unit
+// applied; the first refusal, rolled back; errMoved, rolled back, when a
+// fence did not hold. The formulas the items left stale settle once, after
+// the last.
+func (r *requestRun) attemptBatch(ctx context.Context, items []json.RawMessage) (outcome Outcome, err error) {
+	if err := r.store.Begin(ctx); err != nil {
 		return Outcome{}, err
 	}
 	defer func() {
 		if errors.Is(err, errUndone) {
-			if err = store.Rollback(ctx); err == nil {
-				outcome, err = written(outcome, respond)
+			if err = r.store.Rollback(ctx); err == nil {
+				outcome, err = written(outcome, r.options.Respond)
 			}
 			return
 		}
-		if err != nil {
-			if undo := store.Rollback(ctx); undo != nil && !errors.Is(err, errMoved) {
-				err = errors.Join(err, undo)
-			} else if undo != nil {
-				err = undo
-			}
-			return
-		}
-		if err = store.Commit(ctx); err == nil {
-			outcome, err = written(outcome, respond)
+		if err = r.end(ctx, err); err == nil {
+			outcome, err = written(outcome, r.options.Respond)
 		}
 	}()
-	results := make([]json.RawMessage, 0, items)
-	for offset := 0; offset < items; offset++ {
-		one, err := runOnce(ctx, store, "batch", itemHead(offset), maxReadRounds)
+	results := make([]json.RawMessage, 0, len(items))
+	rows := make([]any, 0, len(items))
+	var unit Unit
+	for offset, item := range items {
+		head, err := r.head(fmt.Appendf(nil, `{"kind":"batch","items":[%s],"offset":%d,"total":%d}`, item, offset, len(items)), r.context, nil)
+		if err != nil {
+			return Outcome{}, err
+		}
+		one, wrote, err := r.runOnce(ctx, "batch", head)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -260,6 +296,28 @@ func attemptBatch(ctx context.Context, store Store, items int, itemHead func(off
 			return Outcome{}, fmt.Errorf("rules-handler: decode a batch item's answer: %w", err)
 		}
 		results = append(results, answered.Results...)
+		if r.options.Formulas != nil {
+			rows = append(rows, answeredRow(item, wrote))
+			unit.Writes = append(unit.Writes, wrote.Writes...)
+		}
+	}
+	if r.options.Formulas != nil {
+		settled, err := r.settle(ctx, unit)
+		if err != nil {
+			return Outcome{}, err
+		}
+		for at, row := range rows {
+			if !settled || row == nil {
+				continue
+			}
+			again, err := r.again(ctx, row, nil)
+			if err != nil {
+				return Outcome{}, err
+			}
+			if again.OK() {
+				results[at] = again.Response
+			}
+		}
 	}
 	response, err := json.Marshal(map[string][]json.RawMessage{"results": results})
 	if err != nil {
@@ -296,70 +354,125 @@ func written(outcome Outcome, respond *Respond) (Outcome, error) {
 	return outcome, nil
 }
 
-// attemptOnce runs a request once in the store's own transaction: its
-// outcome, committed, when its unit applied, errMoved, rolled back, when a
-// fence did not hold.
-func attemptOnce(ctx context.Context, store Store, kind, head string, maxReadRounds int) (outcome Outcome, err error) {
-	if err := store.Begin(ctx); err != nil {
-		return Outcome{}, err
+// end ends an attempt's transaction: committed when it came to no error,
+// and otherwise rolled back, with its error.
+func (r *requestRun) end(ctx context.Context, err error) error {
+	if err == nil {
+		return r.store.Commit(ctx)
 	}
-	defer func() {
-		if err != nil {
-			if undo := store.Rollback(ctx); undo != nil && !errors.Is(err, errMoved) {
-				err = errors.Join(err, undo)
-			} else if undo != nil {
-				err = undo
-			}
-			return
-		}
-		err = store.Commit(ctx)
-	}()
-	return runOnce(ctx, store, kind, head, maxReadRounds)
+	undo := r.store.Rollback(ctx)
+	switch {
+	case undo == nil:
+		return err
+	case errors.Is(err, errMoved):
+		return undo
+	}
+	return errors.Join(err, undo)
 }
 
-// runOnce runs a request once in the transaction the store has open: its
-// outcome when its unit applied, errMoved when a fence did not hold.
-func runOnce(ctx context.Context, store Store, kind, head string, maxReadRounds int) (Outcome, error) {
-	var answers []string
-	for round := 0; round < maxReadRounds; round++ {
-		out, err := Call(OpRun, []byte(head+`,"answers":{"reads":[`+strings.Join(answers, ",")+`]}}`))
+// attemptOnce runs a request once in the store's own transaction: its
+// outcome, committed, when its unit applied, errMoved, rolled back, when a
+// fence did not hold. With an evaluator the formulas its unit left stale
+// settle in the transaction (#1314), and a create, an update or an upsert
+// then answers with the row as the settle left it.
+func (r *requestRun) attemptOnce(ctx context.Context, request []byte, kind, head string) (outcome Outcome, err error) {
+	if err := r.store.Begin(ctx); err != nil {
+		return Outcome{}, err
+	}
+	defer func() { err = r.end(ctx, err) }()
+	outcome, unit, err := r.runOnce(ctx, kind, head)
+	if err != nil || r.options.Formulas == nil || !outcome.OK() {
+		return outcome, err
+	}
+	settled, err := r.settle(ctx, unit)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if row := answeredRow(request, unit); settled && row != nil {
+		again, err := r.again(ctx, row, r.options.Respond)
 		if err != nil {
 			return Outcome{}, err
 		}
-		var s step
-		if err := json.Unmarshal(out, &s); err != nil {
-			return Outcome{}, fmt.Errorf("rules-handler: decode the handler's step: %w", err)
+		if again.OK() {
+			return again, nil
 		}
-		if s.Done == nil {
-			for _, raw := range s.Read {
+	}
+	return outcome, nil
+}
+
+// again reads a settled row as the request's own caller, in the request's
+// transaction.
+func (r *requestRun) again(ctx context.Context, request any, respond *Respond) (Outcome, error) {
+	return r.runMore(ctx, request, r.context, respond)
+}
+
+// ask runs a request the host makes for a request's stale row, in its
+// transaction and as a caller of its own: the time and the namespace are
+// the request's, and its id names what it is asked for.
+func (r *requestRun) ask(ctx context.Context, request any, caller Caller, what string) (Outcome, error) {
+	rc := r.context
+	rc.Caller = caller
+	rc.Request += what
+	return r.runMore(ctx, request, rc, nil)
+}
+
+func (r *requestRun) runMore(ctx context.Context, request any, rc Context, respond *Respond) (Outcome, error) {
+	text, err := encode(request)
+	if err != nil {
+		return Outcome{}, err
+	}
+	head, err := r.head(text, rc, respond)
+	if err != nil {
+		return Outcome{}, err
+	}
+	outcome, _, err := r.runOnce(ctx, kindOf(text), head)
+	return outcome, err
+}
+
+// runOnce runs a request once in the transaction the store has open: its
+// outcome and its unit when the unit applied, errMoved when a fence did not
+// hold.
+func (r *requestRun) runOnce(ctx context.Context, kind, head string) (Outcome, Unit, error) {
+	var answers []string
+	for round := 0; round < r.maxReadRounds; round++ {
+		out, err := Call(OpRun, []byte(head+`,"answers":{"reads":[`+strings.Join(answers, ",")+`]}}`))
+		if err != nil {
+			return Outcome{}, Unit{}, err
+		}
+		var next step
+		if err := json.Unmarshal(out, &next); err != nil {
+			return Outcome{}, Unit{}, fmt.Errorf("rules-handler: decode the handler's step: %w", err)
+		}
+		if next.Done == nil {
+			for _, raw := range next.Read {
 				var read StoreRead
 				if err := json.Unmarshal(raw, &read); err != nil {
-					return Outcome{}, fmt.Errorf("rules-handler: decode a read: %w", err)
+					return Outcome{}, Unit{}, fmt.Errorf("rules-handler: decode a read: %w", err)
 				}
-				answer, err := store.Read(ctx, read)
+				answer, err := r.store.Read(ctx, read)
 				if err != nil {
-					return Outcome{}, err
+					return Outcome{}, Unit{}, err
 				}
 				answers = append(answers, "["+string(raw)+","+string(answer)+"]")
 			}
 			continue
 		}
-		done := s.Done
+		done := next.Done
 		if len(done.Unit.Writes) > 0 {
-			applied, err := store.Apply(ctx, done.Unit)
+			applied, err := r.store.Apply(ctx, done.Unit)
 			if err != nil {
-				return Outcome{}, err
+				return Outcome{}, Unit{}, err
 			}
 			if !applied {
-				return Outcome{}, errMoved
+				return Outcome{}, Unit{}, errMoved
 			}
 		}
 		if done.Refused != nil {
-			return Outcome{Refused: done.Refused, HTTP: done.HTTP}, nil
+			return Outcome{Refused: done.Refused, HTTP: done.HTTP}, done.Unit, nil
 		}
-		return Outcome{Response: done.Response, HTTP: done.HTTP}, nil
+		return Outcome{Response: done.Response, HTTP: done.HTTP}, done.Unit, nil
 	}
-	return Outcome{}, &RefusalError{RefusalOf("internal", fmt.Sprintf("%s: the request still asked for reads after %d rounds", kind, maxReadRounds))}
+	return Outcome{}, Unit{}, &RefusalError{RefusalOf("internal", fmt.Sprintf("%s: the request still asked for reads after %d rounds", kind, r.maxReadRounds))}
 }
 
 // kindOf is a request's kind, for a refusal's message.

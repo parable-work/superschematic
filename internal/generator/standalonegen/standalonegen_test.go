@@ -3,9 +3,13 @@ package standalonegen_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -489,7 +493,9 @@ func TestStandalonePackageFollowsNaming(t *testing.T) {
 // that opens their pool; one whose database declares a version graph
 // exports each graph's facade and the client it is built over, and its
 // package depends on the database's types and on the version-graph
-// package, which bundle.ts resolves from it.
+// package, which bundle.ts resolves from it; and one whose database gives a
+// formula its source exports the evaluator (#1314), which no other
+// package has a file or a dependency of.
 func TestStandalonePackageOfAnAPIOverADatabase(t *testing.T) {
 	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-mcp"))
 	if err != nil {
@@ -556,6 +562,35 @@ func TestStandalonePackageOfAnAPIOverADatabase(t *testing.T) {
 	if pkg := string(files[standalonegen.PackageFile]); !strings.Contains(pkg, `"@superschematic/versiongraph": "*"`) {
 		t.Errorf("package.json over a database with a version graph does not depend on the version-graph package:\n%s", pkg)
 	}
+	if _, ok := files[standalonegen.FormulasFile]; ok || strings.Contains(string(files[standalonegen.PackageFile]), "formulas") || strings.Contains(string(files[standalonegen.BundleScriptFile]), "formula") {
+		t.Errorf("the package over a database with no formula source knows the evaluator: %v", slices.Sorted(maps.Keys(files)))
+	}
+
+	database.Graphs, database.FormulaSource = nil, "Line.subtotal"
+	files = plan(database)
+	if got, want := exports(files), []string{
+		"export * from '@schemas/fixture-mcp-api';",
+		"export * as orm from '@schemas/shop-db-types/orm';",
+		"export * as formulas from './formulas';",
+		"export * as runtime from '@superschematic/http-runtime';",
+		"export * as hono from '@superschematic/http-runtime/hono';",
+		"export * as postgres from '@superschematic/http-runtime/postgres';",
+		"export * as worker from '@superschematic/http-runtime/worker';",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("entry.ts over a database with a formula source exports\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if pkg := string(files[standalonegen.PackageFile]); !strings.Contains(pkg, `"@superschematic/formulas": "*"`) {
+		t.Errorf("package.json over a database with a formula source does not depend on the evaluator's package:\n%s", pkg)
+	}
+	for _, line := range []string{
+		"import { openFormulaEvaluator as open, type FormulaEvaluator } from '@superschematic/formulas/workerd';",
+		"import { stripTypeScriptTypes } from '@superschematic/http-runtime/formulas';",
+		"formulasCaller: { subject: 'fixture-mcp/Formulas' }",
+	} {
+		if !strings.Contains(string(files[standalonegen.FormulasFile]), line) {
+			t.Errorf("formulas.ts lacks %q:\n%s", line, files[standalonegen.FormulasFile])
+		}
+	}
 }
 
 // TestPlanRefusesADatabaseOnSQLite: the bundle opens a Postgres database,
@@ -580,5 +615,31 @@ func TestPlanRefusesADatabaseOnSQLite(t *testing.T) {
 	want := "outputs.api.standalone is set on fixture-mcp, whose database notes-db lists sqlite first: the standalone bundle runs on Node over Postgres; list postgres first in notes-db's outputs.sql.dialects, or remove standalone"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Plan = %v, want %q", err, want)
+	}
+}
+
+// TestFormulasWorkersStandaloneRemovesTheEvaluator (#1314): a build of an
+// API whose database gives no formula its source any more removes the
+// formulas.ts an earlier one wrote, which imports a package the package no
+// longer depends on.
+func TestFormulasWorkersStandaloneRemovesTheEvaluator(t *testing.T) {
+	pkg, _ := mcpPackage(t, true, naming.Default(), nil, nil)
+	dir := t.TempDir()
+	file := filepath.Join(dir, standalonegen.FormulasFile)
+	pkg.Formulas = &standalonegen.Formulas{Package: "@superschematic/formulas", Runtime: "@superschematic/http-runtime/formulas", Source: "Line.subtotal", Database: "shop-db", Subject: "fixture-mcp/Formulas"}
+	if err := pkg.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("the package over a formula source has no %s: %v", standalonegen.FormulasFile, err)
+	}
+	pkg.Formulas = nil
+	for range 2 {
+		if err := pkg.Write(dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a build with no formula source left %s: %v", standalonegen.FormulasFile, err)
+		}
 	}
 }

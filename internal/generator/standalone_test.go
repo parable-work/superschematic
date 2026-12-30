@@ -825,3 +825,52 @@ func TestStandaloneBundleCarriesTheVersionGraphCore(t *testing.T) {
 		t.Errorf("graph.mjs did not run the version graph on Postgres:\n%s", out)
 	}
 }
+
+// TestFormulasWorkersStandaloneBundleCarriesTheEvaluator (#1314): the
+// standalone artifacts of an API whose database's formulas give their
+// source (fixture-formulas-api) hold the formula evaluator's engine, a
+// WebAssembly module, which the bundle reads beside itself under Node from
+// another directory, and with which its repositories settle a create and
+// an update on Postgres when SUPERSCHEMATIC_RULES_TEST_DATABASE_URL names
+// one (testdata/standalone/formulas.mjs). The package's formulas.ts
+// type-checks. It skips in -short mode and without Bun or Node 24, unless
+// SUPERSCHEMATIC_REQUIRE_TS_CHECKS says the gate must run.
+func TestFormulasWorkersStandaloneBundleCarriesTheEvaluator(t *testing.T) {
+	const db, api = "fixture-formulas-db", "fixture-formulas-api"
+	const module = "superschematic_formulas_quickjs.wasm"
+	tools := requireStandaloneTools(t)
+	testpaths.BuildRulesPackage(t, tools.bun, tools.paths)
+	testpaths.BuildFormulasPackage(t, tools.bun, tools.paths)
+	build := tools.buildStandalone(t, db, api, "build", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	files, list := readArtifacts(t, build.out)
+	engine, err := os.ReadFile(filepath.Join(tools.paths.FormulasTypeScript, "engine", "quickjs.wasm"))
+	if err != nil || !bytes.Equal(engine, files[module]) {
+		t.Fatalf("the engine beside the bundle is not the evaluator's package's: %v (the assets are %+v)", err, list.Assets)
+	}
+	if !slices.Contains(list.Bundle.Exports, "formulas") {
+		t.Errorf("the bundle does not export formulas: %v", list.Bundle.Exports)
+	}
+	for _, path := range []string{build.root, testpaths.RepoRoot(t)} {
+		if bytes.Contains(files[standalonegen.BundleFile], []byte(path)) {
+			t.Errorf("%s holds the path %s", standalonegen.BundleFile, path)
+		}
+	}
+	tsc := exec.Command(filepath.Join(tools.paths.HTTPRuntimeTypeScript, "node_modules", ".bin", "tsc"),
+		"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "Bundler", "--lib", "ES2022,DOM", "--types", "", standalonegen.FormulasFile)
+	tsc.Dir = build.pkg
+	if output, err := tsc.CombinedOutput(); err != nil {
+		t.Errorf("tsc of %s: %v\n%s", standalonegen.FormulasFile, err, output)
+	}
+
+	loaded := copyArtifacts(t, build.out)
+	createSQL := filepath.Join(SQLDir(build.outputRoot, db), "create.sql")
+	out := tools.runUnderNode(t, "formulas.mjs", loaded, createSQL, behaviorServerDatabaseEnv)
+	for _, want := range []string{"ok: the evaluator ran a TypeScript source", "ok: tools/list answers the manifest's"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("formulas.mjs did not print %q:\n%s", want, out)
+		}
+	}
+	if os.Getenv(behaviorServerDatabaseEnv) != "" && !strings.Contains(out, "ok: a create and an update answered the computed values on Postgres") {
+		t.Errorf("formulas.mjs did not settle the sources on Postgres:\n%s", out)
+	}
+}

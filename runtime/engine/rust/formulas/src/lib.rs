@@ -5,8 +5,9 @@
 //! name is computed here, by a Rust host that has this evaluator.
 //!
 //! The source runs in QuickJS built to WebAssembly, the engine the
-//! TypeScript evaluator (`@superschematic/formulas`) runs too, byte for
-//! byte, so one source and one set of inputs give one value on every host.
+//! TypeScript evaluator (`@superschematic/formulas`) and the Go one
+//! (`runtime/formulas/go`) run too, byte for byte, so one source and one
+//! set of inputs give one value on every host.
 //! It has no authority of the host's: no clock, no randomness, no network,
 //! no file, no code built from text, and globals it cannot change. Every
 //! call is an engine of its own, set to the state it had after it started,

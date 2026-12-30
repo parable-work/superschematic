@@ -369,6 +369,32 @@ fn a_deriver_pulls_the_stale_fields_and_settles_values_by_hash() {
     );
 }
 
+/// An input whose values are objects reaches a model as the text its store
+/// holds, and is hashed as it, whether or not a table of the schema has the
+/// formulas that read it as an object (#1314): a derivation is kept under
+/// that hash, and another would call a model again for every row.
+#[test]
+fn an_objects_text_is_pulled_and_hashed_as_it_is_held() {
+    let pulled = |body: FieldSpec| {
+        let mut spec = derived_on(config());
+        *spec
+            .fields
+            .iter_mut()
+            .find(|field| field.name == "body")
+            .expect("the body") = body;
+        let mut host = Host::new(core(), [spec]);
+        let own = json!({"subject": "Card declined", "body": r#"{"at":"checkout"}"#});
+        changed(host.create("Ticket", &alice(), T0, "t1", own));
+        stale(&mut host, json!({}))
+    };
+    let marked = pulled(FieldSpec::new("body", "Body").structured());
+    assert_eq!(
+        marked["items"][1]["inputs"],
+        json!({"body": r#"{"at":"checkout"}"#})
+    );
+    assert_eq!(marked, pulled(FieldSpec::new("body", "Body")));
+}
+
 /// A caller's write of a derived field overrides it: Derived stops
 /// deriving it, a settle of it is skipped and applyDerived refused, until
 /// rederive asks for it again; a moved input moves the other's hash.

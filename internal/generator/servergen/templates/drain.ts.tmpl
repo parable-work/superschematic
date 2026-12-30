@@ -78,6 +78,7 @@ import { parseIdentityConfigJSON, {{ join .WorkersIdentityStoreImports ", " }}, 
 {{- end }}
 import { {{ .Worker.Definition }} } from '{{ .Worker.Module }}';
 {{- template "ts-orm-imports" . }}
+{{- template "ts-workers-formulas-imports" . }}
 import * as {{ $api.Module }} from '{{ $api.Package }}';
 import * as {{ $api.Impl }} from '{{ $api.ImplPackage }}';
 {{- range .Clients }}
@@ -138,6 +139,7 @@ installQueueWakes(env);
 configure({{ tsQuote $api.Service }}, () => {{ $api.Module }}.{{ $api.ConfigLoader }}(stackEnvOf(env)));
 {{- end }}
 {{- end }}
+{{- template "ts-workers-formulas-isolate" . }}
 
 export default {
   async scheduled(controller: ScheduledController, _env: unknown, ctx: ExecutionContext): Promise<void> {
@@ -241,6 +243,7 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
 {{- end }}
 {{- end }}
 {{- template "ts-workers-memory-stores" . }}
+{{- template "ts-workers-formulas" . }}
 
   // {{ $api.Service }}: its workers, built from its Deps.
 {{- range .Databases }}

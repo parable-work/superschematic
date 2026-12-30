@@ -334,6 +334,7 @@ func stackOf(c registry.GenerateContext, name string, envs []*ir.ResolvedEnviron
 		}
 	}
 	rulesOf(c, name, &out, envs, rel)
+	formulasOf(c, name, &out, envs, rel)
 	queryServicesOf(c, &out, envs)
 	return out, nil
 }

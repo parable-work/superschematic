@@ -148,6 +148,10 @@ func batchOpSDKServer(t *testing.T) http.Handler {
 			send(`{"$error":` + problem(http.StatusInternalServerError, "internal_error", "Something went wrong", "") + "}\n")
 		case "cut":
 		case "dropped":
+			// A connection cut off errors the client's stream, and a stream
+			// that errors drops what it took in and nobody read yet, so the
+			// client has the time to read the rows before it.
+			time.Sleep(500 * time.Millisecond)
 			panic(http.ErrAbortHandler)
 		case "left":
 			for r.Context().Err() == nil && send(row("more")) {

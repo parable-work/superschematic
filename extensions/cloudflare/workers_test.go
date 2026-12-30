@@ -736,3 +736,146 @@ func TestWorkerVersionGraphWasmModule(t *testing.T) {
 		t.Errorf("versiongraph module = %v, want application/wasm at %s", vgModule, ir.BundlePath("reviews", cloudflare.VersionGraphWasmModule))
 	}
 }
+
+// formulasServices are the D1 fixture's services with reviews-db holding a
+// table that gives a Formulas field its source (#1314), which is a table
+// that composes a behavior too.
+func formulasServices() []stack.Service {
+	services := d1Services()
+	for i := range services {
+		if services[i].Name == "reviews-db" {
+			services[i].Rules = true
+			services[i].FormulaSources = true
+		}
+	}
+	return services
+}
+
+// TestWorkerFormulasWasmModule (#1314): a deployable connected to a database
+// one of whose tables gives a formula its source (FormulaSources: true)
+// carries superschematic_formulas_quickjs.wasm, the formula evaluator's
+// engine, in its Worker version's modules, the fourth WebAssembly module a
+// version may name, after superscalar's and the behaviors' core's. A
+// deployable over no such database names no fourth module: its version is
+// as it was.
+func TestWorkerFormulasWasmModule(t *testing.T) {
+	reg := assemble(t)
+	env, errs := resolveOver(t, reg, d1Stack(), formulasServices(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	reviews := env.Deployable("reviews")
+	if reviews == nil || !reviews.Formulas || !reviews.Rules {
+		t.Fatalf("reviews deployable = %+v, want Formulas=true and Rules=true", reviews)
+	}
+	var names []string
+	var engine map[string]any
+	for _, raw := range node(t, env, "reviews.version").Properties["modules"].([]any) {
+		m := raw.(map[string]any)
+		names = append(names, m["name"].(string))
+		if m["name"] == cloudflare.FormulasWasmModule {
+			engine = m
+		}
+	}
+	wantNames := []string{cloudflare.MainModule, cloudflare.SourceMap, cloudflare.WasmModule, cloudflare.RulesWasmModule, cloudflare.FormulasWasmModule}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("modules = %v, want %v", names, wantNames)
+	}
+	if engine["contentType"] != "application/wasm" || engine["contentFile"] != ir.BundlePath("reviews", cloudflare.FormulasWasmModule) {
+		t.Errorf("formulas module = %v, want application/wasm at %s", engine, ir.BundlePath("reviews", cloudflare.FormulasWasmModule))
+	}
+
+	// With a version graph too, the version names all four, in the order
+	// bundle.ts writes them.
+	services := formulasServices()
+	for i := range services {
+		if services[i].Name == "reviews-db" {
+			services[i].VersionGraph = true
+		}
+	}
+	all, errs := resolveOver(t, reg, d1Stack(), services, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	names = nil
+	for _, raw := range node(t, all, "reviews.version").Properties["modules"].([]any) {
+		names = append(names, raw.(map[string]any)["name"].(string))
+	}
+	wantNames = []string{cloudflare.MainModule, cloudflare.SourceMap, cloudflare.WasmModule, cloudflare.RulesWasmModule, cloudflare.VersionGraphWasmModule, cloudflare.FormulasWasmModule}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("modules with a version graph = %v, want %v", names, wantNames)
+	}
+
+	// A database whose tables compose behaviors and give no formula a
+	// source: the behaviors' core's module, and no engine.
+	services = d1Services()
+	for i := range services {
+		if services[i].Name == "reviews-db" {
+			services[i].Rules = true
+		}
+	}
+	plain, errs := resolveOver(t, reg, d1Stack(), services, "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if d := plain.Deployable("reviews"); d == nil || d.Formulas {
+		t.Fatalf("plain reviews deployable = %+v, want Formulas=false", d)
+	}
+	names = nil
+	for _, raw := range node(t, plain, "reviews.version").Properties["modules"].([]any) {
+		names = append(names, raw.(map[string]any)["name"].(string))
+	}
+	if !slices.Equal(names, []string{cloudflare.MainModule, cloudflare.SourceMap, cloudflare.WasmModule, cloudflare.RulesWasmModule}) {
+		t.Fatalf("modules with no formula source = %v, want no %s", names, cloudflare.FormulasWasmModule)
+	}
+}
+
+// TestFormulasGolden (#1314) resolves the D1 fixture as formulas-stack,
+// its reviews-db giving a formula its source, in Staging, and checks its
+// environment.json against the golden file: reviews' deployable says
+// formulas, and its Worker's version names the evaluator's engine after
+// the behaviors' core's module. reviews-stack's golden files (TestD1Golden)
+// are the same fixture over no such field, and name neither.
+func TestFormulasGolden(t *testing.T) {
+	reg := assemble(t)
+	s := d1Stack()
+	s.Name = "formulas-stack"
+	resolved, err := stack.Resolve(reg, stack.Input{Stack: s, Services: formulasServices(), Environment: "Staging"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := stack.Marshal(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := stack.EnvironmentPath(goldenRoot, s.Name, "Staging")
+	if *update {
+		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v (run with -update to write it)", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("environment.json differs from %s; run with -update and review the diff", golden)
+	}
+	for _, text := range []string{`"formulas": true`, `"name": "superschematic_formulas_quickjs.wasm"`} {
+		if !bytes.Contains(got, []byte(text)) {
+			t.Errorf("environment.json has no %s", text)
+		}
+	}
+	plain, err := os.ReadFile(stack.EnvironmentPath(goldenRoot, "reviews-stack", "Staging"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{`"formulas"`, cloudflare.FormulasWasmModule} {
+		if bytes.Contains(plain, []byte(text)) {
+			t.Errorf("reviews-stack's environment.json, over no formula source, names %s", text)
+		}
+	}
+}

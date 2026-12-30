@@ -420,7 +420,11 @@ func (g github) header(w *yamlWriter, notes []string) {
 // are behaviors, in a checkout of the behaviors' core (D103), it stages
 // the core's static archive before the Go compiles, unless it installed a
 // release's archives, which hold it, and builds the checkout's
-// @superschematic/rules before it installs the workspace.
+// @superschematic/rules before it installs the workspace. For a
+// TypeScript one over a database that gives a Formulas field its source
+// (#1314), it builds the @superschematic/formulas the naming file places,
+// the evaluator the entrypoint settles such a field with, before that
+// install too.
 func (g github) check() job {
 	st := g.req.Stack
 	goModules := g.deployables(registry.APILanguageGo)
@@ -471,6 +475,7 @@ func (g github) check() job {
 	}
 	rulesGo := g.req.Version == "" && linksRules(goModules, st.RulesGo)
 	rulesTypeScript := linksRules(tsPackages, st.RulesTypeScript)
+	formulasTypeScript := linksRules(tsPackages, st.FormulasTypeScript)
 	binaries := g.binaries()
 	craneliftRust := (len(rustCrates) > 0 || len(binaries) > 0) && g.req.Options.RustCodegen == registry.CIRustCodegenCranelift
 	if len(rustCrates) > 0 || rulesGo || rulesTypeScript {
@@ -504,6 +509,9 @@ func (g github) check() job {
 	}
 	if rulesTypeScript {
 		steps = append(steps, rulesTypeScriptPackage(st.RulesCheckout))
+	}
+	if formulasTypeScript {
+		steps = append(steps, formulasTypeScriptPackage(st.FormulasPackage))
 	}
 	if workspace {
 		steps = append(steps, g.typeScriptWorkspace())
@@ -1025,7 +1033,8 @@ func (g github) scriptlessPackages() []step {
 // prepare is the job that runs, with no credentials, all the project code
 // the cloud jobs of environments need (D47, amended): it installs the
 // schemas root's packages, builds every service, installs the output
-// root's workspace when an environment builds a site or a bundle, and runs
+// root's workspace when an environment builds a site or a bundle (after
+// the packages of formulasBundlePackages, #1314), and runs
 // `stack prepare` for the environments, which evaluates the sidecar
 // documents, writes each image's build context, and builds each site and
 // bundle, into a directory it uploads as an artifact. It holds no
@@ -1048,6 +1057,7 @@ func (g github) prepare(environments []string, previews bool) job {
 	}
 	var builds []step
 	builds = append(builds, g.buildSteps()...)
+	builds = append(builds, g.formulasBundlePackages(environments)...)
 	if bun {
 		builds = append(builds, g.typeScriptWorkspace())
 	}

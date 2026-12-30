@@ -489,8 +489,8 @@ schema and versioned with it.
 {
   "name": "Line",
   "fields": [
-    { "name": "quantity", "typeRef": { "name": "number" } },
-    { "name": "unitPrice", "typeRef": { "name": "number" } },
+    { "name": "quantity", "typeRef": { "name": "number" }, "required": true },
+    { "name": "unitPrice", "typeRef": { "name": "number" }, "required": true },
     { "name": "subtotal", "typeRef": { "name": "number" } }
   ],
   "behaviors": [{
@@ -513,9 +513,10 @@ makes the field stale like a moved `revision`, and `pending` gives the
 source in place of the function's name.
 
 A host runs a source in a QuickJS sandbox compiled to WebAssembly:
-`@superschematic/formulas` in TypeScript and the crate
-`superschematic-formulas` in Rust. Both run one engine, so a source gives
-the same value in both, to the last bit. A function sees its inputs and JavaScript's built-ins
+`@superschematic/formulas` in TypeScript, the crate
+`superschematic-formulas` in Rust and the module `runtime/formulas/go` in
+Go. All three run one engine, so a source gives the same value in each,
+to the last bit. A function sees its inputs and JavaScript's built-ins
 and nothing else: no network, no file, no clock, no `Math.random`, no
 `eval`, and globals it cannot change, so the same inputs give the same
 value. A call that runs past its budget, grows past its memory limit or
@@ -549,14 +550,15 @@ With it:
 
 A TypeScript source needs `stripTypes` in the evaluator's options, a
 function that removes the type annotations. The evaluator checks that a
-source compiles. It does not check the source against the types of the
-fields it reads. A value the field's type refuses settles as an error of
-class `invalid`.
+source compiles. Development mode has no compiler of schemas, so it does
+not check the source against the types of the fields it reads: a value
+the field's type refuses settles as an error of class `invalid`. A
+[build and a publish in runtime mode](#check-a-source-against-its-fields)
+do check them.
 
 A host without an evaluator refuses to define or publish a field that
 gives its source: the TypeScript host without the `formulas` option, and
-[a Rust host](#rust-hosts) given none. The build refuses a Go API server
-over a table with such a field, since Go has no evaluator.
+[a Rust host](#rust-hosts) or [a Go host](#go-hosts) given none.
 
 A generated TypeScript server takes one and settles it. A server, a job
 or a worker whose database has a formula that gives its source depends
@@ -572,7 +574,8 @@ and opens its repositories with it:
 - A source that fails settles as the field's error, and the write
   stands. A settle the core refuses leaves the row stale, and the write
   stands too.
-- A TypeScript source has its types removed, not checked.
+- A TypeScript source has its types removed when it runs. `check` and
+  `build` [check them](#check-a-source-against-its-fields).
 - A field that names a function is still your implementation's to
   settle with `pending` and `settle`, and so is a field that waits on
   one.
@@ -580,31 +583,88 @@ and opens its repositories with it:
   server has no publish. Each row is stale by its hash and settles at
   its next write. To settle the rows sooner, sweep them from your
   implementation with `staleFormulas`.
-- The build checks no source. One that does not compile settles as an
-  error of class `compile` at a row's write.
+- The build refuses a source with a syntax or a type error.
 
 The evaluator's package is not published yet. Set the naming file's
 [`[paths] formulas_typescript`](/superschematic/reference/naming/#pathsformulas_typescript)
 to a checkout's `runtime/formulas/typescript` and build it there with
 `bun install && bun run build`. Without the key the build writes such a
-server no Dockerfile and says why. Generated CI does not build the
-package yet.
+server no Dockerfile and says why. With it, the server's image builds the
+package in its build stage, and
+[generated CI](/superschematic/guides/stacks/#generated-ci)'s `check`
+builds it before it installs the workspace, so a pull request type-checks
+the server against it.
 
-A server, a job or a worker that an environment places on Cloudflare
-Workers is refused over such a database: a Workers bundle carries no
-evaluator yet. Run it in a container, or name a function for the field.
+A server, a job or a worker that an environment places on
+[Cloudflare Workers](/superschematic/guides/stacks/#deploy-to-cloudflare) runs the
+same sources. Its bundle carries the engine as a WebAssembly module of its
+own, `superschematic_formulas_quickjs.wasm`, 735 kB of the 64 MiB
+Cloudflare allows a Worker. An isolate makes one evaluator, on its first
+request or firing, and keeps it. The step budget and the memory limit are
+the ones every host has. A source at its limit holds 32 MiB of the 128 MB
+Cloudflare gives an isolate, and a source that loops uses the Worker's CPU
+time until its budget stops it, about 0.3 seconds on a laptop. A Worker
+whose database has no such formula carries no engine.
+
+An API's [standalone bundle](/superschematic/reference/standalone-bundle/#bundlemjs)
+carries the engine too. Its `formulas` namespace makes the evaluator,
+which the host opens the bundle's repositories with.
 
 Repositories you open yourself take the evaluator the same way:
 `createOrm(pool, { formulas: evaluator })`, with `formulasCaller` for
 who settles.
 
+### Check a source against its fields
+
+`superschematic check` and `superschematic build` type-check each source,
+JavaScript or TypeScript, and so does a publish in
+[runtime mode](/superschematic/guides/runtime-mode/#formulas-that-give-their-source).
+An error names the table, the field, and the line and column in the
+source:
+
+```
+schemas/services/shop-db/src/shop.schema.json: error: type Line: behavior Formulas config: fields: subtotal's source, line 1, column 41: 'unitPrice' is possibly 'undefined'.
+```
+
+The check holds a source to what the host hands it, and its answer to the
+formula field's type:
+
+- An input a row may lack may be `undefined`: a field that is not
+  `required`, a path, a value read by key or from the row before, and the
+  `min` or `max` of a set. Give it a default,
+  `({ quantity, unitPrice = 0 }) => quantity * unitPrice`, or test it.
+- An input another source computes may be `undefined` only when that source
+  can answer none. One a named function computes, or a person may type
+  over, always may.
+- An enum is its values, so a source answers one of them, not any string.
+- A decimal column is `string | number` on a generated server, whose
+  database driver may hand its text: write `Number(price)`. In runtime
+  mode it is a number.
+- A date-time is a number of milliseconds on a generated server and ISO
+  text in runtime mode, both as an input and as the answer. An answer is
+  a time of the years 1 to 9999, and a part of a millisecond is dropped.
+- A field of a number scalar takes a number, whatever the scalar's name.
+  One of whole numbers, such as `Finance.Money`, takes no fraction: a
+  source rounds, or its field fails with the class `invalid`.
+- An object, a map and a list are values, not their JSON text, on every
+  database: from the row, a path, a set, a row read by key and the row
+  before.
+- A field that holds any JSON is `any`.
+- A source may answer `null` or nothing, which leaves the field empty.
+- The library is JavaScript's own, without what the sandbox lacks: `Date`
+  and `Intl` are errors, and so are `fetch` and `document`.
+
+JavaScript need declare no types: a parameter the check knows no type of
+is `any`. A schema with no source starts no type checker.
+
 ### Rust hosts
 
 The Rust hosts of development mode, of runtime mode and a generated Rust
 server run the same sources by the same rules: a define and a publish
-check each source, a write settles in its own transaction as the host,
-and a publish computes the type's rows again. The Rust evaluator runs
-JavaScript alone. It takes no TypeScript source, and says so.
+check that each source compiles, a write settles in its own transaction
+as the host, and a publish computes the type's rows again. The Rust
+evaluator runs JavaScript alone. It takes no TypeScript source, and says
+so.
 
 The evaluator is a crate a host takes when it wants one. A host without
 it compiles none of the engine:
@@ -636,6 +696,51 @@ a formula. Set the naming file's
 [`[paths] formulas_rust`](/superschematic/reference/naming/#pathsformulas_rust)
 and `rules_adapter_rust` to a checkout's crates; the build refuses such a
 server while either is unset.
+
+### Go hosts
+
+The Go host of development mode and a generated Go server run the same
+sources by the same rules. The evaluator is a Go module,
+`github.com/parable-work/superschematic/runtime/formulas/go`, which links
+no C. It runs JavaScript alone, as the Rust one does. A development host
+refuses a TypeScript source at its define, and a generated server settles
+one as an error of class `compile`.
+
+Give the host the evaluator:
+
+```go
+import (
+	formulas "github.com/parable-work/superschematic/runtime/formulas/go"
+	ruleshandler "github.com/parable-work/superschematic/runtime/rules-handler/go"
+)
+
+evaluator, err := formulas.New()
+if err != nil {
+	return err
+}
+options := ruleshandler.ServeOptions{
+	Formulas: &ruleshandler.FormulaSettling{Evaluator: evaluator},
+}
+outcome, err := ruleshandler.Serve(ctx, store, request, rc, options)
+```
+
+A publish through `Serve` does not compute the type's rows again. Call
+`ruleshandler.Recalculate` with the same options after it. Until then each
+row settles at its next write.
+
+A generated Go server, job or worker whose database has a formula that
+gives its source depends on the evaluator, starts it once before it
+serves, and settles as a generated TypeScript server does. A process that
+serves several APIs settles as the first of them whose database has such
+a formula. In a checkout, set the naming file's
+[`[paths] formulas_go`](/superschematic/reference/naming/#pathsformulas_go)
+to its `runtime/formulas/go`. Without the key, a build from a checkout
+writes such a server no Dockerfile and says why.
+
+The engine is WebAssembly, which the module compiles to machine code on
+amd64 and arm64 machines that run Linux, macOS, Windows, FreeBSD or
+NetBSD. On any other it interprets it: the values are the same, and a
+source takes some forty to a hundred times as long.
 
 ## Limits
 

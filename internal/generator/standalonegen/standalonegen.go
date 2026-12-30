@@ -10,7 +10,9 @@
 // which lists each file with its digest; openapi.json is the API's OpenAPI
 // document and mcp-manifest.json its MCP tools (mcptools.Manifest), which a
 // host reads without running the bundle; package.json makes the directory a
-// member of the output root's workspace.
+// member of the output root's workspace. An API whose database gives a
+// Formulas field its source gets formulas.ts too, the formula evaluator its
+// repositories settle the field with (#1314).
 //
 // Every file is a function of the schema alone: no time, no random
 // identifier and no path of the build is written into one, and the JSON
@@ -20,12 +22,15 @@ package standalonegen
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"text/template"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -36,6 +41,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 const (
@@ -49,6 +55,10 @@ const (
 	PackageFile      = "package.json"
 	OpenAPIFile      = "openapi.json"
 	ManifestFile     = mcptools.ManifestFile
+
+	// FormulasFile makes the formula evaluator, in the package of an API
+	// whose database gives a Formulas field its source (#1314).
+	FormulasFile = "formulas.ts"
 
 	// The files bundle.ts writes beside the two documents: the bundle, and
 	// the list of every artifact with its digest.
@@ -109,6 +119,20 @@ type Dependency struct {
 	Spec string
 }
 
+// Formulas is what FormulasFile says of the formula evaluator (#1314).
+type Formulas struct {
+	// Package is the evaluator's npm package, and Runtime the HTTP
+	// runtime's entry that takes a TypeScript source's types out.
+	Package string
+	Runtime string
+	// Source is the first field of Database's tables that gives its
+	// source, <Table>.<field>.
+	Source   string
+	Database string
+	// Subject is who a generated server of the API settles as.
+	Subject string
+}
+
 // Package is a standalone package, planned.
 type Package struct {
 	// Service is the API, and Package the npm name of its standalone
@@ -127,6 +151,9 @@ type Package struct {
 	// behaviors' core and the version graph's, whether or not the API
 	// reaches each.
 	WasmPackages []string
+	// Formulas is the formula evaluator FormulasFile makes, nil when the
+	// API's database gives no Formulas field its source.
+	Formulas *Formulas
 	// Dependencies are package.json's, sorted by name.
 	Dependencies []Dependency
 	// BunVersion is the Bun bundle.ts builds with.
@@ -176,6 +203,25 @@ func Plan(in Input) (*Package, error) {
 			// orm.ts of a database whose fields are behaviors imports the
 			// behaviors' core (D103).
 			deps[n.RulesNpmPackage] = "*"
+		}
+		if source := api.Deps.FormulaSource; source != "" {
+			// The repositories settle a formula's source with the
+			// evaluator their host gives them (#1314): a server's
+			// entrypoint makes one, and a host of the bundle makes one from
+			// this namespace.
+			p.Formulas = &Formulas{
+				Package:  n.FormulasNpmPackage,
+				Runtime:  runtime + "/formulas",
+				Source:   source,
+				Database: api.Deps.Database,
+				Subject:  ir.BehaviorWorkerSubject(api.SchemaName, ir.FormulasBehavior),
+			}
+			deps[n.FormulasNpmPackage] = "*"
+			p.Namespaces = append(p.Namespaces, Namespace{
+				Name:   "formulas",
+				Module: "./" + strings.TrimSuffix(FormulasFile, ".ts"),
+				Doc:    fmt.Sprintf("the formula evaluator, whose openFormulaEvaluator makes the one orm.createOrm takes to compute %s's formulas that give their source", api.Deps.Database),
+			})
 		}
 	}
 	graphs := api.DepsGraphs() || api.HasGraphs()
@@ -245,6 +291,7 @@ func (p *Package) NodeVersion() int         { return NodeVersion }
 func (p *Package) NodeRange() string        { return ">=" + strconv.Itoa(NodeVersion) }
 func (p *Package) WasmCondition() string    { return WasmCondition }
 func (p *Package) Root() string             { return Root }
+func (p *Package) FormulasFile() string     { return FormulasFile }
 
 // Files returns the package's files as written, by name.
 func (p *Package) Files() (map[string][]byte, error) {
@@ -258,7 +305,11 @@ func (p *Package) Files() (map[string][]byte, error) {
 		return nil, fmt.Errorf("standalonegen: parse templates: %w", err)
 	}
 	files := map[string][]byte{OpenAPIFile: p.OpenAPI, ManifestFile: p.Manifest}
-	for _, name := range []string{EntryFile, BundleScriptFile, PackageFile} {
+	names := []string{EntryFile, BundleScriptFile, PackageFile}
+	if p.Formulas != nil {
+		names = append(names, FormulasFile)
+	}
+	for _, name := range names {
 		var buf bytes.Buffer
 		if err := tmpl.ExecuteTemplate(&buf, name+".tmpl", p); err != nil {
 			return nil, fmt.Errorf("standalonegen: render %s for %s: %w", name, p.Service, err)
@@ -280,6 +331,12 @@ func (p *Package) Write(dir string) error {
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if err := os.WriteFile(filepath.Join(dir, name), files[name], 0o644); err != nil {
 			return fmt.Errorf("standalonegen: write %s: %w", name, err)
+		}
+	}
+	if _, ok := files[FormulasFile]; !ok {
+		// One an earlier build wrote, when a formula gave its source.
+		if err := os.Remove(filepath.Join(dir, FormulasFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("standalonegen: remove %s: %w", FormulasFile, err)
 		}
 	}
 	return nil

@@ -106,6 +106,12 @@ type Naming struct {
 	// static archive through cgo.
 	RulesGoModule string `toml:"rules_go_module"`
 
+	// FormulasGoModule is the Go formula evaluator (#1314), which a
+	// generated Go server, job or worker requires when its database has a
+	// formula that gives its source: it settles such formulas with it. The
+	// module is pure Go.
+	FormulasGoModule string `toml:"formulas_go_module"`
+
 	// VersionGraphRustCrate is the Rust engine of the version graph (D19),
 	// which a generated Rust types crate depends on when its schema
 	// declares a graph: its typed facade runs on the engine.
@@ -1100,6 +1106,10 @@ type PathsConfig struct {
 	// the core's static archive and the adapter a generated Go ORM runs
 	// over.
 	RulesGo string `toml:"rules_go"`
+	// FormulasGo holds the formula evaluator's Go module (#1314), which a
+	// generated Go server, job or worker over a formula that gives its
+	// source requires, beside RulesGo.
+	FormulasGo string `toml:"formulas_go"`
 	// VersionGraphTypeScript holds the version-graph runtime's npm package
 	// (its package.json).
 	VersionGraphTypeScript string `toml:"versiongraph_typescript"`
@@ -1168,6 +1178,7 @@ type LocalPaths struct {
 	SchemaRuntimeRust      string
 	VersionGraphGo         string
 	RulesGo                string
+	FormulasGo             string
 	VersionGraphTypeScript string
 	VersionGraphRust       string
 	RulesAdapterRust       string
@@ -1201,6 +1212,7 @@ func (n Naming) LocalPaths(repoRoot string) LocalPaths {
 		SchemaRuntimeRust:      resolve(n.Paths.SchemaRuntimeRust),
 		VersionGraphGo:         resolve(n.Paths.VersionGraphGo),
 		RulesGo:                resolve(n.Paths.RulesGo),
+		FormulasGo:             resolve(n.Paths.FormulasGo),
 		VersionGraphTypeScript: resolve(n.Paths.VersionGraphTypeScript),
 		VersionGraphRust:       resolve(n.Paths.VersionGraphRust),
 		RulesAdapterRust:       resolve(n.Paths.RulesAdapterRust),
@@ -1240,6 +1252,7 @@ func (p PathsConfig) checkRelative() error {
 		{"schema_runtime_rust", p.SchemaRuntimeRust},
 		{"versiongraph_go", p.VersionGraphGo},
 		{"rules_go", p.RulesGo},
+		{"formulas_go", p.FormulasGo},
 		{"versiongraph_typescript", p.VersionGraphTypeScript},
 		{"versiongraph_rust", p.VersionGraphRust},
 		{"rules_adapter_rust", p.RulesAdapterRust},
@@ -1409,6 +1422,7 @@ func Default() Naming {
 		SchemaRuntimeRustCrate:   "superschematic-schema-runtime",
 		VersionGraphGoModule:     "github.com/parable-work/superschematic/runtime/versiongraph/go",
 		RulesGoModule:            "github.com/parable-work/superschematic/runtime/rules/go",
+		FormulasGoModule:         "github.com/parable-work/superschematic/runtime/formulas/go",
 		VersionGraphRustCrate:    "superschematic-versiongraph-engine",
 		HTTPRuntimeGoModule:      "github.com/parable-work/superschematic/runtime/http/go",
 		HTTPRuntimeRustCrate:     "superschematic-http-runtime",
@@ -1495,6 +1509,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.SchemaRuntimeRustCrate, d.SchemaRuntimeRustCrate)
 	fill(&n.VersionGraphGoModule, d.VersionGraphGoModule)
 	fill(&n.RulesGoModule, d.RulesGoModule)
+	fill(&n.FormulasGoModule, d.FormulasGoModule)
 	fill(&n.VersionGraphRustCrate, d.VersionGraphRustCrate)
 	fill(&n.HTTPRuntimeGoModule, d.HTTPRuntimeGoModule)
 	fill(&n.HTTPRuntimeRustCrate, d.HTTPRuntimeRustCrate)
@@ -2019,6 +2034,7 @@ func Parse(data []byte, name string) (Naming, error) {
 		{"ptr_go_module", n.PtrGoModule},
 		{"versiongraph_go_module", n.VersionGraphGoModule},
 		{"rules_go_module", n.RulesGoModule},
+		{"formulas_go_module", n.FormulasGoModule},
 	} {
 		if !goModulePathRE.MatchString(module.path) {
 			return Naming{}, fmt.Errorf("naming: %s: %s %q is not a Go module path: use slash-separated elements of letters, digits, '.', '_', '~' and '-' (#1223)", name, module.key, module.path)

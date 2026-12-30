@@ -56,9 +56,10 @@ the field's error. The next call runs whatever stopped this one.
 
 `engine/quickjs.wasm` is the module `quickjs-wasi` 3.6.2 ships with
 counters added: steps, the depth of calls, and a bound on its memory. The
-Rust hosts run the same file (`runtime/engine/rust/formulas`), so one source
-and one set of inputs give one value on every host, to the bit. Both
-evaluators run the cases of `runtime/engine/testdata/formulas/sources.json`.
+Rust hosts (`runtime/engine/rust/formulas`) and the Go hosts
+(`runtime/formulas/go`) run the same file, so one source and one set of
+inputs give one value on every host, to the bit. The three evaluators run
+the cases of `runtime/engine/testdata/formulas/sources.json`.
 
 A tool of the Rust crate makes the file. After a change of it, of the
 prelude or of `quickjs-wasi`'s version, from the root of the repository:
@@ -80,12 +81,21 @@ class `invalid`.
 
 ## Workers
 
-The main entry imports nothing and reads no file. A Worker imports the
-engine and gives it:
+A Worker has no disk and compiles no WebAssembly from bytes. The
+`./workerd` entry imports the engine as a module of the Worker's own:
 
 ```ts
-import { createFormulaEvaluator } from '@superschematic/formulas';
-import wasm from '@superschematic/formulas/engine.wasm';
+import { openFormulaEvaluator } from '@superschematic/formulas/workerd';
 
-const evaluator = await createFormulaEvaluator({ wasm });
+const evaluator = await openFormulaEvaluator();
 ```
+
+Bundle with `*.wasm` external and carry
+`dist/superschematic_formulas_quickjs.wasm`, a copy of the engine the
+build makes, beside the bundle's main module. A generated server's
+`bundle.ts` does both. Make one evaluator for the isolate and keep it.
+Each one holds an engine and its memory.
+
+The main entry imports nothing. A host with a bundler of its own can take
+`@superschematic/formulas/engine.wasm` through it and give the module to
+`createFormulaEvaluator`.

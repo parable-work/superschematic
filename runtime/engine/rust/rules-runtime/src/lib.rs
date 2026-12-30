@@ -18,7 +18,8 @@
 //!    with each hazard's id; and asks the core's publish check of each
 //!    type the database holds, so a change of a behavior's config that its
 //!    `config_change` rule refuses is refused, for a plan with steps and
-//!    for one with none (#1320);
+//!    for one with none (#1320), a type the plan renames as the type whose
+//!    table it keeps;
 //! 4. has the environment's runner apply the plan, expand and contract back
 //!    to back: the Rust runner, `superschematic-migrate`'s crate, on a
 //!    connection of its own to a SQLite file, the Go runner's binary,
@@ -81,6 +82,7 @@ pub mod runner;
 mod search;
 #[cfg(feature = "server")]
 pub mod server;
+mod sources;
 mod store;
 pub mod values;
 
@@ -866,6 +868,7 @@ impl Runtime {
         binaries: &Binaries,
         publish: &Publish,
         has_bucket: bool,
+        host: sources::Host<'_>,
     ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
         let mut store = store;
@@ -892,6 +895,7 @@ impl Runtime {
                 binaries,
                 publish,
                 model.as_ref().map(|(model, _)| model.as_str()),
+                host,
             )?,
         };
         let document = serde_json::to_vec(&plan_value)
@@ -997,7 +1001,11 @@ impl Runtime {
         // config's change makes stale on every row a recorded type holds.
         // The core's publish check comes first, so a plan answers the
         // refusal of a behavior's config-change rule that its publish
-        // would, whether the plan has steps or none.
+        // would, whether the plan has steps or none. A type the plan
+        // renames is asked about as the recorded type whose rows it
+        // keeps, and is named as the documents name it; its rows are
+        // counted in the recorded table, where they are until the plan is
+        // applied.
         let changed = record::changed(
             recorded.as_ref(),
             &record::versions_after(recorded.as_ref(), &publish.documents, &layout),
@@ -1016,19 +1024,18 @@ impl Runtime {
             let asked = record::config_changes(
                 recorded,
                 &publish.documents,
+                &layout,
+                &plan.renames,
                 &core,
                 &declarations,
                 &mut has_rows,
             )?;
-            for (type_name, used) in asked {
-                let Some(table) = recorded.layout.types.get(&type_name) else {
-                    continue;
-                };
+            for rows in asked {
                 stale.push(json!({
-                    "type": type_name,
-                    "use": used.use_id,
-                    "fields": used.fields,
-                    "rows": store.count_rows(&table.table)?,
+                    "type": rows.type_name,
+                    "use": rows.used.use_id,
+                    "fields": rows.used.fields,
+                    "rows": store.count_rows(&rows.table)?,
                 }));
             }
         }
@@ -1057,12 +1064,14 @@ impl Runtime {
     }
 
     /// Runs the planner on a publish's documents from the recorded model:
-    /// the plan and the layout document it answers.
+    /// the plan and the layout document it answers. A type error the planner
+    /// finds in a formula's source is refused as `host` refuses a source.
     fn ask_planner_with(
         dialect: Dialect,
         binaries: &Binaries,
         publish: &Publish,
         model: Option<&str>,
+        host: sources::Host<'_>,
     ) -> Result<(Value, Value), Refusal> {
         let from = match model {
             Some(model) => serde_json::from_str(model).map_err(|error| {
@@ -1099,6 +1108,9 @@ impl Runtime {
             ))
         })?;
         if let Some(error) = response.get("error").and_then(Value::as_str) {
+            if let Some(refusal) = sources::refusal(&response, &publish.documents, host) {
+                return Err(refusal);
+            }
             return Err(Refusal {
                 class: "PlanError".to_owned(),
                 ..Refusal::new(
@@ -1126,7 +1138,10 @@ impl Runtime {
     /// says its config's change makes stale, a formula's say, with the
     /// rows each table holds (`stale`). A change of a behavior's config
     /// that its rule refuses is refused here as the publish refuses it
-    /// (`incompatible_change`, class `PlanConfigChangeError`).
+    /// (`incompatible_change`, class `PlanConfigChangeError`), and so is a
+    /// formula's source with a type error (#1314). A type the plan renames
+    /// is asked about as the recorded type whose table it keeps, and named
+    /// as the documents name it (#1320).
     pub fn plan(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.plan_in(&primary, publish)
@@ -1137,8 +1152,15 @@ impl Runtime {
         let dialect = self.dialect();
         let binaries = self.binaries.clone();
         let has_bucket = self.store.bucket.is_some();
+        let (core, declarations) = (self.core.clone(), self.declarations.clone());
+        let formulas = self.formulas.clone();
+        let host = sources::Host {
+            core: &core,
+            declarations: &declarations,
+            formulas: formulas.as_deref(),
+        };
         let store = self.store_for_mut(namespace, false)?;
-        let checked = Self::check_on(store, dialect, &binaries, publish, has_bucket)?;
+        let checked = Self::check_on(store, dialect, &binaries, publish, has_bucket, host)?;
         let mut summary = checked.summary;
         if let Value::Object(members) = &mut summary {
             members.insert("applies".into(), Value::Bool(checked.refused.is_empty()));
@@ -1153,8 +1175,10 @@ impl Runtime {
     /// request. Each behavior's rule for a change of its config is asked
     /// first, of every type the database holds, whichever way the plan is
     /// applied (#1320). A plan with no step from the model the database is at
-    /// migrates nothing (#1320): a host that applies its own plans records
-    /// the documents alone, and answers `migrated` false.
+    /// migrates nothing (#1320): the server records the documents alone, and
+    /// answers `migrated` false. One whose role may not write the record, as
+    /// D46's grants leave a server beside a job, gives the runner that plan
+    /// as any other.
     pub fn publish(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.publish_in(&primary, publish)
@@ -1198,7 +1222,12 @@ impl Runtime {
         };
         let dialect = store.dialect();
         let has_bucket = store.bucket.is_some();
-        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket)?;
+        let host = sources::Host {
+            core: &core,
+            declarations: &declarations,
+            formulas: formulas.as_deref(),
+        };
+        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket, host)?;
         if !checked.refused.is_empty() {
             let ids: Vec<String> = checked
                 .refused
@@ -1243,14 +1272,17 @@ impl Runtime {
         store.pass_audiences_down()?;
         // A plan with no step from the model the database is at migrates
         // nothing (#1320): what changed is what a behavior is configured
-        // with, a formula's function or its revision say. A server that
-        // applies its own plans then writes the record alone, with no
-        // runner. The planner decides what is nothing to migrate.
-        let nothing_to_migrate = self.plans.is_none()
-            && checked.recorded.is_some()
-            && checked.plan.steps.is_empty()
-            && checked.plan.from == checked.plan.to;
-        let migrated = !(nothing_to_migrate && store.record_alone(&record)?);
+        // with, a formula's function or its revision say. The server then
+        // writes the record alone, with no runner, where its role may: a
+        // job is an execution on another machine, for one row. The planner
+        // decides what is nothing to migrate.
+        let nothing_to_migrate =
+            checked.plan.steps.is_empty() && checked.plan.from == checked.plan.to;
+        let recorded_alone = match &checked.recorded {
+            Some(before) if nothing_to_migrate => store.record_alone(&record, before)?,
+            _ => false,
+        };
+        let migrated = !recorded_alone;
         // The runner writes the record in the transaction that finishes
         // the plan, so no server reads the model moved before its layout.
         match &mut self.plans {
@@ -1522,6 +1554,55 @@ mod tests {
                 "idempotentHint": false,
             })
         );
+    }
+
+    /// A plan of no step is recorded over the record it was checked
+    /// against alone (#1320): a host whose runner is a job holds no lock
+    /// between its check and its write. A plan in progress and another
+    /// model are the runner's.
+    #[test]
+    fn a_record_written_alone_replaces_the_one_it_was_checked_against() {
+        let mut rt = Runtime::open(":memory:").expect("open in-memory sqlite");
+        let record = |revision: &str, version: i64| Record {
+            service: "shop-db".into(),
+            model_hash: "m1".into(),
+            documents: vec![json!({"name": "shop-db", "revision": revision})],
+            layout: serde_json::from_value(json!({"types": {}})).expect("a layout"),
+            versions: std::collections::BTreeMap::from([("Line".into(), version)]),
+        };
+        let (first, second, third) = (record("1", 1), record("2", 2), record("3", 2));
+        rt.sqlite()
+            .expect("sqlite connection")
+            .execute_batch(&format!(
+                "CREATE TABLE superschematic_schema_state (service TEXT PRIMARY KEY, model_hash TEXT NOT NULL, plan_hash TEXT NOT NULL DEFAULT '');
+                 INSERT INTO superschematic_schema_state (service, model_hash) VALUES ('shop-db', 'm1');
+                 INSERT INTO {RECORD_TABLE} (service, model_hash, documents, layout, versions)
+                 VALUES ('shop-db', 'm1', '{}', '{{\"types\": {{}}}}', '{{\"Line\": 1}}');",
+                json!(first.documents)
+            ))
+            .expect("the record");
+        let held = |rt: &mut Runtime| rt.store.read_record().expect("reads").expect("a record");
+
+        assert_eq!(rt.store.record_alone(&second, &first), Ok(true));
+        assert!(held(&mut rt).same(&second));
+        // Another publish checked against the first record too: its versions
+        // say 2 of other documents.
+        let refused = rt
+            .store
+            .record_alone(&third, &first)
+            .expect_err("the record moved since the check");
+        assert_eq!(refused.code, Code::Conflict);
+        assert_eq!(refused.class, "PlanBaselineError");
+        assert!(held(&mut rt).same(&second));
+
+        for state in ["plan_hash = 'p1'", "plan_hash = '', model_hash = 'm2'"] {
+            rt.sqlite()
+                .expect("sqlite connection")
+                .execute_batch(&format!("UPDATE superschematic_schema_state SET {state}"))
+                .expect("the runner's state");
+            assert_eq!(rt.store.record_alone(&third, &second), Ok(false), "{state}");
+            assert!(held(&mut rt).same(&second), "{state}");
+        }
     }
 
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]

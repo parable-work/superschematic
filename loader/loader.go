@@ -133,6 +133,9 @@ type loadOptions struct {
 	searchFoldsDiacritics  bool
 	searchEnvironment      bool
 	searchEnvironmentIndex bool
+	// formulaSources is which check the sources of the schema's formulas
+	// get.
+	formulaSources formulaSources
 }
 
 // WithDialects names the SQL dialects LoadDocuments checks a database's
@@ -568,6 +571,7 @@ func (o *loadOptions) authDBFor(servicePath string, schema *ir.Schema, reg *regi
 			return LoadService(filepath.Join(servicePath, "..", name),
 				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
 				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
+				WithUncheckedFormulas(),
 				func(nested *loadOptions) { nested.authDBRead = true })
 		}
 	}
@@ -700,6 +704,7 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 			return LoadService(filepath.Join(servicePath, "..", name),
 				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
 				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
+				WithUncheckedFormulas(),
 				func(nested *loadOptions) { nested.authDBRead = true })
 		}
 	}
@@ -898,6 +903,7 @@ func (o *loadOptions) externalEnumsFor(servicePath string, schema *ir.Schema, de
 			dep, err := LoadService(depDir,
 				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
 				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
+				WithUncheckedFormulas(),
 				func(nested *loadOptions) {
 					nested.authDBRead = true
 					nested.reading = reading
@@ -1066,6 +1072,7 @@ func (o *loadOptions) referenceDependenciesFor(servicePath string, schema *ir.Sc
 			return LoadService(filepath.Join(servicePath, "..", name),
 				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
 				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
+				WithUncheckedFormulas(),
 				func(nested *loadOptions) {
 					nested.authDBRead = true
 					nested.reading = reading
@@ -1111,11 +1118,12 @@ func (o *loadOptions) referenceDependenciesFor(servicePath string, schema *ir.Sc
 // theirs do (verify.CheckBehaviorWorkers). A refusal of any of these
 // checks fails the load even when the pass finds nothing, so no schema
 // loads with an expansion left out. A schema that
-// verifies has its version graphs expanded into ordinary types, the tables
-// its User and UserRole traits own added and its user model route sets
-// filled from its authDb (D50), any scalar only the generated fields use
-// is hydrated from the registry, and the services its stack declarations
-// name join its references (D41).
+// verifies has the sources its formulas give type-checked (#1314,
+// checkFormulaSources), its version graphs expanded into ordinary types,
+// the tables its User and UserRole traits own added and its user model
+// route sets filled from its authDb (D50), any scalar only the generated
+// fields use is hydrated from the registry, and the services its stack
+// declarations name join its references (D41).
 func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema, error) {
 	reg := vin.Registry
 	if reg == nil {
@@ -1508,6 +1516,9 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	}
 	if len(refused) > 0 {
 		return nil, refused[0]
+	}
+	if err := o.checkFormulaSources(schema, vin); err != nil {
+		return nil, err
 	}
 	// After the pass, which holds each sink of a behavior worker to the
 	// schema: what each resolves to joins the worker's events, for the

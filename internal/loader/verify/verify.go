@@ -64,6 +64,23 @@ type Diagnostic struct {
 
 	// Msg is the human-readable message.
 	Msg string
+
+	// Source is the place in a formula's source (#1314) a finding of one
+	// is at, which Msg says in words; nil for any other finding.
+	Source *SourcePlace
+}
+
+// SourcePlace is a place in the source a formula field gives, and what is
+// wrong there.
+type SourcePlace struct {
+	// Type and Field are the table and its formula field.
+	Type, Field string
+
+	// Line and Col are 1-based, within the source.
+	Line, Col int
+
+	// Msg is what the checker says of the place.
+	Msg string
 }
 
 // Error formats the diagnostic as file:line:col: message, degrading

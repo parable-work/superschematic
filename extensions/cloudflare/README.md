@@ -183,7 +183,13 @@ guest's credentials there (`registry.Run.Env`, #643).
 - `<server>.version`, a `workerVersion` per rollout: `main.js`,
   `main.js.map` and `superscalar_wasm_bg.wasm`, each a `contentFile` under the
   program's `artifacts/<server>/{bundle-digest}/` with its
-  `{bundle-sha256:<file>}`, which the deploy pins; `mainModule: main.js`;
+  `{bundle-sha256:<file>}`, which the deploy pins; up to three more
+  WebAssembly modules the same way, each only for a server whose database
+  needs it: `superschematic_rules_wasm.wasm`, the behaviors' core, when a
+  table composes a behavior (#600), `superschematic_versiongraph.wasm` when
+  the database declares a version graph (#592), and
+  `superschematic_formulas_quickjs.wasm`, the formula evaluator's engine,
+  when a formula gives its source (#1314); `mainModule: main.js`;
   `CompatibilityDate` unless `compatibilityDate` is set;
   `compatibilityFlags: ["nodejs_als", "global_fetch_strictly_public"]`, which
   give the runtime's `./workers-telemetry` `AsyncLocalStorage` and allow

@@ -19,7 +19,8 @@
 //! step, refuses the servers' requests as `busy`, and the runner writes the
 //! record and the servers' privileges on the new tables in the transaction
 //! that finishes the plan, so no server reads the new model before it may
-//! serve it.
+//! serve it. A plan of no step starts no job where the server's role may
+//! write the record itself (#1320).
 //!
 //! [`Runtime`]: crate::Runtime
 

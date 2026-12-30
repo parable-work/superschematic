@@ -1,9 +1,9 @@
 name: ci
 
-# Gates for the superschematic repository: DCO sign-off, twenty-two Go
+# Gates for the superschematic repository: DCO sign-off, twenty-four Go
 # modules (Makefile's GO_MODULES: the compiler, the IR, the schema, http,
-# rules, rules-handler and version graph runtimes, the migration runner, the twelve official
-# extensions, the installed binary, cmd/superschematic, and
+# rules, rules-handler, formulas and version graph runtimes, the migration
+# runner, the thirteen official extensions, the installed binary, cmd/superschematic, and
 # cmd/superschematic-net-tailscale: build, vet, test
 # with the database tests against a Postgres container and the provisioner's
 # against the pulumi CLI,
@@ -228,7 +228,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
+          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/formulas/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 
@@ -651,7 +651,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
+          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/formulas/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 
@@ -775,6 +775,15 @@ jobs:
         with:
           version: v${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: runtime/http/go
+          install-mode: none
+
+      - name: golangci-lint (runtime/formulas/go)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        with:
+          version: v${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: runtime/formulas/go
           install-mode: none
 
       - name: golangci-lint (runtime/migrate/go)
@@ -1208,8 +1217,9 @@ jobs:
           bun run test
 
       - name: The formula engine is what its tool makes of quickjs-wasi's (make formulas-engine-check)
-        # engine/quickjs.wasm, which the TypeScript and the Rust evaluator
-        # both run; the step above installed the module it is made from.
+        # engine/quickjs.wasm, which the TypeScript, the Rust and the Go
+        # evaluator all run; the step above installed the module it is made
+        # from.
         working-directory: runtime/engine/rust
         run: >-
           cargo run --locked -p superschematic-formulas --features engine-tool
@@ -1653,7 +1663,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
+          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/formulas/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 
@@ -1787,6 +1797,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: |
+            runtime/formulas/go/go.sum
             runtime/rules/go/go.sum
             runtime/rules-handler/go/go.sum
             runtime/engine/testdata/linkcheck/go.sum

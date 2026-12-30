@@ -266,6 +266,114 @@ fn pending_gives_what_lies_beyond_the_row() {
     assert_eq!(item(&empty, "span")["inputs"], json!({}));
 }
 
+/// An object or a list reaches a function as one from every row an input is
+/// read of, whether the store's adapter gives it or, where the store has no
+/// type for it, its JSON text (#1314): what is listed and the hash it is
+/// settled under are the value's in both. A text is decoded only where the
+/// type says no value is one, and only where it is an object's or a list's.
+#[test]
+fn an_object_or_a_list_a_store_holds_as_text_is_read_as_one() {
+    let order = |field: fn(&str) -> FieldSpec| {
+        let mut spec = TypeSpec::new("Order")
+            .with_field(FieldSpec::relation("hotelId", "string", "hotel", "Hotel"))
+            .with_field(field("guest"))
+            .with_field(field("beds"))
+            .with_field(FieldSpec::new("note", "string"));
+        for name in ["distance", "spent", "score"] {
+            spec = spec.with_field(FieldSpec::new(name, "number").with_schema(nullable("number")));
+        }
+        spec.with(UseSpec::on_type(
+            USE,
+            json!({
+                "permission": "orders.compute",
+                "sets": {"costs": {"schema": "Cost", "link": "order", "fields": ["item", "note"]}},
+                "lookups": {"offer": {"schema": "Hotel", "key": {"name": "note"}}},
+                "fields": {
+                    "distance": {"from": ["guest", "beds", "note", "hotel.address", "hotel.name"], "function": "orders.distance"},
+                    "spent": {"from": ["costs"], "function": "orders.spent"},
+                    "score": {"from": ["distance", "guest", "offer.address"], "function": "orders.score"}
+                }
+            }),
+        ))
+    };
+    let hotel = |field: fn(&str) -> FieldSpec| {
+        TypeSpec::new("Hotel")
+            .with_field(FieldSpec::new("name", "string"))
+            .with_field(field("address"))
+    };
+    let cost = |field: fn(&str) -> FieldSpec| {
+        TypeSpec::new("Cost")
+            .with_field(FieldSpec::relation("orderId", "string", "order", "Order"))
+            .with_field(field("item"))
+            .with_field(FieldSpec::new("note", "string"))
+    };
+    let pending_with = |field: fn(&str) -> FieldSpec, held: &dyn Fn(Value) -> Value| {
+        let mut host = Host::new(core(), [order(field), hotel(field), cost(field)]);
+        let mut make = |type_name: &str, key: &str, own: Value| {
+            changed(host.create(type_name, &alice(), T0, key, own));
+        };
+        make(
+            "Hotel",
+            "h1",
+            json!({"name": "[1]", "address": held(json!({"city": "Oslo", "at": [59.9, 10.7]}))}),
+        );
+        make(
+            "Order",
+            "o1",
+            json!({"hotelId": "h1", "guest": held(json!({"name": "Ada"})),
+            "beds": held(json!([[1, 2], [3]])), "note": "[1]"}),
+        );
+        make(
+            "Cost",
+            "c1",
+            json!({"orderId": "o1", "item": held(json!({"price": 5})), "note": "{}"}),
+        );
+        let listed = pending(&mut host, "o1");
+        settle_all(&mut host, "o1");
+        assert_eq!(stale_at_read(&mut host, "o1"), json!([]));
+        let settled = host.owned("Order", "o1", USE, "settled");
+        (listed, settled)
+    };
+    let text = |value: Value| Value::from(value.to_string());
+
+    let (given, settled) = pending_with(
+        |name| FieldSpec::new(name, "Guest").structured(),
+        &|value| value,
+    );
+    assert_eq!(
+        item(&given, "distance")["inputs"],
+        json!({
+            "guest": {"name": "Ada"},
+            "beds": [[1, 2], [3]],
+            "note": "[1]",
+            "hotel.address": {"city": "Oslo", "at": [59.9, 10.7]},
+            "hotel.name": "[1]"
+        })
+    );
+    assert_eq!(
+        item(&given, "spent")["inputs"],
+        json!({"costs": [{"item": {"price": 5}, "note": "{}"}]})
+    );
+    assert_eq!(
+        item(&given, "score")["inputs"],
+        json!({"guest": {"name": "Ada"}, "offer.address": {"city": "Oslo", "at": [59.9, 10.7]}})
+    );
+    assert_eq!(
+        pending_with(|name| FieldSpec::new(name, "Guest").structured(), &text),
+        (given.clone(), settled)
+    );
+    // A field whose type does not say so is a text where it holds one.
+    let (unread, _) = pending_with(|name| FieldSpec::new(name, "string"), &text);
+    assert_eq!(
+        item(&unread, "distance")["inputs"]["guest"],
+        json!(r#"{"name":"Ada"}"#)
+    );
+    let (odd, _) = pending_with(|name| FieldSpec::new(name, "Guest").structured(), &|_| {
+        json!("7")
+    });
+    assert_eq!(item(&odd, "distance")["inputs"]["guest"], json!("7"));
+}
+
 /// The use listens to each table and link its sets read, once.
 #[test]
 fn a_set_listens_to_its_table_through_its_link() {

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/loader/verify"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/ir"
 )
@@ -97,6 +98,22 @@ type Response struct {
 	BehaviorImpact *BehaviorImpact
 	// Error says why there is no plan; empty when there is one.
 	Error string
+	// Sources are the places in the documents' formula sources (#1314)
+	// Error speaks of, when type errors in them are why there is no plan:
+	// a runtime environment refuses the field each is of.
+	Sources []RefusedSource
+}
+
+// RefusedSource is a place in the source a formula field gives, and what
+// the type checker says of it.
+type RefusedSource struct {
+	// Type and Field are the table and its formula field.
+	Type  string `json:"type"`
+	Field string `json:"field"`
+	// Line and Column are 1-based, within the source.
+	Line    int    `json:"line"`
+	Column  int    `json:"column"`
+	Message string `json:"message"`
 }
 
 // planned and refusal are a Response's two JSON forms.
@@ -110,22 +127,43 @@ type planned struct {
 }
 
 type refusal struct {
-	Version int    `json:"version"`
-	Error   string `json:"error"`
+	Version int             `json:"version"`
+	Error   string          `json:"error"`
+	Sources []RefusedSource `json:"sources,omitempty"`
 }
 
 // ErrorResponse is the response that says err left the request with no
 // plan.
 func ErrorResponse(err error) *Response {
-	return &Response{Error: err.Error()}
+	return &Response{Error: err.Error(), Sources: refusedSources(err)}
+}
+
+// refusedSources are the places in formula sources err reports, in its
+// order.
+func refusedSources(err error) []RefusedSource {
+	switch err := err.(type) {
+	case *verify.Diagnostic:
+		if at := err.Source; at != nil {
+			return []RefusedSource{{Type: at.Type, Field: at.Field, Line: at.Line, Column: at.Col, Message: at.Msg}}
+		}
+	case interface{ Unwrap() []error }:
+		var out []RefusedSource
+		for _, one := range err.Unwrap() {
+			out = append(out, refusedSources(one)...)
+		}
+		return out
+	case interface{ Unwrap() error }:
+		return refusedSources(err.Unwrap())
+	}
+	return nil
 }
 
 // JSON writes the response as one line of JSON: version, plan, hazards,
 // refused and any requested layout or Behavior review when it holds a plan,
-// else version and error. The plan's bytes are its canonical JSON,
-// unescaped.
+// else version, error and any formula sources it speaks of. The plan's
+// bytes are its canonical JSON, unescaped.
 func (r *Response) JSON() ([]byte, error) {
-	var value any = refusal{Version: RequestVersion, Error: r.Error}
+	var value any = refusal{Version: RequestVersion, Error: r.Error, Sources: r.Sources}
 	if r.Error == "" {
 		hazards, refused := r.Hazards, r.Refused
 		if hazards == nil {
@@ -216,6 +254,9 @@ func Answer(req *Request, env Env) (*Response, error) {
 	if req.Service != "" {
 		env.Service = req.Service
 	}
+	// A request with a layout is a runtime environment's, whose handler runs
+	// the sources.
+	env.checkFormulas = req.Layout
 	if req.SQL != nil {
 		env.SQL = req.SQL
 	}

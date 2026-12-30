@@ -42,6 +42,39 @@ ruleshandler.RunDue(ctx, store, time.Now().UnixMilli(), ruleshandler.SystemCalle
   (`json.RawMessage`), so a number wider than a double reaches it
   unrounded.
 
+## Formulas that give their source
+
+`ServeOptions.Formulas` gives the host an evaluator of formulas' sources
+(#1314), a `FormulaRunner`: `runtime/formulas/go`'s `Evaluator`, which this
+module does not require.
+
+```go
+evaluator, _ := formulas.New()
+options := ruleshandler.ServeOptions{Formulas: &ruleshandler.FormulaSettling{Evaluator: evaluator}}
+
+ruleshandler.Serve(ctx, store, request, rc, options)
+// After a publish, which may have changed a source.
+ruleshandler.Recalculate(ctx, store, "Line", now, fresh, options)
+```
+
+- A define refuses a source the evaluator refuses, with its reason. Without
+  an evaluator the host refuses every define and publish of a source.
+- A request that leaves a row with a stale formula settles the row in its
+  own transaction, as `FormulaSettling.Caller` (`SystemCaller` unless
+  given) with the permission the type's config names. A create, an update
+  and an upsert answer with the settled row. A batch settles once, after
+  its last item.
+- A source that fails (an error that is a `FormulaFailure`) settles its
+  field with the error. A settle the handler refuses, and an evaluator that
+  cannot run, leave the row stale, and the write stands.
+- `Recalculate` settles a type's stale rows, each in a transaction of its
+  own. `Serve` does not call it.
+
+The evaluator runs JavaScript alone: a define refuses a source with
+TypeScript's types.
+
+## What is left
+
 This is the first step. The routes (the TypeScript library's `dev.http`),
 the event stream and the tools (`dev.tools`, `dev.callTool`,
 `dev.mcpTools`) are a second step; the C ABI already carries their
@@ -71,6 +104,8 @@ a cached test binary. No prebuilt archive is published yet, so its
   hosts, both ways.
 - `host_test.go` holds the binding's error documents, the busy refusal, a
   store's refusal and the runner.
+- `formulas_test.go` holds a host with an evaluator: a scripted one, and
+  `runtime/formulas/go`'s in a program of the test's own.
 
 The package does not import `runtime/rules/go`. The core's archive and this
 one each carry the core and Rust's standard library, so a binary that links

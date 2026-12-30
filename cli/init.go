@@ -484,6 +484,7 @@ var initPathKeys = []struct{ key, dir string }{
 	{"versiongraph_python", "runtime/versiongraph/python"},
 	{"rules_go", "runtime/rules/go"},
 	{"rules_typescript", "runtime/rules/typescript"},
+	{"formulas_go", "runtime/formulas/go"},
 	{"formulas_typescript", "runtime/formulas/typescript"},
 	{"rules_adapter_rust", "runtime/engine/rust/rules-adapter"},
 	{"rules_behaviors_rust", "runtime/engine/rust/rules-behaviors"},

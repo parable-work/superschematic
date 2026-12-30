@@ -110,6 +110,7 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 		svc.Vectors = hasVectorColumns(schema)
 		svc.Rules = apigen.DeclaresTableBehaviors(schema)
 		svc.VersionGraph = apigen.DeclaresVersionGraph(schema)
+		_, _, svc.FormulaSources = schema.FindFormulaSource()
 		svc.FieldKeys = outputs.EncryptionKey()
 		svc.Searchable = len(schema.SearchableTables()) > 0
 		svc.SearchEnvironment = schema.SearchesEnvironment()

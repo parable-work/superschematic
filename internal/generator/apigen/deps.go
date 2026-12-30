@@ -50,6 +50,13 @@ type DepsInfo struct {
 	// since Go takes no replace from the ORM's go.mod.
 	Rules bool
 
+	// FormulaSource is the first field of Database's tables whose Formulas
+	// config gives its source (#1314), as Table.field, tables and fields
+	// in name order: the entrypoints start the formula evaluator, which
+	// settles such a field in the write's transaction. Empty for a database
+	// with none.
+	FormulaSource string
+
 	// Access reports whether Database has per-record access (D156, D180):
 	// an @audience, @accessGrants or @accessLog table, whose ORM binds a
 	// request's caller whole (orm.WithPrincipal). AccessHeld is one whose

@@ -387,6 +387,12 @@ type ResolvedDeployable struct {
 	// superscalar's.
 	VersionGraph bool `json:"versionGraph,omitempty"`
 
+	// Formulas is true when a deployable that runs code connects to a
+	// database one of whose tables gives a Formulas field its source
+	// (#1314): its Workers bundle carries the formula evaluator's engine, a
+	// WebAssembly module, alongside superscalar's.
+	Formulas bool `json:"formulas,omitempty"`
+
 	// Subscribable is true when a server serves at least one API with
 	// @subscribable read operations (#696), and MaxSubscriptionLifetimeSeconds
 	// is the maximum effective maxLifetimeSeconds across those operations.

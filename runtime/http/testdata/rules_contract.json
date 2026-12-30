@@ -36,7 +36,8 @@
         "uncopied": true,
         "owner": true,
         "unrestored": true,
-        "required": true
+        "required": true,
+        "structured": true
       }
     ],
     "CoreRelationSpec": [
@@ -77,7 +78,8 @@
             "uncopied": true,
             "owner": true,
             "unrestored": true,
-            "required": true
+            "required": true,
+            "structured": true
           }
         ],
         "validatedBy": [
@@ -147,7 +149,8 @@
               "uncopied": true,
               "owner": true,
               "unrestored": true,
-              "required": true
+              "required": true,
+              "structured": true
             }
           ],
           "validatedBy": [
@@ -658,7 +661,8 @@
               "uncopied": true,
               "owner": true,
               "unrestored": true,
-              "required": true
+              "required": true,
+              "structured": true
             }
           ],
           "validatedBy": [
@@ -758,7 +762,8 @@
                 "uncopied": true,
                 "owner": true,
                 "unrestored": true,
-                "required": true
+                "required": true,
+                "structured": true
               }
             ],
             "validatedBy": [

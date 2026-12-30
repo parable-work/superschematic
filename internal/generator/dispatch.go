@@ -708,8 +708,7 @@ func (r run) generateAPI() error {
 	if err := r.checkErasure(); err != nil {
 		return fmt.Errorf("generator: %w", err)
 	}
-	// A Go server runs no formula's source, and a Rust one only from a
-	// checkout (#1314).
+	// A Rust server runs a formula's source from a checkout alone (#1314).
 	if err := r.checkFormulaSources(); err != nil {
 		return fmt.Errorf("generator: %w", err)
 	}
@@ -1549,6 +1548,11 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		deps.ORMModule = r.Options.Naming.GoORMModule(db)
 		deps.VersionGraph = apigen.DeclaresVersionGraph(schema)
 		deps.Rules = apigen.DeclaresTableBehaviors(schema)
+		// A table whose Formulas field gives its source (#1314): the
+		// entrypoints start the evaluator.
+		if table, field, ok := firstFormulaSource(schema); ok {
+			deps.FormulaSource = table + "." + field
+		}
 		if deps.StateEnums, err = behaviortypes.FieldEnumNames(schema, r.Registry); err != nil {
 			return deps, nil, fmt.Errorf("generator: the state fields of %s: %w", db, err)
 		}
