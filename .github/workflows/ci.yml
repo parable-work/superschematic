@@ -173,7 +173,11 @@ jobs:
         # Only the full tier installs the examples, so a dependency update that
         # leaves an example's bun.lock behind would first fail on main.
         run: python3 scripts/example_lockfiles.py
-      - name: The scripts' tests (bump_version.py, cargo_versions.py, example_lockfiles.py, npm_local_specs.py, prebuilt_deps.py, rules_rust_shards.py)
+      - name: Every step that runs database tests names their database
+        # A database test skips when its variable is unset, and the step that
+        # ran it is green all the same.
+        run: python3 scripts/ci_database_urls.py
+      - name: The scripts' tests (bump_version.py, cargo_versions.py, ci_database_urls.py, example_lockfiles.py, npm_local_specs.py, prebuilt_deps.py, rules_rust_shards.py)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
   go:
@@ -468,6 +472,11 @@ jobs:
           # and drops its own schema, database or role.
           SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
           SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          # tsrestgen's servers of row features and triage, and sdkgen's live
+          # client against a server's multiplexed socket, name the database
+          # as the Rust and the TypeScript HTTP runtime's own tests do.
+          SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
           # tsgen's TestVersionGraphFacadeOnPostgres runs the generated
           # TypeScript facade against it, rustgen's version-graph facade test
           # builds the generated crate and runs it on it, and pygen's runs the
@@ -1159,9 +1168,10 @@ jobs:
         run: scripts/superscalar-dep.sh
 
       - name: Start Postgres
-        # The Postgres pass of the http runtime's behaviors' adapter tests,
-        # each in a schema of its own. A role with a password: the runner's
-        # Postgres refuses a passwordless one off its loopback.
+        # The Postgres tests of the http runtime and of the rules handler,
+        # each in a schema, a table or a database of its own. A role with a
+        # password: the runner's Postgres refuses a passwordless one off its
+        # loopback.
         run: |
           image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
@@ -1271,6 +1281,14 @@ jobs:
           # command without a row among them, and every transcript of the
           # core replayed there as on bun:sqlite.
           SUPERSCHEMATIC_RULES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          # The runtime's own Postgres tests on it: the pools, the queues,
+          # the MCP stores, the subscriptions, the erasure store, the
+          # webhook endpoints and the idempotency keys; the identity stores;
+          # and the audit chain. Each skips without its variable, which
+          # scripts/ci_database_urls.py holds this step to.
+          SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: |
           bun install --frozen-lockfile
           bun run build
@@ -1434,6 +1452,25 @@ jobs:
           # Outside a pull request alone (rules-rust says why).
           save-if: ${{ github.event_name != 'pull_request' }}
 
+      - name: Start Postgres
+        if: matrix.part != 'dataplane'
+        # The http runtime's Postgres tests, each in a schema of its own, and
+        # its identity stores' run on it. A test here that finds no database
+        # returns early, and cargo reports it as passed.
+        run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
+          docker run --detach --name superschematic-pg \
+            --env POSTGRES_PASSWORD=superschematic \
+            --publish 5432:5432 \
+            "$image" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          for _ in $(seq 1 60); do
+            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          docker logs superschematic-pg
+          exit 1
+
       - name: Start Valkey
         if: matrix.part != 'dataplane'
         # The memory store tests that read SUPERSCHEMATIC_TEST_MEMORY_STORE
@@ -1455,10 +1492,10 @@ jobs:
       # every crate of a build that uses it, so both runtimes' lints and
       # tests run with and without them. The http runtime's run again with
       # its optional http-client feature, with its identity features, whose
-      # store and route tests run on SQLite here, and with a stack server's
-      # features (D57): postgres, whose tests need a database and skip
-      # here, logging, and the two at once, as a worker runs, whose loop's
-      # log lines a test reads (D65); gcs, a bucket on GCS (D54), whose
+      # store and route tests run on SQLite and on the Postgres above, and
+      # with a stack server's features (D57): postgres, whose tests run on
+      # that Postgres, logging, and the two at once, as a worker runs, whose
+      # loop's log lines a test reads (D65); gcs, a bucket on GCS (D54), whose
       # tests run against fakes, the fake-gcs-server run skipping here, and
       # beside a worker's two, as a worker with a bucket builds;
       # bucket-local and bucket-all, a bucket on a directory, S3 or Azure
@@ -1473,6 +1510,8 @@ jobs:
         working-directory: runtime/http/rust
         env:
           SUPERSCHEMATIC_TEST_MEMORY_STORE: redis://127.0.0.1:6379/1
+          SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
@@ -1497,6 +1536,8 @@ jobs:
         working-directory: runtime/http/rust
         env:
           SUPERSCHEMATIC_TEST_MEMORY_STORE: redis://127.0.0.1:6379/1
+          SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+          SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: |
           cargo clippy --all-targets --features gcs -- -D warnings
           cargo test --features gcs
