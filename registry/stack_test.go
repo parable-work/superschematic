@@ -97,6 +97,13 @@ func TestRegisterPlatformRejects(t *testing.T) {
 			t.Fatalf("RegisterPlatform = %v", err)
 		}
 	})
+	t.Run("database with a credential for an outside API", func(t *testing.T) {
+		spec := sqlPlatform("fake.sql")
+		spec.ExternalCredential = func(PlatformContext, string) *ir.ServiceCredential { return nil }
+		if err := New(naming.Default()).RegisterPlatform(spec); err == nil || !strings.Contains(err.Error(), "only a server, job, worker, deriver or app platform calls one") {
+			t.Fatalf("RegisterPlatform = %v", err)
+		}
+	})
 	t.Run("database that runs no identity runtime", func(t *testing.T) {
 		spec := sqlPlatform("fake.sql")
 		spec.NoIdentity = "it serves no API"

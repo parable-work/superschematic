@@ -81,6 +81,13 @@ checkout.
   [caller from outside the stack](/superschematic/guides/stacks/#callers-from-outside-the-stack)
   is held to the same one. It references no output of the server's own
   nodes. Without it, each such caller names its `audience`.
+- `ExternalCredential`, for a platform that runs code, returns the service
+  credential a deployable sends an
+  [API of another stack](/superschematic/guides/stacks/#calls-to-another-stacks-api)
+  for the audience the environment's `uses` entry names. It comes from an
+  identity your platform gives the deployable, such as a service account's
+  token, which the other stack can admit by name. Without it, resolution
+  refuses the entry's `audience`.
 - `PublicAddressOf`, for an exposed deployable, returns where a browser
   reaches it from outside the environment: a site edge derives the API's
   from it, and so does the generic connector. A site platform must have

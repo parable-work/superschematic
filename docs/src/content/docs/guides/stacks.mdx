@@ -1374,7 +1374,7 @@ lowered:
 | `kind-mismatch` | a handle whose kind is not the kind of the service it names, or a handle in a place that does not take its kind |
 | `provider` | a provider slot whose value names no provider its API lists, one of another interface, or one whose settings the environment leaves unbound ([runtime providers](/superschematic/guides/runtime-providers/#choose-a-provider-per-environment)) |
 | `no-provider` | a deployable whose API uses a feature that needs a runtime provider, notifications a channel adapter, while the environment names none of that interface: one line per feature of an API, naming every deployable of the API it holds for (`runs server app-api, worker app-api-mail and job app-api-digest`, #1130) |
-| `unrealizable` | a deployable its platform cannot run, such as a job on a target with no job platform, or a server whose APIs are in two languages |
+| `unrealizable` | a deployable its platform cannot run, such as a job on a target with no job platform, or a server whose APIs are in two languages; or a `uses` entry's `audience` where the caller's platform makes no credential for [another stack's API](#calls-to-another-stacks-api) |
 | `no-connector` | an edge no connector realizes between the two platforms. Between platforms of two providers, such as a server placed on another target's platform with a settings `platform`, the core's generic connector serves an http or a site edge |
 | `cross-provider-unexposed` | an http edge between deployables of two providers to a server the stack does not expose: the generic connector reaches a server only at its public address |
 | `expose-not-server` | an exposed deployable that is not a server |
@@ -3887,9 +3887,56 @@ the called service's full resource name. The stack also grants the account
 `roles/run.invoker` on a server that is not exposed, where the caller sends
 the same token in `X-Serverless-Authorization` too. Such a server takes
 internal traffic only, so a caller in another project needs the API
-exposed. The other side makes the token itself: a server that reaches this
-one as an external service gets its URL, not a credential. The embedded
+exposed. A caller that is a stack's own deployable sends all of this when
+its environment names the audience, as the next section says. The embedded
 target admits no outside caller.
+
+### Calls to another stack's API
+
+An API in `calls` that another stack deploys goes in the environment's
+`uses`, which gives the calling server its address instead of deploying a
+second copy. This is the calling side of the example above, the stack whose
+server `crm-sync` calls `shop-stock`:
+
+```ts
+@environment({
+  target: "gcp",
+  gcp: { project: "crm-prod", region: "us-east1" },
+  uses: {
+    shop: {
+      stack: "shop-stack",
+      environment: "Production",
+      services: [ShopStock],
+      audience: "//run.googleapis.com/projects/acme-prod/locations/us-east1/services/shop-stock"
+    }
+  }
+})
+export abstract class Production {}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `services` | the APIs the other stack serves |
+| `stack`, `environment` | the stack and the environment that serve them, whose address a deploy reads |
+| `url` | the APIs' base URL, in place of `stack` and `environment` |
+| `audience` | the audience of the service credential each call carries: the one the other stack's server accepts |
+
+With an `audience`, the generated client sends the credential on every
+call, with no code of yours. On gcp it is a Google ID token for the calling
+workload's service account, `<workload>@<project>.iam.gserviceaccount.com`,
+which is the `subject` the other stack's `externalCallers` names. Each
+server, job, worker, deriver and app has an account of its own, so name each
+one that calls.
+
+Without an `audience`, the calls carry no service credential, which suits
+an API that reads none; an operation that needs one refuses them. The build
+does not look the audience up in the other stack. `stack plan` lists every
+call that leaves the stack, with its audience or with none.
+
+Only gcp makes a credential for another stack's API. On any other target
+an `audience` fails the build as `unrealizable`, so leave it out of a local
+environment. An `audience` on an entry that only sites call fails too,
+since a browser sends no service credential.
 
 ### Key rotation
 

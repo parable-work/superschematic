@@ -462,6 +462,37 @@ func TestPlanNamesExternalCallers(t *testing.T) {
 	}
 }
 
+// TestPlanNamesExternalCalls: a plan says which calls leave the stack, each
+// with the audience of its service credential, and leaves a site's out.
+func TestPlanNamesExternalCalls(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(t, "Staging")
+	env.ExternalStacks = []*ir.ResolvedExternalStack{
+		{Alias: "billing", URL: "https://billing.example", Services: []ir.ServiceRef{{Name: "billing-api"}}},
+		{Alias: "pods", Stack: "pods-stack", Environment: "Production", Audience: "pods-prod", Services: []ir.ServiceRef{{Name: "pods-api"}, {Name: "pods-admin"}}},
+	}
+	for _, e := range []*ir.Edge{
+		{Kind: ir.EdgeHTTP, From: "shop-api", Service: ir.ServiceRef{Name: "billing-api"}},
+		{Kind: ir.EdgeHTTP, From: "shop-api", Service: ir.ServiceRef{Name: "pods-api"}},
+		{Kind: ir.EdgeSite, From: "shop-web", Service: ir.ServiceRef{Name: "pods-api"}},
+	} {
+		e.ID, e.Connector = ir.EdgeID(e.Kind, e.From, e.Service.Name), "external"
+		env.Edges = append(env.Edges, e)
+	}
+	f.ready(t, env)
+	out, err := stackdeploy.Plan(context.Background(), stackdeploy.PlanOptions{Options: f.options(t, env, nil), Planner: (&planner{to: 1}).plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(out.ExternalCalls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"caller":"shop-api","api":"billing-api","use":"billing","url":"https://billing.example"},{"caller":"shop-api","api":"pods-api","use":"pods","stack":"pods-stack","environment":"Production","audience":"pods-prod"}]`; string(data) != want {
+		t.Errorf("external calls = %s, want %s", data, want)
+	}
+}
+
 // TestPlan plans a first deploy and then a change, with no image given.
 func TestPlan(t *testing.T) {
 	f := newFixture(t)

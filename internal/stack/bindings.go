@@ -193,7 +193,7 @@ func (r *resolver) addEdge(kind ir.EdgeKind, from *deployable, service string) {
 				To:        "external:" + ext.alias + ":" + service,
 				Service:   ref,
 				Field:     r.fieldNamesFor(from).Field(kind, service),
-				Connector: "external",
+				Connector: externalConnector,
 			},
 			from: from,
 		}
@@ -567,6 +567,26 @@ func (r *resolver) readSecrets(out *ir.ResolvedEnvironment, name, platform strin
 	}
 }
 
+// connect asks an edge's connector for its resources and its values, or
+// composes those of an edge to an API outside the stack, which has none
+// (connectExternal). It reports false for an edge it refused.
+func (r *resolver) connect(e *edge) (registry.Connected, bool) {
+	if e.to == nil {
+		return r.connectExternal(e)
+	}
+	connected, err := e.connector.Connect(registry.ConnectorContext{
+		Environment: r.stackEnvironment(),
+		Edge:        *e.res,
+		From:        cloneDeployable(e.from.res),
+		To:          cloneDeployable(e.to.res),
+	})
+	if err != nil {
+		r.fail(CodeLowering, "connector %s on edge %s: %v", e.res.Connector, e.res.ID, err)
+		return registry.Connected{}, false
+	}
+	return connected, true
+}
+
 // connectEdges asks each edge's connector for its resources and its
 // derived binding's value, which must meet the contract of the edge's
 // kind (ir.CheckDerivedValue). Every connector sees the bindings as they
@@ -577,63 +597,20 @@ func (r *resolver) connectEdges() {
 	ran := map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(r.edges)) {
 		e := r.edges[id]
-		if e.to == nil && e.res.Connector == "external" {
-			ext, ok := r.externalServices[e.res.Service.Name]
-			if !ok {
-				r.fail(CodeLowering, "edge %s references external service %s, which no uses entry provides", id, e.res.Service.Name)
-				continue
-			}
-			var urlVal any
-			if ext.use.URL != "" {
-				urlVal = ext.use.URL
-			} else {
-				nodeID := "external." + ext.alias + "." + e.res.Service.Name
-				exportKey := "exports.service." + e.res.Service.Name + ".address"
-				if e.res.Kind == ir.EdgeSite {
-					exportKey = "exports.service." + e.res.Service.Name + ".publicAddress"
-				}
-				r.produce(id, ir.PhaseInfrastructure, []*ir.Resource{{
-					ID:             nodeID,
-					Type:           "superschematic:stack:ExternalService",
-					Phase:          ir.PhaseInfrastructure,
-					ExternalStack:  ext.alias,
-					ExternalOutput: exportKey,
-				}})
-				urlVal = ir.Output{Resource: nodeID, Name: "address"}
-			}
-			if e.res.Kind == ir.EdgeSite {
-				values[id] = map[string]any{"url": urlVal}
-			} else {
-				val := map[string]any{"url": urlVal}
-				if ext.use.Audience != "" {
-					val["audience"] = ext.use.Audience
-				}
-				values[id] = val
-			}
-			ran[id] = true
+		connected, ok := r.connect(e)
+		if !ok {
 			continue
 		}
-		ctx := registry.ConnectorContext{
-			Environment: r.stackEnvironment(),
-			Edge:        *e.res,
-			From:        cloneDeployable(e.from.res),
-			To:          cloneDeployable(e.to.res),
-		}
-		connected, err := e.connector.Connect(ctx)
-		if err != nil {
-			r.fail(CodeLowering, "connector %s on edge %s: %v", e.connector.Name, id, err)
-			continue
-		}
-		where := fmt.Sprintf("connector %s derives %s with", e.connector.Name, e.res.Field)
+		where := fmt.Sprintf("connector %s derives %s with", e.res.Connector, e.res.Field)
 		values[id] = r.normalize(where, connected.Value)
 		switch {
 		case connected.Value == nil:
-			r.fail(CodeLowering, "connector %s on edge %s derives no value for %s", e.connector.Name, id, e.res.Field)
+			r.fail(CodeLowering, "connector %s on edge %s derives no value for %s", e.res.Connector, id, e.res.Field)
 		case values[id] != nil:
 			if err := ir.CheckDerivedValue(e.res.Kind, values[id]); err != nil {
-				r.fail(CodeLowering, "connector %s on edge %s derives a value for %s that is no %s: %v", e.connector.Name, id, e.res.Field, contractOf(e.res.Kind), err)
+				r.fail(CodeLowering, "connector %s on edge %s derives a value for %s that is no %s: %v", e.res.Connector, id, e.res.Field, contractOf(e.res.Kind), err)
 			} else if name := literalSecret(e.res.Field, values[id]); name != "" {
-				r.fail(CodeLowering, "connector %s on edge %s derives %s, a secret member, as a literal; a connector derives a secret as a reference to an output, so that environment.json never holds it (D63)", e.connector.Name, id, name)
+				r.fail(CodeLowering, "connector %s on edge %s derives %s, a secret member, as a literal; a connector derives a secret as a reference to an output, so that environment.json never holds it (D63)", e.res.Connector, id, name)
 			}
 		}
 		r.checkParameters(where, values[id])
@@ -642,17 +619,17 @@ func (r *resolver) connectEdges() {
 		if connected.Callee == nil {
 			continue
 		}
-		where = fmt.Sprintf("connector %s gives the callee of %s", e.connector.Name, id)
+		where = fmt.Sprintf("connector %s gives the callee of %s", e.res.Connector, id)
 		callee := r.normalize(where, connected.Callee)
 		switch {
 		case e.res.Kind != ir.EdgeHTTP || e.res.From == e.res.To:
-			r.fail(CodeLowering, "connector %s on edge %s gives the callee a caller to verify, but only an http edge between two servers has one: a call within one server carries the server's own loopback credential, which no connector gives", e.connector.Name, id)
+			r.fail(CodeLowering, "connector %s on edge %s gives the callee a caller to verify, but only an http edge between two servers has one: a call within one server carries the server's own loopback credential, which no connector gives", e.res.Connector, id)
 			continue
 		case callee == nil:
 			continue
 		}
 		if err := checkCallee(e, callee); err != nil {
-			r.fail(CodeLowering, "connector %s on edge %s gives %s a caller to verify that is no issuer of a callers field (ir.ServiceAuthIssuer): %v", e.connector.Name, id, e.res.To, err)
+			r.fail(CodeLowering, "connector %s on edge %s gives %s a caller to verify that is no issuer of a callers field (ir.ServiceAuthIssuer): %v", e.res.Connector, id, e.res.To, err)
 			continue
 		}
 		r.checkParameters(where, callee)

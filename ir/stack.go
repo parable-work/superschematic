@@ -458,7 +458,13 @@ type StackUse struct {
 	// of reading the address from a cross-stack reference.
 	URL string `json:"url,omitempty" yaml:"url,omitempty"`
 
-	// Audience optionally supplies the service auth audience when URL is set.
+	// Audience is the `aud` of the service credential the environment's
+	// servers, jobs, workers, derivers and apps send the services: the one
+	// the external stack's servers accept of a caller outside it
+	// (ExternalCaller). The caller's platform makes the credential
+	// (registry.PlatformSpec.ExternalCredential), and resolution refuses an
+	// audience on a platform that makes none. Unset, the calls carry no
+	// service credential, whether URL is set or not.
 	Audience string `json:"audience,omitempty" yaml:"audience,omitempty"`
 }
 

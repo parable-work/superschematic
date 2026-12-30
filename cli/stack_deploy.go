@@ -913,6 +913,21 @@ func writePlanText(w io.Writer, environment string, r *stackdeploy.PlanResult) e
 			b.WriteString("\n")
 		}
 	}
+	if len(r.ExternalCalls) > 0 {
+		b.WriteString("\nCalls to APIs outside the stack, which the environment's uses name:\n")
+		for _, c := range r.ExternalCalls {
+			at := c.URL
+			if at == "" {
+				at = fmt.Sprintf("%s of stack %s", c.Environment, c.Stack)
+			}
+			fmt.Fprintf(&b, "  %s calls %s at %s, ", c.Caller, c.API, at)
+			if c.Audience != "" {
+				fmt.Fprintf(&b, "with a service credential for %s\n", c.Audience)
+			} else {
+				fmt.Fprintf(&b, "with no service credential, since uses.%s names no audience\n", c.Use)
+			}
+		}
+	}
 	if len(r.Unpinned) > 0 {
 		fmt.Fprintf(&b, "\nServers and jobs with no image yet, planned at their repository: %s (deploy builds them, or takes them with --image)\n", strings.Join(r.Unpinned, ", "))
 	}

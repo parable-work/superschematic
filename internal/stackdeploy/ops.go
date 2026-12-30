@@ -90,6 +90,11 @@ type PlanResult struct {
 	// servers admit (#1409), by server, API and name: who a deploy lets in.
 	ExternalCallers []ExternalCallerNote `json:"externalCallers,omitempty"`
 
+	// ExternalCalls are the calls its deployables make to APIs outside the
+	// stack (ir.StackUse), by caller and API, each with the audience of
+	// the service credential it carries, or none.
+	ExternalCalls []ExternalCallNote `json:"externalCalls,omitempty"`
+
 	// Lock is the run's deploy lock when a deploy or a destroy held it as
 	// the plan read the manifest: what it plans from may change when that
 	// one ends (D46, amended).
@@ -114,6 +119,40 @@ func externalCallers(env *ir.ResolvedEnvironment) []ExternalCallerNote {
 				out = append(out, ExternalCallerNote{Server: d.Name, API: b.CallersOf, ResolvedExternalCaller: *c})
 			}
 		}
+	}
+	return out
+}
+
+// ExternalCallNote names a call a deployable makes to an API outside the
+// stack, through the environment's `uses` entry Use: another stack's
+// environment, or a URL. Audience is the audience of the service credential
+// the call carries, which that side must admit; empty says it carries none.
+type ExternalCallNote struct {
+	Caller      string `json:"caller"`
+	API         string `json:"api"`
+	Use         string `json:"use"`
+	Stack       string `json:"stack,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Audience    string `json:"audience,omitempty"`
+}
+
+// externalCalls are the calls env's deployables make to APIs outside the
+// stack. A site's are left out: its browser carries no service credential.
+func externalCalls(env *ir.ResolvedEnvironment) []ExternalCallNote {
+	uses := map[string]*ir.ResolvedExternalStack{}
+	for _, use := range env.ExternalStacks {
+		for _, service := range use.Services {
+			uses[service.Name] = use
+		}
+	}
+	var out []ExternalCallNote
+	for _, e := range env.Edges {
+		use := uses[e.Service.Name]
+		if use == nil || e.Kind != ir.EdgeHTTP {
+			continue
+		}
+		out = append(out, ExternalCallNote{Caller: e.From, API: e.Service.Name, Use: use.Alias, Stack: use.Stack, Environment: use.Environment, URL: use.URL, Audience: use.Audience})
 	}
 	return out
 }
@@ -212,7 +251,7 @@ func Plan(ctx context.Context, o PlanOptions) (*PlanResult, error) {
 	if err != nil && !errors.As(err, &acks) {
 		return nil, err
 	}
-	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: unallowed, Jobs: deployJobs(s.env), ExternalCallers: externalCallers(s.env), Lock: held}
+	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: unallowed, Jobs: deployJobs(s.env), ExternalCallers: externalCallers(s.env), ExternalCalls: externalCalls(s.env), Lock: held}
 	if acks != nil {
 		out.Unmatched = acks.Problems
 	}

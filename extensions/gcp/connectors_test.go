@@ -1,6 +1,8 @@
 package gcp_test
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -336,6 +338,96 @@ func TestExternalCallers(t *testing.T) {
 			wantJSON(t, "invoker grant", node(t, env, grant).Properties,
 				`{"location":"us-east1","member":"serviceAccount:`+member+`","name":{"$output":{"resource":"shop-api.service","name":"name"}},"project":"acme-staging","role":"roles/run.invoker"}`)
 		})
+	}
+}
+
+// TestCallsBetweenStacks resolves two stacks in two projects: one deploys
+// shop-api and names its callers in externalCallers, the other deploys
+// shop-orders and names shop-api in uses. Each of the second's workloads
+// that calls shop-api, its server, its job and its worker, sends a Google ID
+// token for its own service account, and the issuer, the subject and the
+// audience are what the first's callers field lists. Its config holds the
+// credential as the runtimes' loaders read it, and nothing else of the
+// entry.
+func TestCallsBetweenStacks(t *testing.T) {
+	const audience = "//run.googleapis.com/projects/acme-stock/locations/us-east1/services/shop-api"
+	callers := map[string]string{
+		"shop-orders":               "shop-orders@acme-orders.iam.gserviceaccount.com",
+		"shop-orders-fulfil-orders": "shop-orders-fulfil-orders@acme-orders.iam.gserviceaccount.com",
+		"shop-orders-ship-orders":   "shop-orders-ship-orders@acme-orders.iam.gserviceaccount.com",
+	}
+	settings := &ir.DeployableSettings{Of: stacktest.Of(stacktest.ShopAPI)}
+	for _, name := range slices.Sorted(maps.Keys(callers)) {
+		settings.ExternalCallers = append(settings.ExternalCallers, &ir.ExternalCaller{
+			Name: name, Issuer: ir.GoogleIssuer, Subject: callers[name], Serves: []ir.ServiceRef{stacktest.ShopOrders},
+		})
+	}
+	stock := &ir.Stack{
+		Name:   "Stock",
+		Deploy: []ir.ServiceRef{stacktest.ShopAPI},
+		Expose: []ir.DeployableRef{stacktest.Of(stacktest.ShopAPI)},
+		Environments: []*ir.Environment{{
+			Name: "Production", Target: gcp.Target,
+			Values:   map[string]any{"project": "acme-stock", "region": "us-east1"},
+			Settings: []*ir.DeployableSettings{settings},
+		}},
+	}
+	orders := &ir.Stack{
+		Name:   "Orders",
+		Deploy: []ir.ServiceRef{stacktest.ShopOrders},
+		Environments: []*ir.Environment{{
+			Name: "Production", Target: gcp.Target,
+			Values: map[string]any{"project": "acme-orders", "region": "us-east1"},
+			Uses: map[string]*ir.StackUse{"stock": {
+				Stack: "Stock", Environment: "Production", Audience: audience, Services: []ir.ServiceRef{stacktest.ShopAPI},
+			}},
+			Settings: []*ir.DeployableSettings{{Of: stacktest.Of(stacktest.ShopOrders), Env: map[string]ir.EnvValue{"FULFILLMENT_REGION": {Value: "us"}}}},
+		}},
+	}
+	reg := assemble(t)
+	callee := resolve(t, reg, stock, stacktest.RequireServiceShop(), "Production")
+	caller := resolve(t, reg, orders, stacktest.RequireServiceShop(), "Production")
+
+	issuers := binding(t, callee, "shop-api", "SHOP_API_CALLERS").Value.(map[string]any)["issuers"].([]any)
+	if len(issuers) != 1 {
+		t.Fatalf("issuers = %s, want Google's alone", mustJSON(t, issuers))
+	}
+	issuer := issuers[0].(map[string]any)
+	if issuer["issuer"] != ir.GoogleIssuer || issuer["subjectClaim"] != "email" {
+		t.Errorf("shop-api's issuer is %v by its claim %v, want Google's by email", issuer["issuer"], issuer["subjectClaim"])
+	}
+	admitted := map[any]bool{}
+	for _, c := range issuer["callers"].([]any) {
+		admitted[c.(map[string]any)["subject"]] = true
+	}
+
+	for name := range callers {
+		t.Run(name, func(t *testing.T) {
+			endpoint := binding(t, caller, name, "SHOP_API_SERVICE").Value.(map[string]any)
+			wantJSON(t, "derived endpoint", endpoint,
+				`{"credential":{"audience":"`+audience+`","headers":["Service-Authorization","X-Serverless-Authorization"],"source":"google-id-token"},"url":{"$output":{"resource":"external.stock.shop-api","name":"address"}}}`)
+			if sent := endpoint["credential"].(map[string]any)["audience"]; sent != issuer["audience"] {
+				t.Errorf("%s's token is for %v, and shop-api accepts %v", name, sent, issuer["audience"])
+			}
+			// The metadata server's token names the workload's own account.
+			account := node(t, caller, name+".account").Properties
+			if email := fmt.Sprintf("%s@%s.iam.gserviceaccount.com", account["accountId"], account["project"]); !admitted[email] {
+				t.Errorf("%s calls as %s, which shop-api does not admit: %s", name, email, mustJSON(t, issuer["callers"]))
+			}
+		})
+	}
+
+	vars := map[string]any{}
+	template := node(t, caller, "shop-orders.service").Properties["template"].(map[string]any)
+	for _, e := range template["containers"].([]any)[0].(map[string]any)["envs"].([]any) {
+		if m := e.(map[string]any); strings.HasPrefix(m["name"].(string), "SHOP_API_SERVICE") {
+			vars[m["name"].(string)] = m["value"]
+		}
+	}
+	wantJSON(t, "shop-orders's variables", vars,
+		`{"SHOP_API_SERVICE_CREDENTIAL_AUDIENCE":"`+audience+`","SHOP_API_SERVICE_CREDENTIAL_HEADERS":"Service-Authorization,X-Serverless-Authorization","SHOP_API_SERVICE_CREDENTIAL_SOURCE":"google-id-token","SHOP_API_SERVICE_URL":{"$output":{"resource":"external.stock.shop-api","name":"address"}}}`)
+	if template["vpcAccess"] == nil {
+		t.Error("shop-orders's service has no VPC egress, which an internal callee's ingress needs")
 	}
 }
 

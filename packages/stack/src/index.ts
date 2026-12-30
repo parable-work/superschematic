@@ -522,7 +522,13 @@ export type StackUse = {
   readonly services?: readonly ServiceHandle<"API">[];
   /** Direct base URL override (e.g. for local dev) instead of a StackReference. */
   readonly url?: string;
-  /** Optional service auth audience when `url` is set directly. */
+  /**
+   * The audience of the service credential the calls carry: the one the
+   * external stack's servers accept of a caller outside it, on gcp
+   * `//run.googleapis.com/projects/<project>/locations/<region>/services/<service>`.
+   * Unset, the calls carry no service credential. A platform that makes none
+   * for an API outside the stack refuses it.
+   */
   readonly audience?: string;
 };
 
