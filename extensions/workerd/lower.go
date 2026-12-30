@@ -22,11 +22,22 @@ func serverAddress(ctx registry.PlatformContext) any {
 	return "http://127.0.0.1:" + strconv.Itoa(v.port)
 }
 
+// publicAddress is where a browser reaches the environment's bundle: its
+// domain, whose proxy terminates TLS in front of the bundle. Without one it is
+// the address the environment's own servers use, which on Kubernetes only the
+// cluster resolves.
+func publicAddress(ctx registry.PlatformContext) any {
+	if ctx.Environment.Domain != "" {
+		return "https://" + ctx.Environment.Domain
+	}
+	return serverAddress(ctx)
+}
+
 func serverPublicAddress(ctx registry.PlatformContext) any {
 	if !ctx.Deployable.Exposed {
 		return nil
 	}
-	return serverAddress(ctx)
+	return publicAddress(ctx)
 }
 
 func siteAddress(ctx registry.PlatformContext) any {
@@ -34,7 +45,7 @@ func siteAddress(ctx registry.PlatformContext) any {
 }
 
 func sitePublicAddress(ctx registry.PlatformContext) any {
-	return serverAddress(ctx)
+	return publicAddress(ctx)
 }
 
 func composedServiceName(env registry.StackEnvironment) string {
