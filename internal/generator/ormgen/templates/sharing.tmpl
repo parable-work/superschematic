@@ -80,7 +80,7 @@ type sharedRepository interface {
 	sharedReads(ctx context.Context, key string) error
 	sharedLevel(ctx context.Context, key string) (string, error)
 	sharedMayEdit(ctx context.Context, key string) error
-	sharedMayShare(ctx context.Context, key string) error
+	sharedMayShare(ctx context.Context, key string, deleted bool) error
 	sharedChange(ctx context.Context, key string, change sharing.Change) error
 }
 
@@ -387,13 +387,34 @@ func (r *{{ .Name }}) sharedMayEdit(ctx context.Context, key string) error {
 
 // sharedMayShare is sharedMayEdit, and the refusal of a caller who may edit
 // the row and not share it: what an update of its audience asks.
-func (r *{{ .Name }}) sharedMayShare(ctx context.Context, key string) error {
+{{- if and .Table.Levels .Table.HasSoftDelete }} With deleted
+// a row in the trash is asked the same, of the audience it was deleted with.
+{{- end }}
+func (r *{{ .Name }}) sharedMayShare(ctx context.Context, key string, {{ if and .Table.Levels .Table.HasSoftDelete }}deleted{{ else }}_{{ end }} bool) error {
 {{- if .Table.Levels }}
+	id, ok := sharedKey[{{ .Table.PrimaryKeyType }}](key)
+	if !ok {
+		return ErrNotFound
+	}
+{{- template "sharedBind" . }}
+{{- if .Table.HasSoftDelete }}
+	if deleted {
+		switch err := r.requireThere(ctx, bound, true); {
+		case err == nil:
+			for _, need := range []string{accessRead, accessEdit} {
+				if err := r.requireLevel(ctx, bound, need, true); err != nil {
+					return err
+				}
+			}
+			return r.requireShare(ctx, bound, []accessValue{ {changes: true} }, true)
+		case !errors.Is(err, ErrNotFound):
+			return err
+		}
+	}
+{{- end }}
 	if err := r.sharedMayEdit(ctx, key); err != nil {
 		return err
 	}
-	id, _ := sharedKey[{{ .Table.PrimaryKeyType }}](key)
-{{- template "sharedBind" . }}
 	return r.requireShare(ctx, bound, []accessValue{ {changes: true} }{{ if .Table.HasSoftDelete }}, false{{ end }})
 {{- else }}
 	return ErrNotFound
@@ -518,12 +539,12 @@ func (h {{ .Host }}) MayEdit(ctx context.Context, typeName, key string) error {
 	return repository.sharedMayEdit(ctx, key)
 }
 
-func (h {{ .Host }}) MayShare(ctx context.Context, typeName, key string) error {
+func (h {{ .Host }}) MayShare(ctx context.Context, typeName, key string, deleted bool) error {
 	repository, err := h.repository(typeName)
 	if err != nil {
 		return err
 	}
-	return repository.sharedMayShare(ctx, key)
+	return repository.sharedMayShare(ctx, key, deleted)
 }
 
 func (h {{ .Host }}) Change(ctx context.Context, typeName, key string, change sharing.Change) error {

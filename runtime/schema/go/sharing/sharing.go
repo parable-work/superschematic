@@ -56,13 +56,15 @@ type Host interface {
 	// Reads is nil when ctx's caller reads the row, and NotFound's error when
 	// it does not. MayEdit asks for the level edit too, and MayShare what a
 	// change of whom the row is shared with asks: each answers a caller who
-	// reads the row and may not with the ORM's refusal.
+	// reads the row and may not with the ORM's refusal. With deleted, MayShare
+	// asks it of a row in the trash too, whose links and invitations are
+	// listed and revoked.
 	Reads(ctx context.Context, typeName, key string) error
 	// Level is the last level ctx's caller holds on the row, and NotFound's
 	// error for one it does not see.
 	Level(ctx context.Context, typeName, key string) (string, error)
 	MayEdit(ctx context.Context, typeName, key string) error
-	MayShare(ctx context.Context, typeName, key string) error
+	MayShare(ctx context.Context, typeName, key string, deleted bool) error
 	// Change writes change to the row through its repository.
 	Change(ctx context.Context, typeName, key string, change Change) error
 	// Teams are the teams ids are members of, none for a database with none.
@@ -136,13 +138,23 @@ func (s *Store) person(ctx context.Context) (access.Principal, error) {
 	return caller, nil
 }
 
-// sharer is ctx's caller, held to be one who may share the row.
+// sharer is ctx's caller, held to be one who may share the live row.
 func (s *Store) sharer(ctx context.Context, h Host, typeName, key string) (access.Principal, error) {
 	caller, err := s.person(ctx)
 	if err != nil {
 		return caller, err
 	}
-	return caller, h.MayShare(ctx, typeName, key)
+	return caller, h.MayShare(ctx, typeName, key, false)
+}
+
+// keeper holds ctx's caller to be one who may share the row, live or in the
+// trash: who lists what was given to it, and takes it back. A link of a row
+// in the trash opens nothing until the row is restored, and would again then.
+func (s *Store) keeper(ctx context.Context, h Host, typeName, key string) error {
+	if _, err := s.person(ctx); err != nil {
+		return err
+	}
+	return h.MayShare(ctx, typeName, key, true)
 }
 
 // levelOf is the level of target, a type's, that name says.

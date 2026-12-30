@@ -308,7 +308,7 @@
     },
     {
       "code": "out_of_reach",
-      "description": "A move or a copy to a parent the caller may read and not edit, or a delete of a row with rows below it the caller may not edit, which it does not name."
+      "description": "A move or a copy to a parent the caller may read and not edit, or a delete or a restore that would take along rows the caller may not edit, which it does not name."
     },
     {
       "code": "too_many",

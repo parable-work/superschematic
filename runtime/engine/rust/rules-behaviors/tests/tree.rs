@@ -7,8 +7,8 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Action, Answers, Caller, Code, Command, FieldSpec, LockKey, Outcome, Refusal, RowWrite, Step,
-    TypeSpec, UseSpec,
+    Action, Answers, Caller, Code, Command, FieldSpec, LockKey, Outcome, ReadRequest, Refusal,
+    RowWrite, Step, TypeSpec, UseSpec,
 };
 use superschematic_rules_behaviors::{core, tree};
 use superschematic_rules_testkit::{DeadlineKey, MemoryHost};
@@ -558,6 +558,57 @@ fn a_hidden_row_below_refuses_the_delete_and_is_not_named() {
 }
 
 #[test]
+fn a_restore_brings_back_no_row_its_caller_may_not_edit() {
+    let mut pages = shared(full()).holding(&[
+        ("bob1", None),
+        ("bob2", Some("bob1")),
+        ("hidden", Some("bob2")),
+        ("bob3", Some("hidden")),
+        ("bob4", Some("bob1")),
+    ]);
+    let restore = |key: &str| Action::Restore {
+        key: key.into(),
+        patch: Map::new(),
+    };
+    pages.delete("bob4").unwrap();
+    pages.delete("bob1").unwrap();
+    for key in ["bob1", "bob2"] {
+        let refusal = pages.run_as(bob(), restore(key)).unwrap_err();
+        let written = serde_json::to_string(&refusal).unwrap();
+        assert!(written.contains("out_of_reach"), "{written}");
+        assert!(
+            !written.contains("hidden") && !written.contains("bob3"),
+            "{written}"
+        );
+    }
+    assert!(pages.live().is_empty());
+    // A row by itself, one whose rows below stay in the trash, and the whole
+    // for a caller who may edit it all.
+    pages.run_as(bob(), restore("bob3")).unwrap();
+    pages.run_as(bob(), restore("bob4")).unwrap();
+    assert_eq!(pages.live(), ["bob3", "bob4"]);
+    pages.run(restore("bob1")).unwrap();
+    assert_eq!(pages.live(), ["bob1", "bob2", "hidden", "bob3", "bob4"]);
+}
+
+#[test]
+fn a_row_the_caller_may_not_edit_stays_in_the_trash_and_refuses_nothing() {
+    // hidden went by itself first, so the restore of the row above it does
+    // not ask for it.
+    let mut pages = shared(full()).holding(&[("bob1", None), ("hidden", Some("bob1"))]);
+    pages.delete("hidden").unwrap();
+    let delete = |key: &str| Action::Delete { key: key.into() };
+    pages.run_as(bob(), delete("bob1")).unwrap();
+    let restore = Action::Restore {
+        key: "bob1".into(),
+        patch: Map::new(),
+    };
+    pages.run_as(bob(), restore).unwrap();
+    assert_eq!(pages.live(), ["bob1"]);
+    assert_eq!(pages.trash(), ["hidden"]);
+}
+
+#[test]
 fn ancestors_and_subtree_answer_what_the_caller_may_read() {
     let mut pages = shared(full()).holding(&[
         ("top", None),
@@ -869,6 +920,44 @@ fn a_delete_takes_a_row_made_below_while_it_waited() {
         panic!("refused");
     };
     assert_eq!(changes.rows.len(), 6);
+}
+
+#[test]
+fn a_restore_whose_rows_a_purge_takes_as_it_reads_them_is_not_out_of_reach() {
+    let config = json!({"parent": "parent", "trash": {"purgeAfterDays": 1}});
+    let mut pages = Pages::new(config, false).holding(&SMALL);
+    pages.delete("a").unwrap();
+    let mut restore = Driven::new(Action::Restore {
+        key: "a".into(),
+        patch: Map::new(),
+    });
+    let mut walks = 0;
+    let outcome = loop {
+        match restore.step(&pages) {
+            Step::Lock(keys) => keys.into_iter().for_each(|key| restore.answers.hold(key)),
+            Step::Done(outcome) => break outcome,
+            Step::Read(requests) => {
+                for request in requests {
+                    let walk = matches!(request, ReadRequest::Below { .. });
+                    let answer = pages.0.store().answer(&request).unwrap();
+                    restore.answers.answer(request, answer);
+                    if walk {
+                        walks += 1;
+                    }
+                    // A purge takes no lock, so it may come between two reads.
+                    if walk && walks == 1 {
+                        assert!(pages.purge_due(NOW + DAY) > 0);
+                    }
+                }
+            }
+        }
+    };
+    assert_eq!(walks, 2);
+    // It restores the row alone, which its host then finds gone.
+    match outcome {
+        Outcome::Changed(changes) => assert!(changes.rows.len() <= 1, "{changes:?}"),
+        Outcome::Refused(refusal) => panic!("{refusal:?}"),
+    }
 }
 
 #[test]
