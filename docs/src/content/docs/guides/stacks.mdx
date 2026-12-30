@@ -3940,11 +3940,23 @@ other stack's `externalCallers` names:
 | Target | The calling workload's service account |
 | --- | --- |
 | `gcp` | `<workload>@<project>.iam.gserviceaccount.com` |
-| `gke` | `<stack>-<workload>@<project>.iam.gserviceaccount.com`, with the part before the `@` cut to 24 characters, or the account the workload's `existingGsaEmail` setting names |
+| `gke` | `<stack>-<workload>@<project>.iam.gserviceaccount.com`, with a part before the `@` of more than 24 characters shortened, or the account the workload's `existingGsaEmail` setting names |
 
 Each server, job, worker, deriver and app has an account of its own, so
 name each one that calls. Workloads on gke that share an
 `existingGsaEmail` are one caller, named once.
+
+On gke a shortened name is a prefix, a hyphen and seven hex digits of the
+SHA-256 of the whole name, 24 characters at most, and a name that fits in 24
+is whole. Read a shortened one from the calling stack's
+[`environment.json`](#what-environmentjson-holds): it is the `accountId` of
+the resource `<workload>.gsa`.
+
+In a member of a parameterized environment the parameter's name and value
+come after the name, as in `shop-shop-api-pr123`. A shortened name leaves six
+characters for the value. A whole one leaves what it does not take of the 30
+Google allows, so a deploy whose value does not fit fails; if the parameter's
+name alone leaves the value no room, the name is shortened too.
 
 Without an `audience`, the calls carry no service credential, which suits
 an API that reads none; an operation that needs one refuses them. The build
