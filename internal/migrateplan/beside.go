@@ -154,7 +154,7 @@ func (c *compiledService) borrow(docs []loader.SourcedDocument) ([]loader.Source
 	declared := map[string]string{}
 	scalars := map[string]bool{}
 	for _, sourced := range docs {
-		for name := range sourced.Document.Types {
+		for _, name := range slices.Sorted(maps.Keys(sourced.Document.Types)) {
 			declared[name] = "type"
 			if other := c.schema.Types[name]; other != nil {
 				return nil, fmt.Errorf("%s: the type %s is also %s's, the compiled service's these types are published beside: give one of the two another name", sourced.Source, name, c.name)
@@ -181,12 +181,12 @@ func (c *compiledService) borrow(docs []loader.SourcedDocument) ([]loader.Source
 	if err != nil {
 		return nil, err
 	}
-	for name := range reduced.Enums {
+	for _, name := range slices.Sorted(maps.Keys(reduced.Enums)) {
 		if kind := declared[name]; kind != "" {
 			return nil, fmt.Errorf("the published %s %s has the name of an enum of %s that a type the published ones point at has a field of: give the published one another name", kind, name, c.name)
 		}
 	}
-	for name := range reduced.Unions {
+	for _, name := range slices.Sorted(maps.Keys(reduced.Unions)) {
 		if kind := declared[name]; kind != "" {
 			return nil, fmt.Errorf("the published %s %s has the name of a union of %s that a type the published ones point at has a field of: give the published one another name", kind, name, c.name)
 		}
