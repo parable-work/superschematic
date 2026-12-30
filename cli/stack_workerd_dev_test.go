@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/buildplan"
@@ -147,5 +149,51 @@ func TestApplyWorkerdDevD1MigrationDiffAndIdempotency(t *testing.T) {
 	}
 	if len(batches) != 2 || len(batches[1]) == 0 {
 		t.Fatalf("expected incremental v2 batch, got %+v", batches)
+	}
+}
+
+// TestWorkerdDiskArgs points each disk service a composed workerd.capnp
+// names, and no other, at its directory under the data directory, which it
+// makes: workerd refuses a config whose disk has none, and an override of a
+// service the config lacks.
+func TestWorkerdDiskArgs(t *testing.T) {
+	config, data := filepath.Join(t.TempDir(), "workerd.capnp"), filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(config, []byte(`services = [
+    (name = "d1-storage", disk = (path = "data/d1", writable = true)),
+    (name = "do-storage", disk = (path = "data", writable = true)),
+    (name = "app", worker = (bindings = [(name = "X", service = "r2-storage")])),
+]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workerdDiskArgs(config, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--directory-path", "d1-storage=" + filepath.Join(data, "d1"), "--directory-path", "do-storage=" + data}
+	if !slices.Equal(got, want) {
+		t.Errorf("workerdDiskArgs = %q, want %q", got, want)
+	}
+	if entries, err := os.ReadDir(data); err != nil || len(entries) != 1 || entries[0].Name() != "d1" {
+		t.Errorf("the data directory holds %v (%v), want d1 alone", entries, err)
+	}
+}
+
+// TestCheckWorkerdPostgresURLs names the variable of each Postgres database
+// whose connection string is not set, and no value.
+func TestCheckWorkerdPostgresURLs(t *testing.T) {
+	env := &ir.ResolvedEnvironment{Environment: "Edge", Resources: &ir.ResourceGraph{Resources: []*ir.Resource{
+		{ID: "notes-db.d1.notes-db", Properties: map[string]any{"service": "notes-db"}},
+		{ID: "ledger-db.postgres.ledger-db", Properties: map[string]any{"service": "ledger-db", "urlSecret": "Database.LEDGER_DB_URL"}},
+		{ID: "books-db.postgres.books-db", Properties: map[string]any{"service": "books-db", "urlSecret": "Books.DSN"}},
+	}}}
+	set := map[string]string{"WORKERD_SECRET_BOOKS_DSN": "postgres://books"}
+	getenv := func(name string) string { return set[name] }
+	err := checkWorkerdPostgresURLs(env, getenv)
+	if err == nil || !strings.Contains(err.Error(), "WORKERD_SECRET_DATABASE_LEDGER_DB_URL (the database of ledger-db)") || strings.Contains(err.Error(), "BOOKS") || strings.Contains(err.Error(), "books") {
+		t.Errorf("with one connection string unset: %v", err)
+	}
+	set["WORKERD_SECRET_DATABASE_LEDGER_DB_URL"] = "postgres://ledger"
+	if err := checkWorkerdPostgresURLs(env, getenv); err != nil {
+		t.Errorf("with both set: %v", err)
 	}
 }

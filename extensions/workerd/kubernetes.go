@@ -2,6 +2,7 @@ package workerd
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/parable-work/superschematic/extensions/kubernetes"
@@ -26,8 +27,9 @@ const defaultStorage = "10Gi"
 //   - a ServiceAccount (with optional workload-identity annotations for S3/GCS)
 //   - a Deployment running the image, with `/readyz` startup+readiness
 //     probes, a `/healthz` liveness probe, and every deployable's
-//     `WORKERD_SECRET_*` variables from Secrets, with the D1 admin hook's
-//     token when a D1 database is bound. The image's own command starts
+//     `WORKERD_SECRET_*` variables from Secrets, a Postgres database's
+//     connection string among them, with the D1 admin hook's token when a
+//     D1 database is bound. The image's own command starts
 //     workerd; in cluster mode the pod adds the downward-API `POD_IP`, wired
 //     into `--cluster-addr $(POD_IP):7000` and `--cluster-advertise
 //     $(POD_IP):7000`, with `WORKERD_CLUSTER_BUCKET` and
@@ -47,6 +49,17 @@ func lowerKubernetesRuntime(ctx registry.PlatformContext, v envValues) (registry
 	k8s := v.kubernetes
 	name := composedServiceName(env)
 	bundled := bundledDeployables(ctx.Deployables)
+	urlSecrets := postgresURLSecrets(ctx.Deployables)
+	bound, err := boundSecrets(bundled, v, urlSecrets)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	// own are the secrets this deployable reads, which makes it one of their
+	// readers; the pod takes every deployable's.
+	own, err := boundSecrets([]ir.ResolvedDeployable{ctx.Deployable}, v, urlSecrets)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
 
 	labels := map[string]any{
 		"app.kubernetes.io/name":       name,
@@ -136,13 +149,10 @@ func lowerKubernetesRuntime(ctx registry.PlatformContext, v envValues) (registry
 		// The volume is the image's user's to write.
 		pod["securityContext"] = map[string]any{"fsGroup": workerdconfig.ImageUser}
 		pod["volumes"] = []any{map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": claim}}}
-		container["volumeMounts"] = dataMounts(v.isolateMode)
+		container["volumeMounts"] = dataMounts(v.isolateMode, readsURLSecret(bound, urlSecrets))
 	}
 
-	// own are the secrets this deployable reads, which makes it one of their
-	// readers; the pod takes every deployable's.
-	own := boundSecrets([]ir.ResolvedDeployable{ctx.Deployable}, v)
-	for _, id := range boundSecrets(bundled, v) {
+	for _, id := range bound {
 		if clustered && id == v.cluster.keySecret {
 			continue
 		}
@@ -282,14 +292,29 @@ func isPublic(d ir.ResolvedDeployable) bool {
 	return servesHTTP(d) && (d.Exposed || d.Kind == ir.DeployableSite)
 }
 
-// boundSecrets are the IDs, sorted, of the secrets deployables read, and of
-// the ones the environment's telemetry and cluster do.
-func boundSecrets(deployables []ir.ResolvedDeployable, v envValues) []string {
+// boundSecrets are the IDs, sorted, of the secrets deployables read, the ones
+// that hold the connection strings of their Postgres databases among them
+// (postgresURLSecrets), and of the ones the environment's telemetry and
+// cluster do.
+func boundSecrets(deployables []ir.ResolvedDeployable, v envValues, urlSecrets map[string]string) ([]string, error) {
 	var out []string
 	for _, d := range deployables {
 		for _, b := range d.Bindings {
-			if b.Source == ir.BindingSecret && b.Secret != "" {
-				out = append(out, b.Secret)
+			switch b.Source {
+			case ir.BindingSecret:
+				if b.Secret != "" {
+					out = append(out, b.Secret)
+				}
+			case ir.BindingDerived:
+				vars, err := ir.DerivedVariables(b.Field, b.Value)
+				if err != nil {
+					return nil, fmt.Errorf("workerd: %s: binding %s: %w", d.Name, b.Field, err)
+				}
+				for _, dv := range vars {
+					if secret := urlSecret(dv, urlSecrets); secret != "" {
+						out = append(out, secret)
+					}
+				}
 			}
 		}
 	}
@@ -300,7 +325,13 @@ func boundSecrets(deployables []ir.ResolvedDeployable, v envValues) []string {
 		out = append(out, v.cluster.keySecret)
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return slices.Compact(out), nil
+}
+
+// readsURLSecret reports whether one of the secrets holds a Postgres
+// database's connection string.
+func readsURLSecret(secrets []string, urlSecrets map[string]string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(urlSecrets)), func(id string) bool { return slices.Contains(secrets, id) })
 }
 
 // secretVar is a container's variable read from the Secret that holds a
@@ -313,15 +344,34 @@ func secretVar(variable, stack, id string, optional bool) map[string]any {
 	return map[string]any{"name": variable, "valueFrom": map[string]any{"secretKeyRef": ref}}
 }
 
-// dataMounts mounts the volume "data" where the image keeps its state. The
-// kubelet makes each subPath, which workerd refuses to start without.
-func dataMounts(isolateMode string) []any {
-	if isolateMode != IsolateModeMulti {
-		return []any{map[string]any{"name": "data", "mountPath": workerdconfig.ImageDataDir}}
+// dataMounts mounts the volume "data" where the image keeps its state. A
+// composed bundle that reaches Postgres is configured by a workerd.capnp, as
+// a multi-isolate one is, not a wrangler.jsonc: workerd then refuses to start
+// without the directories of its disk services, and the kubelet makes each
+// subPath. The composed one's are where workerd keeps the same data for a
+// wrangler.jsonc, so the volume holds it through a change of the one to the
+// other.
+func dataMounts(isolateMode string, postgres bool) []any {
+	mount := func(path, subPath string) any {
+		out := map[string]any{"name": "data", "mountPath": path}
+		if subPath != "" {
+			out["subPath"] = subPath
+		}
+		return out
 	}
 	var out []any
-	for _, dir := range workerdconfig.IsolateDataDirs() {
-		out = append(out, map[string]any{"name": "data", "mountPath": workerdconfig.ImageIsolateDataDir + "/" + dir, "subPath": dir})
+	var dirs []string
+	switch {
+	case isolateMode == IsolateModeMulti:
+		dirs = workerdconfig.IsolateDataDirs()
+	case postgres:
+		out = append(out, mount(workerdconfig.ImageIsolateDataDir, ""))
+		dirs = workerdconfig.ComposedDataDirs()
+	default:
+		return []any{mount(workerdconfig.ImageDataDir, "")}
+	}
+	for _, dir := range dirs {
+		out = append(out, mount(workerdconfig.ImageIsolateDataDir+"/"+dir, dir))
 	}
 	return out
 }

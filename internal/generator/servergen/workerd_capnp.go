@@ -81,7 +81,11 @@ func planWorkerdMultiIsolate(in WorkerdInput, port int, compatDate string) (*Wor
 	files["workerd.capnp"] = []byte(capnpCfg)
 
 	// Multi-isolate bundler (`bundle.ts`).
-	files["bundle.ts"] = []byte(renderWorkerdCapnpBundleTS(in))
+	bundleTS, err := renderWorkerdCapnpBundleTS(in)
+	if err != nil {
+		return nil, err
+	}
+	files["bundle.ts"] = []byte(bundleTS)
 
 	// Minimal multi-arch workerd Dockerfile (`Dockerfile`).
 	files["Dockerfile"] = []byte(renderWorkerdCapnpDockerfile(in, port, hasMemoryStore))
@@ -150,24 +154,10 @@ func renderWorkerdCapnpConfig(
 	b.WriteString("  services = [\n")
 
 	if len(d1ByBinding) > 0 {
-		b.WriteString("    (name = \"d1-storage\", disk = (path = \"data/d1\", writable = true)),\n")
-		b.WriteString("    (name = \"d1\", worker = (\n")
-		b.WriteString("      modules = [(name = \"d1.js\", bundled = \"/workerd/d1.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
-		b.WriteString("      durableObjectNamespaces = [(className = \"D1Database\", uniqueKey = \"D1Database\", enableSql = true)],\n")
-		b.WriteString("      durableObjectStorage = (localDisk = \"d1-storage\"),\n")
-		b.WriteString("      bindings = [(name = \"DATABASE\", durableObjectNamespace = \"D1Database\")],\n")
-		b.WriteString("    )),\n")
+		writeCapnpD1Services(&b)
 	}
-
 	if len(r2ByBinding) > 0 {
-		b.WriteString("    (name = \"r2-storage\", disk = (path = \"data\", writable = true)),\n")
-		b.WriteString("    (name = \"r2-blobs\", bucket = (path = \"r2\", localDisk = \"r2-storage\")),\n")
-		b.WriteString("    (name = \"r2\", worker = (\n")
-		b.WriteString("      modules = [(name = \"r2.js\", bundled = \"/workerd/r2.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
-		b.WriteString("      bindings = [(name = \"BLOBS\", service = \"r2-blobs\")],\n")
-		b.WriteString("    )),\n")
+		writeCapnpR2Services(&b)
 	}
 
 	if hasMemoryStore {
@@ -181,22 +171,13 @@ func renderWorkerdCapnpConfig(
 	}
 
 	if len(secretsByID) > 0 {
-		b.WriteString("    (name = \"secrets\", worker = (\n")
-		b.WriteString("      modules = [(name = \"secrets-store.js\", bundled = \"/workerd/secrets-store.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
-		b.WriteString("      bindings = [\n")
-		for _, id := range slices.Sorted(maps.Keys(secretsByID)) {
-			fmt.Fprintf(&b, "        (name = %s, fromEnvironment = %s),\n", capnpStr("env:"+id), capnpStr(secretsByID[id]))
-		}
-		b.WriteString("      ],\n")
-		b.WriteString("    )),\n")
+		writeCapnpSecretsService(&b, secretsByID)
+	}
+	if slices.ContainsFunc(in.Servers, func(srv WorkerdServerInput) bool { return len(srv.PostgresURLs) > 0 }) {
+		b.WriteString(capnpPostgresNetwork)
 	}
 
-	quotedFlags := make([]string, len(compatFlags))
-	for i, f := range compatFlags {
-		quotedFlags[i] = capnpStr(f)
-	}
-	flagsList := strings.Join(quotedFlags, ", ")
+	flagsList := capnpStrs(compatFlags)
 
 	// Isolated server workers: each server gets its own V8 isolate and ONLY
 	// its own declared vars, secrets, databases, buckets, memory stores, and
@@ -219,31 +200,17 @@ func renderWorkerdCapnpConfig(
 		}
 		b.WriteString("      bindings = [\n")
 		for _, k := range slices.Sorted(maps.Keys(srv.Vars)) {
-			fmt.Fprintf(&b, "        (name = %s, text = %s),\n", capnpStr(k), capnpStr(srv.Vars[k]))
+			writeCapnpText(&b, k, srv.Vars[k])
 		}
 		for _, s := range srv.Secrets {
-			propsJSON, err := json.Marshal(map[string]string{"secret_name": s.SecretName})
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "        (name = %s, service = (name = \"secrets\", entrypoint = \"SecretsStoreSecret\", props = (json = %s))),\n",
-				capnpStr(s.Binding), capnpStr(string(propsJSON)))
+			writeCapnpSecret(&b, s.Binding, s.SecretName)
 		}
+		writeCapnpPostgres(&b, srv.PostgresURLs)
 		for _, db := range srv.D1Databases {
-			propsJSON, err := json.Marshal(map[string]string{"database": db.DatabaseName})
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "        (name = %s, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = (name = \"d1\", props = (json = %s)))])),\n",
-				capnpStr(db.Binding), capnpStr(string(propsJSON)))
+			writeCapnpD1(&b, db.Binding, db.DatabaseName)
 		}
 		for _, bucket := range srv.R2Buckets {
-			propsJSON, err := json.Marshal(map[string]string{"bucket": bucket.BucketName})
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "        (name = %s, r2Bucket = (name = \"r2\", props = (json = %s))),\n",
-				capnpStr(bucket.Binding), capnpStr(string(propsJSON)))
+			writeCapnpR2(&b, bucket.Binding, bucket.BucketName)
 		}
 		for _, ms := range srv.MemoryStores {
 			fmt.Fprintf(&b, "        (name = %s, durableObjectNamespace = (serviceName = \"memorystore\", className = \"MemoryStoreObject\")),\n",
@@ -295,13 +262,7 @@ func renderWorkerdCapnpConfig(
 			fmt.Fprintf(&b, "        (name = %s, fromEnvironment = %s),\n", tokenBinding, tokenBinding)
 		}
 		for _, binding := range slices.Sorted(maps.Keys(d1ByBinding)) {
-			db := d1ByBinding[binding]
-			propsJSON, err := json.Marshal(map[string]string{"database": db.DatabaseName})
-			if err != nil {
-				return "", err
-			}
-			fmt.Fprintf(&b, "        (name = %s, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = (name = \"d1\", props = (json = %s)))])),\n",
-				capnpStr(binding), capnpStr(string(propsJSON)))
+			writeCapnpD1(&b, binding, d1ByBinding[binding].DatabaseName)
 		}
 	}
 	if in.Site != nil {
@@ -321,6 +282,112 @@ func renderWorkerdCapnpConfig(
 	b.WriteString(");\n")
 
 	return b.String(), nil
+}
+
+// The services and bindings a multi-isolate workerd.capnp and a composed one
+// (workerd_composed_capnp.go) both define.
+
+// capnpStrs is a list of Cap'n Proto strings, without its brackets.
+func capnpStrs(list []string) string {
+	quoted := make([]string, len(list))
+	for i, s := range list {
+		quoted[i] = capnpStr(s)
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// capnpProps is a one-member props object of a service designator.
+func capnpProps(name, value string) string {
+	encoded, err := json.Marshal(map[string]string{name: value})
+	if err != nil {
+		// A map of strings always encodes.
+		panic(err)
+	}
+	return "props = (json = " + capnpStr(string(encoded)) + ")"
+}
+
+// writeCapnpD1Services defines workerd's own D1 service, which keeps each
+// database in a file under data/d1.
+func writeCapnpD1Services(b *strings.Builder) {
+	b.WriteString("    (name = \"d1-storage\", disk = (path = \"data/d1\", writable = true)),\n")
+	b.WriteString("    (name = \"d1\", worker = (\n")
+	b.WriteString("      modules = [(name = \"d1.js\", bundled = \"/workerd/d1.js\")],\n")
+	fmt.Fprintf(b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
+	b.WriteString("      durableObjectNamespaces = [(className = \"D1Database\", uniqueKey = \"D1Database\", enableSql = true)],\n")
+	b.WriteString("      durableObjectStorage = (localDisk = \"d1-storage\"),\n")
+	b.WriteString("      bindings = [(name = \"DATABASE\", durableObjectNamespace = \"D1Database\")],\n")
+	b.WriteString("    )),\n")
+}
+
+// writeCapnpR2Services defines workerd's own R2 service, which keeps every
+// bucket's objects under data/r2.
+func writeCapnpR2Services(b *strings.Builder) {
+	b.WriteString("    (name = \"r2-storage\", disk = (path = \"data\", writable = true)),\n")
+	b.WriteString("    (name = \"r2-blobs\", bucket = (path = \"r2\", localDisk = \"r2-storage\")),\n")
+	b.WriteString("    (name = \"r2\", worker = (\n")
+	b.WriteString("      modules = [(name = \"r2.js\", bundled = \"/workerd/r2.js\")],\n")
+	fmt.Fprintf(b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
+	b.WriteString("      bindings = [(name = \"BLOBS\", service = \"r2-blobs\")],\n")
+	b.WriteString("    )),\n")
+}
+
+// writeCapnpSecretsService defines the Secrets Store of the secrets, by name,
+// each read from the variable of the process that variables gives it.
+func writeCapnpSecretsService(b *strings.Builder, variables map[string]string) {
+	b.WriteString("    (name = \"secrets\", worker = (\n")
+	b.WriteString("      modules = [(name = \"secrets-store.js\", bundled = \"/workerd/secrets-store.js\")],\n")
+	fmt.Fprintf(b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
+	b.WriteString("      bindings = [\n")
+	for _, id := range slices.Sorted(maps.Keys(variables)) {
+		fmt.Fprintf(b, "        (name = %s, fromEnvironment = %s),\n", capnpStr("env:"+id), capnpStr(variables[id]))
+	}
+	b.WriteString("      ],\n")
+	b.WriteString("    )),\n")
+}
+
+// capnpPostgresNetwork is the network node-postgres's sockets go through
+// (workerdPostgresNetworkTS). A Worker's own network is the public internet
+// alone, and a database is most often on a private address; the link-local
+// ones, where a cloud answers a machine's credentials, stay refused.
+const capnpPostgresNetwork = `    (name = "postgres-network", network = (
+      allow = ["public", "private"],
+      deny = ["169.254.0.0/16", "fe80::/10"],
+      tlsOptions = (trustBrowserCas = true),
+    )),
+`
+
+func writeCapnpText(b *strings.Builder, binding, value string) {
+	fmt.Fprintf(b, "        (name = %s, text = %s),\n", capnpStr(binding), capnpStr(value))
+}
+
+func writeCapnpSecret(b *strings.Builder, binding, secret string) {
+	fmt.Fprintf(b, "        (name = %s, service = (name = \"secrets\", entrypoint = \"SecretsStoreSecret\", %s)),\n",
+		capnpStr(binding), capnpProps("secret_name", secret))
+}
+
+func writeCapnpD1(b *strings.Builder, binding, database string) {
+	fmt.Fprintf(b, "        (name = %s, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = (name = \"d1\", %s))])),\n",
+		capnpStr(binding), capnpProps("database", database))
+}
+
+func writeCapnpR2(b *strings.Builder, binding, bucket string) {
+	fmt.Fprintf(b, "        (name = %s, r2Bucket = (name = \"r2\", %s)),\n",
+		capnpStr(binding), capnpProps("bucket", bucket))
+}
+
+// writeCapnpPostgres binds a Worker's Postgres connection strings, and the
+// network it reaches the databases through. The generated config reads a
+// string when the module loads, so each is a binding of the process's
+// variable, the one a Secrets Store secret of that name would be read from,
+// and not a Secrets Store binding, whose value a Worker awaits. workerd binds
+// null for a variable that is not set, and the config refuses to load.
+func writeCapnpPostgres(b *strings.Builder, urls []WorkerdSecretInput) {
+	for _, u := range urls {
+		fmt.Fprintf(b, "        (name = %s, fromEnvironment = %s),\n", capnpStr(u.Binding), capnpStr(workerdconfig.SecretEnvVar(u.SecretName)))
+	}
+	if len(urls) > 0 {
+		fmt.Fprintf(b, "        (name = %s, service = \"postgres-network\"),\n", capnpStr(workerdconfig.PostgresNetworkBinding))
+	}
 }
 
 func renderWorkerdCapnpRouter(in WorkerdInput, d1ByBinding map[string]WorkerdD1Input) string {
@@ -429,23 +496,49 @@ func renderWorkerdCapnpRouter(in WorkerdInput, d1ByBinding map[string]WorkerdD1I
 	return b.String()
 }
 
-func renderWorkerdCapnpBundleTS(in WorkerdInput) string {
+func renderWorkerdCapnpBundleTS(in WorkerdInput) (string, error) {
 	var b strings.Builder
 	b.WriteString("// Code generated by superschematic. DO NOT EDIT.\n")
 	b.WriteString("// Bundles the router and each server isolate separately for multi-isolate workerd.capnp.\n")
 	b.WriteString("import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';\n")
-	b.WriteString("import { basename, dirname, join, resolve } from 'node:path';\n\n")
-	b.WriteString("const args = process.argv.slice(2);\n")
+	b.WriteString("import { basename, dirname, join, resolve } from 'node:path';\n")
+	if in.NodeCompat {
+		b.WriteString("import { builtinModules } from 'node:module';\n")
+		b.WriteString("import type { BunPlugin } from 'bun';\n")
+	}
+	b.WriteString("\nconst args = process.argv.slice(2);\n")
 	b.WriteString("const checkOnly = args.includes('--check');\n")
 	b.WriteString("const outDir = resolve(args.find((a) => !a.startsWith('-')) ?? './dist');\n\n")
+	postgres := slices.ContainsFunc(in.Servers, func(srv WorkerdServerInput) bool { return len(srv.PostgresURLs) > 0 })
 	b.WriteString("// Each target's modules are the WebAssembly ones workerd.capnp gives its isolate.\n")
-	b.WriteString("const targets: Array<{ name: string; entry: string; modules: readonly string[] }> = [\n")
+	field, value := "", func(WorkerdServerInput) string { return "" }
+	if postgres {
+		b.WriteString("// postgres says that it gives it a network to reach Postgres through.\n")
+		field = "; postgres?: boolean"
+		value = func(srv WorkerdServerInput) string {
+			if len(srv.PostgresURLs) == 0 {
+				return ""
+			}
+			return ", postgres: true"
+		}
+	}
+	fmt.Fprintf(&b, "const targets: Array<{ name: string; entry: string; modules: readonly string[]%s }> = [\n", field)
 	b.WriteString("  { name: 'router', entry: resolve('./router.ts'), modules: [] },\n")
 	for _, srv := range in.Servers {
 		slug := workerdSlug(srv.Deployable)
-		fmt.Fprintf(&b, "  { name: %s, entry: resolve(%s), modules: %s },\n", tsutil.QuoteDouble(slug), tsutil.QuoteDouble("./isolates/"+slug+".ts"), workerdModulesTS(srv.Modules))
+		fmt.Fprintf(&b, "  { name: %s, entry: resolve(%s), modules: %s%s },\n", tsutil.QuoteDouble(slug), tsutil.QuoteDouble("./isolates/"+slug+".ts"), workerdModulesTS(srv.Modules), value(srv))
 	}
 	b.WriteString("];\n")
+	if in.NodeCompat {
+		plugin, err := workerdNodeModulesTS()
+		if err != nil {
+			return "", err
+		}
+		b.WriteString("\n" + plugin)
+	}
+	if postgres {
+		b.WriteString(workerdPostgresNetworkTS)
+	}
 	b.WriteString(workerdCarryModulesTS)
 	b.WriteString("\n")
 	b.WriteString("for (const target of targets) {\n")
@@ -458,6 +551,12 @@ func renderWorkerdCapnpBundleTS(in WorkerdInput) string {
 	b.WriteString("    conditions: ['workerd', 'worker', 'browser'],\n")
 	b.WriteString("    external: ['cloudflare:*', 'node:*', '*.wasm'],\n")
 	b.WriteString("    metafile: true,\n")
+	switch {
+	case postgres:
+		b.WriteString("    plugins: target.postgres ? [nodeModules, postgresNetwork] : [nodeModules],\n")
+	case in.NodeCompat:
+		b.WriteString("    plugins: [nodeModules],\n")
+	}
 	b.WriteString("    outdir: checkOnly ? undefined : join(outDir, target.name),\n")
 	b.WriteString("    naming: 'main.[ext]',\n")
 	b.WriteString("  });\n")
@@ -465,11 +564,14 @@ func renderWorkerdCapnpBundleTS(in WorkerdInput) string {
 	b.WriteString("    for (const log of result.logs) console.error(log);\n")
 	b.WriteString("    process.exit(1);\n")
 	b.WriteString("  }\n")
+	if postgres {
+		b.WriteString("  if (target.postgres) requirePostgresNetwork(target.name);\n")
+	}
 	b.WriteString("  const dir = join(outDir, target.name);\n")
 	b.WriteString("  if (!checkOnly) mkdirSync(dir, { recursive: true });\n")
 	b.WriteString("  carryModules(target.name, result.metafile, target.modules, checkOnly ? undefined : dir);\n")
 	b.WriteString("}\n")
-	return b.String()
+	return b.String(), nil
 }
 
 func renderWorkerdCapnpDockerfile(in WorkerdInput, port int, hasMemoryStore bool) string {
@@ -486,11 +588,7 @@ func renderWorkerdCapnpDockerfile(in WorkerdInput, port int, hasMemoryStore bool
 	if in.Site != nil {
 		b.WriteString("COPY assets/ /app/assets/\n")
 	}
-	b.WriteString("\n# workerd makes no directory of its disk services. Each is a copy of the base\n")
-	b.WriteString("# image's own data directory, which is empty and its user's.\n")
-	for _, dir := range workerdconfig.IsolateDataDirs() {
-		fmt.Fprintf(&b, "COPY --from=%s --chown=%d:%d %s/ %s/%s/\n", WorkerdImage, workerdconfig.ImageUser, workerdconfig.ImageUser, workerdconfig.ImageDataDir, workerdconfig.ImageIsolateDataDir, dir)
-	}
+	b.WriteString(workerdDataDirs(workerdconfig.IsolateDataDirs()))
 	fmt.Fprintf(&b, "\nVOLUME [%q]\n", workerdconfig.ImageIsolateDataDir)
 	fmt.Fprintf(&b, "EXPOSE %d\n", port)
 	b.WriteString("ENTRYPOINT [\"workerd\"]\n")

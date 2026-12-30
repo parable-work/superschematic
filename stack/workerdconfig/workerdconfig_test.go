@@ -2,8 +2,10 @@ package workerdconfig_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,5 +134,20 @@ func TestSecretEnvVar(t *testing.T) {
 	}
 	if got, want := workerdconfig.SecretEnvVar("Payments.STRIPE_KEY"), "WORKERD_SECRET_PAYMENTS_STRIPE_KEY"; got != want {
 		t.Fatalf("SecretEnvVar(Payments.STRIPE_KEY) = %q, want %q", got, want)
+	}
+}
+
+// TestComposedDataDirs: an image makes a directory for every disk a composed
+// workerd.capnp may name, single or clustered, and none for the data
+// directory itself, which it makes anyway.
+func TestComposedDataDirs(t *testing.T) {
+	want := map[string]bool{}
+	for _, disk := range append(workerdconfig.ComposedDisks(false), workerdconfig.ComposedDisks(true)...) {
+		if disk.Dir != "" {
+			want[disk.Dir] = true
+		}
+	}
+	if got := workerdconfig.ComposedDataDirs(); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
+		t.Errorf("ComposedDataDirs() = %q, want the directories of the disks, %v", got, want)
 	}
 }

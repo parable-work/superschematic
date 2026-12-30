@@ -48,8 +48,9 @@ func workerdNotesEnv() *ir.ResolvedEnvironment {
 
 // TestWorkerdD1Files finds each D1 database's file as workerd lays it
 // out: under --data-dir by the composed wrangler.jsonc's database_id, or
-// its binding, and under the bundle's data/d1 by the DB service's name in
-// the multi-isolate topology.
+// its binding, and at the same file by the workerd.capnp a composed bundle
+// that reaches Postgres has; and under the bundle's data/d1 by the DB
+// service's name in the multi-isolate topology.
 func TestWorkerdD1Files(t *testing.T) {
 	env := workerdNotesEnv()
 	bundle, data := t.TempDir(), t.TempDir()
@@ -74,6 +75,18 @@ func TestWorkerdD1Files(t *testing.T) {
 	}
 	if len(got) != len(want) || got["notes-db"] != want["notes-db"] || got["tags-db"] != want["tags-db"] {
 		t.Errorf("composed: %v; want %v", got, want)
+	}
+
+	postgres := t.TempDir()
+	if err := os.WriteFile(filepath.Join(postgres, "workerd.capnp"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = workerdD1Files(env, postgres, data, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["notes-db"] != want["notes-db"] {
+		t.Errorf("composed with Postgres: %v; want notes-db at %s", got, want["notes-db"])
 	}
 
 	got, err = workerdD1Files(env, bundle, data, true)

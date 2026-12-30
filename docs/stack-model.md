@@ -7858,15 +7858,38 @@ platform to place it on in a mixed-provider environment.
 
 The core's stack build writes the environment's bundle under
 `<output-root>/workerd/<stack>/<environment>/`
-(`internal/generator/servergen/workerd.go`): a composed `wrangler.jsonc`
-Worker, or, with `isolateMode: "multi-isolate"`, a `workerd.capnp` with a
-router isolate and one isolate per server
-(`workerd_capnp.go`), each with `bundle.ts` and a Dockerfile over
+(`internal/generator/servergen/workerd.go`): one composed Worker, whose
+configuration is a `wrangler.jsonc`, or, with
+`isolateMode: "multi-isolate"`, a `workerd.capnp` with a router isolate and
+one isolate per server (`workerd_capnp.go`), each with `bundle.ts` and a Dockerfile over
 `docker.io/cloudflare/workerd`. `bundle.ts` copies the WebAssembly modules
 a server's Workers entrypoint imports beside its `main.js`, the ones its
 Workers bundle carries (section 18.5), and `workerd.capnp` lists each as a
 module of the server's isolate. A `Secret<T>` is a Secrets Store binding
 `workerd` reads from `WORKERD_SECRET_<NAME>`.
+
+A composed bundle that reaches Postgres has a `workerd.capnp` in place of
+its `wrangler.jsonc` (`workerd_composed_capnp.go`), with the same bindings
+and each service's data where workerd keeps it for a `wrangler.jsonc`, so an
+environment that gains its first Postgres database keeps what it stored. Two
+things need it, in either `isolateMode`:
+
+- **The connection string.** It is the value of the database's secret
+  (`Database.<SERVICE>_URL`, or its setting's `urlSecret`), and `fetch.ts`
+  reads it as a string while the isolate loads. That is a `fromEnvironment`
+  binding of `WORKERD_SECRET_<NAME>`, which a `wrangler.jsonc` cannot write:
+  its `vars` hold a value and its secrets are objects with a `get()`.
+- **A private address.** A Worker's sockets, like its `fetch`, may connect
+  to public addresses alone. The bundle's `bundle.ts` gives node-postgres's
+  `cloudflare:sockets` import, and no other module's, a `network` service
+  that admits private addresses and no link-local one. The service trusts
+  the public certificate roots, and workerd checks a certificate against
+  them whatever the connection's `sslmode`, so a private authority's
+  certificate is refused.
+
+node-postgres is CommonJS and requires Node's modules, so `bundle.ts`
+resolves them as a server's own Workers bundle does (D92), by the one
+plugin both are written with (`templates/node-modules-plugin.ts.tmpl`).
 
 Without `kubernetes` values, resolution emits the provider's own closed
 node types (`workerd:runtime/worker:Worker`, `workerd:storage/d1:Database`
@@ -7877,7 +7900,9 @@ NetworkPolicy on the cluster port. One image runs the bundle, whose
 `/readyz` answers for every server, so its servers, jobs, workers and site
 lower to the same nodes and own them together, which `Lower` can do because
 it receives the environment's other deployables
-(`registry.PlatformContext.Deployables`). The Deployment passes the image no
+(`registry.PlatformContext.Deployables`). The Deployment reads each
+deployable's secrets, a Postgres connection string among them, from their
+Kubernetes Secrets. The Deployment passes the image no
 command, only a cluster's options. A single-mode environment that keeps
 state on disk has one replica (`workerd-single-replica`) and a
 PersistentVolumeClaim, mounted where its image keeps it. Behind a public
@@ -7897,11 +7922,11 @@ Migrations run from the deploying machine: Postgres through
 `superschematic-migrate` over `WORKERD_POSTGRES_URL_<SERVICE>` or
 `DATABASE_URL`, and D1 through the bundle's authenticated
 `POST /__superschematic/admin/d1-migrate` hook. The hook's token is a
-Secrets Store binding of the composed `wrangler.jsonc`, which `workerd` reads
+Secrets Store binding of the composed bundle, which `workerd` reads
 from `WORKERD_SECRET_WORKERD_MIGRATE_TOKEN`, and a `fromEnvironment` binding
-of `workerd.capnp`, from `WORKERD_MIGRATE_TOKEN`. `stack dev` runs a workerd
+of the multi-isolate one, from `WORKERD_MIGRATE_TOKEN`. `stack dev` runs a workerd
 environment's bundle under a local `workerd` (`cli/stack_workerd_dev.go`),
-and the local target's `runtime: "workerd"` runs a local environment's
+against a Postgres the caller starts and migrates, and the local target's `runtime: "workerd"` runs a local environment's
 TypeScript deployables in one local `workerd` process
 (`internal/stack/local/workerd.go`, #1085). `tailscale.host` with
 `runtime: "workerd"` ships a server's bundle to a BYO host (#1105): the

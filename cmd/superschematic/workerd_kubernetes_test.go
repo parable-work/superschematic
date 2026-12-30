@@ -31,6 +31,7 @@ type workerdContainer struct {
 	} `json:"env"`
 	VolumeMounts []struct {
 		MountPath string `json:"mountPath"`
+		SubPath   string `json:"subPath"`
 	} `json:"volumeMounts"`
 	ReadinessProbe struct {
 		HTTPGet struct {
@@ -38,6 +39,71 @@ type workerdContainer struct {
 			Port int    `json:"port"`
 		} `json:"httpGet"`
 	} `json:"readinessProbe"`
+}
+
+// workerdPod is the container of the one Deployment of the environment the
+// build resolved under dist.
+func workerdPod(t *testing.T, dist, environment string) workerdContainer {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dist, "stack", "notes-stack", environment, "environment.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env ir.ResolvedEnvironment
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatal(err)
+	}
+	var containers []workerdContainer
+	for _, r := range env.Resources.Resources {
+		if r.Type != "kubernetes:apps/v1:Deployment" {
+			continue
+		}
+		var spec struct {
+			Template struct {
+				Spec struct {
+					Containers []workerdContainer `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		}
+		encoded, err := json.Marshal(r.Properties["spec"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &spec); err != nil {
+			t.Fatal(err)
+		}
+		containers = append(containers, spec.Template.Spec.Containers...)
+	}
+	if len(containers) != 1 {
+		t.Fatalf("the environment runs %d containers, want one", len(containers))
+	}
+	return containers[0]
+}
+
+// variables are the container's, each it reads from a Secret with the value
+// secrets gives that Secret; every one of secrets is read.
+func (pod workerdContainer) variables(t *testing.T, secrets map[string]string) []string {
+	t.Helper()
+	var out []string
+	read := map[string]bool{}
+	for _, v := range pod.Env {
+		value := v.Value
+		if v.ValueFrom != nil && v.ValueFrom.SecretKeyRef != nil {
+			name := v.ValueFrom.SecretKeyRef.Name
+			secret, ok := secrets[name]
+			if !ok {
+				t.Fatalf("the pod reads the Secret %s", name)
+			}
+			value, read[name] = secret, true
+		}
+		out = append(out, v.Name+"="+value)
+	}
+	for name := range secrets {
+		if !read[name] {
+			t.Fatalf("the pod does not read the Secret %s: %+v", name, pod.Env)
+		}
+	}
+	return out
 }
 
 // workerdImage is the image a bundle's Dockerfile builds, laid out under a
@@ -89,6 +155,33 @@ func layOutWorkerdImage(t *testing.T, bundle string) workerdImage {
 		}
 	}
 	return image
+}
+
+// mount mounts the volume, a directory, where the container does, over what
+// the image has there: like the kubelet, it makes each subPath, and a mount
+// may be inside another.
+func (image workerdImage) mount(t *testing.T, volume string, pod workerdContainer) {
+	t.Helper()
+	if len(pod.VolumeMounts) == 0 {
+		t.Fatal("the pod mounts no volume")
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mount := range pod.VolumeMounts {
+		source, target := filepath.Join(volume, mount.SubPath), filepath.Join(image.root, mount.MountPath)
+		must(os.MkdirAll(source, 0o755))
+		from, err := os.Stat(source)
+		must(err)
+		if at, err := os.Stat(target); err == nil && os.SameFile(at, from) {
+			continue // The volume's own directory, mounted with its parent.
+		}
+		must(os.RemoveAll(target))
+		must(os.Symlink(source, target))
+	}
 }
 
 // start runs the image as a container with these arguments, which replace
@@ -170,7 +263,10 @@ func TestWorkerdImageStartsOnKubernetes(t *testing.T) {
 	values := func() string {
 		return fmt.Sprintf("port: %d, kubernetes: { namespace: notes, imageRepository: registry.example.com/notes }", freePort(t))
 	}
-	schemasRoot, workerd := workerdNotesProject(t, values(), values())
+	schemasRoot, workerd := workerdNotes{
+		apis:     []workerdNotesAPI{workerdD1API("note", true)},
+		composed: values(), isolated: values(),
+	}.project(t)
 	dist := filepath.Join(schemasRoot, "dist")
 	bun := func(dir string, args ...string) {
 		t.Helper()
@@ -187,67 +283,15 @@ func TestWorkerdImageStartsOnKubernetes(t *testing.T) {
 			bundle := filepath.Join(dist, "workerd", "notes-stack", environment)
 			bun(bundle, "bundle.ts", "./dist")
 
-			data, err := os.ReadFile(filepath.Join(dist, "stack", "notes-stack", environment, "environment.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var env ir.ResolvedEnvironment
-			if err := json.Unmarshal(data, &env); err != nil {
-				t.Fatal(err)
-			}
-			var containers []workerdContainer
-			for _, r := range env.Resources.Resources {
-				if r.Type != "kubernetes:apps/v1:Deployment" {
-					continue
-				}
-				var spec struct {
-					Template struct {
-						Spec struct {
-							Containers []workerdContainer `json:"containers"`
-						} `json:"spec"`
-					} `json:"template"`
-				}
-				encoded, err := json.Marshal(r.Properties["spec"])
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal(encoded, &spec); err != nil {
-					t.Fatal(err)
-				}
-				containers = append(containers, spec.Template.Spec.Containers...)
-			}
-			if len(containers) != 1 {
-				t.Fatalf("the environment runs %d containers, want one", len(containers))
-			}
-			pod := containers[0]
+			pod := workerdPod(t, dist, environment)
 			probe := pod.ReadinessProbe.HTTPGet
-			var variables []string
-			for _, v := range pod.Env {
-				value := v.Value
-				if v.ValueFrom != nil && v.ValueFrom.SecretKeyRef != nil {
-					if v.ValueFrom.SecretKeyRef.Name != "notes-stack-workerd-migrate-token" {
-						t.Fatalf("the pod reads the Secret %s", v.ValueFrom.SecretKeyRef.Name)
-					}
-					value = token
-				}
-				variables = append(variables, v.Name+"="+value)
-			}
+			variables := pod.variables(t, map[string]string{"notes-stack-workerd-migrate-token": token})
 
 			layOutWorkerdImage(t, bundle).start(t, workerd, nil, nil, probe.Port, probe.Path)()
 
+			volume := t.TempDir()
 			image := layOutWorkerdImage(t, bundle)
-			if len(pod.VolumeMounts) == 0 {
-				t.Fatal("the pod mounts no volume")
-			}
-			for _, mount := range pod.VolumeMounts {
-				dir := filepath.Join(image.root, mount.MountPath)
-				if err := os.RemoveAll(dir); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
+			image.mount(t, volume, pod)
 			origin := fmt.Sprintf("http://127.0.0.1:%d", probe.Port)
 			stop := image.start(t, workerd, pod.Args, variables, probe.Port, probe.Path)
 			hook := origin + "/__superschematic/admin/d1-migrate"
@@ -259,18 +303,10 @@ func TestWorkerdImageStartsOnKubernetes(t *testing.T) {
 
 			// The next pod has the volume, and the image's own files.
 			next := layOutWorkerdImage(t, bundle)
-			for _, mount := range pod.VolumeMounts {
-				dir := filepath.Join(next.root, mount.MountPath)
-				if err := os.RemoveAll(dir); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(filepath.Join(image.root, mount.MountPath), dir); err != nil {
-					t.Fatal(err)
-				}
-			}
+			next.mount(t, volume, pod)
 			next.start(t, workerd, pod.Args, variables, probe.Port, probe.Path)
-			if status, _, body := request(t, http.MethodGet, origin+"/api/summary", "", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"notes":1`)) {
-				t.Errorf("the pod that replaced the first one answered GET /api/summary with %d %s", status, body)
+			if status, _, body := request(t, http.MethodGet, origin+"/api/notes", "", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"notes":1`)) {
+				t.Errorf("the pod that replaced the first one answered GET /api/notes with %d %s", status, body)
 			}
 		})
 	}

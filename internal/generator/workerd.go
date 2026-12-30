@@ -148,14 +148,19 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 					case ir.EdgeSQL:
 						target := env.Deployable(e.To)
 						if target != nil && target.Dialect == "sqlite" {
-							dbID := strings.ToLower(stackName + "-" + env.Environment + "-" + e.Service.Name)
 							srvIn.D1Databases = append(srvIn.D1Databases, servergen.WorkerdD1Input{
 								Binding:      b.Field,
 								DatabaseName: e.Service.Name,
-								DatabaseID:   dbID,
+								DatabaseID:   servergen.WorkerdD1ID(stackName, env.Environment, e.Service.Name),
 							})
 							srvIn.Vars[b.Field+"_D1_BINDING"] = b.Field
 							srvIn.Vars[b.Field+"_D1_DATABASE"] = e.Service.Name
+						} else {
+							urls, err := workerdPostgresURLs(env, d, b)
+							if err != nil {
+								return in, err
+							}
+							srvIn.PostgresURLs = append(srvIn.PostgresURLs, urls...)
 						}
 					case ir.EdgeBucket:
 						bucketName := strings.ToLower(e.Service.Name)
@@ -188,6 +193,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 			slices.SortFunc(srvIn.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
 			slices.SortFunc(srvIn.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
 			slices.SortFunc(srvIn.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.PostgresURLs, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
 			slices.SortFunc(srvIn.Calls, func(a, b servergen.WorkerdServiceCall) int { return strings.Compare(a.Binding, b.Binding) })
 			in.Servers = append(in.Servers, srvIn)
 		case ir.DeployableJob:
@@ -281,17 +287,25 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 					if target != nil && target.Dialect == "sqlite" {
 						if !seenD1[b.Field] {
 							seenD1[b.Field] = true
-							dbID := strings.ToLower(stackName + "-" + env.Environment + "-" + e.Service.Name)
 							in.D1Databases = append(in.D1Databases, servergen.WorkerdD1Input{
 								Binding:      b.Field,
 								DatabaseName: e.Service.Name,
-								DatabaseID:   dbID,
+								DatabaseID:   servergen.WorkerdD1ID(stackName, env.Environment, e.Service.Name),
 							})
 							in.Vars[b.Field+"_D1_BINDING"] = b.Field
 							in.Vars[b.Field+"_D1_DATABASE"] = e.Service.Name
 						}
 					} else {
 						in.NodeCompat = true
+						urls, err := workerdPostgresURLs(env, d, b)
+						if err != nil {
+							return in, err
+						}
+						for _, url := range urls {
+							if !slices.Contains(in.PostgresURLs, url) {
+								in.PostgresURLs = append(in.PostgresURLs, url)
+							}
+						}
 					}
 				case ir.EdgeBucket:
 					if !seenR2[b.Field] {
@@ -324,6 +338,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	slices.SortFunc(in.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+	slices.SortFunc(in.PostgresURLs, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
 	// extensions/workerd gives the environment's pods one Service, public
 	// when a server is exposed or it has a site.
 	if k8s, _ := env.Values["kubernetes"].(map[string]any); k8s != nil {
@@ -332,6 +347,36 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	// Keep Vars deterministic (PlanWorkerd sorts on marshal).
 	_ = maps.Keys(in.Vars)
 	return in, nil
+}
+
+// workerdPostgresURLs are the variables of a deployable's binding to a
+// Postgres database that hold a connection string, each with the secret whose
+// value it is: the binding references the database's node, and the node names
+// the secret (extensions/workerd's lowerPostgres).
+func workerdPostgresURLs(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable, b *ir.Binding) ([]servergen.WorkerdSecretInput, error) {
+	vars, err := ir.DerivedVariables(b.Field, b.Value)
+	if err != nil {
+		return nil, fmt.Errorf("environment %s: %s: binding %s: %w", env.Environment, d.Name, b.Field, err)
+	}
+	var out []servergen.WorkerdSecretInput
+	for _, v := range vars {
+		ref, ok := v.Value.(ir.Output)
+		if !ok || env.Resources == nil {
+			continue
+		}
+		for _, node := range env.Resources.Resources {
+			if node == nil || node.ID != ref.Resource {
+				continue
+			}
+			if secret, _ := node.Properties["urlSecret"].(string); secret != "" {
+				out = append(out, servergen.WorkerdSecretInput{Binding: v.Name, SecretName: secret})
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("environment %s: %s reaches a Postgres database with the binding %s, and no secret holds its connection string", env.Environment, d.Name, b.Field)
+	}
+	return out, nil
 }
 
 func (r run) writeWorkerd(stackName string, bundles []*servergen.WorkerdBundle) error {

@@ -175,6 +175,32 @@ func TestResolveFullTypeScriptStackSingleMode(t *testing.T) {
 	if !strings.Contains(string(pricingJSON), "ledger-db.postgres.ledger-db") {
 		t.Errorf("pricing-api should bind direct Postgres URL output, got: %s", string(pricingJSON))
 	}
+
+	// The connection string is a secret's value: pricing-api's Worker binds
+	// that secret, and it alone reads it.
+	const urlSecret = "Database.LEDGER_DB_URL"
+	bound := map[string]bool{}
+	for _, r := range env.Resources.Resources {
+		data, err := json.Marshal(r.Properties["bindings"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `{"name":"LEDGER_DB_DATABASE_URL","secret":"`+urlSecret+`","type":"secrets_store_secret"}`) {
+			for _, owner := range r.Owners {
+				bound[owner] = true
+			}
+		} else if strings.Contains(string(data), "LEDGER_DB_DATABASE_URL") {
+			t.Errorf("%s binds the connection string as no secret: %s", r.ID, data)
+		}
+	}
+	if len(bound) != 1 || !bound["pricing-api"] {
+		t.Errorf("the Workers of %v bind %s, want pricing-api's", bound, urlSecret)
+	}
+	for _, secret := range env.Secrets {
+		if reads := slices.Contains(secret.Readers, "pricing-api"); secret.ID == urlSecret && !reads || slices.Contains(secret.Readers, "notes-api") && secret.ID == urlSecret {
+			t.Errorf("the readers of %s are %v", urlSecret, secret.Readers)
+		}
+	}
 }
 
 func TestResolveKubernetesClusterLowering(t *testing.T) {
@@ -318,12 +344,38 @@ func TestResolveKubernetesSingleLowering(t *testing.T) {
 		return ""
 	}
 
-	for _, tc := range []struct{ isolateMode, mounts string }{
-		{workerd.IsolateModeComposed, `[{"mountPath":"/data","name":"data"}]`},
-		{workerd.IsolateModeMulti, `[{"mountPath":"/app/data/d1","name":"data","subPath":"d1"},{"mountPath":"/app/data/do","name":"data","subPath":"do"},{"mountPath":"/app/data/r2","name":"data","subPath":"r2"}]`},
+	// The same stack with no Postgres database, nor the API that has it.
+	withoutPostgres := func() ([]stack.Service, func(*ir.Environment) *ir.Stack) {
+		gone := []string{"ledger-db", "pricing-api"}
+		services := slices.DeleteFunc(fullTSServices(), func(s stack.Service) bool { return slices.Contains(gone, s.Name) })
+		for i := range services {
+			services[i].Calls = slices.DeleteFunc(services[i].Calls, func(ref ir.ServiceRef) bool { return slices.Contains(gone, ref.Name) })
+		}
+		return services, func(env *ir.Environment) *ir.Stack {
+			st := fullStack(env)
+			st.Deploy = slices.DeleteFunc(st.Deploy, func(ref ir.ServiceRef) bool { return slices.Contains(gone, ref.Name) })
+			return st
+		}
+	}
+	const isolateMounts = `[{"mountPath":"/app/data/d1","name":"data","subPath":"d1"},{"mountPath":"/app/data/do","name":"data","subPath":"do"},{"mountPath":"/app/data/r2","name":"data","subPath":"r2"}]`
+	for _, tc := range []struct {
+		name, isolateMode string
+		postgres          bool
+		mounts            string
+	}{
+		{"composed", workerd.IsolateModeComposed, false, `[{"mountPath":"/data","name":"data"}]`},
+		// The volume's own layout is the same: a database added later finds
+		// what the environment kept without one.
+		{"composed with Postgres", workerd.IsolateModeComposed, true, `[{"mountPath":"/app/data","name":"data"},{"mountPath":"/app/data/cache","name":"data","subPath":"cache"},{"mountPath":"/app/data/cron","name":"data","subPath":"cron"},{"mountPath":"/app/data/d1","name":"data","subPath":"d1"},{"mountPath":"/app/data/do","name":"data","subPath":"do"},{"mountPath":"/app/data/workflows","name":"data","subPath":"workflows"}]`},
+		{"multi-isolate", workerd.IsolateModeMulti, false, isolateMounts},
+		{"multi-isolate with Postgres", workerd.IsolateModeMulti, true, isolateMounts},
 	} {
-		t.Run(tc.isolateMode, func(t *testing.T) {
-			env, err := resolve(t, fullTSServices(), fullStack(environment(tc.isolateMode, map[string]any{"storage": "20Gi", "storageClass": "fast"})))
+		t.Run(tc.name, func(t *testing.T) {
+			services, stackOf := fullTSServices(), fullStack
+			if !tc.postgres {
+				services, stackOf = withoutPostgres()
+			}
+			env, err := resolve(t, services, stackOf(environment(tc.isolateMode, map[string]any{"storage": "20Gi", "storageClass": "fast"})))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -341,6 +393,12 @@ func TestResolveKubernetesSingleLowering(t *testing.T) {
 				if !strings.Contains(deployment, want) {
 					t.Errorf("the Deployment has no %s:\n%s", want, deployment)
 				}
+			}
+			// The pod takes the connection string from the Secret that holds
+			// it, which it does not start without.
+			const url = `{"name":"WORKERD_SECRET_DATABASE_LEDGER_DB_URL","valueFrom":{"secretKeyRef":{"key":"value","name":"acme-stack-database-ledger-db-url"}}}`
+			if got := strings.Contains(deployment, url); got != tc.postgres {
+				t.Errorf("the Deployment has the connection string's Secret: %t, want %t:\n%s", got, tc.postgres, deployment)
 			}
 			for _, refuse := range []string{`"args"`, `"command"`, "CLUSTER"} {
 				if strings.Contains(deployment, refuse) {

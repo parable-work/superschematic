@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
@@ -23,7 +24,8 @@ import (
 // workerd runs a D1 database as one SQLite-backed Durable Object of the
 // class D1Database, whose uniqueKey is "D1Database", by idFromName: with
 // the composed wrangler.jsonc, of the database's database_id (its binding
-// when it has none), under <data dir>/d1/D1Database/; with the
+// when it has none), under <data dir>/d1/D1Database/, and with the composed
+// workerd.capnp of a bundle that reaches Postgres of the same; with the
 // multi-isolate workerd.capnp, of its database_name, the DB service's
 // name, under the bundle's data/d1/D1Database/. Each object's file is
 // <object ID>.sqlite, the ID in hex.
@@ -76,7 +78,7 @@ func workerdD1File(disk, name string) string {
 // workerdD1Files returns the file of each D1 database stack dev runs env's
 // bundle in bundleDir with, by DB service: with multiIsolate, under the
 // bundle's data/d1 directory; else under dataDir, workerd's --data-dir,
-// as the bundle's wrangler.jsonc names each database.
+// as the bundle's wrangler.jsonc names each database, or its workerd.capnp.
 func workerdD1Files(env *ir.ResolvedEnvironment, bundleDir, dataDir string, multiIsolate bool) (map[string]string, error) {
 	files := map[string]string{}
 	if multiIsolate {
@@ -90,6 +92,19 @@ func workerdD1Files(env *ir.ResolvedEnvironment, bundleDir, dataDir string, mult
 		}
 		return files, nil
 	}
+	disk := filepath.Join(dataDir, workerdD1Disk)
+	hasCapnp, err := workerdHasCapnp(bundleDir)
+	if err != nil {
+		return nil, err
+	}
+	if hasCapnp {
+		for _, d := range workerdD1Databases(env) {
+			for _, svc := range d.Services {
+				files[svc.Name] = workerdD1File(disk, servergen.WorkerdD1ID(env.Stack, env.Environment, svc.Name))
+			}
+		}
+		return files, nil
+	}
 	path := filepath.Join(bundleDir, "wrangler.jsonc")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -99,7 +114,6 @@ func workerdD1Files(env *ir.ResolvedEnvironment, bundleDir, dataDir string, mult
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	disk := filepath.Join(dataDir, workerdD1Disk)
 	for _, db := range cfg.D1Databases {
 		name := db.DatabaseID
 		if name == "" {

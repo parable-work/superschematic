@@ -1,0 +1,29 @@
+{{- /* The plugin of a bundle.ts whose Worker runs with Node's modules: a Workers server's own (bundle.ts.tmpl) and a self-hosted workerd environment's (workerd.go, workerd_capnp.go). It uses builtinModules of node:module and the type BunPlugin of bun. */ -}}
+{{- define "ts-node-modules-plugin" -}}
+/** Node's modules, by their names without node:, which the Worker runs with (D92). */
+const NODE_MODULES = new Set(builtinModules.map(name => name.replace(/^node:/, '')).filter(name => !name.startsWith('_')));
+
+/** The namespace of the module a require of a Node module resolves to, which imports it. */
+const REQUIRED_NODE_MODULE = 'superschematic-required-node-module';
+
+/**
+ * Keeps each Node module external by its node: name, imported by its bare
+ * name or its node: one, and resolves a require of one to a module that
+ * imports it and exports what it imported, as CommonJS reads it.
+ */
+const nodeModules: BunPlugin = {
+  name: 'node-modules',
+  setup(build) {
+    build.onResolve({ filter: /^(node:)?[a-z_]+(\/[a-z_]+)?$/ }, args => {
+      const name = args.path.replace(/^node:/, '');
+      if (!NODE_MODULES.has(name)) return undefined;
+      if (args.kind === 'require-call') return { path: name, namespace: REQUIRED_NODE_MODULE };
+      return { path: `node:${name}`, external: true };
+    });
+    build.onLoad({ filter: /.*/, namespace: REQUIRED_NODE_MODULE }, args => ({
+      contents: `import required from 'node:${args.path}';\nmodule.exports = required;\n`,
+      loader: 'js',
+    }));
+  },
+};
+{{- end -}}
