@@ -523,3 +523,153 @@ func TestGKEExtraRoutesSuffixedInParameterizedMember(t *testing.T) {
 		t.Fatalf("expected parameterized concat for extra route name, got %T (%#v)", routeMeta["name"], routeMeta["name"])
 	}
 }
+
+func TestGKEWorkloadIdentityOffAppProtocolSecretItemsAndNamespaceSelectors(t *testing.T) {
+	reg := assembleGKE(t)
+	apiSvc := ir.ServiceRef{Name: "grpc-api", Kind: ir.SchemaKindAPI}
+	sandboxSvc := ir.ServiceRef{Name: "sandbox-app", Kind: ir.SchemaKindAPI}
+
+	env, err := stack.Resolve(reg, stack.Input{
+		Stack: &ir.Stack{
+			Name:   "parity-stack",
+			Deploy: []ir.ServiceRef{apiSvc, sandboxSvc},
+			Expose: []ir.DeployableRef{{Service: &apiSvc}},
+			Environments: []*ir.Environment{{
+				Name:   "Staging",
+				Target: gke.Target,
+				Values: map[string]any{
+					"project":     "acme-staging",
+					"region":      "us-east1",
+					"cluster":     "acme-staging-gke",
+					"namespace":   "apps",
+					"secretsMode": "kubernetes",
+					"gateway": map[string]any{
+						"name":        "apps-gateway",
+						"namespace":   "apps",
+						"sectionName": "https",
+					},
+				},
+				Settings: []*ir.DeployableSettings{
+					{
+						Of: ir.DeployableRef{Service: &apiSvc},
+						Values: map[string]any{
+							"port":                     8090,
+							"portName":                 "grpc",
+							"portAppProtocol":          "h2c",
+							"servicePort":              8090,
+							"existingGsaEmail":         "sa-grpc@acme-staging.iam.gserviceaccount.com",
+							"existingWorkloadIdentity": true,
+							"extraPorts": []any{
+								map[string]any{"name": "h2c-alt", "containerPort": 8091, "servicePort": 8091, "appProtocol": "kubernetes.io/h2c"},
+							},
+							"secretVolumes": []any{
+								map[string]any{
+									"name":       "tls",
+									"secretName": "worker-tls",
+									"mountPath":  "/etc/tls",
+									"optional":   true,
+									"items":      []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}},
+								},
+							},
+							"extraRoutes": []any{
+								map[string]any{
+									"name":               "flight-route",
+									"hostnames":          []any{"sql.staging.example.com"},
+									"serviceName":        "grpc-api-flight",
+									"servicePort":        8090,
+									"servicePortName":    "grpc",
+									"serviceAppProtocol": "kubernetes.io/h2c",
+									"pathPrefixes":       []any{"/arrow.flight.protocol.FlightService"},
+								},
+							},
+							"ingressRules": []any{
+								map[string]any{
+									"from": []any{
+										map[string]any{"namespaceLabels": map[string]any{"purpose": "tenant-workloads"}},
+									},
+									"ports": []any{8090},
+								},
+							},
+							"egressRules": []any{
+								map[string]any{
+									"to": []any{
+										map[string]any{
+											"excludeNamespaces": []any{"isolated-ns"},
+											"podLabels":         map[string]any{"app.kubernetes.io/name": "metrics-store"},
+										},
+									},
+									"ports": []any{map[string]any{"port": 8123, "protocol": "TCP"}},
+								},
+							},
+						},
+					},
+					{
+						Of: ir.DeployableRef{Service: &sandboxSvc},
+						Values: map[string]any{
+							"port":             9222,
+							"workloadIdentity": false,
+						},
+					},
+				},
+			}},
+		},
+		Services: []stack.Service{
+			{Name: "grpc-api", Kind: ir.SchemaKindAPI, Language: registry.APILanguageRust, Operations: []stack.Operation{{Name: "Health.get"}}},
+			{Name: "sandbox-app", Kind: ir.SchemaKindAPI, Language: registry.APILanguageTypeScript, Operations: []stack.Operation{{Name: "Health.get"}}},
+		},
+		Environment: "Staging",
+	})
+	if err != nil {
+		t.Fatalf("Resolve(Staging) failed: %v", err)
+	}
+
+	// Primary and extra service port appProtocol.
+	svcPorts := env.Resources.Resource("grpc-api.service").Properties["spec"].(map[string]any)["ports"].([]any)
+	if svcPorts[0].(map[string]any)["appProtocol"] != "h2c" {
+		t.Fatalf("expected primary service appProtocol=h2c, got %#v", svcPorts[0])
+	}
+	if svcPorts[1].(map[string]any)["appProtocol"] != "kubernetes.io/h2c" {
+		t.Fatalf("expected extra service appProtocol=kubernetes.io/h2c, got %#v", svcPorts[1])
+	}
+	extraSvcPorts := env.Resources.Resource("grpc-api.extra-service.grpc-api-flight").Properties["spec"].(map[string]any)["ports"].([]any)
+	if extraSvcPorts[0].(map[string]any)["name"] != "grpc" || extraSvcPorts[0].(map[string]any)["appProtocol"] != "kubernetes.io/h2c" {
+		t.Fatalf("expected extra route service grpc + kubernetes.io/h2c, got %#v", extraSvcPorts[0])
+	}
+
+	// Secret volume items projection (least-privilege mount).
+	podSpec := env.Resources.Resource("grpc-api.deployment").Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	vols := podSpec["volumes"].([]any)
+	tlsSec := vols[0].(map[string]any)["secret"].(map[string]any)
+	items := tlsSec["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["key"] != "ca.crt" || items[0].(map[string]any)["path"] != "ca.crt" {
+		t.Fatalf("expected secret volume items ca.crt->ca.crt, got %#v", tlsSec)
+	}
+
+	// NetworkPolicy namespaceLabels and excludeNamespaces.
+	npSpec := env.Resources.Resource("grpc-api.ingress").Properties["spec"].(map[string]any)
+	ingNs := npSpec["ingress"].([]any)[0].(map[string]any)["from"].([]any)[0].(map[string]any)["namespaceSelector"].(map[string]any)
+	if ingNs["matchLabels"].(map[string]any)["purpose"] != "tenant-workloads" {
+		t.Fatalf("expected ingress namespaceLabels purpose=tenant-workloads, got %#v", ingNs)
+	}
+	egNs := npSpec["egress"].([]any)[0].(map[string]any)["to"].([]any)[0].(map[string]any)["namespaceSelector"].(map[string]any)
+	exprs := egNs["matchExpressions"].([]any)
+	if len(exprs) != 1 || exprs[0].(map[string]any)["operator"] != "NotIn" {
+		t.Fatalf("expected egress namespaceSelector NotIn expression, got %#v", egNs)
+	}
+
+	// workloadIdentity: false creates KSA without GSA, IAM binding, or WI annotation.
+	if env.Resources.Resource("sandbox-app.gsa") != nil {
+		t.Fatalf("expected no GSA when workloadIdentity=false")
+	}
+	if env.Resources.Resource("sandbox-app.workload-identity") != nil {
+		t.Fatalf("expected no workload-identity IAM binding when workloadIdentity=false")
+	}
+	ksa := env.Resources.Resource("sandbox-app.account")
+	if ksa == nil {
+		t.Fatalf("expected plain KSA when workloadIdentity=false")
+	}
+	ksaMeta := ksa.Properties["metadata"].(map[string]any)
+	if _, hasAnn := ksaMeta["annotations"]; hasAnn {
+		t.Fatalf("expected no annotations on KSA when workloadIdentity=false, got %#v", ksaMeta["annotations"])
+	}
+}

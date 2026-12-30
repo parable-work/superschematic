@@ -309,6 +309,35 @@ func lowerHPABehavior(d ir.ResolvedDeployable) map[string]any {
 	return out
 }
 
+func lowerNamespaceSelector(pm map[string]any) map[string]any {
+	sel := map[string]any{}
+	ml := map[string]any{}
+	if ns, ok := pm["namespace"].(string); ok && ns != "" {
+		ml["kubernetes.io/metadata.name"] = ns
+	}
+	if rawLabels, ok := pm["namespaceLabels"].(map[string]any); ok && len(rawLabels) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(rawLabels)) {
+			if v, ok := rawLabels[k].(string); ok {
+				ml[k] = v
+			}
+		}
+	}
+	if len(ml) > 0 {
+		sel["matchLabels"] = ml
+	}
+	if excludes, ok := settingStringSlice(pm, "excludeNamespaces"); ok && len(excludes) > 0 {
+		sel["matchExpressions"] = []any{map[string]any{
+			"key":      "kubernetes.io/metadata.name",
+			"operator": "NotIn",
+			"values":   excludes,
+		}}
+	}
+	if len(sel) == 0 {
+		return nil
+	}
+	return sel
+}
+
 func lowerBackendPolicyDefault(m map[string]any) map[string]any {
 	bpDefault := map[string]any{}
 	if secPolicy, ok := m["securityPolicy"].(string); ok && secPolicy != "" {
@@ -506,6 +535,16 @@ func lowerExtraRoutes(
 				svcNodeID := d.Name + ".extra-service." + svcSlug
 				createdServices[extraSvcBase] = svcNodeID
 				targetSvcNodeID = svcNodeID
+				svcPortName := settingString(em, "servicePortName", primaryPortName)
+				svcPortEntry := map[string]any{
+					"name":       svcPortName,
+					"port":       targetSvcPort,
+					"targetPort": primaryPortName,
+					"protocol":   "TCP",
+				}
+				if ap, ok := em["serviceAppProtocol"].(string); ok && ap != "" {
+					svcPortEntry["appProtocol"] = ap
+				}
 				out = append(out, &ir.Resource{
 					ID:   svcNodeID,
 					Type: kubernetes.TypeService,
@@ -514,12 +553,7 @@ func lowerExtraRoutes(
 						"spec": map[string]any{
 							"type":     "ClusterIP",
 							"selector": selectorOf(env, d),
-							"ports": []any{map[string]any{
-								"name":       primaryPortName,
-								"port":       targetSvcPort,
-								"targetPort": primaryPortName,
-								"protocol":   "TCP",
-							}},
+							"ports":    []any{svcPortEntry},
 						},
 					},
 				})

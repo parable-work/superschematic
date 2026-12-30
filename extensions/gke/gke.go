@@ -155,7 +155,8 @@ const extraPortSchema = `{
   "properties": {
     "name": {"type": "string", "minLength": 1},
     "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
-    "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535}
+    "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "appProtocol": {"type": "string", "minLength": 1}
   },
   "additionalProperties": false
 }`
@@ -186,6 +187,16 @@ const configMapVolumeSchema = `{
   "additionalProperties": false
 }`
 
+const secretVolumeItemSchema = `{
+  "type": "object",
+  "required": ["key", "path"],
+  "properties": {
+    "key": {"type": "string", "minLength": 1},
+    "path": {"type": "string", "minLength": 1}
+  },
+  "additionalProperties": false
+}`
+
 const secretVolumeSchema = `{
   "type": "object",
   "required": ["name", "secretName"],
@@ -195,7 +206,8 @@ const secretVolumeSchema = `{
     "mountPath": {"type": "string", "minLength": 1},
     "subPath": {"type": "string", "minLength": 1},
     "readOnly": {"type": "boolean"},
-    "optional": {"type": "boolean"}
+    "optional": {"type": "boolean"},
+    "items": {"type": "array", "minItems": 1, "items": ` + secretVolumeItemSchema + `}
   },
   "additionalProperties": false
 }`
@@ -249,6 +261,8 @@ const ingressPeerSchema = `{
     "cidr": {"type": "string", "minLength": 1},
     "except": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "namespace": {"type": "string", "minLength": 1},
+    "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "excludeNamespaces": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
   },
@@ -292,6 +306,8 @@ const egressPeerSchema = `{
     "cidr": {"type": "string", "minLength": 1},
     "except": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "namespace": {"type": "string", "minLength": 1},
+    "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "excludeNamespaces": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
   },
@@ -494,6 +510,8 @@ const extraRouteSchema = `{
     "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "serviceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "servicePortName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$"},
+    "serviceAppProtocol": {"type": "string", "minLength": 1},
     "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "rules": {"type": "array", "minItems": 1, "items": ` + httpRouteRuleSchema + `},
@@ -538,6 +556,7 @@ const deploymentSettings = `{
     "args": {"type": "array", "items": {"type": "string"}},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "portName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$"},
+    "portAppProtocol": {"type": "string", "minLength": 1},
     "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
     "exposePrimaryPort": {"type": "boolean"},
     "readinessPath": {"type": "string", "pattern": "^/"},
@@ -572,6 +591,7 @@ const deploymentSettings = `{
     "fsGroup": {"type": "integer", "minimum": 1},
     "automountServiceAccountToken": {"type": "boolean"},
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "workloadIdentity": {"type": "boolean"},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
@@ -624,6 +644,7 @@ const backgroundSettings = `{
     "fsGroup": {"type": "integer", "minimum": 1},
     "automountServiceAccountToken": {"type": "boolean"},
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "workloadIdentity": {"type": "boolean"},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
@@ -685,6 +706,7 @@ const cronJobSettings = `{
     "fsGroup": {"type": "integer", "minimum": 1},
     "automountServiceAccountToken": {"type": "boolean"},
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "workloadIdentity": {"type": "boolean"},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},

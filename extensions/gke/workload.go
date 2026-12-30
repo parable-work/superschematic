@@ -536,12 +536,20 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
+	// When workloadIdentity is explicitly false, omit the GSA and IAM binding so
+	// isolated or non-GCP workloads run with a plain Kubernetes ServiceAccount.
 	var gsaEmailVal any
 	ksaName := ksaNameOf(env, d)
+	workloadIdentityEnabled := true
+	if wi, ok := d.Settings["workloadIdentity"].(bool); ok {
+		workloadIdentityEnabled = wi
+	}
 	existingGsaEmail, _ := d.Settings["existingGsaEmail"].(string)
 	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
 	existingSA, _ := d.Settings["existingServiceAccount"].(bool)
-	if existingGsaEmail != "" {
+	if !workloadIdentityEnabled {
+		// No GCP Service Account or Workload Identity binding requested.
+	} else if existingGsaEmail != "" {
 		gsaEmailVal = existingGsaEmail
 		if !existingWI {
 			add(&ir.Resource{
@@ -588,15 +596,18 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	ksaRef := ksaName
 	if !existingSA {
 		ksaMeta := metadataOf(env, v, d, ksaName)
-		ksaAnn := map[string]any{
-			"iam.gke.io/gcp-service-account": gsaEmailVal,
+		ksaAnn := map[string]any{}
+		if gsaEmailVal != nil {
+			ksaAnn["iam.gke.io/gcp-service-account"] = gsaEmailVal
 		}
 		if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
 			for _, k := range slices.Sorted(maps.Keys(extra)) {
 				ksaAnn[k] = extra[k]
 			}
 		}
-		ksaMeta["annotations"] = ksaAnn
+		if len(ksaAnn) > 0 {
+			ksaMeta["annotations"] = ksaAnn
+		}
 		add(&ir.Resource{
 			ID:         ksaNodeID,
 			Type:       kubernetes.TypeServiceAccount,
@@ -1102,6 +1113,23 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if opt, ok := m["optional"].(bool); ok {
 				secSrc["optional"] = opt
 			}
+			if rawItems, ok := m["items"].([]any); ok && len(rawItems) > 0 {
+				var items []any
+				for _, ri := range rawItems {
+					im, ok := ri.(map[string]any)
+					if !ok {
+						continue
+					}
+					k, _ := im["key"].(string)
+					p, _ := im["path"].(string)
+					if k != "" && p != "" {
+						items = append(items, map[string]any{"key": k, "path": p})
+					}
+				}
+				if len(items) > 0 {
+					secSrc["items"] = items
+				}
+			}
 			addVolume(vName, map[string]any{
 				"name":   vName,
 				"secret": secSrc,
@@ -1561,10 +1589,8 @@ func lowerIngressRule(env registry.StackEnvironment, rm map[string]any) map[stri
 			}
 			peer["ipBlock"] = ipBlock
 		}
-		if ns, ok := pm["namespace"].(string); ok && ns != "" {
-			peer["namespaceSelector"] = map[string]any{
-				"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
-			}
+		if nsSel := lowerNamespaceSelector(pm); nsSel != nil {
+			peer["namespaceSelector"] = nsSel
 		}
 		podSel := map[string]any{}
 		if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
@@ -1634,10 +1660,8 @@ func lowerEgressRule(env registry.StackEnvironment, rm map[string]any) map[strin
 				}
 				peer["ipBlock"] = ipBlock
 			}
-			if ns, ok := pm["namespace"].(string); ok && ns != "" {
-				peer["namespaceSelector"] = map[string]any{
-					"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
-				}
+			if nsSel := lowerNamespaceSelector(pm); nsSel != nil {
+				peer["namespaceSelector"] = nsSel
 			}
 			podSel := map[string]any{}
 			if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
@@ -1777,7 +1801,11 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			}
 			containerPorts = append(containerPorts, map[string]any{"name": pName, "containerPort": cPort, "protocol": "TCP"})
 			if sPort > 0 {
-				extraSvcPorts = append(extraSvcPorts, map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"})
+				sp := map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"}
+				if ap, ok := m["appProtocol"].(string); ok && ap != "" {
+					sp["appProtocol"] = ap
+				}
+				extraSvcPorts = append(extraSvcPorts, sp)
 			}
 		}
 	}
@@ -1909,10 +1937,19 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		exposePrimary = ep
 	}
 	var svcPorts []any
+	primaryAppProtocol := settingString(d.Settings, "portAppProtocol", "")
 	if exposePrimary || (len(extraSvcPorts) == 0 && len(p.extraSvcPorts) == 0) {
-		svcPorts = append(svcPorts, map[string]any{"name": primaryPortName, "port": primarySvcPort, "targetPort": primaryPortName, "protocol": "TCP"})
+		p1 := map[string]any{"name": primaryPortName, "port": primarySvcPort, "targetPort": primaryPortName, "protocol": "TCP"}
+		if primaryAppProtocol != "" {
+			p1["appProtocol"] = primaryAppProtocol
+		}
+		svcPorts = append(svcPorts, p1)
 		if !explicitSvcPort && port != servicePort && port != defaultContainerPort {
-			svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("%s-%d", primaryPortName, port), "port": port, "targetPort": primaryPortName, "protocol": "TCP"})
+			p2 := map[string]any{"name": fmt.Sprintf("%s-%d", primaryPortName, port), "port": port, "targetPort": primaryPortName, "protocol": "TCP"}
+			if primaryAppProtocol != "" {
+				p2["appProtocol"] = primaryAppProtocol
+			}
+			svcPorts = append(svcPorts, p2)
 		}
 	}
 	svcPorts = append(svcPorts, extraSvcPorts...)
