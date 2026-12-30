@@ -39,6 +39,28 @@ const (
 	MigrateTokenSecret = "Workerd.MIGRATE_TOKEN"
 )
 
+// Where the image of a self-hosted bundle, which its generated Dockerfile
+// builds, keeps the state of its databases, buckets, memory stores and
+// workflows, and the user it runs as, which has to be able to write there.
+const (
+	// ImageUser is the user and the group of docker.io/cloudflare/workerd.
+	ImageUser = 65532
+
+	// ImageDataDir is the --data-dir of an image that runs a
+	// wrangler.jsonc.
+	ImageDataDir = "/data"
+
+	// ImageIsolateDataDir is the directory an image that runs a
+	// workerd.capnp keeps its IsolateDataDirs in: data/, beside the
+	// configuration.
+	ImageIsolateDataDir = "/app/data"
+)
+
+// IsolateDataDirs are the directories a workerd.capnp's disk services name
+// under data/. workerd makes none of them, and refuses to start without one
+// its configuration names.
+func IsolateDataDirs() []string { return []string{"d1", "do", "r2"} }
+
 var compatDateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 // Config is a wrangler.json / wrangler.jsonc configuration consumed natively

@@ -130,7 +130,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	tokenEnv := workerdconfig.SecretEnvVar(workerdconfig.MigrateTokenSecret)
 	if isMultiIsolate {
 		capnpPath := filepath.Join(bundleDir, "workerd.capnp")
-		for _, sub := range []string{"d1", "do", "r2"} {
+		for _, sub := range workerdconfig.IsolateDataDirs() {
 			if err := os.MkdirAll(filepath.Join(bundleDir, "data", sub), 0o755); err != nil {
 				return err
 			}

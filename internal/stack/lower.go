@@ -46,6 +46,9 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
 		ctx := r.platformContext(d)
+		for _, other := range slices.Sorted(maps.Keys(r.deployables)) {
+			ctx.Deployables = append(ctx.Deployables, cloneDeployable(r.deployables[other].res))
+		}
 		lowered, err := d.platform.Lower(ctx)
 		var unrealizable *registry.UnrealizableError
 		switch {

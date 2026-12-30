@@ -80,6 +80,7 @@ const (
 	PolicyPublicOnlyIfExposed = "public-only-if-exposed"
 	PolicyNoUntrustedSandbox  = "workerd-no-untrusted-sandbox"
 	PolicyOneSite             = "workerd-one-site"
+	PolicySingleReplica       = "workerd-single-replica"
 )
 
 // Deployment modes and isolate topologies.
@@ -294,6 +295,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyPublicOnlyIfExposed, Check: checkPublicOnlyIfExposed},
 			{Name: PolicyNoUntrustedSandbox, Check: checkNoUntrustedSandbox, Whole: true},
 			{Name: PolicyOneSite, Check: checkOneSite},
+			{Name: PolicySingleReplica, Check: checkSingleReplica},
 		},
 	})
 }
@@ -337,6 +339,8 @@ const targetValues = `{
         "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
         "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
         "clusterDomain": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"},
+        "storage": {"type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$"},
+        "storageClass": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"},
         "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}}
       },
       "additionalProperties": false
@@ -493,6 +497,8 @@ type kubernetesValues struct {
 	cpu                       string
 	memory                    string
 	clusterDomain             string
+	storage                   string
+	storageClass              string
 	serviceAccountAnnotations map[string]string
 }
 
@@ -560,6 +566,7 @@ func valuesFromMap(m map[string]any) envValues {
 			cpu:           "500m",
 			memory:        "512Mi",
 			clusterDomain: "cluster.local",
+			storage:       defaultStorage,
 		}
 		if ns, ok := k8s["namespace"].(string); ok {
 			kv.namespace = ns
@@ -578,6 +585,12 @@ func valuesFromMap(m map[string]any) envValues {
 		}
 		if dom, ok := k8s["clusterDomain"].(string); ok && dom != "" {
 			kv.clusterDomain = dom
+		}
+		if size, ok := k8s["storage"].(string); ok && size != "" {
+			kv.storage = size
+		}
+		if class, ok := k8s["storageClass"].(string); ok {
+			kv.storageClass = class
 		}
 		if ann, ok := k8s["serviceAccountAnnotations"].(map[string]any); ok && len(ann) > 0 {
 			kv.serviceAccountAnnotations = make(map[string]string, len(ann))

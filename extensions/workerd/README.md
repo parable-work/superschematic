@@ -17,9 +17,9 @@ installed `superschematic` binary links it.
 | --- | --- |
 | `workerd.go` | the platforms, connectors, the target with its values schema, and the closed schemas of the `workerd:` resource types |
 | `lower.go` | each platform's `Lower`: `workerd:` nodes, or pulumi-kubernetes nodes when the environment sets `kubernetes` |
-| `kubernetes.go` | the Kubernetes lowering: Deployment with the cluster flags over the pod's IP, Services, ServiceAccount and NetworkPolicies |
+| `kubernetes.go` | the Kubernetes lowering, which every deployable of the bundle shares: one Deployment of its image, the volume a single-mode environment keeps its data on, Services, ServiceAccount and NetworkPolicies |
 | `connectors.go` | D1, Postgres (`<FIELD>_URL`), R2, Durable Object, service-binding and site edges |
-| `policy.go` | `workerd-cluster-opt-in`, `workerd-no-kv-or-cf-queues`, `public-only-if-exposed`, `workerd-no-untrusted-sandbox`, `workerd-one-site` |
+| `policy.go` | `workerd-cluster-opt-in`, `workerd-no-kv-or-cf-queues`, `public-only-if-exposed`, `workerd-no-untrusted-sandbox`, `workerd-one-site`, `workerd-single-replica` |
 | `migrations.go` | the migration runner: Postgres through `superschematic-migrate`, D1 through the bundle's `/__superschematic/admin/d1-migrate` hook |
 | `state.go` | the state store, a local directory that `WORKERD_STATE_DIR` overrides |
 

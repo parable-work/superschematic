@@ -19,8 +19,8 @@ import (
 // workerdNotesFiles is a schemas root in the YAML form: notes-api, a
 // TypeScript API that counts the rows of notes-db, a SQLite database, and
 // a stack with an environment on the workerd target for each isolateMode,
-// on the ports given.
-func workerdNotesFiles(composed, isolated int) map[string]string {
+// Composed and Isolated, with the values given.
+func workerdNotesFiles(composed, isolated string) map[string]string {
 	return map[string]string{
 		"notes-db/schema.config.yaml": `name: notes-db
 kind: DB
@@ -86,13 +86,13 @@ types:
     role: EmbeddedStruct
     environment:
       target: workerd
-      values: { port: %d }
+      values: { %s }
   Isolated:
     name: Isolated
     role: EmbeddedStruct
     environment:
       target: workerd
-      values: { port: %d, isolateMode: multi-isolate }
+      values: { isolateMode: multi-isolate, %s }
 `, composed, isolated),
 	}
 }
@@ -109,33 +109,24 @@ export const create: Constructor = deps => ({
 });
 `
 
-// TestStackDevMigratesWorkerdD1 runs `superschematic stack dev` on a
-// workerd environment of each isolateMode, under the runtime's pinned
-// workerd: it installs the workspace the build wrote, bundles, and gives
-// workerd the token its admin hook wants in the variable the bundle's
-// configuration reads, so the hook makes the D1 database's tables, which
-// the API then reads. Nobody else has the token, and no generated file
-// holds it.
-func TestStackDevMigratesWorkerdD1(t *testing.T) {
-	if testing.Short() {
-		t.Skip("-short: stack dev runs Bun and workerd")
-	}
+// workerdNotesProject builds the notes project in a directory of its own,
+// which it makes the working directory, and returns its schemas root and
+// the runtime's pinned workerd.
+func workerdNotesProject(t *testing.T, composed, isolated string) (schemasRoot, workerd string) {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
 	}
 	paths := testpaths.Local(t)
-	workerd := filepath.Join(paths.HTTPRuntimeTypeScript, "test", "workerd", "node_modules", ".bin", "workerd")
+	workerd = filepath.Join(paths.HTTPRuntimeTypeScript, "test", "workerd", "node_modules", ".bin", "workerd")
 	if _, err := os.Stat(workerd); err != nil {
 		testpaths.RequireOrSkipTS(t, "workerd is not installed: run bun install --frozen-lockfile in runtime/http/typescript/test/workerd")
 	}
 	testpaths.BuildHTTPRuntime(t, bun, paths)
-	const token = "stack-dev-workerd-token"
-	t.Setenv("SUPERSCHEMATIC_WORKERD", workerd)
-	t.Setenv(workerdconfig.MigrateTokenBinding, token)
 
 	project := t.TempDir()
-	schemasRoot := filepath.Join(project, "schemas")
+	schemasRoot = filepath.Join(project, "schemas")
 	services := filepath.Join(schemasRoot, "services")
 	write := func(path, data string) {
 		t.Helper()
@@ -146,8 +137,7 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ports := map[string]int{"Composed": freePort(t), "Isolated": freePort(t)}
-	for file, data := range workerdNotesFiles(ports["Composed"], ports["Isolated"]) {
+	for file, data := range workerdNotesFiles(composed, isolated) {
 		write(filepath.Join(services, filepath.FromSlash(file)), data)
 	}
 	// The workspace takes superscalar and the HTTP runtime from this
@@ -166,6 +156,25 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 	// one rewrites.
 	run(t, "build-all", services, "--out", filepath.Join(schemasRoot, "dist"))
 	write(filepath.Join(project, "typescript", "notes-api", "index.ts"), workerdNotesImplementation)
+	return schemasRoot, workerd
+}
+
+// TestStackDevMigratesWorkerdD1 runs `superschematic stack dev` on a
+// workerd environment of each isolateMode, under the runtime's pinned
+// workerd: it installs the workspace the build wrote, bundles, and gives
+// workerd the token its admin hook wants in the variable the bundle's
+// configuration reads, so the hook makes the D1 database's tables, which
+// the API then reads. Nobody else has the token, and no generated file
+// holds it.
+func TestStackDevMigratesWorkerdD1(t *testing.T) {
+	if testing.Short() {
+		t.Skip("-short: stack dev runs Bun and workerd")
+	}
+	ports := map[string]int{"Composed": freePort(t), "Isolated": freePort(t)}
+	schemasRoot, workerd := workerdNotesProject(t, fmt.Sprintf("port: %d", ports["Composed"]), fmt.Sprintf("port: %d", ports["Isolated"]))
+	const token = "stack-dev-workerd-token"
+	t.Setenv("SUPERSCHEMATIC_WORKERD", workerd)
+	t.Setenv(workerdconfig.MigrateTokenBinding, token)
 
 	for _, environment := range []string{"Composed", "Isolated"} {
 		t.Run(environment, func(t *testing.T) {

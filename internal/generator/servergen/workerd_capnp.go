@@ -486,7 +486,12 @@ func renderWorkerdCapnpDockerfile(in WorkerdInput, port int, hasMemoryStore bool
 	if in.Site != nil {
 		b.WriteString("COPY assets/ /app/assets/\n")
 	}
-	b.WriteString("\nVOLUME [\"/app/data\"]\n")
+	b.WriteString("\n# workerd makes no directory of its disk services. Each is a copy of the base\n")
+	b.WriteString("# image's own data directory, which is empty and its user's.\n")
+	for _, dir := range workerdconfig.IsolateDataDirs() {
+		fmt.Fprintf(&b, "COPY --from=%s --chown=%d:%d %s/ %s/%s/\n", WorkerdImage, workerdconfig.ImageUser, workerdconfig.ImageUser, workerdconfig.ImageDataDir, workerdconfig.ImageIsolateDataDir, dir)
+	}
+	fmt.Fprintf(&b, "\nVOLUME [%q]\n", workerdconfig.ImageIsolateDataDir)
 	fmt.Fprintf(&b, "EXPOSE %d\n", port)
 	b.WriteString("ENTRYPOINT [\"workerd\"]\n")
 	b.WriteString("CMD [\"serve\", \"--experimental\", \"/app/workerd.capnp\"]\n")

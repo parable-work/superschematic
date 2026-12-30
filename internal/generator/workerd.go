@@ -324,6 +324,11 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	slices.SortFunc(in.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+	// extensions/workerd gives the environment's pods one Service, public
+	// when a server is exposed or it has a site.
+	if k8s, _ := env.Values["kubernetes"].(map[string]any); k8s != nil {
+		in.PublicPort = in.Site != nil || slices.ContainsFunc(in.Servers, func(s servergen.WorkerdServerInput) bool { return s.Exposed })
+	}
 	// Keep Vars deterministic (PlanWorkerd sorts on marshal).
 	_ = maps.Keys(in.Vars)
 	return in, nil
