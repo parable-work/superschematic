@@ -330,7 +330,68 @@ export class BlankStep extends Step {
   }
 }
 
+/** The id of a block, by the position before it. */
+export interface IdAt {
+  readonly pos: number;
+  readonly id: string | null;
+}
+
+/**
+ * Gives many blocks their ids at once. A step for each would copy the list a
+ * block is in every time, so a long page put in at once would take as many
+ * copies of it as it has blocks.
+ */
+export class IdStep extends Step {
+  /** In the order of their positions. */
+  readonly ids: readonly IdAt[];
+
+  constructor(ids: readonly IdAt[]) {
+    super();
+    this.ids = [...ids].sort((a, b) => a.pos - b.pos);
+  }
+
+  apply(doc: ProseNode): StepResult {
+    const { ids } = this;
+    let next = 0;
+    const give = (parent: ProseNode, start: number): ProseNode => {
+      let at = start;
+      const content = parent.content.content.map(child => {
+        const pos = at;
+        at += child.nodeSize;
+        const id = ids[next]?.pos === pos && !child.isText ? ids[next++]!.id : undefined;
+        const inner = next < ids.length && ids[next]!.pos < at ? give(child, pos + 1) : child;
+        return id === undefined ? inner : inner.type.create({ ...inner.attrs, id }, inner.content, inner.marks);
+      });
+      return parent.copy(Fragment.fromArray(content));
+    };
+    const given = give(doc, 0);
+    return next === ids.length ? StepResult.ok(given) : StepResult.fail('No block there');
+  }
+
+  invert(doc: ProseNode): IdStep {
+    return new IdStep(this.ids.map(({ pos }) => ({ pos, id: doc.nodeAt(pos)!.attrs['id'] as string | null })));
+  }
+
+  map(mapping: Mappable): IdStep | null {
+    const ids = this.ids.flatMap(({ pos, id }) => {
+      const to = mapping.mapResult(pos, 1);
+      return to.deletedAfter ? [] : [{ pos: to.pos, id }];
+    });
+    return ids.length > 0 ? new IdStep(ids) : null;
+  }
+
+  toJSON(): unknown {
+    return { stepType: IDS, ids: this.ids };
+  }
+
+  static override fromJSON(_: Schema, json: { ids: readonly IdAt[] }): IdStep {
+    return new IdStep(json.ids);
+  }
+}
+
 const LINE = 'richTextLine';
 const BLANK = 'richTextBlank';
+const IDS = 'richTextIds';
 Step.jsonID(LINE, LineStep as never);
 Step.jsonID(BLANK, BlankStep as never);
+Step.jsonID(IDS, IdStep as never);

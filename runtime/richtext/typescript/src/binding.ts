@@ -23,6 +23,7 @@ import { shortcutPlugin } from './shortcuts.js';
 import { pastePlugin } from './paste.js';
 import { richTextSchema } from './schema.js';
 import { BlockRules, EXPANDING_MARKS, type RichTextDocument, type RichTextSpec } from './spec.js';
+import { IdStep, type IdAt } from './steps.js';
 import { tablePlugin } from './table-plugin.js';
 import { BlockTree, type TreeBlock } from './tree.js';
 import { Writer } from './write.js';
@@ -305,10 +306,10 @@ export class RichTextBinding {
     } else this.dispatch(view, differs);
   }
 
-  private giveIds(view: EditorView, ids: readonly { readonly pos: number; readonly id: string }[]): void {
+  private giveIds(view: EditorView, ids: readonly IdAt[]): void {
     if (ids.length === 0) return;
     const { tr, storedMarks } = view.state;
-    for (const { pos, id } of ids) tr.setNodeAttribute(pos, 'id', id);
+    tr.step(new IdStep(ids));
     if (storedMarks) tr.setStoredMarks(storedMarks);
     this.dispatch(view, tr.setMeta('addToHistory', false));
   }
