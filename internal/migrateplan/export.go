@@ -23,6 +23,9 @@ type Recorded struct {
 	Service   string
 	Documents []json.RawMessage
 	Model     *sqlmigrate.Model
+	// Layout is the layout recorded with them, which says what the types
+	// point at of a compiled service in the database (#1325); nil for none.
+	Layout json.RawMessage
 }
 
 // ModelFile is the file Export writes the recorded model to, which `migrate
@@ -41,6 +44,10 @@ const ModelFile = "model.json"
 //
 // A document is named after its instance type, or its first type, in
 // kebab case (Note is note.schema.ts).
+//
+// A service whose types point at a compiled service's is refused (#1325): a
+// build resolves a relation within one service, so no service of its own
+// could hold them.
 func Export(recorded *Recorded, env Env) (map[string][]byte, error) {
 	if recorded.Model == nil {
 		return nil, fmt.Errorf("the database records no model to export")
@@ -48,11 +55,15 @@ func Export(recorded *Recorded, env Env) (map[string][]byte, error) {
 	if err := CheckModel(recorded.Model, recorded.Service, recorded.Model.Dialect); err != nil {
 		return nil, err
 	}
+	if err := checkStandsAlone(recorded); err != nil {
+		return nil, err
+	}
 	sources, err := schemaFiles(recorded.Documents)
 	if err != nil {
 		return nil, err
 	}
 	env.Service = recorded.Service
+	env.recorded = recorded.Model
 	schema, model, err := Documents(sources, recorded.Model.Dialect, env)
 	if err != nil {
 		return nil, fmt.Errorf("the recorded documents: %w", err)
@@ -85,6 +96,42 @@ func Export(recorded *Recorded, env Env) (map[string][]byte, error) {
 	}
 	files[ModelFile] = append(canonical, '\n')
 	return files, nil
+}
+
+// checkStandsAlone refuses a record that a build could not take over as a
+// service of its own, since it was published beside a compiled one (#1325):
+// one whose types point at that service's, and one whose search index is not
+// where a build puts it.
+func checkStandsAlone(recorded *Recorded) error {
+	var layout struct {
+		Borrowed *struct {
+			Service string `json:"service"`
+			Tables  map[string]struct {
+				Type string   `json:"type"`
+				By   []string `json:"by"`
+			} `json:"tables"`
+		} `json:"borrowed"`
+	}
+	if len(recorded.Layout) > 0 {
+		if err := json.Unmarshal(recorded.Layout, &layout); err != nil {
+			return fmt.Errorf("the recorded layout does not read: %w", err)
+		}
+	}
+	if b := layout.Borrowed; b != nil {
+		var points []string
+		for _, name := range slices.Sorted(maps.Keys(b.Tables)) {
+			if table := b.Tables[name]; len(table.By) > 0 {
+				points = append(points, fmt.Sprintf("%s at %s (%s)", strings.Join(table.By, ", "), table.Type, name))
+			}
+		}
+		return fmt.Errorf("types of %s point at types of %s, the compiled service in this database: %s. A build resolves a relation within one service, so %s cannot be a service of its own: publish the types without these members and export again, or write the types into the schemas of %s",
+			recorded.Service, b.Service, strings.Join(points, "; "), recorded.Service, b.Service)
+	}
+	if slices.ContainsFunc(recorded.Model.Tables, publishedSearchIndex) {
+		return fmt.Errorf("the search index of %s is the table %s, since a compiled service in this database has the table %s, where a build would put it: publish the types without @searchable and export again",
+			recorded.Service, ir.PublishedSearchIndexTable, ir.SearchIndexTable)
+	}
+	return nil
 }
 
 // hashOf is a model's hash, or the error that left it with none.

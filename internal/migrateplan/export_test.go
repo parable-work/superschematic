@@ -122,3 +122,22 @@ func TestKebab(t *testing.T) {
 		assert.Equal(t, want, kebab(name), name)
 	}
 }
+
+// TestBesideExportIsRefused: a record that a build could not take over as a
+// service of its own does not export, and says what points where (D117).
+func TestBesideExportIsRefused(t *testing.T) {
+	pages := bpPages("")
+	pages[0] = bpSearchable(t, pages[0], "Page", "title", "PageIndexing")
+	compiled := bpPlan(t, sqlmigrate.SQLite, nil, nil, pages...)
+	beside := bpBeside(compiled.model, pages...)
+	export := func(doc string) error {
+		published := bpPlan(t, sqlmigrate.SQLite, nil, beside, doc)
+		_, err := Export(&Recorded{Service: "records-db", Documents: bpRaw([]string{doc}), Model: published.model, Layout: published.Layout}, Env{})
+		return err
+	}
+	assert.EqualError(t, export(bpRecord("", bpRelation("page", "Page", ""), bpRelation("draft", "Page", ""), bpRelation("file", "PageFile", ""))),
+		"types of records-db point at types of pages-db, the compiled service in this database: Record.draft, Record.page at Page (page); Record.file at PageFile (page_file). A build resolves a relation within one service, so records-db cannot be a service of its own: publish the types without these members and export again, or write the types into the schemas of pages-db")
+	assert.EqualError(t, export(bpSearchable(t, bpRecord("", bpField("label", "string")), "Record", "label", "RecordIndexing")),
+		"the search index of records-db is the table published_search_index, since a compiled service in this database has the table search_index, where a build would put it: publish the types without @searchable and export again")
+	assert.NoError(t, export(bpRecord("")))
+}
