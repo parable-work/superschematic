@@ -154,3 +154,83 @@ func TestBuildDetectsExtendsCycle(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "extends cycle")
 }
+
+func TestBuildExtractsInheritedResourceSpecs(t *testing.T) {
+	instances := 2
+	maxInstances := 6
+	doc, err := topology.Build(topology.Input{
+		SchemasRoot: "schemas",
+		Stacks: []*ir.Stack{
+			{
+				Name: "app-stack",
+				Environments: []*ir.Environment{
+					{
+						Name:   "Staging",
+						Target: "gke",
+						Values: map[string]any{"region": "us-east1"},
+						Settings: []*ir.DeployableSettings{
+							{
+								Of: ir.DeployableRef{Service: &ir.ServiceRef{Name: "web-api", Kind: ir.SchemaKindAPI}},
+								Values: map[string]any{
+									"replicas": 1,
+									"cpu":      "500m",
+									"memory":   "512Mi",
+								},
+							},
+							{
+								Of: ir.DeployableRef{Service: &ir.ServiceRef{Name: "web-db", Kind: ir.SchemaKindDB}},
+								Values: map[string]any{
+									"tier":     "db-custom-2-7680",
+									"diskSize": 50,
+								},
+							},
+						},
+					},
+					{
+						Name:    "Production",
+						Extends: "Staging",
+						Settings: []*ir.DeployableSettings{
+							{
+								Of:           ir.DeployableRef{Service: &ir.ServiceRef{Name: "web-api", Kind: ir.SchemaKindAPI}},
+								Instances:    &instances,
+								MaxInstances: &maxInstances,
+								Values: map[string]any{
+									"replicas": 4,
+									"cpu":      "2",
+									"memory":   "2Gi",
+								},
+							},
+							{
+								Of: ir.DeployableRef{Service: &ir.ServiceRef{Name: "web-db", Kind: ir.SchemaKindDB}},
+								Values: map[string]any{
+									"highAvailability": true,
+									"diskSize":         200,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, doc.Stacks, 1)
+	require.Len(t, doc.Stacks[0].Environments, 2)
+
+	prod := doc.Stacks[0].Environments[1]
+	assert.Equal(t, "us-east1", prod.Region)
+	require.Len(t, prod.Resources, 2)
+
+	assert.Equal(t, "web-api", prod.Resources[0].Name)
+	assert.Equal(t, "server", prod.Resources[0].Kind)
+	assert.Equal(t, 4, prod.Resources[0].MinInstances)
+	assert.Equal(t, 6, prod.Resources[0].MaxInstances)
+	assert.Equal(t, int64(2000), prod.Resources[0].CpuMillicores)
+	assert.Equal(t, int64(2048), prod.Resources[0].MemoryMib)
+
+	assert.Equal(t, "web-db", prod.Resources[1].Name)
+	assert.Equal(t, "database", prod.Resources[1].Kind)
+	assert.Equal(t, "db-custom-2-7680", prod.Resources[1].Tier)
+	assert.Equal(t, int64(200), prod.Resources[1].DiskGib)
+	assert.True(t, prod.Resources[1].HighAvailability)
+}
