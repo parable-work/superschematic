@@ -273,16 +273,19 @@ The Makefile mirrors `.github/workflows/ci.yml`, which runs in two tiers
 CI's go job runs the Go modules' build, vet and tests in shards, a job
 each, and `scripts/go-test-shard.sh` says what each runs (`--shards` lists
 them): `sqlmigrate`, `loader`, `generator-1` and `generator-2` (the tests
-of `internal/generator`, dealt out between them), `generators-rust`
-(rustgen, rustrestgen and rustsdkgen), `generators-servergen`,
-`generators` (the rest of
-`internal/generator/...`), `cli`, `modules` (the other modules but `runtime/versiongraph/go` and
-`runtime/rules/go`, which have jobs of their own) and `rest`
-(every module's build and vet, and every root package no other shard
-names). The generator packages and `cli` run in six shards, each on a
-runner and a Cargo target directory of its own, since one shard of them
-outgrew the full tier's limits (#1204). `make go-test` still runs them
-all in one loop.
+of `internal/generator`, dealt out between them),
+`generators-servergen-1` and `generators-servergen-2` (the tests of
+`internal/generator/servergen`, shared between them by how long they
+take), `generators-rust` (rustgen, rustrestgen and rustsdkgen),
+`generators` (the rest of `internal/generator/...`), `cli`, `modules`
+(the other modules but `runtime/versiongraph/go` and `runtime/rules/go`,
+which have jobs of their own) and `rest` (every module's build and vet,
+and every root package no other shard names). The generator packages and
+`cli` run in seven shards, each on a runner and a Cargo target directory
+of its own, since one shard of them outgrew the full tier's limits
+(#1204). `make go-test` still runs them all in one loop. A servergen test
+that takes ten seconds or more in the full tier belongs in the
+script's `SERVERGEN_SECONDS`, which keeps the two shards even.
 
 A full-tier failure first shows on `main`, so before pushing, run the
 full-tier checks your change touches: `make go-test` for a generator change,
