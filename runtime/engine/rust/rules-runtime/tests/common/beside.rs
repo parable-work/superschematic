@@ -4,12 +4,18 @@
 //! and its rows are written by plain SQL, as another server's repositories
 //! write them. `records-db` is published beside it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use serde_json::{json, Value};
-use superschematic_rules::{Caller, Code};
+use serde_json::{json, Map, Value};
+use superschematic_rules::formulas::{FormulaError, FormulaRunner};
+use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::access::system_caller;
-use superschematic_rules_runtime::{Binaries, Drain, Publish, Runtime};
+use superschematic_rules_runtime::{Binaries, Drain, HostTransaction, Publish, Runtime, Within};
 
 use super::audience::{
     create, does, get, host, http as ask_http, lacks, refused, text, unseen, update, uuid,
@@ -29,6 +35,9 @@ pub trait Site {
     fn run(&self, statements: &str) -> Result<(), String>;
     /// The rows of a query of one text column.
     fn read(&self, query: &str) -> Vec<String>;
+    /// Runs work in a transaction the compiled service's server opens on its
+    /// own connection, and commits when the work says so, else rolls back.
+    fn transact(&self, work: &mut dyn FnMut(HostTransaction<'_>) -> bool);
 }
 
 const LEVELS: [&str; 3] = ["read", "comment", "edit"];
@@ -110,9 +119,9 @@ fn dialect(site: &dyn Site) -> &'static str {
     }
 }
 
-/// Deploys `pages-db` as its build does: the plan from the model the
-/// database records of it, applied by the runner.
-fn deploy(site: &dyn Site, binaries: &Binaries, document: &Value) {
+/// The plan of a deploy of `pages-db`, from the model the database records
+/// of it.
+fn deploy_plan(site: &dyn Site, binaries: &Binaries, document: &Value) -> Value {
     let state = if site.postgres() {
         "SELECT coalesce(to_regclass('superschematic_schema_state')::text, '')"
     } else {
@@ -126,18 +135,42 @@ fn deploy(site: &dyn Site, binaries: &Binaries, document: &Value) {
     let from = recorded.first().map_or(Value::Null, |model| {
         serde_json::from_str(model).expect("the recorded model")
     });
-    let plan = planned(
+    planned(
         binaries,
         dialect(site),
         std::slice::from_ref(document),
         from,
     )
-    .plan;
-    run(
-        &binaries.migrate,
-        &["apply", "--plan", "-", "--database-url", &site.url()],
-        plan.to_string().as_bytes(),
-    );
+    .plan
+}
+
+/// Deploys `pages-db` as its build does, by the runner's binary.
+fn deploy(site: &dyn Site, binaries: &Binaries, document: &Value) {
+    let plan = deploy_plan(site, binaries, document);
+    applied(binaries, &site.url(), &plan).unwrap_or_else(|refused| panic!("{refused}"));
+}
+
+/// Applies a plan by the runner's binary, or answers what it refused.
+fn applied(binaries: &Binaries, url: &str, plan: &Value) -> Result<(), String> {
+    let mut child = Command::new(&binaries.migrate)
+        .args(["apply", "--plan", "-", "--database-url", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the runner starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(plan.to_string().as_bytes())
+        .expect("the plan");
+    let output = child.wait_with_output().expect("the runner ends");
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
 }
 
 /// A list of keys as SQL writes one.
@@ -166,6 +199,15 @@ struct Both<'a> {
 
 impl<'a> Both<'a> {
     fn open(site: &'a dyn Site, binaries: &'a Binaries, compiled: &Value) -> Both<'a> {
+        Both::of(site, binaries, compiled, records())
+    }
+
+    fn of(
+        site: &'a dyn Site,
+        binaries: &'a Binaries,
+        compiled: &Value,
+        published: Value,
+    ) -> Both<'a> {
         deploy(site, binaries, compiled);
         sql(
             site,
@@ -207,7 +249,7 @@ impl<'a> Both<'a> {
             .with_drain(Drain::WhenAsked)
             .with_beside(vec![compiled.clone()])
             .expect("the compiled service's documents");
-        publish(&mut runtime, records());
+        publish(&mut runtime, published);
         Both {
             site,
             binaries,
@@ -352,6 +394,65 @@ pub fn rows_answer_as_their_page_says(site: &dyn Site, binaries: &Binaries) {
     ));
     assert_eq!(at.titles(&cal, "Record", Value::Null), ["c"]);
     assert_eq!(at.titles(&ben, "Pin", titled("Kept")), ["kept"]);
+}
+
+/// A page that is public, or that a share link of the compiled service's
+/// opens, is there for a guest and for a link with nobody signed in as its
+/// audience says, and so is the record that has its audience; what everyone
+/// reads is the members'.
+pub fn a_public_page_is_there_for_a_guest_and_a_link(site: &dyn Site, binaries: &Binaries) {
+    let opened = |mut document: Value, type_name: &str| {
+        document["types"][type_name]["audience"]["public"] = json!(true);
+        document["types"][type_name]["audience"]["links"] = json!("ShareLink");
+        document
+    };
+    let mut compiled = opened(pages(&[]), "Page");
+    compiled["types"]["ShareLink"] =
+        json!({"name": "ShareLink", "role": "DBTable", "shareLinks": {}, "fields": []});
+    let mut at = Both::of(site, binaries, &compiled, opened(records(), "Record"));
+    let ann = person(ANN);
+    let (guest, link) = (person(0xd4).of_kind("guest"), person(0xe5).of_kind("link"));
+    for (page, title) in [(SHARED, "a"), (UNDER, "b"), (KEPT, "c")] {
+        at.make(&ann, "Pin", title, page);
+        at.make(&ann, "Record", title, page);
+    }
+    // Shared is public, with Under below it, and Kept a link's to read.
+    at.sql(&format!(
+        "UPDATE page SET audience = 'public' WHERE id = '{}'",
+        column(SHARED)
+    ));
+    at.sql(&format!(
+        "UPDATE page SET audience = 'named', audience_named = {} WHERE id = '{}'",
+        list(site, &[0xe5]),
+        column(KEPT)
+    ));
+    let paged = json!({"page": {"title": {"isNull": false}}});
+    // A link reads types that a link may open alone, and a pin is of none.
+    let mut read = |caller: &Caller, pins: &[&str], records: &[&str]| {
+        assert_eq!(at.titles(caller, "Pin", paged.clone()), pins, "{caller:?}");
+        for filter in [Value::Null, paged.clone()] {
+            assert_eq!(at.titles(caller, "Record", filter), records, "{caller:?}");
+        }
+    };
+    let ben = person(BEN);
+    read(&ann, &["a", "b", "c"], &["a", "b", "c"]);
+    read(&ben, &["a", "b"], &["a", "b"]);
+    read(&guest, &["a", "b"], &["a", "b"]);
+    read(&link, &[], &["a", "b", "c"]);
+    // Everyone is every member, and neither a guest nor a link.
+    sql(
+        site,
+        &format!(
+            "UPDATE page SET audience = 'everyone' WHERE id = '{}'",
+            column(SHARED)
+        ),
+    );
+    read(&ben, &["a", "b"], &["a", "b"]);
+    read(&guest, &[], &[]);
+    read(&link, &[], &["c"]);
+    // A link's table is no more a request's than a page's.
+    let links = json!({"kind": "list", "type": "ShareLink"});
+    assert_eq!(refused(&mut at.runtime, &ann, links).code, Code::NotFound);
 }
 
 /// A page its server deletes softly is not there to point at or to filter
@@ -792,6 +893,310 @@ pub fn a_deploy_in_progress_stops_no_request(site: &dyn Site, binaries: &Binarie
         answered > 2,
         "{answered} rounds of requests while it deployed"
     );
+}
+
+/// The runner refuses a deploy of the compiled service that would take what
+/// the published tables point at, and every row stays: a column of the page
+/// a record's audience rests on, and on SQLite the page's table made again,
+/// whose drop would run the relations' actions.
+pub fn a_deploy_that_takes_what_is_pointed_at_is_refused(site: &dyn Site, binaries: &Binaries) {
+    let before = pages(&[field("rank", "string")]);
+    let mut at = Both::open(site, binaries, &before);
+    let ann = person(ANN);
+    let record = at.make(&ann, "Record", "record", SHARED);
+    at.make(&ann, "Pin", "pin", SHARED);
+    let mut stands = |refused: Result<(), String>, said: &[&str]| {
+        let refused = refused.expect_err("a deploy that breaks the published types");
+        for said in ["records-db", "Record.page"].iter().chain(said) {
+            assert!(refused.contains(said), "{said}: {refused}");
+        }
+        assert_eq!(
+            site.read("SELECT title FROM page ORDER BY title"),
+            ["Bens", "Kept", "Shared", "Under"]
+        );
+        assert_eq!(at.titles(&ann, "Pin", titled("Shared")), ["pin"]);
+        let held = does(&mut at.runtime, &ann, get("Record", &record));
+        assert_eq!(held["pageId"], json!(uuid(SHARED)));
+    };
+
+    let mut fewer = before.clone();
+    fewer["types"]["Page"]["audience"]["levels"] = json!(["read", "edit"]);
+    let plan = deploy_plan(site, binaries, &fewer);
+    let refused = applied(binaries, &site.url(), &plan);
+    stands(refused, &["effective_comment"]);
+    if site.postgres() {
+        return;
+    }
+    let plan = deploy_plan(site, binaries, &pages(&[field("rank", "Generic.Int64")]));
+    let refused = applied(binaries, &site.url(), &plan);
+    stands(refused, &["drops table page"]);
+    // By the runner an embedded environment deploys with, too.
+    let plan = superschematic_migrate::read_plan(plan.to_string().as_bytes()).expect("a plan");
+    let conn = rusqlite::Connection::open(site.url()).expect("the file");
+    let refused = superschematic_migrate::Runner::new(&conn)
+        .and_then(|mut runner| runner.apply(&plan, superschematic_migrate::Phase::All));
+    stands(
+        refused.map(drop).map_err(|error| error.to_string()),
+        &["drops table page"],
+    );
+}
+
+/// An evaluator that takes every source, and at one check it is told of
+/// waits for the test to do its part: a publish checks its sources once
+/// more between its plan and the plan's apply.
+struct Meanwhile {
+    checks: AtomicUsize,
+    waits_at: AtomicUsize,
+    waits: Mutex<(Sender<()>, Receiver<()>)>,
+}
+
+impl FormulaRunner for Meanwhile {
+    fn check(&self, _source: &str) -> Result<(), FormulaError> {
+        let check = self.checks.fetch_add(1, Ordering::SeqCst) + 1;
+        if check == self.waits_at.load(Ordering::SeqCst) {
+            let waits = self.waits.lock().expect("the test's part");
+            waits.0.send(()).expect("the test waits");
+            waits.1.recv_timeout(PATIENCE).expect("the test's part");
+        }
+        Ok(())
+    }
+
+    fn evaluate(&self, _source: &str, _inputs: &Map<String, Value>) -> Result<Value, FormulaError> {
+        Ok(Value::Null)
+    }
+}
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// A deploy of the compiled service between a publish's plan and its apply
+/// is seen by the runner, which reads what the layout borrows, and nothing
+/// is published.
+pub fn a_publish_is_refused_once_the_compiled_service_moved(site: &dyn Site, binaries: &Binaries) {
+    deploy(site, binaries, &pages(&[]));
+    let (reached, at_apply) = channel();
+    let (go_on, waits) = channel();
+    let meanwhile = Arc::new(Meanwhile {
+        checks: AtomicUsize::new(0),
+        waits_at: AtomicUsize::new(0),
+        waits: Mutex::new((reached, waits)),
+    });
+    let clock = Clock::now();
+    let mut runtime = host(&|| site.open(), binaries, &clock)
+        .with_beside(vec![pages(&[])])
+        .expect("the documents")
+        .with_formulas(meanwhile.clone());
+    let mut documents = records();
+    documents["types"]["Line"] = json!({"name": "Line", "role": "DBTable",
+        "behaviors": [{"name": "Formulas", "implements": true, "config": {
+            "permission": "lines.compute",
+            "fields": {"total": {"from": ["quantity"], "source": "({ quantity }) => quantity"}}}}],
+        "fields": [key(), field("quantity", "number"), field("total", "number")]});
+    let mut publishes = Publish::of(vec![documents]);
+    let plan = runtime.plan(&publishes).expect("a plan");
+    for hazard in plan["hazards"].as_array().expect("hazards") {
+        publishes = publishes.allow(text(&hazard["id"]));
+    }
+    // A publish plans as the plan did, and then checks the sources again.
+    let planned = meanwhile.checks.swap(0, Ordering::SeqCst);
+    meanwhile.waits_at.store(planned + 1, Ordering::SeqCst);
+
+    let mut fewer = pages(&[]);
+    fewer["types"]["Page"]["audience"]["levels"] = json!(["read", "edit"]);
+    let refusal = std::thread::scope(|scope| {
+        let publishing = scope.spawn(|| runtime.publish(&publishes));
+        at_apply.recv_timeout(PATIENCE).expect("the publish's plan");
+        deploy(site, binaries, &fewer);
+        go_on.send(()).expect("the publish waits");
+        publishing.join().expect("the publish")
+    })
+    .expect_err("pages-db has moved on");
+    for said in ["pages-db", "effective_comment", "plan the publish again"] {
+        assert!(refusal.message.contains(said), "{refusal:?}");
+    }
+    let types = does(&mut runtime, &person(ANN), json!({"kind": "types"}));
+    assert_eq!(types, json!([]));
+    let made = if site.postgres() {
+        "SELECT relname::text FROM pg_class WHERE relname IN ('record', 'pin', 'link')"
+    } else {
+        "SELECT name FROM sqlite_schema WHERE name IN ('record', 'pin', 'link')"
+    };
+    assert!(site.read(made).is_empty());
+}
+
+/// Runs a statement of the compiled service's in its server's transaction.
+fn writes(tx: HostTransaction<'_>, sql: &str) {
+    match tx {
+        HostTransaction::Sqlite(conn) => conn.execute_batch(sql).expect("the server's statement"),
+        #[cfg(feature = "postgres")]
+        HostTransaction::Postgres(transaction) => tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(transaction.batch_execute(sql))
+                .expect("the server's statement");
+        }),
+    }
+}
+
+/// Waits until a deploy, its plan begun, waits for the page's table, which
+/// the transaction has a row of. On SQLite the transaction has the file, and
+/// a deploy does not begin.
+fn await_deploy(tx: HostTransaction<'_>) {
+    match tx {
+        HostTransaction::Sqlite(_) => {}
+        #[cfg(feature = "postgres")]
+        HostTransaction::Postgres(transaction) => tokio::task::block_in_place(|| {
+            let waiting =
+                "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'page'::regclass";
+            let since = std::time::Instant::now();
+            while tokio::runtime::Handle::current()
+                .block_on(transaction.query(waiting, &[]))
+                .expect("the locks")
+                .is_empty()
+            {
+                assert!(since.elapsed() < PATIENCE, "the deploy waits for the table");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }),
+    }
+}
+
+/// A request inside the compiled service's transaction.
+fn within(
+    runtime: &mut Runtime,
+    tx: HostTransaction<'_>,
+    caller: &Caller,
+    request: &Value,
+) -> Within {
+    runtime
+        .answer_within(tx, "", caller, request)
+        .unwrap_or_else(|stopped| panic!("{request} stopped: {stopped:?}"))
+}
+
+/// The compiled service's server writes a page and, by the runtime, the
+/// record that points at it, in one transaction: both stand or neither. The
+/// record has the audience of the page written a statement before, and a
+/// page is no more a request's inside than outside.
+pub fn a_host_writes_a_page_and_its_record_together_or_neither(
+    site: &dyn Site,
+    binaries: &Binaries,
+) {
+    const NEW: u128 = 0x99;
+    let at = Both::open(site, binaries, &pages(&[]));
+    let mut runtime = at.another().with_drain(Drain::AfterEachRequest);
+    let (ann, ben) = (person(ANN), person(BEN));
+    let page = format!(
+        "INSERT INTO page (id, title, owner, audience) VALUES ('{}', 'New', '{}', 'private')",
+        column(NEW),
+        column(ANN)
+    );
+    let shares = format!(
+        "UPDATE page SET audience = 'named', audience_named = {} WHERE id = '{}'",
+        list(site, &[BEN]),
+        column(NEW)
+    );
+    let count = "SELECT title FROM page WHERE title = 'New'";
+    let of_new = about("Record", "oak", &ann, NEW);
+    let of_page = json!({"kind": "get", "type": "Page", "id": uuid(NEW)});
+    let outside = refused(&mut runtime, &ann, of_page.clone());
+
+    for commits in [false, true] {
+        let mut after = None;
+        site.transact(&mut |tx| {
+            // The page is not there before its row is.
+            let early = within(&mut runtime, tx, &ann, &of_new).response;
+            assert!(early.is_err(), "{early:?}");
+            writes(tx, &page);
+            // Nor for a caller who may not read it.
+            let theirs = within(&mut runtime, tx, &ben, &about("Record", "x", &ben, NEW)).response;
+            let theirs = theirs.expect_err("a page Ben may not read");
+            let early = early.expect_err("no page yet");
+            assert_eq!((theirs.code, theirs.message), (early.code, early.message));
+
+            let made = within(&mut runtime, tx, &ann, &of_new);
+            let id = text(&made.response.expect("a record")["id"]);
+            let get = get("Record", &id);
+            let mut reads = |tx| within(&mut runtime, tx, &ben, &get).response;
+            assert_eq!(reads(tx).expect_err("Ann's").code, Code::NotFound);
+            writes(tx, &shares);
+            assert_eq!(reads(tx).expect("shared")["title"], "oak");
+
+            let inside = within(&mut runtime, tx, &ann, &of_page).response;
+            assert_eq!(inside.expect_err("no request's"), outside);
+            let backlinks = json!({"kind": "backlinks", "type": "Page", "id": uuid(NEW)});
+            let linked = within(&mut runtime, tx, &ben, &backlinks).response;
+            assert_eq!(linked.expect("backlinks")["items"], json!([]));
+            after = Some(made.after);
+            commits
+        });
+        let stand: &[&str] = if commits { &["New"] } else { &[] };
+        assert_eq!(site.read(count), stand);
+        let records: &[&str] = if commits { &["oak"] } else { &[] };
+        assert_eq!(titles(&mut runtime, &ben, "Record", Value::Null), records);
+        if commits {
+            // What the request left to do is done: the record is indexed.
+            let after = after.expect("a request ran");
+            runtime.committed(after).expect("the queues");
+        }
+        let search = json!({"kind": "search", "q": "oak"});
+        let found = does(&mut runtime, &ben, search);
+        assert_eq!(found["items"].as_array().map(Vec::len), Some(records.len()));
+    }
+}
+
+/// A request inside the compiled service's transaction reads where its
+/// deploys took its tables, as one outside does, while the transaction has
+/// rows of them locked and a deploy waits for it.
+pub fn a_host_transaction_follows_the_compiled_service(site: &dyn Site, binaries: &Binaries) {
+    let mut at = Both::open(site, binaries, &pages(&[field("note", "string")]));
+    let ann = person(ANN);
+    at.make(&ann, "Pin", "pin", SHARED);
+    let by = |filter: Value| json!({"kind": "list", "type": "Pin", "filter": filter});
+    let by_note = by(json!({"page": {"note": {"isNull": true}}}));
+    let runtime = &mut at.runtime;
+    let locks = format!(
+        "UPDATE page SET title = 'Renamed' WHERE id = '{}'",
+        column(SHARED)
+    );
+    let count = |answer: Result<Value, Refusal>| {
+        answer.map(|page| page["items"].as_array().map(Vec::len).unwrap_or_default())
+    };
+
+    let next = deploy_plan(site, binaries, &pages(&[field("label", "string")]));
+    let url = site.url();
+    let deployed = std::thread::scope(|scope| {
+        let mut deploying = None;
+        site.transact(&mut |tx| {
+            writes(tx, &locks);
+            let before = within(runtime, tx, &ann, &by_note).response;
+            assert_eq!(count(before).expect("a note"), 1);
+            deploying = Some(scope.spawn(|| applied(binaries, &url, &next)));
+            await_deploy(tx);
+            for request in [&by_note, &by(titled("Renamed"))] {
+                let during = within(runtime, tx, &ann, request).response;
+                assert_eq!(count(during).expect("still there"), 1, "{request}");
+            }
+            let made = within(runtime, tx, &ann, &about("Pin", "more", &ann, SHARED));
+            made.response.expect("a pin");
+            true
+        });
+        deploying.expect("a deploy").join().expect("the runner")
+    });
+    deployed.unwrap_or_else(|refused| panic!("{refused}"));
+
+    let outside = refused(runtime, &ann, by_note.clone());
+    assert!(outside.message.contains("note"), "{outside:?}");
+    let mut another = at.another();
+    site.transact(&mut |tx| {
+        writes(tx, &locks);
+        // A server whose types are of the model before, and one that has
+        // read none yet.
+        for runtime in [&mut at.runtime, &mut another] {
+            let inside = within(runtime, tx, &ann, &by_note).response;
+            assert_eq!(inside.expect_err("no field"), outside);
+            let by_title = within(runtime, tx, &ann, &by(titled("Renamed"))).response;
+            assert_eq!(count(by_title).expect("the pins"), 2);
+        }
+        false
+    });
 }
 
 /// A publish over a record that points at a compiled type is made on a host

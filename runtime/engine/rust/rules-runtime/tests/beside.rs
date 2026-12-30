@@ -8,9 +8,11 @@ mod common;
 
 use std::path::PathBuf;
 
-use superschematic_rules_runtime::Runtime;
+use superschematic_rules_runtime::{HostTransaction, Runtime};
 
 use common::beside::Site;
+#[cfg(feature = "postgres")]
+use common::database::Database;
 use common::{binaries, skipped};
 
 /// A SQLite file.
@@ -60,85 +62,68 @@ impl Site for File {
         let rows = statement.query_map([], |row| row.get(0)).expect(query);
         rows.map(|row| row.expect(query)).collect()
     }
+
+    fn transact(&self, work: &mut dyn FnMut(HostTransaction<'_>) -> bool) {
+        let mut conn = self.connect();
+        let transaction = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("a transaction");
+        if work(HostTransaction::Sqlite(&transaction)) {
+            transaction.commit()
+        } else {
+            transaction.rollback()
+        }
+        .expect("the transaction's end");
+    }
 }
 
 #[cfg(feature = "postgres")]
-mod server {
-    use postgres::{Client, NoTls};
-    use superschematic_rules_runtime::Runtime;
-
-    use super::common::beside::Site;
-
-    /// A Postgres database of its own, dropped with it.
-    pub struct Database {
-        admin: String,
-        name: String,
-        url: String,
+impl Site for Database {
+    fn postgres(&self) -> bool {
+        true
     }
 
-    fn connect(url: &str) -> Client {
-        Client::connect(url, NoTls).expect("the test server")
+    fn open(&self) -> Runtime {
+        Runtime::postgres(&self.url).expect("the database opens")
     }
 
-    impl Database {
-        pub fn new(test: &str) -> Option<Database> {
-            let Ok(admin) = std::env::var("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL") else {
-                println!("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run {test} on Postgres");
-                return None;
+    fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    fn run(&self, statements: &str) -> Result<(), String> {
+        self.client().batch_execute(statements).map_err(|error| {
+            error
+                .as_db_error()
+                .map_or_else(|| error.to_string(), ToString::to_string)
+        })
+    }
+
+    fn read(&self, query: &str) -> Vec<String> {
+        let rows = self.client().query(query, &[]).expect(query);
+        rows.iter().map(|row| row.get(0)).collect()
+    }
+
+    fn transact(&self, work: &mut dyn FnMut(HostTransaction<'_>) -> bool) {
+        let workers = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the server's async runtime");
+        workers.block_on(async {
+            let (url, tls) = superschematic_engine_pg::tls_for(&self.url).expect("the TLS");
+            let (mut client, connection) = tokio_postgres::connect(&url, tls)
+                .await
+                .expect("the server's connection");
+            tokio::spawn(connection);
+            let transaction = client.transaction().await.expect("a transaction");
+            let ended = if work(HostTransaction::Postgres(&transaction)) {
+                transaction.commit().await
+            } else {
+                transaction.rollback().await
             };
-            let name = format!("rules_beside_{test}_{}", std::process::id());
-            let mut client = connect(&admin);
-            for statement in [
-                format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-                format!("CREATE DATABASE {name}"),
-            ] {
-                client.batch_execute(&statement).expect("a database");
-            }
-            let (base, query) = admin.split_once('?').unwrap_or((&admin, ""));
-            let at = base.rfind('/').expect("the URL names a database");
-            let url = format!("{}/{name}?{query}", &base[..at]);
-            Some(Database { admin, name, url })
-        }
-    }
-
-    impl Drop for Database {
-        fn drop(&mut self) {
-            if let Ok(mut client) = Client::connect(&self.admin, NoTls) {
-                let _ = client.batch_execute(&format!(
-                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                    self.name
-                ));
-            }
-        }
-    }
-
-    impl Site for Database {
-        fn postgres(&self) -> bool {
-            true
-        }
-
-        fn open(&self) -> Runtime {
-            Runtime::postgres(&self.url).expect("the database opens")
-        }
-
-        fn url(&self) -> String {
-            self.url.clone()
-        }
-
-        fn run(&self, statements: &str) -> Result<(), String> {
-            connect(&self.url)
-                .batch_execute(statements)
-                .map_err(|error| {
-                    error
-                        .as_db_error()
-                        .map_or_else(|| error.to_string(), ToString::to_string)
-                })
-        }
-
-        fn read(&self, query: &str) -> Vec<String> {
-            let rows = connect(&self.url).query(query, &[]).expect(query);
-            rows.iter().map(|row| row.get(0)).collect()
-        }
+            ended.expect("the transaction's end");
+        });
     }
 }
 
@@ -163,7 +148,9 @@ macro_rules! beside {
                 let Some(binaries) = super::binaries() else {
                     return super::skipped();
                 };
-                let Some(database) = super::server::Database::new(stringify!($scenario)) else {
+                // Postgres cuts a name at 63 bytes, the test's process with it.
+                let name: String = stringify!($scenario).chars().take(30).collect();
+                let Some(database) = super::Database::new(&name) else {
                     return;
                 };
                 super::common::beside::$scenario(&database, &binaries);
@@ -174,12 +161,17 @@ macro_rules! beside {
 
 beside!(
     rows_answer_as_their_page_says,
+    a_public_page_is_there_for_a_guest_and_a_link,
     a_deleted_page_leaves_what_each_relation_says,
     a_page_is_referenced_and_has_backlinks,
     a_search_finds_published_rows,
     no_request_is_of_a_compiled_type,
     a_deploy_goes_on_under_the_runtime,
     a_deploy_in_progress_stops_no_request,
+    a_deploy_that_takes_what_is_pointed_at_is_refused,
+    a_publish_is_refused_once_the_compiled_service_moved,
+    a_host_writes_a_page_and_its_record_together_or_neither,
+    a_host_transaction_follows_the_compiled_service,
     a_publish_is_made_where_the_documents_are,
     a_database_without_the_compiled_service,
 );
