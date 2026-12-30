@@ -245,6 +245,11 @@ fn unpassed(service: &str, borrowed: &Borrowed) -> Refusal {
 /// its type declares an audience.
 const AUDIENCE_COLUMN: &str = "effective_audience";
 
+/// The column that says whose a row is, in a `@tenantScoped` table. A
+/// caller of runtime mode names no tenant, so none of its rows are one's to
+/// read: the planner lets no type point at such a table.
+const TENANT_COLUMN: &str = "tenant_id";
+
 /// The column that says when a row was deleted, in a table that keeps its
 /// deleted rows.
 const DELETED_COLUMN: &str = "deleted_at";
@@ -268,7 +273,8 @@ const LINKS_ADD: &str = " = 'inherit' THEN ";
 pub(crate) struct Moved {
     /// The columns of each borrowed table that are gone, or of another type.
     columns: BTreeMap<String, BTreeSet<String>>,
-    /// The tables that hold a type's audience and did not.
+    /// The tables whose rows are some callers' now and were everyone's:
+    /// those that hold an audience, or a tenant, and did not.
     guarded: BTreeSet<String>,
     /// The tables whose audience resolves otherwise than their types
     /// declared, and whether a row may be public and be opened by a link
@@ -427,6 +433,9 @@ fn moved(
             moved.guarded.insert(name.clone());
         }
         let came = |column: &str| holds.contains_key(column) && !table.columns.contains_key(column);
+        if came(TENANT_COLUMN) {
+            moved.guarded.insert(name.clone());
+        }
         if !open && came(EVERYONE_COLUMN) {
             moved.levelled.insert(name.clone());
         }

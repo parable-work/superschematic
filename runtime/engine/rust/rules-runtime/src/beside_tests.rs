@@ -650,13 +650,19 @@ fn a_borrowed_row_is_held_to_its_audience_or_is_not_there() {
         let folders = json!({"page": {"folder": {"name": {"eq": "plans"}}}});
         both.deploys(&model(&first), "p1", "");
         assert_eq!(both.listed(&ann, folders.clone()).expect("listed").len(), 2);
-        let mut guarded = first.clone();
-        guarded
-            .get_mut("folder")
-            .expect("the folder")
-            .push(("effective_audience", "TEXT"));
-        both.deploys(&model(&guarded), "p4", "");
-        both.listed(&ann, folders).expect_err("no field of a page");
+        // Nor once its rows are tenants', whose no caller here is.
+        for (column, of) in [("effective_audience", "TEXT"), ("tenant_id", "UUID")] {
+            let mut guarded = first.clone();
+            guarded
+                .get_mut("folder")
+                .expect("the folder")
+                .push((column, of));
+            both.deploys(&model(&guarded), column, "");
+            both.listed(&ann, folders.clone())
+                .expect_err("no field of a page");
+            both.deploys(&model(&first), "p1", "");
+            assert_eq!(both.listed(&ann, folders.clone()).expect("listed").len(), 2);
+        }
 
         // The database needs the key: past that nothing is served.
         let mut unpinned = first;
