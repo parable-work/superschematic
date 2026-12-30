@@ -281,6 +281,19 @@ test('a doubled cell leaves with all it shows, and moves with it', () => {
   expect(repairs(one) + repairs(two)).toBe(0);
 });
 
+test('a row that comes from another table names the columns of its new one', () => {
+  const [one, two] = people(['one', 'two'], [grid(['a', 'b'], ['c', 'd']), p('between'), grid(['e', 'f'], ['g', 'h'])]) as [Person, Person];
+  const { schema } = one.binding;
+  const [first, , last] = one.state.doc.content.content;
+  const row = last!.child(3);
+  const joined = first!.copy(schema.node('table', null, [...first!.content.content.slice(0, 3), row]).content);
+  two.type('2', two.at('h', true));
+  one.view.dispatch(one.state.tr.replaceWith(0, one.state.doc.content.size, joined));
+  expect(settle([one, two])).toBe(`doc(${T}(tableColumn() tableColumn() tableRow(tableCell("a") tableCell("b")) tableRow(tableCell("g") tableCell("h2"))))`);
+  expect(tableOf(two).node.child(3).child(1).attrs['id']).toBe(row.child(1).attrs['id']);
+  expect(repairs(one) + repairs(two)).toBe(0);
+});
+
 test('a cell and a row copied, ids and all', () => {
   const [one] = people(['one'], [grid(['a', 'b'], ['c', 'd'])]) as [Person];
   become(one, (columns, rows) => [columns, rows, rows[0]!]);

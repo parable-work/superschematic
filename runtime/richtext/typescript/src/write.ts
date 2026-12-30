@@ -299,7 +299,10 @@ export class Writer {
     // A block that stays has first claim on what was in it, before a copy.
     for (const want of [...wants.filter(one => one.before), ...wants.filter(one => !one.before)]) {
       const content = this.ruleOf(want.node).content;
-      if (want.before === want.node && !this.whole) this.keep(want.node);
+      // A row from another table is as it was, but its cells name the columns
+      // of that one.
+      const elsewhere = content === 'row' && want.block !== undefined && want.block.parent !== parent;
+      if (want.before === want.node && !this.whole && !elsewhere) this.keep(want.node);
       else if (content === 'row') want.cells = this.claimCells(want.before, want.node);
       else if (content !== 'text' && content !== 'none') {
         const from = want.before && this.holdsBlocks(want.before) ? want.before : undefined;
