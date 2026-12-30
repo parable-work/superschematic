@@ -99,8 +99,9 @@ func TestMemoryStoreOnRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if !s.Available() || s.Name() != store+"@pr-12" {
-		t.Fatalf("Available = %v, Name = %s", s.Available(), s.Name())
+	waitUp(t, s)
+	if s.Name() != store+"@pr-12" {
+		t.Fatalf("Name = %s", s.Name())
 	}
 	opts, _ := redis.ParseURL(raw)
 	raw2 := redis.NewClient(opts)
@@ -233,6 +234,7 @@ func TestMemoryStoreSetsOnRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	waitUp(t, s)
 	opts, _ := redis.ParseURL(raw)
 	admin := redis.NewClient(opts)
 	defer admin.Close()
@@ -393,6 +395,7 @@ func TestMemoryStoreReconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	waitUp(t, s)
 	heard := make(chan string, 8)
 	sub, err := s.Subscribe(ctx, ref(t, "stock-changed", "p1"), func(_ context.Context, b []byte) { heard <- "p1" + string(b) })
 	if err != nil {
@@ -461,6 +464,7 @@ func TestMemoryStoreRecoversASilentSubscriber(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	waitUp(t, s)
 	opts, _ := redis.ParseURL(raw)
 	direct := redis.NewClient(opts)
 	defer direct.Close()
@@ -502,6 +506,7 @@ func TestMemoryStoreSubscribeDuringAnOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	waitUp(t, s)
 	opts, _ := redis.ParseURL(raw)
 	direct := redis.NewClient(opts)
 	defer direct.Close()
@@ -755,6 +760,15 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// waitUp waits until s is up. An open whose server does not answer within
+// the ping's second returns the store down, and its watch brings it up: on
+// a CI runner the first connections to the server can take that long, so a
+// test waits for the store before it calls on it.
+func waitUp(t *testing.T, s memorystore.Store) {
+	t.Helper()
+	waitFor(t, s.Available)
 }
 
 // checkNoSecret fails when a log line, or one of its fields, holds secret.
