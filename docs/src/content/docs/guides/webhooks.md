@@ -46,9 +46,10 @@ The build fills the last three classes. `raise` queues the event in the
 write's own transaction, so no handler sends anything
 ([Raise it at a change of its row](/superschematic/guides/notifications/#raise-it-at-a-change-of-its-row)).
 The notifier takes each event to the log, so the database declares
-[its tables](/superschematic/guides/notifications/#declare-the-notifiers-tables)
-too. The notifier needs a channel adapter in every environment, even when the
-app tells no person anything.
+[its four classes](/superschematic/guides/notifications/#declare-the-notifiers-tables)
+too. Without them the check refuses the `@event`, in every language. The
+notifier needs a channel adapter in every environment, even when the app tells
+no person anything.
 
 The database's config names the keys that seal the endpoints' secrets
 ([encrypted fields](/superschematic/guides/database-tables/#encrypted-fields)):
@@ -181,8 +182,12 @@ webhook-signature: v1,<signature>
 ```
 
 `data` is the event's view and nothing else of the row, with the value of any
-`Secret` or `Encrypted` field cleared. It is the row as it was when the event was
-taken to the log, and a delivery sent later, or sent again, holds the same.
+`Secret` or `Encrypted` field cleared.
+
+The row is read when the notifier takes the event to the log, a moment after
+the write. So two quick changes may both send the later state, and a row
+deleted in that moment sends nothing. From then on the data is fixed: a
+delivery tried later, or sent again, holds the same.
 
 An event's id is an opaque string. It is the same in the `webhook-id` header,
 in the body's `eventId` and in the delivery log, and the same each time the
@@ -214,6 +219,10 @@ A receiver built on a runtime calls its function:
 | TypeScript | `verifyStandardWebhook(secret, headers, body)` from `@superschematic/http-runtime/mcp` |
 | Go | `mcp.VerifyStandardWebhook(secret, headers, body, now, tolerance)` |
 | Rust | `verify_standard_webhook(secret, headers, body, now, tolerance)` in the runtime's `mcp` module |
+
+In all three, `headers` is a map whose names are in lower case. In Go and Rust,
+`now` is in Unix seconds, and a tolerance of 0 means five minutes. TypeScript
+takes the clock and five minutes when you give neither.
 
 `scripts/other-system.ts` of the example is a receiver that uses neither.
 
@@ -249,7 +258,11 @@ was disabled is not sent: it is dead, and its `lastError` says so.
 with its `state` (`waiting`, `sending`, `delivered` or `dead`), `attempts` and
 `lastError`. `state=dead` keeps the ones that need attention.
 `getWebhookDelivery` adds the body it sent. A delivered one stays for the
-queue's `retain`, a week unless set.
+queue's `retain`, a week unless set. `lastError` never holds the path or the
+query of the URL, since either may hold a token.
+
+An endpoint's `updatedAt` is when the endpoint itself last changed. Disabling
+it for its failures moves it, and a delivery or a test does not.
 
 `redeliverWebhookDelivery` sends one again, with the body and the id it had. A
 dead one is tried again at once. A delivered one is sent as a new delivery,
@@ -306,6 +319,15 @@ declare it. The notifier's queue has
 [a worker too](/superschematic/guides/notifications/#what-the-generated-server-wires),
 without which no event reaches the log.
 
+A generated server wires all of this. A server you write yourself gives the
+router the service:
+
+| | The service | Where it goes |
+| --- | --- | --- |
+| TypeScript | `webhookEndpointService(db, { fieldKeys })` of the API package | `RouterOptions.webhookEndpoints` |
+| Go | `MCPWebhookEndpoints` of the API package | `Config.WebhookEndpoints` |
+| Rust | `wired.webhook_endpoints()` of the API crate | `RouterOptions.webhook_endpoints` |
+
 The TypeScript worker does not run as a Cloudflare Worker, which cannot check
 the address it connects to, and the build refuses it there. Run it on
 `cloudflare.container-worker`. A container reaches Postgres through Hyperdrive
@@ -319,3 +341,8 @@ systems hear of on Postgres there.
 an index to the deliveries. The migration keeps every MCP client's
 subscription, which goes on as before. On Postgres it has no hazard. On SQLite
 the two indexes hold the write lock while they are built, as any index does.
+
+An endpoint belongs to a caller, so the API has to know who calls. In Go, an
+API that is neither public nor over a user model takes that from an
+`AuthMiddleware` in its implementation package. A new scaffold has one. If
+yours was written before you declared the set, add it.
