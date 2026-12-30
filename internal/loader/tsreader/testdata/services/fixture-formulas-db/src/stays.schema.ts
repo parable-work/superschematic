@@ -13,7 +13,8 @@ export abstract class StayGuest {
 // source both as it reads checkIn and as it answers. price and deposit are
 // whole numbers by their scalar and not by its name: deposit has no value
 // where its source gives a fraction. summary reads an object, a map and a
-// list of lists, which SQLite keeps as text.
+// list of lists, which SQLite keeps as text, and holds the backquotes of a
+// template, which end a Go server's raw string.
 export abstract class Stay implements Formulas<Stay, {
   fields: {
     checkOut: { from: ["checkIn", "nights"]; source: "({ checkIn, nights }) => checkIn + nights * 86400000" };
@@ -21,7 +22,7 @@ export abstract class Stay implements Formulas<Stay, {
     deposit: { from: ["price"]; source: "({ price }) => price / 4" };
     summary: {
       from: ["guest", "beds", "extras"];
-      source: "({ guest, beds, extras }) => [guest.name, ...guest.tags, beds.flat().length, ...Object.keys(extras)].join()";
+      source: "({ guest, beds, extras }) => [guest.name, ...guest.tags, `${beds.flat().length}`, ...Object.keys(extras)].join()";
     };
   };
   permission: "stays.compute";

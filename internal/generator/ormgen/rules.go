@@ -810,9 +810,6 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 	if err != nil {
 		return nil, fmt.Errorf("ormgen: the behaviors' layout: %w", err)
 	}
-	if strings.Contains(string(encoded), "`") {
-		return nil, fmt.Errorf("ormgen: the behaviors' layout holds a backquote, which rules.go's raw string cannot: %s", encoded)
-	}
 	creates := false
 	for _, repo := range repositories {
 		creates = creates || len(repo.CreateBehaviors) > 0
