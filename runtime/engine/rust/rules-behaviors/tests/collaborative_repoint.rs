@@ -131,7 +131,8 @@ impl Page {
             changes
                 .signals
                 .iter()
-                .filter_map(|signal| (signal.name == "draftUpdate").then(|| signal.data.clone())),
+                .filter(|signal| signal.name == "draftUpdate")
+                .map(|signal| signal.data.clone()),
         );
         changes
     }
