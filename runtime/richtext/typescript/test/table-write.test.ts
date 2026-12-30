@@ -459,3 +459,42 @@ test('columns side by side, written and merged as a list is', () => {
   expect(settle([one, two])).toBe('doc(columns(column{"width":30}(paragraph("a1")) column(paragraph("b")) column(paragraph("c"))) paragraph("z"))');
   expect(repairs(one) + repairs(two)).toBe(0);
 });
+
+/** Puts a page in the place of the one there is, as an application does that has it without ids. */
+function replace(person: Person, change: (page: Json) => void): number {
+  const page = JSON.parse(JSON.stringify(person.binding.toJSON(), (key, value: unknown) => (key === 'id' ? undefined : value))) as Json;
+  change(page);
+  const { doc } = person.state;
+  const before = person.doc.opCount();
+  person.view.dispatch(person.state.tr.replaceWith(0, doc.content.size, person.binding.schema.nodeFromJSON(page).content));
+  check(person, 'replaced');
+  return person.doc.opCount() - before;
+}
+
+test('a page put in without its ids takes the ones there were, while others type', () => {
+  const rows = [['a', 'b', 'c'], ['d', '', 'f'], ['g', 'h', 'i'], ['', 'k', 'l']];
+  const [one, two] = people(['one', 'two'], [p('top'), grid(...rows), block('blockquote', p('x'), p('y')), p('end')]) as [Person, Person];
+  const parts = (page: Json): Json[] => page.content![1]!.content as Json[];
+  expect(replace(one, () => {})).toBe(0);
+  // A row and a quote's paragraph go, and a cell and a paragraph change.
+  const ops = replace(one, page => {
+    parts(page).splice(4, 1);
+    parts(page)[3] = block('tableRow', block('tableCell', 'a'), block('tableCell', 'B'), block('tableCell', 'c'));
+    (page.content![2]!.content as Json[]).splice(0, 1);
+    (page.content as Json[])[3] = p('END');
+  });
+  // Five blocks marked and the three letters in them, and two words written anew.
+  expect(ops).toBe(5 + 3 + 2 * 1 + 2 * 3);
+  two.type('!', two.at('k', true));
+  two.type('?', two.at('y', true));
+  expect(settle([one, two])).toContain('tableRow(tableCell("a") tableCell("B") tableCell("c")) tableRow(tableCell("g") tableCell("h") tableCell("i")) tableRow(tableCell() tableCell("k!") tableCell("l"))) blockquote(paragraph("y?")) paragraph("END")');
+  // A column in the middle.
+  const wider = replace(one, page => {
+    parts(page).splice(1, 0, block('tableColumn'));
+    for (const row of parts(page).slice(4)) (row.content as Json[]).splice(1, 0, block('tableCell'));
+  });
+  // A node, its type, its text, and for a cell its column.
+  expect(wider).toBe(3 + 3 * 4);
+  two.type('?', two.at('k!', true));
+  expect(settle([one, two])).toContain('tableRow(tableCell() tableCell() tableCell("k!?") tableCell("l")))');
+});

@@ -57,6 +57,13 @@ interface Want {
   cells: (TreeBlock | undefined)[] | undefined;
 }
 
+/** A block of the old document that no block of the new one has, by its place in its list. */
+interface Free {
+  readonly index: number;
+  readonly block: TreeBlock;
+  readonly node: ProseNode;
+}
+
 /** The part of a list of blocks being set right, between two that stay. */
 interface Level {
   readonly wants: Want[];
@@ -301,7 +308,7 @@ export class Writer {
       else if (!entered) this.keep(child);
       at += child.nodeSize;
     });
-    if (before) this.adopt(before, head, before.childCount - tail, wants);
+    if (old) this.adopt(old, node, head, old.childCount - tail, wants);
     for (const want of wants) want.before = want.block && this.was.get(want.block.id);
     // A block that stays has first claim on what was in it, before a copy.
     for (const want of [...wants.filter(one => one.before), ...wants.filter(one => !one.before)]) {
@@ -347,56 +354,85 @@ export class Writer {
    * Gives a block with no id the place of one that went: first of one with
    * equal content, then in order by kind between the blocks that match. A
    * command that makes a paragraph a heading may drop the id, and it is
-   * still the same block.
+   * still the same block. A column has the content of its first cell, and a
+   * row that of the cells whose columns were there before.
    */
-  private adopt(before: Fragment, from: number, to: number, wants: Want[]): void {
+  private adopt(old: ProseNode, node: ProseNode, head: number, to: number, wants: readonly Want[]): void {
+    const before = old.content;
     for (let i = 0; i + 1 < wants.length; i++) {
       // Enter at the start of a line leaves the line's id on the empty half.
       const [first, second] = [wants[i]!, wants[i + 1]!];
-      const old = first.block && this.was.get(first.block.id);
-      if (!old || second.block || !isBlank(first.node) || isBlank(old)) continue;
-      if (this.kindOf(second.node) !== this.kindOf(old) || !second.node.content.eq(old.content)) continue;
+      const was = first.block && this.was.get(first.block.id);
+      if (!was || second.block || !isBlank(first.node) || isBlank(was)) continue;
+      if (this.kindOf(second.node) !== this.kindOf(was) || !second.node.content.eq(was.content)) continue;
       second.block = first.block;
       first.block = undefined;
     }
     if (!wants.some(want => want.block === undefined)) return;
-    const free: { readonly index: number; readonly block: TreeBlock; readonly node: ProseNode }[] = [];
+    const free: Free[] = [];
     const place = new Map<TreeID, number>();
-    for (let i = from; i < to; i++) {
+    for (let i = head; i < to; i++) {
       const block = this.tree.get(this.idOf(before.child(i)));
       if (block === undefined) continue;
       if (!place.has(block.id)) place.set(block.id, i);
       if (!this.claimed.has(block.id) && !this.now.has(block.id)) free.push({ index: i, block, node: before.child(i) });
     }
     if (free.length === 0) return;
+    if (old.type.name !== 'table' || node.type.name !== 'table') return this.fill(wants, free, place, plain);
+
+    const [was, now] = [partsOf(old), partsOf(node)];
+    const columns = new Map([...was.columns.map((column, i) => [column, was.rows[0]?.child(i)] as const), ...now.columns.map((column, i) => [column, now.rows[0]?.child(i)] as const)]);
+    const isRow = (one: { readonly node: ProseNode }): boolean => one.node.type.name === 'tableRow';
+    this.fill(wants.filter(want => !isRow(want)), free.filter(one => !isRow(one)), place, column => plain(columns.get(column) ?? column));
+    const at = new Map(was.columns.map((column, i) => [this.idOf(column), i]));
+    const blocks = this.blocksOf(node, wants, head);
+    const pairs = now.columns.flatMap((_, i) => {
+      const from = at.get(blocks[i]?.id);
+      return from === undefined ? [] : [[from, i] as const];
+    });
+    const there = new Set(was.rows);
+    this.fill(wants.filter(isRow), free.filter(isRow), place, row => pairs.map(([from, i]) => plain(row.child(there.has(row) ? from : i))).join());
+  }
+
+  /** Gives each run of wanted blocks that have none those that went between the blocks on its two sides. */
+  private fill(wants: readonly Want[], free: readonly Free[], place: ReadonlyMap<TreeID, number>, says: (node: ProseNode) => string): void {
+    const placeOf = (want: Want | undefined, none: number): number => (want ? (place.get(want.block!.id) ?? none) : none);
     let start = 0;
     while (start < wants.length) {
       let end = start;
       while (end < wants.length && wants[end]!.block === undefined) end++;
-      const low = start > 0 ? (place.get(wants[start - 1]!.block!.id) ?? -1) : -1;
-      const high = end < wants.length ? (place.get(wants[end]!.block!.id) ?? Infinity) : Infinity;
       const gap = wants.slice(start, end);
-      const here = free.filter(one => one.index > low && one.index < high && !this.claimed.has(one.block.id));
-      const take = (want: Want, one: (typeof free)[number]): void => {
+      const [low, high] = [placeOf(wants[start - 1], -1), placeOf(wants[end], Infinity)];
+      start = end + 1;
+      const here = gap.length === 0 ? [] : free.filter(one => one.index > low && one.index < high && !this.claimed.has(one.block.id));
+      if (here.length === 0) continue;
+      const take = (want: Want, one: Free): void => {
         want.block = one.block;
         this.claimed.add(one.block.id);
-        here.splice(here.indexOf(one), 1);
       };
-      if (gap.length * here.length <= 10_000) {
-        for (const want of gap) {
-          const equal = here.find(one => one.node.type === want.node.type && one.node.content.eq(want.node.content));
-          if (equal) take(want, equal);
-        }
-      }
-      let next = 0;
-      for (const want of gap) {
-        if (want.block !== undefined) continue;
-        const found = here.findIndex((one, i) => i >= next && this.kindOf(one.node) === this.kindOf(want.node));
-        if (found < 0) continue;
-        take(want, here[found]!);
-        next = found;
-      }
-      start = end + 1;
+      const equal = groupBy(here, one => says(one.node));
+      const matched: { readonly at: number; readonly index: number }[] = [];
+      gap.forEach((want, at) => {
+        const one = equal.get(says(want.node))?.shift();
+        if (one === undefined) return;
+        take(want, one);
+        // An empty block says nothing of the ones beside it.
+        if (!isBlank(want.node)) matched.push({ at, index: one.index });
+      });
+      const rising = longestIncreasing(matched.map(one => one.index));
+      const fixed = matched.filter((_, i) => rising.has(i));
+      const kinds = groupBy(here, one => this.kindOf(one.node));
+      let after = low;
+      gap.forEach((want, at) => {
+        if (fixed[0]?.at === at) after = fixed.shift()!.index;
+        if (want.block !== undefined) return;
+        const same = kinds.get(this.kindOf(want.node)) ?? [];
+        while (same.length > 0 && (same[0]!.index <= after || this.claimed.has(same[0]!.block.id))) same.shift();
+        const one = same[0];
+        if (one === undefined || one.index >= (fixed[0]?.index ?? high)) return;
+        take(want, one);
+        after = one.index;
+      });
     }
   }
 
@@ -795,6 +831,19 @@ function listIds(level: Level, out: { pos: number; id: TreeID }[]): void {
     if (want.node.attrs['id'] !== want.block!.id) out.push({ pos: want.pos, id: want.block!.id });
     if (want.level) listIds(want.level, out);
   }
+}
+
+/** What is in a block, without the ids. */
+const plain = (node: ProseNode): string => JSON.stringify([node.type.name, node.content.toJSON()], (key, value: unknown) => (key === 'id' ? undefined : value));
+
+function groupBy<T>(list: readonly T[], key: (one: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const one of list) {
+    const group = out.get(key(one));
+    if (group) group.push(one);
+    else out.set(key(one), [one]);
+  }
+  return out;
 }
 
 /** How many children two lists share, as the same objects, at each end. */
