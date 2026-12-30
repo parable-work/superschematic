@@ -41,7 +41,7 @@ func (testPostgres) Register(r *registry.Registry) error {
 	connect := func(registry.ConnectorContext) (registry.Connected, error) {
 		return registry.Connected{Value: ir.DatabaseConnection{URL: testPostgresURL}}, nil
 	}
-	for _, from := range []string{kubernetes.Deployment, kubernetes.CronJob, kubernetes.Worker, kubernetes.Deriver} {
+	for _, from := range []string{kubernetes.Deployment, kubernetes.App, kubernetes.CronJob, kubernetes.Worker, kubernetes.Deriver} {
 		if err := r.RegisterConnector(registry.ConnectorSpec{
 			Name: "k8stest." + strings.TrimPrefix(from, "kubernetes.") + "-postgres", Extension: "k8stest",
 			Edge: ir.EdgeSQL, From: from, To: testPostgresPlatform, Connect: connect,
@@ -369,6 +369,45 @@ func TestBackgroundCallsServers(t *testing.T) {
 		if want := `"subject":"system:serviceaccount:background-staging:` + from + `"`; !strings.Contains(callers, want) {
 			t.Errorf("catalog-api's callers field lacks %s: %s", from, callers)
 		}
+	}
+}
+
+// TestCallsToAnotherStackCarryNoCredential: the target gives a pod no
+// identity another stack could admit by name, so an audience on a `uses`
+// entry is refused for each kind of workload that calls its API, and an
+// entry with none resolves.
+func TestCallsToAnotherStackCarryNoCredential(t *testing.T) {
+	services := backgroundServices()
+	services[2].Apps = []ir.App{{Name: "Backoffice"}}
+	uses := func(audience string) stack.Input {
+		s := background()
+		s.Deploy = []ir.ServiceRef{ordersAPI}
+		s.Environments[0].Uses = map[string]*ir.StackUse{"catalog": {
+			URL: "https://catalog.acme.example", Audience: audience, Services: []ir.ServiceRef{catalogAPI},
+		}}
+		return stack.Input{Stack: s, Services: services, Environment: "Staging"}
+	}
+	_, err := stack.Resolve(assembleBackground(t), uses("catalog-prod"))
+	if err == nil {
+		t.Fatal("the audience resolves, want it refused")
+	}
+	for caller, platform := range map[string]string{
+		"server orders-api":         kubernetes.Deployment,
+		"job " + shipOrdersJob:      kubernetes.CronJob,
+		"worker " + fulfilWorker:    kubernetes.Worker,
+		"deriver " + triageDeriver:  kubernetes.Deriver,
+		"app orders-api-backoffice": kubernetes.App,
+	} {
+		if want := "for the calls " + caller + " makes to catalog-api, but platform " + platform + " makes no service credential"; !strings.Contains(err.Error(), want) {
+			t.Errorf("Resolve = %v\nwant an error containing %q", err, want)
+		}
+	}
+	env, err := stack.Resolve(assembleBackground(t), uses(""))
+	if err != nil {
+		t.Fatalf("Resolve with no audience: %v", err)
+	}
+	if got, want := jsonOf(t, binding(t, env, ordersAPI.Name, "CATALOG_API_SERVICE").Value), `{"url":"https://catalog.acme.example"}`; got != want {
+		t.Errorf("CATALOG_API_SERVICE = %s, want %s", got, want)
 	}
 }
 

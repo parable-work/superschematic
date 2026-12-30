@@ -506,7 +506,7 @@ forwards its own caller's `Authorization` per call; see
 The Go entrypoint a stack's build writes builds a client per `calls` edge
 that does both, with the credential source the edge names.
 Each runtime has a credential source per platform: a Google ID token from
-Cloud Run's metadata server, a Kubernetes projected token file, and a
+Cloud Run's or GKE's metadata server, a Kubernetes projected token file, and a
 token signed with an edge's Ed25519 key (Go `serviceauth.GoogleIDToken`,
 `TokenFile` and `SignedToken`; TypeScript `googleIdTokenSource`,
 `tokenFileSource` and `signedTokenSource`; Rust `GoogleIdTokenSource`,

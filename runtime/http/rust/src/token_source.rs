@@ -89,11 +89,14 @@ where
     Arc::new(move |fresh| token(Arc::clone(&state), fresh))
 }
 
-/// A Google ID token whose audience is the callee's URL, from the metadata
-/// server of the Cloud Run service (or GCE instance) the caller runs on:
-/// `GET http://<host>/computeMetadata/v1/instance/service-accounts/default/identity?audience=<audience>`
+/// A Google ID token whose audience is the callee's, from the metadata
+/// server of the Cloud Run service, GKE pod or GCE instance the caller runs
+/// on:
+/// `GET http://<host>/computeMetadata/v1/instance/service-accounts/default/identity?audience=<audience>&format=full`
 /// with `Metadata-Flavor: Google`, the host from `GCE_METADATA_HOST` when it
-/// is set. The token is kept until 5 minutes before its `exp`.
+/// is set. The full format, which Google's client libraries ask for too, is
+/// the one Google documents with the `email` claim, which a callee knows the
+/// caller by. The token is kept until 5 minutes before its `exp`.
 ///
 /// The request goes through an [`HttpGetter`]: the `http-client` feature's
 /// `HttpFetcher` by default with that feature on; without it, pass one with
@@ -136,7 +139,7 @@ impl GoogleIdTokenSource {
 
     pub fn build(self) -> TokenSource {
         let url = format!(
-            "http://{}/computeMetadata/v1/instance/service-accounts/default/identity?audience={}",
+            "http://{}/computeMetadata/v1/instance/service-accounts/default/identity?audience={}&format=full",
             self.host,
             query_escape(&self.audience)
         );
@@ -608,7 +611,7 @@ mod tests {
         assert_eq!(
             requests.lock().unwrap()[0],
             (
-                "http://169.254.169.254:8080/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fshop-api-abc.a.run.app%2Fx%20y".to_string(),
+                "http://169.254.169.254:8080/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fshop-api-abc.a.run.app%2Fx%20y&format=full".to_string(),
                 vec![("Metadata-Flavor".to_string(), "Google".to_string())]
             )
         );

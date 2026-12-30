@@ -3,6 +3,7 @@ package serviceauth_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,7 +21,8 @@ import (
 )
 
 // metadataServer is a stand-in for the GCE metadata server that issues
-// unsigned ID tokens expiring an hour after the clock, and counts them.
+// unsigned ID tokens expiring an hour after the clock, and counts them. A
+// token names its account's email in the full format alone.
 type metadataServer struct {
 	clock     *fakeClock
 	issued    atomic.Int32
@@ -40,7 +42,11 @@ func (m *metadataServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	audience := r.URL.Query().Get("audience")
 	m.audiences.Store(audience, true)
 	n := m.issued.Add(1)
-	claims := fmt.Sprintf(`{"aud":%q,"exp":%d,"n":%d}`, audience, m.clock.now().Unix()+3600, n)
+	email := ""
+	if r.URL.Query().Get("format") == "full" {
+		email = `"email":"shop-orders@acme.iam.gserviceaccount.com",`
+	}
+	claims := fmt.Sprintf(`{%s"aud":%q,"exp":%d,"n":%d}`, email, audience, m.clock.now().Unix()+3600, n)
 	_, _ = fmt.Fprintf(w, "%s.%s.sig\n", b64([]byte(`{"alg":"RS256"}`)), b64([]byte(claims)))
 }
 
@@ -67,6 +73,9 @@ func TestGoogleIDToken(t *testing.T) {
 	}
 	if _, ok := meta.audiences.Load(audience); !ok {
 		t.Fatal("the audience must reach the metadata server whole, query-escaped")
+	}
+	if payload, err := base64.RawURLEncoding.DecodeString(strings.Split(first, ".")[1]); err != nil || !strings.Contains(string(payload), `"email":`) {
+		t.Fatalf("the token must hold the email claim callees read, which the full format has: %s, %v", payload, err)
 	}
 
 	// Cached until five minutes before exp.

@@ -45,9 +45,11 @@ const (
 	maxTokenBytes = 64 << 10
 )
 
-// GoogleIDToken is the Cloud Run caller's source: a Google ID token for
-// audience, the callee's URL, from the metadata server
-// (GCE_METADATA_HOST when set, else metadata.google.internal). The token is
+// GoogleIDToken is the source of a caller on Cloud Run or GKE: a Google ID
+// token for audience, the callee's, from the metadata server
+// (GCE_METADATA_HOST when set, else metadata.google.internal). It asks for
+// the full format, as Google's client libraries do: the one Google documents
+// with the email claim, which a callee knows the caller by. The token is
 // cached until 5 minutes before its exp. It reads WithClock and
 // WithHTTPClient.
 func GoogleIDToken(audience string, opts ...Option) TokenSource {
@@ -67,7 +69,7 @@ func GoogleIDToken(audience string, opts ...Option) TokenSource {
 		if host == "" {
 			host = metadataHost
 		}
-		endpoint := "http://" + host + "/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + url.QueryEscape(audience)
+		endpoint := "http://" + host + "/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + url.QueryEscape(audience) + "&format=full"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return "", fmt.Errorf("serviceauth: google id token: %w", err)

@@ -4672,7 +4672,7 @@ the callee's callers field (below).
 
 | Platform | The caller sends | Lifetime | The callee checks |
 | --- | --- | --- | --- |
-| Cloud Run | a Google ID token, from the metadata server, whose audience is the callee's custom audience: its full resource name, `//run.googleapis.com/projects/<project>/locations/<region>/services/<service>`, which the callee's service lists | 1 hour; fetched again 5 minutes before it expires | RS256 against Google's keys; `iss` `https://accounts.google.com` or `accounts.google.com`; `aud`; `exp`; the caller's service account by its email in `email` |
+| Cloud Run | a Google ID token, from the metadata server in its full format, whose audience is the callee's custom audience: its full resource name, `//run.googleapis.com/projects/<project>/locations/<region>/services/<service>`, which the callee's service lists | 1 hour; fetched again 5 minutes before it expires | RS256 against Google's keys; `iss` `https://accounts.google.com` or `accounts.google.com`; `aud`; `exp`; the caller's service account by its email in `email` |
 | Kubernetes | a projected service account token whose audience is the callee, read from the file the kubelet keeps current | 10 minutes, the shortest Kubernetes allows; the kubelet replaces it at 80% of that, and the caller reads the file again each minute | the signature against the issuer's keys; `iss`; `aud`; `exp`; the caller's service account in `sub` |
 | local, and the generic connector (section 6.2) | a token the caller signs with the edge's Ed25519 key | 5 minutes | the signature against the edge's public keys; `iss`; `aud`; `exp` |
 
@@ -4750,10 +4750,24 @@ edge hands to both sides, needs both sides in one graph. So:
   `X-Serverless-Authorization` as well as `Service-Authorization`: whether
   the callee's invoker check is on is the other stack's to know, and the
   check admits the same token, whose audience is the callee's custom one.
-- **Every other platform** gives none, and resolution refuses the
-  `audience` (`unrealizable`), naming the caller and its platform. It also
-  refuses an `audience` on an entry only sites call: a browser sends no
-  service credential.
+- **gke** gives every workload the same credential, from the GKE metadata
+  server. The subject is the Google service account the workload's
+  Kubernetes one is bound to through Workload Identity, whose
+  `roles/iam.workloadIdentityUser` holds the permission an ID token needs
+  (`iam.serviceAccounts.getOpenIdToken`). It is an account of the
+  workload's own, whose id is `<stack>-<workload>` cut to 24 characters,
+  or the one its `existingGsaEmail` adopts, and workloads that adopt one
+  account are one caller to the callee. The target's NetworkPolicies
+  govern ingress alone, so the pod reaches the metadata server and the
+  callee, until its settings list `egressRules`. Those must then admit
+  DNS, the callee, and the metadata server: 169.254.169.252/32 on port
+  988, and 169.254.169.254/32 on port 80 on a cluster with Dataplane V2.
+  That server takes a few seconds to answer a new pod, and a call before
+  then fails; the next one asks for the token again.
+- **Every other platform**, the plain kubernetes target's among them,
+  gives none, and resolution refuses the `audience` (`unrealizable`),
+  naming the caller and its platform. It also refuses an `audience` on an
+  entry only sites call: a browser sends no service credential.
 - **An entry with no `audience`** sends no service credential, and a plan
   says so for each call (`externalCalls`). Nothing derives one from the
   other stack's name. Its audience is its platform's to give, which the
@@ -4801,7 +4815,11 @@ audience, and a caller asks the metadata server for a token for it. The
 service's `run.app` URL is an output of the service, which its own
 callers field cannot reference without the service depending on itself;
 the resource name is composed from names, so the caller's credential and
-the callee's field both hold it.
+the callee's field both hold it. The caller asks for `format=full`, as
+Google's client libraries do: the callee knows it by the `email` claim,
+and that is the format Google documents with one. On a VM and on GKE the
+full format also names the project, the zone and the instance the caller
+runs on, which the callee then sees.
 
 The Kubernetes platform reads the issuer's keys from the API server's
 `/openid/v1/jwks`, which default RBAC lets any service account read, with
