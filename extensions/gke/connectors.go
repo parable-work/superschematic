@@ -203,7 +203,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		Callers: []ir.ServiceAuthCaller{{
 			Deployable: from.Name,
 			Serves:     serves,
-			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", from.ResourceName),
+			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", ksaNameOf(from)),
 		}},
 	}
 	if v.jwksURL == kubernetes.DefaultJWKSURL {
