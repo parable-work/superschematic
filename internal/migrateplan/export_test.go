@@ -138,6 +138,6 @@ func TestBesideExportIsRefused(t *testing.T) {
 	assert.EqualError(t, export(bpRecord("", bpRelation("page", "Page", ""), bpRelation("draft", "Page", ""), bpRelation("file", "PageFile", ""))),
 		"types of records-db point at types of pages-db, the compiled service in this database: Record.draft, Record.page at Page (page); Record.file at PageFile (page_file). A build resolves a relation within one service, so records-db cannot be a service of its own: publish the types without these members and export again, or write the types into the schemas of pages-db")
 	assert.EqualError(t, export(bpSearchable(t, bpRecord("", bpField("label", "string")), "Record", "label", "RecordIndexing")),
-		"the search index of records-db is the table published_search_index, since a compiled service in this database has the table search_index, where a build would put it: publish the types without @searchable and export again")
+		"the search index of records-db is the table published_search_index, which it was given beside a compiled service with a search index of its own, and a build would read it from search_index: publish the types without @searchable and export again")
 	assert.NoError(t, export(bpRecord("")))
 }

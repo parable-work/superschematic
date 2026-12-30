@@ -128,7 +128,7 @@ func checkStandsAlone(recorded *Recorded) error {
 			recorded.Service, b.Service, strings.Join(points, "; "), recorded.Service, b.Service)
 	}
 	if slices.ContainsFunc(recorded.Model.Tables, publishedSearchIndex) {
-		return fmt.Errorf("the search index of %s is the table %s, since a compiled service in this database has the table %s, where a build would put it: publish the types without @searchable and export again",
+		return fmt.Errorf("the search index of %s is the table %s, which it was given beside a compiled service with a search index of its own, and a build would read it from %s: publish the types without @searchable and export again",
 			recorded.Service, ir.PublishedSearchIndexTable, ir.SearchIndexTable)
 	}
 	return nil
