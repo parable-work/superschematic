@@ -363,6 +363,22 @@ fn an_edit_of_a_table_touches_what_it_changes() {
 }
 
 #[test]
+fn a_cell_with_the_id_of_the_paragraph_below_takes_nothing_from_it() {
+    let spec = spec();
+    let doc = draft(1);
+    let below = Block::new("paragraph", cell("below").body);
+    let blocks = vec![table(&[&["a", "b"]]), below];
+    write(&doc, &Doc { blocks }, &spec);
+    let mut page = read(&doc, &spec);
+    let id = page.blocks[1].id.clone();
+    held(&mut held(&mut page.blocks[0])[2])[0].id = id.clone();
+    write(&doc, &page, &spec);
+    let after = read(&doc, &spec);
+    assert_eq!(all_words(&after), all_words(&page));
+    assert_eq!(after.blocks[1].id, id);
+}
+
+#[test]
 fn a_cell_nobody_made_is_made_when_somebody_types_in_it() {
     let spec = spec();
     let (ann, page) = one_table(&[&["a"], &["b"]], &spec);

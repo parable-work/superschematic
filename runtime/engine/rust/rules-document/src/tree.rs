@@ -850,16 +850,22 @@ impl Writer<'_> {
         have: Option<&[Block]>,
         want: &[Block],
     ) -> LoroResult<()> {
+        // Each has its id before what is in the others may take it.
+        let ids: Vec<Option<TreeID>> = want.iter().map(|block| self.named(block)).collect();
         let stays = have.is_some_and(|have| {
             have.len() == want.len()
-                && have.iter().zip(want).all(|(have, want)| match &have.id {
-                    Some(_) => have.id == want.id,
-                    None => have == want,
-                })
+                && have
+                    .iter()
+                    .zip(want)
+                    .zip(&ids)
+                    .all(|((have, want), id)| match &have.id {
+                        Some(_) => have.id == want.id && id.is_some(),
+                        None => have == want,
+                    })
         }) && want.iter().all(|block| self.stands(block, parent));
         if stays {
-            for block in want {
-                match self.named(block) {
+            for (block, id) in want.iter().zip(ids) {
+                match id {
                     Some(id) => self.block(id, block, false)?,
                     None => block.walk(&mut |inner| {
                         let id = inner.id.as_deref().and_then(tree_id);
@@ -870,7 +876,6 @@ impl Writer<'_> {
             }
             return Ok(());
         }
-        let ids: Vec<Option<TreeID>> = want.iter().map(|block| self.named(block)).collect();
         let ids = self.lay_out(parent, want, &ids)?;
         for (id, block) in ids.into_iter().zip(want) {
             self.block(id, block, true)?;
