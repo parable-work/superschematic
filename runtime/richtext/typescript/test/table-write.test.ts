@@ -305,6 +305,22 @@ test('a cell and a row copied, ids and all', () => {
   expect(plain(one.state.doc).split('\n')).toEqual(['a', 'b', 'c', 'd', 'a', 'b', 'a', 'b', 'c', 'd', 'a', 'b']);
 });
 
+test('a paragraph and a cell take the place of each other, ids and all', () => {
+  const [one] = people(['one'], [grid(['a', 'b'], ['c', '']), p('d')]) as [Person];
+  const { schema } = one.binding;
+  const [table, para] = one.state.doc.content.content as [ProseNode, ProseNode];
+  const make = makes(one);
+  const [a, b] = table.child(2).content.content as [ProseNode, ProseNode];
+  const next = [make.with(table.child(2), () => [schema.node('tableCell', para.attrs, para.content), b]), make.with(table.child(3), ([c]) => [c!, make.cell()])];
+  const { tr } = one.state;
+  one.view.dispatch(tr.replaceWith(0, tr.doc.content.size, [table.copy(schema.node('table', null, [table.child(0), table.child(1), ...next]).content), schema.node('paragraph', a.attrs, a.content)]));
+  check(one, 'swapped');
+  expect(outline(one.state.doc)).toBe(`doc(${T}(tableColumn() tableColumn() tableRow(tableCell("d") tableCell("b")) tableRow(tableCell("c") tableCell())) paragraph("a"))`);
+  expect(one.state.doc.child(0).child(2).child(0).attrs['id']).toBe(para.attrs['id']);
+  expect(one.state.doc.child(1).attrs['id']).toBe(a.attrs['id']);
+  expect(repairs(one)).toBe(0);
+});
+
 test('an edit on both sides of a block that is drawn from two places writes no block twice', () => {
   // A block two people nested in a paragraph shows after it. A list it is in
   // is laid out anew, and what stays in the callout beside it stays as it is.

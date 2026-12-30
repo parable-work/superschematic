@@ -485,9 +485,12 @@ export class Writer {
       this.tree.move(block, row, row.children.length);
     }
     this.name(block, column);
+    // A paragraph can become a cell, with the id it had.
+    const other = block.type !== node.type.name;
+    if (other) this.writeMarkup(block, node);
     if (before === undefined) this.comeBack(block);
     // Of a text two people wrote at one place, this block has only a part.
-    if (before === undefined || doubles.length > 0 || !before.content.eq(node.content)) this.writeCell(block, node, pos);
+    if (before === undefined || other || doubles.length > 0 || !before.content.eq(node.content)) this.writeCell(block, node, pos);
     for (const double of doubles) this.empty(double);
     return block;
   }
