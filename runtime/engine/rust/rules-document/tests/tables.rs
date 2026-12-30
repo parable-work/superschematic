@@ -433,6 +433,55 @@ fn a_cell_nobody_made_is_made_when_somebody_types_in_it() {
 }
 
 #[test]
+fn a_column_past_the_last_a_table_shows_does_not_take_the_place_of_one_that_goes() {
+    let spec = spec();
+    let (ann, page) = one_table(&[&["a"; 62]], &spec);
+    let bob = draft(2);
+    let all = ann.export(ExportMode::Snapshot).expect("a snapshot");
+    bob.import(&all).expect("it loads");
+    // Two people fill the table at once, and it has four columns too many.
+    for (doc, words) in [(&ann, "ann"), (&bob, "bob")] {
+        let mut page = page.clone();
+        let parts = held(&mut page.blocks[0]);
+        for _ in 0..2 {
+            parts.insert(62, column());
+        }
+        held(&mut parts[64]).extend([cell(words), cell(words)]);
+        write(doc, &page, &spec);
+    }
+    let news = bob.export(ExportMode::all_updates()).expect("updates");
+    ann.import(&news).expect("it loads");
+    let mut page = read(&ann, &spec);
+    assert_eq!((wide(&page.blocks[0]), page.blocks.len()), (64, 3));
+
+    let parts = held(&mut page.blocks[0]);
+    parts.remove(0);
+    held(&mut parts[63]).remove(0);
+    write(&ann, &page, &spec);
+    let after = read(&ann, &spec);
+    assert!(after.same(&page, &spec), "{}", outline(&after));
+    // What was typed in the two too many stays below the table.
+    assert_eq!((wide(&after.blocks[0]), after.blocks.len()), (63, 3));
+
+    // A table that shows nothing, for it has no row, hides them all.
+    let tree = ann.get_tree("body");
+    let id = node(&after.blocks[0]);
+    for _ in 0..70 {
+        let column = tree.create(TreeParentId::Node(id)).expect("a node");
+        let data = tree.get_meta(column).expect("its data");
+        data.insert("type", "tableColumn").expect("set");
+    }
+    let row = node(&after.blocks[0].children()[63]);
+    tree.delete(row).expect("deleted");
+    ann.commit();
+    let mut page = read(&ann, &spec);
+    assert!(page.blocks[0].children().is_empty());
+    page.blocks[0].body = table(&[&["b"]]).body;
+    write(&ann, &page, &spec);
+    assert!(read(&ann, &spec).same(&page, &spec));
+}
+
+#[test]
 fn a_row_that_stays_for_its_words_outlives_them() {
     let spec = spec();
     let (doc, page) = one_table(&[&["a", "b"], &["c", ""]], &spec);

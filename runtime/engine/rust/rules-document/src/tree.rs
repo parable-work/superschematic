@@ -1073,16 +1073,8 @@ impl Writer<'_> {
         let ids: Vec<Option<TreeID>> = parts.iter().map(|part| self.named(part)).collect();
         let have = have.filter(|have| have.kind == "table");
         let have = have.map_or(&[][..], Block::children);
-        if have.is_empty() && !parts.is_empty() {
-            // Columns without a row do not show, nor rows without a column.
-            // They would, beside the ones the table gets now.
-            let Grid { columns, rows, .. } = self.held.grid(id);
-            let hidden = columns
-                .into_iter()
-                .chain(rows.into_iter().map(|(row, _)| row));
-            for part in hidden.filter(|part| !self.wanted.contains(part)) {
-                self.leave_one(part)?;
-            }
+        if !parts.is_empty() {
+            self.leave_hidden(id, have, parts)?;
         }
         let stays = have.len() == parts.len()
             && have
@@ -1115,6 +1107,29 @@ impl Writer<'_> {
             self.part(row, part, typed)?;
             for (cell, (column, new_column, _)) in part.children().iter().zip(&columns) {
                 self.cell(row, *column, new || *new_column, cell)?;
+            }
+        }
+        Ok(())
+    }
+
+    // leave_hidden takes out the rows and columns of a table that would show
+    // beside the ones the document wants, though it did not show them before:
+    // columns without a row, rows without a column, and the columns past the
+    // last a table may show, once there are fewer. What is typed in their
+    // cells shows after the table, and the document has it there or not.
+    fn leave_hidden(&self, id: TreeID, have: &[Block], want: &[Block]) -> LoroResult<()> {
+        let is_column = |part: &&Block| part.kind == "tableColumn";
+        let full = want.iter().filter(is_column).count() >= MAX_COLUMNS;
+        let hides = |kind: &str| match kind {
+            "tableColumn" => !full,
+            "tableRow" => have.is_empty(),
+            _ => false,
+        };
+        for part in self.held.children(id) {
+            let node = self.held.nodes.get(part);
+            let hidden = node.is_some_and(|node| !node.gone && hides(&node.kind));
+            if hidden && !self.shown.contains_key(part) && !self.wanted.contains(part) {
+                self.leave_one(*part)?;
             }
         }
         Ok(())
