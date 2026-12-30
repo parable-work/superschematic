@@ -215,14 +215,24 @@ function problemOf(type: string, error: unknown): unknown {
  * Holds the caller to what sharing the row asks (requireSharing), and
  * answers the row, read past its reach. An operation that writes holds the
  * row from here on, before any link or invitation of it: a claim and another
- * operation take them in the same order.
+ * operation take them in the same order. A list and a revoke take a row in
+ * the trash too: what they show opens nothing while it is there, and would
+ * open the row again once it is restored.
  */
-async function sharedRow(target: Target, key: string, writes: boolean): Promise<Values> {
-  await requireSharing(target.rows, key);
-  if (writes) await holdRow(target.all, key);
-  const row = await target.all.findOne({ [target.all.def.key]: { eq: key } });
+async function sharedRow(target: Target, key: string, operation: 'create' | 'invite' | 'list' | 'revoke'): Promise<Values> {
+  const includeDeleted = operation === 'list' || operation === 'revoke';
+  await requireSharing(target.rows, key, includeDeleted);
+  if (operation !== 'list') await holdRow(target.all, key);
+  const row = await target.all.findOne({ [target.all.def.key]: { eq: key } }, { includeDeleted });
   if (!row) throw notFound(`${target.type} not found`);
   return row as Values;
+}
+
+/** Whether row is in the trash, whose own lists no update reaches. */
+function inTrash(target: Target, row: Values): boolean {
+  if (target.def.deletedAt === undefined) return false;
+  const at = row[memberOf(target.all, target.def.deletedAt)];
+  return at !== null && at !== undefined;
 }
 
 /**
@@ -289,7 +299,7 @@ export async function shareLinkOperation(orm: object, operation: ShareLinkOperat
   const key = keyOf(operation, request);
   return inShareTransaction(orm, operation.type, ctx, async (tx, all) => {
     const target = targetOf(tx, all, operation.type);
-    const row = await sharedRow(target, key, operation.operation !== 'list');
+    const row = await sharedRow(target, key, operation.operation as 'create' | 'list' | 'revoke');
     const share = definitionOf(tx).share;
     if (!share?.links) throw new Error("share link operation: the database's share descriptor names no @shareLinks table; rebuild the database's types");
     const links = repositoryOf(all, share.links.type);
@@ -315,7 +325,8 @@ export async function shareLinkOperation(orm: object, operation: ShareLinkOperat
         if (link.revokedAt !== null) return viewOf(link, LINK_VIEW);
         const revoked = (await links.updateOne(link.id, { revokedAt: new Date() })) as Values;
         const field = target.def.levels.find(each => each.level === link.level)?.field;
-        if (field !== undefined && link.level !== 'edit') await target.rows.updateOne(key, { [field]: { remove: [String(link.id)] } });
+        // The id a row in the trash keeps in its list names a link that opens nothing.
+        if (field !== undefined && link.level !== 'edit' && !inTrash(target, row)) await target.rows.updateOne(key, { [field]: { remove: [String(link.id)] } });
         return viewOf(revoked, LINK_VIEW);
       }
     }
@@ -426,7 +437,7 @@ export async function invitationOperation(orm: object, operation: InvitationOper
   const key = keyOf(operation, request);
   return inShareTransaction(orm, operation.type, ctx, async (tx, all) => {
     const target = targetOf(tx, all, operation.type);
-    const row = await sharedRow(target, key, operation.operation !== 'list');
+    const row = await sharedRow(target, key, operation.operation);
     const share = definitionOf(tx).share;
     if (!share?.invitations) throw new Error("invitation operation: the database's share descriptor names no @invitations table; rebuild the database's types");
     const invitations = repositoryOf(all, share.invitations.type);

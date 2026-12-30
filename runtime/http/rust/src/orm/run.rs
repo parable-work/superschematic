@@ -396,9 +396,16 @@ impl<C: Client> Runner<'_, C> {
     /// invitation share a row as a change of its audience does. A row the
     /// caller does not see is not found, one it sees and may not write is
     /// refused at the level it lacks, and on a table with levels the rest is
-    /// what [`Self::require_change`] asks.
-    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
-        self.require_tenant_reach(key, true).await?;
+    /// what [`Self::require_change`] asks. `include_deleted` asks it of a row
+    /// in the trash too, whose links and invitations are listed and revoked.
+    pub(crate) async fn require_share(
+        &self,
+        key: &Value,
+        include_deleted: bool,
+    ) -> Result<(), Error> {
+        if self.plan.kept(self.table) || self.table.tenant_scoped {
+            self.reached(key, true.into(), include_deleted).await?;
+        }
         let Some(sharing) = self
             .table
             .audience
@@ -411,9 +418,13 @@ impl<C: Client> Runner<'_, C> {
         if self.shares_any(sharing) {
             return Ok(());
         }
-        let read = self
-            .plan
-            .holds_values(key, &Values::new(), &[], Some(&sharing.owner), false)?;
+        let read = self.plan.holds_values(
+            key,
+            &Values::new(),
+            &[],
+            Some(&sharing.owner),
+            include_deleted,
+        )?;
         if self.finds(self.table, &read).await? {
             return Ok(());
         }
@@ -457,7 +468,7 @@ impl<C: Client> Runner<'_, C> {
             }
             let shares = level == last
                 && !alone
-                && match self.require_share(key).await {
+                && match self.require_share(key, false).await {
                     Err(Error::AccessRefused { .. }) => false,
                     may => may.map(|()| true)?,
                 };

@@ -14,6 +14,8 @@ import { richTextSpecs } from './schema.js';
 export interface RichTextExtensionOptions {
   /** Undo and redo of one's own edits, as keys and as the commands undo and redo. Default true. */
   readonly history?: boolean;
+  /** Markdown typed at the start of a line or around a phrase becomes the block or mark it stands for. Default true. */
+  readonly shortcuts?: boolean;
 }
 
 declare module '@tiptap/core' {
@@ -107,7 +109,7 @@ export function richTextExtensions(binding: RichTextBinding, options: RichTextEx
       },
       addProseMirrorPlugins() {
         const { 'Mod-z': _undo, 'Mod-y': _redo, 'Shift-Mod-z': _again, ...keys } = richTextKeys(this.editor.schema);
-        return [...binding.plugins({ history: withHistory, keys: false }), keymap(withHistory ? richTextKeys(this.editor.schema) : keys)];
+        return [...binding.plugins({ history: withHistory, keys: false, shortcuts: options.shortcuts !== false }), keymap(withHistory ? richTextKeys(this.editor.schema) : keys)];
       },
       // Tiptap's own fields for a node leave these out.
       extendNodeSchema(extension) {

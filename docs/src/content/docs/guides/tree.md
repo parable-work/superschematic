@@ -58,7 +58,7 @@ an ordinary create and update among them.
 | `cycle` | The new parent is the row or a row below it. |
 | `too_deep` | The row, or the deepest row below it, would pass `maxDepth`. |
 | `parent_deleted` | A create, an update or a restore names a parent that is deleted. |
-| `out_of_reach` | The caller may read the new parent and not write it, or a delete would take a row the caller may not write. |
+| `out_of_reach` | The caller may read the new parent and not write it, or a delete or a restore would take a row the caller may not write. |
 | `too_many` | A delete or a copy would take more than `maxRows` rows. |
 
 Each is a veto, and the write changes nothing. A parent the caller may
@@ -170,6 +170,9 @@ may write the rows with `@audience`.
 
 A restore of the row brings back what its delete took:
 
+- The caller must be able to write every row it brings back, as for the
+  delete. If not, it is refused and nothing comes back. A row in the trash
+  has the audience it had when it was deleted, one it inherits included.
 - A page that was deleted before its parent was stays in the trash.
 - One page taken along can be restored alone. It comes back with the
   pages that were below it.

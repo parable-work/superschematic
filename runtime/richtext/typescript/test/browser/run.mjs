@@ -3,8 +3,8 @@
 //
 //   bun run test:browser
 //
-// It is not in `bun run test`, since CI installs no browser. It takes the
-// Chromium that RICHTEXT_BROWSER names, or one Playwright has installed.
+// It is not in `bun run test`, which needs no browser. It takes the Chromium
+// that RICHTEXT_BROWSER names, or one Playwright has installed.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -164,6 +164,39 @@ const tests = {
     await press(`${mod}+z`);
     await press(`${mod}+z`);
     await settled('doc(paragraph("one ANN") paragraph("two"))');
+  },
+
+  async 'Markdown shortcuts, and undo of one'() {
+    for (const [name, other] of [
+      ['ann', 'bob'],
+      ['bob', 'ann'],
+    ]) {
+      await on('open', null);
+      await rest();
+      await on('focus', name);
+      await type('## a *b*!');
+      await press('Enter');
+      await type('- [ ] one');
+      await press('Enter');
+      await type('two');
+      await press('Enter', 'Enter');
+      await type('```ts');
+      await press('Enter');
+      await type('- x');
+      await settled(
+        'doc(heading{"level":2}("a " "b"<italic> "!") taskList(taskItem{"checked":false}(paragraph("one")) taskItem{"checked":false}(paragraph("two"))) codeBlock{"language":"ts"}("- x"))',
+      );
+      assert.equal(await on('sent', other), 0);
+      await on('open', [p('z')]);
+      await rest();
+      await on('put', name, 'z', 'start');
+      await type('> ');
+      await settled('doc(blockquote(paragraph("z")))');
+      await press(`${mod}+z`);
+      await settled('doc(paragraph("> z"))');
+      await press(`${mod}+z`);
+      await settled('doc(paragraph("z"))');
+    }
   },
 
   async 'an input method, while the other types in the same line and around it'() {

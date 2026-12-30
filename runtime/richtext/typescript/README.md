@@ -107,6 +107,7 @@ document holds a row's table and key and not its title.
 | A block that is deleted | Emptied and marked in the draft, never removed, so what another person adds to it meanwhile still shows |
 | Undo | One's own last hundred edits. What others wrote stays |
 | A paste | Only the field's nodes, attributes and marks come in, and only urls a document may hold: `http`, `https`, a path from the site's root, and for a link `mailto` and a fragment |
+| Markdown typed | `# `, `- `, `1. `, `[ ] `, `> `, <code>\`\`\`ts</code> and `---` start a block; `**`, `*`, `~~` and <code>\`</code> around words mark them, and `[words](url)` makes a link. One undo gives the characters back. `shortcuts: false`, of `plugins` and of `richTextExtensions`, turns it off |
 | Keys | Enter, Backspace, Tab and Shift-Tab in lists; Shift-Enter; Mod-B, I, U and E, Mod-Shift-S; Mod-Z, and Mod-Shift-Z or Mod-Y |
 
 On a page of 3000 blocks a keystroke costs under 0.1 ms beyond
@@ -183,4 +184,5 @@ bun test/random.ts all offline 200 1 40  # 200 pages of 40 random edits, from se
 ```
 
 `test:browser` takes the Chromium that `RICHTEXT_BROWSER` names, or one
-Playwright has installed. CI does not run it.
+Playwright has installed: `bunx playwright-core install chromium-headless-shell`.
+CI runs it too.

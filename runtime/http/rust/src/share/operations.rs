@@ -449,7 +449,7 @@ async fn list<C: PgClient>(
 ) -> Result<Value, Error> {
     as_caller(db, store, of.definition, caller, tenant)?
         .table(&of.table.name)?
-        .require_share(key)
+        .require_share(key, true)
         .await?;
     let found = db
         .repositories(of.definition)?
@@ -483,12 +483,26 @@ impl<'w, 't> Work<'w, 't> {
             return self.accept(request).await;
         }
         let key = key_of(request)?;
-        let audience = self.shared_row(&key).await?;
         match self.of.operation.operation {
-            ShareOp::CreateLink => self.create(&key, &audience, request).await,
-            ShareOp::RevokeLink => self.revoke_link(&key, request).await,
-            ShareOp::Invite => self.invite(&key, &audience, request).await,
-            ShareOp::RevokeInvitation => self.revoke_invitation(&key, request).await,
+            ShareOp::CreateLink => {
+                let audience = self.shared_row(&key).await?;
+                self.create(&key, &audience, request).await
+            }
+            ShareOp::Invite => {
+                let audience = self.shared_row(&key).await?;
+                self.invite(&key, &audience, request).await
+            }
+            // What a row in the trash was given opens nothing while it is
+            // there, and would again once it is restored: it is taken back
+            // from either.
+            ShareOp::RevokeLink => {
+                let live = self.held_row(&key, true).await?.is_some();
+                self.revoke_link(&key, live, request).await
+            }
+            ShareOp::RevokeInvitation => {
+                self.held_row(&key, true).await?;
+                self.revoke_invitation(&key, request).await
+            }
             ShareOp::AcceptLink
             | ShareOp::OpenedLink
             | ShareOp::ListLinks
@@ -539,17 +553,24 @@ impl<'w, 't> Work<'w, 't> {
         Ok(self.tx.db().texts(&sql, &values).await?.into_iter().next())
     }
 
-    /// The row the operation is on, held, for a caller who may share it: its
-    /// own audience.
+    /// The live row the operation is on, held, for a caller who may share it:
+    /// its own audience.
     async fn shared_row(&self, key: &Value) -> Result<String, Error> {
-        let text = key.as_str().unwrap_or_default();
-        let held = self.hold(text).await?;
+        self.held_row(key, false)
+            .await?
+            .ok_or_else(|| self.of.not_found(key.as_str().unwrap_or_default()))
+    }
+
+    /// [`Self::shared_row`], and with `include_deleted` of a row in the trash
+    /// too, which has no audience to answer.
+    async fn held_row(&self, key: &Value, include_deleted: bool) -> Result<Option<String>, Error> {
+        let held = self.hold(key.as_str().unwrap_or_default()).await?;
         // Asked after the row is held, so nobody took the right away since.
         self.as_caller()?
             .table(&self.of.table.name)?
-            .require_share(key)
+            .require_share(key, include_deleted)
             .await?;
-        held.ok_or_else(|| self.of.not_found(text))
+        Ok(held)
     }
 
     /// The level a body asks for, one the table has.
@@ -723,7 +744,15 @@ impl<'w, 't> Work<'w, 't> {
             .await
     }
 
-    async fn revoke_link(&self, key: &Value, request: &ShareRequest) -> Result<Value, ApiError> {
+    /// Ends the link the path names, and takes it out of the row's list when
+    /// the row is `live`: the id a row in the trash keeps there names a link
+    /// that opens nothing.
+    async fn revoke_link(
+        &self,
+        key: &Value,
+        live: bool,
+        request: &ShareRequest,
+    ) -> Result<Value, ApiError> {
         let link = self.named(key, request).await?;
         if is_set(&link, "revokedAt") {
             return Ok(view(Kept::Links, &link));
@@ -733,7 +762,7 @@ impl<'w, 't> Work<'w, 't> {
             .get("level")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if let (Some(field), true) = (self.of.list_of(level), level != "edit") {
+        if let (Some(field), true) = (self.of.list_of(level), live && level != "edit") {
             let id = link.get("id").cloned().unwrap_or(Value::Null);
             self.write_list(self.as_caller()?, key, field, json!({ "remove": [id] }))
                 .await?;

@@ -2458,15 +2458,15 @@ const REPOSITORY_SHARING = Symbol.for('superschematic.orm.repositorySharing');
 /**
  * Throws unless the caller repository acts for may change whom the row whose
  * key is id is shared with: NotFoundError for a row it does not see, and
- * AccessRefusedError for one it sees and may not share. No package entry
- * exports it.
+ * AccessRefusedError for one it sees and may not share. includeDeleted asks
+ * it of a deleted row too. No package entry exports it.
  *
  * @internal
  */
-export async function requireSharing(repository: object, id: unknown): Promise<void> {
-  const check = (repository as { [REPOSITORY_SHARING]?: (id: unknown) => Promise<void> })[REPOSITORY_SHARING];
+export async function requireSharing(repository: object, id: unknown, includeDeleted = false): Promise<void> {
+  const check = (repository as { [REPOSITORY_SHARING]?: (id: unknown, includeDeleted: boolean) => Promise<void> })[REPOSITORY_SHARING];
   if (!check) throw new TypeError('requireSharing: not a repository the runtime opened');
-  await check.call(repository, id);
+  await check.call(repository, id, includeDeleted);
 }
 
 /** The key a repository holds holdRow's lock under, which no table's member takes. */
@@ -3302,15 +3302,16 @@ class TableRepository implements PlainRepository<Values> {
    * with asks of it, with no change to make: requireReach's write of the row,
    * then requireChange's owner or sharePermission. A share link's and an
    * invitation's operations ask it first (#1360), a list of them and an edit
-   * link's create too, which write no list.
+   * link's create too, which write no list. With includeDeleted the row may
+   * be in the trash, whose links and invitations are listed and revoked.
    */
-  async [REPOSITORY_SHARING](id: unknown): Promise<void> {
+  async [REPOSITORY_SHARING](id: unknown, includeDeleted = false): Promise<void> {
     this.refuseLink('shares');
-    await this.requireTenantReach(id, false);
-    await this.requireTenantReach(id, true);
+    await this.requireTenantReach(id, false, includeDeleted);
+    await this.requireTenantReach(id, true, includeDeleted);
     const sharing = this.def.audience?.sharing;
     if (this.sees === ALL || sharing === undefined || this.sharesAny(sharing, this.caller())) return;
-    if (await this.holdsValues(id, {}, [], sharing.owner)) return;
+    if (await this.holdsValues(id, {}, [], sharing.owner, includeDeleted)) return;
     throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
   }
 

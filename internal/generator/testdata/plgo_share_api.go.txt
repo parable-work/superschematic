@@ -636,6 +636,50 @@ func TestShareLinkOperations(t *testing.T) {
 	s.want(200, "", as{link: token}, "GET", "/pages/"+id, nil)
 }
 
+// TestShareTrash lists and takes back what a page in the trash was given, for
+// whoever may share it: once it is restored, only what is left opens it.
+func TestShareTrash(t *testing.T) {
+	s := start(t)
+	id := s.page("trashed", "named", obj{"audienceEdit": []string{member}, "audienceNamed": []string{reader}})
+	links, invitations := "/page/"+id+"/links", "/page/"+id+"/invitations"
+	kept, keptToken := s.link("page", id, "read")
+	link, token := s.link("page", id, "read")
+	edit, editToken := s.link("page", id, "edit")
+	invited := s.want(200, "", as{user: owner}, "POST", invitations, obj{"email": "x@example.com", "level": "read"}).row(t)["id"].(string)
+	s.want(200, "", as{user: owner}, "DELETE", "/pages/"+id, nil)
+	// Nothing new is given to it, and nobody else learns that it is there.
+	s.want(404, "not_found", as{user: owner}, "POST", links, obj{"level": "read"})
+	s.want(404, "not_found", as{user: owner}, "POST", invitations, obj{"email": "y@example.com", "level": "read"})
+	for _, test := range []struct {
+		who, code string
+		status    int
+	}{{owner, "", 200}, {member, "forbidden", 403}, {reader, "forbidden", 403}, {visitor, "not_found", 404}} {
+		s.want(test.status, test.code, as{user: test.who}, "GET", links, nil)
+		s.want(test.status, test.code, as{user: test.who}, "GET", invitations, nil)
+		if test.who != owner {
+			s.want(test.status, test.code, as{user: test.who}, "POST", links+"/"+link+"/revoke", nil)
+			s.want(test.status, test.code, as{user: test.who}, "POST", invitations+"/"+invited+"/revoke", nil)
+		}
+	}
+	if rows := s.want(200, "", as{user: owner}, "GET", links, nil).data(t).([]any); len(rows) != 3 {
+		t.Errorf("a page in the trash has %d links: %v", len(rows), rows)
+	}
+	for _, path := range []string{links + "/" + link, links + "/" + edit, invitations + "/" + invited} {
+		first := s.want(200, "", as{user: owner}, "POST", path+"/revoke", nil).row(t)
+		again := s.want(200, "", as{user: owner}, "POST", path+"/revoke", nil).row(t)
+		if first["revokedAt"] == nil || first["revokedAt"] != again["revokedAt"] {
+			t.Errorf("%s revoked twice in the trash: %v, then %v", path, first, again)
+		}
+	}
+	s.want(404, "", as{link: keptToken}, "GET", "/pages/"+id, nil)
+	s.exec("UPDATE page SET deleted_at = NULL WHERE id = '" + uuid(id) + "'")
+	s.want(403, "link_ended", as{link: token}, "GET", "/pages/"+id, nil)
+	s.want(403, "link_ended", as{user: visitor}, "POST", "/page/links/accept", obj{"token": editToken})
+	s.want(200, "", as{link: keptToken}, "GET", "/pages/"+id, nil)
+	s.want(200, "", as{user: owner}, "POST", links+"/"+kept+"/revoke", nil)
+	s.want(403, "link_ended", as{link: keptToken}, "GET", "/pages/"+id, nil)
+}
+
 func TestShareLinkAccept(t *testing.T) {
 	s := start(t)
 	accept := func(status int, code string, who as, kind, token string) answer {
