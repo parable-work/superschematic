@@ -199,13 +199,7 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 		}
 		return one(sqliteStep(c, c.trigger.Definition)), nil
 	case opReplaceTrigger:
-		// A trigger's statements are its definition: SQLite has no
-		// functions, so a new one replaces the trigger, and one of an older
-		// name, in the same step.
-		statements := []string{"DROP TRIGGER IF EXISTS " + qs(c.trigger.Name), c.trigger.Definition}
-		if c.oldName != "" {
-			statements = append([]string{"DROP TRIGGER IF EXISTS " + qs(c.oldName)}, statements...)
-		}
+		statements := sqliteReplaceTrigger(c)
 		if c.backfill {
 			return one(backfillStep(sqliteStep(c, append(statements, c.backfillStatements()...)...), c)), nil
 		}
@@ -234,6 +228,17 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 		return one(sqliteStep(c, statements...)), nil
 	}
 	return rendered{}, fmt.Errorf("sqlmigrate: sqlite cannot render %s %s", c.op, c.subject)
+}
+
+// sqliteReplaceTrigger drops the trigger c replaces, and creates the new one.
+// A trigger's statements are its definition: SQLite has no functions, so a
+// new one replaces the trigger, and one of an older name, in the same step.
+func sqliteReplaceTrigger(c *change) []string {
+	statements := []string{"DROP TRIGGER IF EXISTS " + qs(c.trigger.Name), c.trigger.Definition}
+	if c.oldName != "" {
+		statements = append([]string{"DROP TRIGGER IF EXISTS " + qs(c.oldName)}, statements...)
+	}
+	return statements
 }
 
 // sqliteIndexBlocking adds the blocking hazard of building an index on a
@@ -407,6 +412,11 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	}
 	for _, t := range rb.bringBack {
 		statements = append(statements, t.Definition)
+	}
+	for _, c := range rb.changes {
+		if c.within != nil {
+			statements = append(statements, sqliteReplaceTrigger(c)...)
+		}
 	}
 	// A trigger the plan adds with backfill, or replaces with a
 	// when-change backfill, enqueues for the rows the copy kept, once

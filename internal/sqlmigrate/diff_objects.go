@@ -198,6 +198,7 @@ func (d *differ) prevColumnNames(table, prevTable string, names []string) []stri
 // A trigger that refuses a write is placed by a rule of its own
 // (placeRefusing).
 func (d *differ) diffTriggers() {
+	d.readAudiences()
 	from := map[string]*Trigger{}
 	for _, t := range d.from.Triggers {
 		from[t.Table+"/"+t.Name] = t
@@ -325,6 +326,7 @@ func (d *differ) diffTriggers() {
 		}
 		d.add(c)
 	}
+	d.resolveAudiences()
 	for _, seed := range d.seeds {
 		sort.Slice(seed.seed.triggers, func(i, j int) bool {
 			return triggerOrder(seed.seed.triggers[i]) < triggerOrder(seed.seed.triggers[j])
@@ -673,9 +675,14 @@ func (d *differ) sameTrigger(ft, tt *Trigger) bool {
 
 // whenChanged reports whether an @enqueueOnChange trigger's When predicate
 // changed from ft to tt, after applying column renames on ft's table
-// (D88, #667).
+// (D88, #667), or the levels' key of an @audience's, after applying those of
+// the table and column names it holds (#1324).
 func (d *differ) whenChanged(ft, tt *Trigger) bool {
-	return renameInWhen(ft.When, ft.Table, d.renames) != tt.When
+	when := renameInWhen(ft.When, ft.Table, d.renames)
+	if a := d.audiences[tt.Table]; a != nil && a.was != nil {
+		when = sqlgen.LevelsKeyFrom(when, *a.was, *a.renamed)
+	}
+	return when != tt.When
 }
 
 // prevEnqueueSibling returns a previous model's sibling event trigger for a

@@ -1,0 +1,74 @@
+{
+  "dialect": "postgres",
+  "expanded": "971c18b9622584ae210d344fe26cd0d0ff0f2ee119f86c75b2bed743629b6955",
+  "from": "6f725cd384de8afcce9880e2e935bbee3aa18071b1db561745d72ce706d86de6",
+  "hash": "3e394f5b3f22faa5310d836b717c11f97f9015e06f03a8dd378f5f673390e724",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "setDefault",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ALTER COLUMN audience SET DEFAULT 'private'"
+      ],
+      "subject": "table/order_line/column/audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/order_line_audience",
+          "reason": "Backfilling trg_order_line_audience resolves the audience of every row of order_line while the new trigger's lock blocks writes to order_line.",
+          "subject": "function/order_line_audience"
+        },
+        {
+          "class": "compat",
+          "id": "compat:function/order_line_audience",
+          "reason": "Servers built from the previous version cannot make a row of OrderLine inherit its audience once the step is done.",
+          "subject": "function/order_line_audience"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:function/order_line_audience",
+          "reason": "Taking inheritFrom off OrderLine closes its rows that inherit their audience to whom their parents are for: the step sets the audience of each to private, so it is its owner's alone. The rows: SELECT id FROM order_line WHERE audience = 'inherit'.",
+          "subject": "function/order_line_audience"
+        }
+      ],
+      "index": 2,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE order_line IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION order_line_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of OrderLine (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN\n    RAISE EXCEPTION 'order_line.audience is none of everyone, private, named: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'order_line.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE order_line SET audience = CASE audience WHEN 'inherit' THEN 'private' ELSE audience END"
+      ],
+      "subject": "function/order_line_audience",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_product_audience_cascade ON product"
+      ],
+      "subject": "trigger/product/trg_product_audience_cascade",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "dropFunction",
+      "phase": "contract",
+      "statements": [
+        "DROP FUNCTION product_audience_cascade()"
+      ],
+      "subject": "function/product_audience_cascade",
+      "transactional": true
+    }
+  ],
+  "to": "61c2a77140a21c47f42705af3da65f06a3ba4849c3550af2653dd1e223f06ca2",
+  "toModel": null,
+  "version": 1
+}

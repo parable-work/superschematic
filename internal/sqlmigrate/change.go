@@ -152,9 +152,13 @@ var rank = map[op]int{
 // after the comments; and a removed piece's down after the tightenings,
 // before any drop (D83). A trigger expand drops is one that refuses a
 // write (D118): it goes after the renames, by the names they leave, and
-// before the functions, so its function is never replaced under it.
+// before the functions, so its function is never replaced under it. What
+// resolves the rows of an @audience table whose new parent gains its own in
+// the plan goes after the parent's triggers.
 func rankOf(c *change) int {
 	switch {
+	case c.afterTriggers:
+		return rank[opCreateTrigger]*10 + 5
 	case c.op == opDropTrigger && c.phase == Expand:
 		return rank[opRenameTrigger]*10 + 5
 	case c.op == opDropIndex && c.phase == Expand:
@@ -182,7 +186,8 @@ type change struct {
 	// order breaks ties between changes of one rank: dropped tables go in
 	// reverse dependency order, a generated column is added after the
 	// plain columns and dropped before them, since its expression reads
-	// them, and everything else goes by subject.
+	// them, an audience's cascade goes before what it comes to pass on
+	// (passFirst), and everything else goes by subject.
 	order int
 
 	// table is the name of the table the change is on; created is set when
@@ -246,6 +251,20 @@ type change struct {
 	// backfill.
 	backfill     bool
 	whenBackfill bool
+	// resolve is run in place of the trigger's backfill, of an @audience
+	// table whose inheritFrom the plan takes off (takeParent).
+	resolve string
+	// locks is the table whose writers the replacement of a function waits
+	// for, when the change has no backfill, which locks its own (passFirst).
+	locks string
+	// passesTo are the tables a cascade comes to pass its own's audience on
+	// to (passFirst), and within the rebuild of one of them that writes the
+	// cascade with it (passWithin).
+	passesTo []string
+	within   *tableRebuild
+	// afterTriggers has the replacement of what resolves an audience go
+	// after every trigger the phase creates (resolveAudiences).
+	afterTriggers bool
 
 	// cleanup is the dropped trigger's Cleanup, when the change runs it.
 	cleanup string
@@ -362,11 +381,14 @@ func policySubject(table, policy string) string {
 	return "table/" + table + "/policy/" + policy
 }
 
-// backfillStatements are what c runs when c.backfill is set: the trigger's
-// when-change backfill when whenBackfill is set, after the statement that
-// deletes what it no longer keeps, else its creation backfill.
+// backfillStatements are what c runs when c.backfill is set: c.resolve when
+// it has one, the trigger's when-change backfill when whenBackfill is set,
+// after the statement that deletes what it no longer keeps, else its creation
+// backfill.
 func (c *change) backfillStatements() []string {
 	switch {
+	case c.resolve != "":
+		return []string{c.resolve}
 	case !c.whenBackfill:
 		return []string{c.trigger.Backfill}
 	case c.trigger.StaleOnWhenChange != "":

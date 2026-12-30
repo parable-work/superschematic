@@ -318,7 +318,7 @@ func (t AudienceTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigg
 	}
 	stale += fmt.Sprintf("  OR NEW.%s IS NOT %s\n", a.effectiveAgents, a.resolvedAgents("NEW"))
 	set := fmt.Sprintf("  UPDATE %s SET %s\n    WHERE %s.%s = NEW.%s;\n", a.table, a.setResolved(a.table), a.table, a.key, a.key)
-	comment := fmt.Sprintf("  -- The @audience of %s (D156, D182): the row's audience resolved into\n  -- %s and %s, whatever writes the row.\n", t.Origin, sqlutil.Unquote(t.Effective), sqlutil.Unquote(t.EffectiveAgents))
+	comment := fmt.Sprintf("  "+audienceMark+"%s (D156, D182): the row's audience resolved into\n  -- %s and %s, whatever writes the row.\n", t.Origin, sqlutil.Unquote(t.Effective), sqlutil.Unquote(t.EffectiveAgents))
 	insert := fmt.Sprintf("CREATE TRIGGER %s AFTER INSERT ON %s FOR EACH ROW\nBEGIN\n%s%s%sEND",
 		quote(t.TriggerName+"_insert"), a.table, comment, refusals, set)
 	update := fmt.Sprintf("CREATE TRIGGER %s AFTER UPDATE ON %s FOR EACH ROW\n%sBEGIN\n%s%s%sEND",
@@ -376,7 +376,7 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 		fmt.Fprintf(&b, "NEW.%s IS NOT OLD.%s OR ", level.Effective, level.Effective)
 	}
 	fmt.Fprintf(&b, "NEW.%s IS NOT OLD.%s\nBEGIN\n", p.effectiveAgents, p.effectiveAgents)
-	fmt.Fprintf(&b, "  -- The children that inherit the audience of %s (D156, D182), resolved\n  -- again when its own resolved audience changes.\n", c.Origin)
+	fmt.Fprintf(&b, "  "+cascadeMark+"%s (D156, D182), resolved\n  -- again when its own resolved audience changes.\n", c.Origin)
 	// below is the condition on a child table's foreign key column fk: a
 	// child of the parent, or of an inheriting row below it; parents are the
 	// keys of the parent and of each such row, as the column k.
