@@ -531,8 +531,9 @@ export abstract class Collaborative<C extends CollaborativeConfig> {
   /**
    * Delivered to open streams on the row after an update of its draft
    * commits, whoever made it (applyUpdate, editDocument, annotate,
-   * repointLinks, a write of the row's own collaborative fields), carrying the sequence number, author,
-   * inline update (when small), and pending validation state.
+   * repointLinks, a write of the row's own collaborative fields), carrying
+   * the sequence number, author, inline update (when small), and pending
+   * validation state.
    * @signal operation
    */
   abstract draftUpdate(data: DraftUpdateSignal): void;

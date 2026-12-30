@@ -88,7 +88,7 @@ Each block has an id, `attrs.id` in the document's JSON. The id stays when the b
 
 ### Edit a document from the API
 
-An agent or a script does not need Loro. Four operations read and change the document in JSON or Markdown:
+An agent or a script does not need Loro. Five operations read and change the document:
 
 | Operation | What it does |
 | --- | --- |
@@ -96,6 +96,7 @@ An agent or a script does not need Loro. Four operations read and change the doc
 | `editDocument` | Makes a list of edits, all or none |
 | `annotate` | Marks a phrase as what a comment thread is about |
 | `removeAnnotation` | Takes a thread's marks away |
+| `repointLinks` | Names one row where the documents name another, in every `RichText` field of `fields`. `mergeInto` runs it ([Merging rows](/superschematic/guides/database-tables/#a-merge-and-the-documents-that-name-the-row)) |
 
 ```ts
 const { markdown, draftSeq } = await sdk.pages.collaborative.readDocument(pageId, {
@@ -175,6 +176,7 @@ This generates the complete set of routes under `/api/documents/{id}/collaborati
 | `.../read-document` | `POST` | Reads a `RichText` field's document as JSON or Markdown |
 | `.../edit-document` | `POST` | Edits a `RichText` field's document by block id, heading or words |
 | `.../annotate`, `.../remove-annotation` | `POST` | Adds or removes a comment thread's marks on a phrase |
+| `.../repoint-links` | `POST` | Writes one row's key over another's in the `RichText` documents |
 | `.../send-presence` | `POST` | Validates and broadcasts an ephemeral `presence` signal (cursor, selection, or Loro `EphemeralStore` payload) without writing any database rows |
 
 ### Streaming committed signals to `SubscriptionHub`
