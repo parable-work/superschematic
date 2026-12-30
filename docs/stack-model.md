@@ -7893,6 +7893,26 @@ and the local target's `runtime: "workerd"` runs a local environment's
 TypeScript deployables in one local `workerd` process
 (`internal/stack/local/workerd.go`, #1085). `tailscale.host` with
 `runtime: "workerd"` ships a server's bundle to a BYO host (#1105): the
-environment's composed bundle on the workerd target, and on any other the
 one the server's own `bundle.ts` writes, which the build writes for it as
-for a server on Cloudflare Workers (section 18.5).
+for a server on Cloudflare Workers (section 18.5), on the workerd target
+too, since a host runs one server and holds no other's values.
+
+The deploy writes that bundle a `workerd.capnp`
+(`extensions/tailscale/host_workerd_config.go`) and not a
+`wrangler.jsonc`, because of how each value reaches the Worker:
+
+- **A literal, a parameter, a peer's address and a derived variable** is a
+  `fromEnvironment` binding, a string `fetch.ts` reads as the isolate
+  loads, from the variable the host's mode-0600 env file exports.
+  `wrangler.jsonc`'s `vars` would put the value in the archive, and a
+  derived value's secret members, which the loaders read as strings, with
+  it.
+- **A `Secret<T>`** is a service binding to a Worker of the bundle's own,
+  `secrets.js`, whose `get()` answers a `fromEnvironment` binding.
+  `secrets_store_secrets`, and workerd's own `secrets-store.js`, need
+  `--experimental`.
+- **An API the server calls** is a service binding to a `network` service,
+  since a Worker's `fetch` may not connect to a private address. The
+  `network.http` connector derives no binding, so the config writes the
+  field's `_BINDING_NAME` and `_BINDING_WORKER`. A server with a peer's
+  address may `fetch` the tailnet's addresses beside public ones.
