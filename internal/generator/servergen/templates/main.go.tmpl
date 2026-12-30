@@ -298,6 +298,14 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("MCP events of {{ .Service }}: %w", err)
 	}
 	defer {{ .Var }}MCPEvents.Close()
+{{- if .WebhookEndpoints }}
+	// The service of its webhook endpoints (#821), over the event set's
+	// tables and under the same webhook policy.
+	{{ .Var }}WebhookEndpoints, err := {{ .Package }}.MCPWebhookEndpoints({{ .Database.Var }}SQL, {{ .MCPDialect }}, {{ .Var }}Config.{{ .MCPEvents.FieldKeys }}, runtimemcp.WebhookEndpointsOptions{WebhookPolicy: &{{ .Var }}WebhookPolicy})
+	if err != nil {
+		return fmt.Errorf("webhook endpoints of {{ .Service }}: %w", err)
+	}
+{{- end }}
 {{- if .MCPEvents.Webhooks }}
 	// The worker of the deliveries queue, @queue() @mcpEvents("deliveries"),
 	// which runs in this process on every replica: it POSTs each delivery
@@ -401,6 +409,9 @@ func run(logger *zap.Logger) error {
 {{- end }}
 {{- if .Erasure }}
 		Erasure: {{ .Var }}Erasure,
+{{- end }}
+{{- if .WebhookEndpoints }}
+		WebhookEndpoints: {{ .Var }}WebhookEndpoints,
 {{- end }}
 {{- if .Importers }}
 		// The starts and the cancels of its imports (#820).

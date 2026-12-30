@@ -92,6 +92,9 @@ import (
 {{- if .HasModerationEndpoints }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/moderation"
 {{- end }}
+{{- if .HasWebhookEndpoints }}
+	runtimemcp "{{ $.Naming.HTTPRuntimeGoModule }}/mcp"
+{{- end }}
 {{- if .RoutesNeedPaging }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/paging"
 {{- end }}
@@ -234,6 +237,13 @@ type Config struct {
 	// Moderation is the moderation service (#931): @moderationOperations
 	// routes run through it as the request's caller.
 	Moderation *moderation.Service
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+
+	// WebhookEndpoints is the service of the webhook endpoints (#821), which
+	// MCPWebhookEndpoints builds: @webhookEndpointOperations routes run
+	// through it as the request's caller.
+	WebhookEndpoints *runtimemcp.WebhookEndpoints
 {{- end }}
 
 	// Logger is the base logger for request-scoped logging
@@ -462,6 +472,11 @@ func (c *Config) Validate() error {
 {{- if .HasModerationEndpoints }}
 	if c.Moderation == nil {
 		return fmt.Errorf("Config.Moderation is required: the moderation operations of {{ .SchemaName }} run through it (#931)")
+	}
+{{- end }}
+{{- if .HasWebhookEndpoints }}
+	if c.WebhookEndpoints == nil {
+		return fmt.Errorf("Config.WebhookEndpoints is required: the webhook endpoints of {{ .SchemaName }} are served through it (#821)")
 	}
 {{- end }}
 	if c.Logger == nil {
@@ -1071,6 +1086,7 @@ func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Reques
 {{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .ErasureOperation }}create{{ .HandlerName }}(&erasureRoutes{runtimeerasure.Operations{Executor: cfg.Erasure, RootType: {{ printf "%q" .ErasureOperation.Root }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .ModerationOperation }}create{{ .HandlerName }}(&moderationRoutes{service: cfg.Moderation}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .WebhookEndpointOperation }}create{{ .HandlerName }}(&webhookEndpointRoutes{service: cfg.WebhookEndpoints})
 {{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- end }}
 {{- end }}
@@ -1346,6 +1362,11 @@ var {{ .VarName }} = {{ .Literal }}
 // It runs {{ .Operation }} for {{ .Table }} (#931), through the method of
 // moderation.go that serves it: no implementation method serves it.
 {{- end }}
+{{- if .WebhookEndpointOperation }}
+//
+// It is an operation of the webhook endpoints (#821), which the method of
+// webhook_endpoints.go serves: no implementation method serves it.
+{{- end }}
 {{- if or .BehaviorOperation .ServedTable .BatchOf .ExportOf }}
 func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}{{ if (route $ $endpoint).ExportRechecks }}, recheck func(*gohttp.Request) (*gohttp.Request, []byte){{ end }}) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
@@ -1362,6 +1383,8 @@ func create{{ .HandlerName }}(impl *triageRoutes{{ if .Subscribable }}, sub *sub
 func create{{ .HandlerName }}(impl *erasureRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .ModerationOperation }}
 func create{{ .HandlerName }}(impl *moderationRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
+{{- else if .WebhookEndpointOperation }}
+func create{{ .HandlerName }}(impl *webhookEndpointRoutes) gohttp.HandlerFunc {
 {{- else }}
 func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- end }}
@@ -2569,11 +2592,15 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- else }}
 
 		// Call implementation
-		result, err := impl.{{ .ShortImplName }}({{ if $.Deps.Database }}callerContext(r.Context()){{ else }}r.Context(){{ end }}{{- range .PathParams }}, {{ .GoName }}{{- end }}{{- range .ArgQueryParams }}, {{ .GoName }}{{- end }}{{- if .Filter }}, filters{{- end }}{{- if .HasInput }}, &input{{- else if .ScalarArgs }}{{- range .ScalarArgs }}{{- if eq $endpointMethod "GET" }}, {{ .GoName }}{{- else }}, requestBody.{{ .GoName }}{{- end }}{{- end }}{{- end }}{{- if .HasFileUpload }}, files{{- end }}{{- if .Page }}, page{{- end }}{{- with .UnpagedSort }}, {{ .Param }}{{- end }})
+		result, err := impl.{{ .ShortImplName }}({{ if .WebhookEndpointOperation }}runtimemcp.ContextWithRequest(r.Context(), r){{ else if $.Deps.Database }}callerContext(r.Context()){{ else }}r.Context(){{ end }}{{- range .PathParams }}, {{ .GoName }}{{- end }}{{- range .ArgQueryParams }}, {{ .GoName }}{{- end }}{{- if .Filter }}, filters{{- end }}{{- if .HasInput }}, &input{{- else if .ScalarArgs }}{{- range .ScalarArgs }}{{- if eq $endpointMethod "GET" }}, {{ .GoName }}{{- else }}, requestBody.{{ .GoName }}{{- end }}{{- end }}{{- end }}{{- if .HasFileUpload }}, files{{- end }}{{- if .Page }}, page{{- end }}{{- with .UnpagedSort }}, {{ .Param }}{{- end }})
 		if err != nil {
+{{- if .WebhookEndpointOperation }}
+			respondWebhookEndpointError(w, r, err)
+{{- else }}
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())
 			RespondAppError(w, {{ appErrorContext }}logger, err)
+{{- end }}
 			return
 		}
 		{{- end }}

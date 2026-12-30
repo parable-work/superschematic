@@ -11,6 +11,7 @@ import (
 // deliverer that signs with a rotated secret too, and events/unsubscribe,
 // which leaves an endpoint alone. A language joins once all of it is built.
 var webhookEndpointServers = map[string]bool{
+	APILanguageGo:         true,
 	APILanguageTypeScript: true,
 }
 

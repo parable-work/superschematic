@@ -60,6 +60,11 @@ type EventTables struct {
 	LogTenant          string
 	SubscriptionTenant string
 	DeliveryTenant     string
+	// Endpoints reports that the subscriptions table also holds the webhook
+	// endpoints another system registers over REST
+	// (@mcpEvents("subscriptions", { endpoints: true }), #821), in the
+	// columns that says it has. Without it no statement names one.
+	Endpoints bool
 }
 
 // logTable, subscriptionTable and deliveryTable are the tables as the
@@ -69,7 +74,23 @@ func (t EventTables) logTable() sqlTable {
 }
 
 func (t EventTables) subscriptionTable() sqlTable {
-	return newSQLTable(t.Subscriptions, t.SubscriptionColumns, subscriptionFields...).scopedBy(t.SubscriptionTenant)
+	fields := subscriptionFields
+	if t.Endpoints {
+		fields = slices.Concat(subscriptionFields, endpointFields)
+	}
+	return newSQLTable(t.Subscriptions, t.SubscriptionColumns, fields...).scopedBy(t.SubscriptionTenant)
+}
+
+// clientsOnly is the condition that keeps a statement on the subscriptions
+// table s to an MCP client's subscriptions, leading " AND "; none for a
+// table that holds nothing else. events/subscribe and events/unsubscribe
+// leave a webhook endpoint alone (#821): a disabled one, whose expiresAt has
+// passed, stays its owner's to enable.
+func (t EventTables) clientsOnly(s sqlTable) string {
+	if !t.Endpoints {
+		return ""
+	}
+	return " AND " + s.c("endpoint") + " = FALSE"
 }
 
 func (t EventTables) deliveryTable() sqlTable {
@@ -155,29 +176,36 @@ func AuthorizeEventsBy(access map[string]EventAccess) func(ctx context.Context, 
 		if (rule.RequiresAuth || len(rule.Permissions) > 0) && session.GetPrincipalID(ctx) == "" {
 			return false
 		}
-		if len(rule.Permits) > 0 {
-			r := RequestOf(ctx)
-			if r == nil {
+		return rule.permitted(ctx)
+	}
+}
+
+// permitted reports whether the caller of ctx holds what rule asks for,
+// whoever it is: each of Permits lets the request (RequestOf) through, or,
+// with none, the caller's roles cover Permissions.
+func (rule EventAccess) permitted(ctx context.Context) bool {
+	if len(rule.Permits) > 0 {
+		r := RequestOf(ctx)
+		if r == nil {
+			return false
+		}
+		for _, permit := range rule.Permits {
+			reached := false
+			permit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })).ServeHTTP(discard{}, r.WithContext(ctx))
+			if !reached {
 				return false
 			}
-			for _, permit := range rule.Permits {
-				reached := false
-				permit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })).ServeHTTP(discard{}, r.WithContext(ctx))
-				if !reached {
-					return false
-				}
-			}
-			return true
 		}
-		if len(rule.Permissions) == 0 {
-			return true
-		}
-		matcher := session.GetMatcher(ctx)
-		if matcher == nil {
-			matcher = session.AnyRoleCoversAny
-		}
-		return matcher(session.GetRoles(ctx), rule.Permissions)
+		return true
 	}
+	if len(rule.Permissions) == 0 {
+		return true
+	}
+	matcher := session.GetMatcher(ctx)
+	if matcher == nil {
+		matcher = session.AnyRoleCoversAny
+	}
+	return matcher(session.GetRoles(ctx), rule.Permissions)
 }
 
 type requestKey struct{}
@@ -209,6 +237,9 @@ func ParseEventDefinitions(table string) ([]EventDefinition, error) {
 // nothing woke it.
 const DefaultEventStreamPoll = 15 * time.Second
 
+// minWebhookSecret is how long a webhook's signing secret is at least.
+const minWebhookSecret = 16
+
 // eventPage is how many occurrences a read takes at a time.
 const eventPage = 200
 
@@ -218,6 +249,7 @@ type SQLEventStore struct {
 	log              sqlTable
 	appender         eventLog
 	subscriptions    *sqlTable
+	clientsOnly      string
 	subscriptionType string
 	order            []string
 	defs             map[string]EventDefinition
@@ -268,7 +300,7 @@ func NewSQLEventStore(db *sql.DB, opts SQLEventStoreOptions) (*SQLEventStore, er
 	}
 	if opts.Tables.Subscriptions != "" {
 		t := opts.Tables.subscriptionTable()
-		s.subscriptions = &t
+		s.subscriptions, s.clientsOnly = &t, opts.Tables.clientsOnly(t)
 	}
 	if s.authorizeEvent == nil {
 		s.authorizeEvent = func(context.Context, string, EventDefinition) bool { return true }
@@ -417,7 +449,12 @@ func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventO
 // bounds are the log's lowest and highest seq, of tenant's occurrences
 // on a log tenancy scopes; 0, 0 for an empty log.
 func (s *SQLEventStore) bounds(ctx context.Context, tenant string) (low, high int64, err error) {
-	t := s.log
+	return s.logBounds(ctx, s.log, tenant)
+}
+
+// logBounds are the lowest and highest seq of the log t, as bounds reads
+// them.
+func (s sqlStore) logBounds(ctx context.Context, t sqlTable, tenant string) (low, high int64, err error) {
 	var lo, hi any
 	where, args := "", []any(nil)
 	if t.tenant != "" {
@@ -666,7 +703,7 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 	if _, err := ValidateWebhookCallbackURLWithPolicy(req.CallbackURL, s.webhookPolicy); err != nil {
 		return EventSubscribeResult{}, err
 	}
-	if len(req.Secret) < 16 {
+	if len(req.Secret) < minWebhookSecret {
 		return EventSubscribeResult{}, &EventError{Code: invalidParams, Message: "Webhook signing secret must be at least 16 characters"}
 	}
 	maxTTL := s.webhookMaxTTL[req.Name]
@@ -714,7 +751,7 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 	}
 	args = append(args, id, string(marshal(s.subscriber(ctx, caller))), req.Name, filter, req.CallbackURL, sealed, s.at(expires), high, s.at(now), s.at(now))
 	err = s.within(ctx, t.tenant != "", tenant, func(q querier) error {
-		if _, err := s.exec(ctx, q, "DELETE FROM "+t.name+" WHERE "+t.c("expiresAt")+" <= ?"+inTenant, append([]any{s.at(now)}, tenantArgs...)...); err != nil {
+		if _, err := s.exec(ctx, q, "DELETE FROM "+t.name+" WHERE "+t.c("expiresAt")+" <= ?"+s.clientsOnly+inTenant, append([]any{s.at(now)}, tenantArgs...)...); err != nil {
 			return err
 		}
 		if _, err := s.exec(ctx, q, "INSERT INTO "+t.name+" ("+columns+t.c("id")+", "+t.c("callerSubject")+", "+t.c("eventName")+", "+t.c("filterJson")+", "+t.c("callbackUrl")+", "+t.c("secret")+", "+t.c("expiresAt")+", "+t.c("lastSeq")+", "+t.c("createdAt")+", "+t.c("updatedAt")+") VALUES ("+values+"?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", args...); err != nil {
@@ -733,7 +770,8 @@ func (s *SQLEventStore) Subscribe(ctx context.Context, caller string, req EventS
 }
 
 // Unsubscribe implements EventSet: the caller's own subscription only, of
-// the request's tenant on a table tenancy scopes.
+// the request's tenant on a table tenancy scopes. A webhook endpoint
+// registered over REST is none, its owner's own included (#821).
 func (s *SQLEventStore) Unsubscribe(ctx context.Context, caller, subscriptionID string) (EventUnsubscribeResult, error) {
 	id := rowIDOf(subscriptionID)
 	if s.subscriptions == nil || id == "" {
@@ -748,7 +786,7 @@ func (s *SQLEventStore) Unsubscribe(ctx context.Context, caller, subscriptionID 
 	var n int64
 	err = s.within(ctx, t.tenant != "", tenant, func(q querier) error {
 		var recorded any
-		err := s.queryRow(ctx, q, "SELECT "+t.c("callerSubject")+" FROM "+t.name+" WHERE "+t.c("id")+" = ?"+inTenant, append([]any{id}, tenantArgs...)...).Scan(&recorded)
+		err := s.queryRow(ctx, q, "SELECT "+t.c("callerSubject")+" FROM "+t.name+" WHERE "+t.c("id")+" = ?"+s.clientsOnly+inTenant, append([]any{id}, tenantArgs...)...).Scan(&recorded)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

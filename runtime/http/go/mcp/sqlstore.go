@@ -321,6 +321,15 @@ func int64Of(cell any) int64 {
 	return 0
 }
 
+// boolOf reads a boolean cell: a bool from Postgres, 0 or 1 from SQLite;
+// false for null.
+func boolOf(cell any) bool {
+	if b, ok := cell.(bool); ok {
+		return b
+	}
+	return int64Of(cell) != 0
+}
+
 // newRowID is a new row's key, hyphenated.
 func newRowID() string {
 	return uuid.NewString()
