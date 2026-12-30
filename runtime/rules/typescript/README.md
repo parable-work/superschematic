@@ -108,6 +108,14 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   table that composes it keeps an event queue.
 - `check(specs, { caller, now }?)` returns each spec's define check: null,
   or its refusal.
+- `documentFromMarkdown(markdown, spec?)` reads Markdown to a `RichText`
+  document (#1348) and never fails on a text. `documentToMarkdown(document,
+  spec?, { ids? })` writes one as the `Collaborative` behavior's text form
+  has it, with each block's id when `ids` is set, and throws `RulesError`
+  (`invalid_input`) with the problems of a value that is no document. `spec`
+  is the field's, as the generated `validators/richtext.ts` exports it
+  (`PageBodyRichText`), for the field's own blocks and references; without
+  it the standard blocks alone are known.
 - An input the module cannot read throws `RulesError` (`invalid_json`,
   `invalid_input`). A trap, a panic in the core, throws `RulesError`
   (`internal`), and the next call runs on a fresh instance of the module.

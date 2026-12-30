@@ -25,6 +25,7 @@ int32_t rules_check(const uint8_t *in_ptr, size_t in_len, uint8_t **out_ptr, siz
 int32_t rules_expand(const uint8_t *in_ptr, size_t in_len, uint8_t **out_ptr, size_t *out_len);
 int32_t rules_declare(const uint8_t *in_ptr, size_t in_len, uint8_t **out_ptr, size_t *out_len);
 int32_t rules_ifc(const uint8_t *in_ptr, size_t in_len, uint8_t **out_ptr, size_t *out_len);
+int32_t rules_document(const uint8_t *in_ptr, size_t in_len, uint8_t **out_ptr, size_t *out_len);
 void rules_free(uint8_t *ptr, size_t len);
 
 #endif

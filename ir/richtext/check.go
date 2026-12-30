@@ -125,14 +125,15 @@ func ParseSpec(schema []byte) (*Spec, error) {
 // Field is a RichText field of a generated type: its name, and what its
 // documents are checked against.
 type Field struct {
-	Name string
-	spec func() *Spec
+	Name   string
+	schema string
+	spec   func() *Spec
 }
 
 // NewField is the field whose JSON Schema a generator wrote, which it reads
 // on first use. Spec panics on one that does not parse.
 func NewField(name, schema string) *Field {
-	return &Field{Name: name, spec: sync.OnceValue(func() *Spec {
+	return &Field{Name: name, schema: schema, spec: sync.OnceValue(func() *Spec {
 		spec, err := ParseSpec([]byte(schema))
 		if err != nil {
 			panic(err)
@@ -144,6 +145,11 @@ func NewField(name, schema string) *Field {
 // Spec is what the field's documents are checked against, for
 // [Document.Refs] too.
 func (f *Field) Spec() *Spec { return f.spec() }
+
+// Schema is the field's JSON Schema as the generator wrote it, with its
+// x-rich-text keyword. The rules core's converter reads it to know the
+// field's own blocks (rules.DocumentFromMarkdown and DocumentToMarkdown).
+func (f *Field) Schema() []byte { return []byte(f.schema) }
 
 // Refuse is an [Error] for a document the field may not hold, else nil. No
 // document is one that a required field may not.
