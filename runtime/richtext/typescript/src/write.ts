@@ -570,9 +570,10 @@ export class Writer {
           this.tree.move(want.block, parent, cursor);
         }
         // A divider's own text, or a table's, which shows after it, is now
-        // a block's.
+        // a block's, and so is that of a block whose list is laid out anew.
         const { content } = this.ruleOf(want.node);
-        const stray = content === 'none' ? this.tree.strayText(want.block) : content === 'table' && this.tree.spills(want.block);
+        const laid = content === 'none' || (want.level !== undefined && !want.level.keepsStray);
+        const stray = content === 'table' ? this.tree.spills(want.block) : laid && this.tree.strayText(want.block);
         if (want.before !== want.node || stray) this.rewrite(want.block, want);
       }
       if (!want.level) continue;

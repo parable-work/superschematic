@@ -252,6 +252,20 @@ test('an attribute that is no JSON reads as the core reads it', () => {
   expect(one.sent).toBe(0);
 });
 
+test('the own text of a block is there once after every block was looked at', () => {
+  const rows = [row(cell('x', 'c'), cell('y', 'd')), row(cell('x'), cell('y', 'e'))];
+  const one = new Person('one', draft({ type: 'callout', text: 'a', kids: [para('b')] }, table(col('x'), col('y'), ...rows)).export({ mode: 'snapshot' }));
+  // An empty cell above itself is what the smallest write does not cover.
+  const { doc, schema, tr } = one.state;
+  const grid = doc.child(1).toJSON() as Json;
+  const [, , above, below] = grid.content!;
+  above!.content![0] = below!.content![0]!;
+  one.view.dispatch(tr.replaceWith(doc.child(0).nodeSize, doc.content.size, schema.nodeFromJSON(grid)));
+  check(one, 'copied');
+  expect((one.binding as unknown as { repairs: number }).repairs).toBe(1);
+  expect(outline(one.state.doc)).toBe(`doc(callout(paragraph("a") paragraph("b")) ${T()}(tableColumn() tableColumn() tableRow(tableCell() tableCell("d")) tableRow(tableCell() tableCell("e"))))`);
+});
+
 test('a cell outside a table whose text is deleted is an empty paragraph', () => {
   const one = new Person('one', draft(cell('x', 'a'), para('b'), { type: 'callout', kids: [cell('x', 'c')] }).export({ mode: 'snapshot' }));
   one.view.dispatch(one.state.tr.delete(one.at('a'), one.at('a', true)));
