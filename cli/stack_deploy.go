@@ -92,8 +92,8 @@ func (f *stackFlags) register(cmd *cobra.Command, run bool) {
 	}
 }
 
-// registerPrepared adds --prepared, which plan, build, deploy and destroy
-// take (D47, amended).
+// registerPrepared adds --prepared, which plan, build, deploy, destroy,
+// outputs, status and unlock take (D47, amended).
 func (f *stackFlags) registerPrepared(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.prepared, "prepared", "", "the directory stack prepare wrote: read the sidecar documents, build contexts, sites and bundles from it, and run no project code (no Bun, no install, no build)")
 }
@@ -1369,6 +1369,7 @@ lock another deploy took meanwhile stays.`,
 		},
 	}
 	flags.register(cmd, true)
+	flags.registerPrepared(cmd)
 	cmd.Flags().BoolVar(&yes, "yes", false, "remove the lock without asking")
 	return cmd
 }
@@ -1433,6 +1434,7 @@ applied resources, by node ID and output name, leaving out secret ones.
 		},
 	}
 	flags.register(cmd, true)
+	flags.registerPrepared(cmd)
 	cmd.Flags().StringVar(&out, "out", "", "write the outputs file to this path in place of stdout")
 	return cmd
 }
@@ -1492,6 +1494,7 @@ state. Pass --outputs to also fetch outputs.json from the provisioner.`,
 		},
 	}
 	flags.register(cmd, true)
+	flags.registerPrepared(cmd)
 	cmd.Flags().StringVar(&format, "format", "text", "print the status as text or json")
 	cmd.Flags().StringVar(&out, "out", "", "write the status JSON to this path")
 	cmd.Flags().BoolVar(&includeOutputs, "outputs", false, "also read applied outputs.json from the provisioner")

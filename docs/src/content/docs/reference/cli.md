@@ -1993,6 +1993,7 @@ superschematic stack unlock Preview --param pr=123 --yes
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
+| `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents from it and run no project code |
 | `--yes` | false | remove the lock without asking |
 
 ### `stack outputs <environment>`
@@ -2016,6 +2017,7 @@ resources by node ID and output name, leaving out secret ones.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
+| `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents from it and run no project code |
 | `--out` | stdout | write the outputs file to this path; put it beside the environment's `environment.json` for the bindings generator |
 
 ### `stack status <environment>`
@@ -2029,6 +2031,7 @@ superschematic stack status Production --format json --outputs
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
+| `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents from it and run no project code |
 | `--format` | `text` | print the status as `text` or `json` |
 | `--out` | none | write the status JSON to this path |
 | `--outputs` | false | also read applied `outputs.json` from the provisioner |
