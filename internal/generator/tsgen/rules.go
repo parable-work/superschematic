@@ -74,8 +74,8 @@ var repositoryMembers = []string{
 	"wakeChanges",
 	"wakeSearch",
 	// A merge's rows and a table operation's answer under per-record
-	// access (D147, D156).
-	"peerOfType", "keepAnsweredRow",
+	// access (D147, D156), and the documents a merge writes (#1348).
+	"peerOfType", "keepAnsweredRow", "repointDocuments",
 	// The repositories on SQLite and D1 (D182).
 	"refuseOnD1", "createRows", "upsertBatchesOnSQLite", "keyRead", "keysStatement",
 	// ID-list delta updates (#814).

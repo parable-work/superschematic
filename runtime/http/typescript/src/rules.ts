@@ -1150,7 +1150,7 @@ const APPLY_SAVEPOINT = 'rules_apply';
  * commit it (#697, #1348). When the database refuses that commit, one runs
  * again and keeps the edit in the draft, with the reason.
  */
-const COLLABORATIVE_MERGES: ReadonlySet<string> = new Set(['applyUpdate', 'editDocument', 'annotate', 'removeAnnotation']);
+const COLLABORATIVE_MERGES: ReadonlySet<string> = new Set(['applyUpdate', 'editDocument', 'annotate', 'removeAnnotation', 'repointLinks']);
 
 /** Rolls a unit back to its savepoint and releases it. A rollback that fails (a broken connection) is let go: the error that undid the unit is the one thrown. */
 async function undo(exec: (text: string) => Promise<unknown>): Promise<void> {

@@ -57,6 +57,8 @@ var rulesSources = []string{
 	"../../engine/rust/rules-behaviors/Cargo.toml",
 	"../../engine/rust/rules-behaviors/declarations",
 	"../../engine/rust/rules-behaviors/src",
+	"../../engine/rust/rules-document/Cargo.toml",
+	"../../engine/rust/rules-document/src",
 	"../../engine/rust/rules-wasm/Cargo.toml",
 	"../../engine/rust/rules-wasm/src",
 }

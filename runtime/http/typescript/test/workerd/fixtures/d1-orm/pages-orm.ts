@@ -478,6 +478,10 @@ export const fixtureRichDeriveDbRules: RulesLayout = {
             {
               "name": "removeAnnotation",
               "writes": true
+            },
+            {
+              "name": "repointLinks",
+              "writes": true
             }
           ],
           "tables": [

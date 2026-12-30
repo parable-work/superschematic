@@ -62,11 +62,22 @@ type RepositoryOutput struct {
 	// has a @blindIndex Encrypted<T> field (#661), so filter calls bind the
 	// database keyring before evaluating predicates.
 	SchemaHasBlindIndexFields bool
+
+	// orm is the ORM the repository is of.
+	orm *ORMOutput
 }
 
 // SearchQueueOf returns the SearchQueue of the repository for typeName, or "".
 func (r RepositoryOutput) SearchQueueOf(typeName string) string {
 	return r.SearchQueues[typeName]
+}
+
+// BehaviorSignals is ORMOutput.BehaviorSignals.
+func (r RepositoryOutput) BehaviorSignals() bool { return r.orm.BehaviorSignals() }
+
+// MergeDocumentsHolder is ORMOutput.MergeDocumentsHolder.
+func (r RepositoryOutput) MergeDocumentsHolder(documents *sqlutil.MergeDocuments) (Repository, error) {
+	return r.orm.MergeDocumentsHolder(documents)
 }
 
 // HasMergeSearchWakes reports whether any SQLite merge step targets a table
@@ -404,6 +415,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 			SearchQueues:          searchQueues,
 			DefaultNearestK:       output.DefaultNearestK,
 			QueryPackage:          output.QueryPackage,
+			orm:                   output,
 		}
 		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repositoryTasks = append(repositoryTasks, func() error {

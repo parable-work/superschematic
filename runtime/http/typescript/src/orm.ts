@@ -452,6 +452,15 @@ export interface MergeStep {
   readonly selfReference?: string;
   /** Run first and counted nowhere: an Aliased use's insert of the name of the row merged away as an alias of the row that stays (D147). */
   readonly before?: readonly MergeStatement[];
+  /**
+   * The documents of a table its editors write together (Collaborative) that
+   * name the row merged away (#1348), run next: rows reads the keys of type's
+   * rows as text, taking the key of the row merged away as $1, and the use's
+   * operation runs on each in the merge's transaction, with table, the merged
+   * table's type, and the two keys. It writes the row's documents and their
+   * draft. One the behaviors' core refuses keeps its documents as they were.
+   */
+  readonly documents?: { readonly type: string; readonly use: string; readonly operation: string; readonly table: string; readonly rows: string };
   /** Each deletes the rows that reference the row merged away and that one unique key of their table would refuse once repointed. */
   readonly collisions?: readonly MergeStatement[];
   /** Repoints every row that references the row merged away. */
@@ -6780,6 +6789,10 @@ class TableRepository implements PlainRepository<Values> {
           );
         }
         for (const before of step.before ?? []) await run(runner, before.sql, args(before));
+        if (step.documents !== undefined) {
+          const written = await repo.peerOfType(step.documents.type).repointDocuments(step.documents, from, into);
+          if (written > 0) repointed[step.source] = (repointed[step.source] ?? 0) + written;
+        }
         for (const collision of step.collisions ?? []) {
           const { rowCount } = await run(runner, collision.sql, args(collision));
           if (rowCount > 0) deleted[step.source] = (deleted[step.source] ?? 0) + rowCount;
@@ -6836,6 +6849,26 @@ class TableRepository implements PlainRepository<Values> {
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
       throw error;
     }
+  }
+
+  /** Runs a merge's operation on each of this table's rows whose documents name the row merged away (MergeStep.documents), as the merge's caller, and resolves to how many it wrote. */
+  private async repointDocuments(documents: NonNullable<MergeStep['documents']>, from: unknown, into: unknown): Promise<number> {
+    const { rows } = await run(this.runner, documents.rows, [from]);
+    const params = { table: documents.table, from: String(from), into: String(into) };
+    let written = 0;
+    for (const row of rows) {
+      const key = this.wireKey(Object.values(row as Record<string, unknown>)[0]);
+      const action = { kind: 'operation' as const, key, useId: documents.use, operation: documents.operation, params };
+      try {
+        const { result } = await execute(this.rulesHost(), this.def.name, { caller: this.caller(), now: Date.now(), action }, this.operationStamps());
+        if ((result as { readonly changed?: boolean }).changed) written++;
+      } catch (error) {
+        // A row whose rules refuse the operation keeps its documents, and
+        // refuses no merge.
+        if (!(error instanceof RulesRefusal) || error.refusal.code === 'busy') throw error;
+      }
+    }
+    return written;
   }
 
   // ---- @versioned history readers (D17, D32, D79) ----

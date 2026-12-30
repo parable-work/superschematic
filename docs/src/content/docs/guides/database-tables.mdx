@@ -1815,7 +1815,9 @@ one, `mergeInto`:
    would repeat is removed.
 3. Repoints every other row that references `from` to `into`, deleted
    rows among them, stamping `updatedAt`, and `updatedBy` when a user
-   acts, where the referencing table keeps them.
+   acts, where the referencing table keeps them. The documents that name
+   `from` name `into` from then on
+   ([A merge and the documents that name the row](#a-merge-and-the-documents-that-name-the-row)).
 4. Deletes `from` as `deleteOne` does: softly on a table with
    `deletedAt`, and through the behaviors' core on a table that composes
    behaviors, whose guards may refuse it.
@@ -1878,6 +1880,42 @@ database once the merge writes (D186). A merge whose relations delete rows
 of a `@versioned` table has no SQLite form: the TypeScript and Rust builds
 refuse it, and the merged table's Go repository on SQLite refuses every
 call. D1, which holds no transaction open, has no merge.
+
+### A merge and the documents that name the row
+
+A link, a mention or a block of your own in a
+[`RichText`](/superschematic/guides/rich-text/) field names a row by its
+table and key (#1348). A merge writes the key of `into` over the key of
+`from` in those documents, in the same transaction. It reaches the tables
+whose `@references` list the merged table, because the references say which
+documents to read. In a table without `@references`, a document goes on
+naming `from`.
+
+- **What changes.** The key in a link, in a mention, and in the relations of
+  a project's blocks, at any depth. A UUID is found in both its forms, and
+  the new key has the form of the old one. Words that contain the key stay as
+  they are.
+- **The rows.** Each table's rows are written by one statement, deleted rows
+  among them, and counted under the table's type (`{ Page: 3 }`). It stamps
+  `updatedAt` and `updatedBy`. On a `@versioned` table it adds a version of
+  each row.
+- **Documents edited together.** A field that `Collaborative` drafts is
+  written by the behavior's `repointLinks`, a row at a time, as the merge's
+  caller. The draft and the row both get the new key, and open editors get it
+  as a `draftUpdate`. Edits that wait to be committed go on waiting. Such a
+  row can count twice when it also has a document outside `fields`.
+- **A row that refuses the write.** No document stops a merge. When the row's
+  rules freeze its documents, the draft has the new key and waits with the
+  reason. When they refuse the operation itself, the document goes on naming
+  `from`.
+- **Mentions.** A person mentioned by the account merged away is not told
+  again.
+
+These go on naming `from`: earlier versions of a row, from `@versioned`,
+`Revisions` or the draft's history; the rows of an `@auditChain` table; the
+documents of `from` itself; and, on a deleted row, the fields that
+`Collaborative` drafts. When that row is restored, the next write of such a
+document drops its reference.
 
 ### A merge and who may write the rows
 
