@@ -3,6 +3,7 @@ package gke
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -566,7 +567,11 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	for _, b := range d.Bindings {
 		switch b.Source {
 		case ir.BindingLiteral, ir.BindingPeer:
-			envs = append(envs, map[string]any{"name": b.Field, "value": fmt.Sprint(b.Value)})
+			value, err := envValue(b.Value)
+			if err != nil {
+				return registry.Lowered{}, gkePod{}, fmt.Errorf("binding %s: %w", b.Field, err)
+			}
+			envs = append(envs, map[string]any{"name": b.Field, "value": value})
 		case ir.BindingParameter:
 			envs = append(envs, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
 		case ir.BindingSecret:
@@ -1700,6 +1705,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		if v.gateway.namespace != "" {
 			parentRef["namespace"] = v.gateway.namespace
 		}
+		if v.gateway.sectionName != "" {
+			parentRef["sectionName"] = v.gateway.sectionName
+		}
 		var matches []any
 		if rawExacts, ok := d.Settings["exactPaths"].([]any); ok {
 			for _, ep := range rawExacts {
@@ -2038,4 +2046,14 @@ func dedupeEnvVars(envs []any) []any {
 		out = append(out, item)
 	}
 	return out
+}
+
+func envValue(v any) (any, error) {
+	switch v := v.(type) {
+	case string, ir.Parameter, ir.Output, ir.Concat:
+		return v, nil
+	default:
+		data, err := json.Marshal(v)
+		return string(data), err
+	}
 }
