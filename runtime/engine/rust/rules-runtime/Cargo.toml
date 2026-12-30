@@ -19,7 +19,7 @@ jit = ["superschematic-rules-handler/jit"]
 formulas = ["dep:superschematic-formulas"]
 # The runtime store in a Postgres database, whose publish runs the Go runner,
 # superschematic-migrate, beside it.
-postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-adapter/postgres"]
+postgres = ["dep:postgres", "dep:superschematic-engine-pg", "dep:tokio", "dep:tokio-postgres", "superschematic-rules-adapter/postgres"]
 # The routes over HTTP as an axum router (rules_runtime::server), with the
 # event stream and the MCP endpoint (including plan and publish tools).
 server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "superschematic-http-runtime/server", "dep:aws-lc-rs"]
@@ -52,11 +52,17 @@ rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
 # The store in a Postgres database, through the synchronous client the
 # development store uses; off by default.
 postgres = { version = "0.19.14", optional = true }
+# The transaction a host serves a request inside of (#1325): the client that
+# postgres is over, and the one the generated ORM's repositories are opened
+# over.
+tokio-postgres = { version = "0.7.18", optional = true }
 # The class of a server's error, and the TLS a URL's sslmode asks for.
 superschematic-engine-pg = { path = "../pg", features = ["tls"], optional = true }
 # A request's id and a create's key when it names none.
 uuid = { version = "1.28.0", features = ["v4"] }
-# The server feature's router, event stream, and MCP endpoint.
+# The server feature's router, event stream, and MCP endpoint. tokio is the
+# postgres feature's too: a request inside a host's transaction waits for
+# its client on a thread of the host's runtime.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "original-uri"], optional = true }
 tokio = { version = "1.52.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"], optional = true }
 futures-util = { version = "0.3.34", default-features = false, optional = true }

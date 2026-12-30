@@ -7,10 +7,12 @@
 //! and [`Runtime::call_tool`].
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use superschematic_http_runtime::orm::rowfeatures::steps::UploadRead;
-use superschematic_rules::{Caller, Refusal};
+use superschematic_rules::formulas::FormulaRunner;
+use superschematic_rules::{Caller, Core, Refusal};
 use superschematic_rules_handler::access::{
     is_valid_namespace, Action as AccessAction, Question, ACT_FOR_PERMISSION,
 };
@@ -20,7 +22,8 @@ use superschematic_rules_handler::http::{
     Answer, HttpRequest, HttpResponse, Routed, JSON,
 };
 use superschematic_rules_handler::{
-    serve_publishing, tools, Context, Handler, MemoryStore, QueuedEvent, Reading, Request,
+    serve_publishing, tools, Context, Declarations, Handler, MemoryStore, Policy, Published,
+    QueuedEvent, Reading, Request, Store,
 };
 
 use crate::attachments::{wait, Asked, BucketCall};
@@ -177,7 +180,65 @@ fn publish_targets(publish: &Publish) -> Vec<String> {
     vec![publish.service.clone().unwrap_or_default()]
 }
 
+/// Refuses a define and the handler's publish of one type.
+pub(crate) fn refuse_publish(request: &Request) -> Result<(), Refusal> {
+    if let Request::Define { .. } | Request::Publish { .. } = request {
+        return Err(Refusal::invalid_argument(
+            "runtime mode defines and publishes no type on its own: a publish takes the database's schema documents whole and migrates its tables (D117)",
+        ));
+    }
+    Ok(())
+}
+
+/// What a runtime serves one of the handler's requests with, held apart
+/// from its stores, since the request borrows one.
+pub(crate) struct Serves {
+    core: Arc<Core>,
+    declarations: Arc<Declarations>,
+    policy: Policy,
+    formulas: Option<Arc<dyn FormulaRunner>>,
+    runner: Caller,
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    jit: Option<Arc<superschematic_rules_handler::JitCache>>,
+}
+
+impl Serves {
+    /// Serves a request over a store, in a transaction of the store's.
+    pub fn serve<S: Store>(
+        &self,
+        store: &mut S,
+        request: &Request,
+        context: &Context,
+    ) -> Result<Published, Refusal> {
+        let handler = Handler::new(&self.core, &self.declarations)
+            .with_policy(&self.policy)
+            .with_reading(Reading::Queries);
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        let handler = match &self.jit {
+            Some(jit) => handler.with_jit_cache(jit.clone()),
+            None => handler,
+        };
+        let handler = match &self.formulas {
+            Some(formulas) => handler.with_formulas(&**formulas, &self.runner),
+            None => handler,
+        };
+        serve_publishing(&handler, store, request, context)
+    }
+}
+
 impl Runtime {
+    pub(crate) fn serves(&self) -> Serves {
+        Serves {
+            core: self.core.clone(),
+            declarations: self.declarations.clone(),
+            policy: self.policy.clone(),
+            formulas: self.formulas.clone(),
+            runner: self.runner.clone(),
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: self.jit.clone(),
+        }
+    }
+
     /// Checks the access policy for a caller's `plan` or `publish` request in
     /// `namespace`.
     fn admit_publish(
@@ -263,11 +324,7 @@ impl Runtime {
         request: &Request,
         request_id: &str,
     ) -> Result<Value, Refusal> {
-        if let Request::Define { .. } | Request::Publish { .. } = request {
-            return Err(Refusal::invalid_argument(
-                "runtime mode defines and publishes no type on its own: a publish takes the database's schema documents whole and migrates its tables (D117)",
-            ));
-        }
+        refuse_publish(request)?;
         let ns = self.effective_namespace(namespace).to_owned();
         let context = Context::new(
             caller.clone(),
@@ -276,40 +333,18 @@ impl Runtime {
             uuid::Uuid::new_v4().as_u128(),
         )
         .with_namespace(ns.clone());
-        let core = self.core.clone();
-        let declarations = self.declarations.clone();
-        let policy = self.policy.clone();
-        let formulas = self.formulas.clone();
-        let runner = self.runner.clone();
-        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-        let jit = self.jit.clone();
+        let serves = self.serves();
         let published = match self.store_for_mut(&ns, false)? {
-            Some(store) => {
-                let handler = {
-                    let h = Handler::new(&core, &declarations)
-                        .with_policy(&policy)
-                        .with_reading(Reading::Queries);
-                    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-                    let h = match &jit {
-                        Some(jit) => h.with_jit_cache(jit.clone()),
-                        None => h,
-                    };
-                    match &formulas {
-                        Some(formulas) => h.with_formulas(&**formulas, &runner),
-                        None => h,
-                    }
-                };
-                serve_publishing(&handler, store, request, &context)?
-            }
+            Some(store) => serves.serve(store, request, &context)?,
             None => {
-                let handler = Handler::new(&core, &declarations)
-                    .with_policy(&policy)
+                let handler = Handler::new(&serves.core, &serves.declarations)
+                    .with_policy(&serves.policy)
                     .with_reading(Reading::Rows);
                 let mut empty = MemoryStore::new();
                 serve_publishing(&handler, &mut empty, request, &context)?
             }
         };
-        self.committed(published.wrote, &published.signals);
+        self.announce(published.wrote, &published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
             self.after_request(&ns)?;
         }

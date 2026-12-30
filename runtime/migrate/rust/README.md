@@ -58,6 +58,12 @@ turns foreign keys on. `apply` takes `Phase::Expand`, `Phase::Contract` or
 the same thing. A failed step is `Error::Step`, and the next `apply` of the
 same plan resumes at it.
 
+A runtime host's publish writes its record in `Runner::finish`, where the
+Go runner takes `--record`. It gives the record's layout to
+`Runner::layout`, so that `apply` checks what the layout borrows of a
+compiled service (`../README.md`, "Beside a build's tables"). A plan of the
+compiled service needs no setting: `apply` reads the file's records itself.
+
 ## The chain start
 
 A binary that carries its plans calls `start` on each database file before
@@ -147,6 +153,7 @@ is never adopted again, and an empty file starts from the first plan.
 | `src/plan.rs` | `read_plan` and `read_model`, with the Go runner's checks |
 | `src/state.rs` | The state tables and their statements |
 | `src/runner.rs` | `Runner`: `apply`, `status`, `adopt` |
+| `src/beside.rs` | The checks of a service published beside a build's tables |
 | `src/start.rs` | `start`: the chain start, the copy and the adoption |
 | `src/error.rs` | `Error` and `StepError` |
 | `tests/` | The Go runner's tests, on the Go runner's test data |
@@ -162,10 +169,11 @@ cargo test
 
 The tests read the Go runner's test data where it lives and copy none of
 it: the canonical JSON vectors (`../go/testdata/canonical.json`), the
-hand-written plans (`../go/testdata/sqlite`) and the plans the compiler
-writes for the runners (`../testdata/plans/sqlite-*`). `tests/runner.rs`
-and `tests/vectors.rs` follow the Go runner's tests one for one; every test
-runs on SQLite files in a temporary directory.
+hand-written plans (`../go/testdata/sqlite`), the plans the compiler
+writes for the runners (`../testdata/plans/sqlite-*`), and the plans and
+publishes of two services in one file (`../testdata/beside/sqlite.json`).
+`tests/runner.rs`, `tests/vectors.rs` and `tests/beside.rs` follow the Go
+runner's tests; every test runs on SQLite files in a temporary directory.
 
 `tests/parity.rs` runs this runner and the Go runner on one file: the first
 plans of a chain by one and the rest by the other, a plan's expand steps by

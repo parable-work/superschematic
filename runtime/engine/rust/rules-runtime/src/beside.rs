@@ -318,7 +318,7 @@ fn of_model(model: &Recorded, borrowed: &Borrowed, table: &str) -> BTreeMap<Stri
         .collect()
 }
 
-impl RuntimeStore {
+impl<C: Db> RuntimeStore<C> {
     /// Where the compiled service a record borrows from is: its recorded
     /// model, and what of the borrowed tables is not as the record says.
     /// `known` is where it was when the types were read, which saves the

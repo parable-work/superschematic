@@ -33,6 +33,7 @@ use superschematic_rules_handler::audience::Need;
 use superschematic_rules_handler::values::uuid_of;
 
 use crate::background::{Pass, Stop};
+use crate::db::Db;
 use crate::features::Queue;
 use crate::orm::{refusal_of, Asking, Rows, RowsFor};
 use crate::queues::Message;
@@ -168,7 +169,7 @@ macro_rules! with_files {
     }};
 }
 
-impl RuntimeStore {
+impl<C: Db> RuntimeStore<C> {
     /// The bucket the host passed in, or why a file has none.
     fn bucket(&self) -> Result<Arc<dyn Bucket>, Refusal> {
         self.bucket
@@ -303,7 +304,9 @@ impl RuntimeStore {
             files.detach(file).await
         })
     }
+}
 
+impl RuntimeStore {
     /// Deletes the objects no file names any more, one claim's messages of
     /// each released queue: those of files detached, of rows deleted and of
     /// uploads never completed. It is left to a pass with no bound, since

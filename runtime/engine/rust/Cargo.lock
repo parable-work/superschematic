@@ -3044,6 +3044,7 @@ dependencies = [
  "superschematic-rules-dev",
  "superschematic-rules-handler",
  "tokio",
+ "tokio-postgres",
  "tower",
  "uuid",
 ]

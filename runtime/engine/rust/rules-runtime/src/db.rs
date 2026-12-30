@@ -6,8 +6,9 @@ use superschematic_rules::Refusal;
 
 use crate::values::Dialect;
 
-/// A connection to a runtime database.
-pub(crate) trait Db {
+/// A connection to a runtime database. Public in this private module, as
+/// [`crate::RuntimeStore`] is a store over any.
+pub trait Db {
     fn dialect(&self) -> Dialect;
 
     /// Runs statements with no parameters and no rows.

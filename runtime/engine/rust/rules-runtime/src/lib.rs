@@ -51,6 +51,11 @@
 //! recorded too, a plan of its in progress stops none, and a column it took
 //! is no field any more.
 //!
+//! A host with tables of its own in the database asks for a request inside
+//! a transaction it opened, so its row and a published type's stand
+//! together or not at all ([`Runtime::request_within`],
+//! [`HostTransaction`]).
+//!
 //! Development mode's General documents publish as the tables `format
 //! --to=ts` writes them as, of the DB service a publish names
 //! (`Publish::service`). [`Runtime::publish_from`] moves a development
@@ -96,6 +101,7 @@ pub mod server;
 mod sources;
 mod store;
 pub mod values;
+mod within;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -128,6 +134,7 @@ pub use crate::runner::{
 };
 pub use crate::store::RuntimeStore;
 pub use crate::values::Dialect;
+pub use crate::within::{After, HostTransaction, Within};
 /// QuickJS in a WebAssembly sandbox, whose Evaluator is a FormulaRunner
 /// ([`Runtime::with_formulas`]).
 #[cfg(feature = "formulas")]
@@ -647,7 +654,7 @@ impl Runtime {
     /// serves when the unit wrote or signalled, so a stream reads the event
     /// queue at once rather than at its next poll (D117). The poll stays
     /// for a write another server makes over the same database.
-    pub(crate) fn committed(&self, wrote: bool, signals: &[HostSignal]) {
+    pub(crate) fn announce(&self, wrote: bool, signals: &[HostSignal]) {
         self.publish_signals(signals);
         if wrote || !signals.is_empty() {
             self.hub
@@ -760,7 +767,7 @@ impl Runtime {
     /// compute again, the changes and the deadlines due, and a few rounds
     /// of the features' steps. What is left waits for the next request, or
     /// for [`Runtime::run_due`].
-    fn after_request(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
+    pub(crate) fn after_request(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
         self.background(namespace, Some(AFTER_REQUEST))
     }
 
@@ -809,6 +816,13 @@ impl Runtime {
                 .get_mut(&ns)
                 .ok_or_else(|| values::internal("namespace store missing"))?
         };
+        // The queues are the types', and this store may have read none yet,
+        // or older ones: a request inside a host's transaction (#1325) left
+        // it as it was. A publish that runs ends the pass, as below.
+        match store.refresh() {
+            Err(refusal) if refusal.code == Code::Busy => return Ok(Vec::new()),
+            read => read?,
+        }
         let mut ran = run_due(&handler, store, clock(), &runner, &mut fresh)?;
         let features = store.run_features(&mut Pass {
             rounds,
@@ -818,7 +832,7 @@ impl Runtime {
             },
         });
         for one in &ran {
-            self.committed(one.wrote, &one.signals);
+            self.announce(one.wrote, &one.signals);
         }
         features?;
         Ok(ran)

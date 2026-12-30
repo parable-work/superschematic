@@ -61,6 +61,15 @@ pub const PLAN_PHASE_EXPAND: &str = "expand";
 /// a plan from it supersedes.
 pub const PLAN_PHASE_EXPANDED: &str = "expanded";
 
+/// How far the plan in progress has come, for a refusal that names it.
+pub(crate) fn describe_phase(phase: &str) -> &'static str {
+    if phase == PLAN_PHASE_EXPAND || phase == PLAN_PHASE_EXPANDED {
+        "its expand steps are done"
+    } else {
+        "its expand steps are not all done"
+    }
+}
+
 /// The time a row records, as RFC 3339 UTC text with microseconds
 /// (`2026-10-04T16:42:18.146632Z`), which SQLite stores as written.
 pub(crate) fn now() -> String {

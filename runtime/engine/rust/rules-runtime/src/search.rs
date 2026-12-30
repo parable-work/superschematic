@@ -56,7 +56,7 @@ const SOURCE_KEY: &str = "sourceKey";
 /// The states of a message that says a row's index row may be behind it.
 const WAITING: &str = "('ready', 'claimed', 'dead')";
 
-impl RuntimeStore {
+impl<C: Db> RuntimeStore<C> {
     /// Searches the searchable tables for one who asks: those the policy
     /// lets them read.
     pub(crate) fn search(
@@ -168,7 +168,9 @@ impl RuntimeStore {
             searchables.get(table).is_some_and(|source| source.uuid)
         }))
     }
+}
 
+impl RuntimeStore {
     /// Indexes the rows the messages of the indexing queues name, one
     /// claim's of each queue.
     pub(crate) fn searches_step(&mut self, _pass: &mut Pass<'_>) -> Result<bool, Refusal> {

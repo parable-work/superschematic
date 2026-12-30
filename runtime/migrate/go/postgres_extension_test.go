@@ -410,9 +410,7 @@ func TestPostgresStateStatementsAreQualified(t *testing.T) {
 	}
 	r := &migrate.Runner{Driver: driver, Log: &testLog{t: t}}
 	apply(t, r, plan(t, migrate.Postgres, "01-create"), migrate.All)
-	r.Finish = func(ctx context.Context, conn migrate.Conn) error {
-		return migrate.WriteRecord(ctx, conn, migrate.Postgres, record)
-	}
+	r.Record = record
 	apply(t, r, evolve, migrate.All)
 	if _, err := r.LoadRecordedModel(ctx); err != nil {
 		t.Fatal(err)

@@ -19,7 +19,6 @@ use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::values::uuid_of;
 
-use crate::conn::Conn;
 use crate::db::{quote, Db};
 use crate::query::{admits, live, Statement};
 use crate::record::{Served, Types};
@@ -42,7 +41,7 @@ pub(crate) fn sql_of(dialect: Dialect) -> Sql {
 /// The connection as the ORM's statements run on it, with the refusal of a
 /// statement the database did not take.
 pub(crate) struct Rows<'a> {
-    db: RefCell<&'a mut Conn>,
+    db: RefCell<&'a mut dyn Db>,
     refused: RefCell<Option<Refusal>>,
 }
 
@@ -59,7 +58,7 @@ impl SearchRows for Rows<'_> {
 }
 
 impl<'a> Rows<'a> {
-    pub fn over(db: &'a mut Conn) -> Self {
+    pub fn over(db: &'a mut dyn Db) -> Self {
         Rows {
             db: RefCell::new(db),
             refused: RefCell::new(None),
@@ -83,8 +82,8 @@ impl<'a> Rows<'a> {
     }
 
     /// Asks the connection, keeping the refusal of what it did not take.
-    fn asked<T>(&self, ask: impl FnOnce(&mut Conn) -> Result<T, Refusal>) -> Result<T, Error> {
-        let answer = ask(&mut self.db.borrow_mut());
+    fn asked<T>(&self, ask: impl FnOnce(&mut dyn Db) -> Result<T, Refusal>) -> Result<T, Error> {
+        let answer = ask(&mut **self.db.borrow_mut());
         self.refusing(answer)
     }
 
@@ -300,7 +299,7 @@ impl RowHost for RowsFor<'_, '_> {
 
 /// Runs the ORM's work on a connection.
 pub(crate) fn run<T>(
-    db: &mut Conn,
+    db: &mut dyn Db,
     work: impl AsyncFnOnce(&Rows<'_>) -> Result<T, Error>,
 ) -> Result<T, Refusal> {
     let rows = Rows::over(db);
