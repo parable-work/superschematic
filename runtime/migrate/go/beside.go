@@ -22,8 +22,17 @@ for what the publish made (its pinned columns).
 
 So apply checks both ways, before any step: a plan of the compiled service
 against the records of what is published beside it, and a publish's plan
-against the model the compiled service is at. runtime/migrate/README.md,
-"Beside a build's tables", is the contract.
+against the model the compiled service is at.
+
+The two services share the database's one namespace of tables, views and
+indexes, and a build knows nothing of what is published. So apply also
+refuses a plan, on either side, whose model holds a name that the other
+service's recorded model holds, whether the publish borrows or not: its
+CREATE would fail with "already exists" and leave the plan part way. Two
+services with no record of either are two builds', which may share a table
+on purpose, and are not compared.
+
+runtime/migrate/README.md, "Beside a build's tables", is the contract.
 */
 
 // borrowed is what a record's layout reads of a compiled service's tables,
@@ -238,11 +247,129 @@ func accessTo(ctx context.Context, conn Conn, dialect Dialect, name string) (tab
 	return access, nil
 }
 
+// searchIndex is the table every service with @searchable types has, by
+// that name: it comes from no type that could take another.
+const searchIndex = "search_index"
+
+// takenName is a name of the namespace a dialect's tables, views and
+// indexes share: how a refusal calls what has it, and whether that is an
+// index.
+type takenName struct {
+	is    string
+	index bool
+}
+
+// namesOf returns the names a model takes in that namespace, each folded as
+// the dialect compares it: SQLite ignores the case of ASCII letters.
+func namesOf(canonical []byte, dialect Dialect) (map[string]takenName, error) {
+	type named struct{ Name string }
+	var m struct {
+		Tables []struct {
+			Name       string
+			Partitions []named
+			// A unique constraint is an index of its name.
+			Uniques, Indexes []named
+		}
+		Views []struct{ Schema, Name string }
+	}
+	if err := json.Unmarshal(canonical, &m); err != nil {
+		return nil, fmt.Errorf("read the model's names: %w", err)
+	}
+	names := map[string]takenName{}
+	take := func(kind, name string) {
+		key := name
+		if dialect == SQLite {
+			key = asciiLower(name)
+		}
+		if _, ok := names[key]; !ok {
+			names[key] = takenName{is: kind + " " + name, index: kind == "index"}
+		}
+	}
+	for _, t := range m.Tables {
+		take("table", t.Name)
+		for _, p := range t.Partitions {
+			take("table", p.Name)
+		}
+	}
+	for _, v := range m.Views {
+		take("view", strings.TrimPrefix(v.Schema+"."+v.Name, "."))
+	}
+	for _, t := range m.Tables {
+		for _, ix := range slices.Concat(t.Uniques, t.Indexes) {
+			take("index", ix.Name)
+		}
+	}
+	return names, nil
+}
+
+func asciiLower(s string) string {
+	return strings.Map(func(c rune) rune {
+		if 'A' <= c && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}, s)
+}
+
+// checkNames refuses a plan whose model holds a name that another service's
+// recorded model holds. where says of that service how it is in the
+// database.
+func checkNames(plan *Plan, other recordedModel, where string) error {
+	ours, err := namesOf(plan.model.Canonical, plan.Dialect)
+	if err != nil {
+		return err
+	}
+	theirs, err := namesOf([]byte(other.model), plan.Dialect)
+	if err != nil {
+		return fmt.Errorf("service %s: %w", other.service, err)
+	}
+	// A table that clashes takes its indexes with it, so an index is named
+	// only when nothing else is.
+	var clashes, indexes []string
+	rename, search := false, false
+	for _, name := range slices.Sorted(maps.Keys(ours)) {
+		their, ok := theirs[name]
+		if !ok {
+			continue
+		}
+		clash := fmt.Sprintf("its %s has the name of %s's %s", ours[name].is, other.service, their.is)
+		if ours[name].index {
+			indexes = append(indexes, clash)
+			continue
+		}
+		clashes = append(clashes, clash)
+		if name == searchIndex {
+			search = true
+		} else {
+			rename = true
+		}
+	}
+	if len(clashes) == 0 {
+		clashes, rename = indexes, true
+	}
+	if len(clashes) == 0 {
+		return nil
+	}
+	var ways []string
+	if rename {
+		ways = append(ways, "give one of the two types another name")
+	}
+	if search {
+		ways = append(ways, "keep @searchable to one of the two services, since each with it has a table "+searchIndex)
+	}
+	return refusef("plan %s of service %s cannot run beside service %s, %s: %s; %s",
+		plan.Hash, plan.Service, other.service, where, strings.Join(clashes, "; "), strings.Join(ways, ", and "))
+}
+
 // checkPublished refuses a plan of a compiled service that would break a
 // service published beside it: one that ends at a model without a pinned
 // column, or, on SQLite, with a step left to run that drops a pinned table.
-// finished holds the plan's steps that have run.
-func (r *Runner) checkPublished(ctx context.Context, conn Conn, plan *Plan, finished map[int]bool) error {
+// It refuses one too whose model holds a name of the published service's
+// (named), unless the plan's service has a record of its own: a publish's
+// names are checked against every service's, and a build that took over the
+// database of a runtime environment holds the names itself. finished holds
+// the plan's steps that have run.
+func (r *Runner) checkPublished(ctx context.Context, conn Conn, plan *Plan, finished map[int]bool, named bool) error {
 	access, err := accessTo(ctx, conn, plan.Dialect, RecordTable)
 	if err != nil {
 		return err
@@ -251,17 +378,21 @@ func (r *Runner) checkPublished(ctx context.Context, conn Conn, plan *Plan, fini
 	case tableMissing:
 		return nil
 	case tableUnreadable:
-		r.logf("the runner's role may not read %s, so it did not check whether plan %s breaks a service published beside service %s; grant the role SELECT on the table to have it checked",
+		r.logf("the runner's role may not read %s, so it did not check plan %s against what is published beside service %s; grant the role SELECT on the table to have it checked",
 			RecordTable, plan.Hash, plan.Service)
 		return nil
 	}
 	type published struct{ service, layout string }
 	var records []published
-	if err := conn.Query(ctx, `SELECT service, layout FROM `+table(conn, RecordTable)+` WHERE service <> $1 ORDER BY service`, []any{plan.Service},
+	if err := conn.Query(ctx, `SELECT service, layout FROM `+table(conn, RecordTable)+` ORDER BY service`, nil,
 		func(scan func(dest ...any) error) error {
 			var p published
 			if err := scan(&p.service, &p.layout); err != nil {
 				return err
+			}
+			if p.service == plan.Service {
+				named = false
+				return nil
 			}
 			records = append(records, p)
 			return nil
@@ -294,6 +425,21 @@ func (r *Runner) checkPublished(ctx context.Context, conn Conn, plan *Plan, fini
 		}
 		return refusef("plan %s would break service %s, which is published beside service %s: %s; publish %s's types without %s, then deploy %s",
 			plan.Hash, p.service, plan.Service, strings.Join(found.reasons, "; "), p.service, without, plan.Service)
+	}
+	if !named || len(records) == 0 {
+		return nil
+	}
+	models, err := recordedModels(ctx, conn, plan.Service)
+	if err != nil {
+		return err
+	}
+	for _, other := range models {
+		if !slices.ContainsFunc(records, func(p published) bool { return p.service == other.service }) {
+			continue
+		}
+		if err := checkNames(plan, other, "which is published in this database"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -345,14 +491,27 @@ func checkCompiled(ctx context.Context, conn Conn, sql dialectSQL, plan *Plan, b
 }
 
 // checkBeside checks a plan both ways: as a compiled service's, and, when
-// its record borrows (borrows is not nil), as a publish's.
+// Record says that it is a publish, as that: borrows is what the record
+// borrows, nil for one that borrows nothing.
 func (r *Runner) checkBeside(ctx context.Context, conn Conn, sql dialectSQL, plan *Plan, borrows *borrowed, finished map[int]bool) error {
 	if borrows != nil {
 		if err := checkCompiled(ctx, conn, sql, plan, borrows); err != nil {
 			return err
 		}
 	}
-	return r.checkPublished(ctx, conn, plan, finished)
+	publish := r.Record != nil
+	if publish {
+		models, err := recordedModels(ctx, conn, plan.Service)
+		if err != nil {
+			return err
+		}
+		for _, other := range models {
+			if err := checkNames(plan, other, "whose tables are in this database"); err != nil {
+				return err
+			}
+		}
+	}
+	return r.checkPublished(ctx, conn, plan, finished, !publish)
 }
 
 // holdCompiled takes the lock of the compiled service a publish borrows

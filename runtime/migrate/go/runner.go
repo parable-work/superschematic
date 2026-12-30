@@ -43,9 +43,10 @@ type Runner struct {
 	// (D117, apply --record). Apply writes it in the transaction that
 	// finishes the plan, after the state records the plan's model as the
 	// applied one, so no server sees the model move without the layout it
-	// serves it through. When the layout borrows tables of a compiled
-	// service (#1325), Apply first checks that the database still holds
-	// them as the publish was planned against.
+	// serves it through. It first checks that no other service of the
+	// database has a table, a view or an index of a name the publish takes
+	// (#1325) and, when the layout borrows tables of a compiled service,
+	// that the database still holds them as the publish was planned against.
 	Record *Record
 	// Finish, when set, runs in the transaction that finishes a plan,
 	// after the state and Record: what must change with the model or not
@@ -93,8 +94,9 @@ type Result struct {
 // ReadPlan. A refusal wraps ErrRefused; a failed step is a *StepError, and
 // the next Apply of the same plan resumes at it. With WidenOnly it first
 // refuses a plan whose steps do not all widen the schema, in any phase. A
-// plan that would break a service published beside its own is refused
-// before any step, as it starts and as it resumes (beside.go).
+// plan that would break a service published beside its own, or that takes a
+// name such a service has, is refused before any step, as it starts and as
+// it resumes (beside.go).
 func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, error) {
 	if plan.model == nil {
 		return nil, errors.New("migrate: Apply takes a plan ReadPlan returned")

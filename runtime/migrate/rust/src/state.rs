@@ -143,6 +143,24 @@ FROM superschematic_schema_state WHERE service = ?1",
     )))
 }
 
+/// The models the state records for every service but `except`, each with
+/// its service, by service.
+pub(crate) fn recorded_models(
+    conn: &Connection,
+    except: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    let models = || -> rusqlite::Result<Vec<(String, String)>> {
+        conn.prepare(&format!(
+            "SELECT service, model FROM {STATE_TABLE} WHERE service <> ?1 AND model IS NOT NULL ORDER BY service"
+        ))?
+        .query_map(params![except], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+    };
+    models().map_err(Error::database(
+        "read the models of the database's other services",
+    ))
+}
+
 /// Records `plan` as in progress and deletes the log rows an earlier
 /// application of the same plan left: a plan is a pure function of its two
 /// models, so a database taken from A to B, back to A and to B again runs

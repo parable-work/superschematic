@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-use crate::beside::{self, Borrowed};
+use crate::beside::{self, Publish};
 use crate::error::{refuse, BoxError, Error, GaveUp, StepError};
 use crate::plan::{Dialect, Model, Phase, Plan, Step};
 use crate::state::{self, describe_phase, LoggedStep, State, PLAN_PHASE_EXPANDED};
@@ -38,7 +38,7 @@ pub struct Runner<'c> {
     sleep: Box<dyn FnMut(Duration) + 'c>,
     after_step: Option<AfterStep<'c>>,
     finish: Option<Finish<'c>>,
-    borrows: Option<Borrowed>,
+    publish: Option<Publish>,
 }
 
 /// Receives the runner's lines.
@@ -113,7 +113,7 @@ impl<'c> Runner<'c> {
             sleep: Box::new(std::thread::sleep),
             after_step: None,
             finish: None,
-            borrows: None,
+            publish: None,
         })
     }
 
@@ -130,13 +130,16 @@ impl<'c> Runner<'c> {
         self
     }
 
-    /// Names the layout document of the record [`Runner::finish`] writes.
-    /// When it borrows tables of a compiled service, whose types the publish
-    /// has relations to (D117, #1325), [`Runner::apply`] checks before any
-    /// step that the file still holds them as the publish was planned
-    /// against, and refuses the plan when it does not.
+    /// Says that the plan is runtime mode's publish (D117), by the layout
+    /// document of the record [`Runner::finish`] writes. Then
+    /// [`Runner::apply`] checks before any step that no other service of
+    /// the file has a table, a view or an index of a name the publish takes
+    /// (#1325) and, when the layout borrows tables of a compiled service,
+    /// whose types the publish has relations to, that the file still holds
+    /// them as the publish was planned against. It refuses the plan when
+    /// either fails. A publish that borrows nothing names its layout too.
     pub fn layout(mut self, layout: &[u8]) -> Result<Self, Error> {
-        self.borrows = Borrowed::read(layout)?;
+        self.publish = Some(Publish::read(layout)?);
         Ok(self)
     }
 
@@ -181,8 +184,9 @@ impl<'c> Runner<'c> {
     /// `runtime/migrate/README.md` describes ("`apply`"). A refusal is
     /// [`Error::Refused`]; a failed step is [`Error::Step`], and the next
     /// apply of the same plan resumes at it. A plan that would break a
-    /// service published beside its own is refused before any step, as it
-    /// starts and as it resumes.
+    /// service published beside its own, or that takes a name such a
+    /// service has, is refused before any step, as it starts and as it
+    /// resumes.
     pub fn apply(&mut self, plan: &Plan, phase: Phase) -> Result<Applied, Error> {
         if plan.dialect != Dialect::Sqlite {
             return Err(refuse!(
@@ -193,7 +197,7 @@ impl<'c> Runner<'c> {
         }
         self.create_tables()?;
 
-        let borrows = self.borrows.clone();
+        let publish = self.publish.clone();
         let (decision, superseded) = self.write(|conn| {
             let st = state::read_state(conn, &plan.service)?;
             let mut started = false;
@@ -228,7 +232,7 @@ impl<'c> Runner<'c> {
             } else {
                 BTreeSet::new()
             };
-            beside::check(conn, plan, borrows.as_ref(), &finished)?;
+            beside::check(conn, plan, publish.as_ref(), &finished)?;
             if !resume {
                 state::start_plan(conn, plan)?;
             }
@@ -309,7 +313,7 @@ impl<'c> Runner<'c> {
                 return Err(not_in_progress(plan));
             }
             let finished = state::finished_steps(conn, &plan.hash)?;
-            beside::check(conn, plan, borrows.as_ref(), &finished)?;
+            beside::check(conn, plan, publish.as_ref(), &finished)?;
             advance(conn, plan, &st, &finished, &mut finish)
         });
         self.finish = finish;
@@ -439,7 +443,7 @@ impl<'c> Runner<'c> {
                 self.conn,
                 plan,
                 step,
-                self.borrows.as_ref(),
+                self.publish.as_ref(),
                 &mut self.finish,
             ) {
                 Ok(outcome) => {
@@ -651,7 +655,7 @@ fn transactional_step(
     conn: &Connection,
     plan: &Plan,
     step: &Step,
-    borrows: Option<&Borrowed>,
+    publish: Option<&Publish>,
     finish: &mut Option<Finish<'_>>,
 ) -> Result<StepOutcome, StepError> {
     let transaction = if step.foreign_keys_off {
@@ -671,7 +675,7 @@ fn transactional_step(
         if finished.contains(&step.index) {
             return Ok(StepOutcome::AlreadyRan);
         }
-        beside::check(conn, plan, borrows, &finished)?;
+        beside::check(conn, plan, publish, &finished)?;
         let started_at = state::now();
         for statement in &step.statements {
             // One call runs the statement, and every statement of a text

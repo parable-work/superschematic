@@ -34,7 +34,19 @@ fn text(value: &Value) -> &str {
 /// A model of `service` whose tables hold the columns `tables` names, each
 /// with its SQL type.
 fn model(service: &str, tables: &Value) -> Model {
-    let tables: Vec<Value> = tables
+    model_of(service, &json!({"tables": tables}))
+}
+
+/// A model of `service` with the `tables`, the `indexes` of each by name and
+/// the `views` a vector names.
+fn model_of(service: &str, holds: &Value) -> Model {
+    let named = |names: &Value| -> Vec<Value> {
+        let names = names.as_array().into_iter().flatten();
+        names
+            .map(|name| json!({"schema": "", "name": name}))
+            .collect()
+    };
+    let tables: Vec<Value> = holds["tables"]
         .as_object()
         .expect("the tables")
         .iter()
@@ -45,10 +57,10 @@ fn model(service: &str, tables: &Value) -> Model {
                 .iter()
                 .map(|(name, sql_type)| json!({"name": name, "type": sql_type}))
                 .collect();
-            json!({"name": name, "columns": columns})
+            json!({"name": name, "columns": columns, "indexes": named(&holds["indexes"][name])})
         })
         .collect();
-    let doc = json!({"version": 1, "dialect": "sqlite", "service": service, "tables": tables});
+    let doc = json!({"version": 1, "dialect": "sqlite", "service": service, "tables": tables, "views": named(&holds["views"])});
     read_model(doc.to_string().as_bytes()).expect("the model reads")
 }
 
@@ -101,7 +113,7 @@ impl Database {
             .map(text)
             .collect();
         exec(&path, &setup);
-        let of = |service: &Value| model(text(&service["service"]), &service["tables"]);
+        let of = |service: &Value| model_of(text(&service["service"]), service);
         let database = Database {
             compiled: of(&vectors["compiled"]),
             published: of(&vectors["published"]),
@@ -112,7 +124,7 @@ impl Database {
         database.adopt(&database.compiled);
         database.adopt(&database.published);
         if recorded {
-            database.write_record(&database.layout());
+            database.write_record(&database.layout(&Value::Null));
         }
         database
     }
@@ -123,7 +135,12 @@ impl Database {
             .expect("adopt the model");
     }
 
-    fn layout(&self) -> String {
+    /// The layout of the published service's record: `record` is a case's,
+    /// "plain" for one of a publish that borrows nothing.
+    fn layout(&self, record: &Value) -> String {
+        if record == "plain" {
+            return r#"{"types":{}}"#.to_owned();
+        }
         self.vectors["published"]["layout"].to_string()
     }
 
@@ -183,11 +200,11 @@ impl Database {
     /// A plan of the published service that adds a column to its table, in
     /// a step before one that does nothing.
     fn publish(&self) -> Plan {
-        let mut to = self.vectors["published"]["tables"].clone();
-        to["record"]["note"] = json!("TEXT");
+        let mut to = self.vectors["published"].clone();
+        to["tables"]["record"]["note"] = json!("TEXT");
         plan(
             &self.published,
-            &model(&self.published.service, &to),
+            &model_of(&self.published.service, &to),
             None,
             &json!([
                 {"phase": "expand", "subject": "table/record/column/note", "statements": [r#"ALTER TABLE "record" ADD COLUMN "note" TEXT"#]},
@@ -198,10 +215,15 @@ impl Database {
 
     /// A runner of the publish, whose finish writes its record.
     fn publisher<'c>(&'c self, conn: &'c Connection) -> Runner<'c> {
+        self.publisher_of(conn, &Value::Null)
+    }
+
+    fn publisher_of<'c>(&'c self, conn: &'c Connection, record: &Value) -> Runner<'c> {
+        let layout = self.layout(record);
         quiet(conn)
-            .layout(self.layout().as_bytes())
+            .layout(layout.as_bytes())
             .expect("the layout reads")
-            .finish(|conn| Ok(write_record(conn, &self.published, &self.layout())?))
+            .finish(move |conn| Ok(write_record(conn, &self.published, &layout)?))
     }
 
     /// Publishes the types without the relations: the record borrows
@@ -240,16 +262,20 @@ fn refused_step(result: Result<superschematic_migrate::Applied, Error>) -> StepE
 
 /// A plan of a compiled service with a service published beside it is
 /// refused before any step, in the Go runner's words, when it takes a column
-/// or a table that the published foreign keys and triggers need, or builds
-/// such a table again, whatever step's statement does; every row, table and
+/// or a table that the published foreign keys and triggers need, when it
+/// takes a name the published service has, or when it builds a table of the
+/// first kind again, whatever step's statement does; every row, table and
 /// trigger is still there and no plan is in progress. Any other plan runs.
 #[test]
 fn plans_of_a_compiled_service() {
     for case in vectors()["plans"].as_array().expect("the plans") {
         let name = text(&case["name"]);
-        let d = Database::new(true);
+        let d = Database::new(false);
+        if case["record"] != "none" {
+            d.write_record(&d.layout(&case["record"]));
+        }
         let before = d.holds();
-        let to = model(&d.compiled.service, &case["tables"]);
+        let to = model_of(&d.compiled.service, case);
         let plan = plan(&d.compiled, &to, None, &case["steps"]);
         let conn = open(&d.path);
         let mut r = quiet(&conn);
@@ -275,8 +301,8 @@ fn plans_of_a_compiled_service() {
 }
 
 /// A publish's plan is refused before any step when the compiled service's
-/// recorded model no longer holds what the publish was planned against, and
-/// otherwise runs and writes its record.
+/// recorded model no longer holds what the publish was planned against, or
+/// holds a name the publish takes, and otherwise runs and writes its record.
 #[test]
 fn a_publish_against_the_compiled_model() {
     for case in vectors()["publishes"].as_array().expect("the publishes") {
@@ -289,14 +315,14 @@ fn a_publish_against_the_compiled_model() {
                 &["DELETE FROM superschematic_schema_state WHERE service = 'pages-db'"],
             );
         } else {
-            let model = model(&d.compiled.service, &case["tables"]);
+            let model = model_of(&d.compiled.service, case);
             d.adopt(&model);
             moved = model.hash;
         }
         let before = d.holds();
         let plan = d.publish();
         let conn = open(&d.path);
-        let mut r = d.publisher(&conn);
+        let mut r = d.publisher_of(&conn, &case["record"]);
         if case["refusal"].is_null() {
             assert!(apply(&mut r, &plan, Phase::All).finished, "{name}");
             assert_eq!(count(&d.path, RECORD), "1", "{name}");
@@ -366,7 +392,7 @@ fn each_step_checks_again() {
     let conn = open(&d.path);
     let mut r = quiet(&conn).after_step(|step| {
         if step.index == 1 {
-            d.write_record(&d.layout());
+            d.write_record(&d.layout(&Value::Null));
         }
         Ok(())
     });
@@ -446,8 +472,39 @@ fn a_copy_that_has_run() {
         .after_step(|_| Err("stopped".into()))
         .apply(&plan, Phase::All);
     assert!(matches!(stopped, Err(Error::Stopped(_))), "{stopped:?}");
-    d.write_record(&d.layout());
+    d.write_record(&d.layout(&Value::Null));
     assert!(apply(&mut quiet(&conn), &plan, Phase::All).finished);
+}
+
+/// A name published while a build's plan runs stops it at its next step. A
+/// build that took over a runtime environment's file has that environment's
+/// record, which stays, and the tables it names are the build's own.
+#[test]
+fn a_name_published_meanwhile() {
+    let d = Database::new(false);
+    let cases = d.vectors["plans"].as_array().expect("the plans");
+    let case = cases
+        .iter()
+        .find(|case| case["name"] == "a table of a published name")
+        .expect("the case");
+    let to = model_of(&d.compiled.service, case);
+    let clashes = plan(&d.compiled, &to, None, &case["steps"]);
+    let conn = open(&d.path);
+    let mut r = quiet(&conn).after_step(|_| {
+        d.write_record(&d.layout(&json!("plain")));
+        Ok(())
+    });
+    let step = refused_step(r.apply(&clashes, Phase::All));
+    assert_eq!(step.index, 2);
+    let says = "its table record has the name of records-db's table record";
+    assert!(step.to_string().contains(says), "{step}");
+
+    let d = Database::new(true);
+    let insert = format!("INSERT INTO {RECORD} VALUES ('pages-db', '', '[]', '{{}}', '{{}}')");
+    exec(&d.path, &[&insert]);
+    let nothing = json!([{"phase": "expand", "subject": "none", "statements": []}]);
+    let own = plan(&d.compiled, &to, None, &nothing);
+    assert!(apply(&mut quiet(&open(&d.path)), &own, Phase::All).finished);
 }
 
 /// A layout that borrows nothing checks nothing, and one that does not read

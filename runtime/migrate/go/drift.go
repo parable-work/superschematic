@@ -158,21 +158,17 @@ func (r *Runner) otherModels(ctx context.Context, conn Conn, model *Model) ([]dr
 		r.logf("the runner's role may not read %s, so what another service of the database holds shows as a difference", stateTable)
 		return nil, nil
 	}
-	var others []driftModel
-	err = conn.Query(ctx, `SELECT service, model FROM `+table(conn, stateTable)+` WHERE service <> $1 AND model IS NOT NULL ORDER BY service`, []any{model.Service},
-		func(scan func(dest ...any) error) error {
-			var service, doc string
-			if err := scan(&service, &doc); err != nil {
-				return err
-			}
-			var other driftModel
-			if err := json.Unmarshal([]byte(doc), &other); err != nil {
-				return fmt.Errorf("read the model of service %s: %w", service, err)
-			}
-			others = append(others, other)
-			return nil
-		})
-	return others, err
+	recorded, err := recordedModels(ctx, conn, model.Service)
+	if err != nil {
+		return nil, err
+	}
+	others := make([]driftModel, len(recorded))
+	for i, other := range recorded {
+		if err := json.Unmarshal([]byte(other.model), &others[i]); err != nil {
+			return nil, fmt.Errorf("read the model of service %s: %w", other.service, err)
+		}
+	}
+	return others, nil
 }
 
 // driftNames are the names of what a model holds, as a liveSchema keys

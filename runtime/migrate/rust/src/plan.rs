@@ -519,6 +519,16 @@ impl<'a> Members<'a> {
         }
     }
 
+    /// The members of each object of the array `name`; a null one is left
+    /// out.
+    pub(crate) fn elements(&self, name: &str) -> Result<Vec<Members<'a>>, Error> {
+        let mut elements = Vec::new();
+        for item in self.array(name)? {
+            elements.extend(self.object_or_null(item, name)?);
+        }
+        Ok(elements)
+    }
+
     /// The members of the object `name`, or `None` when it is absent or
     /// null.
     pub(crate) fn object(&self, name: &str) -> Result<Option<Members<'a>>, Error> {

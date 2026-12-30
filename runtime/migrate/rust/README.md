@@ -60,9 +60,11 @@ same plan resumes at it.
 
 A runtime host's publish writes its record in `Runner::finish`, where the
 Go runner takes `--record`. It gives the record's layout to
-`Runner::layout`, so that `apply` checks what the layout borrows of a
-compiled service (`../README.md`, "Beside a build's tables"). A plan of the
-compiled service needs no setting: `apply` reads the file's records itself.
+`Runner::layout`, whether it borrows anything or not: that says that the
+plan is a publish, so that `apply` checks the names it takes and what the
+layout borrows of a compiled service (`../README.md`, "Beside a build's
+tables"). A plan of the compiled service needs no setting: `apply` reads
+the file's records itself.
 
 ## The chain start
 

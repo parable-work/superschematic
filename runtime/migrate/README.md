@@ -343,9 +343,10 @@ on D1):
    superseded may start from the database's model again (when its expand
    had nothing to do, its expanded model is its `from`), and running its
    contract then would drop what the newer plan's servers use. Refuse too
-   a plan that would break a service published beside the plan's own, and
-   a publish whose compiled service has moved (Beside a build's tables,
-   below), as the plan starts and each time it resumes.
+   a plan that would break a service published beside the plan's own or
+   that takes a name it has, and a publish whose compiled service has
+   moved (Beside a build's tables, below), as the plan starts and each
+   time it resumes.
 6. Record the plan as in progress (`plan_hash`) if it is not, and delete
    the log rows an earlier application of the same plan left: a plan is a
    pure function of its two models, so a database taken from A to B, back
@@ -514,25 +515,49 @@ plan, before it writes anything. A plan already applied is not checked.
   triggers with it. The refusal names the published service, its members,
   the table and column, and the way out: publish the types without the
   relation, then deploy.
-- **A publish**, an `apply` whose record borrows, is held to the model the
-  state records for the compiled service, by the same rule: a deploy may
-  have run since the publish was planned. It is refused while a phase of a
-  plan of that service is part way, and when the state has no model of it.
-  Between a plan's phases it runs, and the contract that would break it is
-  then refused as it resumes.
+- **A publish that borrows** is held to the model the state records for
+  the compiled service, by the same rule: a deploy may have run since the
+  publish was planned. It is refused while a phase of a plan of that
+  service is part way, and when the state has no model of it. Between a
+  plan's phases it runs, and the contract that would break it is then
+  refused as it resumes.
 
-A database with no `superschematic_runtime` has nothing to check. On
-Postgres a role that may not read the table applies a plan of the compiled
-service unchecked, and the log says so. `GRANT SELECT` on the table to
-the role a deploy migrates with has it checked.
+The two services also share the database's one namespace of tables, views
+and indexes. A build knows nothing of what is published, so its `CREATE`
+of a name the published service has would fail with "already exists" and
+leave the plan part way. `apply` refuses that before any step too, whether
+the publish borrows or not:
 
-No plan of the one service comes between the other's check and its end. On
-Postgres a publish that borrows holds the compiled service's lock beside
+- a plan of a service without a record, whose `toModel` holds a name that
+  the recorded model of a service with a record holds;
+- a publish (`--record`), whose `toModel` holds a name that the recorded
+  model of any other service holds.
+
+Names compare as the database compares them, so SQLite's without regard to
+case. The refusal names the plan's table and the other service's, and the
+way out: give one of the two types another name. Every service with
+`@searchable` types has a table `search_index`, so only one of the two may
+have them. Two builds in one database, with no record of either, are not
+compared, since they may share a table on purpose. Nor is a build whose
+service has the record itself: it took the database over from the runtime
+environment.
+
+The names are the ones recorded, so the tables of a plan still in progress
+count once its expand phase or the plan has finished.
+
+A database with no `superschematic_runtime` has nothing published to hold
+a build's plan to. On Postgres a role that may not read the table applies
+a plan of the compiled service unchecked, and the log says so. `GRANT
+SELECT` on the table to the role a deploy migrates with has it checked.
+
+On Postgres a publish that borrows holds the compiled service's lock beside
 its own until its record is written, and a plan of that service waits for
-it. On SQLite each step's transaction makes the check again, so a
-record written during a deploy stops it at its next step, as a failed step
-does. On D1 the check is a request of its own before each step's, since a
-batch cannot read before it writes.
+it. One that borrows nothing holds its own alone, so neither it nor a build
+that runs at the same moment sees the names the other takes. On SQLite each
+step's transaction makes the checks again, so a record written during a
+deploy stops it at its next step, as a failed step does. On D1 the checks
+are requests of their own before each step's, since a batch cannot read
+before it writes.
 
 ## `status`
 

@@ -23,6 +23,25 @@ import (
 // name, by table.
 type btTables map[string]map[string]string
 
+// btHolds is what a vector says a model holds.
+type btHolds struct {
+	Tables btTables `json:"tables"`
+	// Indexes are the names of each table's indexes.
+	Indexes map[string][]string `json:"indexes"`
+	Views   []string            `json:"views"`
+}
+
+// btRecord is the published service's record in a case: of a publish that
+// borrows when it is empty.
+type btRecord string
+
+const (
+	// btPlain: of a publish that borrows nothing.
+	btPlain btRecord = "plain"
+	// btNone: there is none, and the service is a build's too.
+	btNone btRecord = "none"
+)
+
 type btStep struct {
 	Phase      string   `json:"phase"`
 	Subject    string   `json:"subject"`
@@ -31,31 +50,33 @@ type btStep struct {
 
 // btVectors are testdata/beside/<dialect>.json (#1325): a compiled service's
 // database with a service published beside it, plans of the compiled one,
-// and models it may be at when a publish runs, each with what the runner
+// and what it may hold when a publish runs, each with what the runner
 // refuses it for, or null. {plan} stands for the plan's hash and {compiled}
 // for the hash of the compiled service's model. The Rust runner's tests
 // read the SQLite ones too.
 type btVectors struct {
 	Dialect  migrate.Dialect `json:"dialect"`
 	Compiled struct {
-		Service string   `json:"service"`
-		Tables  btTables `json:"tables"`
+		Service string `json:"service"`
+		btHolds
 	} `json:"compiled"`
 	Published struct {
-		Service string          `json:"service"`
-		Tables  btTables        `json:"tables"`
-		Layout  json.RawMessage `json:"layout"`
+		Service string `json:"service"`
+		btHolds
+		Layout json.RawMessage `json:"layout"`
 	} `json:"published"`
 	Setup []string `json:"setup"`
 	Plans []struct {
-		Name    string   `json:"name"`
-		Tables  btTables `json:"tables"`
+		Name string `json:"name"`
+		btHolds
+		Record  btRecord `json:"record"`
 		Steps   []btStep `json:"steps"`
 		Refusal *string  `json:"refusal"`
 	} `json:"plans"`
 	Publishes []struct {
-		Name    string   `json:"name"`
-		Tables  btTables `json:"tables"`
+		Name string `json:"name"`
+		btHolds
+		Record  btRecord `json:"record"`
 		Refusal *string  `json:"refusal"`
 	} `json:"publishes"`
 }
@@ -73,8 +94,24 @@ func readBtVectors(t *testing.T, dialect migrate.Dialect) *btVectors {
 	return &v
 }
 
+// layout is the layout of the published service's record.
+func (v *btVectors) layout(record btRecord) string {
+	if record == btPlain {
+		return `{"types":{}}`
+	}
+	return string(v.Published.Layout)
+}
+
 func (v *btVectors) model(t *testing.T, service string, tables btTables) *migrate.Model {
 	t.Helper()
+	return v.modelOf(t, service, btHolds{Tables: tables})
+}
+
+func (v *btVectors) modelOf(t *testing.T, service string, holds btHolds) *migrate.Model {
+	t.Helper()
+	type named struct {
+		Name string `json:"name"`
+	}
 	type column struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
@@ -82,16 +119,24 @@ func (v *btVectors) model(t *testing.T, service string, tables btTables) *migrat
 	type table struct {
 		Name    string   `json:"name"`
 		Columns []column `json:"columns"`
+		Indexes []named  `json:"indexes,omitempty"`
 	}
 	list := []table{}
-	for _, name := range slices.Sorted(maps.Keys(tables)) {
+	for _, name := range slices.Sorted(maps.Keys(holds.Tables)) {
 		entry := table{Name: name}
-		for _, c := range slices.Sorted(maps.Keys(tables[name])) {
-			entry.Columns = append(entry.Columns, column{c, tables[name][c]})
+		for _, c := range slices.Sorted(maps.Keys(holds.Tables[name])) {
+			entry.Columns = append(entry.Columns, column{c, holds.Tables[name][c]})
+		}
+		for _, ix := range holds.Indexes[name] {
+			entry.Indexes = append(entry.Indexes, named{ix})
 		}
 		list = append(list, entry)
 	}
-	doc, err := json.Marshal(map[string]any{"version": 1, "dialect": v.Dialect, "service": service, "tables": list})
+	views := []map[string]string{}
+	for _, name := range holds.Views {
+		views = append(views, map[string]string{"schema": "", "name": name})
+	}
+	doc, err := json.Marshal(map[string]any{"version": 1, "dialect": v.Dialect, "service": service, "tables": list, "views": views})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,8 +188,8 @@ func newBtDatabase(t *testing.T, db testdb.Backend, recorded bool) *btDatabase {
 	d := &btDatabase{btVectors: v, url: testdb.New(t, db)}
 	testdb.Exec(t, d.url, v.Setup...)
 	d.runner = newRunner(t, d.url)
-	d.compiled = v.model(t, v.Compiled.Service, v.Compiled.Tables)
-	d.published = v.model(t, v.Published.Service, v.Published.Tables)
+	d.compiled = v.modelOf(t, v.Compiled.Service, v.Compiled.btHolds)
+	d.published = v.modelOf(t, v.Published.Service, v.Published.btHolds)
 	for _, model := range []*migrate.Model{d.compiled, d.published} {
 		if _, err := d.runner.Adopt(context.Background(), model); err != nil {
 			t.Fatal(err)
@@ -169,9 +214,11 @@ func (d *btDatabase) writeRecord(t *testing.T, layout string) {
 // table, and the record its finish writes.
 func (d *btDatabase) publish(t *testing.T) (*migrate.Plan, *migrate.Record) {
 	t.Helper()
-	tables := btTables{"record": maps.Clone(d.Published.Tables["record"])}
-	tables["record"]["note"] = "TEXT"
-	to := d.model(t, d.Published.Service, tables)
+	holds := d.Published.btHolds
+	holds.Tables = maps.Clone(holds.Tables)
+	holds.Tables["record"] = maps.Clone(holds.Tables["record"])
+	holds.Tables["record"]["note"] = "TEXT"
+	to := d.modelOf(t, d.Published.Service, holds)
 	plan := d.plan(t, d.published, to, nil, btStep{Phase: "expand", Subject: "table/record/column/note", Statements: []string{`ALTER TABLE "record" ADD COLUMN "note" TEXT`}})
 	return plan, d.record(to, string(d.Published.Layout))
 }
@@ -211,17 +258,20 @@ func btRefusal(t *testing.T, err error, want string) {
 
 // TestBtPlansOfACompiledService: a plan of a compiled service with a
 // service published beside it is refused before any step when it takes a
-// column or a table that the published foreign keys and triggers need, or
-// on SQLite builds such a table again, whatever step's statement does;
-// every row, table and trigger is still there and no plan is in progress.
+// column or a table that the published foreign keys and triggers need, when
+// it takes a name the published service has, or when on SQLite it builds a
+// table of the first kind again, whatever step's statement does; every row, table and trigger is still there and no plan is in progress.
 // Any other plan runs, and leaves the published rows and triggers.
 func TestBtPlansOfACompiledService(t *testing.T) {
 	forEachBackend(t, func(t *testing.T, db testdb.Backend) {
 		for _, c := range readBtVectors(t, db.Dialect()).Plans {
 			t.Run(c.Name, func(t *testing.T) {
-				d := newBtDatabase(t, db, true)
+				d := newBtDatabase(t, db, false)
+				if c.Record != btNone {
+					d.writeRecord(t, d.layout(c.Record))
+				}
 				before := d.holds(t)
-				plan := d.plan(t, d.compiled, d.model(t, d.Compiled.Service, c.Tables), nil, c.Steps...)
+				plan := d.plan(t, d.compiled, d.modelOf(t, d.Compiled.Service, c.btHolds), nil, c.Steps...)
 				result, err := d.runner.Apply(context.Background(), plan, migrate.All)
 				if c.Refusal == nil {
 					if err != nil || !result.Finished {
@@ -249,8 +299,8 @@ func TestBtPlansOfACompiledService(t *testing.T) {
 
 // TestBtPublishAgainstTheCompiledModel: a publish's plan with its record is
 // refused before any step when the compiled service's recorded model no
-// longer holds what the publish was planned against, and otherwise runs and
-// writes its record.
+// longer holds what the publish was planned against, or holds a name the
+// publish takes, and otherwise runs and writes its record.
 func TestBtPublishAgainstTheCompiledModel(t *testing.T) {
 	forEachBackend(t, func(t *testing.T, db testdb.Backend) {
 		for _, c := range readBtVectors(t, db.Dialect()).Publishes {
@@ -260,7 +310,7 @@ func TestBtPublishAgainstTheCompiledModel(t *testing.T) {
 				if c.Tables == nil {
 					testdb.Exec(t, d.url, `DELETE FROM superschematic_schema_state WHERE service = 'pages-db'`)
 				} else {
-					model := d.model(t, d.Compiled.Service, c.Tables)
+					model := d.modelOf(t, d.Compiled.Service, c.btHolds)
 					if _, err := d.runner.Adopt(context.Background(), model); err != nil {
 						t.Fatal(err)
 					}
@@ -268,6 +318,7 @@ func TestBtPublishAgainstTheCompiledModel(t *testing.T) {
 				}
 				before := d.holds(t)
 				plan, record := d.publish(t)
+				record.Layout = json.RawMessage(d.layout(c.Record))
 				d.runner.Record = record
 				result, err := d.runner.Apply(context.Background(), plan, migrate.All)
 				if c.Refusal == nil {
@@ -450,6 +501,25 @@ func TestBtSQLiteChecksEachStep(t *testing.T) {
 		d.unpin(t)
 		apply(t, d.runner, plan, migrate.All)
 	})
+	t.Run("a name published meanwhile", func(t *testing.T) {
+		d := newBtDatabase(t, testdb.SQLite, false)
+		d.runner.AfterStep = func(_ context.Context, step *migrate.Step) error {
+			d.writeRecord(t, d.layout(btPlain))
+			return nil
+		}
+		for _, c := range d.Plans {
+			if c.Name != "a table of a published name" {
+				continue
+			}
+			plan := d.plan(t, d.compiled, d.modelOf(t, d.Compiled.Service, c.btHolds), nil, c.Steps...)
+			_, err := d.runner.Apply(ctx, plan, migrate.All)
+			var stepErr *migrate.StepError
+			if !errors.As(err, &stepErr) || stepErr.Index != 2 {
+				t.Fatalf("apply = %v, want step 2 to fail", err)
+			}
+			btRefusal(t, err, "its table record has the name of records-db's table record")
+		}
+	})
 	t.Run("a copy that has run", func(t *testing.T) {
 		d := newBtDatabase(t, testdb.SQLite, false)
 		var again []btStep
@@ -495,6 +565,22 @@ func TestBtSQLiteChecksEachStep(t *testing.T) {
 		btRefusal(t, err, "has no table page, which Record.page and Record.references need")
 		if got := testdb.Strings(t, d.url, `SELECT count(*) FROM sqlite_master WHERE name = '`+migrate.RecordTable+`'`); got[0] != "0" {
 			t.Fatal("the refused publish wrote its record")
+		}
+	})
+}
+
+// TestBtABuildThatTookTheDatabaseOver: a build that took over a runtime
+// environment's database has that environment's record, which stays, and the
+// tables it names are the build's own.
+func TestBtABuildThatTookTheDatabaseOver(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, db testdb.Backend) {
+		d := newBtDatabase(t, db, true)
+		testdb.Exec(t, d.url, `INSERT INTO `+migrate.RecordTable+` (service, model_hash, documents, layout, versions) VALUES ('pages-db', '`+d.compiled.Hash+`', '[]', '{}', '{}')`)
+		tables := maps.Clone(d.Compiled.Tables)
+		tables["record"] = d.Published.Tables["record"]
+		plan := d.plan(t, d.compiled, d.model(t, d.Compiled.Service, tables), nil, btStep{Phase: "expand", Subject: "none"})
+		if result := apply(t, d.runner, plan, migrate.All); !result.Finished {
+			t.Fatalf("apply: %+v", result)
 		}
 	})
 }
@@ -577,13 +663,14 @@ func TestBtPostgresRoleWithoutTheRecord(t *testing.T) {
 
 	tables := btTables(maps.Clone(d.Compiled.Tables))
 	tables["extra"] = map[string]string{"id": "UUID"}
+	tables["record"] = d.Published.Tables["record"]
 	delete(tables, "page")
 	plan := d.plan(t, d.compiled, d.model(t, d.Compiled.Service, tables), nil,
 		btStep{Phase: "expand", Subject: "table/extra", Statements: []string{`CREATE TABLE "extra" ("id" UUID)`}})
 	if result := apply(t, r, plan, migrate.All); !result.Finished {
 		t.Fatalf("apply: %+v", result)
 	}
-	if want := "the runner's role may not read superschematic_runtime, so it did not check whether plan " + plan.Hash + " breaks a service published beside service pages-db"; !log.contains(want) {
+	if want := "the runner's role may not read superschematic_runtime, so it did not check plan " + plan.Hash + " against what is published beside service pages-db"; !log.contains(want) {
 		t.Fatalf("the log does not say %q", want)
 	}
 }

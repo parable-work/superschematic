@@ -20,7 +20,7 @@
 //!   anything runs.
 //! - [`Runner`]: `apply`, `status` and `adopt` over one connection. `apply`
 //!   refuses a plan that would break types published beside the plan's
-//!   tables (#1325).
+//!   tables, or that takes a name they have (#1325).
 //! - [`start`]: what a binary that carries its plans does to each file
 //!   before it serves a request: take it forward plan by plan, copy it
 //!   first when a contract step will run, adopt a file built by hand, and
