@@ -102,6 +102,17 @@ func TestCheckStopsAtTheNodeLimit(t *testing.T) {
 	if want := []Problem{{Path: "/content/20000", Code: TooLarge}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
+
+	// A table, its column, each row and each cell are a node each.
+	row := `,{"type":"tableRow","content":[{"type":"tableCell"}]}`
+	table := `{"type":"doc","content":[{"type":"table","content":[{"type":"tableColumn"}` + strings.Repeat(row, MaxNodes/2-1)
+	if got := Check([]byte(table+`]}]}`), nil); len(got) > 0 {
+		t.Errorf("a table of %d nodes: %v", MaxNodes, got)
+	}
+	got = Check([]byte(table+row+`]}]}`), nil)
+	if want := []Problem{{Path: "/content/0/content/10000", Code: TooLarge}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
 }
 
 // TestDocumentKeepsWhatWasWritten holds a round trip through JSON, a column

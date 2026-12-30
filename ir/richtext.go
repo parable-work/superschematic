@@ -82,6 +82,8 @@ var RichTextNodeTypes = []string{
 	"paragraph", "heading", "codeBlock", "blockquote", "callout", "toggle",
 	"bulletList", "orderedList", "taskList", "listItem", "taskItem",
 	"horizontalRule", "image", "file",
+	"columns", "column",
+	"table", "tableColumn", "tableRow", "tableCell",
 	"hardBreak", "mention",
 }
 

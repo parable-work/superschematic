@@ -20,6 +20,8 @@ use crate::text::code_points;
 pub const RICH_TEXT_MAX_DEPTH: usize = 32;
 /// The most nodes a document may have.
 pub const RICH_TEXT_MAX_NODES: usize = 20000;
+/// The most columns a table may have.
+pub const RICH_TEXT_MAX_COLUMNS: usize = 64;
 
 /// What every language reads exactly as a number.
 const MAX_SAFE_INTEGER: f64 = 9007199254740991.0;
@@ -215,13 +217,14 @@ impl RichText {
         check_rich_text(&self.0, spec)
     }
 
-    /// The document's text: the text of each text block, an image's alt and
-    /// a file's name, a line each, empty ones left out.
+    /// The document's text: the text of each text block and of each cell of
+    /// a table, an image's alt and a file's name, a line each, empty ones
+    /// left out.
     pub fn plain_text(&self) -> String {
         let mut lines = Vec::new();
         walk(&self.0, &mut |node| {
             let line = match kind_of(node) {
-                Some("paragraph" | "heading" | "codeBlock") => inline_text(node),
+                Some("paragraph" | "heading" | "codeBlock" | "tableCell") => inline_text(node),
                 Some("image") => attr(node, "alt").unwrap_or_default().to_string(),
                 Some("file") => attr(node, "name").unwrap_or_default().to_string(),
                 _ => String::new(),
@@ -504,12 +507,32 @@ enum Holds {
     /// Text whose only marks are comments.
     Code,
     Blocks,
-    ListItem,
-    TaskItem,
+    /// A table's columns, then its rows.
+    Table,
+    /// The block of this name, which stands nowhere else.
+    Only(&'static str),
+}
+
+/// The blocks that stand only in a parent of their own.
+const PARTS: [&str; 6] = [
+    "listItem",
+    "taskItem",
+    "column",
+    "tableColumn",
+    "tableRow",
+    "tableCell",
+];
+
+/// A table as its children are read: its columns, none for one refused
+/// itself, and whether a row of it was read.
+struct TableShape {
+    columns: Option<usize>,
+    rows: bool,
 }
 
 enum Check {
     Text(usize, usize),
+    OneOf(&'static [&'static str]),
     Integer(f64, f64),
     Boolean,
     Url { link: bool },
@@ -522,6 +545,7 @@ impl Check {
             Self::Text(least, most) => value
                 .as_str()
                 .is_some_and(|text| storable(text) && within(code_points(text), (*least, *most))),
+            Self::OneOf(texts) => value.as_str().is_some_and(|text| texts.contains(&text)),
             Self::Integer(least, most) => value
                 .as_f64()
                 .is_some_and(|number| number.fract() == 0.0 && within(number, (*least, *most))),
@@ -634,18 +658,18 @@ fn rules() -> &'static Rules {
                     "toggle",
                     node(Holds::Blocks, vec![optional("open", Check::Boolean)]),
                 ),
-                ("bulletList", node(Holds::ListItem, vec![])),
+                ("bulletList", node(Holds::Only("listItem"), vec![])),
                 (
                     "orderedList",
                     node(
-                        Holds::ListItem,
+                        Holds::Only("listItem"),
                         vec![optional(
                             "start",
                             Check::Integer(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER),
                         )],
                     ),
                 ),
-                ("taskList", node(Holds::TaskItem, vec![])),
+                ("taskList", node(Holds::Only("taskItem"), vec![])),
                 ("listItem", node(Holds::Blocks, vec![])),
                 (
                     "taskItem",
@@ -674,6 +698,36 @@ fn rules() -> &'static Rules {
                         ],
                     ),
                 ),
+                ("columns", node(Holds::Only("column"), vec![])),
+                (
+                    "column",
+                    node(
+                        Holds::Blocks,
+                        vec![optional("width", Check::Integer(1.0, 100.0))],
+                    ),
+                ),
+                (
+                    "table",
+                    node(
+                        Holds::Table,
+                        vec![
+                            optional("headerRow", Check::Boolean),
+                            optional("headerColumn", Check::Boolean),
+                        ],
+                    ),
+                ),
+                (
+                    "tableColumn",
+                    node(
+                        Holds::Nothing,
+                        vec![
+                            optional("align", Check::OneOf(&["left", "center", "right"])),
+                            optional("width", Check::Integer(1.0, 10000.0)),
+                        ],
+                    ),
+                ),
+                ("tableRow", node(Holds::Only("tableCell"), vec![])),
+                ("tableCell", node(Holds::Inline, vec![])),
             ]),
             inline: BTreeMap::from([
                 ("text", node(Holds::Nothing, vec![])),
@@ -791,7 +845,7 @@ impl<'a> Checker<'a> {
             Some(_) => self.report("/attrs", "not_a_document"),
         }
         self.marks(doc, "/marks", Holds::Nothing);
-        self.content(doc, "/content", Holds::Blocks, 1);
+        self.content(doc, "/content", Holds::Blocks, 1, None);
     }
 
     fn members(&mut self, node: &Map<String, Value>, path: &str, known: &[&str]) {
@@ -885,7 +939,35 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn content(&mut self, node: &'a Map<String, Value>, path: &str, place: Holds, depth: usize) {
+    /// A table is empty, or has columns, no more than it may, and rows
+    /// (#1348).
+    fn table(&mut self, node: &Map<String, Value>, path: &str) -> TableShape {
+        let children = node.get("content").map_or(&[][..], list);
+        let count = |kind: &str| {
+            let of_kind = |child: &&Value| child.as_object().and_then(kind_of) == Some(kind);
+            children.iter().filter(of_kind).count()
+        };
+        let (columns, rows) = (count("tableColumn"), count("tableRow"));
+        let bad =
+            !children.is_empty() && (columns == 0 || columns > RICH_TEXT_MAX_COLUMNS || rows == 0);
+        if bad {
+            self.report(path, "bad_table");
+        }
+        TableShape {
+            columns: (!bad).then_some(columns),
+            rows: false,
+        }
+    }
+
+    /// The children of a node, table its shape when it is a table.
+    fn content(
+        &mut self,
+        node: &'a Map<String, Value>,
+        path: &str,
+        place: Holds,
+        depth: usize,
+        mut table: Option<TableShape>,
+    ) {
         match present(node, "content") {
             None => {}
             Some(Value::Array(nodes)) => {
@@ -893,14 +975,21 @@ impl<'a> Checker<'a> {
                     if self.full {
                         return;
                     }
-                    self.node(node, format!("{path}/{i}"), place, depth);
+                    self.node(node, format!("{path}/{i}"), place, depth, table.as_mut());
                 }
             }
             Some(_) => self.report(path, "not_a_document"),
         }
     }
 
-    fn node(&mut self, value: &'a Value, path: String, place: Holds, depth: usize) {
+    fn node(
+        &mut self,
+        value: &'a Value,
+        path: String,
+        place: Holds,
+        depth: usize,
+        table: Option<&mut TableShape>,
+    ) {
         self.nodes += 1;
         if self.nodes > RICH_TEXT_MAX_NODES {
             self.full = true;
@@ -923,9 +1012,12 @@ impl<'a> Checker<'a> {
             Holds::Nothing => false,
             Holds::Inline => !block,
             Holds::Code => kind == "text",
-            Holds::Blocks => block && kind != "listItem" && kind != "taskItem",
-            Holds::ListItem => kind == "listItem",
-            Holds::TaskItem => kind == "taskItem",
+            Holds::Blocks => block && !PARTS.contains(&kind),
+            Holds::Table => {
+                let rows = table.as_ref().is_some_and(|table| table.rows);
+                kind == "tableRow" || kind == "tableColumn" && !rows
+            }
+            Holds::Only(part) => kind == part,
         };
         if !allowed {
             self.report(path.as_str(), "wrong_place");
@@ -935,6 +1027,14 @@ impl<'a> Checker<'a> {
         if place == Holds::Nothing {
             return;
         }
+        if let Some(table) = table.filter(|_| kind == "tableRow") {
+            table.rows = true;
+            let cells = node.get("content").map_or(0, |cells| list(cells).len());
+            if table.columns.is_some_and(|columns| columns != cells) {
+                self.report(path.as_str(), "bad_table");
+            }
+        }
+        let shape = (kind == "table").then(|| self.table(node, &path));
         if kind == "text" {
             self.members(node, &path, &["type", "attrs", "content", "marks", "text"]);
             match node.get("text").and_then(Value::as_str) {
@@ -956,7 +1056,7 @@ impl<'a> Checker<'a> {
         };
         self.marks(node, &format!("{path}/marks"), marks);
         let depth = if block { depth + 1 } else { depth };
-        self.content(node, &format!("{path}/content"), rule.content, depth);
+        self.content(node, &format!("{path}/content"), rule.content, depth, shape);
     }
 }
 
@@ -1010,6 +1110,19 @@ mod tests {
         let got = check_rich_text(&json!({"type": "doc", "content": nodes}), None);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].to_string(), "/content/20000: too_large");
+
+        // A table, its column, each row and each cell are a node each.
+        let table = |rows: usize| {
+            let row = json!({"type": "tableRow", "content": [{"type": "tableCell"}]});
+            let mut content = vec![json!({"type": "tableColumn"})];
+            content.resize(rows + 1, row);
+            json!({"type": "doc", "content": [{"type": "table", "content": content}]})
+        };
+        let rows = RICH_TEXT_MAX_NODES / 2 - 1;
+        assert!(check_rich_text(&table(rows), None).is_empty());
+        let got = check_rich_text(&table(rows + 1), None);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].to_string(), "/content/0/content/10000: too_large");
     }
 
     #[test]
