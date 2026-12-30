@@ -447,6 +447,33 @@ func TestBesideOnDelete(t *testing.T) {
 	})
 }
 
+// TestBesideManyToMany: a many-to-many relation to a compiled type is a
+// table of the published service's own, whose rows go with either end's.
+func TestBesideManyToMany(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		published := bpPlan(t, dialect, nil, bpBeside(compiled.model, pages...),
+			bpRecord("", `{"name": "pages", "typeRef": {"name": "Page", "isArray": true}, "manyToMany": true}`))
+		page := published.layout(t).Borrowed.Tables["page"]
+		assert.Equal(t, []string{"Record.pages"}, page.By)
+		assert.Equal(t, []string{"id"}, page.Pinned)
+		bpRun(t, dialect,
+			bpApply("compiled", compiled.Plan),
+			bpExec(`INSERT INTO page (id, title, owner) VALUES ('`+bpTop+`', 'a', '`+bpAnn+`'), ('`+bpMid+`', 'b', '`+bpAnn+`')`),
+			bpApply("published", published.Plan),
+			bpExec(
+				`INSERT INTO record (id, owner) VALUES ('`+bpRec1+`', '`+bpAnn+`')`,
+				`INSERT INTO record_page (record_id, page_id) VALUES ('`+bpRec1+`', '`+bpTop+`'), ('`+bpRec1+`', '`+bpMid+`')`,
+				`DELETE FROM page WHERE id = '`+bpTop+`'`,
+			),
+			bpQuery(`SELECT CAST(page_id AS TEXT) FROM record_page`, bpMid),
+			bpExec(`DELETE FROM record`),
+			bpQuery(`SELECT CAST(count(*) AS TEXT) FROM page`, "1"),
+		)
+	})
+}
+
 // TestBesideReferences: a reference a published row holds to a compiled one
 // is cleared when that one goes, with a message for the row that held it,
 // beside what the compiled service's own references do.

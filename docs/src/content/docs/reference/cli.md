@@ -785,9 +785,9 @@ published type may then point at one of the compiled service's tables
 | `beside.documents` | every schema document of the compiled service, as `format --to=json` writes it. They are of one service, and not of the one the plan is of |
 | `beside.model` | the model that service's last deploy recorded in the database, as `superschematic-migrate status --model` prints it, or `null` for none. With `null`, a document that points at one of its types is refused |
 
-A document names a compiled type as it names one of its own: in a to-one
-relation, in the relation its `@audience` inherits from, and in the tables
-its `@references` lists. The plan then holds foreign keys from the
+A document names a compiled type as it names one of its own: in a to-one or
+a many-to-many relation, in the relation its `@audience` inherits from, and
+in the tables its `@references` lists. The plan then holds foreign keys from the
 published tables, and triggers of the published service's own on the
 compiled ones. It changes no object of the compiled service.
 
@@ -798,8 +798,8 @@ compiled type, when:
   points at;
 - a published type points at a `@tenantScoped` table, or at one with no key
   of one column;
-- a published type has a list of a compiled type, extends or implements one,
-  or is a view of one;
+- a published type has a list of a compiled type whose rows would hold its
+  key, extends or implements one, or is a view of one;
 - a behavior, a formula or a derived field reads, hears or writes rows of a
   compiled type;
 - a published type uses a queue of the compiled service;
