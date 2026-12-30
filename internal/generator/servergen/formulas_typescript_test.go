@@ -230,7 +230,7 @@ func TestTypeScriptFormulasServerPlansOnWorkers(t *testing.T) {
 	if err != nil || !edge.Workers || edge.Formulas != "formulaEvaluator" || edge.FormulasIsolate != "isolateFormulaEvaluator" || len(edge.APIs) != 1 || edge.APIs[0].Formulas != edge.Formulas || edge.APIs[0].FormulasSubject != "lines-api/Formulas" {
 		t.Fatalf("PlanTypeScript(a server on Workers over a formula source) = %+v, %v, want the evaluator, its isolate's and lines-api/Formulas", edge, err)
 	}
-	if got, want := edge.BundleModules(), []servergen.TypeScriptBundleModule{{Const: "FORMULAS_WASM", Var: "formulasWasm", Owner: "the formula evaluator's"}}; !slices.Equal(got, want) {
+	if got, want := edge.BundleModules(), []servergen.TypeScriptBundleModule{{File: servergen.FormulasModule, Const: "FORMULAS_WASM", Var: "formulasWasm", Owner: "the formula evaluator's"}}; !slices.Equal(got, want) {
 		t.Errorf("the bundle's modules beside superscalar's = %+v, want %+v", got, want)
 	}
 }
