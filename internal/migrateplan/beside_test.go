@@ -407,3 +407,195 @@ func TestCopyOfInheritingTable(t *testing.T) {
 	assert.Len(t, triggers(created), 5)
 	assert.Equal(t, triggers(created), triggers(objects))
 }
+
+// TestBesideOnDelete: what a published relation says of its target's delete
+// happens when a row of the compiled service's goes.
+func TestBesideOnDelete(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		record := bpRecord("",
+			bpRelation("top", "Page", `, "onDelete": "CASCADE"`),
+			bpRelation("mid", "Page", `, "onDelete": "SET NULL"`),
+			bpRelation("low", "Page", `, "onDelete": "RESTRICT"`),
+			bpRelation("space", "Space", `, "onDelete": "NO ACTION"`))
+		published := bpPlan(t, dialect, nil, bpBeside(compiled.model, pages...), record)
+		foreign := "foreign key"
+		if dialect == sqlmigrate.SQLite {
+			foreign = "FOREIGN KEY"
+		}
+		insert := func(id string) string {
+			return `INSERT INTO record (id, owner, top_id, mid_id, low_id, space_id) VALUES ('` + id + `', '` + bpAnn + `', '` + bpTop + `', '` + bpMid + `', '` + bpLow + `', '` + bpTop + `')`
+		}
+		bpRun(t, dialect,
+			bpApply("compiled", compiled.Plan),
+			bpExec(
+				`INSERT INTO page (id, title, owner) VALUES ('`+bpTop+`', 'a', '`+bpAnn+`'), ('`+bpMid+`', 'b', '`+bpAnn+`'), ('`+bpLow+`', 'c', '`+bpAnn+`')`,
+				`INSERT INTO space (id, name) VALUES ('`+bpTop+`', 'one')`,
+			),
+			bpApply("published", published.Plan),
+			bpExec(insert(bpRec1)),
+			bpRefused(foreign, `INSERT INTO record (id, owner, top_id) VALUES ('`+bpRec2+`', '`+bpAnn+`', '`+bpRec2+`')`),
+			bpRefused(foreign, `DELETE FROM page WHERE id = '`+bpLow+`'`),
+			bpRefused(foreign, `DELETE FROM space`),
+			bpExec(`DELETE FROM page WHERE id = '`+bpMid+`'`),
+			bpQuery(`SELECT COALESCE(CAST(mid_id AS TEXT), 'none') FROM record`, "none"),
+			bpExec(`DELETE FROM page WHERE id = '`+bpTop+`'`),
+			bpQuery(`SELECT CAST(count(*) AS TEXT) FROM record`, "0"),
+			bpExec(`DELETE FROM page`, `DELETE FROM space`),
+		)
+	})
+}
+
+// TestBesideReferences: a reference a published row holds to a compiled one
+// is cleared when that one goes, with a message for the row that held it,
+// beside what the compiled service's own references do.
+func TestBesideReferences(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		pages[0] = strings.Replace(pages[0], `"optimistic": true`, `"optimistic": true, "rowReferences": {"tables": ["Page"]}`, 1)
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		record := strings.Replace(bpRecord(`, "rowReferences": {"tables": ["Page", "Record"], "cleared": "Cleared"}`), `"types": {`,
+			`"types": {"Cleared": {"name": "Cleared", "role": "EmbeddedStruct", "queue": {}, "fields": []},`, 1)
+		published := bpPlan(t, dialect, nil, bpBeside(compiled.model, pages...), record)
+		layout := published.layout(t)
+		assert.Equal(t, []string{"Record.references"}, layout.Borrowed.Tables["page"].By)
+		assert.Equal(t, []string{"id"}, layout.Borrowed.Tables["page"].Pinned)
+
+		var before, after []string
+		refer := func(table, id, target, key string) string {
+			return `INSERT INTO ` + table + `_references (` + table + `_id, target_table, target_key) VALUES ('` + id + `', '` + target + `', '` + key + `')`
+		}
+		bpRun(t, dialect,
+			bpApply("compiled", compiled.Plan),
+			bpInto(&before, bpCatalog(dialect)),
+			bpExec(
+				`INSERT INTO page (id, title, owner) VALUES ('`+bpTop+`', 'a', '`+bpAnn+`')`,
+				`INSERT INTO page (id, title, owner, parent_id) VALUES ('`+bpMid+`', 'b', '`+bpAnn+`', '`+bpTop+`')`,
+				`INSERT INTO page (id, title, owner) VALUES ('`+bpLow+`', 'c', '`+bpAnn+`')`,
+				refer("page", bpLow, "Page", bpMid),
+			),
+			bpApply("published", published.Plan),
+			bpInto(&after, bpCatalog(dialect)),
+			bpExec(
+				`INSERT INTO record (id, owner) VALUES ('`+bpRec1+`', '`+bpAnn+`'), ('`+bpRec2+`', '`+bpAnn+`')`,
+				refer("record", bpRec1, "Page", bpMid),
+				refer("record", bpRec1, "Page", bpLow),
+				refer("record", bpRec2, "Record", bpRec1),
+			),
+			// The delete of the top takes the one below it along.
+			bpExec(`DELETE FROM page WHERE id = '`+bpTop+`'`),
+			bpQuery(`SELECT target_table || ' ' || target_key FROM record_references ORDER BY 1`, "Page "+bpLow, "Record "+bpRec1),
+			bpQuery(`SELECT CAST(count(*) AS TEXT) FROM page_references`, "0"),
+			bpQuery(`SELECT target_table || ' ' || target_key FROM cleared_queue`, "Page "+bpMid),
+			bpExec(`DELETE FROM record WHERE id = '`+bpRec1+`'`),
+			bpQuery(`SELECT target_table || ' ' || target_key FROM cleared_queue ORDER BY 1`, "Page "+bpMid, "Record "+bpRec1),
+		)
+		assert.Subset(t, after, before)
+		for _, line := range after {
+			if !slices.Contains(before, line) {
+				assert.Regexp(t, "record|cleared_queue|_published_", line)
+			}
+		}
+	})
+}
+
+// TestBesideReferencesNotListed: a published @references table that lists no
+// tables may point at any of its own service, and none it borrows.
+func TestBesideReferencesNotListed(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		published := bpPlan(t, dialect, nil, bpBeside(compiled.model, pages...), bpRecord(`, "rowReferences": {}`, bpRelation("page", "Page", "")))
+		for _, trigger := range published.model.Triggers {
+			assert.NotEqual(t, "page", trigger.Table, trigger.Name)
+		}
+		assert.Equal(t, []string{"Record.page"}, published.layout(t).Borrowed.Tables["page"].By)
+	})
+}
+
+// TestBesideAudienceQueue: a published table's audience queue takes a
+// message of a compiled parent whose audience changed, in the transaction
+// that changed it, and resolves no row there.
+func TestBesideAudienceQueue(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		record := strings.Replace(bpRecord(`, "audience": {"owner": "owner", "inheritFrom": "page", "queue": "Resolving"}`, bpRelation("page", "Page", "")), `"types": {`,
+			`"types": {"Resolving": {"name": "Resolving", "role": "EmbeddedStruct", "queue": {}, "fields": []},`, 1)
+		published := bpPlan(t, dialect, nil, bpBeside(compiled.model, pages...), record)
+		bpRun(t, dialect,
+			bpApply("compiled", compiled.Plan),
+			bpExec(
+				`INSERT INTO page (id, title, owner, audience) VALUES ('`+bpTop+`', 'a', '`+bpAnn+`', 'private')`,
+				`INSERT INTO page (id, title, owner, parent_id) VALUES ('`+bpMid+`', 'b', '`+bpAnn+`', '`+bpTop+`')`,
+			),
+			bpApply("published", published.Plan),
+			bpExec(`INSERT INTO record (id, owner, page_id) VALUES ('`+bpRec1+`', '`+bpBob+`', '`+bpMid+`')`),
+			bpQuery(bpAudienceOf(dialect, "record"), bpAnn),
+			bpExec(`UPDATE page SET owner = '`+bpBob+`' WHERE id = '`+bpTop+`'`),
+			bpQuery(bpAudienceOf(dialect, "record"), bpAnn),
+			// A message of each page whose audience changed: both.
+			bpQuery(`SELECT child_table || ' ' || parent_key FROM resolving_queue ORDER BY 1`, "Record "+bpTop, "Record "+bpMid),
+			// What the queue's worker does with one.
+			bpExec(`UPDATE record SET audience = audience WHERE page_id = '`+bpMid+`'`),
+			bpQuery(bpAudienceOf(dialect, "record"), bpBob),
+		)
+	})
+}
+
+// TestBesideOpenAudience: a published row that inherits from a page anyone
+// may read, or one opened by a link, is as open as the page, at each level.
+func TestBesideOpenAudience(t *testing.T) {
+	const levels = `, "levels": ["read", "edit"]`
+	const members = "00000000-0000-8000-8000-000000000e01"
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages(levels + `, "public": true, "links": "ShareLink"`)
+		pages[0] = strings.Replace(pages[0], `"types": {`, `"types": {"ShareLink": {"name": "ShareLink", "role": "DBTable", "shareLinks": {}, "fields": []},`, 1)
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		beside := bpBeside(compiled.model, pages...)
+		record := bpRecord(`, "audience": {"owner": "owner", "inheritFrom": "page"`+levels+`, "public": true, "links": "ShareLink"}`, bpRelation("page", "Page", ""))
+		published := bpPlan(t, dialect, nil, beside, record)
+
+		layout := published.layout(t)
+		links := layout.Borrowed.Tables["share_link"]
+		assert.Equal(t, "ShareLink", links.Type)
+		assert.Equal(t, []string{}, links.Pinned)
+		assert.Equal(t, []string{}, links.By)
+		assert.Contains(t, links.Columns, "token_hash")
+		assert.Equal(t, []string{"effective_agents", "effective_audience", "effective_edit", "id"}, layout.Borrowed.Tables["page"].Pinned)
+
+		edit := strings.ReplaceAll(bpAudienceOf(dialect, "record"), "effective_audience", "effective_edit")
+		link := bpRec2
+		named := func(ids ...string) string {
+			if dialect == sqlmigrate.SQLite {
+				return `'["` + strings.Join(ids, `","`) + `"]'`
+			}
+			return `'{` + strings.Join(ids, ",") + `}'`
+		}
+		both := func(ids ...string) string { slices.Sort(ids); return strings.Join(ids, ",") }
+		sorted := func(query string) string {
+			if dialect == sqlmigrate.SQLite {
+				return query
+			}
+			return strings.NewReplacer("array_to_string(effective_audience, ',')", "(SELECT string_agg(m::text, ',' ORDER BY m) FROM unnest(effective_audience) AS m)",
+				"array_to_string(effective_edit, ',')", "(SELECT string_agg(m::text, ',' ORDER BY m) FROM unnest(effective_edit) AS m)").Replace(query)
+		}
+		bpRun(t, dialect,
+			bpApply("compiled", compiled.Plan),
+			bpExec(`INSERT INTO page (id, title, owner, audience) VALUES ('`+bpTop+`', 'a', '`+bpAnn+`', 'public')`),
+			bpApply("published", published.Plan),
+			bpExec(`INSERT INTO record (id, owner, page_id) VALUES ('`+bpRec1+`', '`+bpBob+`', '`+bpTop+`')`),
+			bpQuery(bpAudienceOf(dialect, "record"), "null"),
+			bpQuery(sorted(edit), bpAnn),
+			// A link's id in the page's list opens the record too.
+			bpExec(`UPDATE page SET audience = 'named', audience_named = `+named(link)+` WHERE id = '`+bpTop+`'`),
+			bpQuery(sorted(bpAudienceOf(dialect, "record")), both(bpAnn, link)),
+			bpExec(`UPDATE page SET audience = 'everyone', audience_named = NULL, audience_everyone = 'edit' WHERE id = '`+bpTop+`'`),
+			bpQuery(sorted(edit), both(bpAnn, members)),
+			// The record's own list adds to what it inherits.
+			bpExec(`UPDATE record SET audience_named = `+named(link)),
+			bpQuery(sorted(bpAudienceOf(dialect, "record")), both(bpAnn, members, link)),
+		)
+	})
+}
