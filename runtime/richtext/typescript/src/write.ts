@@ -88,6 +88,8 @@ export class Writer {
   private entered = new Map<ProseNode, ProseNode>();
   /** The blocks this push made. */
   private made = new Set<TreeBlock>();
+  /** The items whose own text shows in a list that is laid out anew, or that goes. */
+  private lifted: TreeBlock[] = [];
   /** The tables it set right, each by its columns and rows. */
   private lines: TreeBlock[] = [];
   private ids: { pos: number; id: TreeID }[] = [];
@@ -124,12 +126,15 @@ export class Writer {
     this.now = new Set();
     this.entered = new Map([[before, after]]);
     this.made = new Set();
+    this.lifted = [];
     this.lines = [];
     this.ids = [];
     this.collect(before.content, after.content);
     const level = this.build(undefined, before, after, 0);
+    for (const [id, node] of this.was) if (!this.claimed.has(id) && this.holdsBlocks(node)) this.lifted.push(...this.tree.lifted(this.tree.get(id)));
     this.place(undefined, level);
     for (const id of this.was.keys()) if (!this.claimed.has(id)) this.leave(this.tree.get(id)!);
+    for (const item of this.lifted) if (!this.claimed.has(item.id)) this.clear(item);
     for (const line of this.lines) this.uphold(line);
     listIds(level, this.ids);
     return { ids: this.ids, check: true, refused: this.refused };
@@ -286,6 +291,7 @@ export class Writer {
         from = until = null;
       }
     }
+    if (before && head === 0 && tail === 0) this.lifted.push(...this.tree.lifted(parent));
     const wants: Want[] = [];
     const entered = old !== undefined && this.entered.get(old) === node;
     let at = pos;
@@ -304,7 +310,9 @@ export class Writer {
       const elsewhere = content === 'row' && want.block !== undefined && want.block.parent !== parent;
       if (want.before === want.node && !this.whole && !elsewhere) this.keep(want.node);
       else if (content === 'row') want.cells = this.claimCells(want.before, want.node);
-      else if (content !== 'text' && content !== 'none') {
+      else if (content === 'text' || content === 'none') {
+        if (want.before && this.holdsBlocks(want.before)) this.lifted.push(...this.tree.lifted(want.block));
+      } else {
         const from = want.before && this.holdsBlocks(want.before) ? want.before : undefined;
         want.level = this.build(want.block, from, want.node, want.pos + 1);
       }
@@ -578,6 +586,7 @@ export class Writer {
       }
       if (!want.level) continue;
       this.place(want.block, want.level, want.before);
+      if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
       // What was before it here may be in it now.
       cursor = siblings.lastIndexOf(want.block, cursor);
     }
@@ -586,7 +595,6 @@ export class Writer {
 
   /**
    * The rows and columns of a table that showed nothing and now has a grid.
-      if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
    * Columns without a row do not show, nor rows without a column, and beside
    * the new ones they would.
    */
@@ -711,15 +719,6 @@ export class Writer {
 
   // Questions.
 
-  private common(before: Fragment, after: Fragment): { head: number; tail: number } {
-    return this.whole ? { head: 0, tail: 0 } : common(before, after);
-  }
-
-  /** Whether a text block's content reads differently now. A block that was code hid its marks, which would come back. */
-  private reads(before: ProseNode, node: ProseNode): boolean {
-    return before.content !== node.content || before.type.spec.code !== node.type.spec.code;
-  }
-
   /**
    * Whether a paragraph is a part of a table outside of one, whose last text
    * went. It shows for its text alone, so it is made the paragraph it is
@@ -727,6 +726,15 @@ export class Writer {
    */
   private isAdrift(block: TreeBlock, node: ProseNode): boolean {
     return node.content.size === 0 && this.ruleOf(node).content === 'text' && this.tree.shownAs(block).type !== node.type.name;
+  }
+
+  private common(before: Fragment, after: Fragment): { head: number; tail: number } {
+    return this.whole ? { head: 0, tail: 0 } : common(before, after);
+  }
+
+  /** Whether a text block's content reads differently now. A block that was code hid its marks, which would come back. */
+  private reads(before: ProseNode, node: ProseNode): boolean {
+    return before.content !== node.content || before.type.spec.code !== node.type.spec.code;
   }
 
   private ruleOf(node: ProseNode): BlockRule {

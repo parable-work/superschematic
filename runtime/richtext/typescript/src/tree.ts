@@ -390,6 +390,27 @@ export class BlockTree {
     return this.strayText(table) || table.children.some(part => (part.type === 'tableColumn' || part.type === 'tableRow') && this.strayText(part));
   }
 
+  /**
+   * The items a parent's list shows by their content, being no items of it,
+   * that have a text of their own. It shows as a paragraph that is no block
+   * of the tree.
+   */
+  lifted(parent: TreeBlock | undefined): TreeBlock[] {
+    const out: TreeBlock[] = [];
+    const open: (readonly [readonly TreeBlock[], string | undefined])[] = [[this.childrenOf(parent), parent && this.shownAs(parent).rule.item]];
+    for (let list = open.pop(); list !== undefined; list = open.pop()) {
+      const [blocks, item] = list;
+      for (const block of blocks) {
+        const rule = block.gone ? undefined : this.rules.get(block.type);
+        const lifts = rule?.isItem === true && block.type !== item;
+        if (!lifts && (rule?.content === 'blocks' || rule?.content === 'items')) continue;
+        if (lifts && this.strayText(block)) out.push(block);
+        if (block.children.length > 0) open.push([block.children, lifts ? undefined : item]);
+      }
+    }
+    return out;
+  }
+
   /** Whether a block is nowhere in the document: it left, or the table it is in hides it. */
   isAway(block: TreeBlock): boolean {
     return this.isHidden(block) || (block.gone && !this.strayText(block) && !this.isKept(block));

@@ -252,6 +252,23 @@ test('an attribute that is no JSON reads as the core reads it', () => {
   expect(one.sent).toBe(0);
 });
 
+test('the text of an item outside its list is on the page once, whatever is written beside it', () => {
+  const item = (text: string, ...kids: Raw[]): Raw => ({ type: 'listItem', text, kids });
+  const page = [item('a', item('b')), para('c'), { type: 'callout', kids: [para('d', item('e')), para('f')] }, para('g')];
+  const one = new Person('one', draft(...page).export({ mode: 'snapshot' }));
+  const { schema } = one.binding;
+  one.type('!', one.at('b', true));
+  one.view.dispatch(one.state.tr.insertText('?', one.at('g', true)).insert(0, schema.node('paragraph', null, schema.text('new'))));
+  check(one, 'beside it');
+  const [first, last] = ['paragraph("new") paragraph("a") paragraph("b!") paragraph("c")', 'paragraph("g?")'];
+  expect(outline(one.state.doc)).toBe(`doc(${first} callout(paragraph("d") paragraph("e") paragraph("f")) ${last})`);
+  // A list goes with all it shows.
+  const at = one.at('d') - 2;
+  one.view.dispatch(one.state.tr.delete(at, at + one.state.doc.child(4).nodeSize));
+  check(one, 'a list that goes');
+  expect(outline(one.state.doc)).toBe(`doc(${first} ${last})`);
+});
+
 test('the own text of a block is there once after every block was looked at', () => {
   const rows = [row(cell('x', 'c'), cell('y', 'd')), row(cell('x'), cell('y', 'e'))];
   const one = new Person('one', draft({ type: 'callout', text: 'a', kids: [para('b')] }, table(col('x'), col('y'), ...rows)).export({ mode: 'snapshot' }));
