@@ -109,6 +109,17 @@ async function until(check: () => boolean | Promise<boolean>, ms = 5_000): Promi
   }
 }
 
+/**
+ * store, once it is up. An open whose server does not answer within the
+ * ping's bound returns the store down, and the store connects in the
+ * background: on a CI runner the first connections to the server can take a
+ * second, so a test waits for the store before it calls on it.
+ */
+async function up<S extends MemoryStore>(store: S): Promise<S> {
+  await until(() => store.available());
+  return store;
+}
+
 const unique = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 describe('the test server guard', () => {
@@ -494,7 +505,7 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
   const open = async (store = 'shop-cache', member?: string, logger?: Logger) => {
     const s = await openRedisMemoryStore({ store, url, auth: 'none', ...(member ? { member } : {}) }, { timings: FAST });
     stores.push(s);
-    return s;
+    return up(s);
   };
   const admin = createClient({ url, disableClientInfo: true });
   afterAll(async () => {
@@ -505,7 +516,6 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
   test('counts with a TTL set by the write that creates the key, claims once, and deletes', async () => {
     if (!admin.isOpen) await admin.connect();
     const store = await open();
-    expect(store.available()).toBe(true);
     const name = `views:${unique()}`;
     const ref = { declaration: 'views', name };
     expect(await store.count(ref)).toBe(0);
@@ -560,6 +570,7 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
       let now = 0;
       const store = await openRedisMemoryStore({ store: 'shop-cache', url, auth: 'none' }, { timings: FAST, now: () => now });
       stores.push(store);
+      await up(store);
       const at = { declaration: 'page-viewers', name: `page-viewers:${unique()}` };
       const set = new MemberSet(at, v.ttlMs, v.maxMembers);
       for (const [i, step] of v.steps.entries()) {
@@ -599,6 +610,7 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
     const provider = createRecordingMeterProvider();
     const store = await openRedisMemoryStore({ store: 'shop-cache', url, auth: 'none' }, { timings: FAST, meterProvider: provider });
     stores.push(store);
+    await up(store);
     const name = `page-viewers:${unique()}`;
     const full = `shop-cache:${name}`;
     const viewers = new MemberSet({ declaration: 'page-viewers', name }, 60_000, 3);
@@ -683,7 +695,7 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
     const store = await openRedisMemoryStore({ store: 'shop-cache', url: `redis://127.0.0.1:${p.port()}${db}`, auth: 'none' }, { timings: FAST, logger });
     stores.push(store);
     const publisher = await open();
-    expect(store.available()).toBe(true);
+    await up(store);
     const ch = signalChannel({ declaration: 'stock-changed', name: `stock-changed:${unique()}` });
     let heard = 0;
     await ch.subscribe(store, () => void heard++);
@@ -716,7 +728,7 @@ describe.skipIf(!PLAIN)('on a server (SUPERSCHEMATIC_TEST_MEMORY_STORE)', () => 
       { timings: { ...FAST, pingMs: 300 } }
     );
     stores.push(s);
-    return s;
+    return up(s);
   };
   const numsub = async (name: string) => {
     if (!admin.isOpen) await admin.connect();
@@ -856,7 +868,7 @@ describe.skipIf(!(TLS && TLS_CA && TLS_PASSWORD))('over TLS with IAM tokens (SUP
       { logger, timings: FAST, tokenSource: metadataTokenSource({ host: `127.0.0.1:${metadata.port}` }) }
     );
     try {
-      expect(store.available()).toBe(true);
+      await up(store);
       const ref = { declaration: 'views', name: `views:${unique()}` };
       expect(await store.increment(ref, 60_000)).toBe(1);
       const before = asked;
@@ -885,7 +897,7 @@ describe.skipIf(!(CHAIN && CHAIN_CA))('a CA that is an intermediate (SUPERSCHEMA
     const ca = readFileSync(CHAIN_CA!, 'utf8');
     const store = await openRedisMemoryStore({ store: 'shop-cache', url: CHAIN!, ca, auth: 'none' }, { timings: FAST });
     try {
-      expect(store.available()).toBe(true);
+      await up(store);
       const ref = { declaration: 'views', name: `views:${unique()}` };
       expect(await store.increment(ref, 60_000)).toBe(1);
     } finally {

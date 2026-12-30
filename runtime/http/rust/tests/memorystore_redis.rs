@@ -107,24 +107,39 @@ fn quick() -> Timings {
     }
 }
 
-/// A connection of the test's own, which sends no CLIENT command either.
+/// How long a test waits for what a slow machine takes its time over.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// A connection of the test's own, which sends no CLIENT command either and
+/// gives a server that is slow to answer [`PATIENCE`].
 async fn admin(url: &str) -> redis::aio::MultiplexedConnection {
     let info = redis::IntoConnectionInfo::into_connection_info(url).unwrap();
     let settings = info.redis_settings().clone().set_skip_set_lib_name();
+    let patient = redis::AsyncConnectionConfig::new()
+        .set_connection_timeout(Some(PATIENCE))
+        .set_response_timeout(Some(PATIENCE));
     redis::Client::open(info.set_redis_settings(settings))
         .unwrap()
-        .get_multiplexed_async_connection()
+        .get_multiplexed_async_connection_with_config(&patient)
         .await
         .unwrap()
 }
 
-/// Waits until `check` holds, for at most five seconds.
+/// Waits until `check` holds, for at most [`PATIENCE`].
 async fn eventually(what: &str, check: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while !check() {
         assert!(Instant::now() < deadline, "{what} did not happen in time");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Waits until `store` is up. An open whose server does not answer within
+/// the ping's bound returns the store down, and a background task brings it
+/// up: on a CI runner the first connections to the server can take a second,
+/// so a test waits for the store before it calls on it.
+async fn up(store: &impl MemoryStore) {
+    eventually("the store coming up", || store.available()).await;
 }
 
 #[tokio::test]
@@ -187,7 +202,19 @@ async fn a_refused_connection_runs_disabled() {
 async fn counters_and_claims_expire_and_count_on_the_server() {
     let url = server_or_skip!();
     let name = unique("keys");
-    let store = open(&connection(&name, &url)).await.unwrap();
+    // An open whose server answers within the ping's bound returns the store
+    // up; the bound is long here, so a slow server does not pass it.
+    let patient = Timings {
+        dial: PATIENCE,
+        ping: PATIENCE,
+        ..Timings::default()
+    };
+    let store = open_with(
+        &connection(&name, &url),
+        RedisOptions::new().with_timings(patient),
+    )
+    .await
+    .unwrap();
     assert!(store.available());
     let mut admin = admin(&url).await;
 
@@ -303,7 +330,7 @@ async fn a_set_answers_the_shared_vectors_on_the_server() {
     )
     .await
     .unwrap();
-    assert!(store.available());
+    up(&store).await;
     let mut admin = admin(&url).await;
     for (n, v) in set_vectors().iter().enumerate() {
         let key = format!("page-viewers:v{n}");
@@ -359,6 +386,7 @@ async fn a_set_is_one_sorted_set_that_expires_with_its_last_member() {
     let mut admin = admin(&url).await;
     let before = command_calls(&mut admin, SCRIPTED).await;
     let store = open(&connection(&name, &url)).await.unwrap();
+    up(&store).await;
     let full = format!("{name}:page-viewers:p1");
     let millis = |at: SystemTime| {
         i64::try_from(
@@ -469,6 +497,7 @@ async fn a_message_reaches_each_subscription_until_it_stops() {
     let name = unique("channels");
     let publisher = open(&connection(&name, &url)).await.unwrap();
     let subscriber = open(&connection(&name, &url)).await.unwrap();
+    up(&publisher).await;
     let samples: Channel<Vec<u32>> = Channel::new("samples", "samples:p1");
     let got = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&got);
@@ -539,6 +568,7 @@ async fn no_connection_sends_a_client_command() {
     let mut admin = admin(&url).await;
     let before = client_calls(&mut admin).await;
     let store = open(&connection(&unique("client"), &url)).await.unwrap();
+    up(&store).await;
     let key = Key::new("k", "k", Duration::from_secs(5));
     key.increment(&store).await.unwrap();
     let _subscription = Channel::signal("c", "c")
@@ -621,7 +651,8 @@ async fn a_lost_server_is_unavailable_until_it_returns_and_subscriptions_come_ba
     .await
     .unwrap();
     let publisher = open(&connection(&name, &url)).await.unwrap();
-    assert!(store.available());
+    up(&store).await;
+    up(&publisher).await;
     let heard = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&heard);
     let channel = Channel::signal("wake", "wake:1");
@@ -712,7 +743,7 @@ async fn iam_sends_the_metadata_servers_token_over_tls() {
     let store = open_with(&tls, RedisOptions::new().with_metadata_host(&metadata))
         .await
         .unwrap();
-    assert!(store.available(), "the server took the token over TLS");
+    eventually("the server taking the token over TLS", || store.available()).await;
     assert!(asked.load(Ordering::SeqCst) >= 1);
     let key = Key::new("k", "k", Duration::from_secs(5));
     assert_eq!(key.increment(&store).await, Ok(1));
@@ -733,10 +764,7 @@ async fn iam_sends_the_metadata_servers_token_over_tls() {
     let store = open_with(&bundle, RedisOptions::new().with_metadata_host(&metadata))
         .await
         .unwrap();
-    assert!(
-        store.available(),
-        "the bundle's second CA signs the server's"
-    );
+    eventually("the bundle's second CA being trusted", || store.available()).await;
     store.close().await;
 
     // A wrong CA is no server the store trusts.
@@ -1245,7 +1273,7 @@ mod metrics_tests {
         )
         .await
         .unwrap();
-        assert!(store.available());
+        up(&store).await;
         assert_eq!(harness.connection_up("shop-cache@pr-12"), Some(1));
 
         let views = Key::new("views", "views:secret-p1", Duration::from_secs(60));
