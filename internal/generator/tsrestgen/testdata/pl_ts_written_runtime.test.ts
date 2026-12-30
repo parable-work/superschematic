@@ -176,7 +176,7 @@ describe(`pages written together on ${dialect}`, () => {
         const { status } = await call(spec.method, spec.path.replace(/\{\w+\}/u, page), { link }, spec.method === 'GET' ? undefined : {});
         if (status !== 401) reached.push(name);
       }
-      expect(reached.sort()).toEqual(['collaborativeDraft', 'collaborativeListHistory', 'collaborativeReadDocument', 'collaborativeReadDraft', 'getPage']);
+      expect(reached.sort()).toEqual(['collaborativeDraft', 'collaborativeListHistory', 'collaborativeReadDocument', 'collaborativeReadDraft', 'getPage', 'opened']);
       expect(JSON.stringify(await done('collaborativeReadDocument', page, { link }, { field: 'body' }))).toContain('ask');
       expect((await op('collaborativeReadDocument', other, { link }, { field: 'body' })).status).toBe(404);
       expect((await op('collaborativeReadDraft', other, { link }, {})).status).toBe(404);

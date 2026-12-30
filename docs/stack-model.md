@@ -6542,21 +6542,24 @@ a `--bundle <deployable>=sha256:<hex>` flag, which `stack deploy` and
   copied beside the bundle under its own name, which the bundle imports
   as `./superscalar_wasm_bg.wasm`. superscalar's `workerd` build imports
   it as a `WebAssembly.Module`, since workerd refuses to compile
-  WebAssembly from bytes. Any other WebAssembly module is refused. Every
-  Worker that imports the HTTP runtime's main entry carries it, since the
-  runtime's parameter decoding parses through superscalar;
+  WebAssembly from bytes. Every Worker that imports the HTTP runtime's
+  main entry carries it, since the runtime's parameter decoding parses
+  through superscalar. A Worker that needs one carries, the same way, the
+  behaviors' core (D103), the version graph's core (D138) and the formula
+  evaluator's engine (#1314). Any other WebAssembly module is refused;
 - `define`, which turns Bun's global into a marker, so a use of it can be
   found in `main.js`; a `typeof` test of it passes;
 - `metafile`, which names each module's imports.
 
-The output is `main.js`, `main.js.map` and `superscalar_wasm_bg.wasm`, the
-names the platform lists, and bundle.ts prints each one's size. It
+The output is `main.js`, `main.js.map`, `superscalar_wasm_bg.wasm` and
+those other modules, the names the platform lists, and bundle.ts prints
+each one's size. It
 rewrites the source map's `sources` relative to the server's package: Bun
 names them relative to the output directory, which a deploy makes anew,
 so the same code would otherwise get a new digest on every deploy. Every
 bundle fails on a `node:` import but `node:async_hooks`, a `bun:` import, another `.wasm`, a use of
-Bun's global, superscalar's `workerd` build not resolving, or a file
-beside the three. It reads the imports from the build's metafile, not the
+Bun's global, a `workerd` build of one of them not resolving, or a file
+beside these. It reads the imports from the build's metafile, not the
 bundle's text: Bun's browser target replaces a `node:` module with a
 polyfill or an empty one, so `node:fs` leaves no trace in the output.
 `runtime/http/typescript/scripts/workers-check.mjs` checks the runtime's
