@@ -16,6 +16,109 @@ pub(crate) type Models<'m> = BTreeMap<&'m str, &'m Model>;
 
 const SECRET: &str = "secret: a secret is in no operation's result";
 
+/// Where the row is that a formula reads a field of (#1315).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormulaRow {
+    /// It is the formula's own.
+    Own,
+    /// Relations lead there: a path's row, a set's, and one a set's
+    /// conditions reach.
+    Linked,
+    /// What the own row holds picks it: a lookup's row and the row before,
+    /// which are of no table that keeps an audience.
+    Picked,
+}
+
+/// One field a formula reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaRead {
+    /// The type of the row that holds it.
+    pub type_name: String,
+    pub field: String,
+    pub row: FormulaRow,
+}
+
+/// Every field a formula field of `model` reads by its Formulas config, on
+/// its own row and beyond it: each input, the relation each path passes,
+/// what a lookup finds its row by, and of a set's rows the link, what the
+/// set folds or hands and what its conditions test. A relation or a type
+/// that is not there reads nothing.
+pub fn formula_reads(
+    models: &BTreeMap<String, Model>,
+    model: &Model,
+    config: &Value,
+    field: &str,
+) -> Vec<FormulaRead> {
+    let mut reads = Vec::new();
+    let mut read = |type_name: &str, field: &str, row: FormulaRow| {
+        reads.push(FormulaRead {
+            type_name: type_name.to_owned(),
+            field: field.to_owned(),
+            row,
+        });
+    };
+    let Some(entry) = config.get("fields").and_then(|fields| fields.get(field)) else {
+        return reads;
+    };
+    // A path from a row, whose first relation is a field of that row.
+    let path =
+        |from: &Model, of: FormulaRow, path: &str, read: &mut dyn FnMut(&str, &str, FormulaRow)| {
+            let mut segments = path.split('.').peekable();
+            let (mut at, mut row) = (from, of);
+            while let Some(segment) = segments.next() {
+                if segments.peek().is_none() {
+                    read(&at.name, segment, row);
+                    return;
+                }
+                let Some(relation) = at.relation(segment) else {
+                    return;
+                };
+                read(&at.name, &relation.name, row);
+                let target = relation.relation.as_ref().map(|to| to.target.as_str());
+                let Some(next) = target.and_then(|target| models.get(target)) else {
+                    return;
+                };
+                (at, row) = (next, FormulaRow::Linked);
+            }
+        };
+    for input in crate::publish::formula_from(entry) {
+        if let Some((found, field)) = row_of(config, input) {
+            match found {
+                Row::Before => read(&model.name, field, FormulaRow::Picked),
+                Row::Lookup(lookup) => {
+                    read(schema_of(lookup), field, FormulaRow::Picked);
+                    for (theirs, ours) in members(lookup, "key") {
+                        read(schema_of(lookup), theirs, FormulaRow::Picked);
+                        if let Some(ours) = ours.as_str() {
+                            read(&model.name, ours, FormulaRow::Own);
+                        }
+                    }
+                }
+            }
+        } else if input.contains('.') {
+            path(model, FormulaRow::Own, input, &mut read);
+        } else if let Some(set) = config.get("sets").and_then(|sets| sets.get(input)) {
+            let Some(linking) = models.get(schema_of(set)) else {
+                continue;
+            };
+            let link = set.get("link").and_then(Value::as_str);
+            if let Some(link) = link.and_then(|link| linking.relation(link)) {
+                read(&linking.name, &link.name, FormulaRow::Linked);
+            }
+            for field in crate::publish::set_reads(set) {
+                read(&linking.name, field, FormulaRow::Linked);
+            }
+            let tested = conditions(set).flat_map(|held| held.keys());
+            for member in tested.filter(|member| member.contains('.')) {
+                path(linking, FormulaRow::Linked, member, &mut read);
+            }
+        } else {
+            read(&model.name, input, FormulaRow::Own);
+        }
+    }
+    reads
+}
+
 /// What an input names when it is no field, set or path of relations.
 pub(crate) enum Row<'c> {
     /// A lookup of the config, by its entry.
@@ -399,7 +502,98 @@ fn is_instant(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_date, is_instant};
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::FormulaRow::{Linked, Own, Picked};
+    use super::{formula_reads, is_date, is_instant, FormulaRead};
+    use crate::declarations::Declarations;
+
+    #[test]
+    fn a_formula_reads_its_inputs_and_what_leads_to_them() {
+        let text = |name: &str| json!({"name": name, "typeRef": {"name": "string"}});
+        let to = |name: &str, target: &str| json!({"name": name, "typeRef": {"name": target}, "relation": {"type": target}});
+        let config = json!({
+            "permission": "ledger.compute",
+            "sets": {
+                "lines": {"schema": "Line", "link": "entry", "fold": "sum", "field": "amount",
+                    "where": {"kind": "sale", "product.category": "book"}, "or": [{"note": "a"}, {"note": "b"}]},
+                "gone": {"schema": "Missing", "link": "entry", "fold": "count"}
+            },
+            "lookups": {"rate": {"schema": "Rate", "key": {"code": "currency"}}},
+            "before": {"previous": "place"},
+            "fields": {
+                "total": {"from": ["note", "account.bank.name", "lines", "rate.unit", "previous.total"], "function": "f"},
+                "other": {"from": ["gone", "account.missing.name", "currency"], "function": "f"}
+            }
+        });
+        let models: BTreeMap<_, _> = [
+            json!({"name": "Entry",
+                "behaviors": [
+                    {"name": "Formulas", "config": config},
+                    {"name": "Ordered", "field": "place", "config": {}}
+                ],
+                "fields": [text("note"), text("currency"), text("total"), text("other"), to("account", "Account")]}),
+            json!({"name": "Account", "fields": [text("name"), to("bank", "Bank")]}),
+            json!({"name": "Bank", "fields": [text("name")]}),
+            json!({"name": "Rate", "fields": [text("code"), text("unit")]}),
+            json!({"name": "Product", "fields": [text("category")]}),
+            json!({"name": "Line", "fields": [text("amount"), text("kind"), text("note"), to("entry", "Entry"), to("product", "Product")]}),
+        ]
+        .iter()
+        .map(|document| {
+            let model = crate::document::read(document, &Declarations::ported()).expect("a type");
+            (model.name.clone(), model)
+        })
+        .collect();
+        let reads = |field: &str| {
+            let mut reads: Vec<_> = formula_reads(&models, &models["Entry"], &config, field)
+                .into_iter()
+                .map(
+                    |FormulaRead {
+                         type_name,
+                         field,
+                         row,
+                     }| (format!("{type_name}.{field}"), row),
+                )
+                .collect();
+            reads.dedup();
+            reads
+        };
+        let named = |reads: &[(&str, super::FormulaRow)]| -> Vec<_> {
+            reads
+                .iter()
+                .map(|(name, row)| ((*name).to_owned(), *row))
+                .collect()
+        };
+        assert_eq!(
+            reads("total"),
+            named(&[
+                ("Entry.note", Own),
+                ("Entry.accountId", Own),
+                ("Account.bankId", Linked),
+                ("Bank.name", Linked),
+                ("Line.entryId", Linked),
+                ("Line.amount", Linked),
+                ("Line.kind", Linked),
+                ("Line.note", Linked),
+                ("Line.productId", Linked),
+                ("Product.category", Linked),
+                ("Rate.unit", Picked),
+                ("Rate.code", Picked),
+                ("Entry.currency", Own),
+                ("Entry.total", Picked),
+            ])
+        );
+        // A set of a type that is not there reads no row, and a path ends at
+        // the relation that is not there.
+        assert_eq!(
+            reads("other"),
+            named(&[("Entry.accountId", Own), ("Entry.currency", Own)])
+        );
+        assert_eq!(reads("none"), []);
+    }
 
     #[test]
     fn a_date_and_an_instant_are_read_as_the_loader_reads_them() {

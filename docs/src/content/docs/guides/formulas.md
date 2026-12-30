@@ -686,7 +686,10 @@ cargo run -p superschematic-rules-dev --features server,formulas \
 ```
 
 [Runtime mode](/superschematic/guides/runtime-mode/#formulas-that-give-their-source)
-says how a publish computes rows again while the servers go on.
+says how a publish computes rows again while the servers go on. A plan
+there can
+[try a draft's sources on a few rows](/superschematic/guides/runtime-mode/#try-a-draft-on-rows)
+before it is published.
 
 A generated Rust server, job or worker whose database has a formula that
 gives its source depends on the evaluator, starts it once before it

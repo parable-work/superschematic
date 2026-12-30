@@ -89,6 +89,7 @@ pub use batch::MAX_BATCH_ITEMS;
 pub use bridge::{core_row, hearing, image, set_owned, Bridge, Changed, Ran};
 pub use declarations::{Declarations, InvocationPolicy};
 pub use describe::describe;
+pub use formulas_rows::{formula_reads, FormulaRead, FormulaRow};
 pub use handler::{
     Context, Done, Handler, HandlerStep, Request, DEFAULT_LIMIT, MAX_LIMIT, VETOED_RETRY_MS,
 };
@@ -99,7 +100,7 @@ pub use serve::{
     run_due, serve, serve_publishing, Published, Ran as RanDue, CHANGES_IN_TURN, MAX_ATTEMPTS,
     MAX_READ_ROUNDS, MAX_RUNS,
 };
-pub use settle::{recalculate_page, Recalculated, RECALCULATE_PAGE};
+pub use settle::{recalculate_page, settle_sources, Recalculated, RECALCULATE_PAGE};
 pub use signals::HostSignal;
 pub use store::{
     Armed, Draft, DueDeadline, Fresh, HeldSubRow, QueuedChange, QueuedEvent, Reading, Store,

@@ -27,7 +27,7 @@ use superschematic_rules_handler::{
 use crate::attachments::{wait, Asked, BucketCall};
 use crate::orm::Asking;
 use crate::requests::{problem_of, FeatureRequest, Step};
-use crate::{publish_of, record, Publish, Runtime};
+use crate::{plan_of, publish_of, record, Publish, Runtime, MAX_SAMPLE};
 
 /// What an HTTP request comes to, short of what it asks the bucket.
 pub(crate) enum Serving {
@@ -111,7 +111,8 @@ fn runtime_route(
     }
 }
 
-fn parse_publish_body(request: &HttpRequest, request_id: &str) -> Result<Publish, HttpResponse> {
+/// The JSON body of a `plan` or a `publish`.
+fn runtime_body(request: &HttpRequest, request_id: &str) -> Result<Value, HttpResponse> {
     let bytes = match &request.body {
         Some(bytes) if !bytes.is_empty() => bytes,
         _ => {
@@ -143,7 +144,7 @@ fn parse_publish_body(request: &HttpRequest, request_id: &str) -> Result<Publish
             request_id,
         ));
     }
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| {
+    serde_json::from_slice(bytes).map_err(|_| {
         problem(
             400,
             "Request body is not valid JSON",
@@ -151,8 +152,7 @@ fn parse_publish_body(request: &HttpRequest, request_id: &str) -> Result<Publish
             None,
             request_id,
         )
-    })?;
-    publish_of(&value).map_err(|refusal| refusal_problem(&refusal, request_id))
+    })
 }
 
 /// The target schema names a publish's access policy check asks about: every
@@ -219,8 +219,29 @@ impl Runtime {
         caller: &Caller,
         publish: &Publish,
     ) -> Result<Value, Refusal> {
+        self.plan_sampled_in(namespace, caller, publish, None)
+    }
+
+    /// Plans a publish in `namespace` as `caller`, checking the access policy
+    /// first. With `sample`, a number of rows from 1 to [`MAX_SAMPLE`], each
+    /// `stale` entry of a type whose draft formulas give a source also holds
+    /// what they compute of its first rows in key order (`samples`), those
+    /// the caller may read, or why it holds none (`samplesSkipped`), and
+    /// nothing is written (#1320).
+    pub fn plan_sampled_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        publish: &Publish,
+        sample: Option<usize>,
+    ) -> Result<Value, Refusal> {
+        if let Some(rows) = sample.filter(|rows| !(1..=MAX_SAMPLE).contains(rows)) {
+            return Err(Refusal::invalid_argument(format!(
+                "not a plan: sample is {rows}; want a whole number of rows, 1 to {MAX_SAMPLE}"
+            )));
+        }
         self.admit_publish(namespace, caller, publish)?;
-        self.plan_in(namespace, publish)
+        self.plan_with(namespace, publish, sample.map(|rows| (caller, rows)))
     }
 
     /// Applies a publish in the primary namespace as `caller`, checking the
@@ -381,20 +402,27 @@ impl Runtime {
         match runtime_route(request, request_id) {
             Err(response) => return Served::Response(response),
             Ok(Some((namespace, endpoint))) => {
-                let Some(caller) = caller else {
+                let Some(given) = caller else {
                     return Served::Response(unauthorized(request_id));
                 };
-                let caller = match caller_with_acting_for(caller, request, request_id) {
+                let caller = match caller_with_acting_for(given, request, request_id) {
                     Ok(caller) => caller,
                     Err(response) => return Served::Response(response),
                 };
-                let publish = match parse_publish_body(request, request_id) {
-                    Ok(publish) => publish,
+                let body = match runtime_body(request, request_id) {
+                    Ok(body) => body,
                     Err(response) => return Served::Response(response),
                 };
                 let outcome = match endpoint {
-                    RuntimeRoute::Plan => self.plan_as_in(&namespace, &caller, &publish),
-                    RuntimeRoute::Publish => self.publish_as_in(&namespace, &caller, &publish),
+                    // A sample reads rows, as whom the run acts for may.
+                    RuntimeRoute::Plan => plan_of(&body).and_then(|(publish, sample)| {
+                        if sample.is_some() {
+                            self.hold_acting(&namespace, given, &caller)?;
+                        }
+                        self.plan_sampled_in(&namespace, &caller, &publish, sample)
+                    }),
+                    RuntimeRoute::Publish => publish_of(&body)
+                        .and_then(|publish| self.publish_as_in(&namespace, &caller, &publish)),
                 };
                 return Served::Response(respond(&Answer::Data, outcome, request_id));
             }
@@ -651,11 +679,13 @@ impl Runtime {
         };
         match call["kind"].as_str() {
             Some("plan") => {
-                let publish = match publish_of(&Value::Object(arguments.clone())) {
-                    Ok(publish) => publish,
+                let (publish, sample) = match plan_of(&Value::Object(arguments.clone())) {
+                    Ok(planned) => planned,
                     Err(refusal) => return Ok(Some(Err(refusal))),
                 };
-                return Ok(Some(self.plan_as_in(namespace, caller, &publish)));
+                return Ok(Some(
+                    self.plan_sampled_in(namespace, caller, &publish, sample),
+                ));
             }
             Some("publish") => {
                 let publish = match publish_of(&Value::Object(arguments.clone())) {
