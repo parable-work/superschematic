@@ -108,9 +108,10 @@ func TestBesideSearchIndex(t *testing.T) {
 	})
 }
 
-// TestBesideSearchIndexKeepsItsTable: the index's table is chosen once. A
-// compiled service that drops its own index moves no published one, and
-// with no beside it stays search_index.
+// TestBesideSearchIndexKeepsItsTable: the index's table is chosen once,
+// beside a compiled service that has an index and beside one that may add
+// its own later. A database whose index is search_index keeps it, and with
+// no beside that is its table.
 func TestBesideSearchIndexKeepsItsTable(t *testing.T) {
 	plain := bpPages("")
 	searched := slices.Clone(plain)
@@ -119,15 +120,20 @@ func TestBesideSearchIndexKeepsItsTable(t *testing.T) {
 	withIndex := bpPlan(t, sqlmigrate.SQLite, nil, nil, searched...)
 	without := bpPlan(t, sqlmigrate.SQLite, withIndex.model, nil, plain...)
 
-	first := bpPlan(t, sqlmigrate.SQLite, nil, bpBeside(withIndex.model, searched...), record)
-	for _, beside := range []map[string]any{bpBeside(without.model, plain...), nil} {
-		again := bpPlan(t, sqlmigrate.SQLite, first.model, beside, record)
-		assert.Contains(t, string(again.Plan), `"steps":[]`)
-		index, _ := bpIndexes(t, again, "Record")
-		assert.Equal(t, "published_search_index", index)
+	for _, beside := range []map[string]any{bpBeside(withIndex.model, searched...), bpBeside(without.model, plain...), bpBeside(nil, plain...)} {
+		first := bpPlan(t, sqlmigrate.SQLite, nil, beside, record)
+		for _, beside := range []map[string]any{beside, bpBeside(without.model, plain...), nil} {
+			again := bpPlan(t, sqlmigrate.SQLite, first.model, beside, record)
+			assert.Contains(t, string(again.Plan), `"steps":[]`)
+			index, fts := bpIndexes(t, again, "Record")
+			assert.Equal(t, "published_search_index published_search_index_fts", index+" "+fts)
+		}
 	}
-	for _, beside := range []map[string]any{bpBeside(without.model, plain...), bpBeside(nil, plain...), nil} {
-		index, fts := bpIndexes(t, bpPlan(t, sqlmigrate.SQLite, nil, beside, record), "Record")
+	alone := bpPlan(t, sqlmigrate.SQLite, nil, nil, record)
+	for _, beside := range []map[string]any{bpBeside(without.model, plain...), nil} {
+		again := bpPlan(t, sqlmigrate.SQLite, alone.model, beside, record)
+		assert.Contains(t, string(again.Plan), `"steps":[]`)
+		index, fts := bpIndexes(t, again, "Record")
 		assert.Equal(t, "search_index search_index_fts", index+" "+fts)
 	}
 }

@@ -399,8 +399,9 @@ open nothing.
 
 ## Limits
 
-- [Runtime mode](/superschematic/guides/runtime-mode/#what-is-refused) refuses
-  `public` and `links`.
+- [Runtime mode](/superschematic/guides/runtime-mode/#public-rows-guests-and-share-links)
+  reads public rows and rows a link opens, and has no `/sharing` routes: its
+  host makes the links and finds the ones a request carries.
 - An invitation or an `edit` link works until it ends or is revoked, also when
   whoever made it may no longer share the page.
 - With tenants, somebody who is signed in and no member gets `403`, with a link

@@ -805,8 +805,9 @@ compiled type, when:
 - a published type uses a queue of the compiled service;
 - both services define a type, or would create an object, of one name.
 
-When the compiled service has a search index, the published one keeps its
-own in the table `published_search_index`.
+With `beside`, the published types' search index is the table
+`published_search_index`, so the compiled service may have or add one of
+its own. A database whose published index is already `search_index` keeps it.
 
 With `layout`, the layout then holds `borrowed`: `service` and `model`, the
 compiled service's name and its model's hash; `types`, the layout of each

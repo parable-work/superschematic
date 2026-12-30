@@ -84,8 +84,8 @@ const SearchIndexTypeName = "SearchIndex"
 const SearchIndexTable = "search_index"
 
 // PublishedSearchIndexTable is the table of a published service's search
-// index in a database where a compiled service has a SearchIndexTable of its
-// own (#1325).
+// index in the database of a compiled service, which may have a
+// SearchIndexTable of its own (#1325).
 const PublishedSearchIndexTable = "published_search_index"
 
 // The fields of the index table (D155).

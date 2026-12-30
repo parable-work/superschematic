@@ -545,15 +545,23 @@ func (c *compiledService) checkBorrowed(schema *ir.Schema, model *sqlmigrate.Mod
 }
 
 // searchIndexTable is the table of a published service's search index where
-// it is not ir.SearchIndexTable: a table of another name when the compiled
-// service has that one, and while the model a plan is made from holds it, so
-// that a compiled service that drops its index moves no published one, whose
-// words would be indexed again.
+// it is not ir.SearchIndexTable: a table of another name beside a compiled
+// service, whether that one has an index yet or not, since a later deploy
+// of it may add one. A database keeps the table it has, whose words would be
+// indexed again in another: the model a plan is made from says which.
 func (c *compiledService) searchIndexTable(from *sqlmigrate.Model) string {
-	if from != nil && slices.ContainsFunc(from.Tables, publishedSearchIndex) {
-		return ir.PublishedSearchIndexTable
+	if from != nil {
+		for _, t := range from.Tables {
+			switch {
+			case t.Origin != ir.SearchIndexTypeName:
+			case t.Name == ir.PublishedSearchIndexTable:
+				return ir.PublishedSearchIndexTable
+			case t.Name == ir.SearchIndexTable:
+				return ""
+			}
+		}
 	}
-	if c != nil && c.model != nil && slices.ContainsFunc(c.model.Tables, func(t *sqlmigrate.Table) bool { return t.Name == ir.SearchIndexTable }) {
+	if c != nil {
 		return ir.PublishedSearchIndexTable
 	}
 	return ""
