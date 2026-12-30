@@ -197,8 +197,13 @@ func runRustCrossTablesOnSQLiteOf(t *testing.T, schema *ir.Schema, cfg *schemaco
 	if err != nil {
 		t.Fatalf("the HTTP runtime's lockfile: %v", err)
 	}
+	manifest := fmt.Sprintf(rustCrossTablesManifest, name, naming.Default().RustTypesCrate(db), filepath.ToSlash(typesDir), features, filepath.ToSlash(paths.HTTPRuntimeRust), features)
+	if strings.Contains(source, "superschematic_rules_behaviors::") {
+		// What a crate that converts documents depends on (#1348).
+		manifest = strings.Replace(manifest, "\n# Its own workspace", fmt.Sprintf("superschematic-rules-behaviors = { path = %q }\n\n# Its own workspace", filepath.ToSlash(paths.RulesBehaviorsRust)), 1)
+	}
 	for file, content := range map[string]string{
-		"Cargo.toml":                fmt.Sprintf(rustCrossTablesManifest, name, naming.Default().RustTypesCrate(db), filepath.ToSlash(typesDir), features, filepath.ToSlash(paths.HTTPRuntimeRust), features),
+		"Cargo.toml":                manifest,
 		"Cargo.lock":                string(lock),
 		"create.sql":                string(ddl),
 		"src/lib.rs":                "//! " + db + "'s Rust reads across tables on SQLite: see tests/.\n",
