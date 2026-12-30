@@ -72,39 +72,6 @@ func formulaSources(c registry.GenerateContext, db string) bool {
 	return found
 }
 
-// formulasBundlePackages are the packages the prepare job builds in the
-// repository before it installs the workspace, when one of environments
-// runs a deployable of the stack's FormulasTypeScript from a bundle:
-// `stack prepare` bundles it on the runner, and the bundle holds the
-// evaluator and its engine. It holds the behaviors' core too, which the
-// workspace takes from a checkout when [paths] rules_typescript names one.
-func (g github) formulasBundlePackages(environments []string) []step {
-	st := g.req.Stack
-	var bundles []deployable
-	for _, env := range g.req.Environments {
-		if !slices.Contains(environments, env.Environment.Environment) {
-			continue
-		}
-		for _, d := range env.Environment.Deployables {
-			if d.HasBundle() && slices.Contains(st.FormulasTypeScript, d.Name) {
-				bundles = append(bundles, deployable{d.Kind, d.Name})
-			}
-		}
-	}
-	if len(bundles) == 0 {
-		return nil
-	}
-	var steps []step
-	if linksRules(bundles, st.RulesTypeScript) {
-		// buildSteps set Rust up for a stack with a Rust deployable.
-		if len(g.deployables(registry.APILanguageRust)) == 0 {
-			steps = append(steps, setupRust())
-		}
-		steps = append(steps, rulesTypeScriptPackage(st.RulesCheckout))
-	}
-	return append(steps, formulasTypeScriptPackage(st.FormulasPackage))
-}
-
 // formulasTypeScriptPackage builds the dist/ of the @superschematic/formulas
 // at dir, which the output root's workspace takes in place of the
 // published one, which no release ships yet (#1314): its compiled ESM,

@@ -77,7 +77,6 @@
 use serde_json::{Map, Value};
 use superschematic_rules::{Caller, Refusal};
 use superschematic_rules_handler::access::{Action, Question};
-use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::{Context, HostSignal, RanDue, Request};
 
 use crate::conn::{self, Conn};
@@ -239,16 +238,13 @@ impl Runtime {
         if let Err(refusal) = self.admit_feature(namespace, caller, request) {
             return Ok(Err(refusal));
         }
-        let asking = Asking {
-            caller,
-            reader: Reader::of(caller),
-            may_read: &|name| {
-                self.policy.allows(
-                    &Question::new(caller, Action::Read, name).in_namespace(namespace.to_owned()),
-                    self.core.matcher(),
-                )
-            },
+        let may_read = |name: &str| {
+            self.policy.allows(
+                &Question::new(caller, Action::Read, name).in_namespace(namespace.to_owned()),
+                self.core.matcher(),
+            )
         };
+        let asking = Asking::new(caller, &may_read);
         match request.step(store, &asking, None)? {
             Ok(Step::Answer(answer)) => Ok(Ok(answer)),
             Ok(Step::Bucket(_)) => Err(internal(

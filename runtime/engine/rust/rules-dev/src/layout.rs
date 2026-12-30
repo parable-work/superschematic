@@ -1040,6 +1040,8 @@ impl Layout {
                         .iter()
                         .map(|row| {
                             Ok(Version {
+                                borrowed: None,
+                                audience: None,
                                 type_name: row.text(0)?,
                                 version: row.int(1)?,
                                 document: row.json(2)?,

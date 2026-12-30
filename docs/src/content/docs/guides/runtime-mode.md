@@ -250,7 +250,9 @@ stale, by type and use, and how many rows the table holds. A type the
 publish renames is listed under its new name.
 Formulas names the formula fields whose formula the documents add or
 change: every row holds such a field stale after the publish. Ask for the
-plan to read the count before you publish.
+plan to read the count before you publish, and
+[try the draft on a few rows](#try-a-draft-on-rows) to read what it
+computes.
 
 ### Formulas that give their source
 
@@ -286,6 +288,63 @@ stops before it is done, a row that is left is computed at its next
 write, or by `runtime.recalculate(namespace, type)`, which goes through a
 type's rows again. `runtime.is_recalculating(namespace)` says whether
 pages are left.
+
+### Try a draft on rows
+
+A plan computes a few rows with the sources its documents give, before
+anything is published. Give it `sample`, the number of rows of each type,
+from 1 to 20:
+
+```json
+{"kind": "plan", "documents": [ ... ], "sample": 2}
+```
+
+Each `stale` entry whose formulas give a source, or read one that does,
+then has `samples`:
+
+```json
+{
+  "type": "Line", "use": "Formulas", "fields": ["subtotal"], "rows": 1204,
+  "samples": [
+    { "key": "1BvX...", "fields": {
+        "subtotal": { "value": 54, "was": 27 },
+        "total": { "value": 59, "was": 32 } } },
+    { "key": "1CqP...", "fields": {
+        "subtotal": { "error": { "class": "threw", "message": "Error: no price" } },
+        "total": { "error": { "class": "input", "message": "subtotal, which it reads, failed", "input": "subtotal" } } } }
+  ]
+}
+```
+
+- **The rows** are the first in key order that a list by the plan's
+  caller answers. A deleted row is not among them. A caller who may not
+  list the type gets the entry without `samples`.
+- **A row is settled as a write settles it**, by the same core and
+  evaluator, in dependency order: a formula that reads another draft
+  formula reads the draft's value. `value` is what the draft computes, and
+  `was` is what the row holds now, absent when it holds none. `error` is
+  the error a settle records.
+- **What a formula reads of other rows** is what they hold now. Only the
+  row before is read as the sample computed it, when it is in the sample.
+  A running total over a longer list adds to the total the row before
+  holds.
+- **A field a settle would not compute here is left out**: one that names
+  a function, one that waits on such a field, one a person typed over, and
+  one the row already holds as the draft's own formula settled it.
+- **A field that reads what the caller may not is left out**, with its
+  error, and so is each field computed from it: a type the access policy
+  refuses the caller, a row whose `@audience` does not hold the caller,
+  and a `Secret<T>` or an `Encrypted<T>` field.
+- **A plan that changes the type's table**, or a table its formulas read,
+  cannot run the draft before it is applied. The entry then has
+  `samplesSkipped`, the reason, in place of `samples`.
+
+Nothing is written: no row, version, event, message or deadline. The plan
+begins no transaction and takes no lock of the database for a sample, so
+other servers go on writing. This server answers its next request once the
+plan is done, and the evaluator bounds each call. A `sample` that is no
+whole number from 1 to 20 is refused with 400, and so is a publish given
+one.
 
 ## Every server follows a publish
 
@@ -685,8 +744,10 @@ of those a publish refuses, and whether it applies as asked.
 
 `Runtime::answer` takes a request as JSON, as a route or a tool hands it
 over. `{"kind": "plan", ...}` and `{"kind": "publish", ...}` take a
-publish's members (`documents`, `renames`, `allow`, `planned`), and every
-other kind is the handler's request. `superschematic_rules_runtime::tools()`
+publish's members (`documents`, `renames`, `allow`, `planned`), a plan
+also takes `sample`, which
+[tries its formulas on rows](#try-a-draft-on-rows), and every other kind
+is the handler's request. `superschematic_rules_runtime::tools()`
 lists the `plan` and `publish` tools with their input schemas, for an MCP
 server to list beside the handler's. Over HTTP, `Runtime::http` mounts
 `POST /namespaces/{namespace}/plan`, `POST /namespaces/{namespace}/publish`,

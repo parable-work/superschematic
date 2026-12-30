@@ -297,7 +297,8 @@ func isCompilerManagedFTSDrop(f SafetyFinding) bool {
 		return false
 	}
 	table := strings.TrimPrefix(f.Subject, "table/")
-	return table == SearchFTSPiece || strings.HasSuffix(table, sqlutil.SearchTextFTSSuffix)
+	_, words := sqlutil.SearchIndexOfFTS(table)
+	return words || strings.HasSuffix(table, sqlutil.SearchTextFTSSuffix)
 }
 
 func unquoteSQLIdent(raw string) string {

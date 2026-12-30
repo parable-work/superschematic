@@ -14,6 +14,7 @@ use serde_json::Value;
 use superschematic_http_runtime::orm::rowfeatures::{RowHost, RowReferencesDefinition, Sql};
 use superschematic_http_runtime::orm::search_tables::ranking::SearchRows;
 use superschematic_http_runtime::orm::{AccessCaller, Bound, Error};
+use superschematic_http_runtime::PrincipalKind;
 use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::values::uuid_of;
@@ -123,6 +124,33 @@ pub(crate) struct Asking<'a> {
     pub caller: &'a Caller,
     pub reader: Option<Reader>,
     pub may_read: &'a dyn Fn(&str) -> bool,
+    /// The caller as the ORM's code reads one: whether it is a member, and
+    /// whether it is a share link with nobody signed in (#1360).
+    access: Option<AccessCaller>,
+}
+
+impl<'a> Asking<'a> {
+    pub fn new(caller: &'a Caller, may_read: &'a dyn Fn(&str) -> bool) -> Self {
+        let reader = Reader::of(caller);
+        let access = reader.as_ref().map(|reader| AccessCaller {
+            subject: Some(caller.subject.clone()),
+            kind: if reader.link {
+                PrincipalKind::Link
+            } else if reader.agent {
+                PrincipalKind::Agent
+            } else {
+                PrincipalKind::User
+            },
+            guest: reader.guest,
+            ..AccessCaller::default()
+        });
+        Asking {
+            caller,
+            reader,
+            may_read,
+            access,
+        }
+    }
 }
 
 impl Asking<'_> {
@@ -265,9 +293,7 @@ impl RowHost for RowsFor<'_, '_> {
     }
 
     fn caller(&self) -> Option<&AccessCaller> {
-        // A publish refuses `public` and `links` (#1360), so nobody here is
-        // a share link and no table keeps the members' id.
-        None
+        self.asking.access.as_ref()
     }
 }
 

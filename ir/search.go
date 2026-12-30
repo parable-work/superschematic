@@ -77,8 +77,16 @@ const OriginSearch = "search"
 
 // SearchIndexTypeName is the type of the index table the loader adds to a
 // database with a @searchable table: SearchIndex, whose table is
-// search_index.
+// SearchIndexTable.
 const SearchIndexTypeName = "SearchIndex"
+
+// SearchIndexTable is the table of a service's search index.
+const SearchIndexTable = "search_index"
+
+// PublishedSearchIndexTable is the table of a published service's search
+// index in a database where a compiled service has a SearchIndexTable of its
+// own (#1325).
+const PublishedSearchIndexTable = "published_search_index"
 
 // The fields of the index table (D155).
 const (

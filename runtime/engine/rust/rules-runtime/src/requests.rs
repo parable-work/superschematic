@@ -14,7 +14,6 @@ use superschematic_http_runtime::orm::search_tables::{
 };
 use superschematic_rules::{Caller, Refusal};
 use superschematic_rules_handler::access::{is_valid_namespace, Action, Question};
-use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::http::{
     decode_segment, problem, query_pairs, refusal_problem, required_body, HttpRequest,
     HttpResponse, JSON,
@@ -329,54 +328,83 @@ impl FeatureRequest {
         asking: &Asking<'_>,
         read: Option<&UploadRead>,
     ) -> Result<Result<Step, Refusal>, Refusal> {
-        store.unit(|store| {
-            store.refresh()?;
-            let done = match self {
-                FeatureRequest::Search(search) => answer(store.search(search, asking)?),
-                FeatureRequest::References(row) => answer(store.references_of(row, asking)?),
-                FeatureRequest::AddReference { from, to, role } => {
-                    answer(store.add_reference(from, to, role, asking)?)
+        store.overtaking(|store| {
+            // A write is undone with its transaction where the types it was
+            // held to no longer stand.
+            let ran = store.unit(|store| {
+                let step = self.ran(store, asking, read)?;
+                if store.beside_holds()? {
+                    Ok(step)
+                } else {
+                    Err(None)
                 }
-                FeatureRequest::RemoveReference { from, to, role } => Ok(json!({
-                    "removed": store.remove_reference(from, to, role.as_deref(), asking)?
-                })),
-                FeatureRequest::Backlinks { row, limit } => {
-                    answer(store.backlinks(row, *limit, asking)?)
-                }
-                FeatureRequest::Attachments(row) => answer(store.attachments(row, asking)?),
-                FeatureRequest::Download { row, file, variant } => {
-                    let call = store.download(row, file, variant.as_deref(), asking)?;
-                    return Ok(Ok(Step::Bucket(Box::new(call))));
-                }
-                FeatureRequest::BeginUpload(input) => {
-                    return Ok(Ok(Step::Bucket(Box::new(
-                        store.begin_upload(input, asking)?,
-                    ))));
-                }
-                FeatureRequest::CompleteUpload { row, file } => match read {
-                    None => {
-                        return Ok(Ok(Step::Bucket(Box::new(
-                            store.uploading(row, file, asking)?,
-                        ))))
-                    }
-                    Some(read) => match store.complete_upload(row, file, read, asking)? {
-                        Ok(ready) => answer(ready),
-                        Err(refused) => return Ok(Err(refused)),
-                    },
-                },
-                FeatureRequest::CaptionAttachment { row, file, caption } => {
-                    answer(store.caption_attachment(row, file, caption.as_deref(), asking)?)
-                }
-                FeatureRequest::FileAttachment { row, input } => {
-                    answer(store.file_attachment(row, input, asking)?)
-                }
-                FeatureRequest::RemoveAttachment { row, file } => {
-                    store.remove_attachment(row, file, asking)?;
-                    Ok(Value::Bool(true))
-                }
-            }?;
-            Ok(Ok(Step::Answer(done)))
+            });
+            match ran {
+                Ok(step) => Ok(Some(step)),
+                Err(None) => Ok(None),
+                Err(Some(refusal)) => Err(refusal),
+            }
         })
+    }
+
+    /// [`Self::step`] in the store's transaction.
+    fn ran<C: Db>(
+        &self,
+        store: &mut RuntimeStore<C>,
+        asking: &Asking<'_>,
+        read: Option<&UploadRead>,
+    ) -> Result<Result<Step, Refusal>, Refusal> {
+        store.refresh()?;
+        let types = store.types();
+        let backlinks = matches!(self, FeatureRequest::Backlinks { .. });
+        for (type_name, _) in self.asks() {
+            types.asked(type_name, backlinks)?;
+        }
+        let done = match self {
+            FeatureRequest::Search(search) => answer(store.search(search, asking)?),
+            FeatureRequest::References(row) => answer(store.references_of(row, asking)?),
+            FeatureRequest::AddReference { from, to, role } => {
+                answer(store.add_reference(from, to, role, asking)?)
+            }
+            FeatureRequest::RemoveReference { from, to, role } => Ok(json!({
+                "removed": store.remove_reference(from, to, role.as_deref(), asking)?
+            })),
+            FeatureRequest::Backlinks { row, limit } => {
+                answer(store.backlinks(row, *limit, asking)?)
+            }
+            FeatureRequest::Attachments(row) => answer(store.attachments(row, asking)?),
+            FeatureRequest::Download { row, file, variant } => {
+                let call = store.download(row, file, variant.as_deref(), asking)?;
+                return Ok(Ok(Step::Bucket(Box::new(call))));
+            }
+            FeatureRequest::BeginUpload(input) => {
+                return Ok(Ok(Step::Bucket(Box::new(
+                    store.begin_upload(input, asking)?,
+                ))));
+            }
+            FeatureRequest::CompleteUpload { row, file } => match read {
+                None => {
+                    return Ok(Ok(Step::Bucket(Box::new(
+                        store.uploading(row, file, asking)?,
+                    ))))
+                }
+                Some(read) => match store.complete_upload(row, file, read, asking)? {
+                    Ok(ready) => answer(ready),
+                    Err(refused) => return Ok(Err(refused)),
+                },
+            },
+            FeatureRequest::CaptionAttachment { row, file, caption } => {
+                answer(store.caption_attachment(row, file, caption.as_deref(), asking)?)
+            }
+            FeatureRequest::FileAttachment { row, input } => {
+                answer(store.file_attachment(row, input, asking)?)
+            }
+            FeatureRequest::RemoveAttachment { row, file } => {
+                store.remove_attachment(row, file, asking)?;
+                Ok(Value::Bool(true))
+            }
+        }?;
+        Ok(Ok(Step::Answer(done)))
     }
 
     /// The request and the namespace a route names; `None` for a route that
@@ -557,16 +585,13 @@ impl Runtime {
         let Some(store) = self.store_for_mut(&ns, false)? else {
             return Err(nothing_published(&ns));
         };
-        let asking = Asking {
-            caller,
-            reader: Reader::of(caller),
-            may_read: &|name| {
-                policy.allows(
-                    &Question::new(caller, Action::Read, name).in_namespace(ns.clone()),
-                    core.matcher(),
-                )
-            },
+        let may_read = |name: &str| {
+            policy.allows(
+                &Question::new(caller, Action::Read, name).in_namespace(ns.clone()),
+                core.matcher(),
+            )
         };
+        let asking = Asking::new(caller, &may_read);
         let step = request.step(store, &asking, read);
         if self.drain == crate::Drain::AfterEachRequest {
             self.after_request(&ns)?;

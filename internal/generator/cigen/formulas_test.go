@@ -86,9 +86,11 @@ func TestFormulasWorkersCICheckBuildsTheEvaluatorsPackage(t *testing.T) {
 // environment that runs a server over a formula's source from a Workers
 // bundle has the prepare job, which bundles it, build the evaluator's
 // package before it installs the workspace, and the behaviors' core's too
-// when a checkout holds it, with Rust set up. Where every environment runs
-// the server from an image, and where the bundled server settles no source,
-// prepare builds neither.
+// when a checkout holds it, with Rust set up. A bundled server over
+// behaviors and no source has it build the core's alone (D103), without
+// which the bundle resolves no @superschematic/rules. Where every
+// environment runs the server from an image, and where the bundled server
+// is over neither, prepare builds neither.
 func TestFormulasWorkersCIPrepareBuildsTheEvaluatorsPackageForABundle(t *testing.T) {
 	const (
 		pkg      = "vendor/superschematic/runtime/formulas/typescript"
@@ -138,7 +140,8 @@ func TestFormulasWorkersCIPrepareBuildsTheEvaluatorsPackageForABundle(t *testing
 		{"a bundle, with the core's checkout", "storefront", ts, []string{"pricing", "storefront"}, []string{"Build the services", "Set up Rust", rules, formulas, install}},
 		{"a bundle beside a Rust server, whose build set Rust up", "storefront", rust, []string{"storefront"}, []string{"Build the services", rules, formulas, install}},
 		{"an image", "", ts, []string{"storefront"}, []string{"Build the services"}},
-		{"a bundle over no source", "pricing", ts, []string{"pricing", "storefront"}, []string{"Build the services", install}},
+		{"a bundle over behaviors and no source", "pricing", ts, []string{"pricing", "storefront"}, []string{"Build the services", "Set up Rust", rules, install}},
+		{"a bundle over neither", "pricing", ts, []string{"storefront"}, []string{"Build the services", install}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			names := prepare(t, tc.bundled, tc.pricing, tc.rules...)

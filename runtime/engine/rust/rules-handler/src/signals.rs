@@ -157,10 +157,11 @@ impl Handler<'_> {
     ) -> bool {
         query.keeps_signal(signal)
             && self.allows_in(query.namespace(), caller, Action::Read, &signal.schema)
-            && signal
-                .readers
-                .as_ref()
-                .is_none_or(|readers| readers.admit(caller))
+            // A share link has no row of a type without an audience (#1360).
+            && signal.readers.as_ref().map_or_else(
+                || !crate::audience::is_link(caller),
+                |readers| readers.admit(caller),
+            )
     }
 
     /// A caller's signal's action, its use resolved by the behavior a route

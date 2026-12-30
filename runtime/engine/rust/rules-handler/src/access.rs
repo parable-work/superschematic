@@ -833,6 +833,7 @@ impl Handler<'_> {
     }
 
     /// Validates a caller before asking the policy: a non-empty subject, no
+    /// claim to the id that stands for every member (#1360), no
     /// permissions when standing in for an end user (D37), and a valid
     /// non-self `actingFor` subject when set (D77).
     pub fn admit_caller(&self, caller: &Caller) -> Result<(), Refusal> {
@@ -840,6 +841,18 @@ impl Handler<'_> {
             return Err(Refusal::invalid_argument(
                 "a request needs a caller with a subject",
             ));
+        }
+        // An authenticator that passes a claimed id on would otherwise have
+        // it kept as who wrote a row (#1360).
+        let claims = |id: &str| crate::audience::is_members(id);
+        if claims(&caller.subject)
+            || caller.acting_for.as_deref().is_some_and(claims)
+            || caller.teams.iter().any(|team| claims(team))
+        {
+            return Err(Refusal::invalid_argument(format!(
+                "{} stands for every member and is no caller's id",
+                crate::audience::MEMBERS_PRINCIPAL
+            )));
         }
         if caller.stands_in && !caller.permissions.is_empty() {
             return Err(Refusal::invalid_argument(format!(
@@ -897,6 +910,19 @@ impl Handler<'_> {
             | Request::Restore { type_name, .. } => (Some(Action::Write), type_name.as_str()),
         };
         self.admit_caller(&context.caller)?;
+        if let Some((type_name, does)) = match request {
+            Request::Create { type_name, .. } => Some((type_name, "create a row")),
+            Request::Update { type_name, .. } => Some((type_name, "update a row")),
+            Request::Upsert { type_name, .. } => Some((type_name, "write a row")),
+            Request::Delete { type_name, .. } => Some((type_name, "delete a row")),
+            Request::Restore { type_name, .. } => Some((type_name, "restore a row")),
+            Request::TableOperation { type_name, .. } => {
+                Some((type_name, "run an operation of the whole table"))
+            }
+            _ => None,
+        } {
+            crate::audience::refuse_link(&context.caller, type_name, does)?;
+        }
         // An upsert finds its row as a lookup does, which is a read.
         if matches!(request, Request::Upsert { .. }) {
             self.ask(

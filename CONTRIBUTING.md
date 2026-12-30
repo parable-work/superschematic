@@ -368,6 +368,20 @@ export SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL="$SUPERSCHEMATIC_ORMGEN_TEST_DATA
 export SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL="$SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL"
 ```
 
+Other suites name the same Postgres by variables of their own, and skip
+without them too: `SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL` (the
+TypeScript HTTP runtime), `SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL` (the
+Rust one, and the generated servers' tests), and
+`SUPERSCHEMATIC_IDENTITY_`, `SUPERSCHEMATIC_RULES_`,
+`SUPERSCHEMATIC_MIGRATE_` and `SUPERSCHEMATIC_ENGINE_TEST_DATABASE_URL`. A
+Rust test that finds none returns early, and cargo reports it as passed, so
+a green run without them says nothing about Postgres.
+
+`scripts/ci_database_urls.py`, which CI's scrub job runs, fails when a step
+of `ci.yml` runs a suite without a `*_TEST_DATABASE_URL` its files read. A
+new variable goes in the `env` of each step that runs the suite, in a job
+that starts a Postgres.
+
 The tests of vector columns (D84) need pgvector, which the alpine image
 lacks, so they run on a second Postgres that
 `SUPERSCHEMATIC_VECTOR_TEST_DATABASE_URL` names, and skip without it;

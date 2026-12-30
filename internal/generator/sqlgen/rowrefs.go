@@ -66,6 +66,11 @@ type ReferencesClear struct {
 
 	// TenantScoped records whether the deleted target table carries tenant_id (#923).
 	TenantScoped bool
+
+	// Published is set on the trigger a published service writes on a table
+	// it borrows (#1325): its holders are the service's own alone, and the
+	// table's own clear is its build's.
+	Published bool
 }
 
 // ReferencesHolder is one references sub-table a target's delete clears,
@@ -154,7 +159,9 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 	}
 
 	// The targets each holder may point at: the tables it lists, or every
-	// plain table of the schema with one key.
+	// plain table of the schema with one key. A borrowed table is one only
+	// where it is listed (#1325): a holder that lists none points at any row
+	// of its own service.
 	targets := map[string][]ReferencesHolder{}
 	var documents []ReferencesDocument
 	for _, holder := range schema.RowReferencesTables() {
@@ -188,7 +195,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		names := holder.RowReferences.Tables
 		if len(names) == 0 {
 			for _, td := range tableTypes {
-				if referenceTarget(td) {
+				if referenceTarget(td) && td.Borrowed == "" {
 					names = append(names, td.Name)
 				}
 			}
@@ -214,15 +221,23 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			return nil, nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, which has no table with one key", name)
 		}
 		slices.SortStableFunc(holders, func(a, b ReferencesHolder) int { return strings.Compare(a.QuotedTable, b.QuotedTable) })
+		function := table.Name + referencesClearSuffix
+		if td.Borrowed != "" {
+			function = table.Name + publishedInfix + referencesClearSuffix
+			if err := publishedNameFits(td, table.Name, "trg_"+function, "that clears the references of "+holders[0].Type); err != nil {
+				return nil, nil, nil, err
+			}
+		}
 		c := ReferencesClear{
 			Origin:       name,
 			Table:        table.Name,
 			QuotedTable:  table.QuotedName,
 			Key:          sqlutil.QuoteIdentifier(table.PrimaryKey),
-			FunctionName: table.Name + referencesClearSuffix,
-			TriggerName:  "trg_" + table.Name + referencesClearSuffix,
+			FunctionName: function,
+			TriggerName:  "trg_" + function,
 			Holders:      holders,
 			TenantScoped: table.TenantScoped,
+			Published:    td.Borrowed != "",
 		}
 		if len(c.TriggerName) > sqlutil.PostgresIdentifierLimit {
 			return nil, nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, and the trigger that clears its references is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (D154)",

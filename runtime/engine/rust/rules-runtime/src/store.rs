@@ -213,7 +213,11 @@ impl<C: Db> RuntimeStore<C> {
     }
 
     pub(crate) fn live_types(&self) -> Vec<String> {
-        self.types.types.keys().cloned().collect()
+        let types = self.types.types.iter();
+        types
+            .filter(|(_, served)| served.borrowed.is_none())
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// The record of the database's last publish, read in the caller's
@@ -400,13 +404,21 @@ impl<C: Db> RuntimeStore<C> {
             && !at.is_empty()
             && versions.is_none_or(|versions| versions == self.types.versions)
             && state.published == self.types.published
+            && self.beside_stands()?
         {
             return Ok(());
         }
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        let mut types = record::serve(&record, &self.core, &self.declarations, self.sources())?;
+        let beside = self.beside(record.layout.borrowed.as_ref())?;
+        let mut types = record::serve(
+            &record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+            beside,
+        )?;
         types.published = state.published;
         self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -417,6 +429,19 @@ impl<C: Db> RuntimeStore<C> {
     /// The types the store serves, as it last read them.
     pub(crate) fn types(&self) -> Arc<Types> {
         Arc::clone(&self.types)
+    }
+
+    /// Answers one read over the types of a draft, whose tables are the ones
+    /// the database holds (#1320), in place of the ones the store serves.
+    pub(crate) fn read_as(
+        &mut self,
+        types: &Arc<Types>,
+        read: &StoreRead,
+    ) -> Result<StoreAnswer, Refusal> {
+        let served = std::mem::replace(&mut self.types, Arc::clone(types));
+        let answer = self.read(read);
+        self.types = served;
+        answer
     }
 
     /// Refreshes the cached types from the database's published record when
@@ -528,11 +553,13 @@ impl<C: Db> RuntimeStore<C> {
     /// Serves the types of a record from now, as a publish that recorded it
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
+        let beside = self.beside(record.layout.borrowed.as_ref())?;
         self.types = Arc::new(record::serve(
             record,
             &self.core,
             &self.declarations,
             self.sources(),
+            beside,
         )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
@@ -1036,6 +1063,12 @@ impl<C: Db> RuntimeStore<C> {
                 type_name: type_name.clone(),
                 version: served.version,
                 document: served.document.clone(),
+                borrowed: served.borrowed.clone(),
+                audience: served
+                    .model
+                    .audience
+                    .as_ref()
+                    .and_then(|audience| audience.moved()),
             })
             .collect()
     }
@@ -2342,6 +2375,7 @@ impl<C: Db> Store for RuntimeStore<C> {
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
         let types = self.types.clone();
+        crate::beside::hold_writes(&types, unit)?;
         self.stamp = None;
         self.db.batch("SAVEPOINT runtime_unit")?;
         for write in &unit.writes {
@@ -2356,6 +2390,10 @@ impl<C: Db> Store for RuntimeStore<C> {
         }
         self.db.batch("RELEASE SAVEPOINT runtime_unit")?;
         Ok(true)
+    }
+
+    fn stands(&mut self) -> Result<bool, Refusal> {
+        self.beside_holds()
     }
 }
 

@@ -39,6 +39,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	if out == nil {
 		return m, nil
 	}
+	// A cascade a published service writes on a table it borrows reads the
+	// table's own audience columns, which the service's output leaves out
+	// (#1325).
+	resolved := out.AudienceTriggers
+	out = out.Owned(schema)
 	types := map[string]string{} // table name -> type name
 	searchIndex := ""
 	for i := range out.Tables {
@@ -204,7 +209,7 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		}
 	}
 	for _, c := range out.AudienceCascades {
-		t, err := c.SQLiteTrigger(out.AudienceTriggers, qs)
+		t, err := c.SQLiteTrigger(resolved, qs)
 		if err != nil {
 			return nil, err
 		}
@@ -321,20 +326,16 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	return m, nil
 }
 
-// SearchFTSPiece is the id of the piece of SQL that makes the search
-// index's FTS5 table on SQLite (D186).
-const SearchFTSPiece = "search_index_fts"
-
 // searchFTSPiece is the search index's words on SQLite (D186): its FTS5
 // table and the triggers on the index table that keep it, which the model
-// carries as a piece of SQL of its own, after every object, since it has
+// carries as a piece of SQL of its own, named after the FTS5 table, after every object, since it has
 // no form of a virtual table: a file that holds them reads back as having
 // run it, and a plan to a schema that adds the index runs it. Its down
 // drops them. A table made @searchable with rows needs reindexSearch once,
 // as on Postgres. fold removes diacritics (#740).
 func searchFTSPiece(index string, fold bool) *RawSQL {
 	up, down := sqlgen.SearchFTS(index, qs, fold)
-	return &RawSQL{ID: SearchFTSPiece, Origin: ir.SearchIndexTypeName, Position: ir.RawSQLAfterIndexes, Statements: up, Down: down, Checksum: sqlutil.StatementsChecksum(up)}
+	return &RawSQL{ID: sqlutil.SearchFTSTable(index), Origin: ir.SearchIndexTypeName, Position: ir.RawSQLAfterIndexes, Statements: up, Down: down, Checksum: sqlutil.StatementsChecksum(up)}
 }
 
 // searchTextFTSPiece is a @searchField table's FTS5 trigram index on SQLite

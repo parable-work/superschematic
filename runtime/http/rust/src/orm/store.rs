@@ -1452,9 +1452,14 @@ impl<C: PgClient> StoreRepository<'_, C> {
     }
 
     /// Refuses a caller who may not change whom the row whose key is `key`
-    /// is shared with (#1360).
-    pub(crate) async fn require_share(&self, key: &Value) -> Result<(), Error> {
-        on_table!(self, false, |r| r.require_share(key))
+    /// is shared with (#1360); `include_deleted` asks it of a row in the
+    /// trash too.
+    pub(crate) async fn require_share(
+        &self,
+        key: &Value,
+        include_deleted: bool,
+    ) -> Result<(), Error> {
+        on_table!(self, false, |r| r.require_share(key, include_deleted))
     }
 
     /// What the caller may do with the row whose key is `key` (#1400).

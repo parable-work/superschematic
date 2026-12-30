@@ -116,14 +116,52 @@ func hostnameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
 	return nil
 }
 
-// gsaID computes a stable, <=30-char GCP ServiceAccount accountId for Workload Identity.
+const (
+	// accountIDMax is how many characters a Google service account's id
+	// holds.
+	accountIDMax = 30
+
+	// accountNameMax is how many of them `<stack>-<workload>` takes before
+	// it is shortened, which leaves resname.ParameterRoom. Without
+	// parameters it also keeps the account's IAM database user,
+	// `<id>@<project>.iam`, within Postgres's 63 bytes for any project id.
+	accountNameMax = accountIDMax - resname.ParameterRoom
+)
+
+// gsaID is the id of the Google service account the stack creates for a
+// workload: `<stack>-<workload>`, then each parameter's name and value in a
+// member of a parameterized environment. A name over accountNameMax
+// characters is shortened (resname.Shorten) to a prefix and a hash of the
+// whole, so two workloads have two accounts, and under parameters it leaves
+// resname.ParameterRoom characters for their values. A shorter name is
+// shortened alike when its parameters' names would leave a value no
+// character. Any other name is whole: an account given another id is
+// another account, without the first one's grants.
+//
+// The id depends on the workload alone, not on the stack's others, so
+// adding a workload changes no other's account. Where the parameters' names
+// leave too little of the name to shorten, it stays whole, and checkGSAID
+// refuses the id.
 func gsaID(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
-	base := kebab(env.Stack) + "-" + kebab(d.Name)
-	if len(base) > 24 {
-		base = base[:24]
-		base = strings.TrimRight(base, "-")
+	name := kebab(env.Stack) + "-" + kebab(d.Name)
+	params, _ := resname.LiteralLength(resname.Suffixed(env, "", "-"))
+	fits := len(name) <= accountNameMax && len(name)+params < accountIDMax
+	if keep := accountNameMax - params; !fits && keep > len("-")+resname.HashDigits {
+		name = resname.Shorten(name, keep, "-")
 	}
-	return resname.Suffixed(env, base, "-")
+	return resname.Suffixed(env, name, "-")
+}
+
+// checkGSAID refuses an id that leaves its parameters' values no character
+// within accountIDMax. Whether a value fits in what is left is known only
+// to its deploy, where Google refuses an id that is too long.
+func checkGSAID(env registry.StackEnvironment, d ir.ResolvedDeployable, id any) error {
+	n, _ := resname.LiteralLength(id)
+	if n < accountIDMax {
+		return nil
+	}
+	return registry.Unrealizable("the id of its Google service account is %d characters before its parameter values, and Google allows %d in all; give environment %s's parameters (%s) shorter names, or name an account in %s's existingGsaEmail setting",
+		n, accountIDMax, env.Name, strings.Join(env.Parameters, ", "), d.Name)
 }
 
 func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
@@ -302,6 +340,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	} else {
 		gsaNodeID := d.Name + ".gsa"
 		gsaAccountID := gsaID(env, d)
+		if err := checkGSAID(env, d, gsaAccountID); err != nil {
+			return registry.Lowered{}, gkePod{}, err
+		}
 		add(&ir.Resource{
 			ID:    gsaNodeID,
 			Type:  "gcp:serviceaccount/account:Account",
