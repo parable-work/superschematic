@@ -14,11 +14,11 @@ use serde_json::Value;
 use superschematic_http_runtime::orm::rowfeatures::{RowHost, RowReferencesDefinition, Sql};
 use superschematic_http_runtime::orm::search_tables::ranking::SearchRows;
 use superschematic_http_runtime::orm::{AccessCaller, Bound, Error};
+use superschematic_http_runtime::PrincipalKind;
 use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::values::uuid_of;
 
-use crate::conn::Conn;
 use crate::db::{quote, Db};
 use crate::query::{admits, live, Statement};
 use crate::record::{Served, Types};
@@ -41,7 +41,7 @@ pub(crate) fn sql_of(dialect: Dialect) -> Sql {
 /// The connection as the ORM's statements run on it, with the refusal of a
 /// statement the database did not take.
 pub(crate) struct Rows<'a> {
-    db: RefCell<&'a mut Conn>,
+    db: RefCell<&'a mut dyn Db>,
     refused: RefCell<Option<Refusal>>,
 }
 
@@ -58,7 +58,7 @@ impl SearchRows for Rows<'_> {
 }
 
 impl<'a> Rows<'a> {
-    pub fn over(db: &'a mut Conn) -> Self {
+    pub fn over(db: &'a mut dyn Db) -> Self {
         Rows {
             db: RefCell::new(db),
             refused: RefCell::new(None),
@@ -82,8 +82,8 @@ impl<'a> Rows<'a> {
     }
 
     /// Asks the connection, keeping the refusal of what it did not take.
-    fn asked<T>(&self, ask: impl FnOnce(&mut Conn) -> Result<T, Refusal>) -> Result<T, Error> {
-        let answer = ask(&mut self.db.borrow_mut());
+    fn asked<T>(&self, ask: impl FnOnce(&mut dyn Db) -> Result<T, Refusal>) -> Result<T, Error> {
+        let answer = ask(&mut **self.db.borrow_mut());
         self.refusing(answer)
     }
 
@@ -124,6 +124,33 @@ pub(crate) struct Asking<'a> {
     pub caller: &'a Caller,
     pub reader: Option<Reader>,
     pub may_read: &'a dyn Fn(&str) -> bool,
+    /// The caller as the ORM's code reads one: whether it is a member, and
+    /// whether it is a share link with nobody signed in (#1360).
+    access: Option<AccessCaller>,
+}
+
+impl<'a> Asking<'a> {
+    pub fn new(caller: &'a Caller, may_read: &'a dyn Fn(&str) -> bool) -> Self {
+        let reader = Reader::of(caller);
+        let access = reader.as_ref().map(|reader| AccessCaller {
+            subject: Some(caller.subject.clone()),
+            kind: if reader.link {
+                PrincipalKind::Link
+            } else if reader.agent {
+                PrincipalKind::Agent
+            } else {
+                PrincipalKind::User
+            },
+            guest: reader.guest,
+            ..AccessCaller::default()
+        });
+        Asking {
+            caller,
+            reader,
+            may_read,
+            access,
+        }
+    }
 }
 
 impl Asking<'_> {
@@ -266,15 +293,13 @@ impl RowHost for RowsFor<'_, '_> {
     }
 
     fn caller(&self) -> Option<&AccessCaller> {
-        // A publish refuses `public` and `links` (#1360), so nobody here is
-        // a share link and no table keeps the members' id.
-        None
+        self.asking.access.as_ref()
     }
 }
 
 /// Runs the ORM's work on a connection.
 pub(crate) fn run<T>(
-    db: &mut Conn,
+    db: &mut dyn Db,
     work: impl AsyncFnOnce(&Rows<'_>) -> Result<T, Error>,
 ) -> Result<T, Refusal> {
     let rows = Rows::over(db);

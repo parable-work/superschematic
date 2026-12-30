@@ -13,7 +13,12 @@
 
 pub mod attachments;
 pub mod audience;
+pub mod beside;
+pub mod beside_audience;
+pub mod beside_samples;
 pub mod bucket;
+#[cfg(feature = "postgres")]
+pub mod database;
 pub mod formulas;
 pub mod moves;
 pub mod parity;
@@ -21,6 +26,7 @@ pub mod rowfeatures;
 pub mod samples;
 pub mod search;
 pub mod secrets;
+pub mod share;
 pub mod trees;
 
 use std::path::PathBuf;

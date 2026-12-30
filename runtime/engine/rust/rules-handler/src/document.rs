@@ -21,6 +21,10 @@
 //!
 //! A type's `audience` ([`crate::audience`]) adds the columns the loader
 //! gives a table that declares `@audience`, whatever the document lists.
+//!
+//! A type another service defines, whose rows this one's point at (#1325),
+//! is read by [`read_borrowed`]: only for what a read of a row needs, and a
+//! field with no form here is left out.
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Code, FieldSpec, Refusal, SchemaIssue, TypeSpec, UseSpec};
@@ -538,6 +542,22 @@ struct Catalog<'d> {
     types: Option<&'d Map<String, Value>>,
 }
 
+/// The member a row holds a field of its document under: a to-one
+/// relation's key, else the field's own name.
+pub fn member_of(entry: &Value) -> Option<String> {
+    let name = entry.get("name").and_then(Value::as_str)?;
+    let Some(relation) = entry.get("relation").and_then(Value::as_object) else {
+        return Some(name.to_owned());
+    };
+    Some(
+        relation
+            .get("field")
+            .and_then(Value::as_str)
+            .filter(|member| !member.is_empty())
+            .map_or_else(|| format!("{name}Id"), str::to_owned),
+    )
+}
+
 // read_field reads one entry of a type's fields at a path, pushing each
 // issue it finds; `None` for an entry that reads as nothing.
 fn read_field(
@@ -548,6 +568,7 @@ fn read_field(
     issues: &mut Vec<SchemaIssue>,
 ) -> Option<Read> {
     let (scalars, enums, types) = (catalog.scalars, catalog.enums, catalog.types);
+    let member = member_of(entry);
     let Some(entry) = entry.as_object() else {
         issues.push(SchemaIssue::new(path, "a field is a JSON object"));
         return None;
@@ -615,13 +636,8 @@ fn read_field(
                 OnDelete::Cascade
             }
         };
-        let member = relation
-            .get("field")
-            .and_then(Value::as_str)
-            .filter(|member| !member.is_empty())
-            .map_or_else(|| format!("{field_name}Id"), str::to_owned);
         return Some(Read::Field(Box::new(Field {
-            name: member,
+            name: member.unwrap_or_default(),
             type_name: "Identity.UUID".to_owned(),
             kind: Kind::Uuid,
             list: false,
@@ -776,6 +792,23 @@ pub(crate) fn without_audience(document: &Value) -> Option<Value> {
 /// issue it finds; the behaviors' configs are the core's to check
 /// ([`crate::Handler`]'s define).
 pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refusal> {
+    read_as(document, declarations, false)
+}
+
+/// Reads the document of a type another service defines
+/// ([`crate::Version::borrowed`], #1325), whose rows are read and never
+/// written here: a field this reader has no form of is left out of the
+/// model, and so is what the audience says of a member the document does
+/// not hold. Its behaviors and its indexes are that service's own.
+pub fn read_borrowed(document: &Value, declarations: &Declarations) -> Result<Model, Refusal> {
+    read_as(document, declarations, true)
+}
+
+fn read_as(
+    document: &Value,
+    declarations: &Declarations,
+    borrowed: bool,
+) -> Result<Model, Refusal> {
     let mut issues: Vec<SchemaIssue> = Vec::new();
     let doc_name = document
         .get("name")
@@ -865,7 +898,13 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
     };
     for (index, entry) in entries.iter().enumerate() {
         let path = format!("{at}/fields/{index}");
-        match read_field(entry, &path, &catalog, key.is_some(), &mut issues) {
+        let known = issues.len();
+        let read = read_field(entry, &path, &catalog, key.is_some(), &mut issues);
+        if borrowed && issues.len() > known {
+            issues.truncate(known);
+            continue;
+        }
+        match read {
             Some(Read::Key(found)) => key = Some(found),
             Some(Read::Field(field)) => fields.push(*field),
             None => {}
@@ -875,6 +914,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
         type_def.get("audience"),
         &format!("{at}/audience"),
         &fields,
+        borrowed,
         &mut issues,
     );
     if let Some(audience) = &audience {
@@ -906,7 +946,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
     // fields each adds.
     let mut uses: Vec<Use> = Vec::new();
     let mut owned: Vec<Owned> = Vec::new();
-    let behaviors = match type_def.get("behaviors") {
+    let behaviors = match type_def.get("behaviors").filter(|_| !borrowed) {
         None => &[][..],
         Some(Value::Array(entries)) => entries.as_slice(),
         Some(_) => {
@@ -981,7 +1021,8 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
     }
 
     // Each unique index, by own fields.
-    if let Some(indexes) = type_def.get("indexes").and_then(Value::as_array) {
+    let indexes = type_def.get("indexes").filter(|_| !borrowed);
+    if let Some(indexes) = indexes.and_then(Value::as_array) {
         for (index, entry) in indexes.iter().enumerate() {
             if entry.get("unique").and_then(Value::as_bool) != Some(true) {
                 continue;

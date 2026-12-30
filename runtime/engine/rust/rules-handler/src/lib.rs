@@ -91,7 +91,8 @@ pub use declarations::{Declarations, InvocationPolicy};
 pub use describe::describe;
 pub use formulas_rows::{formula_reads, FormulaRead, FormulaRow};
 pub use handler::{
-    Context, Done, Handler, HandlerStep, Request, DEFAULT_LIMIT, MAX_LIMIT, VETOED_RETRY_MS,
+    not_published, Context, Done, Handler, HandlerStep, Request, DEFAULT_LIMIT, MAX_LIMIT,
+    VETOED_RETRY_MS,
 };
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 pub use jit::{CompiledFilterKernel, CompiledModel, JitCache};

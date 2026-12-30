@@ -147,11 +147,11 @@ impl Holds<'_> {
         (held && self.model(type_name).is_some()).then_some(self.reader)
     }
 
-    // model is a type's version, when it declares an audience.
+    // model is a type's version, when its rows are held to the reader.
     fn model(&self, type_name: &str) -> Option<&Model> {
         self.models
             .get(type_name)
-            .filter(|model| model.audience.is_some())
+            .filter(|model| audience::holds(model, Some(self.reader)))
     }
 
     // reaches is whether the caller reaches a row of a type as a read needs.

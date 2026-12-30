@@ -55,6 +55,11 @@ pub struct Layout {
     /// build's layout and for a schema with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<serde_json::Value>,
+    /// What the tables point at of a service a build deploys in the same
+    /// database (#1325); `None` for a build's layout, and for a published
+    /// service that points at none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borrowed: Option<Borrowed>,
     // Read by the host loop, which a build with no store leaves out.
     #[serde(skip)]
     #[cfg_attr(
@@ -62,6 +67,40 @@ pub struct Layout {
         allow(dead_code)
     )]
     checked: Checks,
+}
+
+/// The tables of another service that a published one points at (#1325):
+/// a build's, migrated by its own deploy in the same database. Runtime mode
+/// reads their rows and writes none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Borrowed {
+    /// The service the tables are of, which keys its recorded model.
+    pub service: String,
+    /// The hash of the model of that service the layout was written for.
+    pub model: String,
+    /// Each table by its type's name: those the published types point at,
+    /// and those these point at in turn.
+    pub types: BTreeMap<String, Table>,
+    /// The service's documents, reduced to what a read of `types` needs.
+    pub documents: Vec<serde_json::Value>,
+    /// What the database holds of each table of `types`, by its name.
+    pub tables: BTreeMap<String, BorrowedTable>,
+}
+
+/// A borrowed table in the database, as the recorded model spells it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BorrowedTable {
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// The SQL type of each column a read may name.
+    pub columns: BTreeMap<String, String>,
+    /// The columns the database itself needs for what the published service
+    /// made: a foreign key's target, and what a trigger reads.
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    /// The published members that point at the table, each `Type.member`.
+    #[serde(default)]
+    pub by: Vec<String>,
 }
 
 /// How many cores' define checks a layout keeps; a check by one more
@@ -121,6 +160,7 @@ impl Layout {
             permissions: None,
             tenant_tables: Vec::new(),
             features: None,
+            borrowed: None,
             checked: Checks::default(),
         }
     }
@@ -133,7 +173,8 @@ impl Layout {
     pub fn from_json(text: &str) -> Result<Layout, serde_json::Error> {
         use serde::de::Error as _;
         let layout: Layout = serde_json::from_str(text)?;
-        for (name, table) in &layout.types {
+        let borrowed = layout.borrowed.iter().flat_map(|borrowed| &borrowed.types);
+        for (name, table) in layout.types.iter().chain(borrowed) {
             if table.type_name != *name {
                 return Err(serde_json::Error::custom(format!(
                     "rules: the behaviors' layout holds type {} under {name}",

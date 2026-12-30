@@ -41,7 +41,9 @@ pub struct Caller {
     /// (D73). `None` for a caller that acts for no one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<String>,
-    /// What the caller is (D156): `user`, `party`, `agent` or `extension`.
+    /// What the caller is (D156): `user`, `party`, `agent` or `extension`,
+    /// or of a host whose rows an audience may open to people outside it
+    /// (#1360), `guest`, or `link`, a share link with nobody signed in.
     /// `None` reads as a user, as every host's caller did before D200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,

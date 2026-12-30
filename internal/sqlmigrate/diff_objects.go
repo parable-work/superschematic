@@ -254,7 +254,7 @@ func (d *differ) diffTriggers() {
 					c.whenBackfill = true
 				}
 			} else {
-				c.backfill = tt.Backfill != "" && d.existing(c)
+				c.backfill = tt.Backfill != "" && (d.existing(c) || d.borrows(c.table))
 			}
 			continue
 		}
@@ -271,12 +271,18 @@ func (d *differ) diffTriggers() {
 			// change leaves sameTrigger true and emits opReplaceFunction.
 			// Attach the backfill to that step so the lock, function update,
 			// and backfill execute atomically (#667).
-			if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && d.existing(&change{table: tt.Table}) {
+			if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && (d.existing(&change{table: tt.Table}) || d.borrows(tt.Table)) {
 				if _, fn, ok := parseTrigger(tt); ok {
 					if fc := d.replaceFunctionChange[fn]; fc != nil {
 						fc.backfill = true
 						fc.whenBackfill = true
 						fc.trigger = tt
+						if d.unheld(tt.Table) {
+							// The rows it resolves are resolved by their
+							// own tables' functions, which the phase may
+							// replace too: those go first (#1325).
+							fc.order = 1
+						}
 						d.audienceHazards(fc, ft, tt)
 					}
 				}
@@ -298,7 +304,7 @@ func (d *differ) diffTriggers() {
 			op: opReplaceTrigger, phase: phase, subject: triggerSubject(tt.Table, tt.Name),
 			table: tt.Table, trigger: tt, oldTrigger: ft,
 		})
-		if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && d.existing(c) {
+		if tt.BackfillOnWhenChange != "" && d.whenChanged(ft, tt) && (d.existing(c) || d.borrows(c.table)) {
 			c.backfill = true
 			c.whenBackfill = true
 			d.audienceHazards(c, ft, tt)

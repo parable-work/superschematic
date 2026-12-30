@@ -342,7 +342,11 @@ on D1):
    Only the plan in progress has a contract to run. A plan a newer plan
    superseded may start from the database's model again (when its expand
    had nothing to do, its expanded model is its `from`), and running its
-   contract then would drop what the newer plan's servers use.
+   contract then would drop what the newer plan's servers use. Refuse too
+   a plan that would break a service published beside the plan's own or
+   that takes a name it has, and a publish whose compiled service has
+   moved (Beside a build's tables, below), as the plan starts and each
+   time it resumes.
 6. Record the plan as in progress (`plan_hash`) if it is not, and delete
    the log rows an earlier application of the same plan left: a plan is a
    pure function of its two models, so a database taken from A to B, back
@@ -482,6 +486,80 @@ a runtime database through it, to write the compiled project a build
 takes the database over with (D117). The table stays after that move: no
 compiled server reads it, and no plan of a build drops it.
 
+### Beside a build's tables
+
+A runtime environment may publish its service into the database of a
+service a build deploys, its types with relations to the compiled ones
+(#1325). The published tables then hold foreign keys and triggers on the
+compiled tables, and neither service's model says so: the record's layout
+does, in `borrowed`.
+
+| Member of `borrowed` | Meaning |
+| --- | --- |
+| `service` | The compiled service. |
+| `tables.<name>.columns` | The table's columns, each with the SQL type the compiled service's model spells. |
+| `tables.<name>.pinned` | The columns the publish's foreign keys and triggers name. A table without any is only read, through another borrowed type, and may change or go. |
+| `tables.<name>.by` | The published members that point at the table, `Type.member`. |
+
+`apply` checks both ways in the transaction that starts or resumes a
+plan, before it writes anything. A plan already applied is not checked.
+
+- **A plan of the compiled service** is held to every record of another
+  service that borrows from it. The plan's `toModel` must hold each table
+  with pinned columns, and each pinned column with the type `columns`
+  gives (case and Postgres's other names for a type do not count). On
+  SQLite no step left to run may drop such a table either, whatever the
+  step's subject says: SQLite changes most of a table by building it
+  again, along with the tables that reference it, and the drop would run
+  the `ON DELETE` actions of the published rows and take the published
+  triggers with it. The refusal names the published service, its members,
+  the table and column, and the way out: publish the types without the
+  relation, then deploy.
+- **A publish that borrows** is held to the model the state records for
+  the compiled service, by the same rule: a deploy may have run since the
+  publish was planned. It is refused while a phase of a plan of that
+  service is part way, and when the state has no model of it. Between a
+  plan's phases it runs, and the contract that would break it is then
+  refused as it resumes.
+
+The two services also share the database's one namespace of tables, views
+and indexes. A build knows nothing of what is published, so its `CREATE`
+of a name the published service has would fail with "already exists" and
+leave the plan part way. `apply` refuses that before any step too, whether
+the publish borrows or not:
+
+- a plan of a service without a record, whose `toModel` holds a name that
+  the recorded model of a service with a record holds;
+- a publish (`--record`), whose `toModel` holds a name that the recorded
+  model of any other service holds.
+
+Names compare as the database compares them, so SQLite's without regard to
+case. The refusal names the plan's table and the other service's, and the
+way out: give one of the two types another name. The search index of types
+published beside a compiled service's documents is `published_search_index`,
+so both may have one; types published without them have `search_index`, and
+the refusal says to publish them again beside the documents. Two builds in one database, with no record of either, are not
+compared, since they may share a table on purpose. Nor is a build whose
+service has the record itself: it took the database over from the runtime
+environment.
+
+The names are the ones recorded, so the tables of a plan still in progress
+count once its expand phase or the plan has finished.
+
+A database with no `superschematic_runtime` has nothing published to hold
+a build's plan to. On Postgres a role that may not read the table applies
+a plan of the compiled service unchecked, and the log says so. `GRANT
+SELECT` on the table to the role a deploy migrates with has it checked.
+
+On Postgres a publish that borrows holds the compiled service's lock beside
+its own until its record is written, and a plan of that service waits for
+it. One that borrows nothing holds its own alone, so neither it nor a build
+that runs at the same moment sees the names the other takes. On SQLite each
+step's transaction makes the checks again, so a record written during a
+deploy stops it at its next step, as a failed step does. On D1 the checks
+are requests of their own before each step's, since a batch cannot read
+before it writes.
+
 ## `status`
 
 ```
@@ -515,7 +593,8 @@ key the row, and its dialect must be the database URL's. It refuses while a
 plan is in progress, and prints the hash it replaces.
 `superschematic migrate plan --print-model` prints the model to adopt:
 the schema's, or, with `--from-database`, the one a SQLite file built by
-hand holds (Inspect, below).
+hand holds (Inspect, below). `--diff` leaves out what the models the state
+records for the database's other services hold.
 
 Exit codes: 0 done, 1 refused or failed, 2 usage.
 
@@ -856,6 +935,7 @@ run.
 | `go/internal/d1fake/` | A fake D1 REST API over a SQLite file, for the tests |
 | `go/testdata/` | Hand-written plans per dialect, and the canonical JSON vectors |
 | `testdata/plans/<case>/` | The plans the compiler writes for the runner, `NN-<name>.plan.json`; `documents/` and `sqlite-documents/` are planned from schema documents (`migrate plan --request`) |
+| `testdata/beside/` | A compiled service's database with a service published beside it, per dialect, and the plans and publishes each runner must run or refuse, with the refusals |
 | `testdata/describe/` | A describe document and its result, which the runner's and the compiler's tests both read and write |
 | `testdata/inspect/` | SQLite files built by hand, as their statements, and their inspections, which the runner's and the compiler's tests both read |
 

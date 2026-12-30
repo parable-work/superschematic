@@ -43,6 +43,21 @@
 //! statements (#1325), the files in the bucket the host passes in
 //! ([`Runtime::with_bucket`]).
 //!
+//! A database may hold a service a build made and deploys beside the
+//! published one (#1325), and the published types may point at its types,
+//! by a relation, an inherited audience or a reference, on a host given its
+//! documents ([`Runtime::with_beside`]). The runtime reads those rows, each
+//! held to its own type's `@audience`, and writes none; a request is of
+//! such a type only to read what published rows reference a row of it. The
+//! build's deploy goes on beside the server: a request reads the model it
+//! recorded too, a plan of its in progress stops none, and a column it took
+//! is no field any more.
+//!
+//! A host with tables of its own in the database asks for a request inside
+//! a transaction it opened, so its row and a published type's stand
+//! together or not at all ([`Runtime::request_within`],
+//! [`HostTransaction`]).
+//!
 //! Development mode's General documents publish as the tables `format
 //! --to=ts` writes them as, of the DB service a publish names
 //! (`Publish::service`). [`Runtime::publish_from`] moves a development
@@ -67,6 +82,7 @@
 
 mod attachments;
 mod background;
+mod beside;
 mod conn;
 mod db;
 mod features;
@@ -88,6 +104,7 @@ pub mod server;
 mod sources;
 mod store;
 pub mod values;
+mod within;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -121,6 +138,7 @@ pub use crate::runner::{
 pub use crate::samples::MAX_SAMPLE;
 pub use crate::store::RuntimeStore;
 pub use crate::values::Dialect;
+pub use crate::within::{After, HostTransaction, Within};
 /// QuickJS in a WebAssembly sandbox, whose Evaluator is a FormulaRunner
 /// ([`Runtime::with_formulas`]).
 #[cfg(feature = "formulas")]
@@ -291,6 +309,8 @@ pub struct Runtime {
     drain: Drain,
     policy: Policy,
     formulas: Option<Arc<dyn FormulaRunner>>,
+    /// The compiled service the published types may point at.
+    beside: Option<Arc<beside::Compiled>>,
     /// The types a publish left to compute again, each namespace's in turn.
     recalculations: Recalculations,
     hub: hub::SharedHub,
@@ -355,6 +375,7 @@ impl Runtime {
             drain: Drain::default(),
             policy: Policy::default(),
             formulas: None,
+            beside: None,
             recalculations: Recalculations::default(),
             hub: hub::SharedHub::default(),
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -657,7 +678,7 @@ impl Runtime {
     /// serves when the unit wrote or signalled, so a stream reads the event
     /// queue at once rather than at its next poll (D117). The poll stays
     /// for a write another server makes over the same database.
-    pub(crate) fn committed(&self, wrote: bool, signals: &[HostSignal]) {
+    pub(crate) fn announce(&self, wrote: bool, signals: &[HostSignal]) {
         self.publish_signals(signals);
         if wrote || !signals.is_empty() {
             self.hub
@@ -770,7 +791,7 @@ impl Runtime {
     /// compute again, the changes and the deadlines due, and a few rounds
     /// of the features' steps. What is left waits for the next request, or
     /// for [`Runtime::run_due`].
-    fn after_request(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
+    pub(crate) fn after_request(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
         self.background(namespace, Some(AFTER_REQUEST))
     }
 
@@ -819,6 +840,13 @@ impl Runtime {
                 .get_mut(&ns)
                 .ok_or_else(|| values::internal("namespace store missing"))?
         };
+        // The queues are the types', and this store may have read none yet,
+        // or older ones: a request inside a host's transaction (#1325) left
+        // it as it was. A publish that runs ends the pass, as below.
+        match store.refresh() {
+            Err(refusal) if refusal.code == Code::Busy => return Ok(Vec::new()),
+            read => read?,
+        }
         let mut ran = run_due(&handler, store, clock(), &runner, &mut fresh)?;
         let features = store.run_features(&mut Pass {
             rounds,
@@ -828,7 +856,7 @@ impl Runtime {
             },
         });
         for one in &ran {
-            self.committed(one.wrote, &one.signals);
+            self.announce(one.wrote, &one.signals);
         }
         features?;
         Ok(ran)
@@ -894,6 +922,7 @@ impl Runtime {
         binaries: &Binaries,
         publish: &Publish,
         has_bucket: bool,
+        compiled: Option<&beside::Compiled>,
         host: sources::Host<'_>,
     ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
@@ -914,6 +943,7 @@ impl Runtime {
             }
             None => (None, None),
         };
+        let asked = beside::asked(compiled, recorded.as_ref(), store.as_deref_mut())?;
         let (plan_value, layout_value) = match &publish.planned {
             Some(planned) => (planned.plan.clone(), planned.layout.clone()),
             None => Self::ask_planner_with(
@@ -921,6 +951,7 @@ impl Runtime {
                 binaries,
                 publish,
                 model.as_ref().map(|(model, _)| model.as_str()),
+                asked,
                 host,
             )?,
         };
@@ -969,6 +1000,7 @@ impl Runtime {
                 "the planner's layout is no layout document: {error}"
             ))
         })?;
+        beside::hold_layout(compiled, &service, &layout, store.as_deref_mut())?;
         if let Some(files) = Features::of(&layout)?.attachments.filter(|_| !has_bucket) {
             let holders: Vec<&str> = files.holders.keys().map(String::as_str).collect();
             return Err(Refusal {
@@ -1099,6 +1131,7 @@ impl Runtime {
         binaries: &Binaries,
         publish: &Publish,
         model: Option<&str>,
+        beside: Option<Value>,
         host: sources::Host<'_>,
     ) -> Result<(Value, Value), Refusal> {
         let from = match model {
@@ -1117,6 +1150,9 @@ impl Runtime {
         });
         if let Some(service) = &publish.service {
             request["service"] = Value::String(service.clone());
+        }
+        if let Some(beside) = beside {
+            request["beside"] = beside;
         }
         let body = serde_json::to_vec(&request)
             .map_err(|error| values::internal(format!("the plan request is no JSON: {error}")))?;
@@ -1200,6 +1236,7 @@ impl Runtime {
             formulas: formulas.as_deref(),
         };
         let (policy, runner, now) = (self.policy.clone(), self.runner.clone(), (self.clock)());
+        let beside = self.beside.clone();
         let ns = self.effective_namespace(namespace).to_owned();
         let mut store = self.store_for_mut(&ns, false)?;
         let mut checked = Self::check_on(
@@ -1208,6 +1245,7 @@ impl Runtime {
             &binaries,
             publish,
             has_bucket,
+            beside.as_deref(),
             host,
         )?;
         let mut summary = std::mem::take(&mut checked.summary);
@@ -1300,7 +1338,15 @@ impl Runtime {
             declarations: &declarations,
             formulas: formulas.as_deref(),
         };
-        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket, host)?;
+        let checked = Self::check_on(
+            Some(store),
+            dialect,
+            &binaries,
+            publish,
+            has_bucket,
+            self.beside.as_deref(),
+            host,
+        )?;
         if !checked.refused.is_empty() {
             let ids: Vec<String> = checked
                 .refused
@@ -1328,7 +1374,8 @@ impl Runtime {
             Some(formulas) => record::Sources::Checked(&**formulas),
             None => record::Sources::Refused,
         };
-        let types = record::serve(&record, &core, &declarations, sources)?;
+        let beside = store.beside(record.layout.borrowed.as_ref())?;
+        let types = record::serve(&record, &core, &declarations, sources, beside)?;
         // The compiler holds what a formula or a derivation reads of another
         // table to its rules as it plans. A plan made elsewhere says nothing
         // of what the documents beside it were held to, so they are here.
@@ -1461,7 +1508,8 @@ impl Runtime {
 
     /// A model the runner recorded for any service, with its service, as a
     /// database a deploy migrated holds one with no record of runtime
-    /// mode's; `None` when there is none.
+    /// mode's; `None` when there is none, or only that of the compiled
+    /// service the host publishes beside.
     fn any_recorded_model(&mut self) -> Result<Option<(String, String)>, Refusal> {
         if !self.store.db.has_table("superschematic_schema_state")? {
             return Ok(None);
@@ -1473,7 +1521,9 @@ impl Runtime {
         Ok(rows.into_iter().find_map(|row| {
             let hash = row.get("model_hash").and_then(Value::as_str)?.to_owned();
             let service = row.get("service").and_then(Value::as_str)?.to_owned();
-            (!hash.is_empty()).then_some((service, hash))
+            let beside = self.beside.as_ref();
+            let compiled = beside.is_some_and(|beside| beside.service == service);
+            (!hash.is_empty() && !compiled).then_some((service, hash))
         }))
     }
 
@@ -1630,6 +1680,12 @@ pub fn tools() -> Vec<Value> {
         }),
     ]
 }
+
+#[cfg(test)]
+mod audience_tests;
+
+#[cfg(test)]
+mod beside_tests;
 
 #[cfg(test)]
 mod walk_tests;

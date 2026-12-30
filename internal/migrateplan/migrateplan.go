@@ -123,11 +123,17 @@ type Env struct {
 	// ReaderSchemas holds pre-loaded API or General reader schemas whose
 	// @source views read the database's tables.
 	ReaderSchemas []*ir.Schema
+	// Beside is the compiled service that stands in the same database, whose
+	// types the documents may point at (#1325); nil for none.
+	Beside *BesideService
 	// QueryCheck prepares Postgres @query declarations on the new model
 	// (D86). When nil on Postgres, Documents refuses schemas that declare
 	// queries.
 	QueryCheck *QueryCheck
 
+	// recorded is the model a plan is made from, which its schema keeps the
+	// search index's table of (searchIndexTable).
+	recorded *sqlmigrate.Model
 	// checkFormulas type-checks the sources the documents' formulas give
 	// (#1314) against what runtime mode hands them: for a request of a
 	// runtime environment, which is about to serve them. A plan of
@@ -167,7 +173,9 @@ func ReadSources(r io.Reader, label string) ([]Source, error) {
 // database's schemas whole (D117). The kind must be one that has a
 // database. A document of the data form is checked against its JSON
 // Schema and merged as a service load merges its files; the documents name
-// no other service, since nothing beside them resolves one.
+// no other service, since nothing beside them resolves one, but the
+// compiled one env is beside: a type they point at of it joins the schema,
+// reduced and marked borrowed (#1325).
 //
 // Documents that are all General are development mode's, each an instance
 // type and its behaviors, and lower to the tables of the DB service
@@ -179,6 +187,10 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 		return nil, errors.New("no schema documents: a plan from documents takes every schema document of one DB service, as format --to=json writes them")
 	}
 	reg := env.registry()
+	compiled, err := env.compiled(dialect)
+	if err != nil {
+		return nil, err
+	}
 	docs := make([]loader.SourcedDocument, 0, len(sources))
 	for _, source := range sources {
 		doc, err := jsonreader.ReadWith(source.Data, source.Name, reg)
@@ -188,6 +200,7 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 		if doc.Name == "" || doc.Kind == "" {
 			return nil, fmt.Errorf("%s: the document names no service (name) or no kind (kind); a plan from documents reads both from each document, as format --to=json writes them", source.Name)
 		}
+		doc = compiled.withoutImports(doc, env)
 		for _, imp := range doc.Imports {
 			depName := depServiceName(imp.Package, env.Naming)
 			if depName == "" || !env.hasDependency(depName) {
@@ -196,7 +209,7 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 		}
 		docs = append(docs, loader.SourcedDocument{Source: source.Name, Document: doc})
 	}
-	docs, err := lowered(docs, env.Service, reg)
+	docs, err = lowered(docs, env.Service, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +224,11 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 	}
 	if !hasDatabase(reg, string(first.Kind)) {
 		return nil, fmt.Errorf("%s is of kind %s, which has no database; plan a DB service's documents", first.Name, first.Kind)
+	}
+	if compiled != nil {
+		if docs, err = compiled.borrow(docs); err != nil {
+			return nil, err
+		}
 	}
 	deps, err := env.resolveDependencies()
 	if err != nil {
@@ -248,12 +266,22 @@ func Load(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schema, er
 			env.SQL.Search.EnvironmentIndex,
 		))
 	}
+	if table := compiled.searchIndexTable(env.recorded); table != "" {
+		loaderOpts = append(loaderOpts, loader.WithSearchIndexTable(table))
+	}
 	if env.checkFormulas {
 		loaderOpts = append(loaderOpts, loader.WithRuntimeFormulas())
 	} else {
 		loaderOpts = append(loaderOpts, loader.WithUncheckedFormulas())
 	}
-	return loader.LoadDocuments(docs, loaderOpts...)
+	schema, err := loader.LoadDocuments(docs, loaderOpts...)
+	if err != nil || compiled == nil {
+		return schema, err
+	}
+	if err := compiled.checkLoaded(schema); err != nil {
+		return nil, err
+	}
+	return schema, nil
 }
 
 // lowered lowers documents that are all General, development mode's, to
@@ -329,6 +357,15 @@ func Documents(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schem
 	if err != nil {
 		return nil, nil, err
 	}
+	compiled, err := env.compiled(dialect)
+	if err != nil {
+		return nil, nil, err
+	}
+	if compiled != nil {
+		if err := compiled.checkBorrowed(schema, model, env); err != nil {
+			return nil, nil, err
+		}
+	}
 	return schema, model, nil
 }
 
@@ -369,6 +406,7 @@ func Plan(sources []Source, from *sqlmigrate.Model, dialect sqlmigrate.Dialect, 
 
 // planDocuments is Plan with the schema the documents load as.
 func planDocuments(sources []Source, from *sqlmigrate.Model, dialect sqlmigrate.Dialect, renames []sqlmigrate.Rename, env Env) (*ir.Schema, *sqlmigrate.Plan, error) {
+	env.recorded = from
 	schema, to, err := Documents(sources, dialect, env)
 	if err != nil {
 		return nil, nil, err
@@ -424,6 +462,15 @@ func Layout(schema *ir.Schema, dialect sqlmigrate.Dialect, env Env) (json.RawMes
 	}
 	if features != nil {
 		if layout.Features, err = json.Marshal(features); err != nil {
+			return nil, err
+		}
+	}
+	if layout.Borrowed != nil {
+		compiled, err := env.compiled(dialect)
+		if err != nil {
+			return nil, err
+		}
+		if err := compiled.layBorrowed(layout.Borrowed, schema, dialect, env); err != nil {
 			return nil, err
 		}
 	}

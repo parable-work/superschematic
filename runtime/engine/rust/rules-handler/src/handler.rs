@@ -595,7 +595,12 @@ impl<'a> Reads<'a> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Live {
     pub models: BTreeMap<String, Model>,
+    /// The version of each type the store serves.
     pub versions: BTreeMap<String, i64>,
+    /// The types of `models` another service defines, each with that
+    /// service (#1325): what the served types' relations and references
+    /// reach, and no type a request is of.
+    pub borrowed: BTreeMap<String, String>,
     pub specs: BTreeMap<String, TypeSpec>,
     pub hearing: BTreeSet<String>,
     /// The types whose deleted rows the store keeps (#1360): those with
@@ -618,9 +623,19 @@ impl Live {
     /// A type's version, for what reads no row for a caller: a describe, a
     /// publish, and the background's own runs.
     pub fn published(&self, type_name: &str) -> Result<&Model, Refusal> {
+        if let Some(service) = self.borrowed.get(type_name) {
+            return Err(not_published(type_name, service));
+        }
         self.models
             .get(type_name)
             .ok_or_else(|| Refusal::not_found(format!("type {type_name} has no published version")))
+    }
+
+    /// The models of the types the store serves, by name.
+    pub fn served(&self) -> impl Iterator<Item = (&String, &Model)> {
+        self.models
+            .iter()
+            .filter(|(name, _)| !self.borrowed.contains_key(*name))
     }
 
     /// The refusal of a request about rows while a live type declares an
@@ -638,11 +653,10 @@ impl Live {
     }
 
     /// Who a caller is to the audiences of the live types (D156): `None`
-    /// when none declares one, and for the background `system` caller.
+    /// when none declares one, but for a share link, which has no row of a
+    /// type without (#1360), and for the background `system` caller.
     pub fn reader(&self, caller: &Caller) -> Option<Reader> {
-        self.models
-            .values()
-            .any(|model| model.audience.is_some())
+        (audience::is_link(caller) || self.models.values().any(|model| model.audience.is_some()))
             .then(|| Reader::of(caller))
             .flatten()
     }
@@ -709,6 +723,14 @@ impl Live {
         }
         out
     }
+}
+
+/// The refusal of a request of a type another service of the database
+/// defines (#1325).
+pub fn not_published(type_name: &str, service: &str) -> Refusal {
+    Refusal::not_found(format!(
+        "type {type_name} is {service}'s, and is not published here"
+    ))
 }
 
 /// Whether a key a relation's member holds names a row's id: a UUID by its
@@ -881,6 +903,17 @@ impl<'a> Handler<'a> {
         data: &Map<String, Value>,
         mode: Mode,
     ) -> (Map<String, Value>, Vec<ValidationIssue>) {
+        let (stored, mut issues) = self.own_fields(model, data, mode);
+        issues.extend(audience::members_issues(model, &stored));
+        (stored, issues)
+    }
+
+    fn own_fields(
+        &self,
+        model: &Model,
+        data: &Map<String, Value>,
+        mode: Mode,
+    ) -> (Map<String, Value>, Vec<ValidationIssue>) {
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         if let Some(jit) = &self.jit {
             return jit.own_fields(model, data, mode);
@@ -889,6 +922,21 @@ impl<'a> Handler<'a> {
     }
 
     fn validate_patched_fields(
+        &self,
+        model: &Model,
+        before: &Map<String, Value>,
+        patch: &Map<String, Value>,
+    ) -> Result<validate::Patched, Vec<ValidationIssue>> {
+        let patched = self.patched(model, before, patch)?;
+        let issues = audience::members_issues(model, &patched.patch);
+        if issues.is_empty() {
+            Ok(patched)
+        } else {
+            Err(issues)
+        }
+    }
+
+    fn patched(
         &self,
         model: &Model,
         before: &Map<String, Value>,
@@ -1152,6 +1200,20 @@ impl<'a> Handler<'a> {
         };
         let mut live = Live::default();
         for version in versions {
+            if let Some(service) = &version.borrowed {
+                let mut model = document::read_borrowed(&version.document, self.declarations)
+                    .map_err(|refusal| {
+                        Refusal::internal(format!(
+                            "{service}'s {} does not read: {}",
+                            version.type_name, refusal.message
+                        ))
+                    })?;
+                follow(&mut model, version);
+                live.borrowed
+                    .insert(version.type_name.clone(), service.clone());
+                live.models.insert(version.type_name.clone(), model);
+                continue;
+            }
             // A store that holds no row to an audience reads the version as
             // it reads its rows, and says so (Live::held).
             let stripped = match self.reading {
@@ -1159,12 +1221,13 @@ impl<'a> Handler<'a> {
                 Reading::Queries => None,
             };
             let document = stripped.as_ref().unwrap_or(&version.document);
-            let model = document::read(document, self.declarations).map_err(|refusal| {
+            let mut model = document::read(document, self.declarations).map_err(|refusal| {
                 Refusal::internal(format!(
                     "the stored version {} of {} no longer reads: {}",
                     version.version, version.type_name, refusal.message
                 ))
             })?;
+            follow(&mut model, version);
             if stripped.is_some()
                 && version
                     .document
@@ -1180,10 +1243,9 @@ impl<'a> Handler<'a> {
         live.resolve(self.core);
         if self.reading == Reading::Queries {
             live.keeps = live
-                .models
-                .values()
-                .filter(|model| model.field(bridge::DELETE_STAMPS[0]).is_some())
-                .map(|model| model.name.clone())
+                .served()
+                .filter(|(_, model)| model.field(bridge::DELETE_STAMPS[0]).is_some())
+                .map(|(name, _)| name.clone())
                 .collect();
         }
         Ok(Some(live))
@@ -2296,7 +2358,14 @@ impl<'a> Handler<'a> {
         } = &action
         {
             let needs = self.operation_needs(model, use_id, operation);
-            if expected_version.is_some() || (needs.is_some() && reader.is_some()) {
+            // What only a level to edit allows, no share link does (#1360).
+            if needs
+                .as_ref()
+                .is_some_and(|needs| audience::edits(model, needs))
+            {
+                audience::refuse_link(&context.caller, type_name, "change a row")?;
+            }
+            if expected_version.is_some() || audience::holds(model, reader.as_ref()) {
                 let Some(row) = reads.row(type_name, key) else {
                     return Ok(take(reads).wait());
                 };
@@ -2422,6 +2491,9 @@ impl<'a> Handler<'a> {
         self.ask_behavior(namespace, &context.caller, asked, behavior, operation)?;
         live.held()?;
         let reader = live.reader(&context.caller);
+        if writes == Some(true) {
+            audience::refuse_link(&context.caller, behavior, "write across the namespace")?;
+        }
         // A write across the namespace names no row a caller was held to.
         if writes == Some(true) && reader.is_some() {
             if let Some(model) = live.models.values().find(|model| {
@@ -2553,7 +2625,7 @@ impl<'a> Handler<'a> {
         let model = live.model(type_name)?;
         let action = self.signal_action(model, behavior, id, name, data, context)?;
         let reader = live.reader(&context.caller);
-        if model.audience.is_some() && reader.is_some() {
+        if audience::holds(model, reader.as_ref()) {
             let Some(row) = reads.row(type_name, id) else {
                 return Ok(take(reads).wait());
             };
@@ -2896,7 +2968,7 @@ impl<'a> Handler<'a> {
             let Some(model) = live
                 .models
                 .get(type_name)
-                .filter(|model| model.audience.is_some() && reader.is_some())
+                .filter(|model| audience::holds(model, reader))
             else {
                 continue;
             };
@@ -3173,6 +3245,13 @@ fn held<'r>(
 ) -> Result<&'r StoredRow, Refusal> {
     row.ok_or_else(|| not_found(&model.name, id))
         .and_then(|row| audience::hold(model, row, reader, need).map(|()| row))
+}
+
+// follow reads the lists of a type's rows as its version says they are.
+fn follow(model: &mut Model, version: &Version) {
+    if let (Some(audience), Some(moved)) = (&mut model.audience, version.audience) {
+        audience.follow(moved);
+    }
 }
 
 // holds is how a command's reads are held to its caller; none when no live

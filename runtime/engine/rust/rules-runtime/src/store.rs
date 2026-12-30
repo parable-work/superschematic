@@ -62,9 +62,11 @@ impl From<Refusal> for Stop {
     }
 }
 
-/// The runtime store over a database connection.
-pub struct RuntimeStore {
-    pub(crate) db: Conn,
+/// The runtime store over a database connection: its own, or a host's
+/// transaction ([`crate::HostTransaction`]), which a request inside one
+/// reads and writes through.
+pub struct RuntimeStore<C = Conn> {
+    pub(crate) db: C,
     pub(crate) core: Arc<superschematic_rules::Core>,
     pub(crate) declarations: Arc<Declarations>,
     pub(crate) namespace: String,
@@ -158,9 +160,9 @@ struct State {
     plan_hash: Option<String>,
 }
 
-impl RuntimeStore {
+impl<C: Db> RuntimeStore<C> {
     pub(crate) fn new(
-        mut db: Conn,
+        mut db: C,
         core: Arc<superschematic_rules::Core>,
         declarations: Arc<Declarations>,
     ) -> Result<Self, Refusal> {
@@ -211,7 +213,11 @@ impl RuntimeStore {
     }
 
     pub(crate) fn live_types(&self) -> Vec<String> {
-        self.types.types.keys().cloned().collect()
+        let types = self.types.types.iter();
+        types
+            .filter(|(_, served)| served.borrowed.is_none())
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     /// The record of the database's last publish, read in the caller's
@@ -398,13 +404,21 @@ impl RuntimeStore {
             && !at.is_empty()
             && versions.is_none_or(|versions| versions == self.types.versions)
             && state.published == self.types.published
+            && self.beside_stands()?
         {
             return Ok(());
         }
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        let mut types = record::serve(&record, &self.core, &self.declarations, self.sources())?;
+        let beside = self.beside(record.layout.borrowed.as_ref())?;
+        let mut types = record::serve(
+            &record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+            beside,
+        )?;
         types.published = state.published;
         self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -539,11 +553,13 @@ impl RuntimeStore {
     /// Serves the types of a record from now, as a publish that recorded it
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
+        let beside = self.beside(record.layout.borrowed.as_ref())?;
         self.types = Arc::new(record::serve(
             record,
             &self.core,
             &self.declarations,
             self.sources(),
+            beside,
         )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
@@ -1047,6 +1063,12 @@ impl RuntimeStore {
                 type_name: type_name.clone(),
                 version: served.version,
                 document: served.document.clone(),
+                borrowed: served.borrowed.clone(),
+                audience: served
+                    .model
+                    .audience
+                    .as_ref()
+                    .and_then(|audience| audience.moved()),
             })
             .collect()
     }
@@ -1760,6 +1782,32 @@ pub(crate) fn millis(value: Option<&Value>) -> i64 {
 }
 
 impl RuntimeStore {
+    /// A store of the same database and types over a host's transaction on
+    /// it (#1325). It is made for one request and dropped with it, so
+    /// nothing a request inside a transaction leaves in memory is this
+    /// store's when the host rolls back.
+    pub(crate) fn over_host<C: Db>(&self, db: C) -> RuntimeStore<C> {
+        RuntimeStore {
+            db,
+            core: Arc::clone(&self.core),
+            declarations: Arc::clone(&self.declarations),
+            namespace: self.namespace.clone(),
+            types: Arc::clone(&self.types),
+            queued: BTreeMap::new(),
+            next_seq: 0,
+            stamp: None,
+            rests: Rests::default(),
+            indexed: (String::new(), BTreeSet::new()),
+            bucket: self.bucket.clone(),
+            recorded: self.recorded,
+            evaluates: self.evaluates,
+            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+            jit: self.jit.clone(),
+        }
+    }
+}
+
+impl<C: Db> RuntimeStore<C> {
     /// Whether a type it serves declares an audience (D156).
     pub(crate) fn holds_audiences(&self) -> bool {
         self.types
@@ -1859,7 +1907,7 @@ impl RuntimeStore {
     }
 }
 
-impl Store for RuntimeStore {
+impl<C: Db> Store for RuntimeStore<C> {
     fn namespace(&self) -> &str {
         &self.namespace
     }
@@ -2327,6 +2375,7 @@ impl Store for RuntimeStore {
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
         let types = self.types.clone();
+        crate::beside::hold_writes(&types, unit)?;
         self.stamp = None;
         self.db.batch("SAVEPOINT runtime_unit")?;
         for write in &unit.writes {
@@ -2341,6 +2390,10 @@ impl Store for RuntimeStore {
         }
         self.db.batch("RELEASE SAVEPOINT runtime_unit")?;
         Ok(true)
+    }
+
+    fn stands(&mut self) -> Result<bool, Refusal> {
+        self.beside_holds()
     }
 }
 
@@ -2374,6 +2427,6 @@ pub(crate) fn write_sqlite_record(
 }
 
 /// A value's JSON text, for the record's columns.
-fn json_text(value: &impl serde::Serialize) -> Result<String, Refusal> {
+pub(crate) fn json_text(value: &impl serde::Serialize) -> Result<String, Refusal> {
     serde_json::to_string(value).map_err(|error| internal(format!("a value is no JSON: {error}")))
 }

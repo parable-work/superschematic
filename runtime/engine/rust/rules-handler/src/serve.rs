@@ -68,7 +68,11 @@ pub fn serve_publishing<S: Store>(
     store.set_namespace(context.namespace());
     for _ in 0..MAX_ATTEMPTS {
         store.begin()?;
-        match attempt_whole(handler, store, request, context) {
+        let tried = attempt_whole(handler, store, request, context).and_then(|tried| {
+            let moved = matches!(tried, Tried::Applied(_)) && !store.stands()?;
+            Ok(if moved { Tried::Moved } else { tried })
+        });
+        match tried {
             Ok(Tried::Applied(Applied { response, unit })) => {
                 store.commit()?;
                 return Ok(Published {
@@ -90,7 +94,11 @@ pub fn serve_publishing<S: Store>(
             }
             Err(refusal) => {
                 store.rollback()?;
-                return Err(refusal);
+                // A statement over what a table no longer holds failed for
+                // that alone.
+                if store.stands().unwrap_or(true) {
+                    return Err(refusal);
+                }
             }
         }
     }

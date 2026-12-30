@@ -157,6 +157,28 @@ FROM `+table(conn, stateTable)+` WHERE service = $1`, []any{service}, func(scan 
 	return st, nil
 }
 
+// recordedModel is a service's model as the state records it.
+type recordedModel struct{ service, model string }
+
+// recordedModels reads the models the state records for every service but
+// the one named, by service.
+func recordedModels(ctx context.Context, conn Conn, except string) ([]recordedModel, error) {
+	var models []recordedModel
+	err := conn.Query(ctx, `SELECT service, model FROM `+table(conn, stateTable)+` WHERE service <> $1 AND model IS NOT NULL ORDER BY service`, []any{except},
+		func(scan func(dest ...any) error) error {
+			var m recordedModel
+			if err := scan(&m.service, &m.model); err != nil {
+				return err
+			}
+			models = append(models, m)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("read the models of the database's other services: %w", err)
+	}
+	return models, nil
+}
+
 // startPlan records plan as in progress and deletes the log rows an earlier
 // application of the same plan left: a plan is a pure function of its two
 // models, so a database taken from A to B, back to A and to B again runs

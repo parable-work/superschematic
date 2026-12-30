@@ -15,6 +15,12 @@
 //! caller may: a field whose formula reads a secret, a type the policy
 //! refuses the caller, or a row whose audience does not hold it is left
 //! out, with its error, and so is each field computed from it.
+//!
+//! A draft's types may point at a compiled service's (#1325), so they are
+//! served with what the draft borrows, and a row that inherits its audience
+//! from a compiled row is held to it as a list holds it. A borrowed type has
+//! no formula of the draft's and no sample, and a formula reads none: the
+//! planner refuses one that does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -603,7 +609,25 @@ fn outcome(row: &StoredRow, field: &str, was: Option<&Value>) -> Value {
 /// or read one that does, what the draft computes of the type's first rows
 /// (`samples`), or why it computes none (`samplesSkipped`). An entry of a
 /// type the caller may not list stays as it is.
+///
+/// It holds no lock, so a deploy of the compiled service beside the
+/// published one may land while it reads, and it then reads again.
 pub(crate) fn sample(
+    store: &mut RuntimeStore,
+    sampling: &Sampling<'_>,
+    drafted: &Drafted<'_>,
+    entries: &mut Value,
+) -> Result<(), Refusal> {
+    let sampled = store.overtaking(|store| {
+        let mut sampled = entries.clone();
+        add_samples(store, sampling, drafted, &mut sampled)?;
+        Ok(store.beside_holds()?.then_some(sampled))
+    })?;
+    *entries = sampled;
+    Ok(())
+}
+
+fn add_samples(
     store: &mut RuntimeStore,
     sampling: &Sampling<'_>,
     drafted: &Drafted<'_>,
@@ -629,11 +653,13 @@ pub(crate) fn sample(
         Some(formulas) => Sources::Checked(formulas),
         None => Sources::Refused,
     };
+    let beside = store.beside(drafted.record.layout.borrowed.as_ref())?;
     let draft = record::serve(
         &drafted.record,
         sampling.core,
         sampling.declarations,
         sources,
+        beside,
     )?;
     let trial = Trial {
         sampling,
