@@ -1,11 +1,11 @@
 ---
 title: Rich text
-description: A field that holds a document of headings, lists, toggles, images, links to rows and blocks of your own, checked the same way in every language.
+description: A field that holds a document of headings, lists, tables, toggles, images, links to rows and blocks of your own, checked the same way in every language.
 sidebar:
   order: 5.74
 ---
 
-A `RichText` field (#1348) holds a document: paragraphs, headings, lists, callouts, toggles, images and links to rows, with marks on their text. The value is ProseMirror JSON, the format the ProseMirror and Tiptap editors read and write.
+A `RichText` field (#1348) holds a document: paragraphs, headings, lists, tables, columns, callouts, toggles, images and links to rows, with marks on their text. The value is ProseMirror JSON, the format the ProseMirror and Tiptap editors read and write.
 
 ## Declare a field
 
@@ -70,10 +70,45 @@ An API's `@source` view or input declares the field as `RichText`, imported from
 | `horizontalRule` | nothing | |
 | `image` | nothing | `src` or `attachment`, exactly one; `alt`, `title` |
 | `file` | nothing | `attachment`, `name` |
+| `columns` | `column` | |
+| `column` | blocks | `width`, a whole number from 1 to 100 |
+| `table` | nothing, or its `tableColumn`s and then its `tableRow`s | `headerRow`, `headerColumn` |
+| `tableColumn` | nothing | `align`, which is `left`, `center` or `right`; `width`, a whole number from 1 to 10000 |
+| `tableRow` | `tableCell` | |
+| `tableCell` | inline content | |
 
 Inline content is text, `hardBreak`, and `mention` with a `table` and a `key`. The marks are `bold`, `italic`, `underline`, `strike`, `code`, `link` (`href`, `title`), `rowLink` (`table`, `key`) and `comment` (`thread`). A text may carry several `comment` marks with different threads, and every other mark once.
 
+`listItem`, `taskItem`, `column`, `tableColumn`, `tableRow` and `tableCell` stand only in their own parent. Every other block stands wherever blocks do.
+
 Any block may carry an `id` of 1 to 64 characters, unique in its document. A document is at most 32 blocks deep and holds at most 20000 nodes.
+
+### Tables and columns
+
+A table lists its columns, and then its rows (#1348):
+
+```json
+{ "type": "table", "attrs": { "headerRow": true }, "content": [
+  { "type": "tableColumn" },
+  { "type": "tableColumn", "attrs": { "align": "right", "width": 120 } },
+  { "type": "tableRow", "content": [
+    { "type": "tableCell", "content": [{ "type": "text", "text": "Item" }] },
+    { "type": "tableCell", "content": [{ "type": "text", "text": "Price" }] }
+  ] },
+  { "type": "tableRow", "content": [
+    { "type": "tableCell", "content": [{ "type": "text", "text": "Tea" }] },
+    { "type": "tableCell" }
+  ] }
+] }
+```
+
+- **Cells and columns line up by place.** The first cell of each row is of the first column, and so on. So a row has one cell for each column, and an empty cell is written too.
+- **A cell holds inline content**: text with any marks, `hardBreak` and `mention`. It holds no blocks, and no cell spans two columns or two rows.
+- **Headers.** `headerRow` makes the cells of the first row headers, and `headerColumn` the first cell of each row. A table without them has none.
+- **Columns.** `align` holds for each cell of the column. `width` is in pixels, and a column without one is as wide as the page makes it.
+- **Limits.** A table has at most 64 columns. It has at least one column and one row, or no content at all: `{"type":"table"}` is an empty table. Its rows are one block deeper than the table and its cells two. Each column, row and cell counts as a node of the document.
+
+`columns` puts blocks side by side. Each `column` holds blocks of any kind, a table or more columns among them. Its `width` is its share beside the other columns' shares, so 30 and 60 make the second twice as wide as the first. Columns without a width share alike.
 
 ## Blocks of your own
 
@@ -85,7 +120,7 @@ A class marked `@block` is a block. Its name is the block's type and its fields 
 
 ## What the build checks
 
-The build refuses a `RichText` field that is a key, a list or a map, `Encrypted<T>`, or has a default. It refuses a block named as a standard block is, two blocks of one name, and a reference to a table of another service or one without a single key. Each error says what to write instead.
+The build refuses a `RichText` field that is a key, a list or a map, `Encrypted<T>`, or has a default. It refuses a block named as a standard block is, in any case of its letters: a class `Table` or `Columns` needs another name. It refuses two blocks of one name, and a reference to a table of another service or one without a single key. Each error says what to write instead.
 
 ## How a document is checked
 
@@ -95,7 +130,9 @@ The generated validators check a document, and so do the repositories before the
 { "field": "body", "validator": "richText", "message": "/content/0/attrs/level: bad_attr" }
 ```
 
-The path is a JSON Pointer into the document. The codes are `not_a_document`, `unknown_version`, `unknown_type`, `wrong_place`, `unknown_attr`, `bad_attr`, `unknown_mark`, `duplicate_mark`, `duplicate_id`, `bad_url`, `empty_text`, `too_deep` and `too_large`. An API answers a body with one with 400, and so it does when an operation you wrote hands a repository such a document. An error lists 20 problems at most and says how many are left.
+The path is a JSON Pointer into the document. The codes are `not_a_document`, `unknown_version`, `unknown_type`, `wrong_place`, `unknown_attr`, `bad_attr`, `unknown_mark`, `duplicate_mark`, `duplicate_id`, `bad_url`, `bad_table`, `empty_text`, `too_deep` and `too_large`. An API answers a body with one with 400, and so it does when an operation you wrote hands a repository such a document. An error lists 20 problems at most and says how many are left.
+
+`bad_table` is a table whose parts do not line up. It is at the table when that has no column, no row or more than 64 columns, and at each row whose cells are not as many as the table's columns.
 
 A link's `href` is an `http`, `https` or `mailto` address, a path that starts with one `/`, or a `#` anchor. An image's `src` is an `http` or `https` address or such a path. Any other scheme is `bad_url`, `javascript:` among them however it is written.
 
@@ -110,7 +147,7 @@ No text of a document may hold a NUL character or half of a surrogate pair, sinc
 | Rust | `RichText` over `serde_json::Value`; `decode()` gives nodes | `check`, `plain_text`, `refs` |
 | Python | `RichText`, a `dict` | `check`, `plain_text`, `refs` |
 
-A read followed by a write keeps the document as it was. The plain text is each text block's text on a line of its own. The references are the rows that its row links, mentions and blocks name.
+A read followed by a write keeps the document as it was. The plain text is the text of each text block, and of each cell of a table, on a line of its own. The references are the rows that its row links, mentions and blocks name.
 
 OpenAPI, the generated SDKs and MCP tools describe the field as an object, with the blocks it takes in its description. They do not spell out the nested nodes, since a block holds blocks.
 
@@ -120,7 +157,7 @@ A generated record or page shows a document as read-only plain text. A generated
 
 ## Search
 
-`@searchable` may name a `RichText` field in `body`, and not as its `title` or `scope`. The index holds the document's plain text (#1348): the words of its paragraphs, headings and code, and an image's `alt` and a file's `name`. A search finds those words, and never the names of blocks, marks or attributes, a link's address or a mention's key.
+`@searchable` may name a `RichText` field in `body`, and not as its `title` or `scope`. The index holds the document's plain text (#1348): the words of its paragraphs, headings, code and table cells, and an image's `alt` and a file's `name`. A search finds those words, and never the names of blocks, marks or attributes, a link's address or a mention's key.
 
 A write of the document enqueues its row, as a write of any indexed field does, and `reindexSearch` reads documents too. A Collaborative document is indexed when its draft commits. [Search across tables](/superschematic/guides/database-tables/#search-across-tables) says the rest. The [linked pages guide](/superschematic/guides/linked-pages/) shows a search over documents.
 
