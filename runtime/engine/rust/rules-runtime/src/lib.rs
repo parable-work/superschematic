@@ -41,6 +41,16 @@
 //! the generated ORM's own statements (#1325), the files in the bucket the
 //! host passes in ([`Runtime::with_bucket`]).
 //!
+//! A database may hold a service a build made and deploys beside the
+//! published one (#1325), and the published types may point at its types,
+//! by a relation, an inherited audience or a reference, on a host given its
+//! documents ([`Runtime::with_beside`]). The runtime reads those rows, each
+//! held to its own type's `@audience`, and writes none; a request is of
+//! such a type only to read what published rows reference a row of it. The
+//! build's deploy goes on beside the server: a request reads the model it
+//! recorded too, a plan of its in progress stops none, and a column it took
+//! is no field any more.
+//!
 //! Development mode's General documents publish as the tables `format
 //! --to=ts` writes them as, of the DB service a publish names
 //! (`Publish::service`). [`Runtime::publish_from`] moves a development
@@ -268,6 +278,8 @@ pub struct Runtime {
     drain: Drain,
     policy: Policy,
     formulas: Option<Arc<dyn FormulaRunner>>,
+    /// The compiled service the published types may point at.
+    beside: Option<Arc<beside::Compiled>>,
     /// The types a publish left to compute again, each namespace's in turn.
     recalculations: Recalculations,
     hub: hub::SharedHub,
@@ -332,6 +344,7 @@ impl Runtime {
             drain: Drain::default(),
             policy: Policy::default(),
             formulas: None,
+            beside: None,
             recalculations: Recalculations::default(),
             hub: hub::SharedHub::default(),
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -869,6 +882,7 @@ impl Runtime {
         binaries: &Binaries,
         publish: &Publish,
         has_bucket: bool,
+        compiled: Option<&beside::Compiled>,
         host: sources::Host<'_>,
     ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
@@ -889,6 +903,7 @@ impl Runtime {
             }
             None => (None, None),
         };
+        let asked = beside::asked(compiled, recorded.as_ref(), store.as_deref_mut())?;
         let (plan_value, layout_value) = match &publish.planned {
             Some(planned) => (planned.plan.clone(), planned.layout.clone()),
             None => Self::ask_planner_with(
@@ -896,6 +911,7 @@ impl Runtime {
                 binaries,
                 publish,
                 model.as_ref().map(|(model, _)| model.as_str()),
+                asked,
                 host,
             )?,
         };
@@ -944,6 +960,7 @@ impl Runtime {
                 "the planner's layout is no layout document: {error}"
             ))
         })?;
+        beside::hold_layout(compiled, &service, &layout, store.as_deref_mut())?;
         if let Some(files) = Features::of(&layout)?.attachments.filter(|_| !has_bucket) {
             let holders: Vec<&str> = files.holders.keys().map(String::as_str).collect();
             return Err(Refusal {
@@ -1072,6 +1089,7 @@ impl Runtime {
         binaries: &Binaries,
         publish: &Publish,
         model: Option<&str>,
+        beside: Option<Value>,
         host: sources::Host<'_>,
     ) -> Result<(Value, Value), Refusal> {
         let from = match model {
@@ -1090,6 +1108,9 @@ impl Runtime {
         });
         if let Some(service) = &publish.service {
             request["service"] = Value::String(service.clone());
+        }
+        if let Some(beside) = beside {
+            request["beside"] = beside;
         }
         let body = serde_json::to_vec(&request)
             .map_err(|error| values::internal(format!("the plan request is no JSON: {error}")))?;
@@ -1160,8 +1181,17 @@ impl Runtime {
             declarations: &declarations,
             formulas: formulas.as_deref(),
         };
+        let beside = self.beside.clone();
         let store = self.store_for_mut(namespace, false)?;
-        let checked = Self::check_on(store, dialect, &binaries, publish, has_bucket, host)?;
+        let checked = Self::check_on(
+            store,
+            dialect,
+            &binaries,
+            publish,
+            has_bucket,
+            beside.as_deref(),
+            host,
+        )?;
         let mut summary = checked.summary;
         if let Value::Object(members) = &mut summary {
             members.insert("applies".into(), Value::Bool(checked.refused.is_empty()));
@@ -1228,7 +1258,15 @@ impl Runtime {
             declarations: &declarations,
             formulas: formulas.as_deref(),
         };
-        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket, host)?;
+        let checked = Self::check_on(
+            Some(store),
+            dialect,
+            &binaries,
+            publish,
+            has_bucket,
+            self.beside.as_deref(),
+            host,
+        )?;
         if !checked.refused.is_empty() {
             let ids: Vec<String> = checked
                 .refused
@@ -1394,7 +1432,8 @@ impl Runtime {
 
     /// A model the runner recorded for any service, with its service, as a
     /// database a deploy migrated holds one with no record of runtime
-    /// mode's; `None` when there is none.
+    /// mode's; `None` when there is none, or only that of the compiled
+    /// service the host publishes beside.
     fn any_recorded_model(&mut self) -> Result<Option<(String, String)>, Refusal> {
         if !self.store.db.has_table("superschematic_schema_state")? {
             return Ok(None);
@@ -1406,7 +1445,9 @@ impl Runtime {
         Ok(rows.into_iter().find_map(|row| {
             let hash = row.get("model_hash").and_then(Value::as_str)?.to_owned();
             let service = row.get("service").and_then(Value::as_str)?.to_owned();
-            (!hash.is_empty()).then_some((service, hash))
+            let beside = self.beside.as_ref();
+            let compiled = beside.is_some_and(|beside| beside.service == service);
+            (!hash.is_empty() && !compiled).then_some((service, hash))
         }))
     }
 

@@ -16,21 +16,181 @@
 //! until then: no row of it is there to point at. The runner refuses a
 //! deploy that takes a column the database needs for what the published
 //! service made, and a database migrated past that refusal serves nothing.
+//!
+//! A publish that points at a compiled type is planned with that service's
+//! documents, which the host has and passes ([`Runtime::with_beside`]), and
+//! with the model the database records of it. A publisher gives neither.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use superschematic_rules::{Code, Refusal};
-use superschematic_rules_adapter::{Borrowed, Table};
+use superschematic_rules_adapter::{Borrowed, Layout, Table};
 use superschematic_rules_handler::audience;
 use superschematic_rules_handler::document::{self, Field, Kind};
 use superschematic_rules_handler::{Declarations, StoreWrite, Unit};
 
 use crate::db::{placeholder, quote, Db};
-use crate::record::{type_document, Served, Types};
+use crate::record::{type_document, Record, Served, Types};
 use crate::store::RuntimeStore;
 use crate::values::{internal, Dialect};
+use crate::Runtime;
+
+/// The documents of the compiled service a host's published types may point
+/// at.
+#[derive(Clone, Debug)]
+pub(crate) struct Compiled {
+    pub service: String,
+    documents: Vec<Value>,
+}
+
+impl Runtime {
+    /// The host whose published types may point at a compiled service's
+    /// (#1325): every schema document of the DB service a build deploys to
+    /// the same database, as `format --to=json` writes them. A published
+    /// document names one of its types as it names its own:
+    /// `{"name": "page", "typeRef": {"name": "Page"}, "relation": {"type":
+    /// "Page"}}`.
+    ///
+    /// They are what a plan and a publish ask the planner with, beside the
+    /// model that service's deploy recorded in the namespace's database. A
+    /// server that only serves needs none: the record holds what a request
+    /// reads. A publish over a record that points at a compiled type is
+    /// refused by a host that passes none.
+    ///
+    /// Documents of two services, of none and of a kind with no database
+    /// are refused as `invalid_argument`.
+    pub fn with_beside(mut self, documents: Vec<Value>) -> Result<Self, Refusal> {
+        let refused = |text: String| Refusal::invalid_argument(format!("with_beside: {text}"));
+        let mut service: Option<String> = None;
+        for document in &documents {
+            let text = |name: &str| document.get(name).and_then(Value::as_str);
+            let name = text("name")
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| {
+                    refused(
+                        "a document names no service (name), as format --to=json writes it"
+                            .to_owned(),
+                    )
+                })?;
+            if text("kind").is_none_or(|kind| kind.is_empty() || kind == "General") {
+                return Err(refused(format!(
+                    "{name} is of no kind with a database: pass the documents of a DB service a build deploys"
+                )));
+            }
+            match &service {
+                Some(known) if known != name => {
+                    return Err(refused(format!(
+                        "the documents are of {known} and of {name}: types are published beside one compiled service"
+                    )))
+                }
+                _ => service = Some(name.to_owned()),
+            }
+        }
+        let service = service.ok_or_else(|| refused("no document is given".to_owned()))?;
+        self.beside = Some(Arc::new(Compiled { service, documents }));
+        Ok(self)
+    }
+}
+
+/// The plan request's `beside`: the compiled service's documents and the
+/// model the publish's database records of it, null for one its deploy has
+/// not reached. `None` for a host that passed no documents, which publishes
+/// over no record that borrows.
+pub(crate) fn asked(
+    compiled: Option<&Compiled>,
+    recorded: Option<&Record>,
+    store: Option<&mut RuntimeStore>,
+) -> Result<Option<Value>, Refusal> {
+    let borrowed = recorded.and_then(|recorded| {
+        let borrowed = recorded.layout.borrowed.as_ref()?;
+        Some((recorded.service.as_str(), borrowed))
+    });
+    let Some(compiled) = compiled else {
+        return match borrowed {
+            Some((service, borrowed)) => Err(unpassed(service, borrowed)),
+            None => Ok(None),
+        };
+    };
+    if let Some((service, borrowed)) = borrowed.filter(|(_, held)| held.service != compiled.service)
+    {
+        return Err(Refusal::invalid_argument(format!(
+            "{service} points at types of {}, and the host's documents (Runtime::with_beside) are of {}: types are published beside one compiled service",
+            borrowed.service, compiled.service
+        )));
+    }
+    let model = match store {
+        Some(store) => Runtime::recorded_model_on(store, &compiled.service)?,
+        None => None,
+    };
+    let model: Value = match model {
+        Some((model, _)) => serde_json::from_str(&model).map_err(|error| {
+            internal(format!(
+                "the model recorded of {} is no JSON: {error}",
+                compiled.service
+            ))
+        })?,
+        None => Value::Null,
+    };
+    Ok(Some(
+        json!({"documents": compiled.documents, "model": model}),
+    ))
+}
+
+/// Holds a planned layout that borrows to the host and to the database: the
+/// host's compiled service, at the model the database records of it. A plan
+/// made elsewhere ([`crate::Planned`]) was made over what its maker knew.
+pub(crate) fn hold_layout(
+    compiled: Option<&Compiled>,
+    service: &str,
+    layout: &Layout,
+    store: Option<&mut RuntimeStore>,
+) -> Result<(), Refusal> {
+    let Some(borrowed) = &layout.borrowed else {
+        return Ok(());
+    };
+    if compiled.is_none_or(|compiled| compiled.service != borrowed.service) {
+        return Err(unpassed(service, borrowed));
+    }
+    let at = match store {
+        Some(store) => Runtime::recorded_model_on(store, &borrowed.service)?,
+        None => None,
+    };
+    let at = at.map(|(_, hash)| hash).unwrap_or_default();
+    if at == borrowed.model {
+        return Ok(());
+    }
+    Err(Refusal {
+        class: "PlanBaselineError".to_owned(),
+        ..Refusal::new(
+            Code::Conflict,
+            format!(
+                "the plan was made beside {} at model {}, and the database records it at model {}: plan again",
+                borrowed.service,
+                crate::shown(&borrowed.model),
+                crate::shown(&at)
+            ),
+        )
+    })
+}
+
+/// The refusal of a publish of types that point at a compiled service's, on
+/// a host that did not pass its documents.
+fn unpassed(service: &str, borrowed: &Borrowed) -> Refusal {
+    let members: BTreeSet<&str> = borrowed
+        .tables
+        .values()
+        .flat_map(|table| table.by.iter().map(String::as_str))
+        .collect();
+    let members: Vec<&str> = members.into_iter().collect();
+    Refusal::invalid_argument(format!(
+        "{service} points at types of {} ({}), and the host passed none of its documents: open the runtime with them (Runtime::with_beside), or publish where they are",
+        borrowed.service,
+        members.join(", ")
+    ))
+}
 
 /// The column that says whom a row is visible to, which a table has where
 /// its type declares an audience.

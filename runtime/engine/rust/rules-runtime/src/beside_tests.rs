@@ -626,3 +626,32 @@ fn a_borrowed_row_is_held_to_its_audience_or_is_not_there() {
         }
     });
 }
+
+#[test]
+fn a_host_gives_the_documents_of_one_compiled_service() {
+    let host = |documents: Value| {
+        let Value::Array(documents) = documents else {
+            panic!("{documents} is no list");
+        };
+        Runtime::open(":memory:")
+            .expect("SQLite opens")
+            .with_beside(documents)
+    };
+    let of = |name: &str, kind: &str| json!({"name": name, "kind": kind, "types": {}});
+    host(json!([of("pages-db", "DB"), of("pages-db", "DB")])).expect("one service's");
+    for (documents, said) in [
+        (json!([]), "no document"),
+        (json!([{"kind": "DB"}]), "names no service"),
+        (json!([of("", "DB")]), "names no service"),
+        (json!([of("pages", "General")]), "no kind with a database"),
+        (json!([{"name": "pages-db"}]), "no kind with a database"),
+        (
+            json!([of("pages-db", "DB"), of("wiki-db", "DB")]),
+            "one compiled service",
+        ),
+    ] {
+        let refusal = host(documents.clone()).err().expect("refused");
+        assert_eq!(refusal.code, Code::InvalidArgument, "{documents}");
+        assert!(refusal.message.contains(said), "{documents}: {refusal:?}");
+    }
+}

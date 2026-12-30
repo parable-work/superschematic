@@ -13,6 +13,7 @@
 
 pub mod attachments;
 pub mod audience;
+pub mod beside;
 pub mod bucket;
 pub mod formulas;
 pub mod moves;
