@@ -5,12 +5,15 @@
 //! tag. The text of paragraphs waits until the last line, for a link may be
 //! defined after it.
 
+use std::cell::Cell;
+
 use serde_json::{Map, Value};
 
 use crate::model::{self, Block, Body, Doc, Inline};
 use crate::vocab::{Holds, Spec};
 
 use super::inline::{self, Links, Part};
+use super::table::{self, Said, Table};
 use super::tag;
 
 /// How many blocks a line may stand in. A document is half as deep, a list
@@ -73,6 +76,7 @@ enum Raw {
         attrs: Map<String, Value>,
         children: Vec<Raw>,
     },
+    Table(Table),
     Done(Block),
 }
 
@@ -88,7 +92,11 @@ enum Leaf {
     Paragraph {
         id: Option<String>,
         text: String,
+        /// Whether its last line may head a table: one that left the quote or
+        /// the item the paragraph is in does not, nor one indented as code.
+        heads: bool,
     },
+    Table(Table),
     Fence {
         id: Option<String>,
         sign: char,
@@ -186,11 +194,12 @@ struct Blocks<'s> {
 /// Markdown and no tag of this form is the text it is.
 pub fn parse(text: &str, spec: &Spec) -> Doc {
     Doc {
-        blocks: parse_blocks(text, spec),
+        blocks: side_by_side(parse_blocks(text, spec)),
     }
 }
 
-/// Reads the blocks of a part of a document.
+/// Reads the blocks of a part of a document. A `<column>` outside `<columns>`
+/// is one still, for where the part goes says whether it has a place.
 pub fn parse_blocks(text: &str, spec: &Spec) -> Vec<Block> {
     let mut blocks = Blocks {
         spec,
@@ -213,11 +222,12 @@ pub fn parse_blocks(text: &str, spec: &Spec) -> Vec<Block> {
     }
     blocks.settle(1);
     let children = blocks.open.pop().map(|doc| doc.children);
-    let mut out = Vec::new();
-    for raw in children.unwrap_or_default() {
-        raw.finish(spec, &blocks.links, &mut out);
-    }
-    out
+    let finish = Finish {
+        spec,
+        links: &blocks.links,
+        spare: table::spare(),
+    };
+    finish.all(children.unwrap_or_default())
 }
 
 // marker is a list item's sign, the number it gives, and its length.
@@ -248,6 +258,11 @@ fn is_rule(text: &str) -> bool {
     })
 }
 
+// is_pipe says a line is a pipe alone, which is no row of a table.
+fn is_pipe(text: &str) -> bool {
+    text.trim_end_matches([' ', '\t']) == "|"
+}
+
 // fence is a code fence's sign, its length and the rest of its line.
 fn fence(text: &str) -> Option<(char, usize, &str)> {
     let sign = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
@@ -273,7 +288,7 @@ fn heading(text: &str) -> Option<(usize, &str)> {
 // block_tag is the type a tag that stands on its own is of.
 fn block_tag<'n>(name: &'n str, spec: &'n Spec) -> Option<&'n str> {
     match name {
-        "callout" | "toggle" | "image" | "file" => Some(name),
+        "callout" | "toggle" | "image" | "file" | "columns" | "column" | "table" => Some(name),
         "code-block" => Some("codeBlock"),
         "bullet-list" => Some("bulletList"),
         "ordered-list" => Some("orderedList"),
@@ -399,10 +414,16 @@ impl Blocks<'_> {
     fn close_leaf(&mut self) {
         let raw = match std::mem::replace(&mut self.leaf, Leaf::None) {
             Leaf::None => return,
-            Leaf::Paragraph { id, text } => {
+            Leaf::Table(table) => Raw::Table(table),
+            Leaf::Paragraph { id, text, .. } => {
                 let text = inline::definitions(&text, &mut self.links);
                 let text = text.trim_end_matches([' ', '\t', '\n']);
                 if text.is_empty() {
+                    // An item of definitions alone has something all the same.
+                    let last = self.open.last_mut().map(|open| &mut open.kind);
+                    if let Some(Kind::Item { begun, .. }) = last {
+                        *begun = true;
+                    }
                     return;
                 }
                 Raw::Text {
@@ -516,9 +537,10 @@ impl Blocks<'_> {
                     cursor.skip(1);
                 }
                 Kind::Item { offset, begun, .. } => {
-                    if cursor.indent() >= *offset {
+                    let begun = *begun || has_more;
+                    if cursor.indent() >= *offset && (begun || !cursor.blank()) {
                         cursor.skip(*offset);
-                    } else if cursor.blank() && (*begun || has_more) {
+                    } else if cursor.blank() && begun {
                         cursor.skip_indent();
                     } else {
                         return at;
@@ -560,7 +582,8 @@ impl Blocks<'_> {
         while !cursor.blank() {
             let paragraph = matches!(self.leaf, Leaf::Paragraph { .. });
             if cursor.indent() > 3 {
-                if paragraph {
+                let table = same && matches!(self.leaf, Leaf::Table(_));
+                if paragraph || table && !self.interrupts(cursor.words()) {
                     break;
                 }
                 self.settle(keep);
@@ -573,6 +596,9 @@ impl Blocks<'_> {
                 return self.close_tags(closing);
             }
             let words = cursor.words();
+            if same && paragraph && self.dashed(words) {
+                return self.close_tags(closing);
+            }
             if let Some((level, text)) = heading(words) {
                 self.settle(keep);
                 self.room();
@@ -686,6 +712,55 @@ impl Blocks<'_> {
         }
     }
 
+    // interrupts says whether a line ends the table above it, though it is
+    // indented as code is.
+    fn interrupts(&self, words: &str) -> bool {
+        let tag = || match (tag::open(words), tag::close(words)) {
+            (Some(tag), _) => tag.name == "p" || block_tag(tag.name, self.spec).is_some(),
+            (_, Some((name, _))) => self.has_open_tag(name).is_some(),
+            _ => tag::id(words).is_some(),
+        };
+        heading(words).is_some()
+            || fence(words).is_some()
+            || is_rule(words)
+            || words.starts_with('>')
+            || marker(words).is_some()
+            || is_pipe(words)
+            || tag()
+    }
+
+    // dashed makes a table of the last line of a paragraph when this one is
+    // the row of dashes under it. That line is the paragraph's only one, or
+    // starts with a pipe, which ends the paragraph before it.
+    fn dashed(&mut self, words: &str) -> bool {
+        let Leaf::Paragraph { text, heads, id } = &mut self.leaf else {
+            return false;
+        };
+        let Some(aligns) = table::dashes(words).filter(|_| *heads) else {
+            return false;
+        };
+        // What it defines is no part of it, and is read once.
+        let left = inline::definitions(text, &mut self.links).len();
+        text.drain(..text.len() - left);
+        let at = text.rfind('\n').map_or(0, |at| at + 1);
+        let header = &text[at..];
+        if at > 0 && !header.starts_with('|') || !table::heads(header, aligns.len()) {
+            return false;
+        }
+        let mut table = Table {
+            id: None,
+            aligns,
+            lines: vec![header.to_owned()],
+        };
+        text.truncate(at);
+        if at == 0 {
+            table.id = id.take();
+        }
+        self.close_leaf();
+        self.leaf = Leaf::Table(table);
+        true
+    }
+
     fn underlined(&mut self, words: &str) -> bool {
         let bare = words.trim_end_matches([' ', '\t']);
         let level = match bare.chars().next() {
@@ -693,7 +768,7 @@ impl Blocks<'_> {
             Some('-') if bare.bytes().all(|b| b == b'-') => 2,
             _ => return false,
         };
-        let Leaf::Paragraph { id, text } = &mut self.leaf else {
+        let Leaf::Paragraph { id, text, .. } = &mut self.leaf else {
             return false;
         };
         let left = inline::definitions(text, &mut self.links);
@@ -923,38 +998,63 @@ impl Blocks<'_> {
             }
             return;
         }
+        let deep = cursor.indent() > 3;
         cursor.skip_indent();
         // A line under a paragraph is a line of it, though it left the quote
         // or the item the paragraph stands in.
-        if let Leaf::Paragraph { text, .. } = &mut self.leaf {
+        if let Leaf::Paragraph { text, heads, .. } = &mut self.leaf {
             if !text.is_empty() {
                 text.push('\n');
             }
             text.push_str(cursor.rest);
+            *heads = same && !deep;
             return;
+        }
+        // One under a table is a row of it, with a pipe or without, but for a
+        // pipe alone.
+        if let Leaf::Table(table) = &mut self.leaf {
+            if same && !is_pipe(cursor.rest) {
+                table.lines.push(cursor.rest.to_owned());
+                return;
+            }
         }
         self.settle(keep);
         self.room();
         self.leaf = Leaf::Paragraph {
             id: self.take_id(),
             text: cursor.rest.to_owned(),
+            heads: true,
         };
     }
 }
 
-impl Raw {
-    // finish reads the text of a block, and adds what the block comes to.
-    fn finish(self, spec: &Spec, links: &Links, out: &mut Vec<Block>) {
-        let all = |children: Vec<Raw>| {
-            let mut out = Vec::new();
-            for child in children {
-                child.finish(spec, links, &mut out);
-            }
-            out
-        };
-        match self {
+/// What the text of a block is read with, once every line has been.
+struct Finish<'f> {
+    spec: &'f Spec,
+    links: &'f Links,
+    /// How many cells may still be filled in.
+    spare: Cell<usize>,
+}
+
+impl Finish<'_> {
+    fn all(&self, children: Vec<Raw>) -> Vec<Block> {
+        let mut out = Vec::new();
+        for child in children {
+            self.one(child, &mut out);
+        }
+        out
+    }
+
+    // one reads the text of a block, and adds what the block comes to.
+    fn one(&self, raw: Raw, out: &mut Vec<Block>) {
+        let spec = self.spec;
+        let all = |children: Vec<Raw>| side_by_side(self.all(children));
+        match raw {
             Raw::Done(block) => out.push(block),
-            Raw::Text { id, level, text } => finish_text(id, level, &text, links, out),
+            Raw::Text { id, level, text } => finish_text(id, level, &text, self.links, out),
+            Raw::Table(table) => {
+                out.push(table.finish(&Said::default(), spec, self.links, &self.spare));
+            }
             Raw::Quote { id, children } => {
                 let mut quote = Block::new("blockquote", Body::Blocks(all(children)));
                 quote.id = id;
@@ -1003,7 +1103,13 @@ impl Raw {
                 children,
             } => {
                 let kind = block_tag(&name, spec).unwrap_or(&name).to_owned();
-                let children = all(children);
+                if kind == "table" {
+                    return self.table(id, &fitted(&kind, attrs, spec), children, out);
+                }
+                let children = match kind.as_str() {
+                    "columns" => self.all(children),
+                    _ => all(children),
+                };
                 let body = match spec.holds(&kind) {
                     Some(Holds::Items(item)) => Body::Blocks(items(item, children)),
                     Some(Holds::Nothing) if children.is_empty() => Body::Nothing,
@@ -1020,13 +1126,59 @@ impl Raw {
     }
 }
 
+impl Finish<'_> {
+    // table adds the table a tag says more of, and after it whatever else is
+    // written there. With no table there is only that.
+    fn table(
+        &self,
+        id: Option<String>,
+        attrs: &Map<String, Value>,
+        mut children: Vec<Raw>,
+        out: &mut Vec<Block>,
+    ) {
+        let first = children.iter().position(|raw| matches!(raw, Raw::Table(_)));
+        let table = match first.map(|at| children.remove(at)) {
+            Some(Raw::Table(table)) => Some(table),
+            _ => children.is_empty().then(Table::empty),
+        };
+        if let Some(mut table) = table {
+            table.id = id.or(table.id);
+            out.push(table.finish(&Said::of(attrs), self.spec, self.links, &self.spare));
+        }
+        out.extend(self.all(children));
+    }
+}
+
+// side_by_side puts each run of columns that stand in no `columns` in one.
+fn side_by_side(blocks: Vec<Block>) -> Vec<Block> {
+    if blocks.iter().all(|block| block.kind != "column") {
+        return blocks;
+    }
+    let mut out: Vec<Block> = Vec::new();
+    let mut beside = false;
+    for block in blocks {
+        let column = block.kind == "column";
+        match out.last_mut().map(|last| &mut last.body) {
+            Some(Body::Blocks(columns)) if column && beside => columns.push(block),
+            _ if column => out.push(Block::new("columns", Body::Blocks(vec![block]))),
+            _ => out.push(block),
+        }
+        beside = column;
+    }
+    out
+}
+
 // items is a list tag's content: the items of the lists written in it, and
-// any other block as an item of its own.
+// any other block as an item of its own. In `columns` a list is one such
+// block: its items are lines, and not beside each other.
 fn items(item: &str, children: Vec<Block>) -> Vec<Block> {
     let mut out = Vec::new();
     for child in children {
         match (child.kind.as_str(), child.body) {
-            ("bulletList" | "orderedList" | "taskList", Body::Blocks(items)) => {
+            (kind, body) if kind == item => out.push(Block { body, ..child }),
+            ("bulletList" | "orderedList" | "taskList", Body::Blocks(items))
+                if item != "column" =>
+            {
                 out.extend(items.into_iter().map(|mut one| {
                     if one.kind != item {
                         one.attrs = Map::new();

@@ -9,7 +9,7 @@ use crate::model::{Block, Body, Doc, Inline, MarkKey, Marks, Piece};
 use crate::vocab::{self, Spec};
 
 use super::inline::{self, Links, Part};
-use super::tag;
+use super::{table, tag};
 
 /// Writes a document as its text form, with each block's id before it when
 /// asked.
@@ -94,17 +94,18 @@ impl Writer<'_> {
             let first = item && at == 0;
             let written = self.block(block, other, first);
             // A list goes right under the words of its item, as people write
-            // it, when it cannot be read as more of them.
-            let tight = item
-                && list
-                && at > 0
-                && blocks[at - 1].kind == "paragraph"
-                && id.is_none()
-                && written.first().is_some_and(|line| {
-                    ["- ", "* ", "1. ", "1) "]
-                        .iter()
-                        .any(|sign| line.strip_prefix(sign).is_some_and(|rest| !rest.is_empty()))
-                });
+            // it, when it cannot be read as more of them, nor the two as a
+            // table's first lines.
+            let tight =
+                item && list
+                    && at > 0
+                    && blocks[at - 1].kind == "paragraph"
+                    && id.is_none()
+                    && written.first().is_some_and(|line| {
+                        ["- ", "* ", "1. ", "1) "].iter().any(|sign| {
+                            line.strip_prefix(sign).is_some_and(|rest| !rest.is_empty())
+                        }) && !lines.last().is_some_and(|over| table::starts(over, line))
+                    });
             if at > 0 && !tight {
                 lines.push(String::new());
             }
@@ -119,7 +120,7 @@ impl Writer<'_> {
         match (block.kind.as_str(), &block.body) {
             ("paragraph", Body::Text(runs)) => match runs.is_empty() {
                 true => vec!["<p></p>".to_owned()],
-                false => lines_of(&text(runs, false)),
+                false => lines_of(&text(runs, Of::Paragraph)),
             },
             ("heading", Body::Text(runs)) => {
                 let level = block
@@ -130,7 +131,7 @@ impl Writer<'_> {
                 let mut line = "#".repeat(usize::try_from(level).unwrap_or(1));
                 if !runs.is_empty() {
                     line.push(' ');
-                    line.push_str(&text(runs, true));
+                    line.push_str(&text(runs, Of::Heading));
                 }
                 vec![line]
             }
@@ -152,6 +153,7 @@ impl Writer<'_> {
             // In an item `---` would be read with the item's own sign.
             ("horizontalRule", _) => vec![if first { "___" } else { "---" }.to_owned()],
             ("image", _) => vec![image(block)],
+            ("table", Body::Blocks(parts)) => self.table(block, parts),
             (kind, Body::Blocks(children)) => {
                 let mut lines = vec![tag::written(kind, in_order(block, self.spec), false)];
                 lines.extend(self.blocks(children, false));
@@ -163,6 +165,55 @@ impl Writer<'_> {
                 vec![tag::written(kind, attrs, true)]
             }
         }
+    }
+
+    // table writes a table as GFM does. What that has no words for, a first
+    // row that is no header, a first column that is one, a width and an id,
+    // goes in a tag around it.
+    fn table(&self, table: &Block, parts: &[Block]) -> Vec<String> {
+        let (columns, rows): (Vec<&Block>, Vec<&Block>) =
+            parts.iter().partition(|part| part.kind == "tableColumn");
+        let mut lines = Vec::new();
+        for row in rows.iter().filter(|_| !columns.is_empty()) {
+            let cells = (0..columns.len()).map(|at| row.children().get(at));
+            let cells = cells.map(|cell| cell.map_or(String::new(), |cell| in_cell(cell.runs())));
+            lines.push(format!("| {} |", cells.collect::<Vec<_>>().join(" | ")));
+            if lines.len() == 1 {
+                let align = |column: &&Block| match column.attrs.get("align")?.as_str()? {
+                    "left" => Some(":---"),
+                    "center" => Some(":---:"),
+                    "right" => Some("---:"),
+                    _ => None,
+                };
+                let dashes = columns.iter().map(|column| align(column).unwrap_or("---"));
+                lines.push(format!("| {} |", dashes.collect::<Vec<_>>().join(" | ")));
+            }
+        }
+        let flag = |name: &str| table.attrs.get(name).and_then(Value::as_bool) == Some(true);
+        let mut said = String::new();
+        if !flag("headerRow") {
+            said.push_str(" headerRow={false}");
+        }
+        if flag("headerColumn") {
+            said.push_str(" headerColumn={true}");
+        }
+        let mut list = |name: &str, values: Vec<Value>| {
+            if values.iter().any(|value| !value.is_null()) {
+                said.push_str(&format!(" {name}={{{}}}", Value::Array(values)));
+            }
+        };
+        let width = |column: &&Block| column.attrs.get("width").cloned().unwrap_or_default();
+        list("widths", columns.iter().map(width).collect());
+        if self.ids {
+            let id = |part: &&Block| Value::from(part.id.clone());
+            list("columns", columns.iter().map(id).collect());
+            list("rows", rows.iter().map(id).collect());
+        }
+        if !said.is_empty() || lines.is_empty() {
+            lines.insert(0, format!("<table{said}>"));
+            lines.push("</table>".to_owned());
+        }
+        lines
     }
 
     fn list(&self, list: &Block, items: &[Block], other: bool) -> Vec<String> {
@@ -486,12 +537,28 @@ fn close_mark(out: &mut String, key: &MarkKey, attrs: &Map<String, Value>, signs
     out.push('>');
 }
 
+/// The block a text is of, which says what its lines are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    Paragraph,
+    /// One line, whose first sign is its own.
+    Heading,
+    /// A part of a line.
+    Cell,
+}
+
+// in_cell writes a cell's runs. A pipe would end the cell, wherever it
+// stands, and after a backslash it does not.
+fn in_cell(runs: &[Inline]) -> String {
+    text(runs, Of::Cell).replace('|', "\\|")
+}
+
 // text writes a text block's runs, in the plainest way that reads back.
-fn text(runs: &[Inline], heading: bool) -> String {
+fn text(runs: &[Inline], of: Of) -> String {
     let links = Links::new();
     let mut out = String::new();
     for signs in &WAYS {
-        out = text_with(runs, heading, signs);
+        out = text_with(runs, of, signs);
         let read = inline::read(&out, &links);
         if matches!(read.as_slice(), [Part::Text(read)] if read == runs) {
             break;
@@ -500,7 +567,7 @@ fn text(runs: &[Inline], heading: bool) -> String {
     out
 }
 
-fn text_with(runs: &[Inline], heading: bool, signs: &Signs) -> String {
+fn text_with(runs: &[Inline], of: Of, signs: &Signs) -> String {
     let mut out = String::new();
     // Code between backticks is written with its text.
     let own = |run: &Inline| match &run.piece {
@@ -535,10 +602,20 @@ fn text_with(runs: &[Inline], heading: bool, signs: &Signs) -> String {
             }
             Piece::Text(text) => {
                 let starts = out.is_empty() || out.ends_with('\n');
+                let mut text = text.as_str();
+                // No block starts in a cell, but its edges are no text.
+                if let Some(rest) = text
+                    .strip_prefix([' ', '\t'])
+                    .filter(|_| starts && of == Of::Cell)
+                {
+                    tag::push_reference(out, if text.starts_with(' ') { ' ' } else { '\t' });
+                    text = rest;
+                }
+                let starts = starts && of != Of::Cell;
                 let last = at + 1 == runs.len();
                 escape(out, text, starts, is_break(runs.get(at + 1)), last);
                 // A heading's closing signs are no part of it.
-                if heading && at + 1 == runs.len() && text.ends_with('#') && out.ends_with('#') {
+                if of == Of::Heading && last && text.ends_with('#') && out.ends_with('#') {
                     out.pop();
                     if out.ends_with('\\') {
                         out.pop();
@@ -548,7 +625,10 @@ fn text_with(runs: &[Inline], heading: bool, signs: &Signs) -> String {
             }
             Piece::Atom { kind, .. } if kind == "hardBreak" => {
                 let last = at + 1 == runs.len();
-                out.push_str(if heading || last { "<br>" } else { "\\\n" });
+                out.push_str(match of {
+                    Of::Paragraph if !last => "\\\n",
+                    _ => "<br>",
+                });
             }
             Piece::Atom { kind, attrs } => out.push_str(&tag::written(kind, attrs, true)),
         }
