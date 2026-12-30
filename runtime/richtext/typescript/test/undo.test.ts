@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { setBlockType, splitBlock } from 'prosemirror-commands';
 import { redo, undo, undoDepth } from 'prosemirror-history';
 
-import { block, outline, p, people, plain, sync, type Person } from './lib.ts';
+import * as rich from '../dist/index.js';
+import { block, grid, outline, p, people, plain, sync, table, type Person } from './lib.ts';
 import { check } from './random.ts';
 
 test('undo takes back one own edits, and leaves the other person alone', () => {
@@ -92,4 +93,83 @@ test('drawing what others wrote is nothing to undo', () => {
   all[1]!.type('BOB');
   sync(all);
   expect(undoDepth(all[0]!.state)).toBe(0);
+});
+
+test('undo of text typed over leaves the words another person typed over it since', () => {
+  const all = people(['ann', 'bob'], [p('one two')]);
+  const [ann, bob] = all as [Person, Person];
+  ann.select(ann.at('two'), ann.at('two', true));
+  ann.type('ANN');
+  sync(all);
+  bob.select(bob.at('ANN'), bob.at('ANN', true));
+  bob.type('BOB');
+  sync(all);
+  ann.run(undo);
+  sync(all);
+  expect(plain(bob.state.doc)).toContain('BOB');
+  all.forEach(one => check(one, one.name));
+});
+
+/** Ann's edit, then Bob's of the same table, then Ann's undo and redo. */
+function between(edit: (ann: Person) => void, other: (bob: Person) => void): string[] {
+  const all = people(['ann', 'bob'], [p('top'), table(['a', 'b'], ['c', 'd'], ['e', 'f']), p('end')]);
+  const [ann, bob] = all as [Person, Person];
+  const shown = (): string => {
+    sync(all);
+    all.forEach(one => check(one, one.name));
+    return grid(bob.state.doc);
+  };
+  edit(ann);
+  sync(all);
+  other(bob);
+  const out = [shown()];
+  while (undoDepth(ann.state) > 0) ann.run(undo);
+  out.push(shown());
+  while (ann.run(redo));
+  out.push(shown());
+  return out;
+}
+
+const at = (text: string, ...commands: Parameters<Person['run']>[0][]) => (one: Person): void => {
+  one.select(one.at(text));
+  commands.forEach(command => one.run(command));
+};
+
+test('undo of words in a cell finds the cell among the rows and columns others made and took out', () => {
+  const type = (one: Person): void => one.type('ANN', one.at('d', true));
+  expect(between(type, at('a', rich.addRowBefore, rich.addColumnBefore))).toEqual(['||\n|a|b\n|c|dANN\n|e|f', '||\n|a|b\n|c|d\n|e|f', '||\n|a|b\n|c|dANN\n|e|f']);
+  expect(between(type, at('a', rich.deleteRow, rich.deleteColumn))).toEqual(['dANN\nf', 'd\nf', 'dANN\nf']);
+});
+
+test('undo of a row or a column moved or taken out keeps the rows and columns others made since', () => {
+  expect(between(at('e', rich.moveRowUp), at('a', rich.addColumnAfter, rich.addRowAfter))).toEqual(['a||b\n||\ne||f\nc||d', 'a||b\n||\nc||d\ne||f', 'a||b\n||\ne||f\nc||d']);
+  expect(between(at('c', rich.deleteRow), at('a', rich.addColumnAfter))).toEqual(['a||b\ne||f', 'a||b\nc||d\ne||f', 'a||b\ne||f']);
+  expect(between(at('b', rich.deleteColumn), at('c', rich.addRowAfter))).toEqual(['a\nc\n\ne', 'a|b\nc|d\n|\ne|f', 'a\nc\n\ne']);
+  // What another person wrote in the row meanwhile stayed, and stays beside it.
+  const all = people(['ann', 'bob'], [table(['a', 'b'], ['c', 'd'])]);
+  const [ann, bob] = all as [Person, Person];
+  at('c', rich.deleteRow)(ann);
+  bob.type('BOB', bob.at('d', true));
+  sync(all);
+  expect(grid(bob.state.doc)).toBe('a|b\n|BOB');
+  ann.run(undo);
+  sync(all);
+  all.forEach(one => check(one, one.name));
+  expect(grid(bob.state.doc)).toBe('a|b\n|BOB\nc|d');
+});
+
+test('undo of a row takes it out while it is empty, and not once another person wrote in it', () => {
+  expect(between(at('a', rich.addRowAfter), at('e', rich.addRowAfter))).toEqual(['a|b\n|\nc|d\ne|f\n|', 'a|b\nc|d\ne|f\n|', 'a|b\n|\nc|d\ne|f\n|']);
+  const all = people(['ann', 'bob'], [table(['a', 'b'])]);
+  const [ann, bob] = all as [Person, Person];
+  at('a', rich.addRowAfter)(ann);
+  sync(all);
+  bob.select(bob.at('b'));
+  bob.run(rich.goToNextCell);
+  bob.type('BOB');
+  sync(all);
+  ann.run(undo);
+  sync(all);
+  all.forEach(one => check(one, one.name));
+  expect(grid(ann.state.doc)).toBe('a|b\nBOB|');
 });

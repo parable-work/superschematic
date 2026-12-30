@@ -6,7 +6,7 @@
 // its text and no more. A document holds no titles of the rows it names, so
 // the caller says what each one shows, or that the reader may not see it.
 
-import { BlockRules, atomRules, isSafeUrl, markRules, record, takeAttrs, takeRequired, type BlockRule, type RichTextNode, type RichTextSpec } from './spec.js';
+import { BlockRules, MOST_COLUMNS, atomRules, equalShare, isSafeUrl, markRules, record, takeAttrs, takeRequired, type BlockRule, type RichTextNode, type RichTextSpec } from './spec.js';
 
 /** HTML that is safe to put in a page: what `html` makes. */
 export class SafeHtml {
@@ -152,6 +152,10 @@ class Renderer {
 
   private item(type: string, node: Record<string, unknown>, content: string): string {
     if (type === 'listItem') return `<li>${content}</li>`;
+    if (type === 'column') {
+      const width = this.width(node);
+      return `<div data-type="column"${width === undefined ? '' : ` style="--richtext-share:${width}"`}>${content}</div>`;
+    }
     const checked = record(node['attrs'])?.['checked'] === true;
     return `<li data-type="taskItem" data-checked="${checked}"><input type="checkbox" disabled${checked ? ' checked' : ''}><div>${content}</div></li>`;
   }
@@ -185,6 +189,17 @@ class Renderer {
         return `<ol${attrs['start'] === 1 ? '' : attribute('start', attrs['start'])}>${this.blocks(node, depth, 'listItem')}</ol>`;
       case 'taskList':
         return `<ul data-type="taskList">${this.blocks(node, depth, 'taskItem')}</ul>`;
+      case 'columns': {
+        const equal = equalShare(list(node['content']).map(child => this.width(record(child) ?? {})));
+        return `<div data-type="columns"${equal === undefined ? '' : ` style="--richtext-equal:${equal}"`}>${this.blocks(node, depth, 'column')}</div>`;
+      }
+      case 'table':
+        return this.table(node, attrs, depth);
+      case 'tableCell': {
+        // A cell with no table around it is a line of text.
+        const text = this.inline(node);
+        return text === '' ? '' : `<p>${text}</p>`;
+      }
       case 'horizontalRule':
         return '<hr>';
       case 'image': {
@@ -206,6 +221,49 @@ class Renderer {
   private attrs(rule: BlockRule, node: Record<string, unknown>): Record<string, unknown> {
     const given = record(node['attrs']) ?? {};
     return takeAttrs(rule.attrs, name => (Object.prototype.hasOwnProperty.call(given, name) ? given[name] : undefined));
+  }
+
+  /** The share of the width a column asks for. */
+  private width(node: Record<string, unknown>): unknown {
+    return node['type'] === 'column' ? this.attrs(this.rules.get('column')!, node)['width'] : undefined;
+  }
+
+  /** A table, its header row in a head of its own. A row a document has too short or too long is made to fit, and what is no part of a table goes after it. */
+  private table(node: Record<string, unknown>, attrs: Record<string, unknown>, depth: number): string {
+    const strays: unknown[] = [];
+    const parts = (from: Record<string, unknown>, ...types: string[]): Record<string, unknown>[] =>
+      list(from['content']).flatMap(value => {
+        const child = record(value);
+        if (child !== undefined && types.includes(child['type'] as string)) return [child];
+        strays.push(value);
+        return [];
+      });
+    const all = parts(node, 'tableColumn', 'tableRow');
+    const columns = all.filter(part => part['type'] === 'tableColumn').map(column => this.attrs(this.rules.get('tableColumn')!, column));
+    const rows = all.filter(part => part['type'] === 'tableRow').map(row => parts(row, 'tableCell').map(cell => this.inline(cell)));
+    const count = Math.min(MOST_COLUMNS, rows.reduce((most, row) => Math.max(most, row.length), columns.length));
+    let out = '';
+    if (count > 0 && rows.length > 0) {
+      const lines = rows.map((row, y) => {
+        const cells = Array.from({ length: count }, (_, x) => {
+          const text = x === count - 1 ? row.slice(x).filter((cell, i) => i === 0 || cell !== '').join('<br>') : (row[x] ?? '');
+          const scope = attrs['headerRow'] === true && y === 0 ? 'col' : attrs['headerColumn'] === true && x === 0 ? 'row' : undefined;
+          const align = attribute('style', columns[x]?.['align'] && `text-align:${columns[x]['align']}`);
+          return scope === undefined ? `<td${align}>${text}</td>` : `<th scope="${scope}"${align}>${text}</th>`;
+        });
+        return `<tr>${cells.join('')}</tr>`;
+      });
+      const cols = columns.slice(0, count).map(({ width }) => `<col${attribute('style', width && `width:${width}px`)}>`);
+      const head = attrs['headerRow'] === true ? 1 : 0;
+      out = [
+        '<table>',
+        columns.some(column => column['width'] !== undefined) ? `<colgroup>${cols.join('')}</colgroup>` : '',
+        head > 0 ? `<thead>${lines[0]}</thead>` : '',
+        lines.length > head ? `<tbody>${lines.slice(head).join('')}</tbody>` : '',
+        '</table>',
+      ].join('');
+    }
+    return out + this.blocks({ content: strays }, depth);
   }
 
   private toggle(node: Record<string, unknown>, open: boolean, depth: number): string {

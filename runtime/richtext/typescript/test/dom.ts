@@ -5,7 +5,7 @@ import { Window } from 'happy-dom';
 const window = new Window({ url: 'https://app.example/' });
 const target = globalThis as unknown as Record<string, unknown>;
 target['window'] = window;
-for (const name of ['document', 'navigator', 'Node', 'Element', 'HTMLElement', 'Text', 'Range', 'DOMParser', 'MutationObserver', 'Event', 'MouseEvent', 'ClipboardEvent', 'getComputedStyle', 'getSelection']) {
+for (const name of ['document', 'navigator', 'Node', 'Element', 'HTMLElement', 'Text', 'Range', 'DOMParser', 'MutationObserver', 'Event', 'MouseEvent', 'KeyboardEvent', 'ClipboardEvent', 'getComputedStyle', 'getSelection']) {
   const value = (window as unknown as Record<string, unknown>)[name];
   target[name] = typeof value === 'function' && !/^[A-Z]/.test(name) ? value.bind(window) : value;
 }

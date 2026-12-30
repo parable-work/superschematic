@@ -62,6 +62,25 @@ const compose = text => cdp.send('Input.imeSetComposition', { text, selectionSta
 const commit = text => cdp.send('Input.insertText', { text });
 
 const text = (value, ...marks) => ({ type: 'text', text: value, ...(marks.length ? { marks } : {}) });
+const table = (...rows) => ({
+  type: 'table',
+  attrs: { headerRow: true },
+  content: [
+    ...rows[0].map(() => ({ type: 'tableColumn' })),
+    ...rows.map(cells => ({ type: 'tableRow', content: cells.map(value => ({ type: 'tableCell', ...(value ? { content: [text(value)] } : {}) })) })),
+  ],
+});
+/** Drags the pointer from one cell to another. */
+async function drag(name, from, to) {
+  const middle = async value => {
+    const { x, y, width, height } = await tab.locator(`#${name} td`, { hasText: value }).first().boundingBox();
+    return [x + width / 2, y + height / 2];
+  };
+  await tab.mouse.move(...(await middle(from)));
+  await tab.mouse.down();
+  await tab.mouse.move(...(await middle(to)), { steps: 6 });
+  await tab.mouse.up();
+}
 const p = value => ({ type: 'paragraph', ...(value ? { content: [text(value)] } : {}) });
 
 async function settled(shows) {
@@ -69,6 +88,10 @@ async function settled(shows) {
   assert.deepEqual(await on('problems'), []);
   assert.deepEqual(errors.splice(0), []);
   if (shows !== undefined) assert.equal(await on('shows', 'ann'), shows);
+}
+async function cells(...rows) {
+  await settled();
+  assert.equal(await on('grid', 'ann'), rows.join('\n'));
 }
 
 const tests = {
@@ -249,6 +272,173 @@ const tests = {
       await compose('');
       await settled('doc(paragraph("絵") paragraph("語"))');
     }
+  },
+
+  async 'a table by keys'() {
+    for (const [name, other] of [
+      ['ann', 'bob'],
+      ['bob', 'ann'],
+    ]) {
+      await on('open', null);
+      await rest();
+      await on('focus', name);
+      await type('||| a');
+      await press('Tab');
+      await type('b');
+      await press('Enter');
+      await type('c');
+      await press('Shift+Tab');
+      await type('d');
+      await press('Shift+Enter');
+      await type('e');
+      await cells('a|b|', 'd/e|c|', '||');
+      // An arrow into the row above, from a cell of two lines.
+      await press('ArrowUp', 'ArrowUp', 'End');
+      await type('1');
+      await cells('a1|b|', 'd/e|c|', '||');
+      // From the last cell a row more, and from the last row a line after.
+      await press('ArrowDown', 'ArrowDown', 'ArrowDown', 'Tab', 'Tab', 'Tab');
+      await type('f');
+      await press('Enter');
+      await type('after');
+      await cells('a1|b|', 'd/e|c|', '||', 'f||');
+      assert.match(await on('shows', other), / paragraph\("after"\)\)$/);
+      await press('ArrowUp', 'Home');
+      await type('2');
+      await press('Backspace', 'Backspace', 'Backspace');
+      await cells('a1|b|', 'd/e|c|', '||', 'f||');
+      // Above the first row there is no line yet.
+      await on('put', name, 'a1', 'start');
+      await press('ArrowUp');
+      await type('top');
+      await settled();
+      assert.match(await on('shows', other), /^doc\(paragraph\("top"\) table/);
+      assert.equal(await on('sent', other), 0);
+    }
+  },
+
+  async 'two people in one table, a row and a column added at once'() {
+    await on('open', [p('top'), table(['a', 'b'], ['c', 'd']), p('end')]);
+    await rest();
+    await on('line', false);
+    await on('put', 'ann', 'c');
+    assert.equal(await on('run', 'ann', 'addRowAfter'), true);
+    await press('ArrowDown');
+    await type('ANN');
+    await on('put', 'bob', 'a');
+    assert.equal(await on('run', 'bob', 'addColumnAfter'), true);
+    await press('ArrowRight');
+    await type('BOB');
+    await on('line', true);
+    await cells('a|BOB|b', 'c||d', 'ANN||');
+    // Both in the cell that neither of them made, which is one cell.
+    await on('line', false);
+    await on('put', 'ann', 'ANN');
+    await press('Tab');
+    await type('x');
+    await on('put', 'bob', 'ANN');
+    await press('Tab');
+    await type('y');
+    await on('line', true);
+    await settled();
+    assert.match(await on('grid', 'bob'), /\nANN\|(x\/y|y\/x)\|$/);
+    await on('put', 'ann', 'c');
+    await type('1');
+    await on('run', 'bob', 'moveRowUp');
+    await on('put', 'bob', 'BOB');
+    await on('run', 'bob', 'moveColumnRight');
+    await type('2');
+    await settled();
+    assert.match(await on('grid', 'ann'), /^a\|b\|BOB2\nANN\|\|(x\/y|y\/x)\nc1\|d\|$/);
+  },
+
+  async 'cells selected with the pointer: emptied, typed over, copied and pasted'() {
+    for (const [name, other] of [
+      ['ann', 'bob'],
+      ['bob', 'ann'],
+    ]) {
+      const page = [p('top'), table(['a', 'b', 'c'], ['d', 'e', 'f'], ['g', 'h', 'i']), p('end')];
+      await on('open', page);
+      await rest();
+      await drag(name, 'b', 'f');
+      assert.equal(await tab.locator(`#${name} td.richtext-selected-cell`).count(), 4);
+      await rest(200);
+      assert.equal(await tab.locator(`#${other} td.richtext-selection`).count(), 4);
+      assert.equal(await on('clipboard', name, 'copy'), 'b\tc\ne\tf');
+      await press('Backspace');
+      await cells('a||', 'd||', 'g|h|i');
+      await type('x');
+      await cells('a|x|', 'd||', 'g|h|i');
+      await press(`${mod}+z`, `${mod}+z`);
+      await cells('a|b|c', 'd|e|f', 'g|h|i');
+      // Into the last cell: a row and a column more.
+      await on('put', name, 'i');
+      await on('clipboard', name, 'paste');
+      await cells('a|b|c|', 'd|e|f|', 'g|h|b|c', '||e|f');
+      // As a table of its own, and as text in a line.
+      await on('put', name, 'end');
+      await press('Enter');
+      await on('clipboard', name, 'paste');
+      await settled();
+      assert.match(await on('shows', other), /paragraph\("end"\) table\{"headerRow":(true|false),"headerColumn":false\}\(tableColumn\(\) tableColumn\(\) tableRow\(tableCell\("b"\) tableCell\("c"\)\)/);
+      // The keys go on from cells the pointer selected.
+      await on('open', page);
+      await rest();
+      await drag(name, 'a', 'b');
+      await press('Shift+ArrowDown');
+      assert.equal(await tab.locator(`#${name} td.richtext-selected-cell`).count(), 4);
+      await press('Shift+ArrowUp', 'Shift+ArrowLeft', 'ArrowRight');
+      await type('1');
+      await cells('a1|b|c', 'd|e|f', 'g|h|i');
+      // From the text above into a table is all of it.
+      await on('put', name, 'top', 'start');
+      await press('ArrowRight', 'Shift+ArrowDown', 'Delete');
+      await settled('doc(paragraph("t") paragraph("end"))');
+      assert.equal(await on('sent', other), 0);
+    }
+  },
+
+  async 'an input method in a cell, in one of two lines and over cells'() {
+    for (const [name, other] of [
+      ['ann', 'bob'],
+      ['bob', 'ann'],
+    ]) {
+      await on('open', [table(['a', 'b'], ['', 'd'], ['e', 'f'])]);
+      await rest();
+      await on('put', name, 'a');
+      await press('Enter');
+      await compose('k');
+      await on('remote', other, 'd', 'end', '1');
+      await compose('か');
+      await commit('漢');
+      await cells('a|b', '漢|d1', 'e|f');
+      await drag(name, '漢', 'f');
+      await compose('に');
+      await commit('日');
+      await cells('a|b', '日|', '|');
+    }
+  },
+
+  async 'blocks side by side'() {
+    await on('open', [p('a'), p()]);
+    await rest();
+    await on('put', 'bob', 'a');
+    await press('ArrowDown');
+    await rest();
+    assert.equal(await on('run', 'bob', 'insertColumns', 2), true);
+    await type('left');
+    await tab.locator('#bob [data-type="column"]').nth(1).click();
+    await type('right');
+    await press('Home', 'Backspace');
+    await settled('doc(paragraph("a") columns(column(paragraph("left")) column(paragraph("right"))))');
+    const [left, right] = await Promise.all([0, 1].map(n => tab.locator('#ann [data-type="column"]').nth(n).boundingBox()));
+    assert.equal(left.y, right.y);
+    assert.equal(left.width, right.width);
+    const size = tab.viewportSize();
+    await tab.setViewportSize({ width: 400, height: size.height });
+    const [above, below] = await Promise.all([0, 1].map(n => tab.locator('#ann [data-type="column"]').nth(n).boundingBox()));
+    assert.ok(below.y >= above.y + above.height);
+    await tab.setViewportSize(size);
   },
 
   async 'a paste with a style sheet, and a click on a task'() {

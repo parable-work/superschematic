@@ -13,14 +13,17 @@ import type { EditorView } from 'prosemirror-view';
 import { Cursor, type LoroDoc, type LoroEventBatch } from 'loro-crdt';
 
 import { phraseBetween, type Phrase } from './comments.js';
+import { CellSelection } from './cells.js';
 import { Cursors, type CursorPlace, type PresenceEvent, type RemoteCursor, type RichTextUser, type SendPresence } from './cursors.js';
 import { drawTransaction } from './draw.js';
+import { columnCount } from './grid.js';
 import { fromRaw, readText, toRaw } from './inline.js';
 import { clickPlugin, richTextKeys } from './keys.js';
 import { shortcutPlugin } from './shortcuts.js';
 import { pastePlugin } from './paste.js';
 import { richTextSchema } from './schema.js';
 import { BlockRules, EXPANDING_MARKS, type RichTextDocument, type RichTextSpec } from './spec.js';
+import { tablePlugin } from './table-plugin.js';
 import { BlockTree, type TreeBlock } from './tree.js';
 import { Writer } from './write.js';
 
@@ -115,6 +118,7 @@ export class RichTextBinding {
     return [
       this.syncPlugin(),
       this.cursors.plugin(tr => tr.getMeta(richTextKey) === DRAW),
+      tablePlugin(tr => tr.getMeta(richTextKey) === DRAW),
       pastePlugin(() => this.rules),
       clickPlugin(),
       ...(options.shortcuts === false ? [] : [shortcutPlugin()]),
@@ -160,11 +164,19 @@ export class RichTextBinding {
     return this.cursors.subscribe(listener);
   }
 
-  /** The selected phrase, as the annotate operation takes it, or undefined when no text is selected. */
+  /**
+   * The selected phrase, as the annotate operation takes it, or undefined
+   * when no text is selected. A phrase goes from one place to another, so
+   * cells selected in a table are one only within a row, or as whole rows.
+   */
   selectedPhrase(state: EditorState | undefined = this.view?.state): Phrase | undefined {
     if (state === undefined || state.selection instanceof NodeSelection) return undefined;
-    const { from, to } = state.selection;
-    return phraseBetween(state.doc, from, to, at => this.owner(at)?.id);
+    const { ranges } = state.selection;
+    if (state.selection instanceof CellSelection) {
+      const { table, top, bottom, left, right } = state.selection.area;
+      if (top !== bottom && right - left + 1 < columnCount(table)) return undefined;
+    }
+    return phraseBetween(state.doc, ranges[0]!.$from.pos, ranges.at(-1)!.$to.pos, at => this.owner(at)?.id);
   }
 
   private open(): [BlockTree, Writer] {
@@ -318,8 +330,9 @@ export class RichTextBinding {
     for (let depth = at.depth; depth > 0; depth--) {
       const block = this.tree.get(this.writer.idOf(at.node(depth)));
       if (block !== undefined) return block;
-      // A block's own text shows as the first paragraph in it.
-      if (at.index(depth - 1) !== 0) return undefined;
+      // A cell nobody has typed in is not in the tree yet. A block's own
+      // text shows as the first paragraph in it.
+      if (at.node(depth).type.name === 'tableCell' || at.index(depth - 1) !== 0) return undefined;
     }
     return undefined;
   }

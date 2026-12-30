@@ -1,6 +1,7 @@
 /* The least an editor of a RichText document needs (#1348): the other
-   people's cursors, a task's box, and what a closed toggle hides. The rest
-   of how a document looks is the project's. */
+   people's cursors, a task's box, what a closed toggle hides, a table's
+   lines, and blocks side by side. The rest of how a document looks is the
+   project's. */
 
 .richtext-cursor {
   position: relative;
@@ -72,6 +73,77 @@
 
 .ProseMirror div[data-type='toggle']:not([data-open='true']) > div > :not(:first-child) {
   display: none;
+}
+
+/* The space above holds the name over a cursor in the first row, which the
+   edge of what scrolls would cut off. */
+.ProseMirror div[data-type='table'] {
+  padding-block-start: 1rem;
+  margin-block-end: 1rem;
+  overflow-x: auto;
+}
+
+.ProseMirror div[data-type='table'] > table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+/* With a width for every column, the table is as wide as they are. */
+.ProseMirror div[data-type='table'] > table:not(:has(> col:not([data-width]))) {
+  width: auto;
+}
+
+.ProseMirror div[data-type='table'] > table:empty {
+  display: block;
+  width: 100%;
+  height: 2.5em;
+  border: 1px dashed color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.ProseMirror div[data-type='table'] td {
+  min-width: 1.5em;
+  padding: 0.4em 0.6em;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  vertical-align: top;
+}
+
+.ProseMirror div[data-type='table'] td.richtext-header {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-weight: 600;
+}
+
+.ProseMirror div[data-type='table'] td.richtext-selection {
+  background: color-mix(in srgb, var(--richtext-user) 25%, transparent);
+}
+
+.ProseMirror div[data-type='table'] td.richtext-selected-cell {
+  background: color-mix(in srgb, Highlight 45%, transparent);
+}
+
+/* Blocks side by side, each with its share of the width, and one under the
+   other on a narrow screen. So they are on a page that renderRichText
+   writes. The shares of columns around these are not theirs. */
+[data-type='columns'] {
+  --richtext-share: initial;
+  --richtext-equal: initial;
+  display: flex;
+  gap: 1.5rem;
+}
+
+[data-type='columns'] > [data-type='column'] {
+  flex: var(--richtext-share, var(--richtext-equal, 1)) 1 0;
+  min-width: 0;
+}
+
+@media (max-width: 40rem) {
+  [data-type='columns'] {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  [data-type='columns'] > [data-type='column'] {
+    flex: none;
+  }
 }
 
 .ProseMirror [data-comment] {

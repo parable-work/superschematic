@@ -44,8 +44,8 @@ export interface RichTextSpec {
 /** The part of JSON Schema a block's attributes are checked against. */
 export type JsonSchema = boolean | { readonly [keyword: string]: unknown };
 
-/** What a block holds: inline content, blocks, the items of a list, or nothing. */
-export type ContentKind = 'text' | 'blocks' | 'items' | 'none';
+/** What a block holds: inline content, blocks, the items of a list, a table's columns and rows, a row's cells, or nothing. */
+export type ContentKind = 'text' | 'blocks' | 'items' | 'table' | 'row' | 'none';
 
 /** The rule of one attribute: what it takes, and what stands in for a value it refuses. */
 export interface AttrRule {
@@ -60,11 +60,16 @@ export interface BlockRule {
   readonly attrs: Readonly<Record<string, AttrRule>>;
   /** The item a list holds. */
   readonly item?: string;
-  /** The block is an item, which stands only in its list. */
+  /** The block is an item, which stands only in its list. Outside it, it gives way to its blocks. */
   readonly isItem?: boolean;
+  /** The block is a part of a table, and shows nothing but its text anywhere else. */
+  readonly isPart?: boolean;
   /** The block is a project's own. */
   readonly custom?: CustomBlockSpec;
 }
+
+/** The attribute of the DOM that carries a block's id, so a block that is cut and pasted is the same block. */
+export const ID_ATTRIBUTE = 'data-block-id';
 
 /** The character that stands for an inline atom in a block's text. */
 export const ATOM = '\uFFFC';
@@ -75,6 +80,7 @@ export const UNSHOWN = /[\uFFFC\0]/g;
 const string = (max: number, min = 0) => (value: unknown): boolean =>
   typeof value === 'string' && !value.includes('\0') && value.length >= min && (value.length <= max || codePoints(value) <= max);
 const boolean = (value: unknown): boolean => typeof value === 'boolean';
+const oneOf = (...values: readonly string[]) => (value: unknown): boolean => typeof value === 'string' && values.includes(value);
 const integer = (min: number, max: number) => (value: unknown): boolean =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 
@@ -139,7 +145,18 @@ export const BLOCKS: Readonly<Record<string, BlockRule>> = {
     },
   },
   file: { content: 'none', attrs: { attachment: { accepts: string(255, 1) }, name: { accepts: string(255) } } },
+  // Blocks side by side. They read and write as a list and its items do.
+  columns: { content: 'items', item: 'column', attrs: NONE },
+  column: { content: 'blocks', isItem: true, attrs: { width: { accepts: integer(1, 100) } } },
+  // A table's columns come first, and each row has one cell for each of them.
+  table: { content: 'table', attrs: { headerRow: { accepts: boolean, default: false }, headerColumn: { accepts: boolean, default: false } } },
+  tableColumn: { content: 'none', isPart: true, attrs: { align: { accepts: oneOf('left', 'center', 'right') }, width: { accepts: integer(1, 10_000) } } },
+  tableRow: { content: 'row', isPart: true, attrs: NONE },
+  tableCell: { content: 'text', isPart: true, attrs: NONE },
 };
+
+/** How many columns a table may have. */
+export const MOST_COLUMNS = 64;
 
 /** The inline atoms, each one character of its block's text. */
 export const ATOMS: Readonly<Record<string, Readonly<Record<string, AttrRule>>>> = {
@@ -229,6 +246,12 @@ export function takeAttrs(rules: Readonly<Record<string, AttrRule>>, given: (nam
     else if (rule.default !== undefined) out[name] = rule.default;
   }
   return out;
+}
+
+/** For blocks side by side, the share of the width one has that names none, or undefined where all are alike. */
+export function equalShare(widths: readonly unknown[]): number | undefined {
+  const given = widths.filter(width => typeof width === 'number').length;
+  return given === 0 || given === widths.length ? undefined : Math.round(10_000 / widths.length) / 100;
 }
 
 /** An atom's or a mark's attributes, or undefined when one it requires is missing or refused. */

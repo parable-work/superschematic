@@ -95,9 +95,55 @@ test('the rows a document names, each once', () => {
   expect(referencedRows(null)).toEqual([]);
 });
 
+const grid = (attrs: unknown, columns: unknown[], ...rows: unknown[][]): unknown => ({
+  type: 'table',
+  attrs,
+  content: [...columns.map(given => ({ type: 'tableColumn', attrs: given })), ...rows.map(cells => ({ type: 'tableRow', content: cells.map(cell => ({ type: 'tableCell', content: cell === '' ? [] : [text(cell)] })) }))],
+});
+
+test('a table', () => {
+  expect(renderRichText(doc(grid({ headerRow: true }, [{ width: 120 }, { align: 'right' }], ['a', '<b>'], ['c', ''])))).toBe(
+    '<table><colgroup><col style="width:120px"><col></colgroup><thead><tr><th scope="col">a</th><th scope="col" style="text-align:right">&#60;b&#62;</th></tr></thead>' +
+      '<tbody><tr><td>c</td><td style="text-align:right"></td></tr></tbody></table>',
+  );
+  expect(renderRichText(doc(grid({ headerRow: true, headerColumn: true }, [{}, {}], ['a', 'b'], ['c', 'd'])))).toBe(
+    '<table><thead><tr><th scope="col">a</th><th scope="col">b</th></tr></thead><tbody><tr><th scope="row">c</th><td>d</td></tr></tbody></table>',
+  );
+  expect(renderRichText(doc(grid({ headerRow: true }, [{}], ['a'])))).toBe('<table><thead><tr><th scope="col">a</th></tr></thead></table>');
+  expect(renderRichText(doc(grid({}, [{}], ['a'])))).toBe('<table><tbody><tr><td>a</td></tr></tbody></table>');
+  expect(renderRichText(doc({ type: 'table' }))).toBe('');
+  const cell = { type: 'tableCell', content: [text('a', 'bold'), { type: 'hardBreak' }, mention('k1')] };
+  expect(renderRichText(doc({ type: 'table', content: [{ type: 'tableColumn' }, { type: 'tableRow', content: [cell] }] }), { row })).toBe(
+    '<table><tbody><tr><td><strong>a</strong><br><a data-type="mention" href="/pages/k1">&#60;Page k1&#62;</a></td></tr></tbody></table>',
+  );
+});
+
+test('a table no validator takes is still a full grid, and loses no word', () => {
+  expect(renderRichText(doc(grid({}, [{ align: 'top', width: -1 }], ['a'], ['b', 'c'], [])))).toBe(
+    '<table><tbody><tr><td>a</td><td></td></tr><tr><td>b</td><td>c</td></tr><tr><td></td><td></td></tr></tbody></table>',
+  );
+  const odd = { type: 'table', content: [p(text('x')), { type: 'tableRow', content: [p(text('y')), { type: 'tableCell', content: [text('a')] }] }, null, 'z'] };
+  expect(renderRichText(doc(odd))).toBe('<table><tbody><tr><td>a</td></tr></tbody></table><p>x</p><p>y</p>');
+  expect(renderRichText(doc({ type: 'tableRow', content: [{ type: 'tableCell', content: [text('a')] }, { type: 'tableCell' }] }, { type: 'tableColumn' }))).toBe('<p>a</p>');
+  // One long row does not make every other as long.
+  const wide = renderRichText(doc(grid({}, [], Array.from({ length: 1000 }, (_, i) => `n${i};`), ...Array.from({ length: 1000 }, () => ['b']))));
+  expect(wide.match(/<td>/g)).toHaveLength(64 * 1001);
+  expect(wide).toContain('n998;<br>n999;');
+});
+
+test('blocks side by side', () => {
+  const side = (...widths: unknown[]): unknown => ({ type: 'columns', content: widths.map((width, i) => ({ type: 'column', attrs: { width }, content: [p(text(String(i)))] })) });
+  expect(renderRichText(doc(side(undefined, undefined)))).toBe('<div data-type="columns"><div data-type="column"><p>0</p></div><div data-type="column"><p>1</p></div></div>');
+  expect(renderRichText(doc(side(40, undefined)))).toBe(
+    '<div data-type="columns" style="--richtext-equal:50"><div data-type="column" style="--richtext-share:40"><p>0</p></div><div data-type="column"><p>1</p></div></div>',
+  );
+  expect(renderRichText(doc(side('1;x:url(//a)', 101)))).not.toContain('style');
+  expect(renderRichText(doc({ type: 'column', content: [p(text('a'))] }, { type: 'columns', content: [p(text('b'))] }))).toBe('<p>a</p><div data-type="columns"><div data-type="column"><p>b</p></div></div>');
+});
+
 const window = new Window();
-const ELEMENTS = /^(P|H[1-6]|PRE|CODE|BLOCKQUOTE|DIV|DETAILS|SUMMARY|UL|OL|LI|INPUT|HR|IMG|A|SPAN|BR|STRONG|EM|U|S)$/;
-const ATTRIBUTES = /^(class|data-type|data-icon|data-checked|data-block|data-unavailable|data-comment|start|type|disabled|checked|open|src|alt|title|href|rel)$/;
+const ELEMENTS = /^(TABLE|COLGROUP|COL|THEAD|TBODY|TR|TH|TD|P|H[1-6]|PRE|CODE|BLOCKQUOTE|DIV|DETAILS|SUMMARY|UL|OL|LI|INPUT|HR|IMG|A|SPAN|BR|STRONG|EM|U|S)$/;
+const ATTRIBUTES = /^(style|scope|class|data-type|data-icon|data-checked|data-block|data-unavailable|data-comment|start|type|disabled|checked|open|src|alt|title|href|rel)$/;
 
 /** Parses what the renderer gave, and refuses anything in it that is not the renderer's own. */
 function safe(shown: string): void {
@@ -107,6 +153,7 @@ function safe(shown: string): void {
     expect(element.tagName).toMatch(ELEMENTS);
     for (const { name, value } of element.attributes) {
       expect(name).toMatch(ATTRIBUTES);
+      if (name === 'style') expect(value).toMatch(/^(text-align:(left|center|right)|width:\d+px|--richtext-(share|equal):[\d.]+)$/);
       if (name === 'href' || name === 'src') expect(value).toMatch(/^(https?:|mailto:|#|\/(?![/\\]))/i);
     }
   }
@@ -146,10 +193,10 @@ test('what is no document, or a broken one, renders and never throws', () => {
 });
 
 test('random documents of odd parts give safe HTML', () => {
-  const types = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'callout', 'toggle', 'bulletList', 'orderedList', 'taskList', 'listItem', 'taskItem', 'horizontalRule', 'image', 'file', 'hardBreak', 'mention', 'text', 'doc', 'InvoiceCard', 'Columns', 'script', '__proto__', 5, null];
+  const types = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'callout', 'toggle', 'bulletList', 'orderedList', 'taskList', 'listItem', 'taskItem', 'columns', 'column', 'table', 'table', 'tableColumn', 'tableRow', 'tableRow', 'tableCell', 'tableCell', 'horizontalRule', 'image', 'file', 'hardBreak', 'mention', 'text', 'doc', 'InvoiceCard', 'Columns', 'script', '__proto__', 5, null];
   const marks = ['bold', 'code', 'link', 'rowLink', 'comment', 'script', 'toString', 7];
-  const values = [...URLS, '<script>x()</script>', '\u0000', '\'"`<>&', true, false, 1, 3, 1e9, -1, 'ok', '/ok'];
-  const names = ['level', 'language', 'icon', 'open', 'start', 'checked', 'src', 'attachment', 'alt', 'title', 'name', 'href', 'table', 'key', 'thread', 'invoice', 'onclick', 'style'];
+  const values = [...URLS, 'right', 'center', 40, '<script>x()</script>', '\u0000', '\'"`<>&', true, false, 1, 3, 1e9, -1, 'ok', '/ok'];
+  const names = ['level', 'language', 'icon', 'open', 'start', 'checked', 'src', 'attachment', 'alt', 'title', 'name', 'href', 'table', 'key', 'thread', 'invoice', 'onclick', 'style', 'width', 'align', 'headerRow', 'headerColumn'];
   for (let seed = 1; seed <= 400; seed++) {
     const rnd = random(seed * 31);
     const pick = <T>(from: readonly T[]): T => from[rnd(from.length)]!;
