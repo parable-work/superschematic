@@ -17,9 +17,11 @@ import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, NamedTuple, Optional
 
-#: The deepest a block may be, and the most nodes a document may have.
+#: The deepest a block may be, the most nodes a document may have, and the
+#: most columns a table.
 MAX_DEPTH = 32
 MAX_NODES = 20000
+MAX_COLUMNS = 64
 
 # What every language reads exactly as a number.
 _MAX_SAFE_INTEGER = 2**53 - 1
@@ -138,6 +140,10 @@ def _integer(least: int, most: int) -> _Check:
     return check
 
 
+def _one_of(*texts: str) -> _Check:
+    return lambda value: None if isinstance(value, str) and value in texts else "bad_attr"
+
+
 def _boolean(value: Any) -> str | None:
     return None if isinstance(value, bool) else "bad_attr"
 
@@ -206,7 +212,18 @@ _BLOCKS: dict[str, _Node] = {
     "file": _Node(
         "none", {"attachment": _Attr(_text(1, 255), True), "name": _Attr(_text(0, 255))}
     ),
+    "columns": _Node("column", {}),
+    "column": _Node("blocks", {"width": _Attr(_integer(1, 100))}),
+    "table": _Node("table", {"headerRow": _Attr(_boolean), "headerColumn": _Attr(_boolean)}),
+    "tableColumn": _Node(
+        "none",
+        {"align": _Attr(_one_of("left", "center", "right")), "width": _Attr(_integer(1, 10000))},
+    ),
+    "tableRow": _Node("tableCell", {}),
+    "tableCell": _Node("inline", {}),
 }
+# The blocks that stand only in a parent of their own.
+_PARTS = ("listItem", "taskItem", "column", "tableColumn", "tableRow", "tableCell")
 _INLINES: dict[str, _Node] = {
     "text": _Node("none", {}),
     "hardBreak": _Node("none", {}),
@@ -294,6 +311,15 @@ def _kind(node: Any) -> str | None:
     return kind if isinstance(kind, str) else None
 
 
+class _Table:
+    """A table as its children are read: its columns, none for one refused
+    itself, and whether a row of it was read."""
+
+    def __init__(self, columns: Optional[int]) -> None:
+        self.columns = columns
+        self.rows = False
+
+
 class _Checker:
     def __init__(self, custom: Mapping[str, _Node]) -> None:
         self.problems: list[RichTextProblem] = []
@@ -368,7 +394,19 @@ class _Checker:
             self.members(mark, at, ("type", "attrs"))
             self.attrs(attrs, f"{at}/attrs", rules, False, kind)
 
-    def content(self, content: Any, path: str, place: str, depth: int) -> None:
+    def table(self, content: Any, path: str) -> _Table:
+        """A table is empty, or has columns, no more than it may, and rows (#1348)."""
+        kinds = [_kind(child) for child in _list(content)]
+        columns = kinds.count("tableColumn")
+        if kinds and (not 0 < columns <= MAX_COLUMNS or "tableRow" not in kinds):
+            self.report(path, "bad_table")
+            return _Table(None)
+        return _Table(columns)
+
+    def content(
+        self, content: Any, path: str, place: str, depth: int, table: Optional[_Table] = None
+    ) -> None:
+        """The children of a node, table its shape when it is a table."""
         if content is None:
             return
         if not isinstance(content, list):
@@ -377,9 +415,9 @@ class _Checker:
         for i, node in enumerate(content):
             if self.nodes > MAX_NODES:
                 return
-            self.node(node, f"{path}/{i}", place, depth)
+            self.node(node, f"{path}/{i}", place, depth, table)
 
-    def node(self, node: Any, path: str, place: str, depth: int) -> None:
+    def node(self, node: Any, path: str, place: str, depth: int, table: Optional[_Table]) -> None:
         self.nodes += 1
         if self.nodes > MAX_NODES:
             self.report(path, "too_large")
@@ -396,11 +434,12 @@ class _Checker:
         if block and depth > MAX_DEPTH:
             self.report(path, "too_deep")
             return
-        item = kind in ("listItem", "taskItem")
+        after_row = table is not None and table.rows
         allowed = {
-            "blocks": block and not item,
+            "blocks": block and kind not in _PARTS,
             "inline": not block,
             "code": kind == "text",
+            "table": kind == "tableRow" or (kind == "tableColumn" and not after_row),
             "none": False,
         }.get(place, kind == place)
         if not allowed:
@@ -409,6 +448,11 @@ class _Checker:
         # nesting that no rule about depth counts goes no deeper than one.
         if place == "none":
             return
+        if table is not None and kind == "tableRow":
+            table.rows = True
+            if table.columns not in (None, len(_list(node.get("content")))):
+                self.report(path, "bad_table")
+        shape = self.table(node.get("content"), path) if kind == "table" else None
         if kind == "text":
             self.members(node, path, (*_MEMBERS, "text"))
             text = node.get("text")
@@ -421,9 +465,8 @@ class _Checker:
         self.attrs(node.get("attrs"), f"{path}/attrs", rule.attrs, block, kind)
         marks = "none" if block else "code" if place == "code" else "inline"
         self.marks(node.get("marks"), f"{path}/marks", marks)
-        self.content(
-            node.get("content"), f"{path}/content", rule.content, depth + 1 if block else depth
-        )
+        depth = depth + 1 if block else depth
+        self.content(node.get("content"), f"{path}/content", rule.content, depth, shape)
 
 
 def check_rich_text(value: Any, spec: Optional[Mapping[str, Any]] = None) -> list[RichTextProblem]:
@@ -482,14 +525,14 @@ def _attrs(node: Mapping[str, Any]) -> Mapping[str, Any]:
 def rich_text_plain_text(value: Any) -> str:
     """A document's plain text.
 
-    The text of each text block, an image's alt and a file's name, a line
-    each, empty ones left out.
+    The text of each text block and of each cell of a table, an image's alt
+    and a file's name, a line each, empty ones left out.
     """
     lines = []
     for node in _walk(value):
         kind = node.get("type")
         line: Any = None
-        if kind in ("paragraph", "heading", "codeBlock"):
+        if kind in ("paragraph", "heading", "codeBlock", "tableCell"):
             line = "".join(
                 "\n" if _kind(child) == "hardBreak" else str(child.get("text") or "")
                 for child in _list(node.get("content"))

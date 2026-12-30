@@ -9,7 +9,15 @@
 //! Reading takes any tree and writes nothing: a block found where it does not
 //! belong is wrapped or lifted, never dropped. The browser's package reads by
 //! the same rules, which `runtime/engine/testdata/richtext/tree.json` records
-//! for both. Writing is the smallest edit that makes the tree read as a
+//! for both.
+//!
+//! A table's columns and rows are nodes under it, and its cells nodes under
+//! their rows, each naming its column. So two people may add rows and columns,
+//! move them and type at once: a cell nobody has made yet shows empty, two
+//! made for one place show as one, and a row or a column deleted while
+//! somebody typed in it stays.
+//!
+//! Writing is the smallest edit that makes the tree read as a
 //! document: it compares with what is shown, so what a reader leaves out (an
 //! attribute of a later version) is left as it is.
 
@@ -24,11 +32,13 @@ use serde_json::{Map, Value};
 use crate::check::shown_attrs;
 use crate::diff;
 use crate::model::{self, Block, Body, Doc, Inline, MarkKey, Marks, Piece};
-use crate::vocab::{self, Holds, Spec, ATOM};
+use crate::vocab::{self, Holds, Spec, ATOM, MAX_COLUMNS};
 
 const TYPE: &str = "type";
 const TEXT: &str = "text";
 const GONE: &str = "gone";
+/// The id of a cell's column, which no reader shows.
+const COLUMN: &str = "column";
 const ATTR: &str = "a:";
 const ATOM_MARK: &str = "atom";
 
@@ -131,8 +141,25 @@ struct Node {
     gone: bool,
     attrs: Map<String, Value>,
     text: Vec<Run>,
+    column: Option<String>,
     parent: Option<TreeID>,
     children: Vec<TreeID>,
+}
+
+/// A table as it is shown: the columns and the rows that stay, and in each
+/// row the cells that name one of those columns, by the column's place and
+/// then in tree order.
+struct Grid {
+    columns: Vec<TreeID>,
+    places: HashMap<String, usize>,
+    rows: Vec<(TreeID, Vec<(usize, TreeID)>)>,
+}
+
+// by_place is a row's cells, those at one place together.
+fn by_place(row: &[(usize, TreeID)]) -> Vec<(usize, Vec<TreeID>)> {
+    row.chunk_by(|a, b| a.0 == b.0)
+        .map(|same| (same[0].0, same.iter().map(|(_, cell)| *cell).collect()))
+        .collect()
 }
 
 /// One character of a block's text as it is shown.
@@ -238,6 +265,14 @@ fn shown_runs(text: &[Run], holds: Holds) -> Vec<Inline> {
     out
 }
 
+// says is whether a text shows anything, without making what it shows.
+fn says(text: &[Run]) -> bool {
+    text.iter().any(|run| {
+        run.text.chars().any(vocab::shows)
+            || run.text.contains(ATOM) && run.atom_shown(Holds::Inline).is_some()
+    })
+}
+
 /// A field's tree, read once.
 struct Tree {
     nodes: HashMap<TreeID, Node>,
@@ -293,6 +328,9 @@ impl Tree {
     // show adds what a node shows where it stands: one block, or several, or
     // none.
     fn show(&self, id: TreeID, spec: &Spec, depth: usize, out: &mut Vec<Block>) {
+        if self.is_table(id) && depth + 2 <= DEEPEST {
+            return self.table(id, spec, depth, out);
+        }
         if depth <= DEEPEST {
             let mut inside = Vec::new();
             for child in self.children(id) {
@@ -307,10 +345,214 @@ impl Tree {
         }
     }
 
+    fn is_table(&self, id: TreeID) -> bool {
+        let node = self.nodes.get(&id);
+        node.is_some_and(|node| node.kind == "table" && !node.gone)
+    }
+
+    // grid is what of a table is shown. A row or a column that left stays
+    // while a cell of it holds text, which somebody typed meanwhile; whether
+    // a cell itself left says nothing.
+    fn grid(&self, table: TreeID) -> Grid {
+        let parts = |kind: &'static str| {
+            let children = self.children(table).iter().copied();
+            children.filter_map(move |id| {
+                Some((id, self.nodes.get(&id)?)).filter(|(_, node)| node.kind == kind)
+            })
+        };
+        let all: Vec<(TreeID, &Node)> = parts("tableColumn").collect();
+        let names = all.iter().enumerate();
+        let names: HashMap<String, usize> =
+            names.map(|(at, (id, _))| (id.to_string(), at)).collect();
+        let mut holds_text = vec![false; all.len()];
+        let mut rows = Vec::new();
+        for (id, row) in parts("tableRow") {
+            let mut stays = !row.gone;
+            let mut cells = Vec::new();
+            for cell in &row.children {
+                let Some(node) = self.nodes.get(cell).filter(|node| node.kind == "tableCell")
+                else {
+                    continue;
+                };
+                let says = says(&node.text);
+                stays |= says;
+                if let Some(at) = node.column.as_ref().and_then(|name| names.get(name)) {
+                    holds_text[*at] |= says;
+                    cells.push((*at, *cell));
+                }
+            }
+            if stays {
+                rows.push((id, cells));
+            }
+        }
+        let mut columns = Vec::new();
+        let mut places = HashMap::new();
+        let mut place = vec![None; all.len()];
+        for (at, (id, column)) in all.iter().enumerate() {
+            if (!column.gone || holds_text[at]) && columns.len() < MAX_COLUMNS {
+                place[at] = Some(columns.len());
+                places.insert(id.to_string(), columns.len());
+                columns.push(*id);
+            }
+        }
+        for (_, cells) in &mut rows {
+            *cells = cells
+                .iter()
+                .filter_map(|(at, cell)| Some((place[*at]?, *cell)))
+                .collect();
+            cells.sort_by_key(|(at, _)| *at);
+        }
+        Grid {
+            columns,
+            places,
+            rows,
+        }
+    }
+
+    // first is the cell that several at one place show as: the first that is
+    // not gone, or the first.
+    fn first(&self, cells: &[TreeID]) -> Option<TreeID> {
+        let stays = |cell: &&TreeID| self.nodes.get(*cell).is_some_and(|node| !node.gone);
+        cells.iter().find(stays).or(cells.first()).copied()
+    }
+
+    // said is what several cells at one place say: each that says anything, a
+    // line each. Two people who type in a cell nobody has made yet make one
+    // each.
+    fn said(&self, cells: impl IntoIterator<Item = TreeID>) -> Vec<Inline> {
+        let mut out = Vec::new();
+        for cell in cells {
+            let runs = self.words(cell);
+            if !runs.is_empty() && !out.is_empty() {
+                out.push(model::line_break());
+            }
+            out.extend(runs);
+        }
+        out
+    }
+
+    // words is a node's own text as a paragraph or a cell shows it.
+    fn words(&self, id: TreeID) -> Vec<Inline> {
+        let node = self.nodes.get(&id);
+        node.map_or(Vec::new(), |node| shown_runs(&node.text, Holds::Inline))
+    }
+
+    // table adds a table and, after it, what stands in it and has no place in
+    // one.
+    fn table(&self, id: TreeID, spec: &Spec, depth: usize, out: &mut Vec<Block>) {
+        let grid = self.grid(id);
+        let shown = |id: TreeID, kind: &str, body: Body| {
+            let attrs = self
+                .nodes
+                .get(&id)
+                .map(|node| shown_attrs(kind, &node.attrs, spec));
+            Block {
+                id: Some(id.to_string()),
+                kind: kind.to_owned(),
+                attrs: attrs.unwrap_or_default(),
+                body,
+            }
+        };
+        let mut parts = Vec::new();
+        if !grid.columns.is_empty() && !grid.rows.is_empty() {
+            let columns = grid.columns.iter();
+            parts.extend(columns.map(|column| shown(*column, "tableColumn", Body::Nothing)));
+            for (row, cells) in &grid.rows {
+                // A cell nobody has made is empty, and has no id.
+                let empty = || Block::new("tableCell", Body::Text(Vec::new()));
+                let mut line: Vec<Block> = grid.columns.iter().map(|_| empty()).collect();
+                for (at, cells) in by_place(cells) {
+                    line[at].id = self.first(&cells).map(|cell| cell.to_string());
+                    line[at].body = Body::Text(self.said(cells));
+                }
+                parts.push(shown(*row, "tableRow", Body::Blocks(line)));
+            }
+        }
+        out.push(shown(id, "table", Body::Blocks(parts)));
+        let loose = |id: TreeID| {
+            let runs = self.words(id);
+            (!runs.is_empty()).then(|| Block::paragraph(runs))
+        };
+        out.extend(loose(id));
+        for child in self.children(id) {
+            let kind = self.nodes.get(child).map_or("", |node| node.kind.as_str());
+            if !matches!(kind, "tableColumn" | "tableRow") {
+                self.show(*child, spec, depth + 1, out);
+                continue;
+            }
+            out.extend(loose(*child));
+            for inner in self.children(*child) {
+                let node = self.nodes.get(inner);
+                let column = node.and_then(|node| node.column.as_ref());
+                let placed = kind == "tableRow"
+                    && node.is_some_and(|node| node.kind == "tableCell")
+                    && column.is_some_and(|column| grid.places.contains_key(column));
+                if !placed {
+                    self.show(*inner, spec, depth + 2, out);
+                    continue;
+                }
+                for under in self.children(*inner) {
+                    self.show(*under, spec, depth + 3, out);
+                }
+            }
+        }
+    }
+
+    // spills says whether a table shows text of its own after itself, or of
+    // its rows and columns, which have none to show.
+    fn spills(&self, table: TreeID) -> bool {
+        let parts = self.children(table).iter().filter(|id| {
+            let node = self.nodes.get(id);
+            node.is_some_and(|node| matches!(node.kind.as_str(), "tableColumn" | "tableRow"))
+        });
+        let mut nodes = parts.chain([&table]).filter_map(|id| self.nodes.get(id));
+        nodes.any(|node| says(&node.text))
+    }
+
+    // shown_in_tables is the rows, the columns and the cells the tables show.
+    fn shown_in_tables(&self) -> HashSet<TreeID> {
+        let mut shown = HashSet::new();
+        for id in self.nodes.keys().filter(|id| self.is_table(**id)) {
+            let grid = self.grid(*id);
+            shown.extend(grid.columns);
+            for (row, cells) in grid.rows {
+                shown.insert(row);
+                let places = by_place(&cells).into_iter();
+                shown.extend(places.filter_map(|(_, cells)| self.first(&cells)));
+            }
+        }
+        shown
+    }
+
+    // has_left says whether a node left before a time, or is a part of a
+    // table that was in one that had.
+    fn has_left(&self, id: TreeID, long: &HashSet<TreeID>) -> bool {
+        let gone =
+            |id: TreeID| long.contains(&id) && self.nodes.get(&id).is_some_and(|node| node.gone);
+        let up = |id: TreeID| self.nodes.get(&id).and_then(|node| node.parent);
+        if gone(id) {
+            return true;
+        }
+        let Some(node) = self.nodes.get(&id) else {
+            return false;
+        };
+        let over = up(id);
+        match node.kind.as_str() {
+            "tableColumn" | "tableRow" => over.is_some_and(gone),
+            "tableCell" => {
+                // A column that is no node any more was deleted before.
+                let column = node.column.as_deref().and_then(tree_id);
+                let no_column = |id: TreeID| gone(id) || !self.nodes.contains_key(&id);
+                over.is_some_and(gone)
+                    || over.and_then(up).is_some_and(gone)
+                    || column.is_some_and(no_column)
+            }
+            _ => false,
+        }
+    }
+
     // above is each node's nearest block over it that a document wants.
-    fn above(&self, want: &Doc) -> HashMap<TreeID, TreeID> {
-        let mut wanted = HashSet::new();
-        want.walk(&mut |block| wanted.extend(block.id.as_deref().and_then(tree_id)));
+    fn above(&self, wanted: &HashSet<TreeID>) -> HashMap<TreeID, TreeID> {
         let mut above = HashMap::new();
         let mut open: Vec<(TreeID, Option<TreeID>)> =
             self.roots.iter().map(|root| (*root, None)).collect();
@@ -338,7 +580,9 @@ impl Tree {
             block
         };
         let empty = |block: &Block| block.runs().is_empty();
-        if node.gone {
+        // A table nested too deep shows as one that left does, and so do a
+        // part of a table outside one: by what is written in it alone.
+        if node.gone || node.kind == "table" || vocab::is_part(&node.kind) {
             out.extend(Some(paragraph(true)).filter(|block| !empty(block)));
             return out.extend(inside);
         }
@@ -358,7 +602,8 @@ impl Tree {
                 out.push(block);
                 out.extend(inside);
             }
-            Holds::Nothing => {
+            // A table and its parts are shown before this.
+            Holds::Nothing | Holds::Table | Holds::Cells => {
                 out.push(block);
                 out.extend(Some(paragraph(false)).filter(|block| !empty(block)));
                 out.extend(inside);
@@ -420,6 +665,9 @@ impl Node {
                 node.kind = kind.as_str().to_owned();
             }
             (GONE, ValueOrContainer::Value(LoroValue::Bool(gone))) => node.gone = gone,
+            (COLUMN, ValueOrContainer::Value(LoroValue::String(column))) => {
+                node.column = Some(column.as_str().to_owned());
+            }
             (key, ValueOrContainer::Value(value)) => {
                 if let (Some(name), false) = (key.strip_prefix(ATTR), value.is_null()) {
                     node.attrs.insert(name.to_owned(), from_loro(&value));
@@ -458,27 +706,22 @@ pub fn write(tree: &LoroTree, want: &Doc, spec: &Spec) -> LoroResult<()> {
             shown.insert(id, block);
         }
     });
+    let mut wanted = HashSet::new();
+    want.walk(&mut |block| wanted.extend(block.id.as_deref().and_then(tree_id)));
     let mut writer = Writer {
         tree,
         spec,
-        above: held.above(want),
+        above: held.above(&wanted),
+        cells: BTreeMap::new(),
         held,
         shown,
+        wanted,
         seen: HashSet::new(),
+        whole: HashSet::new(),
     };
+    writer.find_cells();
     writer.list(None, Some(&have.blocks), &want.blocks)?;
-    // What the document no longer has: emptied and marked, in its place.
-    let mut left: Vec<TreeID> = writer.shown.keys().copied().collect();
-    left.retain(|id| !writer.seen.contains(id));
-    left.sort();
-    for id in left {
-        let data = tree.get_meta(id)?;
-        if !writer.held.nodes.get(&id).is_some_and(|node| node.gone) {
-            data.insert(GONE, true)?;
-        }
-        writer.empty(id)?;
-    }
-    Ok(())
+    writer.leave_out()
 }
 
 fn tree_id(text: &str) -> Option<TreeID> {
@@ -492,8 +735,15 @@ struct Writer<'w> {
     held: Tree,
     /// Each block as it was shown before the write.
     shown: HashMap<TreeID, &'w Block>,
-    /// The blocks the document has.
+    /// The blocks the document names, from the start.
+    wanted: HashSet<TreeID>,
+    /// The blocks the document has, as they are written.
     seen: HashSet<TreeID>,
+    /// The cells that stood at each place that was shown, by the place's row
+    /// and column.
+    cells: BTreeMap<(TreeID, TreeID), Vec<TreeID>>,
+    /// The cells whose place still shows what it did, by its others too.
+    whole: HashSet<TreeID>,
     /// Of each node under a block the document wants, the nearest such block
     /// before the write. Between the two are only nodes that have left or
     /// that no reader knows, which no write moves.
@@ -501,6 +751,72 @@ struct Writer<'w> {
 }
 
 impl Writer<'_> {
+    fn find_cells(&mut self) {
+        for (id, block) in &self.shown {
+            if block.kind != "table" {
+                continue;
+            }
+            let grid = self.held.grid(*id);
+            for (row, cells) in &grid.rows {
+                let places = by_place(cells).into_iter();
+                self.cells
+                    .extend(places.map(|(at, cells)| ((*row, grid.columns[at]), cells)));
+            }
+        }
+    }
+
+    // leave_out empties and marks what the document no longer has, in its
+    // place.
+    fn leave_out(&mut self) -> LoroResult<()> {
+        let mut left: Vec<TreeID> = self.shown.keys().copied().collect();
+        left.retain(|id| !self.seen.contains(id));
+        left.sort();
+        for id in left {
+            self.leave_one(id)?;
+            if self
+                .shown
+                .get(&id)
+                .is_some_and(|block| block.kind == "table")
+            {
+                self.empty_parts(id)?;
+            }
+        }
+        // A cell that left, moved or says something else now takes every cell
+        // at its place along: a text nobody sees would show again, or keep
+        // the row alive.
+        for cells in self.cells.values() {
+            let first = self.held.first(cells);
+            if first.is_some_and(|first| self.whole.contains(&first)) {
+                continue;
+            }
+            for cell in cells {
+                if Some(*cell) != first && !self.seen.contains(cell) {
+                    self.leave_one(*cell)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn leave_one(&self, id: TreeID) -> LoroResult<()> {
+        if !self.held.nodes.get(&id).is_some_and(|node| node.gone) {
+            self.tree.get_meta(id)?.insert(GONE, true)?;
+        }
+        self.empty(id)
+    }
+
+    // empty_parts clears what is written in a table's columns and rows
+    // themselves, which show it after the table.
+    fn empty_parts(&self, table: TreeID) -> LoroResult<()> {
+        for id in self.held.children(table) {
+            let node = self.held.nodes.get(id);
+            if node.is_some_and(|node| vocab::is_part(&node.kind)) {
+                self.empty(*id)?;
+            }
+        }
+        Ok(())
+    }
+
     // named is the node a block's id names, once in a document.
     fn named(&mut self, block: &Block) -> Option<TreeID> {
         let id = block.id.as_deref().and_then(tree_id)?;
@@ -510,9 +826,14 @@ impl Writer<'_> {
     // stands says whether a block is under its parent and under no other
     // block the document has: one shown there from inside a block that left
     // would go along with that block, which the document may have elsewhere.
+    // A table whose own text shows after it does not: the text gets a block
+    // of its own.
     fn stands(&self, block: &Block, parent: Option<TreeID>) -> bool {
         match block.id.as_deref().and_then(tree_id) {
-            Some(id) => self.above.get(&id).copied() == parent,
+            Some(id) => {
+                self.above.get(&id).copied() == parent
+                    && !(self.held.is_table(id) && self.held.spills(id))
+            }
             None => block
                 .children()
                 .iter()
@@ -541,7 +862,9 @@ impl Writer<'_> {
                 match self.named(block) {
                     Some(id) => self.block(id, block, false)?,
                     None => block.walk(&mut |inner| {
-                        self.seen.extend(inner.id.as_deref().and_then(tree_id));
+                        let id = inner.id.as_deref().and_then(tree_id);
+                        self.seen.extend(id);
+                        self.whole.extend(id);
                     }),
                 }
             }
@@ -664,12 +987,15 @@ impl Writer<'_> {
             None => (false, String::new()),
         };
         // A block that left the page while someone typed in it shows as a
-        // paragraph; until it is made more than that, it stays so.
-        let plain = want.kind == "paragraph" && !want.runs().is_empty();
-        if gone && !(plain && shown.is_some()) {
-            data.delete(GONE)?;
-        }
-        if !gone || !(plain && shown.is_some()) {
+        // paragraph, and so does a cell outside a table; until it is made
+        // more than that, it stays so.
+        let shown_as = shown.map_or("", |block| block.kind.as_str());
+        let plain = [shown_as, want.kind.as_str()] == ["paragraph"; 2] && !want.runs().is_empty();
+        let stays = plain && (gone || kind == "table" || vocab::is_part(&kind));
+        if !stays {
+            if gone {
+                data.delete(GONE)?;
+            }
             let now = match self.spec.holds(&kind) {
                 Some(_) => kind.as_str(),
                 None => "paragraph",
@@ -680,6 +1006,7 @@ impl Writer<'_> {
             self.attrs(id, want, &data)?;
         }
         match (&want.body, self.spec.holds(&want.kind)) {
+            (Body::Blocks(_), Some(Holds::Table)) => self.table(id, shown, want),
             (Body::Text(runs), Some(holds)) => self.text(id, holds, runs),
             (Body::Blocks(children), _) => {
                 let have = shown.and_then(|block| match &block.body {
@@ -688,9 +1015,155 @@ impl Writer<'_> {
                 });
                 self.list(Some(id), have, children)
             }
-            _ if laid => self.empty(id),
+            // What it said as a block of another type is no block's now.
+            _ if laid || shown_as != want.kind => self.empty(id),
             _ => Ok(()),
         }
+    }
+
+    // table makes a node read as a table. Its columns and its rows are one
+    // list, the columns first. Its cells are never laid out: a cell's place
+    // is its row and the column it names, so a row or a column that moves is
+    // one node's move.
+    fn table(&mut self, id: TreeID, have: Option<&Block>, want: &Block) -> LoroResult<()> {
+        let parts = want.children();
+        let ids: Vec<Option<TreeID>> = parts.iter().map(|part| self.named(part)).collect();
+        let have = have.filter(|have| have.kind == "table");
+        let have = have.map_or(&[][..], Block::children);
+        if have.is_empty() && !parts.is_empty() {
+            // Columns without a row do not show, nor rows without a column.
+            // They would, beside the ones the table gets now.
+            let Grid { columns, rows, .. } = self.held.grid(id);
+            let hidden = columns
+                .into_iter()
+                .chain(rows.into_iter().map(|(row, _)| row));
+            for part in hidden.filter(|part| !self.wanted.contains(part)) {
+                self.leave_one(part)?;
+            }
+        }
+        let stays = have.len() == parts.len()
+            && have
+                .iter()
+                .zip(parts)
+                .all(|(have, want)| have.id == want.id)
+            && ids.iter().all(Option::is_some);
+        let laid = match stays {
+            true => ids.iter().flatten().copied().collect(),
+            false => self.lay_out(Some(id), parts, &ids)?,
+        };
+        let mut columns = Vec::new();
+        let mut rows = Vec::new();
+        for ((part, laid), named) in parts.iter().zip(laid).zip(ids) {
+            self.empty(laid)?;
+            match part.kind.as_str() {
+                "tableColumn" => columns.push((laid, named.is_none(), part)),
+                _ => rows.push((laid, named.is_none(), part)),
+            }
+        }
+        self.empty(id)?;
+        self.empty_parts(id)?;
+        let says = |cell: Option<&Block>| cell.is_some_and(|cell| !cell.runs().is_empty());
+        for (at, (column, _, part)) in columns.iter().enumerate() {
+            let typed = rows.iter().any(|(_, _, row)| says(row.children().get(at)));
+            self.part(*column, part, typed)?;
+        }
+        for (row, new, part) in rows {
+            let typed = part.children().iter().any(|cell| says(Some(cell)));
+            self.part(row, part, typed)?;
+            for (cell, (column, new_column, _)) in part.children().iter().zip(&columns) {
+                self.cell(row, *column, new || *new_column, cell)?;
+            }
+        }
+        Ok(())
+    }
+
+    // part gives a row or a column its type and its attributes. One that left
+    // while someone typed in it stays as it is while a cell of it holds text.
+    fn part(&mut self, id: TreeID, want: &Block, typed: bool) -> LoroResult<()> {
+        let data = self.tree.get_meta(id)?;
+        let shown = self.shown.get(&id);
+        let stays = typed && shown.is_some_and(|shown| shown.kind == want.kind);
+        let (gone, other) = match self.held.nodes.get(&id) {
+            Some(node) => (node.gone, node.kind != want.kind),
+            None => (false, false),
+        };
+        if gone && !stays {
+            data.delete(GONE)?;
+        }
+        if other {
+            data.insert(TYPE, want.kind.as_str())?;
+        }
+        self.attrs(id, want, &data)
+    }
+
+    // cell makes the cell at a row and a column of a table say what the
+    // document does. `new` says the row or the column is made in this write,
+    // whose cells are all made with it, so that two people who type in one of
+    // them type in the same.
+    fn cell(&mut self, row: TreeID, column: TreeID, new: bool, want: &Block) -> LoroResult<()> {
+        let runs = want.runs();
+        let there = self.cells.get(&(row, column)).cloned().unwrap_or_default();
+        let first = self.held.first(&there);
+        let mut named = self.named(want);
+        if named.is_none() {
+            let shown = first.filter(|first| !self.wanted.contains(first));
+            let same = |id: &TreeID| self.shown.get(id).is_some_and(|cell| cell.runs() == runs);
+            match shown {
+                // One that a reader made up is no cell to write.
+                None if runs.is_empty() && !new => return Ok(()),
+                Some(shown) if same(&shown) => {
+                    self.seen.insert(shown);
+                    named = Some(shown);
+                }
+                _ => {}
+            }
+        }
+        let last = self.siblings(Some(row)).len();
+        let id = match named {
+            Some(id) => id,
+            None => {
+                let id = self.tree.create_at(TreeParentId::Node(row), last)?;
+                self.start(id, Some(row), want)?;
+                self.siblings(Some(row)).push(id);
+                id
+            }
+        };
+        let (gone, other, parent, names) = match self.held.nodes.get(&id) {
+            Some(node) => {
+                let names = node.column.as_deref() == Some(&column.to_string());
+                (node.gone, node.kind != want.kind, node.parent, names)
+            }
+            None => (false, false, None, false),
+        };
+        let data = self.tree.get_meta(id)?;
+        if parent != Some(row) {
+            self.tree.mov_to(id, TreeParentId::Node(row), last)?;
+            self.leave(id, Some(row));
+            self.siblings(Some(row)).push(id);
+        }
+        if !names {
+            data.insert(COLUMN, column.to_string())?;
+        }
+        if other {
+            data.insert(TYPE, want.kind.as_str())?;
+        }
+        // The cell that was shown here shows the others' text with its own.
+        let shown = first == Some(id);
+        if gone && !shown {
+            data.delete(GONE)?;
+        }
+        let others = |cell: &TreeID| *cell == id || !self.wanted.contains(cell);
+        let says = match shown {
+            true => self.held.said(there.into_iter().filter(others)),
+            false => self.held.words(id),
+        };
+        if says != runs {
+            return self.text(id, Holds::Inline, runs);
+        }
+        if shown {
+            self.whole.insert(id);
+        }
+        Ok(())
     }
 
     fn attrs(&mut self, id: TreeID, want: &Block, data: &LoroMap) -> LoroResult<()> {
@@ -723,7 +1196,10 @@ impl Writer<'_> {
             return Ok(());
         }
         let text = text_of(&self.tree.get_meta(id)?)?;
-        text.delete(0, text.len_unicode())
+        match text.len_unicode() {
+            0 => Ok(()),
+            len => text.delete(0, len),
+        }
     }
 
     // text makes a block's text the runs the document gives it: the letters
@@ -844,11 +1320,15 @@ pub fn gone(tree: &LoroTree) -> HashSet<TreeID> {
 /// Deletes blocks that left the document for good: gone, empty, and with no
 /// block inside that stays. It takes those `long` names alone, which had left
 /// by the time a draft's history starts at, so a block somebody just deleted
-/// is still there for their undo. It answers how many, at most `most`. Only
+/// is still there for their undo. A part of a table goes with the row, the
+/// column or the table it was in, gone itself or not: somebody who added a
+/// column while the row left made a cell in it. What a table shows stays, for
+/// somebody may be typing in it. It answers how many, at most `most`. Only
 /// the server does this, when it cuts a draft's history: no edit based on a
 /// time before the cut is taken after it (#1348).
 pub fn purge(tree: &LoroTree, long: &HashSet<TreeID>, most: usize) -> LoroResult<usize> {
     let held = Tree::load(tree);
+    let shown = held.shown_in_tables();
     // A parent is listed before what it holds, so the last come first.
     let mut deleted: HashSet<TreeID> = HashSet::new();
     let mut order: Vec<TreeID> = Vec::with_capacity(held.nodes.len());
@@ -866,7 +1346,7 @@ pub fn purge(tree: &LoroTree, long: &HashSet<TreeID>, most: usize) -> LoroResult
         };
         let bare = node.text.iter().all(|run| run.text.is_empty())
             && node.children.iter().all(|child| deleted.contains(child));
-        if node.gone && bare && long.contains(&id) {
+        if bare && !shown.contains(&id) && held.has_left(id, long) {
             tree.delete(id)?;
             deleted.insert(id);
         }

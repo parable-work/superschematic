@@ -5,8 +5,8 @@ mod support;
 
 use serde_json::json;
 use superschematic_rules_document::edit::{Edit, Place, Point, Refusal};
-use superschematic_rules_document::{check, markdown, Block, Doc, Spec};
-use support::spec;
+use superschematic_rules_document::{check, markdown, Block, Body, Doc, Spec};
+use support::{spec, Rng};
 
 const PAGE: &str = "\
 <!-- id: h1 -->
@@ -255,4 +255,412 @@ fn a_comment_marks_the_words_it_quotes() {
     doc.annotate("t", &point("c", 2), &point("c", 5), "ray")
         .expect("marked");
     assert!(text(&doc).contains("st<comment thread=\"t\">ray</comment>"));
+}
+
+const TABLE: &str = "\
+<!-- id: p -->
+over
+
+<!-- id: t -->
+<table columns={[\"c1\",\"c2\"]} rows={[\"r1\",\"r2\",\"r3\"]}>
+| a | b |
+| --- | ---: |
+| 1 | 2 |
+| 3 | 4 |
+</table>
+
+<!-- id: u -->
+<table columns={[\"d1\",\"d2\"]} rows={[\"s1\"]}>
+| x | y |
+| --- | --- |
+</table>
+";
+
+// on_table makes edits to the page of two tables, whose cells are named by
+// their row and their column, and answers its lines and the ids of its parts.
+fn on_table(edits: Vec<Edit>) -> Result<(String, String), Refusal> {
+    let spec = spec();
+    let mut doc = markdown::parse(TABLE, &spec);
+    for table in &mut doc.blocks[1..] {
+        let Body::Blocks(parts) = &mut table.body else {
+            panic!("a table has parts");
+        };
+        let ids: Vec<String> = parts.iter().filter_map(|part| part.id.clone()).collect();
+        for part in parts {
+            let row = part.id.clone().expect("each part has an id");
+            if let Body::Blocks(cells) = &mut part.body {
+                for (cell, column) in cells.iter_mut().zip(&ids) {
+                    cell.id = Some(format!("{row}{column}"));
+                }
+            }
+        }
+    }
+    for edit in edits {
+        doc.apply(edit, &spec)?;
+    }
+    assert_eq!(check(&doc.to_json(), &spec), []);
+    let mut parts = Vec::new();
+    doc.walk(&mut |block| {
+        if !["p", "t", "u"].contains(&block.id.as_deref().unwrap_or_default()) {
+            parts.push(block.id.clone().unwrap_or("-".into()));
+        }
+    });
+    Ok((markdown::render(&doc, false, &spec), parts.join(" ")))
+}
+
+fn replace(block: &str, with: &str) -> Vec<Edit> {
+    vec![Edit::Replace {
+        block: block.into(),
+        with: blocks(with, &spec()),
+    }]
+}
+
+fn delete(block: &str) -> Vec<Edit> {
+    vec![Edit::Delete {
+        block: block.into(),
+    }]
+}
+
+fn moved(block: &str, place: Place) -> Vec<Edit> {
+    vec![Edit::Move {
+        block: block.into(),
+        place,
+    }]
+}
+
+const OTHER: &str = "\n| x | y |\n| --- | --- |\n";
+const PARTS: &str = "c1 c2 r1 r1c1 r1c2 r2 r2c1 r2c2 r3 r3c1 r3c2 d1 d2 s1 s1d1 s1d2";
+
+#[test]
+fn rows_and_columns_go_into_a_table() {
+    let same = on_table(Vec::new()).expect("made");
+    assert_eq!(same.1, PARTS);
+    let rows = "| 5 | 6 |\n| - | - |\n| 7 |";
+    let (text, parts) = on_table(insert(rows, Place::After("r2".into()))).expect("made");
+    let want = "\
+over
+
+| a | b |
+| --- | ---: |
+| 1 | 2 |
+| 5 | 6 |
+| 7 |  |
+| 3 | 4 |
+";
+    assert_eq!(text, format!("{want}{OTHER}"));
+    let new = PARTS.replace("r2c2 ", "r2c2 - - - - - - ");
+    assert_eq!(parts, new);
+    let (text, _) = on_table(insert(rows, Place::Into("t".into()))).expect("made");
+    assert!(text.contains("| 3 | 4 |\n| 5 | 6 |\n| 7 |  |\n"), "{text}");
+    let (text, _) = on_table(insert("|0|\n|-|", Place::Before("r1".into()))).expect("made");
+    assert!(
+        text.contains("\n| 0 |  |\n| --- | ---: |\n| a | b |\n"),
+        "{text}"
+    );
+
+    let columns = "| c | d |\n|:-:|---|\n| 5 | 6 |";
+    let (text, parts) = on_table(insert(columns, Place::Before("c2".into()))).expect("made");
+    let want = "\
+over
+
+| a | c | d | b |
+| --- | :---: | --- | ---: |
+| 1 | 5 | 6 | 2 |
+| 3 |  |  | 4 |
+";
+    assert_eq!(text, format!("{want}{OTHER}"));
+    let new = "c1 - - c2 r1 r1c1 - - r1c2 r2 r2c1 - - r2c2 r3 r3c1 - - r3c2 d1 d2 s1 s1d1 s1d2";
+    assert_eq!(parts, new);
+}
+
+#[test]
+fn rows_columns_and_cells_are_replaced_and_deleted() {
+    let (text, parts) = on_table(replace("r2", "| 8 | 9 |\n|-|-|\n| 10 |")).expect("made");
+    assert!(text.contains("| 8 | 9 |\n| 10 |  |\n| 3 | 4 |\n"), "{text}");
+    // What stands for the row that was is it.
+    assert_eq!(parts, PARTS.replace("r3 ", "- - - r3 "));
+    let (text, parts) = on_table(replace("c1", "| z |\n|:-|\n| 0 |")).expect("made");
+    let want = "| z | b |\n| :--- | ---: |\n| 0 | 2 |\n|  | 4 |\n";
+    assert!(text.contains(want), "{text}");
+    assert_eq!(parts, PARTS);
+
+    for none in [replace("r2", ""), delete("r2")] {
+        let (text, parts) = on_table(none).expect("made");
+        assert!(text.contains("| ---: |\n| 3 | 4 |\n"), "{text}");
+        assert_eq!(parts, PARTS.replace("r2 r2c1 r2c2 ", ""));
+    }
+    let (text, parts) = on_table(delete("c1")).expect("made");
+    assert!(text.contains("| b |\n| ---: |\n| 2 |\n| 4 |\n\n"), "{text}");
+    assert_eq!(parts, "c2 r1 r1c2 r2 r2c2 r3 r3c2 d1 d2 s1 s1d1 s1d2");
+    // The last row takes the table, and so does the last column.
+    for all in [
+        delete("s1"),
+        [delete("d1"), delete("d2")].concat(),
+        replace("s1", "<table></table>"),
+    ] {
+        let (text, _) = on_table(all).expect("made");
+        assert!(text.ends_with("| 3 | 4 |\n"), "{text}");
+    }
+
+    let (text, parts) = on_table(replace("r2c1", "# x *y*\n\nz\n\n```\n1\n2\n```")).expect("made");
+    assert!(text.contains("| x *y*<br>z<br>1<br>2 | 2 |\n"), "{text}");
+    assert_eq!(parts, PARTS);
+    for none in [replace("r2c1", ""), delete("r2c1")] {
+        let (text, parts) = on_table(none).expect("made");
+        assert!(text.contains("|  | 2 |\n"), "{text}");
+        assert_eq!(parts, PARTS);
+    }
+    // Words in a cell, by the words, as anywhere.
+    let words = Edit::ReplaceText {
+        text: "3".into(),
+        with: "x|y".into(),
+        block: Some("t".into()),
+    };
+    let (text, _) = on_table(vec![words]).expect("made");
+    assert!(text.contains("| x\\|y | 4 |\n"), "{text}");
+}
+
+#[test]
+fn rows_and_columns_move() {
+    let lines = |edits| on_table(edits).map(|(text, _)| text);
+    let up = lines(moved("r3", Place::Before("r1".into()))).expect("made");
+    assert!(
+        up.contains("| 3 | 4 |\n| --- | ---: |\n| a | b |\n| 1 | 2 |\n"),
+        "{up}"
+    );
+    let last = lines(moved("r1", Place::Into("t".into()))).expect("made");
+    assert!(last.contains("| 3 | 4 |\n| a | b |\n"), "{last}");
+    let down = lines(moved("r1", Place::After("r2".into()))).expect("made");
+    assert!(
+        down.contains("| 1 | 2 |\n| --- | ---: |\n| a | b |\n"),
+        "{down}"
+    );
+    let (text, parts) = on_table(moved("c2", Place::Before("c1".into()))).expect("made");
+    assert!(
+        text.contains("| b | a |\n| ---: | --- |\n| 2 | 1 |\n| 4 | 3 |\n"),
+        "{text}"
+    );
+    assert!(
+        parts.starts_with("c2 c1 r1 r1c2 r1c1 r2 r2c2 r2c1 "),
+        "{parts}"
+    );
+    // To another table that is as wide, which takes the one it empties along.
+    let (text, parts) = on_table(moved("s1", Place::After("r1".into()))).expect("made");
+    assert!(
+        text.ends_with("| x | y |\n| 1 | 2 |\n| 3 | 4 |\n"),
+        "{text}"
+    );
+    assert_eq!(
+        parts,
+        "c1 c2 r1 r1c1 r1c2 s1 s1d1 s1d2 r2 r2c1 r2c2 r3 r3c1 r3c2"
+    );
+}
+
+#[test]
+fn what_would_break_a_table_is_refused() {
+    let refused = |edits: Vec<Edit>| match on_table(edits) {
+        Err(Refusal::BreaksTable(words)) => words,
+        other => panic!("not refused: {other:?}"),
+    };
+    let two = "| 1 | 2 |\n|-|-|";
+    let three = "| 1 | 2 | 3 |\n|-|-|-|";
+    let long = "| 1 |\n|-|\n| 2 |\n| 3 |\n| 4 |";
+    let row = |place: Place| {
+        let mut table = blocks(two, &spec());
+        let rows = table.remove(0).children()[2..].to_vec();
+        Edit::Insert {
+            blocks: rows,
+            place,
+        }
+    };
+    for (edits, says) in [
+        (
+            insert("a", Place::After("r1".into())),
+            "a paragraph is no row",
+        ),
+        (
+            insert("a", Place::Into("t".into())),
+            "a paragraph is no row",
+        ),
+        (insert("a", Place::Before("c1".into())), "beside a column"),
+        (
+            insert(two, Place::Before("r1c1".into())),
+            "r1c1 is a tableCell",
+        ),
+        (insert(two, Place::Into("r1".into())), "r1 is a tableRow"),
+        (insert(three, Place::Into("t".into())), "3 cells"),
+        (insert(long, Place::After("c1".into())), "4 rows"),
+        (replace("r1", three), "3 cells"),
+        (replace("r1", "a"), "a paragraph is no row"),
+        (replace("c1", long), "4 rows"),
+        (replace("c1", "a"), "beside a column"),
+        (replace("r1c1", "- a"), "holds text, and no bulletList"),
+        (replace("r1c1", two), "holds text, and no table"),
+        (vec![row(Place::End)], "tableRow stands in a table alone"),
+        (vec![row(Place::Before("p".into()))], "tableRow stands"),
+        (vec![row(Place::After("c1".into()))], "beside a column"),
+        (
+            moved("p", Place::After("r1".into())),
+            "p is no part of a table",
+        ),
+        (
+            moved("p", Place::Into("t".into())),
+            "p is no part of a table",
+        ),
+        (moved("r1", Place::End), "tableRow stands in a table alone"),
+        (moved("r1", Place::After("p".into())), "tableRow stands"),
+        (moved("r1", Place::After("c1".into())), "tableRow stands"),
+        (moved("c1", Place::After("r1".into())), "tableColumn stands"),
+        (
+            moved("c1", Place::After("d1".into())),
+            "within its own table",
+        ),
+        (moved("r1c1", Place::After("r2".into())), "a cell stays"),
+        (
+            [delete("d1"), moved("s1", Place::Into("t".into()))].concat(),
+            "a row of 1 cells",
+        ),
+    ] {
+        let words = refused(edits);
+        assert!(words.contains(says), "{words:?} says {says:?}");
+    }
+    // Rows of no cells are not filled past what a document holds.
+    let row = Block::new("tableRow", Body::Blocks(Vec::new()));
+    let many = Edit::Insert {
+        blocks: vec![row; 10_001],
+        place: Place::Into("t".into()),
+    };
+    assert!(refused(vec![many]).contains("20000 blocks"));
+    assert_eq!(
+        on_table(moved("r1", Place::After("r1".into()))),
+        Err(Refusal::IntoItself("r1".into()))
+    );
+}
+
+#[test]
+fn columns_take_columns_as_a_list_takes_items() {
+    let spec = spec();
+    let page = "\
+<!-- id: s -->
+<columns>
+<!-- id: a -->
+<column width={30}>
+<!-- id: a1 -->
+one
+</column>
+
+<!-- id: b -->
+<column>
+<!-- id: b1 -->
+two
+</column>
+</columns>
+
+<!-- id: p -->
+three
+";
+    let edited = |edits: Vec<Edit>| {
+        let mut doc = markdown::parse(page, &spec);
+        for edit in edits {
+            doc.apply(edit, &spec).expect("made");
+        }
+        assert_eq!(check(&doc.to_json(), &spec), []);
+        let mut kinds = Vec::new();
+        doc.walk(&mut |block| {
+            let id = block.id.as_deref().unwrap_or("-");
+            kinds.push(format!("{} {id}", block.kind));
+        });
+        kinds.join(", ")
+    };
+    // Any block is a column of its own, a list whole.
+    assert_eq!(
+        edited(insert("x\n\n- y\n- z", Place::Before("b".into()))),
+        "columns s, column a, paragraph a1, column -, paragraph -, column -, bulletList -, \
+         listItem -, paragraph -, listItem -, paragraph -, column b, paragraph b1, paragraph p"
+    );
+    assert_eq!(
+        edited(insert("<column>x</column>", Place::Into("s".into()))),
+        "columns s, column a, paragraph a1, column b, paragraph b1, column -, paragraph -, \
+         paragraph p"
+    );
+    // One that goes elsewhere is in columns there, and the last takes them.
+    assert_eq!(
+        edited([moved("a", Place::End), delete("b")].concat()),
+        "paragraph p, columns -, column a, paragraph a1"
+    );
+    assert_eq!(
+        edited(moved("p", Place::Into("s".into()))),
+        "columns s, column a, paragraph a1, column b, paragraph b1, column -, paragraph p"
+    );
+    assert_eq!(
+        edited(replace("b", "<column>x</column><column>y</column>")),
+        "columns s, column a, paragraph a1, column b, paragraph b1, column -, paragraph -, \
+         paragraph p"
+    );
+}
+
+#[test]
+fn any_edit_of_a_table_leaves_a_table() {
+    let spec = spec();
+    let mut made = 0;
+    for seed in 1..3_000 {
+        let mut rng = Rng(seed);
+        let mut doc = Doc {
+            blocks: vec![support::table(&mut rng), support::table(&mut rng)],
+        };
+        doc.blocks.push(support::block(&mut rng, 1));
+        let mut next = 0;
+        name(&mut doc.blocks, &mut next);
+        for _ in 0..6 {
+            let id = |rng: &mut Rng| rng.below(next + 1).to_string();
+            let content = match rng.below(4) {
+                0 => support::blocks(&mut rng, 1, 2),
+                1 => vec![support::table(&mut rng)],
+                2 => {
+                    let wide = rng.below(4);
+                    vec![support::row(&mut rng, wide)]
+                }
+                _ => Vec::new(),
+            };
+            let place = match rng.below(3) {
+                0 => Place::Before(id(&mut rng)),
+                1 => Place::After(id(&mut rng)),
+                _ => Place::Into(id(&mut rng)),
+            };
+            let block = id(&mut rng);
+            let edit = match rng.below(5) {
+                0 => Edit::Insert {
+                    blocks: content,
+                    place,
+                },
+                1 => Edit::Replace {
+                    block,
+                    with: content,
+                },
+                2 => Edit::Delete { block },
+                3 => Edit::Move { block, place },
+                _ => Edit::SetDocument {
+                    blocks: [content, doc.blocks.clone()].concat(),
+                },
+            };
+            let mut edited = doc.clone();
+            if edited.apply(edit.clone(), &spec).is_ok() {
+                let problems = check(&edited.to_json(), &spec);
+                assert_eq!(problems, [], "seed {seed}: {edit:?}");
+                doc = edited;
+                made += 1;
+            }
+        }
+    }
+    assert!(made > 3_000, "{made} edits were made");
+}
+
+fn name(blocks: &mut [Block], next: &mut usize) {
+    for block in blocks {
+        *next += 1;
+        block.id = Some(next.to_string());
+        if let Body::Blocks(children) = &mut block.body {
+            name(children, next);
+        }
+    }
 }

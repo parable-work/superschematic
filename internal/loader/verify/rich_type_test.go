@@ -80,6 +80,9 @@ func TestRichTypeRefusals(t *testing.T) {
 
 		"a standard block's name": {rename("Paragraph"), "every document has a node of the type paragraph"},
 		"an inline node's name":   {rename("Mention"), "every document has a node of the type mention"},
+		"a table's name":          {rename("Table"), "every document has a node of the type table"},
+		"a table's part's name":   {rename("TableCell"), "every document has a node of the type tableCell"},
+		"the name of columns":     {rename("Columns"), "every document has a node of the type columns"},
 		"a name of the generator": {rename("RichTextCard"), "RichTextCard: pages-db has a RichText field"},
 		"the field's rules' name": {rename("PageBodyRichText"), "keep the rules of Page.body's documents under this name"},
 		"other content":           {card(func(b *ir.TypeDef) { b.Block.Content = "text" }), `content is "none" or "blocks"; got "text"`},

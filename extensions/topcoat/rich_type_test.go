@@ -80,11 +80,14 @@ fn a_document_is_its_plain_text() {
         "body": {"type": "doc", "content": [
             {"type": "heading", "content": [{"type": "text", "text": "One"}, {"type": "hardBreak"}, {"type": "text", "text": "two"}]},
             {"type": "InvoiceCard", "attrs": {"invoice": "i1"}},
-            {"type": "Panel", "attrs": {"tone": "info"}, "content": [{"type": "paragraph"}, {"type": "image", "attrs": {"src": "/a", "alt": "A cat"}}]}
+            {"type": "Panel", "attrs": {"tone": "info"}, "content": [{"type": "paragraph"}, {"type": "image", "attrs": {"src": "/a", "alt": "A cat"}}]},
+            {"type": "table", "content": [{"type": "tableColumn"}, {"type": "tableColumn"}, {"type": "tableRow", "content": [
+                {"type": "tableCell", "content": [{"type": "text", "text": "Green "}, {"type": "text", "text": "tea"}]}, {"type": "tableCell"}
+            ]}]}
         ]},
         "summary": null
     }));
-    assert_eq!(memo.body, "One\ntwo\nA cat");
+    assert_eq!(memo.body, "One\ntwo\nA cat\nGreen tea");
     assert_eq!(memo.summary, None);
     let again = MemoViewRecord::from_wire(&serde_json::to_value(memo.to_wire()).unwrap_or_default());
     assert_eq!(again.body, memo.body);

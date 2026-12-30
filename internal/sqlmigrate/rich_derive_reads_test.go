@@ -24,11 +24,12 @@ import (
 
 // richDeriveStep is one step of such a script; see its type there.
 type richDeriveStep struct {
-	Name string   `json:"name"`
-	File string   `json:"file,omitempty"`
-	Plan string   `json:"plan,omitempty"`
-	SQL  string   `json:"sql,omitempty"`
-	Want []string `json:"want"`
+	Name  string   `json:"name"`
+	File  string   `json:"file,omitempty"`
+	Plan  string   `json:"plan,omitempty"`
+	SQL   string   `json:"sql,omitempty"`
+	Want  []string `json:"want"`
+	Fails string   `json:"fails,omitempty"`
 }
 
 // richDeriveCase is one derive.json case.

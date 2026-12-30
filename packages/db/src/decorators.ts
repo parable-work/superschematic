@@ -761,7 +761,8 @@ export interface BlockOptions {
  * fields are the block's attributes, each a string, a number, a boolean, an
  * enum or a list of those. A `Relation<T>` field holds T's key and counts
  * as a reference to the row; it makes no column. The class is no table, and
- * no other field may have it as its type.
+ * no other field may have it as its type. It needs a name that no standard
+ * block has in any case of its letters, so not `Table` or `Columns`.
  */
 export function block(_options: BlockOptions): ClassDecorator {
   return noopClassDecorator;

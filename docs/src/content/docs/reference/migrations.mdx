@@ -637,6 +637,24 @@ before it has the column without one, so the next plan sets it in
 `expand`, `SET DEFAULT '[]'::jsonb`, with no hazard (on SQLite, with the
 table's rebuild, `copy-table`). No row changes.
 
+### Text that becomes a document
+
+A text field that becomes a [`RichText`](/superschematic/guides/rich-text/)
+field in place (#1348) is cast to JSON too: `USING col::JSONB` on Postgres,
+and `json()` in the table's rebuild on SQLite. No cast makes a document. It
+fails on a value that is no JSON, as Markdown is, and keeps JSON that is no
+document, such as `12`. The step's `data-dependent` hazard names the field
+and says what to do instead: add the `RichText` field beside the text field,
+and fill it with the converter
+([From a Markdown column](/superschematic/guides/rich-text/#from-a-markdown-column)).
+A plan made from two recorded models, not from a schema, has the cast's own
+hazard.
+
+A `Generic.JSON` field that becomes a `RichText` field changes no column, so
+the plan has no step for it, and no hazard says that a value there is no
+document. Check the rows first
+([From another editor](/superschematic/guides/rich-text/#from-another-editor)).
+
 ## Seeded roles
 
 The roles a `UserRole` table's
@@ -1235,7 +1253,8 @@ would read the rows without it, naming the fix:
   its JSON text, as Postgres's cast keeps it, through a rebuild that casts
   nothing; one that becomes another scalar casts as text does. Text that
   becomes a JSON value is copied through `json()`, which fails on text
-  that is not JSON as Postgres's cast does (`data-dependent`). Every other
+  that is not JSON as Postgres's cast does (`data-dependent`;
+  [a document](#text-that-becomes-a-document) needs more). Every other
   change between a scalar, a list and a JSON value fails the plan, naming
   the column and both kinds: text is not a JSON array, and Postgres
   converts no list to or from anything else. Change the column by hand

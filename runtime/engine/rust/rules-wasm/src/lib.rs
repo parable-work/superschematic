@@ -11,7 +11,7 @@
 //! stages as `libsuperschematic_rules.a`, and its adapter runs the same
 //! loop.
 //!
-//! Three operations, each a JSON document in and one out:
+//! Its operations, each a JSON document in and one out:
 //!
 //! - `run`: `{"spec": TypeSpec, "command": Command, "answers": Answers}`, the
 //!   answers optional and none when absent, to the [`Step`] the core
@@ -82,6 +82,17 @@
 //!   a zone the bundled database lacks) is the error document
 //!   `invalid_input` with the reason, so every language dates a rule alike
 //!   and refuses one alike.
+//! - `document`: a RichText field's document and its text form (#1348),
+//!   which the converter `Collaborative`'s operations use reads and writes
+//!   for a caller with no draft: `{"markdown", "spec"?}` to `{"document"}`,
+//!   and `{"document", "spec"?, "ids"?}` to `{"markdown"}`, each block's id
+//!   in it when `ids` is true. `spec` is the field's JSON Schema, whose
+//!   `x-rich-text` lists the field's own blocks; without one it takes the
+//!   standard blocks alone. Every text reads as a document. A value that is
+//!   no document of the field, null among them, is the error document
+//!   `invalid_input` with each problem's path and code, as the generated
+//!   validators write them
+//!   ([`superschematic_rules_behaviors::document`]).
 //!
 //! An input the operation cannot read is an error document,
 //! `{"error": {"code", "message"}}` with the code `invalid_json` or
@@ -265,6 +276,7 @@ pub enum Op {
     Expand,
     Declare,
     Ifc,
+    Document,
 }
 
 impl Op {
@@ -277,6 +289,7 @@ impl Op {
             Op::Expand => "expand",
             Op::Declare => "declare",
             Op::Ifc => "ifc",
+            Op::Document => "document",
         }
     }
 }
@@ -354,6 +367,11 @@ fn output_on(rules: &Rules, op: Op, input: &[u8]) -> Result<Value, (&'static str
                 .map_err(|reason| ("invalid_input", format!("expand: {reason}")))
         }
         Op::Ifc => superschematic_ifc::evaluate_command_json(input),
+        Op::Document => {
+            let input: Value = parse(op, input)?;
+            superschematic_rules_behaviors::document::convert_json(&input)
+                .map_err(|reason| ("invalid_input", format!("document: {reason}")))
+        }
         Op::Check => {
             let input: CheckInput = parse(op, input)?;
             let (core, _) = rules.current();

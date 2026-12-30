@@ -79,3 +79,107 @@ fn a_document_past_its_size_or_its_depth_is_one_problem() {
     let path = "/content/0".repeat(33);
     assert_eq!(found(json!([deep])), [(path, "too_deep")]);
 }
+
+#[test]
+fn a_table_has_a_cell_in_each_row_for_each_column() {
+    let node = |kind: &str, content: Vec<Value>| json!({ "type": kind, "content": content });
+    let column = json!({ "type": "tableColumn" });
+    let row = |cells: usize| node("tableRow", vec![json!({ "type": "tableCell" }); cells]);
+    let table = |parts: Vec<Value>| json!([node("table", parts)]);
+    let columns = |count: usize| vec![column.clone(); count];
+    let with = |mut parts: Vec<Value>, more: Vec<Value>| {
+        parts.extend(more);
+        table(parts)
+    };
+    let at = |path: &str, code: &'static str| vec![(path.to_owned(), code)];
+    let bad = |path: &str| at(path, "bad_table");
+
+    // An empty one is one, and so is one of 64 columns.
+    assert_eq!(found(table(vec![])), []);
+    assert_eq!(found(json!([{ "type": "table", "content": 7 }])).len(), 1);
+    assert_eq!(found(with(columns(2), vec![row(2), row(2)])), []);
+    assert_eq!(found(with(columns(64), vec![row(64)])), []);
+    // No more, no fewer, and then its rows are not looked at for it.
+    let table_at = "/content/0";
+    assert_eq!(
+        found(with(columns(65), vec![row(65), row(2)])),
+        bad(table_at)
+    );
+    assert_eq!(found(table(columns(2))), bad(table_at));
+    assert_eq!(found(table(vec![row(1), row(0)])), bad(table_at));
+    // A row too short, too wide, and with no content that is a list.
+    assert_eq!(
+        found(with(columns(2), vec![row(1), row(2), row(3)])),
+        [bad("/content/0/content/2"), bad("/content/0/content/4")].concat()
+    );
+    let no_list = json!({ "type": "tableRow" });
+    assert_eq!(
+        found(with(columns(1), vec![no_list])),
+        bad("/content/0/content/1")
+    );
+    // A column after a row has no place and counts as one all the same.
+    assert_eq!(
+        found(table(vec![column.clone(), row(2), column.clone(), row(1)])),
+        [
+            at("/content/0/content/2", "wrong_place"),
+            bad("/content/0/content/3")
+        ]
+        .concat()
+    );
+    // What is no part of one, and the parts of one anywhere else.
+    let para = json!({ "type": "paragraph" });
+    assert_eq!(
+        found(table(vec![para.clone()])),
+        [bad(table_at), at("/content/0/content/0", "wrong_place")].concat()
+    );
+    let odd = node("tableRow", vec![para.clone()]);
+    assert_eq!(
+        found(with(columns(1), vec![odd])),
+        at("/content/0/content/1/content/0", "wrong_place")
+    );
+    for part in ["tableColumn", "tableRow", "tableCell"] {
+        assert_eq!(
+            found(json!([{ "type": part }])),
+            at(table_at, "wrong_place")
+        );
+        let quoted = json!([{ "type": "blockquote", "content": [{ "type": part }] }]);
+        assert_eq!(found(quoted), at("/content/0/content/0", "wrong_place"));
+    }
+    // A cell holds text, not blocks, and a column of a table nothing.
+    let full = node("tableRow", vec![node("tableCell", vec![para])]);
+    assert_eq!(
+        found(with(columns(1), vec![full])),
+        at("/content/0/content/1/content/0/content/0", "wrong_place")
+    );
+    let attrs = json!([{
+        "type": "table",
+        "attrs": { "headerRow": 1, "border": 2 },
+        "content": [
+            { "type": "tableColumn", "attrs": { "align": "middle", "width": 10_001 } },
+            { "type": "tableRow", "attrs": { "id": "r" }, "content": [{ "type": "tableCell" }] }
+        ]
+    }]);
+    let codes: Vec<_> = found(attrs).into_iter().map(|(_, code)| code).collect();
+    assert_eq!(codes, ["unknown_attr", "bad_attr", "bad_attr", "bad_attr"]);
+}
+
+#[test]
+fn columns_hold_columns() {
+    let column =
+        json!({ "type": "column", "attrs": { "width": 100 }, "content": [{ "type": "table" }] });
+    let columns = |content: Value| json!([{ "type": "columns", "content": content }]);
+    assert_eq!(found(columns(json!([column, column]))), []);
+    assert_eq!(found(columns(json!([]))), []);
+    let at = |path: &str, code: &'static str| vec![(path.to_owned(), code)];
+    assert_eq!(found(json!([column])), at("/content/0", "wrong_place"));
+    assert_eq!(
+        found(columns(json!([{ "type": "paragraph" }]))),
+        at("/content/0/content/0", "wrong_place")
+    );
+    assert_eq!(
+        found(columns(
+            json!([{ "type": "column", "attrs": { "width": 0 } }])
+        )),
+        at("/content/0/content/0/attrs/width", "bad_attr")
+    );
+}

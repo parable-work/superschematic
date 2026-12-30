@@ -82,7 +82,7 @@ Lookarounds, backreferences, word boundaries (`\b`), Unicode properties (`\p{L}`
 
 ## Documents
 
-A [`RichText`](/superschematic/guides/rich-text/) field holds a document: headings, lists, callouts, images and your own blocks (#1348). List it in `fields` like any other, and its draft is a tree with one node per block. Two people who change different blocks, or different words of one block, both keep their changes. A person can type in a block while another moves it, wraps it or turns it into a heading.
+A [`RichText`](/superschematic/guides/rich-text/) field holds a document: headings, lists, tables, callouts, images and your own blocks (#1348). List it in `fields` like any other, and its draft is a tree with one node per block. Two people who change different blocks, or different words of one block, both keep their changes. A person can type in a block while another moves it, wraps it or turns it into a heading.
 
 Each block has an id, `attrs.id` in the document's JSON. The id stays when the block moves, changes type, or is written again by an API call. Comments and agents name blocks by it.
 
@@ -130,11 +130,75 @@ Each edit is one of these:
 
 A field with no document, or an empty one, is empty Markdown. A Go server leaves `markdown` out of that answer, as it does any optional text that is empty, so read an absent `markdown` as `""`.
 
-An edit merges into the draft as another person's edit does, and open editors show it at once. It commits by the same rules as `applyUpdate`. If its content breaks the document's rules, the operation refuses with `invalid_content` and says where. A block id that is gone is `block_not_found`. Words that are not there are `text_not_found`, and words in several places are `text_not_unique`. Pass `expectedSeq`, the `draftSeq` you read, to refuse when anybody edited since.
+An edit merges into the draft as another person's edit does, and open editors show it at once. It commits by the same rules as `applyUpdate`. If its content breaks the document's rules, the operation refuses with `invalid_content` and says where. A block id that is gone is `block_not_found`. Words that are not there are `text_not_found`, and words in several places are `text_not_unique`. An edit a table cannot take is `breaks_table` ([Tables and columns](#tables-and-columns)). Pass `expectedSeq`, the `draftSeq` you read, to refuse when anybody edited since.
 
 `annotate` takes the two ends of the phrase and the words between them. An offset counts Unicode code points of the block's text, and a line break or a mention counts as one. In `quote`, a line break is a new line and a mention is nothing. Each text block in the range has a line of its own, and an empty block has an empty line. If the words at that place are different now, the operation refuses with `quote_changed`. `annotate` and `removeAnnotation` need the `comment` level of a table whose `@audience` has [levels](/superschematic/guides/api-routes/#read-comment-edit), and `editDocument` needs `edit`. A mark made while the draft has uncommitted edits stays in the draft with them, so a commenter never commits what an editor holds back.
 
 On a table marked `@mentions`, the answer of `applyUpdate` and `editDocument` has `mentionsUnread`: the ids of the people the edit mentions who may not read the row. It is absent when the edit mentions nobody new ([Tell the people a page mentions](/superschematic/guides/sharing/#tell-the-people-a-page-mentions)).
+
+### Tables and columns
+
+In Markdown a table is a GFM table (#1348), and its first row is a row of headers:
+
+```md
+| Item | Price |
+| --- | ---: |
+| Tea | 3 |
+| A \| B | first line<br>second line |
+```
+
+A `|` in a cell is `\|`, in code too, and a line break is `<br>`. A short row gets empty cells. A cell holds text and no blocks, so a list or a heading in one is its plain signs, and an image becomes a link.
+
+A table with no header row, with a header column or with widths has a tag around its lines. The first line in the tag is the first row, whether that is a header or not. `readDocument` with `ids: true` writes the ids of the columns and the rows in the tag as well:
+
+```md
+<table headerRow={false} headerColumn={true} widths={[120,null]} columns={["1@7","2@7"]} rows={["3@7","6@7"]}>
+| Tea | 3 |
+| --- | ---: |
+| Milk | 2 |
+</table>
+```
+
+The id of a cell is in the JSON alone. Blocks side by side are tags too:
+
+```md
+<columns>
+<column width={30}>
+Left
+</column>
+
+<column>
+Right
+</column>
+</columns>
+```
+
+A table's rows, columns and cells have ids as blocks do. `editDocument` takes them so:
+
+| Edit | Effect |
+| --- | --- |
+| `{ insert, before }` or `{ insert, after }` a row, `{ insert, into }` a table | Adds rows. The content is one table, whose header row is a row as any other. In JSON it may be `tableRow`s. A short row gets empty cells |
+| `{ insert, before }` or `{ insert, after }` a column | Adds columns. The content is one table with the new columns alone. Its first row goes to the first row. A row it does not have gets empty cells |
+| `{ replace, with }` a row or a column | Puts rows in the place of a row, or columns in that of a column |
+| `{ replace, with }` a cell | Sets the cell's text. Several paragraphs are its lines |
+| `{ delete }` a row or a column | Deletes it with its cells. The last one takes the table along |
+| `{ delete }` a cell | Empties the cell |
+| `{ move, before }` or `{ move, after }` a row, `{ move, into }` a table | Moves a row, in its table or to one with as many columns |
+| `{ move, before }` or `{ move, after }` a column | Moves a column in its table |
+
+```ts
+await sdk.pages.collaborative.editDocument(pageId, {
+  field: 'body',
+  format: 'markdown',
+  edits: [{ insert: '| Milk | 2 |\n| --- | --- |', after: rowId }],
+});
+```
+
+What would leave a table with cells missing or too many, or puts a block in a table or a row outside one, refuses with `breaks_table`: a row wider than the table, or columns with more rows than it has. `replaceText` and `annotate` work in a cell as in any text.
+
+Two people may add rows and columns, move them and type in cells at once. If somebody deletes a row or a column while another person types in it, the row or the column stays with what they typed and nothing else.
+
+`setDocument`, and an update of the row, find a table's parts again when the new document names no ids. A column is found by its cell in the first row, a row by what it says, and a cell by its row and its column. So an agent that writes a table back with a column more changes no cell that others type in.
 
 ### Write the field itself
 
@@ -148,7 +212,7 @@ The row's text, list and map fields can be written the same way. Open editors ge
 
 ### Blocks that leave
 
-A block that somebody deletes stays in the draft, hidden and empty. If another person was typing in it at that moment, their words show as a paragraph instead of being lost. When the history is cut (`shallowAfterCommits`), the server deletes up to 32 hidden blocks that had left before the cut before that one. Open editors get that as a `draftUpdate` signal with the same `seq` as the commit's own. Undoing the deletion after that makes a new block, with a new id.
+A block that somebody deletes stays in the draft, hidden and empty. If another person was typing in it at that moment, their words show as a paragraph instead of being lost. In a table, they show in the row or the column they were typed in. When the history is cut (`shallowAfterCommits`), the server deletes up to 32 hidden blocks that had left before the cut before that one. Open editors get that as a `draftUpdate` signal with the same `seq` as the commit's own. Undoing the deletion after that makes a new block, with a new id.
 
 ## Expose HTTP routes and live streams
 

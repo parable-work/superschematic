@@ -3,7 +3,7 @@
 // Cloudflare Workers (workerd) without reading from disk or referencing node:fs.
 
 import wasmModule from './superschematic_rules_wasm.wasm';
-import type { Answers, BehaviorDeclaration, Caller, Command, Expansion, ExpandInput, Refusal, Step, TypeSpec } from './contract.js';
+import type { Answers, BehaviorDeclaration, Caller, Command, DocumentMarkdownOptions, DocumentNode, DocumentSpec, Expansion, ExpandInput, Refusal, Step, TypeSpec } from './contract.js';
 
 export type * from './contract.js';
 
@@ -61,6 +61,8 @@ export interface RulesCore {
   expand(input: ExpandInput): Expansion;
   declare(declarations: readonly BehaviorDeclaration[]): string[];
   ifc(command: Record<string, unknown>): Record<string, unknown>;
+  documentFromMarkdown<Document extends object = DocumentNode>(markdown: string, spec?: DocumentSpec | null): Document;
+  documentToMarkdown(document: object, spec?: DocumentSpec | null, options?: DocumentMarkdownOptions): string;
 }
 
 function defaultWasmModule(): WebAssembly.Module {
@@ -115,11 +117,12 @@ interface Exports {
   rules_expand: Export;
   rules_declare: Export;
   rules_ifc: Export;
+  rules_document: Export;
 }
 
-const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare', 'rules_ifc'] as const;
+const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare', 'rules_ifc', 'rules_document'] as const;
 
-type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare' | 'ifc';
+type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare' | 'ifc' | 'document';
 
 const RULES_OK = 0;
 const RULES_ERROR = 1;
@@ -210,6 +213,17 @@ class Core implements RulesCore {
     return this.#typed('ifc', command) as Record<string, unknown>;
   }
 
+  documentFromMarkdown<Document extends object = DocumentNode>(markdown: string, spec?: DocumentSpec | null): Document {
+    // No document holds half of a surrogate pair, and the core reads no JSON
+    // that has one: it is the replacement character, as it is once encoded.
+    const text = markdown.replace(/\p{Surrogate}/gu, '\uFFFD');
+    return (this.#typed('document', { markdown: text, spec: spec ?? undefined }) as { document: Document }).document;
+  }
+
+  documentToMarkdown(document: object, spec?: DocumentSpec | null, options: DocumentMarkdownOptions = {}): string {
+    return (this.#typed('document', { document, spec: spec ?? undefined, ids: options.ids }) as { markdown: string }).markdown;
+  }
+
   #typed(operation: Operation, input: unknown): unknown {
     return this.#parse(this.#run(operation, this.#stringify(input)));
   }
@@ -247,6 +261,7 @@ class Core implements RulesCore {
       expand: core.rules_expand,
       declare: core.rules_declare,
       ifc: core.rules_ifc,
+      document: core.rules_document,
     };
     const call = calls[operation];
     const inPtr = core.rules_alloc(bytes.length);

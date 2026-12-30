@@ -177,7 +177,29 @@ func BuildModel(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) (*Model
 	if err != nil {
 		return nil, err
 	}
+	markDocuments(schema, model)
 	return model, checkBorrowed(schema, model)
+}
+
+// markDocuments marks the columns that store a RichText field (#1348), by
+// the field each column records as its origin.
+func markDocuments(schema *ir.Schema, model *Model) {
+	fields := map[string]bool{}
+	for _, td := range schema.Types {
+		for _, field := range td.Fields {
+			if field.IsRichText() {
+				fields[td.Name+"."+field.Name] = true
+			}
+		}
+	}
+	if len(fields) == 0 {
+		return
+	}
+	for _, table := range model.Tables {
+		for _, column := range table.Columns {
+			column.document = fields[column.Origin]
+		}
+	}
 }
 
 // dialectTitles name each dialect in the header of CreateSQL's script.

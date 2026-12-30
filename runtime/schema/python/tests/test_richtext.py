@@ -47,6 +47,18 @@ def test_the_checker_stops_at_the_node_limit():
     assert got == [RichTextProblem("/content/20000", "too_large")]
 
 
+def test_the_parts_of_a_table_count_as_nodes():
+    row = {"type": "tableRow", "content": [{"type": "tableCell"}]}
+
+    def table(rows):
+        content = [{"type": "tableColumn"}, *[row] * rows]
+        return {"type": "doc", "content": [{"type": "table", "content": content}]}
+
+    assert check_rich_text(table(MAX_NODES // 2 - 1)) == []
+    got = check_rich_text(table(MAX_NODES // 2))
+    assert got == [RichTextProblem("/content/0/content/10000", "too_large")]
+
+
 def test_a_document_is_the_json_it_was_read_from():
     text = {"type": "text", "text": "hi"}
     document = RichText.new({"type": "paragraph", "content": [text]})
