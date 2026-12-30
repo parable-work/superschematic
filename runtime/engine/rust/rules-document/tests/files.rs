@@ -1060,6 +1060,31 @@ fn texts() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
             "<mention table=\"Page\" key=\"pg_1\" /> <row-link table=\"Page\" key=\"pg_2\">a **b**</row-link> <comment thread=\"t1\">c</comment>\n", None),
         ("two comments that cross",
             "<comment thread=\"1\">a<comment thread=\"2\">b</comment></comment><comment thread=\"2\">c</comment>\n", None),
+        ("a table", "| Item | Price |  |\n| --- | ---: | :---: |\n| Tea | 3 | **x** |\n|  |  |  |\n", None),
+        ("a pipe, a line break and a mention in a cell",
+            "| a \\| b | `c\\|d` |\n| --- | --- |\n| e<br>f | <mention table=\"Page\" key=\"pg\\|1\" /> &#32; |\n",
+            None),
+        ("a table as people write one",
+            "a:\na|b\n| c | d |\n|:-|-|\ne\nf|g|h\n\ni",
+            Some("a: a|b\n\n| c | d |\n| :--- | --- |\n| e |  |\n| f | g |\n\ni\n")),
+        ("a table that says more than its lines can",
+            "<table headerRow={false} headerColumn={true} widths={[120,null]}>\n| a | b |\n| --- | --- |\n| c | d |\n</table>\n",
+            None),
+        ("a table with nothing in it",
+            "<table>\n</table>\n\n<table headerRow={false}>\n</table>\n", None),
+        ("a table's tag with more in it than a table",
+            "<table widths=\"wide\" border={1}>\na\n\n| b |\n| - |\n\n- c\n</table>\n",
+            Some("| b |\n| --- |\n\na\n\n- c\n")),
+        ("a table in an item and in a quote",
+            "- | a |\n  | --- |\n  | b |\n\n> | c |\n> | --- |\n", None),
+        ("words that look like a table",
+            "a | b\\\n\\--- | ---\n\n| c |\n\n\\- | -\n\n- a | b\n\n  - | -\n", None),
+        ("columns",
+            "<columns>\n<column width={30}>\n# a\n</column>\n\n<column>\n- b\n\n| c |\n| --- |\n</column>\n</columns>\n\n<columns>\n</columns>\n",
+            None),
+        ("a block straight in columns, and columns in none",
+            "<columns>\na\n\n- b\n</columns>\n\n<column>c</column><column>d</column>\n",
+            Some("<columns>\n<column>\na\n</column>\n\n<column>\n- b\n</column>\n</columns>\n\n<columns>\n<column>\nc\n</column>\n\n<column>\nd\n</column>\n</columns>\n")),
         ("tags that are no tags of this form",
             "<div class=\"a\">b</div> <u>c <script>d</script>\n",
             Some("\\<div class=\"a\">b\\</div> \\<u>c \\<script>d\\</script>\n")),
@@ -1088,6 +1113,11 @@ fn every_text_form_reads_and_writes_as_the_file_says() {
     made.push(json!({
         "name": "the ids of blocks and of items", "spec": schema, "markdown": ids, "ids": true,
         "doc": markdown::parse(ids, &spec).to_json(), "written": ids_written
+    }));
+    let ids = "<!-- id: 0@1 -->\n<table headerColumn={true} columns={[\"1@1\",\"2@1\"]} rows={[\"3@1\",null]}>\n| a | b |\n| --- | --- |\n| c | d |\n</table>\n\n<!-- id: 4@1 -->\n| e |\n| --- |\n";
+    made.push(json!({
+        "name": "the ids of a table, its columns and its rows", "spec": schema, "markdown": ids,
+        "ids": true, "doc": markdown::parse(ids, &spec).to_json()
     }));
     if updating() {
         keep("markdown.json", &made);
