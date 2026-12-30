@@ -7833,7 +7833,10 @@ The core's stack build writes the environment's bundle under
 Worker, or, with `isolateMode: "multi-isolate"`, a `workerd.capnp` with a
 router isolate and one isolate per server
 (`workerd_capnp.go`), each with `bundle.ts` and a Dockerfile over
-`docker.io/cloudflare/workerd`. A `Secret<T>` is a Secrets Store binding
+`docker.io/cloudflare/workerd`. `bundle.ts` copies the WebAssembly modules
+a server's Workers entrypoint imports beside its `main.js`, the ones its
+Workers bundle carries (section 18.5), and `workerd.capnp` lists each as a
+module of the server's isolate. A `Secret<T>` is a Secrets Store binding
 `workerd` reads from `WORKERD_SECRET_<NAME>`.
 
 Without `kubernetes` values, resolution emits the provider's own closed

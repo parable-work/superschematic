@@ -1144,12 +1144,20 @@ const VersionGraphModule = "superschematic_versiongraph.wasm"
 // Module is VersionGraphModule, for the template.
 func (d *tsVersionGraphDocker) Module() string { return VersionGraphModule }
 
+// SuperscalarModule is superscalar's WebAssembly module, which its workerd
+// build imports, and FormulasModule the formula evaluator's engine (#1314),
+// which its package's workerd entry imports.
+const (
+	SuperscalarModule = "superscalar_wasm_bg.wasm"
+	FormulasModule    = "superschematic_formulas_quickjs.wasm"
+)
+
 // TypeScriptBundleModule is a WebAssembly module a Workers bundle carries
-// beside superscalar's, as bundle.ts names it: the constant that holds its
-// file name, the variable that holds where the bundle's import found it,
-// and whose it is, as a sentence says it.
+// beside superscalar's, as bundle.ts names it: its file name, the constant
+// that holds it, the variable that holds where the bundle's import found
+// it, and whose it is, as a sentence says it.
 type TypeScriptBundleModule struct {
-	Const, Var, Owner string
+	File, Const, Var, Owner string
 }
 
 // BundleModules are the WebAssembly modules the server's Workers bundle
@@ -1160,15 +1168,26 @@ type TypeScriptBundleModule struct {
 func (s *TypeScriptServer) BundleModules() []TypeScriptBundleModule {
 	var out []TypeScriptBundleModule
 	if s.Rules {
-		out = append(out, TypeScriptBundleModule{Const: "RULES_WASM", Var: "rulesWasm", Owner: "the behaviors' core's"})
+		out = append(out, TypeScriptBundleModule{File: RulesModule, Const: "RULES_WASM", Var: "rulesWasm", Owner: "the behaviors' core's"})
 	}
 	if s.VersionGraphPool != "" {
-		out = append(out, TypeScriptBundleModule{Const: "VERSIONGRAPH_WASM", Var: "versionGraphWasm", Owner: "the version graph core's"})
+		out = append(out, TypeScriptBundleModule{File: VersionGraphModule, Const: "VERSIONGRAPH_WASM", Var: "versionGraphWasm", Owner: "the version graph core's"})
 	}
 	if s.Formulas != "" {
-		out = append(out, TypeScriptBundleModule{Const: "FORMULAS_WASM", Var: "formulasWasm", Owner: "the formula evaluator's"})
+		out = append(out, TypeScriptBundleModule{File: FormulasModule, Const: "FORMULAS_WASM", Var: "formulasWasm", Owner: "the formula evaluator's"})
 	}
 	return out
+}
+
+// BundleModuleFiles are the file names of every WebAssembly module a bundle
+// of the server's Workers entrypoint imports, each as `./<name>`:
+// superscalar's, then each of BundleModules'.
+func (s *TypeScriptServer) BundleModuleFiles() []string {
+	files := []string{SuperscalarModule}
+	for _, m := range s.BundleModules() {
+		files = append(files, m.File)
+	}
+	return files
 }
 
 // BundleModuleOwners is whose WebAssembly modules the bundle carries, as
