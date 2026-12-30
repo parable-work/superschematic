@@ -470,6 +470,14 @@ type TypeDef struct {
 	Task       *TaskDecl       `json:"task,omitempty" yaml:"task,omitempty"`
 	TaskFamily *TaskFamilyDecl `json:"taskFamily,omitempty" yaml:"taskFamily,omitempty"`
 
+	// Borrowed names the DB service a type is of when it is another
+	// service's than the schema's (#1325): a type a build made, whose table
+	// stands in the database a runtime environment publishes types to, and
+	// which one of those points at. The type is reduced to what a read of its
+	// table needs, and a plan of the schema makes nothing of it. Empty for
+	// every other type. It is no part of any form of a schema.
+	Borrowed string `json:"-" yaml:"-"`
+
 	// Extensions holds extension decorator data keyed by extension name; see
 	// [Schema.Extensions].
 	Extensions map[string]json.RawMessage `json:"extensions,omitempty" yaml:"extensions,omitempty"`

@@ -77,6 +77,12 @@ func RuntimeFeaturesOf(schema *ir.Schema, sqlite bool) (*RuntimeFeatures, error)
 		if td == nil {
 			continue
 		}
+		// A borrowed type (#1325) has no feature of its own here: a reference
+		// may point at its rows where its holder lists it.
+		if td.Borrowed != "" {
+			served[td.Name] = referencedByName(schema, td.Name)
+			continue
+		}
 		served[td.Name] = true
 		if err := runtimeRowFeatures(features, td, read); err != nil {
 			return nil, err
@@ -136,6 +142,14 @@ func RuntimeFeaturesOf(schema *ir.Schema, sqlite bool) (*RuntimeFeatures, error)
 		features.Queues[q.Name] = descriptor
 	}
 	return features, nil
+}
+
+// referencedByName reports whether a @references table of schema lists the
+// type among those its references may point at.
+func referencedByName(schema *ir.Schema, name string) bool {
+	return slices.ContainsFunc(schema.RowReferencesTables(), func(td *ir.TypeDef) bool {
+		return slices.Contains(td.RowReferences.Tables, name)
+	})
 }
 
 // runtimeRowFeatures adds the queues of td's @references and @attachments

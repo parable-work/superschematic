@@ -34,6 +34,10 @@ import (
 // transaction of the write, or, where the audience names a queue, in the
 // environment's background pass, which takes the queue's messages as a
 // build's worker does (#1325).
+//
+// A type the schema borrows is no type of the document: it is laid out
+// among Borrowed's, whose other members the planner fills, which has the
+// service's documents and its model (#1325).
 func RuntimeOf(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	layout := &Layout{Types: map[string]*Table{}}
 	if schema == nil {
@@ -68,6 +72,13 @@ func RuntimeOf(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 		}
 		table.Own = runtimeOwnColumns(schema, model)
 		table.Audit = nil
+		if td.Borrowed != "" {
+			if layout.Borrowed == nil {
+				layout.Borrowed = &Borrowed{Service: td.Borrowed, Types: map[string]*Table{}}
+			}
+			layout.Borrowed.Types[td.Name] = table
+			continue
+		}
 		layout.Types[td.Name] = table
 	}
 	return layout, nil

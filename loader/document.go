@@ -9,7 +9,18 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/loader/access"
+	"github.com/parable-work/superschematic/internal/loader/agents"
+	"github.com/parable-work/superschematic/internal/loader/conversations"
+	"github.com/parable-work/superschematic/internal/loader/erasure"
+	"github.com/parable-work/superschematic/internal/loader/idempotency"
+	"github.com/parable-work/superschematic/internal/loader/imports"
+	"github.com/parable-work/superschematic/internal/loader/mcpevents"
+	"github.com/parable-work/superschematic/internal/loader/mcptasks"
+	"github.com/parable-work/superschematic/internal/loader/moderation"
+	"github.com/parable-work/superschematic/internal/loader/notifications"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
+	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -31,6 +42,11 @@ func LoadDocument(doc *schemafile.Document, source string, opts ...Option) (*ir.
 type SourcedDocument struct {
 	Source   string
 	Document *schemafile.Document
+	// Borrowed names the DB service the document's types are of when it is
+	// another's than the schema's: the types come to the schema marked with
+	// it (ir.TypeDef.Borrowed, #1325). Empty for a document of the schema's
+	// own.
+	Borrowed string
 }
 
 // LoadDocuments builds the Schema IR of one schema from the documents of
@@ -46,27 +62,6 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 		opt(&o)
 	}
 	reg := o.registryOrCore()
-	if len(docs) == 0 {
-		return nil, errors.New("no schema documents to load")
-	}
-	first := docs[0]
-	for _, sourced := range docs {
-		doc, source := sourced.Document, sourced.Source
-		if doc.Name == "" {
-			return nil, fmt.Errorf("%s: the document names no schema (name)", source)
-		}
-		if doc.Kind == "" {
-			return nil, fmt.Errorf("%s: the document names no kind (kind)", source)
-		}
-		if doc.Name != first.Document.Name {
-			return nil, fmt.Errorf("%s is a document of %s, and %s of %s: the documents are one schema's", first.Source, first.Document.Name, source, doc.Name)
-		}
-		if doc.Kind != first.Document.Kind {
-			return nil, fmt.Errorf("%s names the kind %s, and %s the kind %s: the documents are one schema's", first.Source, first.Document.Kind, source, doc.Kind)
-		}
-	}
-	schema := ir.NewSchema(first.Document.Name, first.Document.Kind)
-	var errs []error
 	var importSites []verify.ImportSite
 	var capabilityUses []verify.CapabilityUse
 	for _, sourced := range docs {
@@ -76,14 +71,12 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 			}
 		}
 		capabilityUses = append(capabilityUses, documentCapabilityUses(sourced.Document, sourced.Source, reg)...)
-		errs = append(errs, schemafile.MergeWith(sourced.Document, schema, sourced.Source, reg)...)
 	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-	if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+	schema, err := mergeDocuments(docs, reg)
+	if err != nil {
 		return nil, err
 	}
+	var errs []error
 	var externalEnums map[string]*ir.EnumDef
 	var externalUnions map[string]*ir.UnionDef
 	var depKinds map[string]ir.SchemaKind
@@ -149,6 +142,83 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 		SearchEnvironment:      o.searchEnvironment,
 		SearchEnvironmentIndex: o.searchEnvironmentIndex,
 	})
+}
+
+// mergeDocuments merges the documents of one schema in order, marks the
+// types of a borrowed one, and hydrates the scalars they name.
+func mergeDocuments(docs []SourcedDocument, reg *registry.Registry) (*ir.Schema, error) {
+	if len(docs) == 0 {
+		return nil, errors.New("no schema documents to load")
+	}
+	first := docs[0]
+	for _, sourced := range docs {
+		doc, source := sourced.Document, sourced.Source
+		if doc.Name == "" {
+			return nil, fmt.Errorf("%s: the document names no schema (name)", source)
+		}
+		if doc.Kind == "" {
+			return nil, fmt.Errorf("%s: the document names no kind (kind)", source)
+		}
+		if doc.Name != first.Document.Name {
+			return nil, fmt.Errorf("%s is a document of %s, and %s of %s: the documents are one schema's", first.Source, first.Document.Name, source, doc.Name)
+		}
+		if doc.Kind != first.Document.Kind {
+			return nil, fmt.Errorf("%s names the kind %s, and %s the kind %s: the documents are one schema's", first.Source, first.Document.Kind, source, doc.Kind)
+		}
+	}
+	schema := ir.NewSchema(first.Document.Name, first.Document.Kind)
+	var errs []error
+	for _, sourced := range docs {
+		errs = append(errs, schemafile.MergeWith(sourced.Document, schema, sourced.Source, reg)...)
+		if sourced.Borrowed != "" {
+			for _, td := range sourced.Document.Types {
+				td.Borrowed = sourced.Borrowed
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+		return nil, err
+	}
+	return schema, nil
+}
+
+// StoredFields merges a DB schema's documents and gives each class the
+// fields a build stores in its table that the documents do not write: those
+// the loader fills a marked class with (a table of teams' members, a
+// notifier's inbox, #1360's share links), and an @audience's columns. A
+// class that is a JSON shape though it does not say so is marked as one. It
+// runs no check and expands nothing else, so the schema is no one's to
+// build from: a planner reads another service's tables from it, whose own
+// build has checked them, and whose dependencies and extensions it need not
+// have (#1325).
+func StoredFields(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
+	var o loadOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	reg := o.registryOrCore()
+	schema, err := mergeDocuments(docs, reg)
+	if err != nil {
+		return nil, err
+	}
+	inferJSONShapes(schema)
+	if _, err := idempotency.Expand(schema); err != nil {
+		return nil, err
+	}
+	access.Expand(schema)
+	conversations.Expand(schema)
+	notifications.Expand(schema)
+	moderation.Expand(schema)
+	agents.Expand(schema)
+	mcptasks.Expand(schema)
+	mcpevents.Expand(schema)
+	imports.Expand(schema)
+	erasure.Expand(schema)
+	tenancy.Expand(schema)
+	return schema, hydrateScalarsFromRegistry(schema, reg.Scalars())
 }
 
 func applySidecars(schema *ir.Schema, sidecars map[string]json.RawMessage, reg *registry.Registry) error {

@@ -39,6 +39,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	if out == nil {
 		return m, nil
 	}
+	// A cascade a published service writes on a table it borrows reads the
+	// table's own audience columns, which the service's output leaves out
+	// (#1325).
+	resolved := out.AudienceTriggers
+	out = out.Owned(schema)
 	types := map[string]string{} // table name -> type name
 	searchIndex := ""
 	for i := range out.Tables {
@@ -204,7 +209,7 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		}
 	}
 	for _, c := range out.AudienceCascades {
-		t, err := c.SQLiteTrigger(out.AudienceTriggers, qs)
+		t, err := c.SQLiteTrigger(resolved, qs)
 		if err != nil {
 			return nil, err
 		}
