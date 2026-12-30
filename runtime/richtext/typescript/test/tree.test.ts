@@ -276,7 +276,7 @@ test('the own text of a block is there once after every block was looked at', ()
   const { doc, schema, tr } = one.state;
   const grid = doc.child(1).toJSON() as Json;
   const [, , above, below] = grid.content!;
-  above!.content![0] = below!.content![0]!;
+  (above!.content as Json[])[0] = below!.content![0]!;
   one.view.dispatch(tr.replaceWith(doc.child(0).nodeSize, doc.content.size, schema.nodeFromJSON(grid)));
   check(one, 'copied');
   expect((one.binding as unknown as { repairs: number }).repairs).toBe(1);
