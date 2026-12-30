@@ -7871,15 +7871,27 @@ module of the server's isolate. A `Secret<T>` is a Secrets Store binding
 Without `kubernetes` values, resolution emits the provider's own closed
 node types (`workerd:runtime/worker:Worker`, `workerd:storage/d1:Database`
 and the rest), which describe the bundle. With them, it lowers to pinned
-pulumi-kubernetes nodes: a Deployment, Services, a ServiceAccount and
+pulumi-kubernetes nodes: a Deployment, a Service, a ServiceAccount and
 NetworkPolicies, and in cluster mode a headless Service and a peer
-NetworkPolicy on the cluster port.
+NetworkPolicy on the cluster port. One image runs the bundle, whose
+`/readyz` answers for every server, so its servers, jobs, workers and site
+lower to the same nodes and own them together, which `Lower` can do because
+it receives the environment's other deployables
+(`registry.PlatformContext.Deployables`). The Deployment passes the image no
+command, only a cluster's options. A single-mode environment that keeps
+state on disk has one replica (`workerd-single-replica`) and a
+PersistentVolumeClaim, mounted where its image keeps it. Behind a public
+Service, the composed bundle routes requests by path to its exposed servers
+alone. The target keeps no bundles, so `stack plan` and `stack deploy`
+refuse an environment with a server, job or worker on it, and its operator
+builds the image and applies the nodes.
 
 Policy rules: `workerd-cluster-opt-in` (cluster mode needs
 `experimentalCluster`, an `s3://` or `gs://` bucket and the composed
 bundle), `workerd-no-kv-or-cf-queues`, `public-only-if-exposed`,
 `workerd-no-untrusted-sandbox` (no `SANDBOX` provider of workerd's own,
-since workerd is no boundary for untrusted code) and `workerd-one-site`.
+since workerd is no boundary for untrusted code), `workerd-one-site` and
+`workerd-single-replica`.
 
 Migrations run from the deploying machine: Postgres through
 `superschematic-migrate` over `WORKERD_POSTGRES_URL_<SERVICE>` or

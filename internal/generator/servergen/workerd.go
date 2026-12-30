@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -39,6 +38,13 @@ type WorkerdInput struct {
 	CompatibilityDate string
 	NodeCompat        bool
 	Naming            naming.Naming
+
+	// PublicPort reports that the bundle's one port takes traffic from
+	// outside, through a Service of Kubernetes, while a server of the
+	// bundle may not be exposed: the composed entrypoint then answers no
+	// request for such a server by its path. A multi-isolate router never
+	// does.
+	PublicPort bool
 
 	Servers      []WorkerdServerInput
 	Jobs         []WorkerdJobInput
@@ -403,6 +409,18 @@ const SERVERS: ReadonlyArray<{ readonly name: string; readonly prefix: string; r
 			tsQuote(s.Deployable), tsQuote(s.RoutePrefix), i)
 	}
 	b.WriteString("];\n\n")
+	routed := "SERVERS"
+	if in.PublicPort {
+		var exposed []string
+		for _, s := range in.Servers {
+			if s.Exposed {
+				exposed = append(exposed, s.Deployable)
+			}
+		}
+		b.WriteString("// The port takes traffic from outside, so a request reaches the exposed servers\n// alone by its path.\n")
+		fmt.Fprintf(&b, "const ROUTED = SERVERS.filter(s => (%s as readonly string[]).includes(s.name));\n\n", workerdModulesTS(exposed))
+		routed = "ROUTED"
+	}
 
 	b.WriteString("const SCHEDULED: ReadonlyArray<{ readonly name: string; readonly cron: string; readonly handler: ScheduledHandler }> = [\n")
 	for i, j := range in.Jobs {
@@ -554,15 +572,15 @@ export default {
 `)
 	}
 
-	b.WriteString(`    if (SERVERS.length === 1) {
-      return SERVERS[0]!.handler.fetch(request, env, ctx);
+	b.WriteString(strings.ReplaceAll(`    if ($routed.length === 1) {
+      return $routed[0]!.handler.fetch(request, env, ctx);
     }
-    for (const s of SERVERS) {
+    for (const s of $routed) {
       if (s.prefix && (url.pathname === s.prefix || url.pathname.startsWith(s.prefix + '/'))) {
         return s.handler.fetch(request, env, ctx);
       }
     }
-    for (const s of SERVERS) {
+    for (const s of $routed) {
       const res = await s.handler.fetch(request, env, ctx);
       if (res.status !== 404) return res;
     }
@@ -577,7 +595,7 @@ export default {
     }
   },
 };
-`)
+`, "$routed", routed))
 	return b.String()
 }
 
@@ -734,14 +752,14 @@ func renderWorkerdDockerfile(in WorkerdInput, mode string, port, clusterPort int
 	if in.Site != nil {
 		b.WriteString("COPY assets/ /app/assets/\n")
 	}
-	b.WriteString("\nVOLUME [\"/data\"]\n")
+	fmt.Fprintf(&b, "\nVOLUME [%q]\n", workerdconfig.ImageDataDir)
 	fmt.Fprintf(&b, "EXPOSE %d\n", port)
 	if mode == "cluster" {
 		fmt.Fprintf(&b, "EXPOSE %d\n", clusterPort)
 	}
-	b.WriteString("\nENTRYPOINT [\"workerd\", \"serve\", \"--experimental\", \"/app/wrangler.jsonc\", \"--data-dir\", \"/data\", \"--socket-addr\", \"http=*:")
-	b.WriteString(strconv.Itoa(port))
-	b.WriteString("\"]\n")
+	// The whole command: a container's arguments are options after it, as a
+	// cluster's --cluster-addr is (extensions/workerd's Deployment).
+	fmt.Fprintf(&b, "\nENTRYPOINT [\"workerd\", \"serve\", \"--experimental\", \"/app/wrangler.jsonc\", \"--data-dir\", %q, \"--socket-addr\", \"http=*:%d\"]\n", workerdconfig.ImageDataDir, port)
 	return b.String()
 }
 

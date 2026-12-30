@@ -144,7 +144,7 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if d.Worker == nil {
 		return registry.Lowered{}, fmt.Errorf("workerd: worker %s has no worker spec", d.Name)
 	}
-	if d.Worker.Instances == 0 && !d.Worker.Scales() {
+	if drainerOff(d) {
 		return registry.Lowered{}, nil
 	}
 	if v.kubernetes != nil {
@@ -179,6 +179,11 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 		}},
 		Secrets: secrets,
 	}, nil
+}
+
+// drainerOff reports whether the environment runs no instance of a worker.
+func drainerOff(d ir.ResolvedDeployable) bool {
+	return d.Worker != nil && d.Worker.Instances == 0 && !d.Worker.Scales()
 }
 
 func lowerD1(ctx registry.PlatformContext) (registry.Lowered, error) {

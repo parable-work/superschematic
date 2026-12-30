@@ -64,7 +64,10 @@ Every build of the CLI sets `SchemasRoot`, absolute with its links
 resolved; the local target names its containers and shifts its ports by
 it, so two checkouts run one environment side by side. A cloud target's
 platform ignores it: nothing it names may change from checkout to
-checkout.
+checkout. `Lower` also receives copies of every deployable of the
+environment, resolved, in `Deployables`: a platform that runs several in
+one process returns the node they share from each of them, the same every
+time, and resolution keeps it once, owned by all of them.
 
 - `Provider` names the provider the platform runs on: `local`, `gcp`,
   `cloudflare`, `fake`. It is required. Two platforms of one provider meet
