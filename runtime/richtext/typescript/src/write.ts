@@ -19,9 +19,9 @@ import type { Fragment, Node as ProseNode } from 'prosemirror-model';
 import { LoroText, type TreeID } from 'loro-crdt';
 
 import { longestIncreasing } from './diff.js';
-import { isBlank, partsOf } from './grid.js';
+import { columnCount, isBlank, partsOf } from './grid.js';
 import { clearText, present, readContent, writeText } from './inline.js';
-import { UNSHOWN, sameJson, type BlockRule } from './spec.js';
+import { MOST_COLUMNS, UNSHOWN, sameJson, type BlockRule } from './spec.js';
 import type { BlockTree, TreeBlock } from './tree.js';
 
 /** What a push leaves the editor to do. */
@@ -586,7 +586,7 @@ export class Writer {
   // Lists of blocks, written.
 
   /** Makes a part of a parent's children what it is to be, moving as few as it can. */
-  private place(parent: TreeBlock | undefined, level: Level, before?: ProseNode): void {
+  private place(parent: TreeBlock | undefined, level: Level, before?: ProseNode, node?: ProseNode): void {
     const siblings = this.tree.childrenOf(parent);
     const start = level.after ? siblings.indexOf(level.after) : -1;
     const stop = level.until ? siblings.indexOf(level.until) : siblings.length;
@@ -602,10 +602,8 @@ export class Writer {
     // A block that shows nothing of its own, such as an item of another
     // kind of list whose content was lifted out of it, has now given its
     // content away.
-    // A table's own children have none to give: what it hides is a column
-    // past the last it may show, or all it has while it lacks a row or a
-    // column.
-    const empty = parent?.type === 'table' ? this.unhidden(parent, before, level, parts) : siblings.slice(start + 1, Math.max(stop, start + 1)).filter(block => !block.gone && !parts.has(block) && !this.was.has(block.id));
+    // A table's own children have none to give.
+    const empty = parent?.type === 'table' && node ? this.unhidden(parent, before, node, parts) : siblings.slice(start + 1, Math.max(stop, start + 1)).filter(block => !block.gone && !parts.has(block) && !this.was.has(block.id));
 
     let cursor = start;
     for (const want of level.wants) {
@@ -626,7 +624,7 @@ export class Writer {
         if (want.before !== want.node || stray) this.rewrite(want.block, want);
       }
       if (!want.level) continue;
-      this.place(want.block, want.level, want.before);
+      this.place(want.block, want.level, want.before, want.node);
       if (want.node.type.name === 'table') this.placeCells(want.before, want.node, want.pos, want.level);
       // What was before it here may be in it now.
       cursor = siblings.lastIndexOf(want.block, cursor);
@@ -635,14 +633,24 @@ export class Writer {
   }
 
   /**
-   * The rows and columns of a table that showed nothing and now has a grid.
-   * Columns without a row do not show, nor rows without a column, and beside
-   * the new ones they would.
+   * The rows and columns of a table that would show beside the ones it is to
+   * have, though they did not before: columns without a row, rows without a
+   * column, and the columns past the last a table may show, once there are
+   * fewer. What is typed in the cells of those shows after the table.
    */
-  private unhidden(table: TreeBlock, before: ProseNode | undefined, { wants }: Level, parts: ReadonlySet<TreeBlock | undefined>): TreeBlock[] {
-    if (wants.length === 0 || (before?.type.name === 'table' && before.childCount > 0)) return [];
+  private unhidden(table: TreeBlock, before: ProseNode | undefined, node: ProseNode, parts: ReadonlySet<TreeBlock | undefined>): TreeBlock[] {
+    if (node.childCount === 0) return [];
+    const had = before?.type.name === 'table' ? before.content.content : [];
+    const full = columnCount(node) >= MOST_COLUMNS;
+    if (had.length > 0 && full) return [];
+    const shown = new Set(had.map(part => this.idOf(part)));
     return table.children.filter(
-      block => (block.type === 'tableColumn' || block.type === 'tableRow') && !parts.has(block) && !this.claimed.has(block.id) && (!block.gone || this.tree.holdsText(block)),
+      block =>
+        (block.type === 'tableColumn' || (block.type === 'tableRow' && had.length === 0)) &&
+        !parts.has(block) &&
+        !shown.has(block.id) &&
+        !this.claimed.has(block.id) &&
+        (!block.gone || (had.length === 0 && this.tree.holdsText(block))),
     );
   }
 

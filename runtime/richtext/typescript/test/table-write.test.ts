@@ -504,3 +504,19 @@ test('a row less in a table of equal rows, without ids, moves none of the others
   // The row and its two cells are marked, and eight letters go.
   expect(replace(one, page => void (page.content![0]!.content as Json[]).splice(4, 1))).toBe(3 + 8);
 });
+
+test('the columns past the last a table shows do not take the place of one that goes', () => {
+  // Two people who fill a table at once leave more than it may have.
+  const names = Array.from({ length: 67 }, (_, i) => `c${i}`);
+  for (const typed of ['', 'typed']) {
+    const one = open(table(...names.map(name => col(name)), row(...names.map((name, i) => cell(name, i < 64 ? 'x' : i === 66 ? typed : '')))), para('end'));
+    const below = typed ? ' paragraph("typed")' : '';
+    const wide = (): number => tableOf(one).node.childCount - 1;
+    expect(wide()).toBe(64);
+    become(one, (columns, rows) => [columns.slice(1), rows.map(each => makes(one).with(each, cells => cells.slice(1)))]);
+    check(one, 'a column deleted');
+    expect(wide()).toBe(63);
+    expect(outline(one.state.doc)).toEndWith(`tableCell("x")))${below} paragraph("end"))`);
+    if (!typed) expect(repairs(one)).toBe(0);
+  }
+});
