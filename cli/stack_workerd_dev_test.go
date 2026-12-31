@@ -15,8 +15,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/buildplan"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 func TestDevEnvironmentSelectsWorkerd(t *testing.T) {
@@ -188,7 +190,7 @@ func TestWorkerdDiskArgs(t *testing.T) {
 ]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := workerdDiskArgs(config, data)
+	got, err := workerdDiskArgs(config, data, workerdconfig.ComposedDisks(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +200,45 @@ func TestWorkerdDiskArgs(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(data); err != nil || len(entries) != 1 || entries[0].Name() != "d1" {
 		t.Errorf("the data directory holds %v (%v), want d1 alone", entries, err)
+	}
+}
+
+// TestWorkerdDiskArgsOfIsolates points every disk service the generator
+// gives a multi-isolate workerd.capnp at its directory under the data
+// directory: one left out would stay in the bundle, which a build deletes.
+func TestWorkerdDiskArgsOfIsolates(t *testing.T) {
+	bundle, data := t.TempDir(), filepath.Join(t.TempDir(), "data")
+	d1 := []servergen.WorkerdD1Input{{Binding: "NOTES_DB_DATABASE", DatabaseName: "notes-db"}}
+	r2 := []servergen.WorkerdR2Input{{Binding: "FILES", BucketName: "files"}}
+	stores := []servergen.WorkerdMemoryStoreInput{{Binding: "CACHE"}}
+	plan, err := servergen.PlanWorkerd(servergen.WorkerdInput{
+		Stack: "notes-stack", Environment: "Edge", Dir: bundle, Mode: "single", IsolateMode: "multi-isolate",
+		CompatibilityDate: "2026-12-01", D1Databases: d1, R2Buckets: r2, MemoryStores: stores,
+		Servers: []servergen.WorkerdServerInput{{
+			Deployable: "notes-api", ModuleRel: "./fetch.ts", Exposed: true, Services: []string{"notes-api"},
+			D1Databases: d1, R2Buckets: r2, MemoryStores: stores,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.WriteWorkerd(plan, bundle); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workerdDiskArgs(filepath.Join(bundle, "workerd.capnp"), data, workerdconfig.IsolateDisks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"--directory-path", "d1-storage=" + filepath.Join(data, "d1"),
+		"--directory-path", "do-storage=" + filepath.Join(data, "do"),
+		"--directory-path", "r2-storage=" + data,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("workerdDiskArgs = %q, want %q", got, want)
+	}
+	if n := strings.Count(string(plan.Files["workerd.capnp"]), ", disk = ("); n != len(want)/2 {
+		t.Errorf("workerd.capnp has %d disk services, want %d", n, len(want)/2)
 	}
 }
 

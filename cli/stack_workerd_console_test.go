@@ -47,10 +47,10 @@ func workerdNotesEnv() *ir.ResolvedEnvironment {
 }
 
 // TestWorkerdD1Files finds each D1 database's file as workerd lays it
-// out: under --data-dir by the composed wrangler.jsonc's database_id, or
-// its binding, and at the same file by the workerd.capnp a composed bundle
-// that reaches Postgres has; and under the bundle's data/d1 by the DB
-// service's name in the multi-isolate topology.
+// out under stack dev's data directory: by the composed wrangler.jsonc's
+// database_id, or its binding, and at the same file by the workerd.capnp a
+// composed bundle that reaches Postgres has; and by the DB service's name in
+// the multi-isolate topology.
 func TestWorkerdD1Files(t *testing.T) {
 	env := workerdNotesEnv()
 	bundle, data := t.TempDir(), t.TempDir()
@@ -93,7 +93,7 @@ func TestWorkerdD1Files(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if file := filepath.Join(bundle, "data", "d1", "D1Database", workerdActorID("D1Database", "notes-db")+".sqlite"); len(got) != 1 || got["notes-db"] != file {
+	if file := filepath.Join(data, "d1", "D1Database", workerdActorID("D1Database", "notes-db")+".sqlite"); len(got) != 1 || got["notes-db"] != file {
 		t.Errorf("multi-isolate: %v; want notes-db at %s", got, file)
 	}
 

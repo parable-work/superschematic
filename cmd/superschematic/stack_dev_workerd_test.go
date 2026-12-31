@@ -239,21 +239,31 @@ func (n workerdNotes) project(t *testing.T) (schemasRoot, workerd string) {
 // the API then reads. Nobody else has the token, and no generated file
 // holds it. The server the environment places on a host is not in the
 // bundle, which would not start with it, and stack dev says it runs none.
+// A second run, which builds the bundle anew, still has the tables and the
+// row the first one left, in either isolateMode.
 func TestStackDevMigratesWorkerdD1(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: stack dev runs Bun and workerd")
 	}
 	ports := map[string]int{"Composed": freePort(t), "Isolated": freePort(t)}
-	schemasRoot, workerd := workerdNotes{
+	notes := workerdNotes{
 		apis:     []workerdNotesAPI{workerdD1API("note", true)},
 		composed: fmt.Sprintf("port: %d", ports["Composed"]),
 		isolated: fmt.Sprintf("port: %d", ports["Isolated"]),
 		gate:     true,
-	}.project(t)
+	}
+	schemasRoot, workerd := notes.project(t)
 	const token = "stack-dev-workerd-token"
 	t.Setenv("SUPERSCHEMATIC_WORKERD", workerd)
 	t.Setenv(workerdconfig.MigrateTokenBinding, token)
 
+	wantNotes := func(t *testing.T, environment string, log *syncBuffer, n int) {
+		t.Helper()
+		status, _, body := request(t, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/notes", ports[environment]), "", nil)
+		if status != http.StatusOK || !strings.Contains(string(body), fmt.Sprintf(`"notes":%d}`, n)) {
+			t.Errorf("GET /api/notes = %d %s, want %d notes\n%s", status, body, n, log)
+		}
+	}
 	for _, environment := range []string{"Composed", "Isolated"} {
 		t.Run(environment, func(t *testing.T) {
 			log, stop := startStackDevOnWorkerd(t, environment)
@@ -263,33 +273,80 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 			if !strings.Contains(log.String(), "not run gate-api (tailscale.host)\n") {
 				t.Errorf("stack dev does not say it leaves gate-api out:\n%s", log)
 			}
-			origin := fmt.Sprintf("http://127.0.0.1:%d", ports[environment])
-			if status, _, body := request(t, http.MethodGet, origin+"/api/notes", "", nil); status != http.StatusOK || !strings.Contains(string(body), `"notes":0`) {
-				t.Errorf("GET /api/notes = %d %s\n%s", status, body, log)
-			}
-			hook := origin + "/__superschematic/admin/d1-migrate"
+			wantNotes(t, environment, log, 0)
+			hook := fmt.Sprintf("http://127.0.0.1:%d/__superschematic/admin/d1-migrate", ports[environment])
 			statement := `{"binding":"NOTES_DB_DATABASE","statements":["DROP TABLE note"]}`
 			if status, _, body := request(t, http.MethodPost, hook, statement, map[string]string{"Authorization": "Bearer another"}); status != http.StatusNotFound && status != http.StatusUnauthorized {
 				t.Errorf("the admin hook answered %d %s to another token", status, body)
 			}
+			statement = `{"binding":"NOTES_DB_DATABASE","statements":["INSERT INTO note (id, title) VALUES ('6f1d8f0e-2f0b-4a57-9b55-0d8a6f3f1c11', 'tea')"]}`
+			if status, _, body := request(t, http.MethodPost, hook, statement, map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json"}); status != http.StatusOK {
+				t.Errorf("the admin hook answered %d %s to a row", status, body)
+			}
+			wantNotes(t, environment, log, 1)
+			stop()
 
+			// The next run builds the bundle again and finds the row, with
+			// nothing to migrate.
+			log, stop = startStackDevOnWorkerd(t, environment)
+			if strings.Contains(log.String(), "migrated D1") {
+				t.Errorf("the second run migrated a D1 database:\n%s", log)
+			}
+			wantNotes(t, environment, log, 1)
 			stop()
 
 			noFileHolds(t, filepath.Join(schemasRoot, "dist", "workerd", "notes-stack", environment), token)
 		})
 	}
+
+	// workerd gives a D1 database another file in the other isolateMode, so
+	// an environment that changes its own is migrated from nothing, and
+	// finds its row when it changes back. --remove-data removes what both
+	// modes kept.
+	t.Run("another isolateMode and back", func(t *testing.T) {
+		writeStack := func(n workerdNotes) {
+			t.Helper()
+			const file = "notes-stack/src/stack.schema.yaml"
+			if err := os.WriteFile(filepath.Join(schemasRoot, "services", filepath.FromSlash(file)), []byte(n.files()[file]), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other := notes
+		other.composed += ", isolateMode: multi-isolate"
+		writeStack(other)
+		log, stop := startStackDevOnWorkerd(t, "Composed")
+		if !strings.Contains(log.String(), "(workerd.capnp (multi-isolate))") || !strings.Contains(log.String(), "migrated D1 notes-db") {
+			t.Errorf("stack dev migrated no D1 database of a multi-isolate bundle:\n%s", log)
+		}
+		wantNotes(t, "Composed", log, 0)
+		stop()
+
+		writeStack(notes)
+		log, stop = startStackDevOnWorkerd(t, "Composed", "--remove-data")
+		wantNotes(t, "Composed", log, 1)
+		stop()
+		state := filepath.Join(schemasRoot, ".superschematic", "local", "notes-stack", "Composed")
+		if _, err := os.Stat(state); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"workerd-data", "workerd-models"} {
+			if _, err := os.Stat(filepath.Join(state, dir)); !os.IsNotExist(err) {
+				t.Errorf("--remove-data left %s: %v", dir, err)
+			}
+		}
+	})
 }
 
-// startStackDevOnWorkerd runs `stack dev` on the environment until it
-// serves, and returns what it writes and the function that stops it, as a
-// Ctrl-C does.
-func startStackDevOnWorkerd(t *testing.T, environment string) (log *syncBuffer, stop func()) {
+// startStackDevOnWorkerd runs `stack dev` on the environment, with the
+// flags, until it serves, and returns what it writes and the function that
+// stops it, as a Ctrl-C does.
+func startStackDevOnWorkerd(t *testing.T, environment string, flags ...string) (log *syncBuffer, stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	log = new(syncBuffer)
 	done := make(chan error, 1)
-	go func() { done <- stackDev(ctx, log, environment) }()
+	go func() { done <- stackDev(ctx, log, environment, flags...) }()
 	for deadline := time.Now().Add(2 * time.Minute); !strings.Contains(log.String(), "running on workerd"); time.Sleep(50 * time.Millisecond) {
 		select {
 		case err := <-done:
@@ -314,14 +371,14 @@ func startStackDevOnWorkerd(t *testing.T, environment string) (log *syncBuffer, 
 	}
 }
 
-// stackDev runs `superschematic stack dev` on the environment, with no
-// console.
-func stackDev(ctx context.Context, log *syncBuffer, environment string) error {
+// stackDev runs `superschematic stack dev` on the environment, with the
+// flags and no console.
+func stackDev(ctx context.Context, log *syncBuffer, environment string, flags ...string) error {
 	root := cli.New(cli.Config{Name: "superschematic"}, extensions()...)
 	root.SetOut(log)
 	root.SetErr(log)
 	root.SetIn(strings.NewReader(""))
-	root.SetArgs([]string{"stack", "dev", "--environment", environment, "--console-port", "0"})
+	root.SetArgs(append([]string{"stack", "dev", "--environment", environment, "--console-port", "0"}, flags...))
 	return root.ExecuteContext(ctx)
 }
 

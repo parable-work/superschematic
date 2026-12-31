@@ -68,10 +68,19 @@ const PostgresNetworkBinding = "WORKERD_POSTGRES_NETWORK"
 // start without one its configuration names.
 func IsolateDataDirs() []string { return []string{"d1", "do", "r2"} }
 
-// Disk is a disk service of a composed workerd.capnp, and its directory
-// under the environment's data directory, slashed; "" is the data directory
-// itself.
+// Disk is a disk service of a workerd.capnp, and its directory under the
+// environment's data directory, slashed; "" is the data directory itself.
 type Disk struct{ Service, Dir string }
+
+// IsolateDisks are the disk services a multi-isolate workerd.capnp may
+// define. workerd makes r2/ in the last one's directory itself.
+func IsolateDisks() []Disk {
+	return []Disk{
+		{Service: "d1-storage", Dir: "d1"},
+		{Service: "do-storage", Dir: "do"},
+		{Service: "r2-storage", Dir: ""},
+	}
+}
 
 // ComposedDisks are the disk services a composed workerd.capnp may define:
 // the ones workerd defines for a wrangler.jsonc, in the directories it keeps

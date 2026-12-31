@@ -24,11 +24,10 @@ import (
 // workerd runs a D1 database as one SQLite-backed Durable Object of the
 // class D1Database, whose uniqueKey is "D1Database", by idFromName: with
 // the composed wrangler.jsonc, of the database's database_id (its binding
-// when it has none), under <data dir>/d1/D1Database/, and with the composed
-// workerd.capnp of a bundle that reaches Postgres of the same; with the
-// multi-isolate workerd.capnp, of its database_name, the DB service's
-// name, under the bundle's data/d1/D1Database/. Each object's file is
-// <object ID>.sqlite, the ID in hex.
+// when it has none), and with the composed workerd.capnp of a bundle that
+// reaches Postgres of the same; with the multi-isolate workerd.capnp, of
+// its database_name, the DB service's name. Each object's file is
+// <data dir>/d1/D1Database/<object ID>.sqlite, the ID in hex.
 //
 // The migration runner cannot read a D1 database (`superschematic-migrate
 // read` refuses a d1:// URL, since D1 has no transaction that cannot
@@ -45,14 +44,28 @@ const (
 	// and the directory its objects' files are in.
 	workerdD1UniqueKey = "D1Database"
 
-	// workerdD1Disk is the directory under workerd's --data-dir that
-	// holds the composed bundle's D1 databases.
+	// workerdD1Disk is the directory under stack dev's data directory
+	// that holds the bundle's D1 databases.
 	workerdD1Disk = "d1"
 
 	// workerdModelsDir is the directory under the state directory where
-	// stack dev records the model it applied to each D1 database.
+	// stack dev records the model it applied to each D1 database
+	// (workerdModels).
 	workerdModelsDir = "workerd-models"
 )
+
+// workerdModels is the directory where stack dev records the model it
+// applied to each D1 database of a bundle, <service>.model.json. The two
+// isolate modes keep one DB service's database in two files
+// (workerdD1Files), so each mode has a record of its own: with the other's,
+// an environment whose isolateMode changes would be left without tables.
+func workerdModels(stateDir string, multiIsolate bool) string {
+	dir := filepath.Join(stateDir, workerdModelsDir)
+	if multiIsolate {
+		dir = filepath.Join(dir, "multi-isolate")
+	}
+	return dir
+}
 
 // workerdActorID is the ID, in hex, that workerd gives the Durable Object
 // idFromName(name) names in the namespace whose uniqueKey is uniqueKey:
@@ -76,15 +89,15 @@ func workerdD1File(disk, name string) string {
 }
 
 // workerdD1Files returns the file of each D1 database stack dev runs env's
-// bundle in bundleDir with, by DB service: with multiIsolate, under the
-// bundle's data/d1 directory; else under dataDir, workerd's --data-dir,
-// as the bundle's wrangler.jsonc names each database, or its workerd.capnp.
+// bundle in bundleDir with, by DB service, under dataDir: with multiIsolate
+// as the DB service's name gives it; else as the bundle's wrangler.jsonc
+// names each database, or its workerd.capnp.
 func workerdD1Files(env *ir.ResolvedEnvironment, bundleDir, dataDir string, multiIsolate bool) (map[string]string, error) {
 	files := map[string]string{}
+	disk := filepath.Join(dataDir, workerdD1Disk)
 	if multiIsolate {
 		// Each server's binding wraps workerd's d1 service with props
 		// {"database": <DB service>} (servergen.renderWorkerdCapnpConfig).
-		disk := filepath.Join(bundleDir, "data", workerdD1Disk)
 		for _, d := range workerdD1Databases(env) {
 			for _, svc := range d.Services {
 				files[svc.Name] = workerdD1File(disk, svc.Name)
@@ -92,7 +105,6 @@ func workerdD1Files(env *ir.ResolvedEnvironment, bundleDir, dataDir string, mult
 		}
 		return files, nil
 	}
-	disk := filepath.Join(dataDir, workerdD1Disk)
 	hasCapnp, err := workerdHasCapnp(bundleDir)
 	if err != nil {
 		return nil, err
