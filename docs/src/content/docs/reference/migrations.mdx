@@ -740,7 +740,7 @@ runs every piece again, in order (`rerunRawSQL`, `raw-sql`).
 
 | Change | Plan |
 | --- | --- |
-| a table becomes [`@versioned`](/superschematic/reference/versioned-tables/) | `_version BIGINT NOT NULL DEFAULT 1`, which Postgres adds without a rewrite, the history table and its indexes, the functions and triggers, and, in the same transaction as the triggers, one `INSERT` image per existing row at version 1 (`blocking`), so every live row has an image at its version |
+| a table becomes [`@versioned`](/superschematic/reference/versioned-tables/) | `_version BIGINT NOT NULL DEFAULT 1`, which Postgres adds without a rewrite, the history table and its indexes, the functions and triggers, and, in the same transaction as the triggers, one `INSERT` image per existing row at version 1 (`blocking`), so every live row has an image at its version. That step comes after every other trigger the plan creates or replaces and the backfill each runs, so an image holds the audience the plan resolved |
 | a table stops being versioned | in `contract`: the triggers and functions, then the history table (`destructive`) and `_version` |
 | `exclude`, `retentionDays` or `pruneKeepReferencedBy` changes | the functions are replaced in `expand`; images recorded before an `exclude` change keep the newly excluded columns, which the plan reports as `history` and does not scrub |
 | a column of a versioned table changes | planned as on any table; images recorded before it keep the old shape, which a retype makes unreadable as the new type (`history`) |
@@ -810,6 +810,21 @@ that a table with rows gains resolves every row's audience in the step
 that creates it (`blocking`: the trigger's lock keeps writes out while it
 runs). A table made `@searchable` with rows in it has no index rows until
 `reindexSearch` builds them.
+
+A plan may make the table [`@versioned`](/superschematic/reference/versioned-tables/)
+too. It resolves the rows first and then seeds the history, so a row's
+first image holds its effective audience, at version 1. On a table that was
+`@optimistic`, resolving a row counts as an update and moves its version.
+
+On Postgres, plans made before this was fixed left such a table's rows
+without an effective audience, which opens each one to everyone, whatever
+its `audience` says. If you added `@versioned` and `@audience` to a table
+with rows in one deploy, resolve them once, parents before the tables that
+inherit from them:
+
+```sql
+UPDATE page SET audience = audience;
+```
 
 ### Another owner or parent
 

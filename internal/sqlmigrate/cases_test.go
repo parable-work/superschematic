@@ -525,7 +525,7 @@ var planCases = []planCase{
 	}},
 
 	// @versioned and @optimistic.
-	{name: "versioned-on", noSQLite: "sqlite does not support @versioned", after: func(s *ir.Schema) { versioned(s, "Order", nil) }},
+	{name: "versioned-on", after: func(s *ir.Schema) { versioned(s, "Order", nil) }},
 	{name: "versioned-on-with-exclude", noSQLite: "sqlite does not support @versioned", after: func(s *ir.Schema) {
 		versioned(s, "Order", &ir.VersionedConfig{Exclude: []string{"note"}})
 	}},
@@ -584,9 +584,45 @@ var planCases = []planCase{
 	{name: "drop-event-queue", before: implementSchedules},
 	{name: "optimistic-on", after: func(s *ir.Schema) { typeNamed(s, "Product").Optimistic = true }},
 	{name: "optimistic-off", before: func(s *ir.Schema) { typeNamed(s, "Product").Optimistic = true }},
-	{name: "optimistic-to-versioned", noSQLite: "sqlite does not support @versioned",
+	{name: "optimistic-to-versioned",
 		before: func(s *ir.Schema) { typeNamed(s, "Product").Optimistic = true },
 		after:  func(s *ir.Schema) { versioned(s, "Product", nil) }},
+	// A table with rows becomes @versioned and gains a trigger with a
+	// backfill in one plan: the backfill runs, and each row's history starts
+	// with one image of it, at version 1 (seedRows).
+	{name: "versioned-on-with-audience",
+		before: productLines,
+		after: func(s *ir.Schema) {
+			audienceLines(nil)(s)
+			versioned(s, "Product", nil)
+			versioned(s, "OrderLine", nil)
+		},
+		rows: audienceRows("each line sees what its product does", "effective_audience"), noSQLite: "versioned-on-with-audience-sqlite"},
+	{name: "versioned-on-with-enqueue-backfill",
+		before: func(s *ir.Schema) { shipQueue(s, shipKey) },
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.Backfill, def.When = true, []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
+			versioned(s, "Order", nil)
+		}, rows: backfilledOrders},
+	// The same of a trigger the plan replaces: when changes, and on with it,
+	// which replaces the trigger on Postgres too.
+	{name: "versioned-on-with-enqueue-when-backfill",
+		before: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.BackfillOnWhenChange, def.When = true, []*ir.EnqueueCondition{{Field: "note", Equals: "rush"}}
+		},
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			def := typeNamed(s, "Order").EnqueueOnChange[0]
+			def.BackfillOnWhenChange, def.When = true, []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
+			versioned(s, "Order", nil)
+		}, rows: whenBackfilledOrders},
 	{name: "versioned-to-optimistic", noSQLite: "sqlite does not support @versioned",
 		before: func(s *ir.Schema) { versioned(s, "Product", nil) },
 		after:  func(s *ir.Schema) { typeNamed(s, "Product").Optimistic = true }},

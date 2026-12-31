@@ -67,7 +67,12 @@ platform ignores it: nothing it names may change from checkout to
 checkout. `Lower` also receives copies of every deployable of the
 environment, resolved, in `Deployables`: a platform that runs several in
 one process returns the node they share from each of them, the same every
-time, and resolution keeps it once, owned by all of them.
+time, and resolution keeps it once, owned by all of them. In a
+parameterized environment, `BaseSettings` holds the deployable's settings
+in `StackEnvironment.Base`, the environment its members share resources
+with. A platform compares them with the deployable's own to refuse an
+inherited value that only one of the two can have, as the gke target's
+refuses a public host.
 
 - `Provider` names the provider the platform runs on: `local`, `gcp`,
   `cloudflare`, `fake`. It is required. Two platforms of one provider meet

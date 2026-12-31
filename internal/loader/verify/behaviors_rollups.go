@@ -41,10 +41,11 @@ type rollupSpec struct {
 // layout holds its rows; its link is a to-one relation of it that points
 // at td, the rows a HasMany of td lists; all and any read its one
 // Workflow; countBy, sum, min and max read a field of it of a fitting
-// type. latest waits for a later step, as the core says. The gates' rules
-// (a state of td's one Workflow) are the core's define check's. A config
-// the configSchema refuses is reported by checkTypeBehaviors and left alone
-// here.
+// type; and neither the link nor the field is Secret<T>, since every reader
+// of the row is answered the value. latest waits for a later step, as the
+// core says. The gates' rules (a state of td's one Workflow) are the core's
+// define check's. A config the configSchema refuses is reported by
+// checkTypeBehaviors and left alone here.
 func checkRollupsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	var config struct {
 		Rollups json.RawMessage `json:"rollups"`
@@ -113,6 +114,11 @@ func rollupProblem(schema *ir.Schema, td *ir.TypeDef, spec rollupSpec) string {
 	}
 	if len(linking.TableBehaviors()) == 0 {
 		return fmt.Sprintf("%s composes no behavior, so the behaviors' core holds none of its rows: a rollup reads a table that composes one, Workflow among them (D103)", spec.Schema)
+	}
+	for _, read := range []string{spec.Link, spec.Field} {
+		if why := unreadable(linking, read); why != "" {
+			return fmt.Sprintf("%s reads %s's %s, which is %s", spec.Function, spec.Schema, read, why)
+		}
 	}
 	workflows := workflowUses(linking)
 	switch spec.Function {

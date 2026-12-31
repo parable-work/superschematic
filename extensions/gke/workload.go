@@ -120,6 +120,79 @@ func hostnameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
 	return nil
 }
 
+// writtenHosts are the public hosts a workload's settings write out, by the
+// setting that does. The hosts of extraRoutes count where there is a
+// Gateway to route them.
+func writtenHosts(settings map[string]any, gateway bool) map[string][]any {
+	out := map[string][]any{}
+	if host := settingString(settings, "hostname", ""); host != "" {
+		out["hostname"] = []any{host}
+	}
+	if hosts, _ := settingStringSlice(settings, "hostnames"); len(hosts) > 0 {
+		out["hostnames"] = hosts
+	}
+	if routes, _ := settings["extraRoutes"].([]any); gateway {
+		for _, item := range routes {
+			route, _ := item.(map[string]any)
+			hosts, _ := settingStringSlice(route, "hostnames")
+			out["extraRoutes"] = append(out["extraRoutes"], hosts...)
+		}
+	}
+	return out
+}
+
+// checkMemberHosts refuses an exposed workload of a parameterized
+// environment whose settings write a host its base's write too, as they do
+// when it inherits the setting. A host reaches one of the two: a Gateway
+// gives a request both match alike to the older route, and one only the
+// member's matches to the member, and the member's public address would be
+// its base's. The parameters do not follow a host as they do a name, since
+// a host someone wrote has a DNS record and a certificate behind it. One
+// the parameterized environment sets for itself is taken as written, and
+// its members share it.
+func checkMemberHosts(ctx registry.PlatformContext) error {
+	env, d := ctx.Environment, ctx.Deployable
+	if off, _ := ctx.BaseSettings["disabled"].(bool); off || env.Base == "" || !d.Exposed {
+		return nil
+	}
+	base := env
+	base.Values = env.BaseValues
+	served := map[any]bool{}
+	for _, hosts := range writtenHosts(ctx.BaseSettings, valuesOf(base).gateway != nil) {
+		for _, host := range hosts {
+			served[host] = true
+		}
+	}
+	var shared, ways []string
+	written := writtenHosts(d.Settings, valuesOf(env).gateway != nil)
+	for _, setting := range slices.Sorted(maps.Keys(written)) {
+		var hosts []string
+		for _, host := range written[setting] {
+			if name := fmt.Sprint(host); served[host] && !slices.Contains(hosts, name) {
+				hosts = append(hosts, name)
+			}
+		}
+		if len(hosts) == 0 {
+			continue
+		}
+		shared = append(shared, fmt.Sprintf("%s (%s)", strings.Join(hosts, ", "), setting))
+		if setting == "extraRoutes" {
+			ways = append(ways, fmt.Sprintf("set extraRoutes in %s to routes on hosts of its own, which its members share", env.Name))
+			continue
+		}
+		domain := "a domain you set in " + env.Base
+		if env.Domain != "" {
+			domain = "the domain " + env.Domain
+		}
+		ways = append(ways, fmt.Sprintf("set %s in %s to a host of its own, which its members share, or leave it out of %s and %s, and each member has its own host under %s", setting, env.Name, env.Base, env.Name, domain))
+	}
+	if len(shared) == 0 {
+		return nil
+	}
+	return registry.Unrealizable("environment %s would serve it at a host of environment %s, and a host reaches one of the two: %s; %s",
+		env.Name, env.Base, strings.Join(shared, ", "), strings.Join(ways, "; "))
+}
+
 const (
 	// accountIDMax is how many characters a Google service account's id
 	// holds.
@@ -168,23 +241,58 @@ func checkGSAID(env registry.StackEnvironment, d ir.ResolvedDeployable, id any) 
 		n, accountIDMax, env.Name, strings.Join(env.Parameters, ", "), d.Name)
 }
 
-func labelNameOf(d ir.ResolvedDeployable) any {
-	if override, ok := d.Settings["appName"].(string); ok && override != "" {
-		return override
+// labelNameOf is the value of a workload's name label, which selects its
+// pods: its appName setting, under the parameters in a member of a
+// parameterized environment as its resource name is, so that in one
+// namespace neither a member's selectors nor its parent's reach the
+// other's pods.
+func labelNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	if override := settingString(d.Settings, "appName", ""); override != "" {
+		return resname.Suffixed(env, override, "-")
 	}
 	return d.ResourceName
 }
 
-func ksaNameOf(d ir.ResolvedDeployable) any {
-	if override, ok := d.Settings["serviceAccountName"].(string); ok && override != "" {
+// podNameValues are the values of the name label a network rule's podNames
+// select in the environment. A name is written by hand, and may be a
+// workload's of the stack or one made elsewhere, which a platform, seeing
+// its own workload's settings alone, cannot tell apart. So in a member of a
+// parameterized environment a name selects the pods labelled as written and
+// the member's own of that name (labelNameOf). A peer in a namespace other
+// than the member's is none of its pods, and keeps the names given.
+func podNameValues(env registry.StackEnvironment, peer map[string]any, names []any) []any {
+	namespace := valuesOf(env).namespace
+	if len(env.Parameters) == 0 || settingString(peer, "namespace", namespace) != namespace {
+		return names
+	}
+	out := slices.Clone(names)
+	for _, name := range names {
+		if name, ok := name.(string); ok {
+			out = append(out, resname.Suffixed(env, name, "-"))
+		}
+	}
+	return out
+}
+
+// ksaNameOf is the name of the Kubernetes ServiceAccount a workload runs
+// as. One the stack makes under the serviceAccountName setting takes the
+// parameters in a member of a parameterized environment, as the workload's
+// other objects do. With existingServiceAccount the name is of an account
+// made elsewhere, and is as written in every environment.
+func ksaNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	override := settingString(d.Settings, "serviceAccountName", "")
+	if override == "" {
+		return d.ResourceName
+	}
+	if existing, _ := d.Settings["existingServiceAccount"].(bool); existing {
 		return override
 	}
-	return d.ResourceName
+	return resname.Suffixed(env, override, "-")
 }
 
 func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
 	out := map[string]any{
-		nameLabel:      labelNameOf(d),
+		nameLabel:      labelNameOf(env, d),
 		partOfLabel:    kebab(env.Stack),
 		managedByLabel: managedBy,
 	}
@@ -206,15 +314,15 @@ func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable
 		"name":      name,
 		"namespace": v.namespace,
 		"labels": map[string]any{
-			nameLabel:      labelNameOf(d),
+			nameLabel:      labelNameOf(env, d),
 			partOfLabel:    kebab(env.Stack),
 			managedByLabel: managedBy,
 		},
 	}
 }
 
-func selectorOf(d ir.ResolvedDeployable) map[string]any {
-	out := map[string]any{nameLabel: labelNameOf(d)}
+func selectorOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
+	out := map[string]any{nameLabel: labelNameOf(env, d)}
 	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
 		for _, k := range slices.Sorted(maps.Keys(sel)) {
 			out[k] = sel[k]
@@ -429,7 +537,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
 	var gsaEmailVal any
-	ksaName := ksaNameOf(d)
+	ksaName := ksaNameOf(env, d)
 	existingGsaEmail, _ := d.Settings["existingGsaEmail"].(string)
 	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
 	existingSA, _ := d.Settings["existingServiceAccount"].(bool)
@@ -551,7 +659,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 					"metadata": map[string]any{
 						"name": crName,
 						"labels": map[string]any{
-							nameLabel:      labelNameOf(d),
+							nameLabel:      labelNameOf(env, d),
 							partOfLabel:    kebab(env.Stack),
 							managedByLabel: managedBy,
 						},
@@ -568,7 +676,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 					"metadata": map[string]any{
 						"name": crName,
 						"labels": map[string]any{
-							nameLabel:      labelNameOf(d),
+							nameLabel:      labelNameOf(env, d),
 							partOfLabel:    kebab(env.Stack),
 							managedByLabel: managedBy,
 						},
@@ -1168,7 +1276,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	if ns, ok := d.Settings["nodeSelector"].(map[string]any); ok && len(ns) > 0 {
 		spec["nodeSelector"] = ns
 	}
-	if aff := lowerAffinity(d); aff != nil {
+	if aff := lowerAffinity(env, d); aff != nil {
 		spec["affinity"] = aff
 	}
 	if tol, ok := d.Settings["tolerations"].([]any); ok && len(tol) > 0 {
@@ -1434,7 +1542,7 @@ func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (ma
 	return sc, svcPorts
 }
 
-func lowerIngressRule(rm map[string]any) map[string]any {
+func lowerIngressRule(env registry.StackEnvironment, rm map[string]any) map[string]any {
 	rawFrom, ok := rm["from"].([]any)
 	if !ok || len(rawFrom) == 0 {
 		return nil
@@ -1474,7 +1582,7 @@ func lowerIngressRule(rm map[string]any) map[string]any {
 			podSel["matchExpressions"] = []any{map[string]any{
 				"key":      nameLabel,
 				"operator": "In",
-				"values":   names,
+				"values":   podNameValues(env, pm, names),
 			}}
 		}
 		if len(podSel) > 0 {
@@ -1509,7 +1617,7 @@ func lowerIngressRule(rm map[string]any) map[string]any {
 	return rule
 }
 
-func lowerEgressRule(rm map[string]any) map[string]any {
+func lowerEgressRule(env registry.StackEnvironment, rm map[string]any) map[string]any {
 	rule := map[string]any{}
 	if rawTo, ok := rm["to"].([]any); ok && len(rawTo) > 0 {
 		var to []any
@@ -1547,7 +1655,7 @@ func lowerEgressRule(rm map[string]any) map[string]any {
 				podSel["matchExpressions"] = []any{map[string]any{
 					"key":      nameLabel,
 					"operator": "In",
-					"values":   names,
+					"values":   podNameValues(env, pm, names),
 				}}
 			}
 			if len(podSel) > 0 {
@@ -1588,7 +1696,7 @@ func lowerEgressRule(rm map[string]any) map[string]any {
 	return rule
 }
 
-func lowerEgressRules(d ir.ResolvedDeployable) ([]any, bool) {
+func lowerEgressRules(env registry.StackEnvironment, d ir.ResolvedDeployable) ([]any, bool) {
 	rawRules, ok := d.Settings["egressRules"].([]any)
 	if !ok {
 		return nil, false
@@ -1599,7 +1707,7 @@ func lowerEgressRules(d ir.ResolvedDeployable) ([]any, bool) {
 		if !ok {
 			continue
 		}
-		if rule := lowerEgressRule(rm); rule != nil {
+		if rule := lowerEgressRule(env, rm); rule != nil {
 			egress = append(egress, rule)
 		}
 	}
@@ -1622,6 +1730,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	d := ctx.Deployable
 	if !isEnabled(d) {
 		return registry.Lowered{}, nil
+	}
+	if err := checkMemberHosts(ctx); err != nil {
+		return registry.Lowered{}, err
 	}
 	env := ctx.Environment
 	v := valuesOf(env)
@@ -1719,7 +1830,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	}
 	deploySpec := map[string]any{
 		"replicas": replicas,
-		"selector": map[string]any{"matchLabels": selectorOf(d)},
+		"selector": map[string]any{"matchLabels": selectorOf(env, d)},
 		"template": p.template(),
 	}
 	if strat, ok := d.Settings["strategy"].(string); ok && strat != "" {
@@ -1770,7 +1881,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	maxUnavail, hasMaxUnavail := d.Settings["maxUnavailable"]
 	if hasMinAvail || hasMaxUnavail {
 		pdbSpec := map[string]any{
-			"selector": map[string]any{"matchLabels": selectorOf(d)},
+			"selector": map[string]any{"matchLabels": selectorOf(env, d)},
 		}
 		if hasMinAvail {
 			pdbSpec["minAvailable"] = minAvail
@@ -1813,7 +1924,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			"metadata": metadataOf(env, v, d, d.ResourceName),
 			"spec": map[string]any{
 				"type":     svcType,
-				"selector": selectorOf(d),
+				"selector": selectorOf(env, d),
 				"ports":    svcPorts,
 			},
 		},
@@ -1829,7 +1940,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			if !ok {
 				continue
 			}
-			if rule := lowerIngressRule(rm); rule != nil {
+			if rule := lowerIngressRule(env, rm); rule != nil {
 				ingress = append(ingress, rule)
 			}
 		}
@@ -1837,11 +1948,11 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		ingress = []any{map[string]any{}}
 	}
 	npSpec := map[string]any{
-		"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+		"podSelector": map[string]any{"matchLabels": selectorOf(env, d)},
 		"policyTypes": []any{"Ingress"},
 		"ingress":     ingress,
 	}
-	if egress, hasEgress := lowerEgressRules(d); hasEgress {
+	if egress, hasEgress := lowerEgressRules(env, d); hasEgress {
 		npSpec["policyTypes"] = []any{"Ingress", "Egress"}
 		npSpec["egress"] = egress
 	}
@@ -2001,17 +2112,17 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 			if !ok {
 				continue
 			}
-			if rule := lowerIngressRule(rm); rule != nil {
+			if rule := lowerIngressRule(env, rm); rule != nil {
 				bgIngress = append(bgIngress, rule)
 			}
 		}
 	}
 	bgNPSpec := map[string]any{
-		"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+		"podSelector": map[string]any{"matchLabels": selectorOf(env, d)},
 		"policyTypes": []any{"Ingress"},
 		"ingress":     bgIngress,
 	}
-	if egress, hasEgress := lowerEgressRules(d); hasEgress {
+	if egress, hasEgress := lowerEgressRules(env, d); hasEgress {
 		bgNPSpec["policyTypes"] = []any{"Ingress", "Egress"}
 		bgNPSpec["egress"] = egress
 	}
@@ -2024,7 +2135,7 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 				"metadata": metadataOf(env, v, d, d.ResourceName),
 				"spec": map[string]any{
 					"replicas": replicas,
-					"selector": map[string]any{"matchLabels": selectorOf(d)},
+					"selector": map[string]any{"matchLabels": selectorOf(env, d)},
 					"template": p.template(),
 				},
 			},
@@ -2122,7 +2233,7 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	out.Resources = append(out.Resources, cronRes)
 
 	rawCronIngress, hasCronIngress := d.Settings["ingressRules"].([]any)
-	cronEgress, hasCronEgress := lowerEgressRules(d)
+	cronEgress, hasCronEgress := lowerEgressRules(env, d)
 	if hasCronIngress || hasCronEgress {
 		cronIngress := []any{}
 		for _, item := range rawCronIngress {
@@ -2130,12 +2241,12 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 			if !ok {
 				continue
 			}
-			if rule := lowerIngressRule(rm); rule != nil {
+			if rule := lowerIngressRule(env, rm); rule != nil {
 				cronIngress = append(cronIngress, rule)
 			}
 		}
 		npSpec := map[string]any{
-			"podSelector": map[string]any{"matchLabels": selectorOf(d)},
+			"podSelector": map[string]any{"matchLabels": selectorOf(env, d)},
 			"policyTypes": []any{"Ingress"},
 			"ingress":     cronIngress,
 		}

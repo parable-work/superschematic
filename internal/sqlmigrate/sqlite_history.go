@@ -71,6 +71,10 @@ func sqliteHistoryTable(h sqlgen.HistoryTable, origin string, ns *pgNamespace) (
 	return table, sqliteTable(table)
 }
 
+// sqliteWriteEvents follow the name of the trigger that captures a write, of
+// which SQLite has one for each: an insert's and an update's.
+var sqliteWriteEvents = []string{"_insert", "_update"}
+
 // sqliteHistoryTriggers are the triggers that keep h, the history of
 // source, on SQLite: the bump, the capture of an insert and of an update,
 // and the delete's tombstone.
@@ -95,10 +99,10 @@ func sqliteHistoryTriggers(h sqlgen.HistoryTable, source *Table) []*Trigger {
 	return []*Trigger{
 		{Name: h.VersionTriggerName, Table: source.Name, Origin: origin,
 			Definition: sqliteBumpTrigger(sqlgen.OptimisticTable{TableName: source.Name, TriggerName: h.VersionTriggerName})},
-		{Name: h.WriteTriggerName + "_insert", Table: source.Name, Origin: origin,
-			Definition: "CREATE TRIGGER " + qs(h.WriteTriggerName+"_insert") + " AFTER INSERT ON " + table + " FOR EACH ROW\nBEGIN\n  " + captured("INSERT") + "\nEND"},
-		{Name: h.WriteTriggerName + "_update", Table: source.Name, Origin: origin,
-			Definition: "CREATE TRIGGER " + qs(h.WriteTriggerName+"_update") + " AFTER UPDATE ON " + table + " FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  " + captured("UPDATE") + "\nEND"},
+		{Name: h.WriteTriggerName + sqliteWriteEvents[0], Table: source.Name, Origin: origin,
+			Definition: "CREATE TRIGGER " + qs(h.WriteTriggerName+sqliteWriteEvents[0]) + " AFTER INSERT ON " + table + " FOR EACH ROW\nBEGIN\n  " + captured("INSERT") + "\nEND"},
+		{Name: h.WriteTriggerName + sqliteWriteEvents[1], Table: source.Name, Origin: origin,
+			Definition: "CREATE TRIGGER " + qs(h.WriteTriggerName+sqliteWriteEvents[1]) + " AFTER UPDATE ON " + table + " FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  " + captured("UPDATE") + "\nEND"},
 		{Name: h.DeleteTriggerName, Table: source.Name, Origin: origin,
 			Definition: "CREATE TRIGGER " + qs(h.DeleteTriggerName) + " AFTER DELETE ON " + table + " FOR EACH ROW\nBEGIN\n  " + tombstone + "\nEND"},
 	}

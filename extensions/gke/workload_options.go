@@ -74,7 +74,7 @@ func lowerProbe(m map[string]any, defaultPort any) map[string]any {
 	return out
 }
 
-func lowerAffinity(d ir.ResolvedDeployable) map[string]any {
+func lowerAffinity(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
 	aff := map[string]any{}
 	if rawNA, ok := d.Settings["nodeAffinity"].(map[string]any); ok && len(rawNA) > 0 {
 		var exprs []any
@@ -102,7 +102,7 @@ func lowerAffinity(d ir.ResolvedDeployable) map[string]any {
 	if mode, ok := d.Settings["podAntiAffinity"].(string); ok && mode != "" {
 		topo := settingString(d.Settings, "podAntiAffinityTopologyKey", "kubernetes.io/hostname")
 		term := map[string]any{
-			"labelSelector": map[string]any{"matchLabels": selectorOf(d)},
+			"labelSelector": map[string]any{"matchLabels": selectorOf(env, d)},
 			"topologyKey":   topo,
 		}
 		switch mode {
@@ -513,7 +513,7 @@ func lowerExtraRoutes(
 						"metadata": metadataOf(env, v, d, svcFullName),
 						"spec": map[string]any{
 							"type":     "ClusterIP",
-							"selector": selectorOf(d),
+							"selector": selectorOf(env, d),
 							"ports": []any{map[string]any{
 								"name":       primaryPortName,
 								"port":       targetSvcPort,

@@ -228,6 +228,10 @@ export interface GkeExtraRoute {
   readonly name: string;
   /** Optional Gateway listener override (defaults to gke.gateway.sectionName). */
   readonly sectionName?: string;
+  /**
+   * The route's hosts, used as written. A member of a parameterized environment cannot take one of its parent's, as with
+   * the workload's `hostname`, so set `extraRoutes` there to routes on other hosts.
+   */
   readonly hostnames?: readonly string[];
   /** Optional dedicated ClusterIP Service targeting this workload's pods, for distinct backend or health-check policies. */
   readonly serviceName?: string;
@@ -247,7 +251,13 @@ export interface GkeIngressPeer {
   readonly cidr?: string;
   readonly except?: readonly string[];
   readonly namespace?: string;
+  /** Labels of the peer's pods, matched as written in every environment. */
   readonly podLabels?: Readonly<Record<string, string>>;
+  /**
+   * The peer's pods by `app.kubernetes.io/name`: a workload's `appName`, or its resource name. In a member of a
+   * parameterized environment each name also matches the member's own pods (`web-api` and `web-api-pr123`), unless
+   * `namespace` is another namespace than the member's.
+   */
   readonly podNames?: readonly string[];
 }
 
@@ -276,7 +286,13 @@ export interface GkeEgressPeer {
   readonly cidr?: string;
   readonly except?: readonly string[];
   readonly namespace?: string;
+  /** Labels of the peer's pods, matched as written in every environment. */
   readonly podLabels?: Readonly<Record<string, string>>;
+  /**
+   * The peer's pods by `app.kubernetes.io/name`: a workload's `appName`, or its resource name. In a member of a
+   * parameterized environment each name also matches the member's own pods (`web-api` and `web-api-pr123`), unless
+   * `namespace` is another namespace than the member's.
+   */
   readonly podNames?: readonly string[];
 }
 
@@ -297,7 +313,11 @@ export interface GkeBackgroundSettings {
   readonly image?: string;
   /** Overrides the default Kubernetes resource name derived from the workload name (DNS-1123 label). */
   readonly resourceName?: string;
-  /** Overrides the `app.kubernetes.io/name` label and selector independently of `resourceName` (DNS-1123 label). */
+  /**
+   * Overrides the `app.kubernetes.io/name` label and selector independently of `resourceName` (DNS-1123 label). In a
+   * member of a parameterized environment the parameters follow it (`web-api-pr123`), so neither the member's Service,
+   * NetworkPolicy and other selectors nor its parent's reach the other's pods.
+   */
   readonly appName?: string;
   readonly cpu?: string;
   readonly cpuLimit?: string;
@@ -326,9 +346,18 @@ export interface GkeBackgroundSettings {
   readonly terminationGracePeriodSeconds?: number;
   readonly existingGsaEmail?: string;
   readonly existingWorkloadIdentity?: boolean;
-  /** Overrides the Kubernetes ServiceAccount name independently of `resourceName` (DNS-1123 label). */
+  /**
+   * Overrides the Kubernetes ServiceAccount name independently of `resourceName` (DNS-1123 label). In a member of a
+   * parameterized environment the parameters follow it (`runner-pr123`), so the member has an account of its own beside
+   * its parent's; with `existingServiceAccount` the name is as written there too. A Workload Identity binding made
+   * elsewhere (`existingWorkloadIdentity`) must name the member's account, or the member set `existingServiceAccount`
+   * to run as its parent's.
+   */
   readonly serviceAccountName?: string;
-  /** References an existing Kubernetes ServiceAccount without creating a ServiceAccount resource. */
+  /**
+   * References an existing Kubernetes ServiceAccount without creating a ServiceAccount resource. Every environment that
+   * takes the setting, members of a parameterized one included, uses the one account `serviceAccountName` names.
+   */
   readonly existingServiceAccount?: boolean;
   readonly serviceAccountAnnotations?: Readonly<Record<string, string>>;
   /** Additional labels merged into pod labels and Deployment, Service, PDB, and NetworkPolicy selectors. */
@@ -385,8 +414,17 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly extraPorts?: readonly GkeExtraPort[];
   readonly ingressRules?: readonly GkeIngressRule[];
   readonly egressRules?: readonly GkeEgressRule[];
+  /**
+   * The public host, used as written, in place of `<resource name>.<domain>`. A member of a parameterized environment
+   * cannot serve its parent's: resolution refuses an exposed one that inherits it. Leave it out of both, and each member
+   * has a host of its own under the domain, or set another in the parameterized environment, which its members share, so
+   * it suits one member at a time.
+   */
   readonly hostname?: string;
-  /** Multiple hostnames for the primary Gateway HTTPRoute (supersedes `hostname` on the route when set). */
+  /**
+   * Multiple hostnames for the primary Gateway HTTPRoute (supersedes `hostname` on the route when set). A member of a
+   * parameterized environment cannot take one of its parent's, as with `hostname`.
+   */
   readonly hostnames?: readonly string[];
   readonly pathPrefixes?: readonly string[];
   readonly exactPaths?: readonly string[];

@@ -1,0 +1,112 @@
+{
+  "dialect": "postgres",
+  "from": "a81d1fa484c15a39274733ad04f644d17686434c94ec6150305b61b962509452",
+  "hash": "db86c1f53145c1fa3e3a4062c147a2cd3ad72433e8d014d1aaac70410307391f",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE order_history (\n  history_id UUID DEFAULT gen_random_uuid() NOT NULL,\n  id UUID NOT NULL,\n  _version BIGINT NOT NULL,\n  operation TEXT NOT NULL,\n  \"data\" JSONB NOT NULL,\n  recorded_at TIMESTAMPTZ DEFAULT clock_timestamp() NOT NULL,\n  CONSTRAINT order_history_pkey PRIMARY KEY (history_id)\n)",
+        "COMMENT ON TABLE order_history IS 'Version history for order'"
+      ],
+      "subject": "table/order_history",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" ADD COLUMN _version BIGINT DEFAULT 1 NOT NULL"
+      ],
+      "subject": "table/order/column/_version",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX idx_order_history_id_recorded ON order_history USING BTREE (id, recorded_at)"
+      ],
+      "subject": "table/order_history/index/idx_order_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX uq_order_history_id_version ON order_history USING BTREE (id, _version)"
+      ],
+      "subject": "table/order_history/index/uq_order_history_id_version",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION order_capture_history() RETURNS trigger AS $$\nBEGIN\n  IF (TG_WHEN = 'BEFORE') THEN\n    -- BEFORE UPDATE: the stored row takes the next version.\n    NEW._version := OLD._version + 1;\n    RETURN NEW;\n  END IF;\n  IF (TG_OP = 'DELETE') THEN\n    -- Tombstone at OLD._version + 1: keeps (key, _version) strictly monotonic so\n    -- the unique history index holds and the latest history row for a deleted key\n    -- is the DELETE. The data payload is the pre-delete image at the tombstone's\n    -- version.\n    INSERT INTO order_history (id, _version, operation, data)\n    VALUES (\n      OLD.id,\n      OLD._version + 1,\n      'DELETE',\n      pg_catalog.to_jsonb(OLD) || pg_catalog.jsonb_build_object(\n        '_version', OLD._version + 1\n      )\n    );\n    RETURN OLD;\n  END IF;\n  -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON\n  -- CONFLICT DO UPDATE records the one UPDATE it made.\n  INSERT INTO order_history (id, _version, operation, data)\n  VALUES (NEW.id, NEW._version, TG_OP, pg_catalog.to_jsonb(NEW));\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/order_capture_history",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "DO $pin$\nDECLARE\n  path text;\nBEGIN\n  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION order_enqueue_order_shipped() RETURNS trigger AS $$\nBEGIN\n  -- Enqueues a message of OrderShipped after a write to order (D80).\n  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('\"order\"') THEN\n    RAISE EXCEPTION 'order_enqueue_order_shipped is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n  IF TG_OP OPERATOR(pg_catalog.=) 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note) THEN\n    RETURN NULL;\n  END IF;\n  IF NEW.note IS NOT NULL THEN\n    INSERT INTO order_shipped_queue (order_id, note) VALUES (NEW.id, NEW.note)\n      ON CONFLICT (order_id) WHERE state OPERATOR(pg_catalog.=) 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now();\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
+      ],
+      "subject": "function/order_enqueue_order_shipped",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/order/trg_order_enqueue_order_shipped",
+          "reason": "Backfilling trg_order_enqueue_order_shipped enqueues a message for every row of order that meets its conditions while the new trigger's lock blocks writes to order; for a large table, add the trigger without backfill and run stack queue backfill.",
+          "subject": "trigger/order/trg_order_enqueue_order_shipped"
+        }
+      ],
+      "index": 7,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_order_enqueue_order_shipped\n  AFTER INSERT OR UPDATE ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_enqueue_order_shipped()",
+        "INSERT INTO order_shipped_queue (order_id, note)\nSELECT src.id, src.note\nFROM \"order\" AS src\nWHERE src.note IS NOT NULL\nON CONFLICT (order_id) WHERE state OPERATOR(pg_catalog.=) 'ready' DO UPDATE SET note = excluded.note, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = pg_catalog.now()"
+      ],
+      "subject": "trigger/order/trg_order_enqueue_order_shipped",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_history",
+          "reason": "Seeding order_history writes one image of every row of order while the new triggers' lock blocks writes to it.",
+          "subject": "table/order_history"
+        }
+      ],
+      "index": 8,
+      "op": "seedHistory",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_order_bump_version\n  BEFORE UPDATE ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_capture_history()",
+        "CREATE TRIGGER trg_order_capture_history_write\n  AFTER INSERT OR UPDATE ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_capture_history()",
+        "CREATE TRIGGER trg_order_capture_history_delete\n  AFTER DELETE ON \"order\"\n  FOR EACH ROW EXECUTE FUNCTION order_capture_history()",
+        "INSERT INTO order_history (id, _version, operation, data)\nSELECT src.id, src._version, 'INSERT', to_jsonb(src)\nFROM \"order\" AS src"
+      ],
+      "subject": "table/order_history",
+      "transactional": true
+    }
+  ],
+  "to": "dd7a59fec76385bd1e51f060c50cc26e99872cfcca7391a29070cfd47b5d8ce7",
+  "toModel": null,
+  "version": 1
+}
