@@ -362,7 +362,17 @@ export interface GkeBackgroundSettings {
   readonly terminationGracePeriodSeconds?: number;
   /** Set to false to run with a plain Kubernetes ServiceAccount (no GCP Service Account or Workload Identity binding). */
   readonly workloadIdentity?: boolean;
+  /**
+   * Runs the workload as a Google service account made elsewhere, by its email. A member of a parameterized environment
+   * that takes its parent's account inherits each grant its parent makes to it: the Workload Identity binding when both
+   * run as one Kubernetes ServiceAccount too, and access to the Cloud SQL and Memorystore instances they share. The
+   * member makes any other grant itself, such as the one on its own bucket.
+   */
   readonly existingGsaEmail?: string;
+  /**
+   * Leaves the Workload Identity binding of `existingGsaEmail` to be made elsewhere, and with it the access to a
+   * database whose settings name an `existingInstance`.
+   */
   readonly existingWorkloadIdentity?: boolean;
   /**
    * Overrides the Kubernetes ServiceAccount name independently of `resourceName` (DNS-1123 label). In a member of a

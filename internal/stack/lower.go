@@ -20,16 +20,21 @@ type produced struct {
 	owner    string
 	phase    ir.ResourcePhase
 	resource *ir.Resource
+
+	// mayInherit says the producer named the resource among those a member
+	// of a parameterized environment may inherit (inheritSame).
+	mayInherit bool
 }
 
 // produce records the resources a producer returned. phase is the
-// producer's default for a resource that names none.
-func (r *resolver) produce(owner string, phase ir.ResourcePhase, resources []*ir.Resource) {
+// producer's default for a resource that names none, and mayInherit are the
+// IDs of those a member may inherit (registry.Lowered.MayInherit).
+func (r *resolver) produce(owner string, phase ir.ResourcePhase, resources []*ir.Resource, mayInherit ...string) {
 	for _, res := range resources {
 		if res == nil {
 			continue
 		}
-		r.produced = append(r.produced, produced{owner: owner, phase: phase, resource: res})
+		r.produced = append(r.produced, produced{owner: owner, phase: phase, resource: res, mayInherit: slices.Contains(mayInherit, res.ID)})
 	}
 }
 
@@ -63,7 +68,7 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 		if d.res.Kind.RollsOut() {
 			phase = ir.PhaseRollout
 		}
-		r.produce(name, phase, lowered.Resources)
+		r.produce(name, phase, lowered.Resources, lowered.MayInherit...)
 		r.readSecrets(out, name, d.platform.Name, lowered.Secrets)
 		if lowered.Host != nil {
 			h := *lowered.Host
@@ -182,9 +187,12 @@ func (r *resolver) dnsCredentials(platform string, creds []ir.DNSCredential) []*
 // mergeResources builds the graph from the produced resources. Two
 // producers that return the same node share it; two that return different
 // nodes under one ID fail. Each node's dependencies become the ones its
-// producer named plus every node its properties reference.
+// producer named plus every node its properties reference. A node a member
+// may inherit then becomes its parent's when that makes the same one
+// (inheritSame).
 func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 	byID := map[string]*ir.Resource{}
+	mayInherit := map[string]bool{}
 	for _, p := range r.produced {
 		src := p.resource
 		if src.ID == "" || src.Type == "" {
@@ -237,6 +245,9 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 		}
 		slices.Sort(deps)
 		res.DependsOn = slices.Compact(deps)
+		if p.mayInherit {
+			mayInherit[res.ID] = true
+		}
 		prev, ok := byID[res.ID]
 		if !ok {
 			byID[res.ID] = res
@@ -251,9 +262,49 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 			slices.Sort(prev.Owners)
 		}
 	}
+	r.inheritSame(byID, mayInherit)
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
 		out.Resources.Resources = append(out.Resources.Resources, byID[id])
 	}
+}
+
+// inheritSame marks Inherited, in a member of a parameterized environment,
+// each node of mayInherit that the parent's graph has too, with its type
+// and properties. Two nodes that read alike are one only where what they
+// read is, so a node that reads a parameter, or an output of a node the
+// member makes, is the member's own. So is one that only a parameterized
+// parent makes, which has no run for its members to share.
+func (r *resolver) inheritSame(byID map[string]*ir.Resource, mayInherit map[string]bool) {
+	if len(r.env.parameters) == 0 {
+		return
+	}
+	own := func(id string) bool { return byID[id] == nil || !byID[id].Inherited }
+	for _, id := range slices.Sorted(maps.Keys(mayInherit)) {
+		res := byID[id]
+		if res == nil || res.Inherited || res.ExternalStack != "" || (res.Provider != "" && own(res.Provider)) {
+			continue
+		}
+		outputs, parameters := ir.ValueRefs(res.Properties)
+		if len(parameters) > 0 || slices.ContainsFunc(outputs, func(o ir.Output) bool { return own(o.Resource) }) {
+			continue
+		}
+		parent, err := r.parent()
+		if err != nil {
+			r.fail(CodeGraph, "resource %s may be one environment %s makes, which does not resolve: %v", id, r.env.chain[len(r.env.chain)-1].Extends, err)
+			return
+		}
+		theirs := parent.Resources.Resource(id)
+		if theirs == nil || theirs.Type != res.Type || (len(parent.Parameters) > 0 && !theirs.Inherited) {
+			continue
+		}
+		res.Inherited = sameProperties(theirs, res)
+	}
+}
+
+func sameProperties(a, b *ir.Resource) bool {
+	pa, errA := json.Marshal(a.Properties)
+	pb, errB := json.Marshal(b.Properties)
+	return errA == nil && errB == nil && bytes.Equal(pa, pb)
 }
 
 func sameResource(a, b *ir.Resource) bool {
@@ -263,9 +314,7 @@ func sameResource(a, b *ir.Resource) bool {
 	if a.Expires != b.Expires || !slices.Equal(a.IgnoreChanges, b.IgnoreChanges) || (a.ReplacedBy == nil) != (b.ReplacedBy == nil) || (a.ReplacedBy != nil && *a.ReplacedBy != *b.ReplacedBy) {
 		return false
 	}
-	pa, errA := json.Marshal(a.Properties)
-	pb, errB := json.Marshal(b.Properties)
-	return errA == nil && errB == nil && bytes.Equal(pa, pb)
+	return sameProperties(a, b)
 }
 
 // checkGraph runs the graph checks of validation level 3 (section 10):

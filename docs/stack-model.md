@@ -813,6 +813,14 @@ suffixed `-pr123`, or a database `shop_db_pr123` on the parent's instance.
 A parameter value is never written into a generated file. The provisioner
 supplies it at run time.
 
+An IAM grant has no name to suffix, so a member that adopts its parent's
+account shares the grants the parent makes to it: the parent owns them, and
+the member's destroy leaves them. A platform or a connector names such nodes
+in `MayInherit`, and resolution marks one `inherited` in the member when the
+parent's graph has a node of its ID, type and properties and it reads nothing
+of the member's own, a parameter or an output of a node the member makes. Any
+other is the member's to make.
+
 ## 6. Plug-in interfaces
 
 Six registrations keep platforms and tools independent of each other and

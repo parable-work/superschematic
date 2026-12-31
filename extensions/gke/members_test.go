@@ -637,3 +637,207 @@ func TestMembersServeNoHostOfTheirParents(t *testing.T) {
 		})
 	}
 }
+
+// holder is a stack whose Preview, with the parameter pr, extends its
+// Staging. Its API orders reads and writes orders-db, orders-files and
+// orders-cache, and has the app Desk, so each connector that grants a
+// workload access does.
+type holder struct {
+	// preview are values of Preview's over Staging's.
+	preview map[string]any
+
+	// orders and db are the settings of the API and its database in
+	// Staging, and previewOrders and previewDB Preview's over them.
+	orders, db, previewOrders, previewDB map[string]any
+
+	// deskOff has Staging turn Desk off, and Preview turn it on.
+	deskOff bool
+}
+
+func (h holder) mustResolve(t *testing.T, environment string) *ir.ResolvedEnvironment {
+	t.Helper()
+	orders := ir.ServiceRef{Name: "orders", Kind: ir.SchemaKindAPI}
+	db := ir.ServiceRef{Name: "orders-db", Kind: ir.SchemaKindDB}
+	files := ir.ServiceRef{Name: "orders-files", Kind: ir.SchemaKindBucket}
+	cache := ir.ServiceRef{Name: "orders-cache", Kind: ir.SchemaKindMemoryStore}
+	settings := func(orderValues, dbValues map[string]any, desk bool) []*ir.DeployableSettings {
+		return []*ir.DeployableSettings{
+			{Of: ir.DeployableRef{Service: &orders}, Values: orderValues},
+			{Of: ir.DeployableRef{Service: &orders, App: "Desk"}, Values: orderValues, Enabled: &desk},
+			{Of: ir.DeployableRef{Service: &db}, Values: dbValues},
+		}
+	}
+	env, err := stack.Resolve(assembleGKE(t), stack.Input{
+		Stack: &ir.Stack{Name: "shop-stack", Deploy: []ir.ServiceRef{orders}, Environments: []*ir.Environment{
+			{
+				Name: "Staging", Target: gke.Target, Settings: settings(h.orders, h.db, !h.deskOff),
+				Values: map[string]any{"project": "acme-shop", "region": "us-east1", "cluster": "acme-shop-gke", "namespace": "shop"},
+			},
+			{
+				Name: "Preview", Extends: "Staging", Parameters: []string{"pr"}, Values: h.preview,
+				Settings: settings(h.previewOrders, h.previewDB, true),
+			},
+		}},
+		Services: []stack.Service{
+			{Name: db.Name, Kind: db.Kind, Dialects: []string{registry.SQLDialectPostgres}},
+			{Name: files.Name, Kind: files.Kind},
+			{Name: cache.Name, Kind: cache.Kind},
+			{
+				Name: orders.Name, Kind: orders.Kind, Language: registry.APILanguageGo,
+				Dependencies: []ir.ServiceRef{db}, Buckets: []ir.ServiceRef{files}, MemoryStores: []ir.ServiceRef{cache},
+				Operations: []stack.Operation{{Name: "Orders.get"}},
+				Apps:       []ir.App{{Name: "Desk"}},
+			},
+		},
+		Environment: environment,
+	})
+	if err != nil {
+		t.Fatalf("Resolve(%s): %v", environment, err)
+	}
+	return env
+}
+
+// The nodes that give orders access: the binding of its Kubernetes account
+// to its Google one, and what each connector grants the Google one.
+const (
+	identityGrant = "orders.workload-identity"
+	clientGrant   = "orders.cloudsql-client.orders-db"
+	loginGrant    = "orders.cloudsql-login.orders-db"
+	databaseUser  = "orders.database-user.orders-db"
+	cacheGrant    = "orders.memorystore.orders-cache"
+	filesGrant    = "orders.storage.orders-files"
+)
+
+// TestMembersInheritTheGrantsTheirParentMakes: a grant to an account made
+// elsewhere has one owner. The member inherits each one its parent makes, so
+// its destroy leaves the parent's access as it is, and makes each other one
+// itself.
+func TestMembersInheritTheGrantsTheirParentMakes(t *testing.T) {
+	over := func(base map[string]any, values ...any) map[string]any {
+		out := maps.Clone(base)
+		for i := 0; i < len(values); i += 2 {
+			out[values[i].(string)] = values[i+1]
+		}
+		return out
+	}
+	google := map[string]any{"existingGsaEmail": "orders@acme-shop.iam.gserviceaccount.com"}
+	both := over(google, "serviceAccountName", "runner", "existingServiceAccount", true)
+	adopted := map[string]any{"existingInstance": "acme-shop:us-east1:shared"}
+	sql := []string{clientGrant, loginGrant, databaseUser}
+	all := append([]string{identityGrant, cacheGrant, filesGrant}, sql...)
+
+	for _, c := range []struct {
+		name string
+		holder
+		// absent are the grants Staging does not make, and inherited those
+		// Preview has from it.
+		absent, inherited []string
+	}{
+		{
+			name:      "both accounts made elsewhere",
+			holder:    holder{orders: both},
+			inherited: append([]string{identityGrant, cacheGrant}, sql...),
+		},
+		{
+			name:      "a Kubernetes account of the member's own",
+			holder:    holder{orders: google},
+			inherited: append([]string{cacheGrant}, sql...),
+		},
+		{
+			name:      "the Kubernetes account the parent makes",
+			holder:    holder{orders: over(google, "serviceAccountName", "runner"), previewOrders: map[string]any{"existingServiceAccount": true}},
+			inherited: append([]string{identityGrant, cacheGrant}, sql...),
+		},
+		{name: "accounts the stack makes"},
+		{
+			name:   "another Google account in the member",
+			holder: holder{orders: both, previewOrders: map[string]any{"existingGsaEmail": "previews@acme-shop.iam.gserviceaccount.com"}},
+		},
+		{
+			name:   "a Google account the parent does not take",
+			holder: holder{previewOrders: both},
+		},
+		{
+			name:      "a member in a namespace of its own",
+			holder:    holder{orders: both, preview: map[string]any{"namespace": "shop-previews"}},
+			inherited: append([]string{cacheGrant}, sql...),
+		},
+		{
+			name:      "a binding the parent leaves to be made elsewhere",
+			holder:    holder{orders: over(both, "existingWorkloadIdentity", true), previewOrders: map[string]any{"existingWorkloadIdentity": false}},
+			absent:    []string{identityGrant},
+			inherited: append([]string{cacheGrant}, sql...),
+		},
+		{
+			name: "grants the parent leaves to be made elsewhere",
+			holder: holder{
+				orders: over(both, "existingWorkloadIdentity", true), db: adopted,
+				previewOrders: map[string]any{"existingWorkloadIdentity": false},
+			},
+			absent:    append([]string{identityGrant}, sql...),
+			inherited: []string{cacheGrant},
+		},
+		{
+			name:   "a workload the parent turns off",
+			holder: holder{orders: over(both, "disabled", true), previewOrders: map[string]any{"disabled": false}},
+			absent: all,
+		},
+		{
+			name:      "an instance made elsewhere",
+			holder:    holder{orders: both, db: adopted},
+			inherited: append([]string{identityGrant, cacheGrant}, sql...),
+		},
+		{
+			name:      "another instance in the member",
+			holder:    holder{orders: both, db: adopted, previewDB: map[string]any{"existingInstance": "acme-shop:us-east1:previews"}},
+			inherited: []string{identityGrant, cacheGrant},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			staging, preview := c.holder.mustResolve(t, "Staging"), c.holder.mustResolve(t, "Preview")
+			for _, id := range all {
+				theirs, ours := staging.Resources.Resource(id), preview.Resources.Resource(id)
+				if made := theirs != nil && !theirs.Inherited && applied(staging, id); made == slices.Contains(c.absent, id) {
+					t.Errorf("Staging makes %s: %v", id, made)
+				}
+				if ours == nil {
+					t.Errorf("Preview has no %s", id)
+					continue
+				}
+				inherits := slices.Contains(c.inherited, id)
+				if ours.Inherited != inherits || applied(preview, id) == inherits {
+					t.Errorf("Preview inherits %s: %v, and a step makes it: %v; want inherited %v", id, ours.Inherited, applied(preview, id), inherits)
+				}
+				if inherits && theirs != nil && mustJSON(t, ours.Properties) != mustJSON(t, theirs.Properties) {
+					t.Errorf("Preview inherits %s as\n%s\nand Staging makes\n%s", id, mustJSON(t, ours.Properties), mustJSON(t, theirs.Properties))
+				}
+			}
+			// The grant on the files names a bucket of the member's own.
+			if bucket := preview.Resources.Resource("orders-files.bucket"); bucket == nil || bucket.Inherited {
+				t.Errorf("Preview does not make its bucket: %+v", bucket)
+			}
+		})
+	}
+}
+
+// TestMembersMakeTheGrantsOfAnAppTheirParentTurnsOff: the parent's graph
+// says what the parent makes, so a member's app has its own binding when
+// the parent runs no such app, and what the parent grants the app's account
+// all the same is the parent's.
+func TestMembersMakeTheGrantsOfAnAppTheirParentTurnsOff(t *testing.T) {
+	h := holder{deskOff: true, orders: map[string]any{
+		"existingGsaEmail": "orders@acme-shop.iam.gserviceaccount.com", "serviceAccountName": "runner", "existingServiceAccount": true,
+	}}
+	staging, preview := h.mustResolve(t, "Staging"), h.mustResolve(t, "Preview")
+	for id, inherits := range map[string]bool{
+		"orders-desk.workload-identity":         false,
+		"orders-desk.cloudsql-client.orders-db": true,
+	} {
+		if makes := applied(staging, id); makes != inherits {
+			t.Errorf("Staging makes %s: %v, want %v", id, makes, inherits)
+		}
+		if res := preview.Resources.Resource(id); res == nil || res.Inherited != inherits || applied(preview, id) == inherits {
+			t.Errorf("Preview's %s is %+v, want inherited %v", id, res, inherits)
+		}
+	}
+}

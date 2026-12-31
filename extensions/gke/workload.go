@@ -560,8 +560,12 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	} else if existingGsaEmail != "" {
 		gsaEmailVal = existingGsaEmail
 		if !existingWI {
+			// A member that runs as its parent's Kubernetes account has
+			// the parent's binding to the adopted one.
+			bindingID := d.Name + ".workload-identity"
+			out.MayInherit = append(out.MayInherit, bindingID)
 			add(&ir.Resource{
-				ID:    d.Name + ".workload-identity",
+				ID:    bindingID,
 				Type:  gcp.TypeServiceAccountIAMMember,
 				Phase: ir.PhaseInfrastructure,
 				Properties: map[string]any{
