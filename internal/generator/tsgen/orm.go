@@ -566,8 +566,11 @@ type ORMMergeStep struct {
 	Field         string
 	SelfReference string
 	Before        []ORMMergeStatement
-	Collisions    []ORMMergeStatement
-	Repoint       ORMMergeStatement
+	// Documents are the rows whose documents Collaborative keeps, and the
+	// operation that writes them (#1348); nil for any other step.
+	Documents  *sqlutil.MergeDocuments
+	Collisions []ORMMergeStatement
+	Repoint    ORMMergeStatement
 	// Reach is the rows the step writes as per-record access holds them
 	// (D156, sqlutil.MergeStep.Reach); nil for the merged rows' own.
 	Reach *sqlutil.MergeReach
@@ -616,7 +619,7 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []ORMTable) *ORMMerge {
 	}
 	out := &ORMMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser}
 	for _, step := range plan.Steps {
-		s := ORMMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Repoint: statement(step.Source, step.Repoint), Reach: step.Reach}
+		s := ORMMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Documents: step.Documents, Repoint: statement(step.Source, step.Repoint), Reach: step.Reach}
 		for _, before := range step.Before {
 			s.Before = append(s.Before, statement(step.Source, before))
 		}

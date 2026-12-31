@@ -1,7 +1,7 @@
-# door-api on workerd on a host of the Mesh tailnet, in an environment of
-# another target (testcloud, sidecarTargetExtension's). So the build writes
-# no composed workerd bundle, which is the workerd target's, and the
-# deployer packs the server's own.
+# door-api and lock-api on workerd, each on a host of its own of the Mesh
+# tailnet: Production in an environment of a target of the test's
+# (testcloud, sidecarTargetExtension's), and SelfHosted in one of a target
+# named workerd, which the build writes a composed workerd bundle for.
 kind: Stack
 types:
   Door:
@@ -10,22 +10,42 @@ types:
     stack:
       deploy:
         - { name: door-api, kind: API }
+        - { name: lock-api, kind: API }
   Mesh:
     name: Mesh
     role: EmbeddedStruct
     network:
       members:
         - service: { name: door-api, kind: API }
+        - service: { name: lock-api, kind: API }
       peers:
         box: { os: linux, ssh: true }
+        vault: { os: linux, ssh: true }
+        camera: { os: linux, ports: { feed: { port: 8554, protocol: http } } }
   Production:
     name: Production
     role: EmbeddedStruct
     environment:
       target: testcloud
-      networks:
+      parameters: [site]
+      networks: &networks
         - { of: Mesh, provider: tailscale, values: { tailnetId: T123CNTRL } }
-      settings:
+      settings: &settings
         - of: { service: { name: door-api, kind: API } }
           platform: tailscale.host
           values: { host: box, os: linux, runtime: workerd }
+          env:
+            DOOR_NAME: { value: front }
+            DOOR_SITE: { parameter: site }
+            CAMERA_URL: { peer: { network: Mesh, peer: camera, port: feed } }
+        - of: { service: { name: lock-api, kind: API } }
+          platform: tailscale.host
+          values: { host: vault, os: linux, runtime: workerd }
+  SelfHosted:
+    name: SelfHosted
+    role: EmbeddedStruct
+    environment:
+      target: workerd
+      parameters: [site]
+      networks: *networks
+      settings: *settings

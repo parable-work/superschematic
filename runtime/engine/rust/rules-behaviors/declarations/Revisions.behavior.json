@@ -250,7 +250,7 @@
                   "type": "string"
                 },
                 "data": {
-                  "description": "The instance's own fields as the change left them; absent with data: false.",
+                  "description": "The instance's own fields as the change left them, without the secret ones; absent with data: false.",
                   "type": "object"
                 },
                 "editors": {
@@ -343,7 +343,7 @@
             "type": "string"
           },
           "data": {
-            "description": "The instance's own fields as the change left them.",
+            "description": "The instance's own fields as the change left them, without the secret ones.",
             "type": "object"
           },
           "editors": {
@@ -648,7 +648,7 @@
             "type": "integer"
           },
           "secrets": {
-            "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+            "description": "The secret fields the patch changes, by name; patch is answered without them.",
             "items": {
               "type": "string"
             },
@@ -751,7 +751,7 @@
             "type": "integer"
           },
           "secrets": {
-            "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+            "description": "The secret fields the patch changes, by name; patch is answered without them.",
             "items": {
               "type": "string"
             },
@@ -860,7 +860,7 @@
             "type": "integer"
           },
           "secrets": {
-            "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+            "description": "The secret fields the patch changes, by name; patch is answered without them.",
             "items": {
               "type": "string"
             },
@@ -977,7 +977,7 @@
                   "type": "integer"
                 },
                 "secrets": {
-                  "description": "The secret fields the patch changes, by name, when patch is answered without them.",
+                  "description": "The secret fields the patch changes, by name; patch is answered without them.",
                   "items": {
                     "type": "string"
                   },

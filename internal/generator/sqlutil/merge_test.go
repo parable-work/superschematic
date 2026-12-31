@@ -351,17 +351,17 @@ func TestMergePlanOfRowReferences(t *testing.T) {
 	if len(incoming.Collisions) != 1 {
 		t.Fatalf("TicketReferences.targetKey collisions = %+v, want 1", incoming.Collisions)
 	}
-	wantSelfCollision := "DELETE FROM ticket_references AS moved WHERE moved.target_table = 'Ticket' AND moved.target_key = CAST($1 AS TEXT) AND moved.ticket_id <> $1 AND (moved.ticket_id = $2 OR EXISTS (SELECT 1 FROM ticket_references AS held WHERE held.ticket_id = moved.ticket_id AND held.target_table = 'Ticket' AND held.target_key = CAST($2 AS TEXT) AND held.role = moved.role))"
+	wantSelfCollision := "DELETE FROM ticket_references AS moved WHERE moved.target_table = 'Ticket' AND moved.target_key = CAST(CAST($1 AS UUID) AS TEXT) AND moved.ticket_id <> $1 AND (moved.ticket_id = $2 OR EXISTS (SELECT 1 FROM ticket_references AS held WHERE held.ticket_id = moved.ticket_id AND held.target_table = 'Ticket' AND held.target_key = CAST(CAST($2 AS UUID) AS TEXT) AND held.role = moved.role))"
 	if incoming.Collisions[0].SQL != wantSelfCollision {
 		t.Errorf("self-holder incoming collision =\n%s\nwant\n%s", incoming.Collisions[0].SQL, wantSelfCollision)
 	}
-	wantSelfRepoint := "UPDATE ticket_references SET target_key = CAST($2 AS TEXT) WHERE target_table = 'Ticket' AND target_key = CAST($1 AS TEXT) AND ticket_id <> $1"
+	wantSelfRepoint := "UPDATE ticket_references SET target_key = CAST(CAST($2 AS UUID) AS TEXT) WHERE target_table = 'Ticket' AND target_key = CAST(CAST($1 AS UUID) AS TEXT) AND ticket_id <> $1"
 	if incoming.Repoint.SQL != wantSelfRepoint {
 		t.Errorf("self-holder incoming repoint =\n%s\nwant\n%s", incoming.Repoint.SQL, wantSelfRepoint)
 	}
 	wantTicketReach := MergeReach{
 		Type: "Ticket",
-		Rows: "SELECT 1 FROM ticket WHERE ticket.id IN (SELECT ticket_id FROM ticket_references WHERE target_table = 'Ticket' AND target_key = CAST($1 AS TEXT))",
+		Rows: "SELECT 1 FROM ticket WHERE ticket.id IN (SELECT ticket_id FROM ticket_references WHERE target_table = 'Ticket' AND target_key = CAST(CAST($1 AS UUID) AS TEXT))",
 	}
 	if incoming.Reach == nil || *incoming.Reach != wantTicketReach {
 		t.Errorf("TicketReferences.targetKey reach = %+v, want %+v", incoming.Reach, wantTicketReach)
@@ -396,17 +396,17 @@ func TestMergePlanOfRowReferences(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing TicketReferences.targetKey on Note merge; steps = %+v", notePlan.Steps)
 	}
-	wantOtherCollision := "DELETE FROM ticket_references AS moved WHERE moved.target_table = 'Note' AND moved.target_key = CAST($1 AS TEXT) AND EXISTS (SELECT 1 FROM ticket_references AS held WHERE held.ticket_id = moved.ticket_id AND held.target_table = 'Note' AND held.target_key = CAST($2 AS TEXT) AND held.role = moved.role)"
+	wantOtherCollision := "DELETE FROM ticket_references AS moved WHERE moved.target_table = 'Note' AND moved.target_key = CAST(CAST($1 AS UUID) AS TEXT) AND EXISTS (SELECT 1 FROM ticket_references AS held WHERE held.ticket_id = moved.ticket_id AND held.target_table = 'Note' AND held.target_key = CAST(CAST($2 AS UUID) AS TEXT) AND held.role = moved.role)"
 	if len(fromTicket.Collisions) != 1 || fromTicket.Collisions[0].SQL != wantOtherCollision {
 		t.Errorf("other-holder incoming collision =\n%s\nwant\n%s", fromTicket.Collisions[0].SQL, wantOtherCollision)
 	}
-	wantOtherRepoint := "UPDATE ticket_references SET target_key = CAST($2 AS TEXT) WHERE target_table = 'Note' AND target_key = CAST($1 AS TEXT)"
+	wantOtherRepoint := "UPDATE ticket_references SET target_key = CAST(CAST($2 AS UUID) AS TEXT) WHERE target_table = 'Note' AND target_key = CAST(CAST($1 AS UUID) AS TEXT)"
 	if fromTicket.Repoint.SQL != wantOtherRepoint {
 		t.Errorf("other-holder incoming repoint =\n%s\nwant\n%s", fromTicket.Repoint.SQL, wantOtherRepoint)
 	}
 	wantFromTicketReach := MergeReach{
 		Type: "Ticket",
-		Rows: "SELECT 1 FROM ticket WHERE ticket.id IN (SELECT ticket_id FROM ticket_references WHERE target_table = 'Note' AND target_key = CAST($1 AS TEXT))",
+		Rows: "SELECT 1 FROM ticket WHERE ticket.id IN (SELECT ticket_id FROM ticket_references WHERE target_table = 'Note' AND target_key = CAST(CAST($1 AS UUID) AS TEXT))",
 	}
 	if fromTicket.Reach == nil || *fromTicket.Reach != wantFromTicketReach {
 		t.Errorf("TicketReferences.targetKey reach on Note = %+v, want %+v", fromTicket.Reach, wantFromTicketReach)
@@ -443,5 +443,113 @@ func TestMergePlanOfRowReferences(t *testing.T) {
 	}
 	if sOutgoing.Repoint.SQL != "" {
 		t.Errorf("SQLite outgoing repoint = %q, want empty", sOutgoing.Repoint.SQL)
+	}
+}
+
+// TestMergePlanOfDocuments holds which documents a merge writes, and how
+// (#1348): those of a table that keeps references to the merged one, in one
+// statement for the columns a repository writes, and by the behavior's
+// operation for those a Collaborative use drafts.
+func TestMergePlanOfDocuments(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-rich-derive-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Page", "Invoice", "Vault"} {
+		schema.Types[name].Mergeable = true
+	}
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepsOf := func(name string, planOf func(*ir.Schema, []TableModel, string) (*MergePlan, error)) map[string]MergeStep {
+		t.Helper()
+		plan, err := planOf(schema, tables, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, last := map[string]MergeStep{}, ""
+		for _, step := range plan.Steps {
+			out[step.Source+"."+step.Field] = step
+			if step.Field == ir.RefTargetKeyField {
+				last = step.Source
+			}
+			if step.Field == ir.RefDocumentRole && last == ir.RowReferencesTypeName(step.Source) {
+				t.Errorf("%s: the references of %s move before its documents", name, step.Source)
+			}
+		}
+		return out
+	}
+
+	for dialect, planOf := range map[string]func(*ir.Schema, []TableModel, string) (*MergePlan, error){"postgres": MergePlanOf, "sqlite": SQLiteMergePlanOf} {
+		// A table no declaration lists is named by no document that is kept.
+		for name := range stepsOf("Vault", planOf) {
+			if strings.HasSuffix(name, ir.RefDocumentRole) {
+				t.Errorf("%s: a merge of Vault writes documents, %s", dialect, name)
+			}
+		}
+
+		// Board's references are to Page alone.
+		invoice := stepsOf("Invoice", planOf)
+		if _, ok := invoice["Board.@document"]; ok {
+			t.Errorf("%s: a merge of Invoice writes Board, which keeps no reference to one", dialect)
+		}
+		page := invoice["Page.@document"]
+		if page.Documents != nil || page.Reach != nil || len(page.Before)+len(page.Collisions) > 0 || page.Repoint.Actor != "" {
+			t.Errorf("%s: the step of Page's documents = %+v", dialect, page)
+		}
+		for _, part := range []string{"body = COALESCE(", "aside = COALESCE(", "page_references", "'@document'", "'InvoiceCard'"} {
+			if !strings.Contains(page.Repoint.SQL, part) {
+				t.Errorf("%s: the statement of Page's documents lacks %s:\n%s", dialect, part, page.Repoint.SQL)
+			}
+		}
+		if strings.Contains(page.Repoint.SQL, "vault") {
+			t.Errorf("%s: the statement of Page's documents reads the attribute of another table:\n%s", dialect, page.Repoint.SQL)
+		}
+
+		// The documents of the merged table itself, but the row merged away.
+		from, text := "$1", "CAST(CAST($1 AS UUID) AS TEXT)"
+		if dialect == "sqlite" {
+			from, text = "?1", "?1"
+		}
+		pages := stepsOf("Page", planOf)
+		if own := pages["Page.@document"].Repoint.SQL; !strings.Contains(own, "AND page.id <> "+from) || strings.Contains(own, "InvoiceCard") {
+			t.Errorf("%s: the statement of Page's own documents:\n%s", dialect, own)
+		}
+		want := MergeDocuments{Type: "Board", Use: "Collaborative", Operation: "repointLinks", Table: "Page",
+			Rows: "SELECT CAST(board.id AS TEXT) FROM board WHERE board.id IN (SELECT board_id FROM board_references WHERE target_table = 'Page' AND target_key = " + text + " AND role = '@document') ORDER BY board.id"}
+		board := pages["Board.@document"]
+		if board.Documents == nil || *board.Documents != want || board.Repoint.SQL != "" {
+			t.Errorf("%s: the step of Board's documents = %+v, want %+v and no statement", dialect, board, want)
+		}
+	}
+}
+
+// TestMergePlanOfAppendOnlyDocuments holds that a merge writes no document
+// of an append-only table (#1348), whose every update the database refuses,
+// and moves its references as before.
+func TestMergePlanOfAppendOnlyDocuments(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-rich-derive-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema.Types["Invoice"].Mergeable = true
+	schema.Types["Page"].AuditChain = &ir.AuditChainDef{}
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dialect, planOf := range map[string]func(*ir.Schema, []TableModel, string) (*MergePlan, error){"postgres": MergePlanOf, "sqlite": SQLiteMergePlanOf} {
+		plan, err := planOf(schema, tables, "Invoice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sources []string
+		for _, step := range plan.Steps {
+			sources = append(sources, step.Source)
+		}
+		if slices.Contains(sources, "Page") || !slices.Contains(sources, "PageReferences") {
+			t.Errorf("%s: the steps of a merge of Invoice write %v, want the references of Page and not Page", dialect, sources)
+		}
 	}
 }

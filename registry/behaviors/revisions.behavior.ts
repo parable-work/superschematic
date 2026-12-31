@@ -53,7 +53,7 @@ interface ListRevisionsResult {
   items: {
     /** Its number: 1, 2, 3, ... */
     revision: Integer;
-    /** The instance's own fields as the change left them; absent with data: false. */
+    /** The instance's own fields as the change left them, without the secret ones; absent with data: false. */
     data?: object;
     /** The subject of the caller whose change it records, the first of them when it holds several. */
     createdBy: string;
@@ -86,7 +86,7 @@ interface GetRevisionParams {
 interface GetRevisionResult {
   /** Its number: 1, 2, 3, ... */
   revision: Integer;
-  /** The instance's own fields as the change left them. */
+  /** The instance's own fields as the change left them, without the secret ones. */
   data: object;
   /** The subject of the caller whose change it records, the first of them when it holds several. */
   createdBy: string;
@@ -186,7 +186,7 @@ interface ProposeResult {
   /** The proposal's number on the instance: 1, 2, 3, ... */
   id: Integer;
   patch: object;
-  /** The secret fields the patch changes, by name, when patch is answered without them. */
+  /** The secret fields the patch changes, by name; patch is answered without them. */
   secrets?: string[];
   note?: string;
   /** The instances the proposal cites. */
@@ -214,7 +214,7 @@ interface ApproveParams {
 interface ApproveResult {
   id: Integer;
   patch: object;
-  /** The secret fields the patch changes, by name, when patch is answered without them. */
+  /** The secret fields the patch changes, by name; patch is answered without them. */
   secrets?: string[];
   note?: string;
   /** The instances the proposal cites. */
@@ -244,7 +244,7 @@ interface RejectParams {
 interface RejectResult {
   id: Integer;
   patch: object;
-  /** The secret fields the patch changes, by name, when patch is answered without them. */
+  /** The secret fields the patch changes, by name; patch is answered without them. */
   secrets?: string[];
   note?: string;
   /** The instances the proposal cites. */
@@ -276,7 +276,7 @@ interface ListProposalsResult {
   items: {
     id: Integer;
     patch: object;
-    /** The secret fields the patch changes, by name, when patch is answered without them. */
+    /** The secret fields the patch changes, by name; patch is answered without them. */
     secrets?: string[];
     note?: string;
     evidence?: {

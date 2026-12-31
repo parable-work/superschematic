@@ -495,12 +495,25 @@ type ormMergeStep struct {
 	Field         string              `json:"field"`
 	SelfReference string              `json:"selfReference,omitempty"`
 	Before        []ormMergeStatement `json:"before,omitempty"`
-	Collisions    []ormMergeStatement `json:"collisions,omitempty"`
-	Repoint       ormMergeStatement   `json:"repoint"`
+	// Documents is sqlutil.MergeStep.Documents, the runtime's
+	// orm::MergeDocuments: its rows' documents written through the core.
+	Documents  *ormMergeDocuments  `json:"documents,omitempty"`
+	Collisions []ormMergeStatement `json:"collisions,omitempty"`
+	Repoint    ormMergeStatement   `json:"repoint"`
 	// Reach is the rows the step writes as per-record access holds them
 	// (D156, sqlutil.MergeStep.Reach), the runtime's orm::MergeReach; nil
 	// for the merged rows' own.
 	Reach *ormMergeReach `json:"reach,omitempty"`
+}
+
+// ormMergeDocuments is sqlutil.MergeDocuments as the runtime reads it, the
+// use named by the member its operations sit under.
+type ormMergeDocuments struct {
+	Type      string `json:"type"`
+	Member    string `json:"member"`
+	Operation string `json:"operation"`
+	Table     string `json:"table"`
+	Rows      string `json:"rows"`
 }
 
 // ormMergeReach is sqlutil.MergeReach as the runtime reads it.
@@ -518,8 +531,9 @@ type ormMergeStatement struct {
 }
 
 // ormMergeOf is the plan as the runtime reads it, each statement's actor
-// in the form its table's column of the audit field holds one.
-func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel) *ormMerge {
+// in the form its table's column of the audit field holds one, and the
+// member layout puts the operations of a step's Collaborative rows under.
+func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel, layout *behaviorlayout.Layout) *ormMerge {
 	statement := func(source string, st sqlutil.MergeStatement) ormMergeStatement {
 		out := ormMergeStatement{SQL: st.SQL}
 		if st.Actor == "" {
@@ -541,6 +555,14 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel) *ormMerge 
 		s := ormMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Repoint: statement(step.Source, step.Repoint)}
 		if step.Reach != nil {
 			s.Reach = &ormMergeReach{Type: step.Reach.Type, Rows: step.Reach.Rows}
+		}
+		if documents := step.Documents; documents != nil {
+			s.Documents = &ormMergeDocuments{Type: documents.Type, Member: documents.Use, Operation: documents.Operation, Table: documents.Table, Rows: documents.Rows}
+			for _, use := range layout.Types[documents.Type].Uses {
+				if use.ID == documents.Use && use.Member != "" {
+					s.Documents.Member = use.Member
+				}
+			}
 		}
 		for _, before := range step.Before {
 			s.Before = append(s.Before, statement(step.Source, before))
@@ -1191,7 +1213,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			if err != nil {
 				return nil, err
 			}
-			onPostgres.Merge = ormMergeOf(plan, tables)
+			onPostgres.Merge = ormMergeOf(plan, tables, layout)
 		}
 		if onPostgres.Calendar, err = calendarOf(schema, schema.Types[t.Type], tables); err != nil {
 			return nil, err
@@ -1249,7 +1271,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 					if err != nil {
 						return nil, err
 					}
-					onSQLite.Merge = ormMergeOf(plan, tables)
+					onSQLite.Merge = ormMergeOf(plan, tables, layout)
 				}
 				for _, k := range t.UniqueKeys {
 					k = k.SQLite()

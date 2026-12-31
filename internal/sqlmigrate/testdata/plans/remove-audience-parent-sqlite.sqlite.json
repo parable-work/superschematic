@@ -1,0 +1,67 @@
+{
+  "dialect": "sqlite",
+  "expanded": "06ca34ada4adb61de0c8df00db0dc9b8795b920de672ef9116e2a66ffa433e2a",
+  "from": "a1fc761d0c76dd99811ac60f56a70bb3c7e8013c4500596bb0a430c75af9c67b",
+  "hash": "8b45cb1b8c4cda0f2dee89b0d0a90c961395cc5d194bdcff2b98d168b730a29f",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "compat",
+          "id": "compat:trigger/order_line/trg_order_line_audience_update",
+          "reason": "Servers built from the previous version cannot make a row of OrderLine inherit its audience once the step is done.",
+          "subject": "trigger/order_line/trg_order_line_audience_update"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:trigger/order_line/trg_order_line_audience_update",
+          "reason": "Taking inheritFrom off OrderLine closes its rows that inherit their audience to whom their parents are for: the step sets the audience of each to private, so it is its owner's alone. The rows: SELECT id FROM order_line WHERE audience = 'inherit'.",
+          "subject": "trigger/order_line/trg_order_line_audience_update"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot change the default of audience, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_cascade\"",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"product_id\" TEXT,\n  \"customer_id\" TEXT,\n  \"audience\" TEXT DEFAULT 'private' NOT NULL,\n  \"audience_named\" TEXT,\n  \"agent_access\" TEXT DEFAULT 'followRole' NOT NULL,\n  \"effective_audience\" TEXT,\n  \"effective_agents\" TEXT DEFAULT 'followRole' NOT NULL,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"customer_id\") REFERENCES \"customer\" (\"id\") ON DELETE SET NULL,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"product_id\") REFERENCES \"product\" (\"id\") ON DELETE SET NULL\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"product_id\", \"customer_id\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"product_id\", \"customer_id\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
+        "CREATE TRIGGER \"trg_order_line_audience_insert\" AFTER INSERT ON \"order_line\" FOR EACH ROW\nBEGIN\n  -- The @audience of OrderLine (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'order_line.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'order_line.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_agents\" = \"order_line\".\"agent_access\"\n    WHERE \"order_line\".\"id\" = NEW.\"id\";\nEND",
+        "CREATE TRIGGER \"trg_order_line_audience_update\" AFTER UPDATE ON \"order_line\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of OrderLine (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'order_line.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'order_line.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_agents\" = \"order_line\".\"agent_access\"\n    WHERE \"order_line\".\"id\" = NEW.\"id\";\nEND",
+        "CREATE TRIGGER \"trg_product_audience_cascade\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN NEW.\"effective_audience\" IS NOT OLD.\"effective_audience\" OR NEW.\"effective_agents\" IS NOT OLD.\"effective_agents\"\nBEGIN\n  -- The children that inherit the audience of Product (D156, D182), resolved\n  -- again when its own resolved audience changes.\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" = NEW.\"id\";\nEND",
+        "UPDATE \"order_line\" SET \"audience\" = CASE \"audience\" WHEN 'inherit' THEN 'private' ELSE \"audience\" END"
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_cascade\""
+      ],
+      "subject": "trigger/product/trg_product_audience_cascade",
+      "transactional": true
+    }
+  ],
+  "to": "86bcd912d71b261efdebc7ec90fb8ecedce9b4cd1fe4379729a32f5a5c8cd0f2",
+  "toModel": null,
+  "version": 1
+}

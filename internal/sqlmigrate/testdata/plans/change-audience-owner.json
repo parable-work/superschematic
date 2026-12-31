@@ -1,0 +1,31 @@
+{
+  "dialect": "postgres",
+  "from": "6f725cd384de8afcce9880e2e935bbee3aa18071b1db561745d72ce706d86de6",
+  "hash": "2142717612356bd4c00d64bbef84221f23aecebd390579ef9594d5f547f6ac51",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/product_audience",
+          "reason": "Backfilling trg_product_audience resolves the audience of every row of product while the new trigger's lock blocks writes to product.",
+          "subject": "function/product_audience"
+        }
+      ],
+      "index": 1,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE product IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION product_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of Product (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN\n    RAISE EXCEPTION 'product.audience is none of everyone, private, named: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'product.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.buyer]::UUID[], NULL);\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE product SET audience = audience"
+      ],
+      "subject": "function/product_audience",
+      "transactional": true
+    }
+  ],
+  "to": "4d86f06c3e0383534d742ee81ac78cb0a2c8f82093e0e0a8cef58654809ba248",
+  "toModel": null,
+  "version": 1
+}

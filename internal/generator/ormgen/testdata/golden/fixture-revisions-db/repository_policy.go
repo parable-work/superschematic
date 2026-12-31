@@ -77,8 +77,8 @@ type PolicyRevisionsListRevisionsResultItemsItem struct {
 	// CreatedBy is the subject of the caller whose change it records, the first
 	// of them when it holds several.
 	CreatedBy string `json:"createdBy"`
-	// Data is the instance's own fields as the change left them; absent with
-	// data: false.
+	// Data is the instance's own fields as the change left them, without the
+	// secret ones; absent with data: false.
 	Data json.RawMessage `json:"data,omitempty"`
 	// Editors is the subjects of the callers whose changes it holds, in the
 	// order each joined; absent when it holds one change.
@@ -114,7 +114,8 @@ type PolicyRevisionsGetRevisionResult struct {
 	// CreatedBy is the subject of the caller whose change it records, the first
 	// of them when it holds several.
 	CreatedBy string `json:"createdBy"`
-	// Data is the instance's own fields as the change left them.
+	// Data is the instance's own fields as the change left them, without the
+	// secret ones.
 	Data json.RawMessage `json:"data"`
 	// Editors is the subjects of the callers whose changes it holds, in the
 	// order each joined; absent when it holds one change.
@@ -237,8 +238,8 @@ type PolicyRevisionsProposeResult struct {
 	ReviewedAt *int64          `json:"reviewedAt,omitempty"`
 	ReviewedBy *string         `json:"reviewedBy,omitempty"`
 	Revision   *int64          `json:"revision,omitempty"`
-	// Secrets is the secret fields the patch changes, by name, when patch is
-	// answered without them.
+	// Secrets is the secret fields the patch changes, by name; patch is answered
+	// without them.
 	Secrets []string `json:"secrets,omitempty"`
 	State   string   `json:"state"`
 }
@@ -272,8 +273,8 @@ type PolicyRevisionsApproveResult struct {
 	ReviewedBy *string                                    `json:"reviewedBy,omitempty"`
 	// Revision is the instance's revision after the approval.
 	Revision *int64 `json:"revision,omitempty"`
-	// Secrets is the secret fields the patch changes, by name, when patch is
-	// answered without them.
+	// Secrets is the secret fields the patch changes, by name; patch is answered
+	// without them.
 	Secrets []string `json:"secrets,omitempty"`
 	State   string   `json:"state"`
 }
@@ -308,8 +309,8 @@ type PolicyRevisionsRejectResult struct {
 	ReviewedAt *int64                                    `json:"reviewedAt,omitempty"`
 	ReviewedBy *string                                   `json:"reviewedBy,omitempty"`
 	Revision   *int64                                    `json:"revision,omitempty"`
-	// Secrets is the secret fields the patch changes, by name, when patch is
-	// answered without them.
+	// Secrets is the secret fields the patch changes, by name; patch is answered
+	// without them.
 	Secrets []string `json:"secrets,omitempty"`
 	State   string   `json:"state"`
 }
@@ -355,8 +356,8 @@ type PolicyRevisionsListProposalsResultItemsItem struct {
 	ReviewedAt *int64                                                    `json:"reviewedAt,omitempty"`
 	ReviewedBy *string                                                   `json:"reviewedBy,omitempty"`
 	Revision   *int64                                                    `json:"revision,omitempty"`
-	// Secrets is the secret fields the patch changes, by name, when patch is
-	// answered without them.
+	// Secrets is the secret fields the patch changes, by name; patch is answered
+	// without them.
 	Secrets []string `json:"secrets,omitempty"`
 	State   string   `json:"state"`
 }

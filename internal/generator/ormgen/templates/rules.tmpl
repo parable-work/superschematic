@@ -230,6 +230,30 @@ func signalsIn(tx any) func([]rules.Signal) {
 	}
 }
 
+{{- if .HasMergeable }}
+
+// signalsOfSavepoint has the commit that holds the signals of outer, a
+// transaction, hold those of a savepoint of it too, until end, which drops
+// what the savepoint's commands sent unless it was kept.
+func signalsOfSavepoint(outer, savepoint any) (end func(kept bool)) {
+	open, ok := openSignals.Load(outer)
+	if !ok {
+		return func(bool) {}
+	}
+	commit := open.(*txCommit)
+	held, release := len(commit.signals), func() {}
+	if savepoint != outer {
+		release = holdSignals(savepoint, commit)
+	}
+	return func(kept bool) {
+		release()
+		if !kept {
+			commit.signals = commit.signals[:held]
+		}
+	}
+}
+{{- end }}
+
 // reportBehaviorSignals hands the signals commit holds to what
 // OnBehaviorSignals gave, once its transaction has committed.
 func reportBehaviorSignals(ctx context.Context, commit *txCommit) {

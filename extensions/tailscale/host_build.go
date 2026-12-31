@@ -14,7 +14,6 @@ import (
 
 	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/registry"
-	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // LocalCommandExec runs a build tool (go, bun, cargo) on the deploying machine.
@@ -174,7 +173,8 @@ func (d hostDeployer) buildTypeScriptHostArtifact(ctx context.Context, req regis
 
 // buildWorkerdHostArtifact bundles a TypeScript server for standalone or
 // Tailscale-mesh clustered `workerd serve` on a managed BYO host, returning a
-// deterministic .tar.gz archive containing `wrangler.jsonc` and `dist/`.
+// deterministic .tar.gz archive containing `workerd.capnp`, `secrets.js` and
+// `dist/`. It holds none of req.Env's values (hostWorkerdConfig).
 func (d hostDeployer) buildWorkerdHostArtifact(ctx context.Context, req registry.HostDeployRequest, srcDir, tmpDir string) (string, error) {
 	if fileExists(filepath.Join(req.OutputRoot, "package.json")) && !dirExists(filepath.Join(req.OutputRoot, "node_modules")) {
 		installArgs := []string{"install"}
@@ -192,49 +192,33 @@ func (d hostDeployer) buildWorkerdHostArtifact(ctx context.Context, req registry
 		return "", err
 	}
 
-	// An environment of the workerd target has a composed bundle, which the
-	// host runs. Every other's servers each have a bundle of their own, which
-	// a wrangler.jsonc written here runs.
-	composedDir := ""
-	if req.Run.Environment != nil {
-		cand := filepath.Join(req.OutputRoot, "workerd", req.Run.Environment.Stack, req.Run.Environment.Environment)
-		if fileExists(filepath.Join(cand, "bundle.ts")) && fileExists(filepath.Join(cand, "wrangler.jsonc")) {
-			composedDir = cand
+	// The server's own bundle.ts bundles its fetch.ts, and writes each
+	// WebAssembly module the bundle imports beside main.js under the name
+	// main.js imports it by, since workerd compiles none from bytes. An
+	// environment of the workerd target has a composed bundle too, which
+	// holds every server, job and site of the environment: a host runs the
+	// one server placed on it, and has no other's values.
+	for _, name := range []string{"fetch.ts", "bundle.ts"} {
+		if !fileExists(filepath.Join(srcDir, name)) {
+			return "", fmt.Errorf("server %s has no %s in %s, which the stack's build writes for a server an environment runs in workerd; build the stack again", req.Deployable.Name, name, srcDir)
 		}
 	}
-
-	if composedDir != "" {
-		if out, err := d.runLocal(ctx, composedDir, nil, "bun", "bundle.ts", distDir); err != nil {
-			return "", fmt.Errorf("bun bundle.ts in %s: %w: %s", composedDir, err, strings.TrimSpace(string(out)))
-		}
-		for _, name := range []string{"wrangler.jsonc", "memorystore-object.js"} {
-			src := filepath.Join(composedDir, name)
-			if data, err := os.ReadFile(src); err == nil {
-				if err := os.WriteFile(filepath.Join(bundleRoot, name), data, 0o644); err != nil {
-					return "", err
-				}
-			}
-		}
-	} else {
-		// The server's own bundle.ts bundles its fetch.ts, and writes each
-		// WebAssembly module the bundle imports beside main.js under the
-		// name main.js imports it by, since workerd compiles none from bytes.
-		for _, name := range []string{"fetch.ts", "bundle.ts"} {
-			if !fileExists(filepath.Join(srcDir, name)) {
-				return "", fmt.Errorf("server %s has no %s in %s, which the stack's build writes for a server an environment runs in workerd; build the stack again", req.Deployable.Name, name, srcDir)
-			}
-		}
-		if out, err := d.runLocal(ctx, srcDir, nil, "bun", "bundle.ts", distDir); err != nil {
-			return "", fmt.Errorf("bun bundle.ts in %s: %w: %s", srcDir, err, strings.TrimSpace(string(out)))
-		}
-		cfg := workerdconfig.Config{
-			Name:               slug(req.Deployable.Name),
-			Main:               "./dist/main.js",
-			NoBundle:           true,
-			CompatibilityDate:  workerdconfig.DefaultCompatibilityDate,
-			CompatibilityFlags: []string{"nodejs_compat"},
-		}
-		if err := cfg.WriteFile(filepath.Join(bundleRoot, "wrangler.jsonc")); err != nil {
+	if out, err := d.runLocal(ctx, srcDir, nil, "bun", "bundle.ts", distDir); err != nil {
+		return "", fmt.Errorf("bun bundle.ts in %s: %w: %s", srcDir, err, strings.TrimSpace(string(out)))
+	}
+	modules, err := filepath.Glob(filepath.Join(distDir, "*.wasm"))
+	if err != nil {
+		return "", err
+	}
+	for i := range modules {
+		modules[i] = filepath.Base(modules[i])
+	}
+	config, err := hostWorkerdConfig(req.Deployable, req.Run.Environment, modules, hostWorkerdDataDir(req.Host))
+	if err != nil {
+		return "", err
+	}
+	for name, content := range map[string]string{hostWorkerdConfigFile: config, hostWorkerdSecretsFile: hostSecretsScript} {
+		if err := os.WriteFile(filepath.Join(bundleRoot, name), []byte(content), 0o644); err != nil {
 			return "", err
 		}
 	}

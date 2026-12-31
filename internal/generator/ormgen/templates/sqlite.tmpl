@@ -3387,6 +3387,33 @@ func (s mergeStatement) runSQLite(ctx context.Context, q sqliteQuerier, from, in
 	return int(n), nil
 }
 
+{{- if .HasMergeDocuments }}
+
+// runSQLite writes the documents in tx on SQLite.
+func (d *mergeDocuments) runSQLite(ctx context.Context, tx *sql.Tx, from, into any) (int, error) {
+	rows, err := tx.QueryContext(ctx, d.rows, from)
+	if err != nil {
+		return 0, sqliteFailure(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return 0, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, sqliteFailure(err)
+	}
+	return d.write(ctx, sqliteRulesHost(tx), keys, from, into)
+}
+{{- end }}
+
 // sqliteMergeActor returns the acting user ID formatted as a SQLite parameter, or nil.
 func sqliteMergeActor(ctx context.Context) any {
 	if !HasUserID(ctx) {

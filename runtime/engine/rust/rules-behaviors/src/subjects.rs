@@ -114,6 +114,32 @@ pub(crate) fn row_key(uuid: bool, key: String) -> String {
     }
 }
 
+/// The key to write in a document for one it holds, when that names the row
+/// `from`, which became `into` (#1348). The same text is the same row, and
+/// `into` is written as it is given. A document may also write a UUID the
+/// other way (D79): hyphenated where `from` is base62, or the reverse. Then
+/// the new key takes the form of the one it replaces. Two texts of which
+/// neither is hyphenated are of two rows, or a table whose keys are any text
+/// would have `7` and `07` as one.
+pub(crate) fn repointed(held: &str, from: &str, into: &str) -> Option<String> {
+    if held == from {
+        return Some(into.to_owned());
+    }
+    let hyphens = hyphenated_value(held).is_some();
+    if !hyphens && hyphenated_value(from).is_none() {
+        return None;
+    }
+    if uuid_value(held)? != uuid_value(from)? {
+        return None;
+    }
+    let into = uuid_value(into)?;
+    Some(if hyphens {
+        hyphenated(into)
+    } else {
+        base62(into)
+    })
+}
+
 /// A UUID's value in its wire form, base62: what a behavior that makes the
 /// key of a row of a table keyed by a UUID writes it in (Blueprint's
 /// children, D149).
@@ -189,6 +215,33 @@ mod tests {
 
     const HYPHENATED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
     const BASE62_FORM: &str = "TMXp8QPR6yGvKuV2GZQ10";
+
+    #[test]
+    fn a_document_names_the_row_that_stays_in_the_form_it_named_the_other() {
+        const INTO: &str = "00000000-0000-0000-0000-00000000003e";
+        let upper = HYPHENATED.to_uppercase();
+        for (held, from, into, want) in [
+            ("alpha", "alpha", "beta", Some("beta")),
+            (HYPHENATED, HYPHENATED, INTO, Some(INTO)),
+            (BASE62_FORM, HYPHENATED, INTO, Some("10")),
+            (HYPHENATED, BASE62_FORM, "10", Some(INTO)),
+            (BASE62_FORM, BASE62_FORM, "10", Some("10")),
+            (upper.as_str(), HYPHENATED, INTO, Some(INTO)),
+            // A key that is the same text is the row, whatever it looks like.
+            (HYPHENATED, HYPHENATED, "beta", Some("beta")),
+            ("alpha", "beta", "gamma", None),
+            (INTO, HYPHENATED, "beta", None),
+            ("07", "7", "8", None),
+            // No UUID to write in the other form.
+            (BASE62_FORM, HYPHENATED, "no key", None),
+        ] {
+            assert_eq!(
+                repointed(held, from, into).as_deref(),
+                want,
+                "{held}: {from} became {into}"
+            );
+        }
+    }
 
     #[test]
     fn a_uuid_field_names_its_subject_in_either_form() {

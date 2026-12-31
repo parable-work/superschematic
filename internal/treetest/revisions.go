@@ -29,6 +29,7 @@ func RunRevisions(t *testing.T, a API, ddl string, command func() *exec.Cmd) {
 		{"a list reads a page from either end, of the named ones and without data", lists},
 		{"a restore puts back a whole version and nobody's access", restores},
 		{"a restore of one field, and of one the table does not have", restoresOne},
+		{"a revision keeps a memo's secret, a restore puts it back, and no answer shows it", secrets},
 		{"who reads a memo reads its history and changes none of it", readers},
 		{"two writers at once lose no change and make one revision", atOnce},
 		{"a revision whose days are over goes, and a named one and the latest stay", keeps},
@@ -306,6 +307,67 @@ func restoresOne(t *testing.T, m *memos) {
 	want(t, m.op(t, m.ann, id, "restore-revision", body{"revision": 1, "fields": []string{"audience"}}), "409 not_restorable")
 	want(t, m.op(t, m.ann, id, "restore-revision", body{"revision": 1, "fields": []string{"colour"}}), "400 invalid_argument")
 	want(t, m.op(t, m.ann, id, "restore-revision", body{"revision": 9}), "404 not_found")
+}
+
+// secrets: the passcode is in each revision and in a proposal, as the
+// database has them, and in no answer about either.
+func secrets(t *testing.T, m *memos) {
+	id := m.create(t, "Secret", nil)
+	m.update(t, m.ann, id, body{"passcode": "tulip-one"})
+	m.pause(t, id, 10)
+	m.update(t, m.ann, id, body{"title": "Secret 2", "passcode": "tulip-two"})
+	m.holds(t, id, 1, 2)
+	kept := func(passcode string) {
+		t.Helper()
+		if n := m.count(t, "memo WHERE CAST(id AS TEXT) = '"+uuid(id)+"' AND passcode = '"+passcode+"'"); n != "1" {
+			t.Errorf("the memo's passcode is not %s", passcode)
+		}
+	}
+	kept("tulip-two")
+	hides := func(a answer) answer {
+		t.Helper()
+		if want(t, a, "200"); strings.Contains(a.text, "tulip") {
+			t.Errorf("%s answers a passcode: %s", a.asked, a.text)
+		}
+		return a
+	}
+	for _, as := range []*caller{m.ann, m.cat} {
+		listed := data[page](t, hides(m.op(t, as, id, "list-revisions", body{})))
+		if len(listed.Items) != 2 || listed.Items[0].Data == nil || (*listed.Items[0].Data)["title"] != "Secret" {
+			t.Errorf("the list is %+v, want both revisions and their titles", listed)
+		}
+		whole := data[revision](t, hides(m.op(t, as, id, "get-revision", body{"revision": 2})))
+		if whole.Data == nil || (*whole.Data)["title"] != "Secret 2" {
+			t.Errorf("revision 2 is %+v, want its title", whole)
+		}
+	}
+	hides(m.op(t, m.ann, id, "name-revision", body{"revision": 1, "name": "First"}))
+
+	got := data[restored](t, hides(m.op(t, m.ann, id, "restore-revision", body{"revision": 1})))
+	if !got.Restored || !slices.Equal(got.Fields, []string{"title", "passcode"}) {
+		t.Errorf("the restore answered %+v", got)
+	}
+	kept("tulip-one")
+
+	type proposal struct {
+		Patch   map[string]any `json:"patch"`
+		Secrets []string       `json:"secrets"`
+	}
+	shown := func(p proposal) {
+		t.Helper()
+		if !reflect.DeepEqual(p, proposal{Patch: map[string]any{"title": "Secret 3"}, Secrets: []string{"passcode"}}) {
+			t.Errorf("the proposal is %+v, want its title and the name of the secret it changes", p)
+		}
+	}
+	shown(data[proposal](t, hides(m.op(t, m.ann, id, "propose", body{"patch": body{"title": "Secret 3", "passcode": "tulip-three"}}))))
+	listed := data[struct {
+		Items []proposal `json:"items"`
+	}](t, hides(m.op(t, m.cat, id, "list-proposals", body{})))
+	if len(listed.Items) != 1 {
+		t.Fatalf("the memo has %d proposals, want 1", len(listed.Items))
+	}
+	shown(listed.Items[0])
+	kept("tulip-one")
 }
 
 func readers(t *testing.T, m *memos) {

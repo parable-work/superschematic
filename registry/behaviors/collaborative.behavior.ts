@@ -259,27 +259,27 @@ interface ReadDocumentResult {
 }
 
 interface DocumentEdit {
-  /** Adds this content at the place that before, after, into or at names. */
+  /** Adds this content at the place that before, after, into or at names. Beside a row or into a table, one table (or tableRows in JSON) adds its rows; beside a column, one table adds its columns. */
   insert?: unknown;
-  /** Puts the content of with in the place of the block of this id. */
+  /** Puts the content of with in the place of the block of this id. Rows replace a row, columns a column, and text blocks a cell's text, a line each. */
   replace?: JsonSchema<string, { minLength: 1 }>;
   /** Puts the content of with under the heading of these words or this id, up to the next heading of its level or above. Content that starts with a heading of that level replaces the heading too. */
   replaceSection?: JsonSchema<string, { minLength: 1 }>;
   /** Puts the text of with in the place of this text, which must stand in one place alone, within one block. The words around it keep their marks. */
   replaceText?: JsonSchema<string, { minLength: 1 }>;
-  /** Deletes the block of this id. */
+  /** Deletes the block of this id. A row or a column goes with its cells, and the last one takes the table; a cell is emptied. */
   delete?: JsonSchema<string, { minLength: 1 }>;
-  /** Moves the block of this id to the place that before, after, into or at names. */
+  /** Moves the block of this id to the place that before, after, into or at names. A row moves in its table or to one with as many columns, a column in its own table. */
   move?: JsonSchema<string, { minLength: 1 }>;
   /** Makes the document this content. Blocks it leaves as they were keep their ids. */
   setDocument?: unknown;
   /** What replace and replaceSection put in: content. What replaceText puts in: plain text. */
   with?: unknown;
-  /** Id of the block that insert or move puts its blocks before. */
+  /** Id of the block that insert or move puts its blocks before; of a row for rows, of a column for columns. */
   before?: JsonSchema<string, { minLength: 1 }>;
-  /** Id of the block that insert or move puts its blocks after. */
+  /** Id of the block that insert or move puts its blocks after; of a row for rows, of a column for columns. */
   after?: JsonSchema<string, { minLength: 1 }>;
-  /** Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list. */
+  /** Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list; columns side by side, or one of them; or a table, which takes rows. */
   into?: JsonSchema<string, { minLength: 1 }>;
   /** Puts what insert or move brings at the start or the end of the document. */
   at?: "start" | "end";
@@ -318,6 +318,30 @@ interface EditDocumentResult {
    * On a table with @mentions alone. Absent when the edit added nobody, and empty when each of them reads the row.
    */
   mentionsUnread?: string[];
+}
+
+interface RepointLinksParams {
+  /** The table the row that is no more was of, by its type's name: what a link, a mention or an attribute of a project's block names. */
+  table: JsonSchema<string, { minLength: 1 }>;
+  /** Key of the row that is no more. A UUID is found in both of its forms, and the new key is written in the form the old one had. */
+  from: JsonSchema<string, { minLength: 1 }>;
+  /** Key of the row to name in its place. */
+  into: JsonSchema<string, { minLength: 1 }>;
+}
+
+interface RepointLinksResult {
+  /** Sequence number of the draft with the new key. */
+  seq: Integer;
+  /** Draft sequence number at the most recent commit. */
+  committedSeq: Integer;
+  /** True when the row holds all that the draft does. */
+  committed: boolean;
+  /** True when the draft holds edits the row does not have: those that waited before, and the new key when the row's write was refused. */
+  pending: boolean;
+  /** Validation or commit-refusal reasons holding the draft back; empty when clean. */
+  pendingReasons: PendingReason[];
+  /** False when no document named the row, and nothing was written. */
+  changed: boolean;
 }
 
 interface DocumentPoint {
@@ -371,6 +395,8 @@ enum CollaborativeVeto {
   invalid_edit,
   /** An edit's content breaks the document's rules; the message says where. */
   invalid_content,
+  /** The edit would leave a table without a cell in each row for each column, or puts a part of one where it has no place. */
+  breaks_table,
   /** The document has no block of the id named; read it again. */
   block_not_found,
   /** No heading, or no text, says what the edit names. */
@@ -493,10 +519,23 @@ export abstract class Collaborative<C extends CollaborativeConfig> {
   abstract removeAnnotation(params: RemoveAnnotationParams): EditDocumentResult;
 
   /**
+   * Makes the row's documents name one row of a table where they name another:
+   * its links, mentions and the attributes of a project's blocks. A merge of
+   * the two (mergeInto) does it for each row whose documents named the one
+   * merged away. Only keys change, in the draft and in the row's committed
+   * documents alike, so edits that wait to commit go on waiting. It counts
+   * against no editor's rate.
+   * @writes
+   * @level edit
+   */
+  abstract repointLinks(params: RepointLinksParams): RepointLinksResult;
+
+  /**
    * Delivered to open streams on the row after an update of its draft
-   * commits, whoever made it (applyUpdate, editDocument, annotate, a write of
-   * the row's own collaborative fields), carrying the sequence number, author,
-   * inline update (when small), and pending validation state.
+   * commits, whoever made it (applyUpdate, editDocument, annotate,
+   * repointLinks, a write of the row's own collaborative fields), carrying
+   * the sequence number, author, inline update (when small), and pending
+   * validation state.
    * @signal operation
    */
   abstract draftUpdate(data: DraftUpdateSignal): void;

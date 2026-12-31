@@ -111,6 +111,9 @@ func hostnameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
 	if h, ok := d.Settings["hostname"].(string); ok && h != "" {
 		return h
 	}
+	if hosts, ok := settingStringSlice(d.Settings, "hostnames"); ok && len(hosts) > 0 {
+		return hosts[0]
+	}
 	if env.Domain != "" {
 		return resname.Join(d.ResourceName, ".", env.Domain)
 	}
@@ -185,6 +188,11 @@ func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string
 		partOfLabel:    kebab(env.Stack),
 		managedByLabel: managedBy,
 	}
+	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
+		for _, k := range slices.Sorted(maps.Keys(sel)) {
+			out[k] = sel[k]
+		}
+	}
 	if extra, ok := d.Settings["podLabels"].(map[string]any); ok {
 		for _, k := range slices.Sorted(maps.Keys(extra)) {
 			out[k] = extra[k]
@@ -206,7 +214,13 @@ func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable
 }
 
 func selectorOf(d ir.ResolvedDeployable) map[string]any {
-	return map[string]any{nameLabel: labelNameOf(d)}
+	out := map[string]any{nameLabel: labelNameOf(d)}
+	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
+		for _, k := range slices.Sorted(maps.Keys(sel)) {
+			out[k] = sel[k]
+		}
+	}
+	return out
 }
 
 func settingString(m map[string]any, key, def string) string {
@@ -282,7 +296,35 @@ func k8sProviderResource(v values) *ir.Resource {
 	}
 }
 
-func namespaceResource(v values) *ir.Resource {
+// inBaseNamespace reports whether env is a member of a parameterized
+// environment that runs in the namespace of its base, the environment whose
+// resources its members share.
+func inBaseNamespace(env registry.StackEnvironment) bool {
+	return env.Base != "" && sameNamespace(env.Values, env.BaseValues)
+}
+
+// checkNamespace refuses createNamespace in a member that runs in its base's
+// namespace when the base does not create it: there is no Namespace to
+// inherit, and one the member made would go, with the base's workloads in
+// it, when the member is destroyed.
+func checkNamespace(env registry.StackEnvironment) error {
+	if creates, _ := env.BaseValues["createNamespace"].(bool); creates || !inBaseNamespace(env) {
+		return nil
+	}
+	return registry.Unrealizable("environment %s sets createNamespace and is in namespace %v of environment %s, which does not create it; set createNamespace in %s, or give %s a namespace of its own",
+		env.Name, env.Values["namespace"], env.Base, env.Base, env.Name)
+}
+
+// namespaceResource is the Namespace of an environment that sets
+// createNamespace. A member of a parameterized environment inherits its
+// base's when it runs in it, so its destroy leaves the namespace and what
+// is in it. One whose own values name another namespace makes that one,
+// which every member of its environment is then in.
+func namespaceResource(env registry.StackEnvironment) *ir.Resource {
+	v, inherited := valuesOf(env), inBaseNamespace(env)
+	if inherited {
+		v.namespaceLabels, _ = env.BaseValues["namespaceLabels"].(map[string]any)
+	}
 	labels := map[string]any{
 		managedByLabel: managedBy,
 	}
@@ -290,10 +332,11 @@ func namespaceResource(v values) *ir.Resource {
 		labels[k] = v.namespaceLabels[k]
 	}
 	return &ir.Resource{
-		ID:       namespaceNodeID,
-		Type:     TypeNamespace,
-		Phase:    ir.PhaseInfrastructure,
-		Provider: k8sProviderID,
+		ID:        namespaceNodeID,
+		Type:      TypeNamespace,
+		Phase:     ir.PhaseInfrastructure,
+		Provider:  k8sProviderID,
+		Inherited: inherited,
 		Properties: map[string]any{
 			"metadata": map[string]any{
 				"name":   v.namespace,
@@ -317,6 +360,53 @@ func attachK8sProvider(v values, res *ir.Resource) {
 	}
 }
 
+// inlineConfigMaps are the names in a workload's configMaps setting.
+func inlineConfigMaps(settings map[string]any) map[string]bool {
+	return namesIn(settings, "configMaps", "name")
+}
+
+// configMapReferences are the names of the ConfigMaps a workload's settings
+// mount or read: its own (inlineConfigMaps) and ones made elsewhere.
+func configMapReferences(settings map[string]any) map[string]bool {
+	out := namesIn(settings, "configMapVolumes", "configMapName")
+	maps.Copy(out, namesIn(settings, "existingConfigMaps", "name"))
+	sidecars, _ := settings["extraContainers"].([]any)
+	for _, item := range sidecars {
+		sidecar, _ := item.(map[string]any)
+		maps.Copy(out, namesIn(sidecar, "existingConfigMaps", "name"))
+	}
+	return out
+}
+
+// namesIn are the strings under field in the objects of the list key.
+func namesIn(settings map[string]any, key, field string) map[string]bool {
+	out := map[string]bool{}
+	items, _ := settings[key].([]any)
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		if name, _ := m[field].(string); name != "" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// configMapNames gives the object name of a ConfigMap a workload's settings
+// name. One of the workload's own takes the parameters of a member of a
+// parameterized environment, as the workload's other objects do, so the
+// member's stands beside its parent's. Any other is made elsewhere, under
+// the name given. checkConfigMapOwners refuses the one case in between, a
+// member's reference to another workload's.
+func configMapNames(env registry.StackEnvironment, d ir.ResolvedDeployable) func(string) any {
+	own := inlineConfigMaps(d.Settings)
+	return func(name string) any {
+		if own[name] {
+			return resname.Suffixed(env, name, "-")
+		}
+		return name
+	}
+}
+
 func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (registry.Lowered, gkePod, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
@@ -331,7 +421,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 	add(k8sProviderResource(v))
 	if v.createNamespace {
-		add(namespaceResource(v))
+		if err := checkNamespace(env); err != nil {
+			return registry.Lowered{}, gkePod{}, err
+		}
+		add(namespaceResource(env))
 	}
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
@@ -384,7 +477,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	ksaNodeID := d.Name + ".account"
-	var ksaRef any = ksaName
+	ksaRef := ksaName
 	if !existingSA {
 		ksaMeta := metadataOf(env, v, d, ksaName)
 		ksaAnn := map[string]any{
@@ -496,7 +589,10 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 2b. Inline ConfigMaps owned by this workload, plus a deterministic SHA-256
-	// checksum annotation so ConfigMap edits roll pods automatically.
+	// checksum annotation so ConfigMap edits roll pods automatically. A member of
+	// a parameterized environment has its own, named under its parameters, and
+	// configMapName gives each reference below the same name.
+	configMapName := configMapNames(env, d)
 	var configMapNodeIDs []string
 	var configMapChecksum string
 	if rawCMs, ok := d.Settings["configMaps"].([]any); ok && len(rawCMs) > 0 {
@@ -514,7 +610,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if cmName == "" {
 				continue
 			}
-			cmMeta := metadataOf(env, v, d, cmName)
+			cmMeta := metadataOf(env, v, d, configMapName(cmName))
 			if extraLabels, ok := m["labels"].(map[string]any); ok && len(extraLabels) > 0 {
 				lbls := cmMeta["labels"].(map[string]any)
 				for _, k := range slices.Sorted(maps.Keys(extraLabels)) {
@@ -658,7 +754,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if envName == "" || cmName == "" || keyName == "" {
 				continue
 			}
-			ref := map[string]any{"name": cmName, "key": keyName}
+			ref := map[string]any{"name": configMapName(cmName), "key": keyName}
 			if opt, ok := m["optional"].(bool); ok {
 				ref["optional"] = opt
 			}
@@ -676,6 +772,18 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				"fieldRef": map[string]any{"fieldPath": "metadata.name"},
 			},
 		})
+	}
+	if rawFieldRefs, ok := d.Settings["fieldRefEnv"].(map[string]any); ok && len(rawFieldRefs) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(rawFieldRefs)) {
+			if fp, ok := rawFieldRefs[k].(string); ok && fp != "" {
+				envs = append(envs, map[string]any{
+					"name": k,
+					"valueFrom": map[string]any{
+						"fieldRef": map[string]any{"fieldPath": fp},
+					},
+				})
+			}
+		}
 	}
 	// Deduplicate env entries by name (last writer wins, preserving first-seen
 	// order) so explicit bindings and existingSecrets/existingConfigMaps cleanly
@@ -707,6 +815,14 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	if ephLim, ok := d.Settings["ephemeralStorageLimit"].(string); ok && ephLim != "" {
 		limits["ephemeral-storage"] = ephLim
 	}
+	containerSecCtx := map[string]any{
+		"allowPrivilegeEscalation": false,
+		"readOnlyRootFilesystem":   readOnlyRootFS,
+		"capabilities":             map[string]any{"drop": []any{"ALL"}},
+	}
+	if sp, ok := d.Settings["seccompProfile"].(string); ok && sp != "" {
+		containerSecCtx["seccompProfile"] = map[string]any{"type": sp}
+	}
 	container := map[string]any{
 		"name":  kebab(d.Name),
 		"image": img,
@@ -714,11 +830,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			"requests": requests,
 			"limits":   limits,
 		},
-		"securityContext": map[string]any{
-			"allowPrivilegeEscalation": false,
-			"readOnlyRootFilesystem":   readOnlyRootFS,
-			"capabilities":             map[string]any{"drop": []any{"ALL"}},
-		},
+		"securityContext": containerSecCtx,
 	}
 	if cmds, ok := settingStringSlice(d.Settings, "command"); ok && len(cmds) > 0 {
 		container["command"] = cmds
@@ -813,6 +925,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if sz, ok := m["sizeLimit"].(string); ok && sz != "" {
 				emptyDir["sizeLimit"] = sz
 			}
+			if med, ok := m["medium"].(string); ok && med != "" {
+				emptyDir["medium"] = med
+			}
 			addVolume(vName, map[string]any{
 				"name":     vName,
 				"emptyDir": emptyDir,
@@ -838,7 +953,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if vName == "" || cmName == "" {
 				continue
 			}
-			cmSrc := map[string]any{"name": cmName}
+			cmSrc := map[string]any{"name": configMapName(cmName)}
 			if opt, ok := m["optional"].(bool); ok {
 				cmSrc["optional"] = opt
 			}
@@ -908,7 +1023,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			if !ok {
 				continue
 			}
-			sc, scSvcPorts := lowerSidecarContainer(m)
+			sc, scSvcPorts := lowerSidecarContainer(m, configMapName)
 			if sc == nil {
 				continue
 			}
@@ -1020,15 +1135,19 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		container["volumeMounts"] = mounts
 	}
 
+	podSecCtx := map[string]any{
+		"runAsNonRoot":   true,
+		"runAsUser":      65532,
+		"runAsGroup":     65532,
+		"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+	}
+	if fsg, ok := settingInt(d.Settings, "fsGroup"); ok && fsg >= 1 {
+		podSecCtx["fsGroup"] = fsg
+	}
 	spec := map[string]any{
 		"serviceAccountName": ksaRef,
-		"securityContext": map[string]any{
-			"runAsNonRoot":   true,
-			"runAsUser":      65532,
-			"runAsGroup":     65532,
-			"seccompProfile": map[string]any{"type": "RuntimeDefault"},
-		},
-		"containers": containers,
+		"securityContext":    podSecCtx,
+		"containers":         containers,
 	}
 	if len(initContainers) > 0 {
 		spec["initContainers"] = initContainers
@@ -1038,7 +1157,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 	rbacList, _ := d.Settings["rbac"].([]any)
 	clusterRbacList, _ := d.Settings["clusterRbac"].([]any)
-	if verifiesCallers || len(rbacList) > 0 || len(clusterRbacList) > 0 {
+	if explicitAutomount, ok := d.Settings["automountServiceAccountToken"].(bool); ok {
+		spec["automountServiceAccountToken"] = explicitAutomount
+	} else if verifiesCallers || len(rbacList) > 0 || len(clusterRbacList) > 0 {
 		spec["automountServiceAccountToken"] = true
 	}
 	if rc, ok := d.Settings["runtimeClassName"].(string); ok && rc != "" {
@@ -1046,6 +1167,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 	if ns, ok := d.Settings["nodeSelector"].(map[string]any); ok && len(ns) > 0 {
 		spec["nodeSelector"] = ns
+	}
+	if aff := lowerAffinity(d); aff != nil {
+		spec["affinity"] = aff
 	}
 	if tol, ok := d.Settings["tolerations"].([]any); ok && len(tol) > 0 {
 		spec["tolerations"] = tol
@@ -1097,7 +1221,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}, nil
 }
 
-func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
+// lowerSidecarContainer lowers one of a workload's extraContainers, and the
+// Service ports it adds. configMapName is the workload's configMapNames.
+func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (map[string]any, []any) {
 	cName, _ := m["name"].(string)
 	cImage, _ := m["image"].(string)
 	if cName == "" || cImage == "" {
@@ -1217,7 +1343,7 @@ func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
 			if envName == "" || cmName == "" || cmKey == "" {
 				continue
 			}
-			ref := map[string]any{"name": cmName, "key": cmKey}
+			ref := map[string]any{"name": configMapName(cmName), "key": cmKey}
 			if opt, ok := rm["optional"].(bool); ok {
 				ref["optional"] = opt
 			}
@@ -1274,8 +1400,12 @@ func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
 			if rPort == nil && len(cPorts) > 0 {
 				rPort = cPorts[0].(map[string]any)["name"]
 			}
+			hg := map[string]any{"path": rPath, "port": rPort}
+			if scheme, ok := m["readinessScheme"].(string); ok && scheme != "" {
+				hg["scheme"] = scheme
+			}
 			sc["readinessProbe"] = map[string]any{
-				"httpGet":          map[string]any{"path": rPath, "port": rPort},
+				"httpGet":          hg,
 				"periodSeconds":    5,
 				"timeoutSeconds":   2,
 				"failureThreshold": 3,
@@ -1289,8 +1419,12 @@ func lowerSidecarContainer(m map[string]any) (map[string]any, []any) {
 			if lPort == nil && len(cPorts) > 0 {
 				lPort = cPorts[0].(map[string]any)["name"]
 			}
+			hg := map[string]any{"path": lPath, "port": lPort}
+			if scheme, ok := m["livenessScheme"].(string); ok && scheme != "" {
+				hg["scheme"] = scheme
+			}
 			sc["livenessProbe"] = map[string]any{
-				"httpGet":          map[string]any{"path": lPath, "port": lPort},
+				"httpGet":          hg,
 				"periodSeconds":    15,
 				"timeoutSeconds":   2,
 				"failureThreshold": 3,
@@ -1504,7 +1638,8 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		}
 	}
 
-	containerPorts := []any{map[string]any{"name": "http", "containerPort": port, "protocol": "TCP"}}
+	primaryPortName := primaryPortNameOf(d)
+	containerPorts := []any{map[string]any{"name": primaryPortName, "containerPort": port, "protocol": "TCP"}}
 	var extraSvcPorts []any
 	if rawExtra, ok := d.Settings["extraPorts"].([]any); ok {
 		for _, item := range rawExtra {
@@ -1538,18 +1673,41 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	p.container["ports"] = containerPorts
 	readyPath := settingString(d.Settings, "readinessPath", probePath)
 	livePath := settingString(d.Settings, "livenessPath", livenessPath)
-	if readyPath != "" {
+	readyPort := any(primaryPortName)
+	if rp, ok := d.Settings["readinessPort"]; ok && rp != nil && rp != "" {
+		readyPort = rp
+	}
+	livePort := any(primaryPortName)
+	if lp, ok := d.Settings["livenessPort"]; ok && lp != nil && lp != "" {
+		livePort = lp
+	}
+	if rawReady, ok := d.Settings["readinessProbe"].(map[string]any); ok {
+		if rp := lowerProbe(rawReady, readyPort); rp != nil {
+			p.container["readinessProbe"] = rp
+		}
+	} else if readyPath != "" {
 		p.container["readinessProbe"] = map[string]any{
-			"httpGet":          map[string]any{"path": readyPath, "port": "http"},
+			"httpGet":          map[string]any{"path": readyPath, "port": readyPort},
 			"periodSeconds":    5,
 			"timeoutSeconds":   4,
 			"failureThreshold": 2,
 		}
+	}
+	if rawLive, ok := d.Settings["livenessProbe"].(map[string]any); ok {
+		if lp := lowerProbe(rawLive, livePort); lp != nil {
+			p.container["livenessProbe"] = lp
+		}
+	} else if readyPath != "" {
 		p.container["livenessProbe"] = map[string]any{
-			"httpGet":          map[string]any{"path": livePath, "port": "http"},
+			"httpGet":          map[string]any{"path": livePath, "port": livePort},
 			"periodSeconds":    15,
 			"timeoutSeconds":   4,
 			"failureThreshold": 3,
+		}
+	}
+	if rawStart, ok := d.Settings["startupProbe"].(map[string]any); ok {
+		if sp := lowerProbe(rawStart, readyPort); sp != nil {
+			p.container["startupProbe"] = sp
 		}
 	}
 
@@ -1583,9 +1741,18 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		if m, ok := d.Settings["minReplicas"]; ok {
 			minR = m
 		}
-		cpuTarget := any(70)
-		if c, ok := d.Settings["targetCPUUtilizationPercentage"]; ok {
-			cpuTarget = c
+		hpaSpec := map[string]any{
+			"scaleTargetRef": map[string]any{
+				"apiVersion": "apps/v1",
+				"kind":       "Deployment",
+				"name":       d.ResourceName,
+			},
+			"minReplicas": minR,
+			"maxReplicas": maxR,
+			"metrics":     lowerHPAMetrics(d),
+		}
+		if beh := lowerHPABehavior(d); beh != nil {
+			hpaSpec["behavior"] = beh
 		}
 		add(&ir.Resource{
 			ID:        d.Name + ".hpa",
@@ -1593,25 +1760,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			DependsOn: []string{d.Name + ".deployment"},
 			Properties: map[string]any{
 				"metadata": metadataOf(env, v, d, d.ResourceName),
-				"spec": map[string]any{
-					"scaleTargetRef": map[string]any{
-						"apiVersion": "apps/v1",
-						"kind":       "Deployment",
-						"name":       d.ResourceName,
-					},
-					"minReplicas": minR,
-					"maxReplicas": maxR,
-					"metrics": []any{map[string]any{
-						"type": "Resource",
-						"resource": map[string]any{
-							"name": "cpu",
-							"target": map[string]any{
-								"type":               "Utilization",
-								"averageUtilization": cpuTarget,
-							},
-						},
-					}},
-				},
+				"spec":     hpaSpec,
 			},
 		})
 	}
@@ -1644,9 +1793,16 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		svcType = "LoadBalancer"
 	}
 	primarySvcPort, explicitSvcPort := servicePortOf(d)
-	svcPorts := []any{map[string]any{"name": "http", "port": primarySvcPort, "targetPort": "http", "protocol": "TCP"}}
-	if !explicitSvcPort && port != servicePort && port != defaultContainerPort {
-		svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("http-%d", port), "port": port, "targetPort": "http", "protocol": "TCP"})
+	exposePrimary := true
+	if ep, ok := d.Settings["exposePrimaryPort"].(bool); ok {
+		exposePrimary = ep
+	}
+	var svcPorts []any
+	if exposePrimary || (len(extraSvcPorts) == 0 && len(p.extraSvcPorts) == 0) {
+		svcPorts = append(svcPorts, map[string]any{"name": primaryPortName, "port": primarySvcPort, "targetPort": primaryPortName, "protocol": "TCP"})
+		if !explicitSvcPort && port != servicePort && port != defaultContainerPort {
+			svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("%s-%d", primaryPortName, port), "port": port, "targetPort": primaryPortName, "protocol": "TCP"})
+		}
 	}
 	svcPorts = append(svcPorts, extraSvcPorts...)
 	svcPorts = append(svcPorts, p.extraSvcPorts...)
@@ -1699,7 +1855,8 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		},
 	})
 
-	// GKE Gateway API HTTPRoute + HealthCheckPolicy + optional Cloud Armor GCPBackendPolicy.
+	// GKE Gateway API HTTPRoute + HealthCheckPolicy + optional Cloud Armor GCPBackendPolicy,
+	// plus any additional extraRoutes (with optional dedicated backend Services and policies).
 	if d.Exposed && v.gateway != nil {
 		parentRef := map[string]any{"name": v.gateway.name}
 		if v.gateway.namespace != "" {
@@ -1708,36 +1865,18 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		if v.gateway.sectionName != "" {
 			parentRef["sectionName"] = v.gateway.sectionName
 		}
-		var matches []any
-		if rawExacts, ok := d.Settings["exactPaths"].([]any); ok {
-			for _, ep := range rawExacts {
-				if s, ok := ep.(string); ok && s != "" {
-					matches = append(matches, map[string]any{"path": map[string]any{"type": "Exact", "value": s}})
-				}
-			}
-		}
-		if rawPrefixes, ok := d.Settings["pathPrefixes"].([]any); ok {
-			for _, pfx := range rawPrefixes {
-				if s, ok := pfx.(string); ok && s != "" {
-					matches = append(matches, map[string]any{"path": map[string]any{"type": "PathPrefix", "value": s}})
-				}
-			}
-		}
-		if len(matches) == 0 {
-			matches = []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/"}}}
-		}
 		routeSpec := map[string]any{
 			"parentRefs": []any{parentRef},
 			"rules": []any{map[string]any{
-				"matches": matches,
+				"matches": lowerPathMatches(d.Settings),
 				"backendRefs": []any{map[string]any{
 					"name": d.ResourceName,
 					"port": primarySvcPort,
 				}},
 			}},
 		}
-		if host := hostnameOf(env, d); host != nil {
-			routeSpec["hostnames"] = []any{host}
+		if hosts := hostnamesOf(env, d); len(hosts) > 0 {
+			routeSpec["hostnames"] = hosts
 		}
 		add(&ir.Resource{
 			ID:        d.Name + ".httproute",
@@ -1757,6 +1896,10 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		if readyPath != "" {
 			hcPath = readyPath
 		}
+		if overrideHC := settingString(d.Settings, "healthCheckPath", ""); overrideHC != "" {
+			hcPath = overrideHC
+		}
+		hcPortSpec, _ := d.Settings["healthCheckPortSpecification"].(string)
 		add(&ir.Resource{
 			ID:        d.Name + ".healthcheck",
 			Type:      TypeConfigGroup,
@@ -1774,11 +1917,8 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 							"healthyThreshold":   1,
 							"unhealthyThreshold": 3,
 							"config": map[string]any{
-								"type": "HTTP",
-								"httpHealthCheck": map[string]any{
-									"port":        port,
-									"requestPath": hcPath,
-								},
+								"type":            "HTTP",
+								"httpHealthCheck": lowerHealthCheckHTTPConfig(port, hcPath, hcPortSpec),
 							},
 						},
 						"targetRef": map[string]any{
@@ -1790,16 +1930,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				}},
 			},
 		})
-		secPolicy, _ := d.Settings["securityPolicy"].(string)
-		backendTimeoutSec, hasTimeout := settingInt(d.Settings, "backendTimeoutSec")
-		if secPolicy != "" || (hasTimeout && backendTimeoutSec > 0) {
-			bpDefault := map[string]any{}
-			if secPolicy != "" {
-				bpDefault["securityPolicy"] = secPolicy
-			}
-			if hasTimeout && backendTimeoutSec > 0 {
-				bpDefault["timeoutSec"] = backendTimeoutSec
-			}
+		if bpDefault := lowerBackendPolicyDefault(d.Settings); bpDefault != nil {
 			add(&ir.Resource{
 				ID:        d.Name + ".backendpolicy",
 				Type:      TypeConfigGroup,
@@ -1821,6 +1952,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 					}},
 				},
 			})
+		}
+		if extraRes := lowerExtraRoutes(env, v, d, port, primaryPortName, primarySvcPort, hcPath); len(extraRes) > 0 {
+			add(extraRes...)
 		}
 	}
 
