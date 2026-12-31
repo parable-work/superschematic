@@ -18,8 +18,8 @@ pub(crate) fn json_text(value: &Value) -> String {
 }
 
 /// A rich text document as its plain text (#1348): a line for each text
-/// block, an image's alt and a file's name, empty ones left out. A record
-/// written as JSON holds the text itself.
+/// block, each cell of a table, an image's alt and a file's name, empty ones
+/// left out. A record written as JSON holds the text itself.
 pub(crate) fn document_text(value: &Value) -> String {
     fn inline(node: &Value) -> &str {
         match node["type"].as_str() {
@@ -31,7 +31,7 @@ pub(crate) fn document_text(value: &Value) -> String {
     fn walk(node: &Value, lines: &mut Vec<String>) {
         let content = node["content"].as_array().map(Vec::as_slice).unwrap_or_default();
         let line = match node["type"].as_str() {
-            Some("paragraph" | "heading" | "codeBlock") => content.iter().map(inline).collect(),
+            Some("paragraph" | "heading" | "codeBlock" | "tableCell") => content.iter().map(inline).collect(),
             Some("image") => string(&node["attrs"]["alt"]),
             Some("file") => string(&node["attrs"]["name"]),
             _ => return content.iter().for_each(|child| walk(child, lines)),

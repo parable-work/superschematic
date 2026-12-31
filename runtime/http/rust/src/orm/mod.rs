@@ -721,6 +721,11 @@ pub struct MergeStep {
     /// the row merged away as an alias of the row that stays.
     #[serde(default)]
     pub before: Vec<MergeStatement>,
+    /// The rows of a Collaborative table whose documents name the row
+    /// merged away (#1348), each written through the core before the step's
+    /// statements and counted by the step's source.
+    #[serde(default)]
+    pub documents: Option<MergeDocuments>,
     /// Each deletes the rows a unique key would refuse once repointed.
     #[serde(default)]
     pub collisions: Vec<MergeStatement>,
@@ -733,6 +738,26 @@ pub struct MergeStep {
     /// use's, and the pairs of a `@manyToMany` the table declares).
     #[serde(default)]
     pub reach: Option<MergeReach>,
+}
+
+/// The rows of a Collaborative table a merge writes the documents of (D147,
+/// #1348): the editors' draft holds them too, so the behavior's own
+/// operation names the row that stays, in both.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeDocuments {
+    /// The table's type.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// The member the behavior's operations sit under.
+    pub member: String,
+    /// The operation, whose parameters are `table`, `from` and `into`.
+    pub operation: String,
+    /// The type of the rows merged, as a document names it.
+    pub table: String,
+    /// Reads the keys of the rows, as text, by the key of the row merged
+    /// away.
+    pub rows: String,
 }
 
 /// The code of [`Error::Merge`] for a merge opened for a caller (D156)

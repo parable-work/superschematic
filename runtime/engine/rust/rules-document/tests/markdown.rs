@@ -23,9 +23,10 @@ fn para(words: &str) -> Value {
     json!({ "type": "paragraph", "content": [text(words)] })
 }
 
-// with_ids gives every block an id, some with signs Markdown would read.
+// with_ids gives every block an id, some with signs Markdown would read. A
+// cell is written without its own: its row's and its column's say which it is.
 fn with_ids(blocks: &mut [Block], rng: &mut Rng, next: &mut usize) {
-    for block in blocks {
+    for block in blocks.iter_mut().filter(|block| block.kind != "tableCell") {
         *next += 1;
         let odd = *rng.pick(&["@7", "@9", " --> x", "&amp;", "-- <b>", "\n"]);
         block.id = Some(format!("{next}{odd}"));
@@ -121,6 +122,178 @@ b
 }
 
 #[test]
+fn a_table_is_written_as_people_write_one() {
+    let spec = spec();
+    let cell = |content: Value| json!({ "type": "tableCell", "content": content });
+    let row = |cells: Value| json!({ "type": "tableRow", "content": cells });
+    let empty = json!({ "type": "tableCell" });
+    let column = json!({ "type": "tableColumn" });
+    let code = json!({ "type": "text", "text": "a|b\\", "marks": [{ "type": "code" }] });
+    let doc = |attrs: Value, columns: [Value; 3]| {
+        let rows = [
+            row(json!([
+                cell(json!([text("Item")])),
+                cell(json!([text("# | - Price")])),
+                empty
+            ])),
+            row(json!([
+                cell(json!([code, { "type": "hardBreak" }, text(" two ")])),
+                empty,
+                cell(json!([{ "type": "text", "text": "x", "marks": [{ "type": "bold" }] }]))
+            ])),
+        ];
+        let parts: Vec<Value> = columns.into_iter().chain(rows).collect();
+        let table = json!({ "type": "table", "attrs": attrs, "content": parts });
+        Doc::of_json(&json!({ "type": "doc", "content": [table] }), &spec)
+    };
+    let right = json!({ "type": "tableColumn", "attrs": { "align": "right" } });
+    let plain = doc(
+        json!({ "headerRow": true, "headerColumn": false }),
+        [column.clone(), right, column.clone()],
+    );
+    let lines = "\
+| Item | # \\| - Price |  |
+| --- | ---: | --- |
+| `a\\|b\\`<br> two&#32; |  | **x** |
+";
+    assert_eq!(markdown::render(&plain, false, &spec), lines);
+    // What GFM has no words for is in a tag around the same lines.
+    let wide =
+        json!({ "type": "tableColumn", "attrs": { "id": "c2", "width": 120, "align": "right" } });
+    let mut more = doc(
+        json!({ "headerColumn": true }),
+        [column.clone(), wide, column],
+    );
+    let tag = "<table headerRow={false} headerColumn={true} widths={[null,120,null]}>";
+    assert_eq!(
+        markdown::render(&more, false, &spec),
+        format!("{tag}\n{lines}</table>\n")
+    );
+    more.blocks[0].id = Some("t".into());
+    let tag = tag.replace('>', " columns={[null,\"c2\",null]}>");
+    assert_eq!(
+        markdown::render(&more, true, &spec),
+        format!("<!-- id: t -->\n{tag}\n{lines}</table>\n")
+    );
+    let none = json!({ "type": "doc", "content": [{ "type": "table" }] });
+    assert_eq!(
+        markdown::render(&Doc::of_json(&none, &spec), false, &spec),
+        "<table headerRow={false}>\n</table>\n"
+    );
+}
+
+#[test]
+fn the_ways_people_and_agents_write_a_table_are_read() {
+    // rows is a table's cells as their text, row by row.
+    let rows = |written: &str| -> Vec<Vec<String>> {
+        let read = markdown::parse(written, &spec());
+        assert_eq!(read.blocks.len(), 1, "{written:?}");
+        assert_eq!(read.blocks[0].kind, "table", "{written:?}");
+        let rows = read.blocks[0].children().iter();
+        let rows = rows.filter(|part| part.kind == "tableRow");
+        let cells = |row: &Block| {
+            let text = |cell: &Block| superschematic_rules_document::derive::text_of_block(cell);
+            row.children().iter().map(text).collect()
+        };
+        rows.map(cells).collect()
+    };
+    for written in [
+        "a|b\n-|-\nc|d",
+        "| a | b |\n|:--|--:|\n| c | d |\n",
+        "  |a|b|\r\n |-|-|\r\n   |c|d|e|\r\n",
+        "[x]: /y\na | b\n--- | ---\nc | d\n\n",
+        "<table>\n| a | b |\n| - | - |\n| c | d |\n</table>",
+        "<table align=\"left\" widths=\"wide\">\n\n  | a | b |\n  | - | - |\n  | c | d |\n\n</table>",
+    ] {
+        assert_eq!(rows(written), [["a", "b"], ["c", "d"]], "{written:?}");
+    }
+    // A short row is filled, and a row needs no pipe.
+    assert_eq!(
+        rows("|a|b|\n|-|-|\n|c\nd"),
+        [["a", "b"], ["c", ""], ["d", ""]]
+    );
+    // A break, a pipe, a pipe in code, and an image, which is a link to it.
+    let read_cell = |written: &str| {
+        let read = read(&format!("|{written}|\n|-|"));
+        read.pointer("/0/content/1/content/0/content").cloned()
+    };
+    assert_eq!(
+        read_cell("a<br>b \\| c"),
+        Some(json!([text("a"), { "type": "hardBreak" }, text("b | c")]))
+    );
+    assert_eq!(
+        read_cell("`\\|`"),
+        Some(json!([{ "type": "text", "text": "|", "marks": [{ "type": "code" }] }]))
+    );
+    let link = json!([{ "type": "link", "attrs": { "href": "/x.png", "title": "t" } }]);
+    assert_eq!(
+        read_cell("see ![a](/x.png \"t\")"),
+        Some(json!([text("see "), { "type": "text", "text": "a", "marks": link }]))
+    );
+    // What is written about the parts, by their place; what is wrong is not.
+    let said = "<table headerRow=\"false\" headerColumn widths={[0,9]} columns={[\"a\"]} rows={[\"r\",null]} border={1}>\n|a|b|\n|-|:-:|\n|c|\n</table>";
+    let table = &read(said)[0];
+    assert_eq!(
+        table["attrs"],
+        json!({ "headerRow": false, "headerColumn": true })
+    );
+    assert_eq!(table["content"][0], json!({ "type": "tableColumn" }));
+    assert_eq!(
+        table["content"][1]["attrs"],
+        json!({ "align": "center", "width": 9 })
+    );
+    assert_eq!(table["content"][2]["attrs"], json!({ "id": "r" }));
+    // What else a table's tag holds follows it, and none is made of words.
+    let kinds = |text: &str| -> Vec<Value> {
+        let read = read(text);
+        let blocks = read.as_array().cloned().unwrap_or_default();
+        blocks.iter().map(|block| block["type"].clone()).collect()
+    };
+    assert_eq!(
+        kinds("<table>\na\n\n|b|\n|-|\n\n- c\n</table>"),
+        ["table", "paragraph", "bulletList"]
+    );
+    assert_eq!(kinds("<table>\na\n</table>"), ["paragraph"]);
+    assert_eq!(kinds("<table></table>"), ["table"]);
+    // A paragraph ends where a row that starts with a pipe has its dashes.
+    assert_eq!(
+        kinds("a\n| b |\n|---|\n\nc"),
+        ["paragraph", "table", "paragraph"]
+    );
+    assert_eq!(kinds("a\nb | c\n---|---"), ["paragraph"]);
+}
+
+#[test]
+fn columns_hold_what_is_written_in_them() {
+    let column = |content: Value| json!({ "type": "column", "content": content });
+    let columns = |content: Value| json!([{ "type": "columns", "content": content }]);
+    let two = columns(json!([
+        { "type": "column", "attrs": { "width": 30 }, "content": [para("a")] },
+        column(json!([para("b")]))
+    ]));
+    for written in [
+        "<columns>\n<column width={30}>\na\n</column>\n\n<column>\nb\n</column>\n</columns>\n",
+        "<columns><column width=\"30\">a</column><column>b</column></columns>",
+        // One that stands in none is in one with those beside it.
+        "<column width={30}>\na\n</column>\n<column>\nb\n</column>",
+    ] {
+        assert_eq!(read(written), two, "{written:?}");
+    }
+    // Any other block is a column of its own, a list whole.
+    let read = read("<columns>\na\n\n- b\n- c\n</columns>");
+    let kinds = |at: &str| read.pointer(at).and_then(Value::as_str).map(str::to_owned);
+    assert_eq!(
+        kinds("/0/content/0/content/0/type"),
+        Some("paragraph".into())
+    );
+    assert_eq!(
+        kinds("/0/content/1/content/0/type"),
+        Some("bulletList".into())
+    );
+    assert_eq!(read[0]["content"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
 fn the_ways_people_and_agents_write_it_are_read() {
     // Everything on one line, and content that is indented in its tag.
     let callout = json!([{ "type": "callout", "attrs": { "icon": "!" }, "content": [para("a")] }]);
@@ -186,7 +359,9 @@ fn the_ways_people_and_agents_write_it_are_read() {
 
 // The oracle: CommonMark as `pulldown-cmark` reads it, as this crate's JSON.
 mod oracle {
-    use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+    use pulldown_cmark::{
+        Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+    };
     use serde_json::{json, Value};
 
     struct Node {
@@ -202,7 +377,8 @@ mod oracle {
     }
 
     pub fn read(text: &str) -> Value {
-        let options = Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+        let options =
+            Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
         let mut open = vec![node(json!({ "type": "doc" }))];
         let mut marks: Vec<Value> = Vec::new();
         for event in Parser::new_ext(text, options) {
@@ -237,6 +413,24 @@ mod oracle {
                             json!({ "type": "orderedList", "attrs": { "start": start } }),
                         ));
                     }
+                    Tag::Table(aligns) => {
+                        let mut table =
+                            node(json!({ "type": "table", "attrs": { "headerRow": true } }));
+                        table.content.extend(aligns.iter().map(|align| {
+                            let align = match align {
+                                Alignment::None => return json!({ "type": "tableColumn" }),
+                                Alignment::Left => "left",
+                                Alignment::Center => "center",
+                                Alignment::Right => "right",
+                            };
+                            json!({ "type": "tableColumn", "attrs": { "align": align } })
+                        }));
+                        open.push(table);
+                    }
+                    Tag::TableHead | Tag::TableRow => {
+                        open.push(node(json!({ "type": "tableRow" })))
+                    }
+                    Tag::TableCell => open.push(node(json!({ "type": "tableCell" }))),
                     Tag::Item => open.push(node(json!({ "type": "listItem" }))),
                     Tag::Emphasis => marks.push(mark("italic")),
                     Tag::Strong => marks.push(mark("bold")),
@@ -333,7 +527,6 @@ fn tight(node: &mut Value) {
 
 #[test]
 fn markdown_means_what_commonmark_says() {
-    let spec = spec();
     const PARTS: [&str; 46] = [
         "a",
         "b",
@@ -382,18 +575,103 @@ fn markdown_means_what_commonmark_says() {
         "é",
         "<https://a.example/>",
     ];
+    means_the_same(&PARTS, 14, 1..60_000);
+}
+
+#[test]
+fn a_table_is_what_gfm_says() {
+    const PARTS: [&str; 42] = [
+        "a",
+        "b",
+        " ",
+        " ",
+        "\n",
+        "\n",
+        "\n",
+        "|",
+        "|",
+        "|",
+        "|",
+        "| a | b |\n",
+        "|a|\n",
+        "|-|-|\n",
+        "|-|\n",
+        "-|-\n",
+        "| :-: | --: |\n",
+        "| :- | - |\n",
+        "|:-:\n",
+        " | - | - |\n",
+        "---\n",
+        "\\|",
+        "\\",
+        "`",
+        "`a|b`",
+        "*",
+        "**",
+        "- ",
+        "- ",
+        "> ",
+        "> ",
+        "1. ",
+        "# ",
+        "    ",
+        "  ",
+        "```\n",
+        "\n\n",
+        "[a](/u)",
+        "[c]: /d\n",
+        "&#124;",
+        "é",
+        "===\n",
+    ];
+    means_the_same(&PARTS, 14, 1..60_000);
+}
+
+// means_the_same holds texts made of some parts to what the oracle reads.
+fn means_the_same(parts: &[&str], most: usize, seeds: std::ops::Range<u64>) {
+    let spec = spec();
     let mut same = 0;
     let mut bad = 0;
-    for seed in 1..60_000_u64 {
+    for seed in seeds {
         let mut rng = Rng(seed * 104_729);
-        let count = 1 + rng.below(14);
-        let mut text: String = (0..count).map(|_| *rng.pick(&PARTS)).collect();
+        let count = 1 + rng.below(most);
+        let mut text: String = (0..count).map(|_| *rng.pick(parts)).collect();
         text.push('\n');
         // Where the oracle, or the way its events are read here, is not
         // CommonMark: it keeps a line's indent inside code that goes over the
         // line's end (`bare`), and an empty link leaves no paragraph. It also
         // strikes words out from inside a word, so `~~` stands apart here.
         if text.contains("[](") {
+            continue;
+        }
+        // Nor GFM: it takes a row of dashes with spaces among them, and for a
+        // line of spaces under a definition it gives a paragraph.
+        let lax = |line: &str| {
+            let line = line.trim_start_matches(['>', ' ', '1', '.']);
+            let dashes = line.contains('|') && line.chars().all(|c| "|-: ".contains(c));
+            dashes && line.split('|').any(|cell| cell.trim().contains(' '))
+        };
+        // And a line of cells that ends in a line break ends the paragraph
+        // over it and starts no table.
+        let broken = |line: &str| {
+            let line = line.trim_start_matches(['>', ' ']);
+            line.starts_with('|') && line.ends_with('\\')
+        };
+        // And it takes one that left a quote or an item for a table's first
+        // when the line after it is back inside.
+        let inside = |line: &str| {
+            let signs = &line[..line.len() - line.trim_start_matches(['>', ' ']).len()];
+            signs.len() + 9 * signs.matches('>').count()
+        };
+        let left = |(line, next): (&str, &str)| {
+            let bare = line.trim_start_matches(' ');
+            let defines = line.contains("[c]: /d") && !bare.starts_with("[c]");
+            defines || bare.starts_with('|') && inside(next) > inside(line)
+        };
+        if text.lines().zip(text.lines().skip(1)).any(left) {
+            continue;
+        }
+        if text.lines().any(|line| lax(line) || broken(line)) || text.contains("/d\n    ") {
             continue;
         }
         let mut want = oracle::read(&text);
@@ -445,12 +723,30 @@ fn markdown_means_what_commonmark_says() {
 #[test]
 fn no_text_is_too_odd_to_read() {
     let spec = spec();
-    const PARTS: [&str; 40] = [
+    const PARTS: [&str; 58] = [
         "<callout>",
         "</callout>",
         "<callout icon=\"",
         "<toggle open>",
         "</toggle>",
+        "<table>",
+        "<table headerRow={false} widths={[1,null]}>",
+        "<table headerColumn=\"true\" columns={[\"1\"]} rows={[1]} x>",
+        "</table>",
+        "<columns>",
+        "</columns>",
+        "<column>",
+        "<column width={3}>",
+        "</column>",
+        "| a | b |\n",
+        "| a |\n",
+        "|-|-|\n",
+        "|-|\n",
+        "|:-:\n",
+        "|",
+        "|",
+        "\n|",
+        "<br>",
         "<Panel>",
         "</Panel>",
         "<p>",
@@ -558,6 +854,26 @@ fn a_hostile_text_costs_what_its_length_does() {
         "```\n",
         "<p>",
         "a</callout>",
+        "|a|\n|-|\n",
+        "a|b\n-|-\n",
+        "a\n|-|\n",
+        "|-|-|\n",
+        "- -|\n",
+        "|-",
+        "|",
+        "|\n",
+        "\\|",
+        "`|",
+        "[a]: /b\n|-|\n",
+        "[a\n|-|\n",
+        "> |a|\n> |-|\n",
+        "<table>",
+        "<table>\n|a|\n|-|\n",
+        "<table widths={[",
+        "<columns>",
+        "<column>",
+        "<column>a</column>",
+        "<columns><column>",
     ]
     .iter()
     .map(|part| long(part, 200_000))
@@ -568,6 +884,19 @@ fn a_hostile_text_costs_what_its_length_does() {
         format!("{}{}", long("<u>", 90_000), long("[a](/b)", 90_000)),
         format!("{}{}", long("![", 90_000), long("[a](/b)", 90_000)),
         format!("{}{}", long("[", 90_000), long("</u>", 90_000)),
+        format!(
+            "{}\n{}\n{}",
+            long("|a", 128),
+            long("|-", 128),
+            long("|a|\n", 200_000)
+        ),
+        format!(
+            "{}\n{}\n{}",
+            long("|a", 130),
+            long("|-", 130),
+            long("|a|\n", 200_000)
+        ),
+        format!("{0}\n{1}\n{0}", long("|a", 90_000), long("|-", 90_000)),
         (1..600).map(|i| format!("{}a", "`".repeat(i))).collect(),
         format!("{}{}", long("*a_ ", 90_000), long("a* ", 90_000)),
         format!("{}a{}", long("*", 1_000_000), long("*", 1_000_000)),

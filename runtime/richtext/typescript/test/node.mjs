@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { EditorState } from 'prosemirror-state';
 import { LoroDoc } from 'loro-crdt';
 
+import { fromLoroProseMirror, fromProseMirror } from '@superschematic/richtext/adopt';
 import { bindRichText, commentRanges, richTextSchema } from '@superschematic/richtext';
 import { html, renderRichText } from '@superschematic/richtext/render';
 import { richTextExtensions } from '@superschematic/richtext/tiptap';
@@ -28,6 +29,8 @@ ann.view.dispatch(ann.view.state.tr.insertText('hello', 1));
 docs[1].import(docs[0].export({ mode: 'update' }));
 assert.equal(bob.view.state.doc.textContent, 'hello');
 assert.equal(renderRichText(bob.binding.toJSON()), '<p>hello</p>');
+assert.equal(renderRichText(fromProseMirror({ type: 'doc', content: [{ type: 'list_item', content: [{ type: 'text', text: 'one' }] }] })), '<ul><li><p>one</p></li></ul>');
+assert.deepEqual(fromLoroProseMirror(new LoroDoc().getMap('doc')), { type: 'doc', content: [] });
 assert.deepEqual(commentRanges(bob.view.state.doc), []);
 assert.equal(String(html`<b>${'<'}</b>`), '<b>&#60;</b>');
 assert.ok(richTextSchema().nodes.taskItem);

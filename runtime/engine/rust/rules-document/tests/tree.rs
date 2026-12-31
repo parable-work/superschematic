@@ -157,7 +157,7 @@ fn what_a_reader_leaves_out_a_write_leaves_alone() {
     // A later version's block, its attribute and its mark.
     let node = body.roots()[0];
     let data = body.get_meta(node).expect("the node's data");
-    data.insert("type", "columns").expect("set");
+    data.insert("type", "board").expect("set");
     data.insert("a:gap", 4).expect("set");
     doc.commit();
     let read_now = read(&doc, &spec);
@@ -168,7 +168,7 @@ fn what_a_reader_leaves_out_a_write_leaves_alone() {
     let after = written(&doc, &page(content.clone()), &spec);
     assert_eq!(after["content"], Value::Array(content));
     let kept = data.get("type").and_then(|v| v.into_value().ok());
-    assert_eq!(kept, Some("columns".into()));
+    assert_eq!(kept, Some("board".into()));
     assert!(data.get("a:gap").is_some());
 }
 
@@ -343,4 +343,73 @@ fn a_block_that_left_comes_back_inside_the_one_it_held() {
     let ids = ["/content/0", "/content/0/content/1", "/content/1"].map(|at| id_at(&shown, at));
     assert_eq!(ids, [b, a, c]);
     assert_eq!(shown["content"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn text_a_divider_shows_after_itself_outlives_the_divider() {
+    let spec = spec();
+    for becomes in [
+        json!({ "type": "callout", "content": [para("in it")] }),
+        json!({ "type": "heading", "content": [{ "type": "text", "text": "in it" }] }),
+        json!({ "type": "image", "attrs": { "src": "/a.png" } }),
+    ] {
+        let doc = draft(1);
+        let quote = json!({ "type": "blockquote", "content": [para("typed")] });
+        let first = written(&doc, &page(vec![quote, para("last")]), &spec);
+        let id = id_at(&first, "/content/0/content/0");
+        let node = loro::TreeID::try_from(id.as_str()).expect("an id");
+        let data = doc.get_tree("body").get_meta(node).expect("its data");
+        data.insert("type", "horizontalRule").expect("set");
+        doc.commit();
+        let mut want = read(&doc, &spec);
+        assert_eq!(want.pointer("/content/0/content/1"), Some(&para("typed")));
+        let mut other = becomes.clone();
+        other["attrs"]["id"] = json!(id);
+        want["content"][0]["content"][0] = other;
+        let after = written(&doc, &want, &spec);
+        let same = Doc::of_json(&after, &spec).same(&Doc::of_json(&want, &spec), &spec);
+        assert!(same, "{becomes}: {after}");
+    }
+}
+
+#[test]
+fn text_an_item_shows_outside_its_list_is_there_once_after_a_write() {
+    let spec = spec();
+    let doc = draft(1);
+    let body = doc.get_tree("body");
+    let callout = json!({ "type": "callout", "content": [para("b"), para("c")] });
+    let page_now = page(vec![para("a"), callout]);
+    let first = written(&doc, &page_now, &spec);
+    // Two paragraphs are items now, and stand in no list.
+    for at in ["/content/0", "/content/1/content/0"] {
+        let id = loro::TreeID::try_from(id_at(&first, at).as_str()).expect("an id");
+        let data = body.get_meta(id).expect("its data");
+        data.insert("type", "listItem").expect("set");
+    }
+    doc.commit();
+    // A list that is laid out anew has a block for the text, and one that is
+    // as it was has the item yet.
+    let mut want = read(&doc, &spec);
+    assert_eq!(want.pointer("/content/0"), Some(&para("a")));
+    let list = |want: &mut Value, at: &str| {
+        let list = want.pointer_mut(at).and_then(Value::as_array_mut);
+        list.expect("a list").push(para("new"));
+    };
+    for at in ["/content/1/content", "/content"] {
+        list(&mut want, at);
+        let after = written(&doc, &want, &spec);
+        let same = |have: &Value, want: &Value| {
+            Doc::of_json(have, &spec).same(&Doc::of_json(want, &spec), &spec)
+        };
+        assert!(same(&after, &want), "{after}");
+        want = after;
+    }
+    // A block that goes takes the text along.
+    let mut want = read(&doc, &spec);
+    let id = loro::TreeID::try_from(id_at(&want, "/content/1/content/0").as_str()).expect("an id");
+    let data = body.get_meta(id).expect("its data");
+    data.insert("type", "listItem").expect("set");
+    doc.commit();
+    want["content"].as_array_mut().expect("a list").remove(1);
+    assert_eq!(written(&doc, &want, &spec), want);
 }

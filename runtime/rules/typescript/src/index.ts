@@ -22,7 +22,7 @@
 // database, and takes a RulesCore from here, which the generated orm.ts
 // passes it.
 
-import type { Answers, BehaviorDeclaration, Caller, Command, Expansion, ExpandInput, Refusal, Step, TypeSpec } from './contract.js';
+import type { Answers, BehaviorDeclaration, Caller, Command, DocumentMarkdownOptions, DocumentNode, DocumentSpec, Expansion, ExpandInput, Refusal, Step, TypeSpec } from './contract.js';
 
 export type * from './contract.js';
 
@@ -117,6 +117,29 @@ export interface RulesCore {
    * through the compiled Rust core.
    */
   ifc(command: Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Reads a RichText field's document (#1348) from Markdown and the tags of
+   * its text form, with the converter Collaborative's readDocument and
+   * editDocument use. spec is the field's JSON Schema, which a generated
+   * types package's validators export (PageBodyRichText); without one the
+   * field takes the standard blocks alone. The answer is of the type it is
+   * assigned to, a RichTextDocument.
+   *
+   * It never throws: what is no Markdown and no tag is the text it is. A
+   * field may still refuse what was read, as any write says: a text nested
+   * past 32 blocks or of more than 20000 nodes, a tag of a project's block
+   * that lacks an attribute the block must have, or one id given to two
+   * blocks.
+   */
+  documentFromMarkdown<Document extends object = DocumentNode>(markdown: string, spec?: DocumentSpec | null): Document;
+  /**
+   * Writes a RichText field's document (#1348) as Markdown and the tags of
+   * its text form, which documentFromMarkdown reads back as the same
+   * document. With ids each block's id is in a comment before it. A value
+   * that is no document of the field, null among them, throws a RulesError
+   * of code invalid_input that names each problem as richTextProblems does.
+   */
+  documentToMarkdown(document: object, spec?: DocumentSpec | null, options?: DocumentMarkdownOptions): string;
 }
 
 /**
@@ -166,12 +189,13 @@ interface Exports {
   rules_expand: Export;
   rules_declare: Export;
   rules_ifc: Export;
+  rules_document: Export;
 }
 
-const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare', 'rules_ifc'] as const;
+const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare', 'rules_ifc', 'rules_document'] as const;
 
 /** An operation of the C ABI (runtime/engine/rust/rules-wasm/src/ffi.rs). */
-type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare' | 'ifc';
+type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare' | 'ifc' | 'document';
 
 // The return codes of the C ABI.
 const RULES_OK = 0;
@@ -291,6 +315,17 @@ class Core implements RulesCore {
     return this.#typed('ifc', command) as Record<string, unknown>;
   }
 
+  documentFromMarkdown<Document extends object = DocumentNode>(markdown: string, spec?: DocumentSpec | null): Document {
+    // No document holds half of a surrogate pair, and the core reads no JSON
+    // that has one: it is the replacement character, as it is once encoded.
+    const text = markdown.replace(/\p{Surrogate}/gu, '\uFFFD');
+    return (this.#typed('document', { markdown: text, spec: spec ?? undefined }) as { document: Document }).document;
+  }
+
+  documentToMarkdown(document: object, spec?: DocumentSpec | null, options: DocumentMarkdownOptions = {}): string {
+    return (this.#typed('document', { document, spec: spec ?? undefined, ids: options.ids }) as { markdown: string }).markdown;
+  }
+
   #typed(operation: Operation, input: unknown): unknown {
     return this.#parse(this.#run(operation, this.#stringify(input)));
   }
@@ -333,6 +368,7 @@ class Core implements RulesCore {
       expand: core.rules_expand,
       declare: core.rules_declare,
       ifc: core.rules_ifc,
+      document: core.rules_document,
     };
     const call = calls[operation];
     const inPtr = core.rules_alloc(bytes.length);

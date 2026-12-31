@@ -309,6 +309,13 @@ type Column struct {
 	// BLOB for bytes. It is empty for every other column, and for every
 	// column of a Postgres model, whose types name the element.
 	Element string `json:"element,omitempty"`
+
+	// document is true for the column of a RichText field (#1348). Only a
+	// model BuildModel resolves from a schema says so: it is no part of the
+	// model's JSON or its hash, which a database records, and the column's
+	// type is a JSON value's. A plan from text to such a column says that a
+	// cast makes no document (retypeHazards).
+	document bool
 }
 
 // What a SQLite column holds as JSON TEXT (Column.Holds).

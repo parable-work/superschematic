@@ -5,7 +5,7 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules_document::edit::{Edit, Place, Refusal};
-use superschematic_rules_document::{check, markdown, Block, Doc, Problem, Spec};
+use superschematic_rules_document::{check, markdown, Block, Code, Doc, Problem, Spec};
 
 use crate::ajv;
 
@@ -111,6 +111,7 @@ pub(crate) const VETO_BLOCK_NOT_FOUND: &str = "block_not_found";
 pub(crate) const VETO_TEXT_NOT_FOUND: &str = "text_not_found";
 pub(crate) const VETO_TEXT_NOT_UNIQUE: &str = "text_not_unique";
 pub(crate) const VETO_QUOTE_CHANGED: &str = "quote_changed";
+pub(crate) const VETO_BREAKS_TABLE: &str = "breaks_table";
 
 impl Refused {
     fn new(code: &'static str, message: impl Into<String>) -> Self {
@@ -157,6 +158,7 @@ impl From<Refusal> for Refused {
                 VETO_QUOTE_CHANGED,
                 "the words there are not the ones quoted any more: read the document again",
             ),
+            Refusal::BreaksTable(words) => Refused::new(VETO_BREAKS_TABLE, words),
         }
     }
 }
@@ -334,30 +336,37 @@ fn content(name: &str, value: &Value, format: Format, spec: &Spec) -> Result<Vec
             ))
         }
     };
-    // Items alone are what goes into a list, so they are checked in one.
-    let all = |kind: &str| {
-        !nodes.is_empty()
-            && nodes
-                .iter()
-                .all(|node| node.get("type").and_then(Value::as_str) == Some(kind))
+    let kind = |node: &Value| node.get("type").and_then(Value::as_str).map(str::to_owned);
+    let first = nodes.first().and_then(kind).unwrap_or_default();
+    let alone = nodes
+        .iter()
+        .all(|node| kind(node).as_deref() == Some(first.as_str()));
+    let of = |kind: &str, content: Vec<Value>| json!({ "type": kind, "content": content });
+    let list = |kind: &str| Some((of(kind, nodes.clone()), "/content/0/content"));
+    // Items alone go into a list, and rows alone into a table, so they are
+    // checked in one.
+    let around = match first.as_str() {
+        _ if !alone => None,
+        "listItem" => list("bulletList"),
+        "taskItem" => list("taskList"),
+        "column" => list("columns"),
+        "tableRow" => list("table"),
+        "tableCell" => Some((
+            of("table", vec![of("tableRow", nodes.clone())]),
+            "/content/0/content/0/content",
+        )),
+        _ => None,
     };
-    let list = match () {
-        () if all("listItem") => Some("bulletList"),
-        () if all("taskItem") => Some("taskList"),
-        () => None,
+    let (whole, lead) = match around {
+        Some((block, lead)) => (of("doc", vec![block]), lead),
+        None if is_doc => (value.clone(), ""),
+        None => (of("doc", nodes.clone()), "/content"),
     };
-    let whole = match list {
-        None if is_doc => value.clone(),
-        Some(list) => json!({ "type": "doc", "content": [{ "type": list, "content": nodes }] }),
-        None => json!({ "type": "doc", "content": nodes }),
-    };
-    let lead = match list {
-        None if is_doc => "",
-        Some(_) => "/content/0/content",
-        None => "/content",
-    };
+    // How many columns there are is the table's to say that they go into.
+    let part = alone && matches!(first.as_str(), "tableRow" | "tableCell");
     let problems: Vec<Problem> = check(&whole, spec)
         .into_iter()
+        .filter(|problem| !(part && problem.code == Code::BadTable))
         .map(|mut problem| {
             if let Some(rest) = problem.path.strip_prefix(lead) {
                 problem.path = rest.to_owned();

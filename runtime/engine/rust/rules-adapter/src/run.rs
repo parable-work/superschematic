@@ -121,11 +121,12 @@ pub(crate) trait Store {
 
 /// The operations of a `Collaborative` that merge into the row's draft and
 /// then commit it.
-const COLLABORATIVE_MERGES: [&str; 4] = [
+const COLLABORATIVE_MERGES: [&str; 5] = [
     "applyUpdate",
     "editDocument",
     "annotate",
     "removeAnnotation",
+    "repointLinks",
 ];
 
 /// The parameter by which a host tells such an operation to keep its merge

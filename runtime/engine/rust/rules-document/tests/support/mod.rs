@@ -239,7 +239,7 @@ pub fn block(rng: &mut Rng, deep: usize) -> Block {
     let kind = if deep == 0 {
         rng.below(8)
     } else {
-        rng.below(16)
+        rng.below(19)
     };
     let items = |rng: &mut Rng, item: &str| -> Body {
         let count = rng.below(4);
@@ -339,6 +339,17 @@ pub fn block(rng: &mut Rng, deep: usize) -> Block {
             )
         }
         14 => ("taskList", Map::new(), items(rng, "taskItem")),
+        15 => {
+            let mut body = items(rng, "column");
+            if let Body::Blocks(columns) = &mut body {
+                for column in columns {
+                    let width = 1 + rng.below(100);
+                    column.attrs = some_attrs(rng, json!({ "width": width }));
+                }
+            }
+            ("columns", Map::new(), body)
+        }
+        16 | 17 => return table(rng),
         _ => {
             let title = text(rng, 2);
             (
@@ -354,6 +365,44 @@ pub fn block(rng: &mut Rng, deep: usize) -> Block {
         attrs,
         body,
     }
+}
+
+/// A row of so many cells, a third of them empty.
+pub fn row(rng: &mut Rng, wide: usize) -> Block {
+    let mut cells = Vec::new();
+    for _ in 0..wide {
+        let words = match rng.one_in(3) {
+            true => Vec::new(),
+            false => runs(rng, false),
+        };
+        cells.push(Block::new("tableCell", Body::Text(words)));
+    }
+    Block::new("tableRow", Body::Blocks(cells))
+}
+
+pub fn column(rng: &mut Rng) -> Block {
+    let mut column = Block::new("tableColumn", Body::Nothing);
+    let align = *rng.pick(&["left", "center", "right"]);
+    column.attrs = some_attrs(rng, json!({ "align": align }));
+    if rng.one_in(5) {
+        let width = 1 + rng.below(10_000);
+        column.attrs.insert("width".into(), json!(width));
+    }
+    column
+}
+
+/// A table, one in eight with nothing in it.
+pub fn table(rng: &mut Rng) -> Block {
+    let mut parts = Vec::new();
+    if !rng.one_in(8) {
+        let wide = 1 + rng.below(4);
+        parts.extend((0..wide).map(|_| column(rng)));
+        parts.extend((0..1 + rng.below(4)).map(|_| row(rng, wide)));
+    }
+    let mut table = Block::new("table", Body::Blocks(parts));
+    let (row, column) = (!rng.one_in(3), rng.one_in(3));
+    table.attrs = some_attrs(rng, json!({ "headerRow": row, "headerColumn": column }));
+    table
 }
 
 pub fn doc(rng: &mut Rng) -> Doc {

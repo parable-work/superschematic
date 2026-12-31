@@ -16,7 +16,7 @@ use superschematic_rules_behaviors::core;
 use superschematic_rules_document::edit::{Edit, Place};
 use superschematic_rules_document::model::push_text;
 use superschematic_rules_document::{
-    check, derive, tree, Block, Body, Doc, MarkKey, Marks, Piece, Spec,
+    check, derive, markdown, tree, Block, Body, Doc, MarkKey, Marks, Piece, Spec,
 };
 use support::{caller, changed, result, veto_of, Host};
 
@@ -75,6 +75,24 @@ fn list(items: &[&str]) -> Value {
         .map(|text| holder("listItem", &[para(text)]))
         .collect();
     holder("bulletList", &items)
+}
+
+fn table(rows: &[&[&str]]) -> Value {
+    let columns = rows[0].iter().map(|_| json!({ "type": "tableColumn" }));
+    let cell = |text: &&str| match *text {
+        "" => json!({ "type": "tableCell" }),
+        text => holder("tableCell", &[json!({ "type": "text", "text": text })]),
+    };
+    let rows = rows.iter().map(|row| {
+        let cells: Vec<Value> = row.iter().map(cell).collect();
+        holder("tableRow", &cells)
+    });
+    holder("table", &columns.chain(rows).collect::<Vec<_>>())
+}
+
+fn side_by_side(columns: &[Value]) -> Value {
+    let column = |block: &Value| holder("column", std::slice::from_ref(block));
+    holder("columns", &columns.iter().map(column).collect::<Vec<_>>())
 }
 
 fn doc_of(content: &[Value]) -> Value {
@@ -692,6 +710,105 @@ fn a_comments_offsets_are_the_drafts_and_its_quote_the_texts() {
         .contains("<comment thread=\"t4\">stray</comment>\n\n<comment thread=\"t2\">in"));
 }
 
+#[test]
+fn an_agent_edits_a_table_by_its_rows_its_columns_and_its_cells() {
+    let start = [
+        para("over"),
+        table(&[&["name", "age"], &["ann", "40"], &["bob", "50"]]),
+        side_by_side(&[para("left"), para("right")]),
+    ];
+    let mut page = Page::new(json!({}), doc_of(&start));
+    let part = |page: &mut Page, at: usize| -> String {
+        let id = &page.draft()["content"][1]["content"][at]["attrs"]["id"];
+        id.as_str().expect("an id").to_owned()
+    };
+    let (age, ann) = (part(&mut page, 1), part(&mut page, 3));
+    let forty = page.id("40");
+    let mut editors = [Editor::open(&mut page, "eve", 1)];
+    editors[0].type_after("bob", "by");
+    page.op(
+        "agent",
+        "editDocument",
+        json!({ "field": "body", "format": "markdown", "edits": [
+            { "insert": "| cid | 60 |\n| --- | --- |\n| dee |", "after": ann },
+            { "insert": "| town |\n| :-: |\n| Rome |", "before": age },
+            { "replace": forty, "with": "41\n\nor so" },
+        ]}),
+    );
+    sync(&mut page, &mut editors);
+    settled(&mut page, &editors, "after the agent's");
+    let lines = |page: &mut Page| -> Vec<String> {
+        let text = page.markdown();
+        let lines = text.lines().filter(|line| line.starts_with('|'));
+        lines.map(str::to_owned).collect()
+    };
+    let wanted = [
+        "| name | town | age |",
+        "| --- | :---: | --- |",
+        "| ann | Rome | 41<br>or so |",
+        "| cid |  | 60 |",
+        "| dee |  |  |",
+        "| bobby |  | 50 |",
+    ];
+    assert_eq!(lines(&mut page), wanted);
+
+    // Rows and columns in JSON, by themselves.
+    let row = |cells: usize| holder("tableRow", &vec![json!({ "type": "tableCell" }); cells]);
+    let table = page.draft()["content"][1]["attrs"]["id"].clone();
+    let left = page.draft()["content"][2]["content"][0]["attrs"]["id"].clone();
+    page.edit(json!([
+        { "insert": [row(3), row(1)], "into": table },
+        { "delete": age },
+        { "insert": holder("column", &[para("middle")]), "after": left },
+    ]));
+    assert_eq!(lines(&mut page)[6..], ["|  |  |", "|  |  |"]);
+    let columns = &page.draft()["content"][2]["content"];
+    assert_eq!(columns.as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn an_edit_that_would_break_a_table_is_refused_with_a_code_of_its_own() {
+    let start = [table(&[&["name", "age"], &["ann", "40"]])];
+    let mut page = Page::new(json!({}), doc_of(&start));
+    let table = page.draft()["content"][0].clone();
+    let ann = table["content"][3]["attrs"]["id"].clone();
+    let table = table["attrs"]["id"].clone();
+    let row = |cells: usize| holder("tableRow", &vec![json!({ "type": "tableCell" }); cells]);
+    let bad = json!({ "type": "tableRow", "content": [para("x")] });
+    for (edit, code, says) in [
+        (
+            json!({ "insert": row(3), "into": table }),
+            "breaks_table",
+            "edits[0]: a row of 3 cells does not go into a table of 2 columns",
+        ),
+        (
+            json!({ "insert": para("x"), "after": ann }),
+            "breaks_table",
+            "edits[0]: a paragraph is no row",
+        ),
+        (
+            json!({ "insert": row(2), "at": "end" }),
+            "breaks_table",
+            "edits[0]: a tableRow stands in a table alone",
+        ),
+        (
+            json!({ "setDocument": row(2) }),
+            "breaks_table",
+            "edits[0]: a tableRow stands in a table alone",
+        ),
+        (
+            json!({ "insert": bad, "into": table }),
+            "invalid_content",
+            "edits[0]: insert[0].content[0] does not belong",
+        ),
+    ] {
+        let edit = json!({ "field": "body", "edits": [edit] });
+        let (found, message) = page.refused("editDocument", edit);
+        assert_eq!(found, code, "{message}");
+        assert!(message.contains(says), "{message}");
+    }
+}
+
 type Change = fn(&Editor);
 
 fn delete(editor: &Editor, words: &str) {
@@ -920,10 +1037,102 @@ fn text_blocks(doc: &Doc) -> Vec<(String, usize)> {
     let mut found = Vec::new();
     doc.walk(&mut |block| {
         if let (Body::Text(_), Some(id)) = (&block.body, &block.id) {
-            found.push((id.clone(), derive::text_of_block(block).chars().count()));
+            if block.kind != "tableCell" {
+                found.push((id.clone(), derive::text_of_block(block).chars().count()));
+            }
         }
     });
     found
+}
+
+fn tables(doc: &Doc) -> Vec<Block> {
+    let mut found = Vec::new();
+    doc.walk(&mut |block| {
+        if block.kind == "table" {
+            found.push(block.clone());
+        }
+    });
+    found
+}
+
+// words_of is the text of some blocks of a table: a row, or the cells of a
+// column.
+fn words_of<'b>(blocks: impl IntoIterator<Item = &'b Block>) -> String {
+    let mut words = String::new();
+    for block in blocks {
+        block.walk(&mut |block| words.push_str(&derive::text_of_block(block)));
+    }
+    words
+}
+
+// table_edit is one of a table: typing in a cell, mostly, and otherwise rows
+// and columns that come, move and go. One goes only while it says nothing, so
+// what others type in it meanwhile must stay.
+fn table_edit(table: &Block, rng: &mut Rng, typed: &mut Typed) -> Edit {
+    let id = |block: &Block| block.id.clone().expect("each part has an id");
+    let (columns, rows): (Vec<&Block>, Vec<&Block>) = table
+        .children()
+        .iter()
+        .partition(|part| part.kind == "tableColumn");
+    if rows.is_empty() {
+        return Edit::Replace {
+            block: id(table),
+            with: vec![Block::paragraph(plain(&typed.next()))],
+        };
+    }
+    let (row, column) = (rng.below(rows.len()), rng.below(columns.len()));
+    let beside = |rng: &mut Rng, part: &Block| match rng.below(2) {
+        0 => Place::Before(id(part)),
+        _ => Place::After(id(part)),
+    };
+    let new = |rows: &[&[&str]]| Doc::of_json(&doc_of(&[self::table(rows)]), &spec()).blocks;
+    match rng.below(8) {
+        0 => Edit::Insert {
+            blocks: new(&[&[""]]),
+            place: beside(rng, rows[row]),
+        },
+        1 => {
+            let head = typed.next();
+            let lines: [&[&str]; 2] = [&[&head], &[""]];
+            Edit::Insert {
+                blocks: new(&lines[..1 + rng.below(rows.len().min(2))]),
+                place: beside(rng, columns[column]),
+            }
+        }
+        2 | 3 if words_of([rows[row]]).is_empty() => Edit::Delete {
+            block: id(rows[row]),
+        },
+        4 | 5 if words_of(rows.iter().map(|row| &row.children()[column])).is_empty() => {
+            Edit::Delete {
+                block: id(columns[column]),
+            }
+        }
+        2 | 4 if rows.len() > 1 => Edit::Move {
+            place: beside(rng, rows[(row + 1) % rows.len()]),
+            block: id(rows[row]),
+        },
+        3 | 5 if columns.len() > 1 => Edit::Move {
+            place: beside(rng, columns[(column + 1) % columns.len()]),
+            block: id(columns[column]),
+        },
+        // The row said again with a word more, by itself or by its lines.
+        _ => {
+            let mut row = rows[row].clone();
+            if let Body::Blocks(cells) = &mut row.body {
+                if let Body::Text(runs) = &mut cells[column].body {
+                    push_text(runs, &typed.next(), &Marks::new());
+                }
+            }
+            let block = id(&row);
+            if rng.below(2) == 0 {
+                each(std::slice::from_mut(&mut row), &mut |block| block.id = None);
+            }
+            Edit::Replace {
+                block,
+                with: vec![row],
+            }
+        }
+    }
 }
 
 // Every character typed is one of its own, so one that is lost is known.
@@ -950,6 +1159,20 @@ impl Typed {
 // wraps and turns blocks, none of which takes a character away.
 fn one_edit(editor: &Editor, rng: &mut Rng, typed: &mut Typed) {
     let doc = editor.read();
+    let tables = tables(&doc);
+    if !tables.is_empty() && rng.below(3) == 0 {
+        let table = &tables[rng.below(tables.len())];
+        let cells: Vec<&Block> = table.children().iter().flat_map(Block::children).collect();
+        let named = cells.get(rng.below(cells.len().max(1)));
+        if let (Some(Block { id: Some(id), .. }), 0) = (named, rng.below(2)) {
+            let size = editor.text(id).len_unicode();
+            editor.type_at(id, rng.below(size + 1), &typed.next());
+            return;
+        }
+        let edit = table_edit(table, rng, typed);
+        editor.write(|doc| doc.apply(edit, &spec()).expect("the table's edit"));
+        return;
+    }
     let places = text_blocks(&doc);
     if places.is_empty() {
         let first = typed.next();
@@ -967,7 +1190,7 @@ fn one_edit(editor: &Editor, rng: &mut Rng, typed: &mut Typed) {
             });
         });
     };
-    match rng.below(14) {
+    match rng.below(16) {
         0..=5 => editor.type_at(&id, at, &typed.next()),
         6 if size > 0 => {
             let text = editor.text(&id);
@@ -986,6 +1209,25 @@ fn one_edit(editor: &Editor, rng: &mut Rng, typed: &mut Typed) {
                     *block = Block::new("blockquote", Body::Blocks(vec![inner]));
                 }
             });
+        }),
+        // The block goes beside an empty one, or into the first table's place.
+        12 => editor.write(|doc| {
+            each(&mut doc.blocks, &mut |block| {
+                if block.id.as_deref() == Some(&id) {
+                    let inner = Block::new("column", Body::Blocks(vec![block.clone()]));
+                    let other = Block::new("column", Body::Blocks(Vec::new()));
+                    *block = Block::new("columns", Body::Blocks(vec![inner, other]));
+                }
+            });
+        }),
+        13 if !tables.is_empty() => editor.write(|doc| {
+            let block = tables[0].id.clone().expect("an id");
+            let place = match rng.below(2) {
+                0 => Place::Before(id.clone()),
+                _ => Place::After(id.clone()),
+            };
+            let moved = doc.apply(Edit::Move { block, place }, &spec());
+            moved.expect("the table moved");
         }),
         // A block moves beside another, or into a new last place.
         _ => editor.write(|doc| {
@@ -1016,6 +1258,21 @@ fn agent_edit(page: &mut Page, rng: &mut Rng, typed: &mut Typed) {
     let read = page.draft();
     let mut doc = Doc::of_json(&read, &spec());
     let places = text_blocks(&doc);
+    let tables = tables(&doc);
+    if !tables.is_empty() && rng.below(3) == 0 {
+        let table = &tables[rng.below(tables.len())];
+        let edit = table_edit(table, rng, typed);
+        doc.apply(edit, &spec()).expect("the table's edit");
+        if rng.below(2) == 0 {
+            each(&mut doc.blocks, &mut |block| block.id = None);
+        }
+        let text = markdown::render(&doc, true, &spec());
+        let edit =
+            json!({ "field": "body", "format": "markdown", "edits": [{ "setDocument": text }] });
+        page.op("agent", "editDocument", edit);
+        page.edit(json!([{ "insert": para(&said), "at": "end" }]));
+        return;
+    }
     if rng.below(3) == 0 || places.is_empty() {
         let edit = match places.get(rng.below(places.len().max(1))) {
             Some((id, _)) => json!({ "insert": para(&said), "after": id }),
@@ -1058,6 +1315,8 @@ fn session(seed: u64, offline: bool, steps: usize) {
         holder("callout", &[para("call one"), para("call two")]),
         holder("toggle", &[para("title"), para("body")]),
         list(&["x1", "x2", "x3"]),
+        table(&[&["a", "b", ""], &["", "e", ""], &["", "", ""]]),
+        side_by_side(&[para("left"), table(&[&["", "k"]])]),
         para("last line"),
     ]);
     let config = json!({ "shallowAfterCommits": 0, "compactAfterUpdates": 5 });
@@ -1222,6 +1481,32 @@ fn an_edit_built_on_a_draft_that_was_discarded_is_told_to_start_over() {
     let update = BASE64.encode(doc.export(ExportMode::updates(&from)).unwrap());
     let refused = page.refused("applyUpdate", json!({ "update": update }));
     assert_eq!(refused.0, "stale_base");
+}
+
+// The rich text guide's order for a table whose editors hold drafts: the
+// document is filled first and joins the fields later, so no draft is
+// touched on the way.
+#[test]
+fn a_document_that_joins_the_fields_later_is_edited_from_the_rows_value() {
+    let mut page = Page::new(
+        json!({ "fields": ["title"], "autoCommit": false }),
+        Value::Null,
+    );
+    let draft = page.op("ann", "readDraft", json!({}));
+    let doc = LoroDoc::new();
+    doc.import(&BASE64.decode(draft["snapshot"].as_str().unwrap()).unwrap())
+        .unwrap();
+    let from = doc.oplog_vv();
+    doc.get_text("title").insert(0, "My ").unwrap();
+    doc.commit();
+    let update = BASE64.encode(doc.export(ExportMode::updates(&from)).unwrap());
+    page.op("ann", "applyUpdate", json!({ "update": update }));
+    page.update(json!({ "body": doc_of(&[para("filled")]) }));
+    page.host.spec = page_type(json!({ "autoCommit": false }));
+    assert_eq!(page.markdown(), "filled\n");
+    let draft = page.op("ann", "readDraft", json!({}));
+    assert_eq!(draft["values"]["title"], "My Page");
+    assert_eq!(draft["pending"], true);
 }
 
 // Another behavior's operation that writes the document (an approved

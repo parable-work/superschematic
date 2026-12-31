@@ -20,10 +20,11 @@
 //! call from any number of threads at once, all of which run one core.
 //!
 //! The operations ([`crate`] says each one's documents): `rules_run`,
-//! `rules_declarations`, `rules_check`, `rules_expand` and `rules_declare`,
-//! which [`crate::export_rules_abi`] defines over a core: the stock core's,
-//! at this crate's root, with its default `abi` feature, or a project's
-//! (D103's step 5), at its rules crate's.
+//! `rules_declarations`, `rules_check`, `rules_expand`, `rules_declare`,
+//! `rules_ifc` and `rules_document`, which [`crate::export_rules_abi`]
+//! defines over a core: the stock core's, at this crate's root, with its
+//! default `abi` feature, or a project's (D103's step 5), at its rules
+//! crate's.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -104,12 +105,13 @@ pub unsafe fn dealloc(ptr: *mut u8, len: usize) {
 }
 
 /// Defines the ABI's exports (`rules_run`, `rules_declarations`,
-/// `rules_check`, `rules_expand`, `rules_declare`, `rules_free`, and on
-/// wasm32 `rules_alloc` and `rules_dealloc`) at the root of the crate it
-/// is invoked in, over the core `core()` builds once, the first time an
-/// operation runs, whose behaviors' declaration files `declarations()`
-/// gives in the core's order, and the declarative behaviors a `declare`
-/// adds to it (D103's step 5), with which it builds the core again
+/// `rules_check`, `rules_expand`, `rules_declare`, `rules_ifc`,
+/// `rules_document`, `rules_free`, and on wasm32 `rules_alloc` and
+/// `rules_dealloc`) at the root of the crate it is invoked in, over the
+/// core `core()` builds once, the first time an operation runs, whose
+/// behaviors' declaration files `declarations()` gives in the core's
+/// order, and the declarative behaviors a `declare` adds to it (D103's
+/// step 5), with which it builds the core again
 /// ([`crate::Rules`]). The stock crate invokes it over
 /// `superschematic_rules_behaviors::core` with its `abi` feature; a
 /// project's rules crate over its own core, the core's behaviors and its
@@ -257,6 +259,29 @@ macro_rules! export_rules_abi {
             )
         }
 
+        /// `document`: a RichText field's document (#1348) read from its
+        /// text form, `{"markdown", "spec"?}` to `{"document"}`, or written
+        /// in it, `{"document", "spec"?, "ids"?}` to `{"markdown"}`.
+        ///
+        /// # Safety
+        /// As [`rules_run`].
+        #[no_mangle]
+        pub unsafe extern "C" fn rules_document(
+            in_ptr: *const u8,
+            in_len: usize,
+            out_ptr: *mut *mut u8,
+            out_len: *mut usize,
+        ) -> i32 {
+            $crate::ffi::call_with(
+                __rules_run,
+                $crate::Op::Document,
+                in_ptr,
+                in_len,
+                out_ptr,
+                out_len,
+            )
+        }
+
         /// Releases an output document.
         ///
         /// # Safety
@@ -291,7 +316,10 @@ macro_rules! export_rules_abi {
 #[cfg(all(test, feature = "abi"))]
 mod tests {
     use super::*;
-    use crate::{rules_check, rules_declarations, rules_expand, rules_free, rules_ifc, rules_run};
+    use crate::{
+        rules_check, rules_declarations, rules_document, rules_expand, rules_free, rules_ifc,
+        rules_run,
+    };
 
     type Export = unsafe extern "C" fn(*const u8, usize, *mut *mut u8, *mut usize) -> i32;
 
@@ -339,6 +367,12 @@ mod tests {
         );
         assert_eq!(code, RULES_OK, "{text}");
         assert!(text.contains("egress_widens_readers"), "{text}");
+        let (code, text) = invoke(rules_document, br#"{"markdown": "a **b**\n"}"#);
+        assert_eq!(code, RULES_OK, "{text}");
+        assert!(text.contains(r#""marks":[{"type":"bold"}]"#), "{text}");
+        let (code, text) = invoke(rules_document, br#"{"document": {"type": "page"}}"#);
+        assert_eq!(code, RULES_ERROR, "{text}");
+        assert!(text.contains("not_a_document"), "{text}");
     }
 
     #[test]

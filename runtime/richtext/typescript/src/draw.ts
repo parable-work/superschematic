@@ -7,8 +7,11 @@
 import { Fragment, Slice, type Node as ProseNode } from 'prosemirror-model';
 import { NodeSelection, Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { AddMarkStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
+import type { EditorView } from 'prosemirror-view';
 
+import { CellSelection } from './cells.js';
 import { diffText, longestIncreasing, mapPosition } from './diff.js';
+import { columnCount, isFull, isTable } from './grid.js';
 import { ATOM } from './spec.js';
 
 /** How the blocks in the editor are known. */
@@ -20,6 +23,23 @@ export interface Ids {
 }
 
 const CARRIED: Ids = { of: node => (typeof node.attrs['id'] === 'string' ? node.attrs['id'] : undefined), hold: false };
+
+/** Makes a block at a position another with the same id, by the steps that come from one to the other. */
+export function redraw(tr: Transaction, pos: number, old: ProseNode, next: ProseNode): void {
+  new Drawing(tr, CARRIED).blocks(old, next, pos + 1);
+}
+
+/**
+ * Takes the browser's own cursor into the editor. An arrow key moves it a
+ * little before the browser says so, and a draw in between would put it back
+ * where it was: the key would be lost, and what is typed next would go to
+ * the old place. A word being composed holds the cursor by itself.
+ * ProseMirror has this step and no name for it in its types.
+ */
+export function readCursor(view: EditorView): void {
+  const { domObserver } = view as unknown as { readonly domObserver?: { flush(): void } };
+  if (!view.composing) domObserver?.flush();
+}
 
 /**
  * A transaction that shows `next` in the editor, or undefined when it shows
@@ -36,6 +56,19 @@ export function drawTransaction(state: EditorState, next: ProseNode, ids: Ids = 
   // character. This change is someone else's.
   if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
   return tr.setMeta('addToHistory', false);
+}
+
+/** A child that stays: its place in the old parent, and in the new. */
+interface Pair {
+  readonly i: number;
+  readonly j: number;
+}
+
+/** The children that stay: so many at the start, so many at the end, and some of those between, in order. */
+interface Staying {
+  readonly head: number;
+  readonly between: readonly Pair[];
+  readonly tail: number;
 }
 
 /** The steps from one document to another, added to a transaction. */
@@ -61,28 +94,26 @@ class Drawing {
     return old.type.spec.content === next.type.spec.content && old.type.markSet === next.type.markSet && !old.isLeaf && !next.isLeaf;
   }
 
-  /** Draws one parent's children, from the last to the first, so the positions before a change still hold. */
+  /** Draws one parent's children. */
   blocks(old: ProseNode, next: ProseNode, start: number): void {
     if (old.content === next.content) return;
+    const stay = this.staying(old, next);
+    this.draw(old, next, start, stay, isTable(old) && isTable(next) ? cellsStaying(old, next, stay) : undefined);
+  }
+
+  /** The children of the one that become children of the other, in order. */
+  private staying(old: ProseNode, next: ProseNode): Staying {
     const most = Math.min(old.childCount, next.childCount);
     let head = 0;
     while (head < most && (old.child(head) === next.child(head) || this.pairs(old.child(head), next.child(head)))) head++;
     let tail = 0;
     while (tail < most - head && (old.child(old.childCount - 1 - tail) === next.child(next.childCount - 1 - tail) || this.pairs(old.child(old.childCount - 1 - tail), next.child(next.childCount - 1 - tail)))) tail++;
 
-    const positions: number[] = [];
-    let at = start;
-    old.forEach(child => {
-      positions.push(at);
-      at += child.nodeSize;
-    });
-    positions.push(at);
-
     // Of the blocks between the common ends that are in both, the longest run
     // in the same order stays, and the rest go and come.
     const before = new Map<string, number>();
     for (let i = head; i < old.childCount - tail; i++) if (!before.has(this.keyOf(old.child(i)))) before.set(this.keyOf(old.child(i)), i);
-    const both: { readonly i: number; readonly j: number }[] = [];
+    const both: Pair[] = [];
     for (let j = head; j < next.childCount - tail; j++) {
       const i = before.get(this.keyOf(next.child(j)));
       if (i === undefined || !this.pairs(old.child(i), next.child(j))) continue;
@@ -90,23 +121,30 @@ class Drawing {
       both.push({ i, j });
     }
     const rising = longestIncreasing(both.map(one => one.i));
-    const kept = both.filter((_, n) => rising.has(n));
-
-    for (let n = 1; n <= tail; n++) this.block(old.child(old.childCount - n), next.child(next.childCount - n), positions[old.childCount - n]!);
-    let i = old.childCount - tail;
-    let j = next.childCount - tail;
-    for (const pair of [...kept].reverse()) {
-      this.replace(old, next, positions, pair.i + 1, i, pair.j + 1, j);
-      this.block(old.child(pair.i), next.child(pair.j), positions[pair.i]!);
-      ({ i, j } = pair);
-    }
-    this.replace(old, next, positions, head, i, head, j);
-    for (let n = head - 1; n >= 0; n--) this.block(old.child(n), next.child(n), positions[n]!);
+    return { head, between: both.filter((_, n) => rising.has(n)), tail };
   }
 
-  private block(old: ProseNode, next: ProseNode, pos: number): void {
+  /** Draws the children, from the last to the first, so the positions before a change still hold. */
+  private draw(old: ProseNode, next: ProseNode, start: number, stay: Staying, cells?: Staying): void {
+    const positions = [start];
+    old.forEach(child => void positions.push(positions.at(-1)! + child.nodeSize));
+    let i = old.childCount;
+    let j = next.childCount;
+    const kept = (oldIndex: number, nextIndex: number): void => {
+      this.replace(old, next, positions, oldIndex + 1, i, nextIndex + 1, j);
+      this.block(old.child(oldIndex), next.child(nextIndex), positions[oldIndex]!, cells);
+      [i, j] = [oldIndex, nextIndex];
+    };
+    for (let n = 1; n <= stay.tail; n++) kept(old.childCount - n, next.childCount - n);
+    for (let n = stay.between.length - 1; n >= 0; n--) kept(stay.between[n]!.i, stay.between[n]!.j);
+    for (let n = stay.head - 1; n >= 0; n--) kept(n, n);
+    this.replace(old, next, positions, 0, i, 0, j);
+  }
+
+  private block(old: ProseNode, next: ProseNode, pos: number, cells?: Staying): void {
     if (old === next) return;
     if (old.isTextblock) drawInline(this.tr, old, next, pos + 1);
+    else if (cells !== undefined && old.type.name === 'tableRow') this.draw(old, next, pos + 1, cells);
     else if (!old.isLeaf) this.blocks(old, next, pos + 1);
     if (old.type === next.type) {
       for (const name of Object.keys(next.attrs)) {
@@ -126,7 +164,10 @@ class Drawing {
     if (to - from === 1 && end - start >= 1 && this.unwrap(old.child(from), next, positions[from]!, start, end)) return;
     const nodes: ProseNode[] = [];
     for (let n = start; n < end; n++) nodes.push(next.child(n));
-    this.tr.step(new ReplaceStep(positions[from]!, positions[to]!, new Slice(Fragment.fromArray(nodes), 0, 0)));
+    // What goes and what comes are two steps. An undo of what went would
+    // otherwise take what stands in its place, which is somebody else's.
+    if (to > from) this.tr.step(new ReplaceStep(positions[from]!, positions[to]!, Slice.empty));
+    if (nodes.length > 0) this.tr.step(new ReplaceStep(positions[from]!, positions[from]!, new Slice(Fragment.fromArray(nodes), 0, 0)));
   }
 
   /** Blocks someone put in a quote or a list item: the wrapper goes around them, and they stay. */
@@ -167,6 +208,17 @@ class Drawing {
   }
 }
 
+/**
+ * The cells of a row that stay, which are those of the columns that do. A
+ * cell nobody had made has no id, and is the same cell once it has one: the
+ * cursor in it stays when somebody else is the first to type there.
+ */
+function cellsStaying(old: ProseNode, next: ProseNode, stay: Staying): Staying | undefined {
+  if (!isFull(old) || !isFull(next)) return undefined;
+  const columns = columnCount(old);
+  return { head: Math.min(stay.head, columns), between: stay.between.filter(({ i }) => i < columns), tail: Math.max(0, columns - (old.childCount - stay.tail)) };
+}
+
 function sameAttr(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
@@ -196,7 +248,11 @@ function drawInline(tr: Transaction, old: ProseNode, next: ProseNode, start: num
   let nextEnd = next.content.size;
   for (const change of [...changes].reverse()) {
     drawMarks(tr, old, next, change.to, end, change.end - change.to, start);
-    tr.step(new ReplaceStep(start + change.from, start + change.to, new Slice(next.content.cut(change.start, change.end), 0, 0)));
+    // Two steps, as for blocks. The new text comes first, so a cursor after
+    // the old one stands after it.
+    const [from, size] = [start + change.from, change.end - change.start];
+    if (size > 0) tr.step(new ReplaceStep(from, from, new Slice(next.content.cut(change.start, change.end), 0, 0)));
+    if (change.to > change.from) tr.step(new ReplaceStep(from + size, start + change.to + size, Slice.empty));
     end = change.from;
     nextEnd = change.start;
   }
@@ -237,6 +293,11 @@ function keepSelection(state: EditorState, tr: Transaction): void {
     if (!tr.mapping.mapResult(selection.from).deletedAfter || typeof id !== 'string') return;
     const pos = findBlock(tr.doc, id);
     if (pos !== undefined && NodeSelection.isSelectable(tr.doc.nodeAt(pos)!)) tr.setSelection(NodeSelection.create(tr.doc, pos));
+    return;
+  }
+  if (selection instanceof CellSelection) {
+    // The rows of the table may have moved under it.
+    tr.setSelection(CellSelection.create(tr.doc, keepPosition(state, tr, selection.anchor, -1), keepPosition(state, tr, selection.head, -1)));
     return;
   }
   if (!(selection instanceof TextSelection)) return;

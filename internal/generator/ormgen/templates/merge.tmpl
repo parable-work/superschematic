@@ -4,6 +4,9 @@ package orm
 
 import (
 	"context"
+{{- if .HasMergeDocuments }}
+	"encoding/json"
+{{- end }}
 	"errors"
 	"fmt"
 {{- if .HeldByAccess }}
@@ -11,6 +14,10 @@ import (
 {{- end }}
 
 	"github.com/jackc/pgx/v5"
+{{- if .HasMergeDocuments }}
+	rules "{{ .Naming.RulesGoModule }}"
+	"{{ .Naming.SchemaRuntimeGoModule }}/access"
+{{- end }}
 {{- if .MergeKeysAreTypes }}
 	types "{{ .TypesModule }}"
 {{- end }}
@@ -92,6 +99,79 @@ func (s mergeStatement) run(ctx context.Context, tx pgx.Tx, from, into, actor an
 	return int(tag.RowsAffected()), nil
 }
 
+{{- if .HasMergeDocuments }}
+
+// mergeDocuments are the documents of a table that its editors write
+// together (Collaborative) and that name the row merged away (#1348). The
+// draft of each names the row that stays as its own documents do, so the
+// core writes them, by an operation on each row.
+type mergeDocuments struct {
+	// rows reads the keys of the rows as text, taking the key of the row
+	// merged away as $1.
+	rows string
+	// typeName is the rows' type, whose key is a UUID when uuidKey is set,
+	// and useID and operation the operation's; table is the merged table's
+	// type, by which a document names it.
+	typeName, useID, operation, table string
+	uuidKey                           bool
+	// options are the stamps the operation's write of a row sets.
+	options func(ctx context.Context) (*rules.ExecuteOptions, error)
+}
+
+// write runs the operation on the rows of keys on host, as the merge's
+// caller, and returns how many it wrote. One the core refuses, as a rule of
+// its behaviors may, keeps its documents as they were and does not refuse
+// the merge.
+func (d *mergeDocuments) write(ctx context.Context, host rules.Host, keys []string, from, into any) (int, error) {
+	params := map[string]string{"table": d.table, "from": fmt.Sprint(from), "into": fmt.Sprint(into)}
+	written := 0
+	for _, key := range keys {
+		if d.uuidKey {
+			key = access.UUIDWire(key)
+		}
+		opts, err := d.options(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if opts != nil {
+			// What the caller asserts is of the rows it merges.
+			opts.Preconditions = nil
+		}
+		raw, err := rules.RunOperation(ctx, host, d.typeName, key, d.useID, d.operation, params, behaviorCaller(ctx), opts)
+		var refusal *rules.Refusal
+		if errors.As(err, &refusal) && refusal.Code != rules.CodeBusy {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("write the documents of %s %s: %w", d.typeName, key, err)
+		}
+		var result struct {
+			Changed bool `json:"changed"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return 0, fmt.Errorf("write the documents of %s %s: %w", d.typeName, key, err)
+		}
+		if result.Changed {
+			written++
+		}
+	}
+	return written, nil
+}
+
+// run writes the documents in tx.
+func (d *mergeDocuments) run(ctx context.Context, tx pgx.Tx, from, into any) (int, error) {
+	rows, err := tx.Query(ctx, d.rows, from)
+	if err != nil {
+		return 0, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	return d.write(ctx, rulesHost(tx), keys, from, into)
+}
+{{- end }}
+
 // mergeStep is one foreign key that references a merged table: what the
 // counts name its rows by, the type of the table that holds it or a
 // @manyToMany field for a join table's, what holds the reference, the read that finds the row that
@@ -105,6 +185,11 @@ type mergeStep struct {
 	// before run first, counted nowhere: an Aliased use's insert of the row
 	// merged away's name as an alias of the row that stays (D147).
 	before     []mergeStatement
+	{{- if .HasMergeDocuments }}
+	// documents run next, nil but for a table whose editors write its
+	// documents together.
+	documents *mergeDocuments
+	{{- end }}
 	collisions []mergeStatement
 	repoint    mergeStatement
 	{{- if .HeldByAccess }}
@@ -154,6 +239,18 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 			{{- range .Before }}
 			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
 			{{- end }}
+		},
+		{{- end }}
+		{{- with .Documents }}
+		{{- $holder := $.MergeDocumentsHolder . }}
+		documents: &mergeDocuments{
+			rows:      {{ goRawString .Rows }},
+			typeName:  {{ printf "%q" .Type }},
+			uuidKey:   {{ $holder.PrimaryKeyIsUUID }},
+			useID:     {{ printf "%q" .Use }},
+			operation: {{ printf "%q" .Operation }},
+			table:     {{ printf "%q" .Table }},
+			options: func(ctx context.Context) (*rules.ExecuteOptions, error) { return (&{{ $holder.Name }}{}).operationOptions(ctx), nil },
 		},
 		{{- end }}
 		{{- if .Collisions }}
@@ -222,7 +319,13 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 		if err != nil {
 			return nil, fmt.Errorf("merge {{ .TypeName }}: open a savepoint: %w", err)
 		}
+		{{- if $.BehaviorSignals }}
+		endSignals := signalsOfSavepoint(outer, tx)
+		{{- end }}
 		defer func() {
+			{{- if $.BehaviorSignals }}
+			defer func() { endSignals(err == nil) }()
+			{{- end }}
 			if p := recover(); p != nil {
 				_ = tx.Rollback(ctx)
 				panic(p)
@@ -349,6 +452,17 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 					return nil, fmt.Errorf("merge {{ .TypeName }}: move %s.%s: %w", step.source, step.field, err)
 				}
 			}
+			{{- if .Merge.WritesDocuments }}
+			if step.documents != nil {
+				n, err := step.documents.run(ctx, tx, fromKey, intoKey)
+				if err != nil {
+					return nil, fmt.Errorf("merge {{ .TypeName }}: %w", err)
+				}
+				if n > 0 {
+					result.Repointed[step.source] += n
+				}
+			}
+			{{- end }}
 			for _, collision := range step.collisions {
 				n, err := collision.run(ctx, tx, fromKey, intoKey, actor)
 				if err != nil {

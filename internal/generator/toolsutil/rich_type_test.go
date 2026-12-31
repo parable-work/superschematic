@@ -3,6 +3,7 @@ package toolsutil_test
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,8 +46,17 @@ func TestRichTypeSchemasSayWhatADocumentIs(t *testing.T) {
 		if !strings.HasPrefix(body.Description, "What the memo says. A rich text document") {
 			t.Errorf("%s: the description is %q", where, body.Description)
 		}
-		if blocks := strings.Join(body.Properties.Content.Items.Properties.Type.Enum, ","); !strings.HasPrefix(blocks, "paragraph,heading,") || strings.Contains(blocks, "listItem") {
+		blocks := body.Properties.Content.Items.Properties.Type.Enum
+		if !strings.HasPrefix(strings.Join(blocks, ","), "paragraph,heading,") || !slices.Contains(blocks, "table") || !slices.Contains(blocks, "columns") {
 			t.Errorf("%s: the top blocks are %s", where, blocks)
+		}
+		for _, part := range []string{"listItem", "taskItem", "column", "tableColumn", "tableRow", "tableCell"} {
+			if slices.Contains(blocks, part) {
+				t.Errorf("%s: %s is among the top blocks, and stands only in its own parent", where, part)
+			}
+			if !strings.Contains(body.Description, part) {
+				t.Errorf("%s: the description does not name %s: %s", where, part, body.Description)
+			}
 		}
 	}
 

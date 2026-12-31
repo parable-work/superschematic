@@ -4,8 +4,9 @@
 // build, and the one host loop every Go caller runs it through.
 //
 // The binding (RunJSON, DeclarationsJSON, CheckJSON, ExpandJSON, Expand,
-// DeclareJSON and Declare, and Native's Core over them) sends one JSON document through the C ABI and reads one back. The
-// contract's types mirror the core's JSON as @superschematic/rules's
+// DeclareJSON and Declare, DocumentFromMarkdown and DocumentToMarkdown, and
+// Native's Core over them) sends one JSON document through the C ABI and
+// reads one back. The contract's types mirror the core's JSON as @superschematic/rules's
 // contract.ts does, every value of the core's own (a config, a parameter,
 // an own or owned value) held as json.RawMessage, so a number keeps its
 // text. runtime/engine/rust/rules/README.md is the contract's prose.
@@ -200,6 +201,7 @@ const (
 	opExpand
 	opDeclare
 	opIfc
+	opDocument
 )
 
 // call runs one operation of the core on a JSON input and returns its
@@ -229,6 +231,8 @@ func call(o op, in []byte) ([]byte, error) {
 		code = C.rules_declare(inPtr, inLen, &outPtr, &outLen)
 	case opIfc:
 		code = C.rules_ifc(inPtr, inLen, &outPtr, &outLen)
+	case opDocument:
+		code = C.rules_document(inPtr, inLen, &outPtr, &outLen)
 	default:
 		return nil, fmt.Errorf("rules: unknown operation %d", o)
 	}

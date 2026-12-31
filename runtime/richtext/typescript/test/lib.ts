@@ -31,7 +31,11 @@ export class HeadlessView {
 
   endOfTextblock(direction: string): boolean {
     const { $head } = this.state.selection;
-    return direction === 'backward' ? $head.parentOffset === 0 : $head.parentOffset === $head.parent.content.size;
+    // A line ends where the text has a break.
+    const { parent, parentOffset } = $head;
+    if (direction === 'up') return !parent.textBetween(0, parentOffset, '', '\n').includes('\n');
+    if (direction === 'down') return !parent.textBetween(parentOffset, parent.content.size, '', '\n').includes('\n');
+    return ['backward', 'left'].includes(direction) ? $head.parentOffset === 0 : $head.parentOffset === $head.parent.content.size;
   }
 
   hasFocus(): boolean {
@@ -142,6 +146,15 @@ export const block = (type: string, ...content: (Json | string)[]): Json => ({
   ...(content.length ? { content: content.map(one => (typeof one === 'string' ? text(one) : one)) } : {}),
 });
 export const p = (...content: (Json | string)[]): Json => block('paragraph', ...content);
+/** A table of cells that each hold a text, the first row its header. */
+export const table = (...rows: string[][]): Json => ({
+  ...block(
+    'table',
+    ...rows[0]!.map(() => block('tableColumn')),
+    ...rows.map(cells => block('tableRow', ...cells.map(value => block('tableCell', ...(value ? [value] : []))))),
+  ),
+  attrs: { headerRow: true },
+});
 export const h = (level: number, ...content: (Json | string)[]): Json => ({ ...block('heading', ...content), attrs: { level } });
 
 /** A document without its ids and empty attributes, as a line. */
@@ -152,6 +165,16 @@ export function outline(node: ProseNode | Json, ids = false): string {
   const shown = attrs.length ? JSON.stringify(Object.fromEntries(attrs)) : '';
   if (json.type === 'text') return JSON.stringify(json.text) + (marks ? `<${marks}>` : '');
   return `${json.type}${shown}${marks ? `<${marks}>` : ''}(${(json.content ?? []).map(child => outline(child, ids)).join(' ')})`;
+}
+
+/** The texts of the tables in a document, a line a row and a bar between the cells. A break in a cell is a slash. */
+export function grid(node: ProseNode): string {
+  const out: string[] = [];
+  node.descendants(one => {
+    if (one.type.name === 'tableRow') out.push(one.content.content.map(cell => cell.textBetween(0, cell.content.size, '', leaf => (leaf.type.name === 'hardBreak' ? '/' : '@'))).join('|'));
+    return !one.isTextblock;
+  });
+  return out.join('\n');
 }
 
 export function plain(node: ProseNode): string {

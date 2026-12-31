@@ -175,6 +175,9 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
         ],
 {{- end}}
+{{- with .Documents}}
+        documents: { type: {{jsonString .Type}}, use: {{jsonString .Use}}, operation: {{jsonString .Operation}}, table: {{jsonString .Table}}, rows: {{jsonString .Rows}} },
+{{- end}}
 {{- if .Collisions}}
         collisions: [
 {{- range .Collisions}}

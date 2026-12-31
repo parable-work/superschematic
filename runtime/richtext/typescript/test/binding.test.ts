@@ -5,8 +5,9 @@ import { setBlockType } from 'prosemirror-commands';
 import { NodeSelection } from 'prosemirror-state';
 import { LoroDoc, LoroText } from 'loro-crdt';
 
-import { commentRanges, type RichTextOptions, type RichTextSpec } from '../dist/index.js';
-import { block, h, outline, p, people, Person, plain, sync, text, type Json } from './lib.ts';
+import { cursorsKey } from '../dist/cursors.js';
+import { addColumnBefore, commentRanges, type Phrase, type RichTextOptions, type RichTextSpec } from '../dist/index.js';
+import { block, h, outline, p, people, Person, plain, sync, table, text, type Json } from './lib.ts';
 import { check } from './random.ts';
 
 const comment = (thread: string): { type: string; attrs: Record<string, unknown> } => ({ type: 'comment', attrs: { thread } });
@@ -44,6 +45,23 @@ test('a phrase over blocks, atoms and block edges', () => {
   expect(ann.binding.selectedPhrase()).toEqual({ from: { block: second, offset: 0 }, to: { block: second, offset: 5 }, quote: 'three' });
   ann.view.dispatch(ann.state.tr.setSelection(NodeSelection.create(ann.state.doc, 0)));
   expect(ann.binding.selectedPhrase()).toBeUndefined();
+});
+
+test('a phrase in cells, which is one stretch of the table or none', () => {
+  const [ann, bob] = people(['ann', 'bob'], [table(['a', 'bc', 'd'], ['e', '', 'f'], ['g', 'h', 'i'])]) as [Person, Person];
+  const idOf = (text: string): string => ann.state.doc.resolve(ann.at(text)).parent.attrs['id'] as string;
+  const phrase = (from: string, to: string): Phrase | undefined => {
+    ann.select(ann.at(from), ann.at(to, true));
+    return ann.binding.selectedPhrase();
+  };
+  expect(phrase('c', 'c')).toEqual({ from: { block: idOf('bc'), offset: 1 }, to: { block: idOf('bc'), offset: 2 }, quote: 'c' });
+  expect(phrase('c', 'd')).toEqual({ from: { block: idOf('bc'), offset: 0 }, to: { block: idOf('d'), offset: 1 }, quote: 'bc\nd' });
+  const rows = phrase('i', 'e')!;
+  expect(rows).toEqual({ from: { block: idOf('e'), offset: 0 }, to: { block: idOf('i'), offset: 1 }, quote: 'e\n\nf\ng\nh\ni' });
+  expect(phrase('bc', 'f')).toBeUndefined();
+  annotate(ann.doc, 't1', phrase('c', 'c')!);
+  sync([ann, bob]);
+  expect(commentRanges(bob.state.doc)).toEqual([{ thread: 't1', from: bob.at('c'), to: bob.at('c', true), text: 'c' }]);
 });
 
 test('comments stay on their words', () => {
@@ -243,6 +261,30 @@ test('a cursor is drawn for the other person and stays with its text', async () 
   expect(bob.binding.people()).toEqual([]);
   expect(heard).toBeGreaterThan(0);
   bob.view.destroy();
+});
+
+test('a cursor in a cell, and cells another person has selected', async () => {
+  const { all } = desk([p('top'), table(['a', 'b'], ['c', 'd'])]);
+  const [ann, bob] = all as [Person, Person];
+  const selected = (): string => {
+    const set = cursorsKey.getState(bob.state)!.shown.find().filter(one => one.to > one.from);
+    return set.map(one => bob.state.doc.textBetween(one.from, one.to, '/')).join(' ');
+  };
+  ann.select(ann.at('c', true));
+  await wait(300);
+  expect(carets(bob)).toEqual([bob.at('c', true)]);
+  ann.select(ann.at('a'), ann.at('c'));
+  await wait(300);
+  expect(selected()).toBe('a c');
+  expect(carets(bob)).toEqual([bob.at('c')]);
+  // A column another adds between two is not one of them, and one in it is.
+  bob.select(bob.at('b'));
+  bob.run(addColumnBefore);
+  expect(selected()).toBe('a c');
+  ann.select(ann.at('top') + 1, ann.at('b'));
+  await wait(300);
+  expect(selected()).toBe('op/a//b/c//d');
+  for (const one of all) one.view.destroy();
 });
 
 test('a presence from a hostile browser draws nothing it should not', () => {

@@ -3,9 +3,13 @@
 // under a tree that ProseMirror's own Yjs binding or a plain nested map
 // would keep.
 import { expect, test } from 'bun:test';
+import type { Node as ProseNode } from 'prosemirror-model';
 import { joinBackward, lift, setBlockType, splitBlock, toggleMark, wrapIn } from 'prosemirror-commands';
 import { wrapInList } from 'prosemirror-schema-list';
+import type { Transaction } from 'prosemirror-state';
+import { Step } from 'prosemirror-transform';
 
+import { IdStep, type IdAt } from '../dist/steps.js';
 import { block, h, outline, p, people, plain, sync, text, type Json, type Person } from './lib.ts';
 import { check } from './random.ts';
 
@@ -188,6 +192,51 @@ test('an edit writes no more than it changed', () => {
   expect(cost(() => toEnd('in')(one))).toEqual(['move']);
   expect(cost(() => wrap('blockquote')(one))).toEqual(['create', 'insert type', 'insert text', 'move']);
   expect(cost(() => one.view.dispatch(one.state.tr.setSelection(one.state.selection)))).toEqual([]);
+});
+
+test('the blocks of a page put in at once get their ids in one step', () => {
+  const [one] = people(['one'], [p('a')]) as [Person];
+  const { schema } = one.binding;
+  const { dispatch } = one.view;
+  let steps = 0;
+  one.view.dispatch = (tr: Transaction): void => {
+    steps += tr.steps.length;
+    dispatch.call(one.view, tr);
+  };
+  const page = [p('b'), list(item(p('c')), item(p('d'), callout()))].map(block => schema.nodeFromJSON(block));
+  one.view.dispatch(one.state.tr.replaceWith(0, one.state.doc.content.size, page));
+  check(one, 'put in');
+  expect(steps).toBe(2);
+
+  const { doc } = one.state;
+  const at: IdAt[] = [];
+  doc.descendants((node, pos) => {
+    if (!node.isText) at.push({ pos, id: `new ${at.length}` });
+  });
+  const step = new IdStep([...at].reverse());
+  const given = step.apply(doc).doc!;
+  given.check();
+  expect(at.map(({ pos }) => given.nodeAt(pos)!.attrs['id'])).toEqual(at.map(({ id }) => id));
+  expect(outline(given)).toBe(outline(doc));
+  expect(step.invert(doc).apply(given).doc!.eq(doc)).toBe(true);
+  const read = Step.fromJSON(schema, JSON.parse(JSON.stringify(step.toJSON())));
+  expect(read.apply(doc).doc!.eq(given)).toBe(true);
+  // It goes along with an edit before it, and leaves out what went.
+  const { tr } = one.state;
+  tr.delete(at[1]!.pos, at[1]!.pos + doc.nodeAt(at[1]!.pos)!.nodeSize).insert(0, schema.node('paragraph'));
+  const { ids } = step.map(tr.mapping)!;
+  expect(ids).toEqual([{ pos: at[0]!.pos + 2, id: 'new 0' }]);
+  expect(new IdStep([{ pos: 1, id: 'x' }]).apply(doc).failed).toBeString();
+});
+
+test('a block goes into the list after it while one is made below', () => {
+  const [one] = people(['one'], [p('a'), p('b'), list(item(p('c')))]) as [Person];
+  const { doc, schema, tr } = one.state;
+  const [a, b, held] = doc.content.content as [ProseNode, ProseNode, ProseNode];
+  const taken = held.copy(schema.node('bulletList', null, [held.child(0).copy(held.child(0).content.addToEnd(a))]).content);
+  one.view.dispatch(tr.replaceWith(0, doc.content.size, [b, taken, schema.node('paragraph', null, schema.text('new'))]));
+  check(one, 'moved');
+  expect(outline(one.state.doc)).toBe('doc(paragraph("b") bulletList(listItem(paragraph("c") paragraph("a"))) paragraph("new"))');
 });
 
 test('a block that goes and comes back is the same block', () => {

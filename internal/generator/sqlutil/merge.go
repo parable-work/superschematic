@@ -120,6 +120,11 @@ type MergeStep struct {
 	// of the names table and its aliases before the steps move them.
 	Before []MergeStatement
 
+	// Documents is the behavior operation the step runs, after Before, for
+	// each row whose Collaborative documents name `from` (#1348); nil for
+	// every other step.
+	Documents *MergeDocuments
+
 	// Repoint moves every row that references `from` to `into`, deleted
 	// rows among them, stamping updatedAt and updatedBy where the source
 	// keeps them. A row a collision stamped deleted is repointed by that
@@ -131,7 +136,8 @@ type MergeStep struct {
 	// when one of them is a row the caller may not write. Nil for a step
 	// whose rows are the merged rows' own: an Aliased use's aliases and
 	// names (D147), and the pairs of a @manyToMany the merged table
-	// declares, which are `from`'s, which the caller may write.
+	// declares, which are `from`'s, which the caller may write. Nil too for
+	// a table's documents, whose rows its references' step reads (#1348).
 	Reach *MergeReach
 }
 
@@ -238,7 +244,7 @@ func mergePlanOf(schema *ir.Schema, tables []TableModel, name string, sqlite boo
 		return nil, err
 	}
 	plan.Steps = append(plan.Steps, aliased...)
-	rowRefs, err := mergeRowReferencesSteps(schema, tables, target)
+	rowRefs, err := mergeRowReferencesSteps(schema, tables, target, sqlite)
 	if err != nil {
 		return nil, err
 	}
@@ -492,25 +498,31 @@ func repointedRow(source *TableModel, relation *ColumnModel, stays string, key i
 
 // repointOf writes the statement that moves every row of source whose
 // column holds from, what `from` is named by, to stays, what `into` is,
-// stamping updatedAt and updatedBy
-// where source keeps them and advancing each fence the write covers.
+// stamping updatedAt and updatedBy where source keeps them and advancing
+// each fence the write covers.
 func repointOf(source *TableModel, quoted, qualified, from, stays string) MergeStatement {
-	var out MergeStatement
-	sets := quoted + " = " + stays
-	written := []string{quoted}
-	if updatedAt := source.AuditQuoted(AuditUpdatedAt); source.AuditColumn(AuditUpdatedAt) != nil {
-		sets += ", " + updatedAt + " = now()"
+	stamps, actor := source.stampedUpdate([]string{quoted})
+	return MergeStatement{SQL: "UPDATE " + source.Quoted + " SET " + quoted + " = " + stays + stamps + " WHERE " + qualified + " = " + from, Actor: actor}
+}
+
+// stampedUpdate is what a merge's update of t that sets the columns written,
+// each quoted, sets beside them: updatedAt, updatedBy and each fence the
+// write covers, each after ", ". actor is the audit field that takes $3, or
+// "".
+func (t *TableModel) stampedUpdate(written []string) (stamps, actor string) {
+	written = slices.Clone(written)
+	if updatedAt := t.AuditQuoted(AuditUpdatedAt); t.AuditColumn(AuditUpdatedAt) != nil {
+		stamps += ", " + updatedAt + " = now()"
 		written = append(written, updatedAt)
 	}
-	if updatedBy := source.AuditQuoted(AuditUpdatedBy); source.AuditColumn(AuditUpdatedBy) != nil {
+	if updatedBy := t.AuditQuoted(AuditUpdatedBy); t.AuditColumn(AuditUpdatedBy) != nil {
 		// With no acting user, the row keeps who updated it last, as an
 		// update of the repository's does.
-		sets += ", " + updatedBy + " = COALESCE($3, " + updatedBy + ")"
+		stamps += ", " + updatedBy + " = COALESCE($3, " + updatedBy + ")"
 		written = append(written, updatedBy)
-		out.Actor = AuditUpdatedBy
+		actor = AuditUpdatedBy
 	}
-	out.SQL = "UPDATE " + source.Quoted + " SET " + sets + source.fenced(written...) + " WHERE " + qualified + " = " + from
-	return out
+	return stamps + t.fenced(written...), actor
 }
 
 // SQLiteMergePlanOf writes the merge of the Mergeable table of type name in
@@ -542,6 +554,11 @@ func SQLiteMergePlanOf(schema *ir.Schema, tables []TableModel, name string) (*Me
 		s := step
 		s.SelfReference = sqliteMergeSQL(step.SelfReference)
 		s.Before = sqliteMergeStatements(step.Before)
+		if step.Documents != nil {
+			documents := *step.Documents
+			documents.Rows = sqliteMergeSQL(documents.Rows)
+			s.Documents = &documents
+		}
 		s.Collisions = sqliteMergeStatements(step.Collisions)
 		s.Repoint.SQL = sqliteMergeSQL(step.Repoint.SQL)
 		if step.Reach != nil {
@@ -566,7 +583,7 @@ func sqliteMergeStatements(in []MergeStatement) []MergeStatement {
 
 var (
 	mergePlaceholder = regexp.MustCompile(`\$([0-9]+)`)
-	mergeCast        = regexp.MustCompile(`CAST\(\?([0-9]+) AS [^)]+\)`)
+	mergeCast        = regexp.MustCompile(`CAST\((\?[0-9]+) AS [^()]+(?:\([^()]*\))?\)`)
 )
 
 // sqliteMergeSQL is one of a merge's statements in SQLite's dialect. A text
@@ -578,7 +595,10 @@ func sqliteMergeSQL(text string) string {
 	parts := strings.Split(text, "'")
 	for i := 0; i < len(parts); i += 2 {
 		part := mergePlaceholder.ReplaceAllString(parts[i], "?$1")
-		part = mergeCast.ReplaceAllString(part, "?$1")
+		for cast := ""; cast != part; {
+			// A cast of a cast, a key read as text, is one inside the other.
+			cast, part = part, mergeCast.ReplaceAllString(part, "$1")
+		}
 		part = strings.ReplaceAll(part, " IS NOT DISTINCT FROM ", " IS ")
 		parts[i] = strings.ReplaceAll(part, "now()", sqliteNow)
 	}
@@ -676,7 +696,7 @@ func mergeAliasedSteps(schema *ir.Schema, tables []TableModel, target *TableMode
 // (D154, #603). Running incoming repoints before mergeInto deletes `from`
 // ensures delete triggers on hard-delete tables do not emit spurious cleared
 // queue messages for references that were repointed to `into`.
-func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *TableModel) ([]MergeStep, error) {
+func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *TableModel, sqlite bool) ([]MergeStep, error) {
 	byType := map[string]*TableModel{}
 	for i := range tables {
 		byType[tables[i].Type] = &tables[i]
@@ -685,6 +705,13 @@ func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *Tab
 	if targetTD == nil {
 		return nil, nil
 	}
+	targetKey := target.KeyColumn()
+	if targetKey == nil {
+		return nil, fmt.Errorf("sqlutil: table %s has no key a reference could name (D154)", target.Name)
+	}
+	// A reference holds the key as text, and on the merged table's own
+	// references one statement reads it as a key too.
+	fromText, intoText := mergeKeyText("$1", targetKey), mergeKeyText("$2", targetKey)
 	targetLiteral := QuoteLiteral(target.Type)
 	var steps []MergeStep
 	for _, holderTD := range schema.RowReferencesTables() {
@@ -714,7 +741,7 @@ func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *Tab
 			collisionExists := "EXISTS (SELECT 1 FROM " + sub.Quoted + " AS held" +
 				" WHERE held." + rowCol.Quoted + " = moved." + rowCol.Quoted +
 				" AND held." + targetTableCol.Quoted + " = " + targetLiteral +
-				" AND held." + targetKeyCol.Quoted + " = CAST($2 AS TEXT)" +
+				" AND held." + targetKeyCol.Quoted + " = " + intoText +
 				" AND held." + roleCol.Quoted + " = moved." + roleCol.Quoted + ")"
 			var collisionCond, repointExtra string
 			if holderTD.Name == target.Type {
@@ -727,17 +754,17 @@ func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *Tab
 			}
 			collisionSQL := "DELETE FROM " + sub.Quoted + " AS moved" +
 				" WHERE moved." + targetTableCol.Quoted + " = " + targetLiteral +
-				" AND moved." + targetKeyCol.Quoted + " = CAST($1 AS TEXT)" +
+				" AND moved." + targetKeyCol.Quoted + " = " + fromText +
 				" AND " + collisionCond
 			repointSQL := "UPDATE " + sub.Quoted +
-				" SET " + targetKeyCol.Quoted + " = CAST($2 AS TEXT)" +
+				" SET " + targetKeyCol.Quoted + " = " + intoText +
 				" WHERE " + targetTableCol.Quoted + " = " + targetLiteral +
-				" AND " + targetKeyCol.Quoted + " = CAST($1 AS TEXT)" + repointExtra
+				" AND " + targetKeyCol.Quoted + " = " + fromText + repointExtra
 			reachRows := "SELECT 1 FROM " + holder.Quoted +
 				" WHERE " + Qualify(holder.Name, holder.Key) +
 				" IN (SELECT " + rowCol.Quoted + " FROM " + sub.Quoted +
 				" WHERE " + targetTableCol.Quoted + " = " + targetLiteral +
-				" AND " + targetKeyCol.Quoted + " = CAST($1 AS TEXT))"
+				" AND " + targetKeyCol.Quoted + " = " + fromText + ")"
 			steps = append(steps, MergeStep{
 				Source:     sub.Type,
 				Field:      ir.RefTargetKeyField,
@@ -745,6 +772,20 @@ func mergeRowReferencesSteps(schema *ir.Schema, tables []TableModel, target *Tab
 				Repoint:    MergeStatement{SQL: repointSQL},
 				Reach:      &MergeReach{Type: holder.Type, Rows: reachRows},
 			})
+			documents, err := mergeDocumentsStep(schema, byType, documentsHolder{
+				td:  holderTD,
+				row: holder,
+				holds: "SELECT " + rowCol.Quoted + " FROM " + sub.Quoted +
+					" WHERE " + targetTableCol.Quoted + " = " + targetLiteral +
+					" AND " + targetKeyCol.Quoted + " = " + fromText +
+					" AND " + roleCol.Quoted + " = " + QuoteLiteral(ir.RefDocumentRole),
+			}, target, sqlite)
+			if err != nil {
+				return nil, err
+			}
+			if documents != nil {
+				steps = append(steps, *documents)
+			}
 		}
 
 		// Outgoing references held by `from` when target itself declares @references.

@@ -12,6 +12,7 @@ contract's prose; `contract.go` mirrors its JSON as
 
 ```
 binding.go           RunJSON, DeclarationsJSON, CheckJSON over the C ABI; Core, Native, Error, Declaration
+document.go          the converter of a RichText document (#1348): DocumentFromMarkdown, DocumentToMarkdown
 contract.go          the core's JSON: TypeSpec, Command, Preconditions, Action, Answers, Step, Outcome, ChangeSet, RowWrite
 layout.go            the layout document internal/generator/behaviorlayout writes: Layout, ParseLayout, MustParseLayout
 store.go             Store, the caller's transaction: Dialect, LockMode, Statement
@@ -66,6 +67,15 @@ input in place and its output out, releasing the core's buffer with
 (`Run`, `Declarations`, `Check`) so a test can script one. An input the
 core cannot read is an `*Error` (`invalid_json`, `invalid_input`); a
 command it refuses is a step, `Step.Done.Refused`, never an error.
+
+`DocumentFromMarkdown(markdown, schema)` reads Markdown to the JSON of a
+`RichText` document (#1348) and never fails on a text.
+`DocumentToMarkdown(document, schema, options)` writes one as the
+`Collaborative` behavior's text form has it, with each block's id when
+`options.IDs` is set, and its `*Error` (`invalid_input`) names the problems
+of a value that is no document. `schema` is the field's JSON Schema
+(`types.PageBodyRichText.Schema()`), for the field's own blocks and
+references; nil knows the standard blocks alone.
 
 ## The adapter
 

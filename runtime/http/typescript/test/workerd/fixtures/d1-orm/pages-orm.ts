@@ -216,7 +216,7 @@ export const pageTable: TableDefinition = {
   },
   softDelete: true,
   audience: { effective: "page.effective_audience", agents: "page.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
-  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"page","key":"id","keyType":"text","uuid":true,"title":"title","body":["summary","(SELECT group_concat(line.t, char(10)) FROM (SELECT CASE block.k WHEN 'image' THEN json_extract(block.v, '$.attrs.alt') WHEN 'file' THEN json_extract(block.v, '$.attrs.name') ELSE (SELECT group_concat(part.t, '') FROM (SELECT CASE WHEN run.type = 'object' THEN CASE json_extract(run.value, '$.type') WHEN 'text' THEN json_extract(run.value, '$.text') WHEN 'hardBreak' THEN char(10) END END AS t FROM json_each(block.v, '$.content') AS run ORDER BY run.id) AS part) END AS t FROM (SELECT node.id AS n, node.value AS v, CASE WHEN node.type = 'object' THEN json_extract(node.value, '$.type') END AS k FROM json_tree(CASE WHEN json_valid(page.body) THEN page.body END) AS node) AS block WHERE block.k IN ('paragraph', 'heading', 'codeBlock', 'image', 'file') ORDER BY block.n) AS line WHERE line.t \u003c\u003e '')"],"deletedAt":"deleted_at","audience":{"effective":"effective_audience","agents":"effective_agents"}},
+  searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"page","key":"id","keyType":"text","uuid":true,"title":"title","body":["summary","(SELECT group_concat(line.t, char(10)) FROM (SELECT CASE block.k WHEN 'image' THEN json_extract(block.v, '$.attrs.alt') WHEN 'file' THEN json_extract(block.v, '$.attrs.name') ELSE (SELECT group_concat(part.t, '') FROM (SELECT CASE WHEN run.type = 'object' THEN CASE json_extract(run.value, '$.type') WHEN 'text' THEN json_extract(run.value, '$.text') WHEN 'hardBreak' THEN char(10) END END AS t FROM json_each(block.v, '$.content') AS run ORDER BY run.id) AS part) END AS t FROM (SELECT node.id AS n, node.value AS v, CASE WHEN node.type = 'object' THEN json_extract(node.value, '$.type') END AS k FROM json_tree(CASE WHEN json_valid(page.body) THEN page.body END) AS node) AS block WHERE block.k IN ('paragraph', 'heading', 'codeBlock', 'tableCell', 'image', 'file') ORDER BY block.n) AS line WHERE line.t \u003c\u003e '')"],"deletedAt":"deleted_at","audience":{"effective":"effective_audience","agents":"effective_agents"}},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = page.id", rows: "SELECT \"id\", \"title\", \"summary\", \"body\", \"aside\", \"owner\", \"deleted_at\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM page WHERE (id) IN (VALUES %s)" },
   },
@@ -477,6 +477,10 @@ export const fixtureRichDeriveDbRules: RulesLayout = {
             },
             {
               "name": "removeAnnotation",
+              "writes": true
+            },
+            {
+              "name": "repointLinks",
               "writes": true
             }
           ],

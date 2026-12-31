@@ -48,12 +48,13 @@ use superschematic_rules::{
     MAX_SIGNAL_DATA_BYTES,
 };
 use superschematic_rules_document::edit::Point;
-use superschematic_rules_document::{check, markdown, tree, Block, Body, Doc, Spec};
+use superschematic_rules_document::{check, markdown, repoint, tree, Block, Body, Doc, Spec};
 
 use crate::ajv;
 use crate::declared;
 use crate::paging::{page, page_request, Page};
 use crate::richtext::{self, Format, Refused};
+use crate::subjects::repointed;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Collaborative";
@@ -92,11 +93,18 @@ const READ_DOCUMENT: &str = "readDocument";
 const EDIT_DOCUMENT: &str = "editDocument";
 const ANNOTATE: &str = "annotate";
 const REMOVE_ANNOTATION: &str = "removeAnnotation";
+const REPOINT_LINKS: &str = "repointLinks";
 
 // The operations that merge an edit into the draft and may commit it. A host
 // whose database refuses that commit runs one again with this parameter, so
 // the edit stays in the draft.
-const MERGING: [&str; 4] = [APPLY_UPDATE, EDIT_DOCUMENT, ANNOTATE, REMOVE_ANNOTATION];
+const MERGING: [&str; 5] = [
+    APPLY_UPDATE,
+    EDIT_DOCUMENT,
+    ANNOTATE,
+    REMOVE_ANNOTATION,
+    REPOINT_LINKS,
+];
 const DEFER_COMMIT_REASON: &str = "_deferCommitReason";
 
 // Signals.
@@ -374,6 +382,7 @@ impl Behavior for Collaborative {
             EDIT_DOCUMENT => edit_document(cx, params),
             ANNOTATE => annotate(cx, params),
             REMOVE_ANNOTATION => remove_annotation(cx, params),
+            REPOINT_LINKS => repoint_links(cx, params),
             _ => Err(cx.defect(format!("{name} is not an operation of Collaborative"))),
         }
     }
@@ -2508,6 +2517,140 @@ fn change_document(
     out.insert("changed".into(), Value::Bool(true));
     out.insert("blocks".into(), Value::Array(made));
     Ok(Value::Object(out))
+}
+
+// repoint_links makes the row's documents name one row where they named
+// another, which became it (D147): the draft's and the row's own, each where
+// it stands. Only keys change, so the row takes its part even while other
+// edits of the draft wait, and they go on waiting. It is nobody's typing, so
+// it is held to no rate and no size, counts nobody as a contributor and is no
+// commit of the history.
+fn repoint_links(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
+    let text = |name: &str| params.get(name).and_then(Value::as_str).unwrap_or("");
+    let (table, from, into) = (text("table"), text("from"), text("into"));
+    let key = |held: &str| repointed(held, from, into).filter(|other| other != held);
+    let own = cx.own();
+    let config = cx.config();
+    let specs = field_specs(cx)?;
+    let LoadedDoc {
+        doc,
+        snap: existing_snap,
+        meta,
+        meta_exists,
+        updates,
+        ..
+    } = load_doc(cx, &specs, &own)?;
+    let next_seq = meta.draft_seq + 1;
+    let base = doc.oplog_vv();
+    write_as(cx, &doc, next_seq, "repoint");
+    let mut drafted = false;
+    let mut patch = Map::new();
+    for (name, spec) in &config.documents {
+        let tree = doc.get_tree(name.as_str());
+        drafted |= repoint::tree(&tree, spec, table, &key)
+            .map_err(|e| cx.defect(format!("write {name}'s draft: {e}")))?;
+        let mut value = own.get(name).cloned().unwrap_or(Value::Null);
+        if repoint::value(&mut value, spec, table, &key) {
+            patch.insert(name.clone(), value);
+        }
+    }
+    let mut committed_seq = current_committed_seq(cx);
+    let answer = |seq: i64, committed_seq: i64, pending: bool, reasons: &[Value], changed| {
+        let mut out = Map::new();
+        out.insert("seq".into(), Value::from(seq));
+        out.insert("committedSeq".into(), Value::from(committed_seq));
+        out.insert("committed".into(), Value::Bool(!pending));
+        out.insert("pending".into(), Value::Bool(pending));
+        out.insert("pendingReasons".into(), Value::Array(reasons.to_vec()));
+        out.insert("changed".into(), Value::Bool(changed));
+        Value::Object(out)
+    };
+    if !drafted && patch.is_empty() {
+        cx.unchanged()?;
+        let reasons = &meta.pending_reasons;
+        return Ok(answer(
+            meta.draft_seq,
+            committed_seq,
+            meta.pending,
+            reasons,
+            false,
+        ));
+    }
+    doc.commit();
+
+    let mut pending = meta.pending;
+    let mut reasons = meta.pending_reasons;
+    if !patch.is_empty() {
+        // What keeps the row's own documents as they are keeps no merge from
+        // happening: the draft has the new key, and waits with the reason.
+        let refused = match deferred(params) {
+            Some(reason) => Some(reason),
+            None => match cx.update(&Value::Object(patch)) {
+                Ok(_) => None,
+                Err(Stop::Refuse(refusal)) => Some(PendingReason {
+                    field: None,
+                    code: refusal.code.as_str().to_owned(),
+                    message: refusal.message,
+                }),
+                Err(other) => return Err(other),
+            },
+        };
+        if let Some(reason) = refused.map(|reason| reason.to_value()) {
+            pending = true;
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+    }
+    if !pending {
+        committed_seq = next_seq;
+    }
+
+    let shallow = existing_snap
+        .as_ref()
+        .and_then(|row| row.values.get("shallow").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let snap = export_snapshot(&doc, false).map_err(|e| cx.defect(e))?;
+    let vv = doc.oplog_vv().encode();
+    write_snapshot(cx, &snap, &vv, next_seq, shallow, existing_snap.is_none())?;
+    for row in updates {
+        cx.delete_row(UPDATES, &row.key)?;
+    }
+    let editor = if cx.caller().subject.is_empty() {
+        meta.last_editor
+    } else {
+        cx.caller().subject.clone()
+    };
+    write_draft_meta(
+        cx,
+        &DraftMeta {
+            draft_seq: next_seq,
+            pending,
+            last_editor: editor.clone(),
+            pending_reasons: reasons.clone(),
+        },
+        meta_exists,
+    )?;
+    cx.set(DRAFT_SEQ, Value::from(next_seq))?;
+    cx.set(COMMITTED_SEQ, Value::from(committed_seq))?;
+    cx.set(DRAFT_PENDING, Value::Bool(pending))?;
+    cx.set(PENDING_REASONS, Value::Array(reasons.clone()))?;
+    if !editor.is_empty() {
+        cx.set(LAST_EDITOR, Value::String(editor.clone()))?;
+    }
+    let bytes = updates_since(&doc, &base).map_err(|e| cx.defect(e))?;
+    signal_update(
+        cx,
+        &UpdateSignal {
+            seq: next_seq,
+            author: &editor,
+            client_id: None,
+            update: &bytes,
+            committed: !pending,
+            reasons: &reasons,
+        },
+    )?;
+    Ok(answer(next_seq, committed_seq, pending, &reasons, true))
 }
 
 // new_blocks adds the ids of a document's blocks that are not known, without

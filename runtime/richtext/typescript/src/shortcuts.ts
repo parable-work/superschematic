@@ -1,7 +1,8 @@
 // Markdown shortcuts (#1348): what a person types at the start of a line, or
 // around a phrase, becomes what Markdown says it is. The signs are those the
 // core reads (rules-document's markdown), so typing `- ` and pasting it into
-// a Markdown edit make the same block.
+// a Markdown edit make the same block. Only a table has one of its own,
+// `||| `, since its Markdown takes two lines to know.
 //
 // A shortcut is an edit of its own, made after the character that ends it.
 // So one undo gives the characters back and the next takes them away, as for
@@ -11,11 +12,13 @@
 import { closeHistory } from 'prosemirror-history';
 import type { Node as ProseNode, NodeType, ResolvedPos, Schema } from 'prosemirror-model';
 import { Fragment, Slice } from 'prosemirror-model';
-import { Plugin, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
+import { Plugin, Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { ReplaceAroundStep, canJoin, findWrapping } from 'prosemirror-transform';
 import type { EditorView } from 'prosemirror-view';
 
+import { blankTable } from './grid.js';
 import { ATOM, isSafeUrl } from './spec.js';
+import { BlankStep } from './steps.js';
 
 /** Makes the edit a shortcut asks for at the cursor, or null where the document has no place for it. */
 type Edit = (tr: Transaction, $at: ResolvedPos) => Transaction | null;
@@ -39,6 +42,7 @@ const LINES: readonly (readonly [RegExp, (found: RegExpExecArray, schema: Schema
   ],
   [/^\[([ xX])\] $/, (found, schema) => (tr, $at) => task(tr, $at, schema, found[1] !== ' ')],
   [/^---$/, (_, { nodes }) => (tr, $at) => ($at.parent.content.size === 3 ? tr.delete($at.start(), $at.pos).insert($at.before(), nodes['horizontalRule']!.create()) : null)],
+  [/^\|\|\| $/, () => table],
 ];
 
 const FENCE = /^```([^\s`]{0,64})$/;
@@ -74,6 +78,14 @@ function wrap(tr: Transaction, $at: ResolvedPos, type: NodeType, attrs: Record<s
 function joinBefore(tr: Transaction, at: number, type: NodeType, goesOn?: (before: ProseNode) => boolean): Transaction {
   const before = tr.doc.resolve(at).nodeBefore;
   return goesOn && before?.type === type && canJoin(tr.doc, at) && goesOn(before) ? tr.join(at) : tr;
+}
+
+/** The paragraph gives way to an empty table, when it says no more. */
+function table(tr: Transaction, $at: ResolvedPos): Transaction | null {
+  const [from, to] = [$at.before(), $at.start()];
+  if ($at.parent.content.size !== $at.parentOffset || !$at.node(-1).canReplaceWith($at.index(-1), $at.indexAfter(-1), tr.doc.type.schema.nodes['table']!)) return null;
+  tr.delete(to, $at.pos).step(new BlankStep(from, to + 1, Fragment.from(blankTable(tr.doc.type.schema, 3, 3, { headerRow: true }))));
+  return tr.setSelection(Selection.near(tr.doc.resolve(from + 1)));
 }
 
 /** The paragraph becomes a task. In a list of bullets, which `- [ ] ` has made by now, its item does. */

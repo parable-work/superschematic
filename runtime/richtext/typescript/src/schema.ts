@@ -14,6 +14,7 @@ import {
   ATOMS,
   BlockRules,
   EXPANDING_MARKS,
+  ID_ATTRIBUTE,
   MARKS,
   isSafeUrl,
   record,
@@ -23,11 +24,9 @@ import {
   type CustomBlockSpec,
   type RichTextSpec,
 } from './spec.js';
+import { HEADER_COLUMN, HEADER_ROW, readGrid, readHeaders } from './table-html.js';
 
 type AttrRules = Readonly<Record<string, AttrRule>>;
-
-/** The attribute of the DOM that carries a block's id, so a block that is cut and pasted is the same block. */
-export const ID_ATTRIBUTE = 'data-block-id';
 
 function attributes(rules: AttrRules, optional = true): NonNullable<NodeSpec['attrs']> {
   const out: Record<string, { default?: unknown; validate: (value: unknown) => void }> = {};
@@ -52,7 +51,7 @@ const idAttribute = {
 const idOf = (node: ProseNode): Record<string, string> => (typeof node.attrs['id'] === 'string' ? { [ID_ATTRIBUTE]: node.attrs['id'] } : {});
 
 /** A parse rule whose attributes pass the block's rules, or that does not match when they do not hold together. */
-function parse(tag: string, rules: AttrRules, read: (dom: HTMLElement) => Record<string, unknown> | false = () => ({}), more: Partial<TagParseRule> = {}): TagParseRule {
+function parse(tag: string, rules: AttrRules, read: (dom: HTMLElement) => Readonly<Record<string, unknown>> | false = () => ({}), more: Partial<TagParseRule> = {}): TagParseRule {
   return {
     tag,
     ...more,
@@ -218,6 +217,66 @@ function standardNodes(rules: BlockRules): Record<string, NodeSpec> {
         const name = String(node.attrs['name'] ?? '');
         return ['div', { 'data-type': 'file', ...idOf(node), 'data-attachment': String(node.attrs['attachment'] ?? ''), 'data-name': name }, name];
       },
+    }),
+    columns: block('columns', {
+      content: 'column*',
+      isolating: true,
+      parseDOM: [parse('div[data-type="columns"]', attrs('columns'))],
+      toDOM: node => ['div', { 'data-type': 'columns', ...idOf(node) }, 0],
+    }),
+    column: {
+      ...block('column', {
+        content: 'block*',
+        // Backspace at the start of one does not join it to the one before.
+        isolating: true,
+        parseDOM: [parse('div[data-type="column"]', attrs('column'), dom => ({ width: number(dom.getAttribute('data-width')) }))],
+        toDOM: node => {
+          const width = node.attrs['width'] as number | null;
+          return ['div', { 'data-type': 'column', ...idOf(node), ...(width ? { 'data-width': String(width), style: `--richtext-share: ${width}` } : {}) }, 0];
+        },
+      }),
+      group: undefined,
+    },
+    ...tableNodes(attrs),
+  };
+}
+
+/**
+ * A table, whose columns are nodes as its rows are. No column, row or cell is
+ * selected by itself, so none can be deleted out of the grid, and a cursor
+ * stands only in the text of a cell. The table says which cells are headers,
+ * and a column the side its text stands at: table-plugin.ts writes both on
+ * the cells.
+ */
+function tableNodes(attrs: (type: string) => AttrRules): Record<string, NodeSpec> {
+  const part = (type: string, spec: NodeSpec): NodeSpec => ({ selectable: false, ...spec, attrs: { id: idAttribute, ...attributes(attrs(type)) } });
+  return {
+    table: part('table', {
+      group: 'block',
+      content: 'tableColumn* tableRow*',
+      isolating: true,
+      selectable: true,
+      // The columns, rows and cells have no rule of their own: only the
+      // whole element says what grid they are.
+      parseDOM: [parse('table', attrs('table'), dom => readHeaders(dom) ?? false, { getContent: (dom, schema) => readGrid(dom as HTMLElement, schema) })],
+      // The element around it scrolls a table too wide for the page.
+      toDOM: node => [
+        'div',
+        { 'data-type': 'table' },
+        ['table', { ...idOf(node), [HEADER_ROW]: String(node.attrs['headerRow'] === true), [HEADER_COLUMN]: String(node.attrs['headerColumn'] === true) }, 0],
+      ],
+    }),
+    tableColumn: part('tableColumn', {
+      toDOM: node => {
+        const { align, width } = node.attrs;
+        return ['col', { ...idOf(node), ...(align ? { 'data-align': String(align) } : {}), ...(width ? { 'data-width': String(width), style: `width: ${Number(width)}px` } : {}) }];
+      },
+    }),
+    tableRow: part('tableRow', { content: 'tableCell*', toDOM: node => ['tr', idOf(node), 0] }),
+    tableCell: part('tableCell', {
+      content: 'inline*',
+      isolating: true,
+      toDOM: node => ['td', idOf(node), 0],
     }),
   };
 }
