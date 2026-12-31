@@ -72,6 +72,7 @@ export interface GkeExtraPort {
   readonly name: string;
   readonly containerPort: number;
   readonly servicePort?: number;
+  readonly appProtocol?: string;
 }
 
 export interface GkeEmptyDirVolume {
@@ -90,6 +91,11 @@ export interface GkeConfigMapVolume {
   readonly optional?: boolean;
 }
 
+export interface GkeSecretVolumeItem {
+  readonly key: string;
+  readonly path: string;
+}
+
 export interface GkeSecretVolume {
   readonly name: string;
   readonly secretName: string;
@@ -97,6 +103,7 @@ export interface GkeSecretVolume {
   readonly subPath?: string;
   readonly readOnly?: boolean;
   readonly optional?: boolean;
+  readonly items?: readonly GkeSecretVolumeItem[];
 }
 
 export interface GkeVolumeMount {
@@ -236,6 +243,8 @@ export interface GkeExtraRoute {
   /** Optional dedicated ClusterIP Service targeting this workload's pods, for distinct backend or health-check policies. */
   readonly serviceName?: string;
   readonly servicePort?: number;
+  readonly servicePortName?: string;
+  readonly serviceAppProtocol?: string;
   readonly exactPaths?: readonly string[];
   readonly pathPrefixes?: readonly string[];
   readonly rules?: readonly GkeHttpRouteRule[];
@@ -251,6 +260,8 @@ export interface GkeIngressPeer {
   readonly cidr?: string;
   readonly except?: readonly string[];
   readonly namespace?: string;
+  readonly namespaceLabels?: Readonly<Record<string, string>>;
+  readonly excludeNamespaces?: readonly string[];
   /** Labels of the peer's pods, matched as written in every environment. */
   readonly podLabels?: Readonly<Record<string, string>>;
   /**
@@ -286,6 +297,8 @@ export interface GkeEgressPeer {
   readonly cidr?: string;
   readonly except?: readonly string[];
   readonly namespace?: string;
+  readonly namespaceLabels?: Readonly<Record<string, string>>;
+  readonly excludeNamespaces?: readonly string[];
   /** Labels of the peer's pods, matched as written in every environment. */
   readonly podLabels?: Readonly<Record<string, string>>;
   /**
@@ -344,6 +357,8 @@ export interface GkeBackgroundSettings {
   /** Explicitly controls `automountServiceAccountToken` on the pod spec. */
   readonly automountServiceAccountToken?: boolean;
   readonly terminationGracePeriodSeconds?: number;
+  /** Set to false to run with a plain Kubernetes ServiceAccount (no GCP Service Account or Workload Identity binding). */
+  readonly workloadIdentity?: boolean;
   readonly existingGsaEmail?: string;
   readonly existingWorkloadIdentity?: boolean;
   /**
@@ -401,7 +416,11 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly port?: number;
   /** Overrides the primary container and Service port name (defaults to `http`). */
   readonly portName?: string;
+  /** Optional Kubernetes Service port `appProtocol` (e.g. `h2c` or `kubernetes.io/h2c`). */
+  readonly portAppProtocol?: string;
   readonly servicePort?: number;
+  /** Overrides Kubernetes Service `spec.type` (e.g. `ClusterIP` to keep an exposed service internal when an environment has no Gateway). */
+  readonly serviceType?: "ClusterIP" | "LoadBalancer";
   /** When false and sidecar or extra ports declare service ports, omits the primary container port from the Service. */
   readonly exposePrimaryPort?: boolean;
   readonly readinessPath?: string;
