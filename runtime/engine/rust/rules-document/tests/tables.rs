@@ -407,6 +407,26 @@ fn a_cell_with_the_id_of_what_an_item_a_reader_made_holds_takes_nothing_from_it(
 }
 
 #[test]
+fn a_cell_with_the_id_of_a_column_says_what_it_does_whatever_the_column_said() {
+    let spec = spec();
+    for says in ["", "typed", "typed on", "other"] {
+        let (doc, page) = one_table(&[&["a", "b"]], &spec);
+        let column = node(&page.blocks[0].children()[0]);
+        let typed = text_of(&doc.get_tree("body"), column);
+        typed.insert(0, "typed").expect("typed");
+        doc.commit();
+        let mut page = read(&doc, &spec);
+        assert_eq!(all_words(&page), "\n\n\n\na\nb\ntyped\n");
+        let parts = held(&mut page.blocks[0]);
+        let id = parts[0].id.take();
+        held(&mut parts[2])[1] = Block { id, ..cell(says) };
+        write(&doc, &page, &spec);
+        let after = read(&doc, &spec);
+        assert!(after.same(&page, &spec), "{says}: {}", outline(&after));
+    }
+}
+
+#[test]
 fn what_a_table_or_a_row_says_itself_is_there_once_when_the_table_becomes_another_block() {
     let spec = spec();
     for (kind, says) in [

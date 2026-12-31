@@ -820,29 +820,29 @@ impl Writer<'_> {
                 self.empty_parts(id)?;
             }
         }
-        for (item, over) in &self.lifted {
-            if !self.kept.contains(over) && !self.seen.contains(item) {
-                self.empty(*item)?;
+        for (item, over) in std::mem::take(&mut self.lifted) {
+            if !self.kept.contains(&over) && !self.seen.contains(&item) {
+                self.empty(item)?;
             }
         }
         // A cell that left, moved or says something else now takes every cell
         // at its place along: a text nobody sees would show again, or keep
         // the row alive.
-        for cells in self.cells.values() {
-            let first = self.held.first(cells);
+        for cells in std::mem::take(&mut self.cells).into_values() {
+            let first = self.held.first(&cells);
             if first.is_some_and(|first| self.whole.contains(&first)) {
                 continue;
             }
             for cell in cells {
-                if Some(*cell) != first && !self.seen.contains(cell) {
-                    self.leave_one(*cell)?;
+                if Some(cell) != first && !self.seen.contains(&cell) {
+                    self.leave_one(cell)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn leave_one(&self, id: TreeID) -> LoroResult<()> {
+    fn leave_one(&mut self, id: TreeID) -> LoroResult<()> {
         if !self.held.nodes.get(&id).is_some_and(|node| node.gone) {
             self.tree.get_meta(id)?.insert(GONE, true)?;
         }
@@ -851,11 +851,11 @@ impl Writer<'_> {
 
     // empty_parts clears what is written in a table's columns and rows
     // themselves, which show it after the table.
-    fn empty_parts(&self, table: TreeID) -> LoroResult<()> {
-        for id in self.held.children(table) {
-            let node = self.held.nodes.get(id);
+    fn empty_parts(&mut self, table: TreeID) -> LoroResult<()> {
+        for id in self.held.children(table).to_vec() {
+            let node = self.held.nodes.get(&id);
             if node.is_some_and(|node| vocab::is_part(&node.kind)) {
-                self.empty(*id)?;
+                self.empty(id)?;
             }
         }
         Ok(())
@@ -1139,7 +1139,7 @@ impl Writer<'_> {
     // columns without a row, rows without a column, and the columns past the
     // last a table may show, once there are fewer. What is typed in their
     // cells shows after the table, and the document has it there or not.
-    fn leave_hidden(&self, id: TreeID, have: &[Block], want: &[Block]) -> LoroResult<()> {
+    fn leave_hidden(&mut self, id: TreeID, have: &[Block], want: &[Block]) -> LoroResult<()> {
         let is_column = |part: &&Block| part.kind == "tableColumn";
         let full = want.iter().filter(is_column).count() >= MAX_COLUMNS;
         let hides = |kind: &str| match kind {
@@ -1147,11 +1147,11 @@ impl Writer<'_> {
             "tableRow" => have.is_empty(),
             _ => false,
         };
-        for part in self.held.children(id) {
-            let node = self.held.nodes.get(part);
+        for part in self.held.children(id).to_vec() {
+            let node = self.held.nodes.get(&part);
             let hidden = node.is_some_and(|node| !node.gone && hides(&node.kind));
-            if hidden && !self.shown.contains_key(part) && !self.wanted.contains(part) {
-                self.leave_one(*part)?;
+            if hidden && !self.shown.contains_key(&part) && !self.wanted.contains(&part) {
+                self.leave_one(part)?;
             }
         }
         Ok(())
@@ -1269,10 +1269,12 @@ impl Writer<'_> {
     }
 
     // empty clears a node's text, which its document shows elsewhere or not
-    // at all.
-    fn empty(&self, id: TreeID) -> LoroResult<()> {
-        let held = self.held.nodes.get(&id).map_or(&[][..], |node| &node.text);
-        if held.iter().all(|run| run.text.is_empty()) {
+    // at all. It is cleared as it is held too: a block may yet be written to
+    // the node, such as a cell that names a column's id.
+    fn empty(&mut self, id: TreeID) -> LoroResult<()> {
+        let held = self.held.nodes.get_mut(&id);
+        let held = held.map(|node| std::mem::take(&mut node.text));
+        if held.is_none_or(|text| text.iter().all(|run| run.text.is_empty())) {
             return Ok(());
         }
         let text = text_of(&self.tree.get_meta(id)?)?;
