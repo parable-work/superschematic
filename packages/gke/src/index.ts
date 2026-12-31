@@ -419,6 +419,8 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   /** Optional Kubernetes Service port `appProtocol` (e.g. `h2c` or `kubernetes.io/h2c`). */
   readonly portAppProtocol?: string;
   readonly servicePort?: number;
+  /** Overrides Kubernetes Service `spec.type` (e.g. `ClusterIP` to keep an exposed service internal when an environment has no Gateway). */
+  readonly serviceType?: "ClusterIP" | "LoadBalancer";
   /** When false and sidecar or extra ports declare service ports, omits the primary container port from the Service. */
   readonly exposePrimaryPort?: boolean;
   readonly readinessPath?: string;

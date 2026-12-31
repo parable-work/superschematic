@@ -776,6 +776,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 3. Env bindings + Cloud SQL Auth Proxy instance detection.
+	explicitEnvs := explicitEnvNamesOf(d)
 	envs := slices.Clone(baseEnv)
 	var cloudSQLInstances []any
 	verifiesCallers := false
@@ -798,6 +799,16 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			}})
 		case ir.BindingDerived:
 			verifiesCallers = verifiesCallers || b.CallersOf != ""
+			inst := extractCloudSQLInstance(b.Value)
+			if inst != nil {
+				cloudSQLInstances = append(cloudSQLInstances, inst)
+				// When the workload explicitly supplies <PREFIX>_URL (for example via
+				// existingSecrets or extraEnv), omit derived <PREFIX>_CLOUD_SQL_*
+				// variables because database config loaders reject having both set.
+				if explicitEnvs[b.Field+"_URL"] {
+					continue
+				}
+			}
 			vars, err := ir.DerivedVariables(b.Field, b.Value)
 			if err != nil {
 				return registry.Lowered{}, gkePod{}, fmt.Errorf("binding %s: %w", b.Field, err)
@@ -821,9 +832,6 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 					continue
 				}
 				envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
-			}
-			if inst := extractCloudSQLInstance(b.Value); inst != nil {
-				cloudSQLInstances = append(cloudSQLInstances, inst)
 			}
 		}
 	}
@@ -1738,6 +1746,35 @@ func lowerEgressRules(env registry.StackEnvironment, d ir.ResolvedDeployable) ([
 	return egress, true
 }
 
+// explicitEnvNamesOf returns the set of environment variable names explicitly
+// configured on a workload via literal/parameter bindings, extraEnv,
+// existingSecrets, or existingConfigMaps.
+func explicitEnvNamesOf(d ir.ResolvedDeployable) map[string]bool {
+	out := map[string]bool{}
+	for _, b := range d.Bindings {
+		if b.Source == ir.BindingLiteral || b.Source == ir.BindingParameter {
+			out[b.Field] = true
+		}
+	}
+	if rawExtra, ok := d.Settings["extraEnv"].(map[string]any); ok {
+		for k := range rawExtra {
+			out[k] = true
+		}
+	}
+	for _, key := range []string{"existingSecrets", "existingConfigMaps"} {
+		if rawList, ok := d.Settings[key].([]any); ok {
+			for _, item := range rawList {
+				if m, ok := item.(map[string]any); ok {
+					if envName, _ := m["env"].(string); envName != "" {
+						out[envName] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 func extractCloudSQLInstance(v any) any {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -1926,9 +1963,12 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		})
 	}
 
-	// Service: ClusterIP when internal or behind GKE Gateway API; LoadBalancer only if exposed without Gateway.
+	// Service: ClusterIP when internal or behind GKE Gateway API; LoadBalancer only if exposed without Gateway
+	// (unless serviceType explicitly overrides it, e.g. ClusterIP in an environment without a Gateway).
 	svcType := "ClusterIP"
-	if d.Exposed && v.gateway == nil {
+	if explicitSvcType, ok := d.Settings["serviceType"].(string); ok && explicitSvcType != "" {
+		svcType = explicitSvcType
+	} else if d.Exposed && v.gateway == nil {
 		svcType = "LoadBalancer"
 	}
 	primarySvcPort, explicitSvcPort := servicePortOf(d)

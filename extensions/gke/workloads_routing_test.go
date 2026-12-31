@@ -673,3 +673,102 @@ func TestGKEWorkloadIdentityOffAppProtocolSecretItemsAndNamespaceSelectors(t *te
 		t.Fatalf("expected no annotations on KSA when workloadIdentity=false, got %#v", ksaMeta["annotations"])
 	}
 }
+
+func TestGKEServiceTypeClusterIPOverrideAndExplicitDatabaseURLSuppressesCloudSQLVars(t *testing.T) {
+	reg := assembleGKE(t)
+	dbSvc := ir.ServiceRef{Name: "app-db", Kind: ir.SchemaKindDB}
+	apiSvc := ir.ServiceRef{Name: "internal-api", Kind: ir.SchemaKindAPI}
+
+	env, err := stack.Resolve(reg, stack.Input{
+		Stack: &ir.Stack{
+			Name:   "internal-stack",
+			Deploy: []ir.ServiceRef{apiSvc},
+			Expose: []ir.DeployableRef{{Service: &apiSvc}},
+			Environments: []*ir.Environment{{
+				Name:   "Staging",
+				Target: gke.Target,
+				Values: map[string]any{
+					"project":      "acme-staging",
+					"region":       "us-east1",
+					"cluster":      "acme-staging-gke",
+					"namespace":    "apps",
+					"cloudSqlMode": "private-ip",
+					"secretsMode":  "kubernetes",
+				},
+				Settings: []*ir.DeployableSettings{
+					{
+						Of: ir.DeployableRef{Service: &dbSvc},
+						Values: map[string]any{
+							"existingInstance": "acme-staging:us-east1:acme-staging-db",
+							"existingDatabase": "app",
+						},
+					},
+					{
+						Of: ir.DeployableRef{Service: &apiSvc},
+						Values: map[string]any{
+							"port":                     8080,
+							"serviceType":              "ClusterIP",
+							"existingGsaEmail":         "sa-api@acme-staging.iam.gserviceaccount.com",
+							"existingWorkloadIdentity": true,
+							"existingServiceAccount":   true,
+							"serviceAccountName":       "api-sa",
+							"ingressRules": []any{
+								map[string]any{
+									"from":  []any{map[string]any{"namespace": "caller-ns"}},
+									"ports": []any{8080},
+								},
+							},
+							"existingSecrets": []any{
+								map[string]any{"env": "APP_DB_DATABASE_URL", "name": "api-secrets", "key": "APP_DB_DATABASE_URL"},
+							},
+						},
+					},
+				},
+			}},
+		},
+		Services: []stack.Service{
+			{Name: "app-db", Kind: ir.SchemaKindDB},
+			{
+				Name:       "internal-api",
+				Kind:       ir.SchemaKindAPI,
+				Language:   registry.APILanguageRust,
+				AuthDB:     &dbSvc,
+				Operations: []stack.Operation{{Name: "Health.get"}},
+			},
+		},
+		Environment: "Staging",
+	})
+	if err != nil {
+		t.Fatalf("Resolve(Staging) failed: %v", err)
+	}
+
+	// serviceType: ClusterIP overrides LoadBalancer for an exposed service with no Gateway.
+	svcSpec := env.Resources.Resource("internal-api.service").Properties["spec"].(map[string]any)
+	if svcSpec["type"] != "ClusterIP" {
+		t.Fatalf("expected Service.spec.type=ClusterIP, got %#v", svcSpec["type"])
+	}
+	if env.Resources.Resource("internal-api.httproute") != nil {
+		t.Fatalf("expected no HTTPRoute when gateway is unset")
+	}
+
+	// Explicit APP_DB_DATABASE_URL suppresses derived APP_DB_DATABASE_CLOUD_SQL_* env vars.
+	podSpec := env.Resources.Resource("internal-api.deployment").Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	c := podSpec["containers"].([]any)[0].(map[string]any)
+	seen := map[string]bool{}
+	for _, rawEnv := range c["env"].([]any) {
+		em := rawEnv.(map[string]any)
+		seen[em["name"].(string)] = true
+	}
+	if !seen["APP_DB_DATABASE_URL"] {
+		t.Fatalf("expected APP_DB_DATABASE_URL in container env, got %#v", seen)
+	}
+	for _, forbidden := range []string{
+		"APP_DB_DATABASE_CLOUD_SQL_INSTANCE",
+		"APP_DB_DATABASE_CLOUD_SQL_DATABASE",
+		"APP_DB_DATABASE_CLOUD_SQL_USER",
+	} {
+		if seen[forbidden] {
+			t.Fatalf("expected %s to be omitted when APP_DB_DATABASE_URL is explicitly set, got %#v", forbidden, seen)
+		}
+	}
+}

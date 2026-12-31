@@ -558,6 +558,7 @@ const deploymentSettings = `{
     "portName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$"},
     "portAppProtocol": {"type": "string", "minLength": 1},
     "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "serviceType": {"enum": ["ClusterIP", "LoadBalancer"]},
     "exposePrimaryPort": {"type": "boolean"},
     "readinessPath": {"type": "string", "pattern": "^/"},
     "readinessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
