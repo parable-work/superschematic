@@ -46,6 +46,9 @@ per kind.
 export abstract class Ticket { ... }
 ```
 
+Each recipient's notice carries the payload and shows the title, so the
+build refuses a `Secret<T>` or `Encrypted<T>` field in either.
+
 A behavior's events are kinds too: the use's member, a dot and the
 behavior's kind. Recurrence emits `opened`, `reminded`, `due` and `missed` as it
 moves an occurrence on, so `recurrence.missed` is a kind an `@event` may

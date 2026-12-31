@@ -14,10 +14,11 @@ import (
 // classes' fields.
 //
 // An @event is a DB table's: its payload and title name fields of the
-// table. A @notifier part is declared once, the dispatch part on a @queue
-// class and every other on a table, and a @channelIdentities class once,
-// a table. Each declares no fields, which the expansion fills. A schema
-// that declares any of them declares the parts routing and sending write
+// table, none of them Secret<T> or Encrypted<T>. A @notifier part is
+// declared once, the dispatch part on a @queue class and every other on a
+// table, and a @channelIdentities class once, a table. Each declares no
+// fields, which the expansion fills. A schema that declares any of them
+// declares the parts routing and sending write
 // (ir.NotifierRequiredParts). The notifier runs on Postgres, SQLite and D1
 // in TypeScript (D189), and the Go and Rust outputs refuse it on every
 // dialect (go_features.go, rust_features.go).
@@ -216,7 +217,9 @@ func checkSeatRecipient(routes *ir.TypeDef, owner, where string, subject *ir.Typ
 	}
 }
 
-// checkEvents holds td's @event declarations to its fields.
+// checkEvents holds td's @event declarations to its fields. The payload and
+// the title go into each recipient's notice, and from there to its channels
+// and to an agent's run, so neither names a secret field.
 func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	for _, event := range td.Events {
 		if event == nil {
@@ -233,12 +236,20 @@ func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 			fail("%s has no single key field, which a notice names its record by", td.Name)
 		}
 		for _, field := range event.Payload {
-			if fieldNamed(td, field) == nil {
+			switch fd := fieldNamed(td, field); {
+			case fd == nil:
 				fail("payload names %s, which is no field of %s", field, td.Name)
+			case fd.Secret:
+				fail("payload names %s, which is %s, and each recipient's notice carries the payload; leave it out", field, secretType(fd))
 			}
 		}
-		if event.Title != "" && fieldNamed(td, event.Title) == nil {
-			fail("title %s is no field of %s", event.Title, td.Name)
+		if event.Title != "" {
+			switch fd := fieldNamed(td, event.Title); {
+			case fd == nil:
+				fail("title %s is no field of %s", event.Title, td.Name)
+			case fd.Secret:
+				fail("title %s is %s, and each recipient's notice shows its title; name another field", event.Title, secretType(fd))
+			}
 		}
 		if event.Raise != nil {
 			checkEventRaise(schema, td, event, r)

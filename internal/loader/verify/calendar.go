@@ -17,8 +17,11 @@ var calendarDateTypes = []string{"Temporal.Date", "Temporal.DateTime"}
 // its table (D152): a field source's field and end are date or date-time
 // fields of the table; an occurrences source's table implements
 // Recurrence; its title and owner are fields of the table; and no two
-// sources of the schema share a name. Each problem is `type <T>:
-// @calendarSource <name>: <reason>`.
+// sources of the schema share a name. An entry shows its title and its
+// dates, so none of them is Secret<T>. A title may be Encrypted<T>, which
+// the read opens (#616); a date may not, since its column holds an envelope
+// no window compares with. Each problem is `type <T>: @calendarSource
+// <name>: <reason>`.
 func checkCalendarSources(schema *ir.Schema, r *Result) {
 	names := map[string]string{}
 	types := slices.Sorted(maps.Keys(schema.Types))
@@ -47,14 +50,20 @@ func checkCalendarSources(schema *ir.Schema, r *Result) {
 					fail("%s %q is not a field of %s", field.what, field.name, td.Name)
 					continue
 				}
-				if fd.TypeRef.IsArray || !slices.Contains(calendarDateTypes, fd.TypeRef.Name) {
+				switch {
+				case fd.TypeRef.IsArray || !slices.Contains(calendarDateTypes, fd.TypeRef.Name):
 					fail("%s %q is a %s, and a calendar dates by a Temporal.Date or a Temporal.DateTime", field.what, field.name, fd.TypeRef.Name)
+				case fd.Secret:
+					fail("%s %q is %s, and an entry shows its dates; name another field", field.what, field.name, secretType(fd))
 				}
 			}
 			for _, field := range []struct{ what, name string }{{"title", source.Title}, {"owner", source.Owner}} {
 				if field.name != "" && sqlutil.FieldNamed(td, field.name) == nil {
 					fail("%s %q is not a field of %s", field.what, field.name, td.Name)
 				}
+			}
+			if fd := sqlutil.FieldNamed(td, source.Title); fd != nil && fd.Secret && !fd.EncryptedAtRest {
+				fail("title %q is Secret<T>, and an entry shows its title; name another field", source.Title)
 			}
 			if source.Occurrences {
 				if _, ok := implementedConfig(td, recurrenceBehavior); !ok {

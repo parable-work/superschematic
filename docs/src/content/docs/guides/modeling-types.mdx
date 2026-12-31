@@ -1003,7 +1003,8 @@ answer a row without its `Secret<T>` fields. A generated server answers the
 fields its operations' result types name, and a table's
 [history](/superschematic/guides/database-tables/#secret-fields-in-a-history)
 without its secret ones. A filter, a sort, a rollup, a formula or a search
-that names one is refused at build.
+that names one is refused at build, and so are an event's payload or title,
+a calendar source's title or dates and a party's title.
 
 `Secret<T>` does not encrypt a value: a DB table's `Secret<T>` field is
 stored as it is, and anyone who reads the database, a backup or a replica

@@ -9,13 +9,13 @@ import (
 //
 // A @party is a table of the database with one key, a UUID, which a grant
 // names as its holder and a channel identity as its principal; its title
-// names a field of it. Each conversations part is declared once, a table,
-// and a schema that declares one declares both, beside the channel
-// identities (D153) its senders resolve through. The conversations class
-// takes nothing but its fields; the messages class may take @references
-// and @attachments, its references and its files. A @runRequests class is
-// a @queue, once. On Postgres, SQLite and D1 in TypeScript, as the notifier
-// is (D189).
+// names a field of it, and none that is Secret<T> or Encrypted<T>. Each
+// conversations part is declared once, a table, and a schema that declares
+// one declares both, beside the channel identities (D153) its senders
+// resolve through. The conversations class takes nothing but its fields;
+// the messages class may take @references and @attachments, its references
+// and its files. A @runRequests class is a @queue, once. On Postgres,
+// SQLite and D1 in TypeScript, as the notifier is (D189).
 func checkParties(schema *ir.Schema, in Input, r *Result) {
 	if !schema.UsesParties() {
 		return
@@ -107,8 +107,13 @@ func checkParty(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	if key == nil || !isUUIDField(schema, key) {
 		fail("%s's key is no UUID; a grant's holder and a channel identity's principal name a party by one", td.Name)
 	}
-	if title := td.Party.Title; title != "" && fieldNamed(td, title) == nil {
-		fail("title %s is no field of %s", title, td.Name)
+	if title := td.Party.Title; title != "" {
+		switch fd := fieldNamed(td, title); {
+		case fd == nil:
+			fail("title %s is no field of %s", title, td.Name)
+		case fd.Secret:
+			fail("title %s is %s, and a party is named by its title in triage and on its timeline; name another field", title, secretType(fd))
+		}
 	}
 }
 

@@ -38,7 +38,9 @@ example this page quotes.
 ## Declare the tables
 
 `@party` marks a table whose rows are parties. Its key is a UUID, which a
-grant names as its holder and a channel identity as its principal. The
+grant names as its holder and a channel identity as its principal. Its
+`title` is the field a party is named by, and the build refuses a
+`Secret<T>` or `Encrypted<T>` one. The
 conversations are the core's tables, as the channel identities are: empty
 classes the build fills. The messages class may take `@references` and
 `@attachments`, so a message holds its files and points at the rows it is
