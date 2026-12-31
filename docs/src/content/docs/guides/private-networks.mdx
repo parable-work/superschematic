@@ -250,7 +250,8 @@ Managed BYO host deployables:
   `main.js` and each WebAssembly module it imports, `workerd.capnp` and
   `secrets.js`. The host runs the one server placed on it, so an
   environment on the `workerd` target ships the same archive and not its
-  composed [workerd bundle](/superschematic/guides/stacks/#self-host-on-workerd).
+  composed [workerd bundle](/superschematic/guides/stacks/#self-host-on-workerd),
+  which holds nothing of a server on a host.
   `workerd.capnp` names each variable the server's config reads and holds
   the value of none: `workerd` takes them, secrets included, from the
   mode-`0600` env file when it starts, with no `--experimental`. The

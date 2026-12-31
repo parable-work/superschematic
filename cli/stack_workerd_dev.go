@@ -41,7 +41,8 @@ const (
 // runStackDevWorkerd runs an environment targeting `workerd` directly on this
 // machine using the generated composed (`wrangler.jsonc`) or multi-isolate
 // (`workerd.capnp`) bundle, with local D1/R2/DO state persisted under the
-// environment's state directory until Ctrl-C. It serves the console over
+// environment's state directory until Ctrl-C. What env places off the
+// target, on a managed host say, it does not run. It serves the console over
 // the D1 databases' files (workerdConsoleLive) unless --console-port is 0.
 func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
 	out := cmd.OutOrStdout()
@@ -70,7 +71,11 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	bundleDir := servergen.WorkerdDir(p.outputRoot, env.Stack, env.Environment)
 	bundleScript := filepath.Join(bundleDir, "bundle.ts")
+	elsewhere := workerdElsewhere(env)
 	if _, err := os.Stat(bundleScript); err != nil {
+		if errors.Is(err, os.ErrNotExist) && elsewhere != "" {
+			return fmt.Errorf("stack dev has nothing to run: environment %s runs nothing on the workerd target, so the build writes no bundle for it. Not on the target: %s", env.Environment, elsewhere)
+		}
 		return fmt.Errorf("workerd bundle not found at %s (run `superschematic stack build` first): %w", bundleDir, err)
 	}
 
@@ -189,8 +194,12 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		return err
 	}
 
-	_, _ = fmt.Fprintf(out, "\nStack %s environment %s running on workerd (%s):\n  url     %s\n  data    %s\nPress Ctrl-C to stop.\n",
+	_, _ = fmt.Fprintf(out, "\nStack %s environment %s running on workerd (%s):\n  url     %s\n  data    %s\n",
 		env.Stack, env.Environment, configLabel, baseURL, dataDir)
+	if elsewhere != "" {
+		_, _ = fmt.Fprintf(out, "  not run %s\n", elsewhere)
+	}
+	_, _ = fmt.Fprint(out, "Press Ctrl-C to stop.\n")
 	// The console reads the D1 databases' files workerd holds, and
 	// changes nothing.
 	if consoleAt > 0 {
@@ -232,6 +241,18 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		}
 	}
 	return runErr
+}
+
+// workerdElsewhere names what env runs off the workerd target, which is in
+// no bundle and which stack dev does not run, each with its platform.
+func workerdElsewhere(env *ir.ResolvedEnvironment) string {
+	var out []string
+	for _, d := range env.Deployables {
+		if d.Kind.RollsOut() && servergen.OffWorkerd(env, d) {
+			out = append(out, fmt.Sprintf("%s (%s)", d.Name, d.Platform))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func findWorkerdDevBinary(dirs ...string) (string, error) {
