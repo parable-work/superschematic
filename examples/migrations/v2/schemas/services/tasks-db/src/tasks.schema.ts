@@ -45,7 +45,7 @@ export abstract class Project {
 
 // Something to do in a project.
 @index<Task>(["project", "dueAt"])
-@index<Task>(["summary"], { name: "summary_lower", expression: "lower(summary)" })
+@index<Task>([{ fields: ["summary"], expression: "lower(summary)" }], { name: "summary_lower" })
 export abstract class Task {
   @key
   id: AutoGenerate<Identity.UUID>;

@@ -77,7 +77,7 @@ const (
 // pending proposals does not scan decided rows (#625).
 func roleProposalStatusIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityRoleProposalStatusField},
+		Keys:   ir.IndexKeys(ir.IdentityRoleProposalStatusField),
 		Name:   "status",
 		Origin: ir.OriginIdentity,
 	}
@@ -87,7 +87,7 @@ func roleProposalStatusIndex() ir.IndexDef {
 // role once. Each call returns a fresh key slice, so no schema shares it.
 func grantIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField},
+		Keys:   ir.IndexKeys(ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField),
 		Unique: true,
 		Name:   "user_role",
 		Origin: ir.OriginIdentity,
@@ -100,7 +100,7 @@ func grantIndex() ir.IndexDef {
 // UserRoleGrant's (user, role) index leads with the user.
 func sessionUserIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentitySessionUserField},
+		Keys:   ir.IndexKeys(ir.IdentitySessionUserField),
 		Name:   "user",
 		Origin: ir.OriginIdentity,
 	}
@@ -110,7 +110,7 @@ func sessionUserIndex() ir.IndexDef {
 // keys are listed and revoked by it.
 func apiKeyUserIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityAPIKeyUserField},
+		Keys:   ir.IndexKeys(ir.IdentityAPIKeyUserField),
 		Name:   "user",
 		Origin: ir.OriginIdentity,
 	}
@@ -120,7 +120,7 @@ func apiKeyUserIndex() ir.IndexDef {
 // listed and revoked by it (#695).
 func oauthGrantUserIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityOAuthGrantUserField},
+		Keys:   ir.IndexKeys(ir.IdentityOAuthGrantUserField),
 		Name:   "user",
 		Origin: ir.OriginIdentity,
 	}
@@ -130,7 +130,7 @@ func oauthGrantUserIndex() ir.IndexDef {
 // revocation ends together (#695).
 func oauthTokenGrantIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityOAuthTokenGrantField},
+		Keys:   ir.IndexKeys(ir.IdentityOAuthTokenGrantField),
 		Name:   "grant",
 		Origin: ir.OriginIdentity,
 	}
@@ -141,7 +141,7 @@ func oauthTokenGrantIndex() ir.IndexDef {
 // first sign-ins at once make one user.
 func externalIdentitySubjectIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityExternalIdentityIssuerField, ir.IdentityExternalIdentitySubjectField},
+		Keys:   ir.IndexKeys(ir.IdentityExternalIdentityIssuerField, ir.IdentityExternalIdentitySubjectField),
 		Unique: true,
 		Name:   "issuer_subject",
 		Origin: ir.OriginIdentity,
@@ -152,7 +152,7 @@ func externalIdentitySubjectIndex() ir.IndexDef {
 // identities a link reads and a deleted user's cascade removes (#1323).
 func externalIdentityUserIndex() ir.IndexDef {
 	return ir.IndexDef{
-		Keys:   []string{ir.IdentityExternalIdentityUserField},
+		Keys:   ir.IndexKeys(ir.IdentityExternalIdentityUserField),
 		Name:   "user",
 		Origin: ir.OriginIdentity,
 	}

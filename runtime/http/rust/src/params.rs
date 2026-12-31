@@ -172,6 +172,9 @@ pub struct ParamSpec {
     pub is_map: bool,
     /// Serialized member values of an `Enum`.
     pub enum_values: &'static [&'static str],
+    /// The ones of `enum_values` the parameter may hold (`Validate`'s `in`);
+    /// any when empty.
+    pub members: &'static [&'static str],
     /// Applied when the parameter is absent, read as a path or query value.
     pub default_value: Option<&'static str>,
     pub min: Option<f64>,
@@ -207,6 +210,7 @@ impl ParamSpec {
             is_array_of_arrays: false,
             is_map: false,
             enum_values: &[],
+            members: &[],
             default_value: None,
             min: None,
             max: None,
@@ -253,6 +257,12 @@ impl ParamSpec {
     #[must_use]
     pub const fn enum_values(mut self, values: &'static [&'static str]) -> Self {
         self.enum_values = values;
+        self
+    }
+
+    #[must_use]
+    pub const fn members(mut self, members: &'static [&'static str]) -> Self {
+        self.members = members;
         self
     }
 
@@ -536,7 +546,12 @@ const EXPECTED_DATE: &str = "expected a date";
 const EXPECTED_DECIMAL: &str = "expected a decimal number";
 
 fn expected_one_of(spec: &ParamSpec) -> String {
-    format!("expected one of {}", spec.enum_values.join(", "))
+    let allowed = if spec.members.is_empty() {
+        spec.enum_values
+    } else {
+        spec.members
+    };
+    format!("expected one of {}", allowed.join(", "))
 }
 
 /// A path or query value (or one item of a body string), read as its kind.
@@ -595,10 +610,13 @@ fn decode_scalar(
             Ok(value)
         }
         ParamKind::Enum => {
-            if spec.enum_values.contains(&raw) {
-                Ok(Value::from(raw))
-            } else {
+            if !spec.enum_values.contains(&raw) {
                 Err(refuse(location, spec, expected_one_of(spec), None, path))
+            } else if !spec.members.is_empty() && !spec.members.contains(&raw) {
+                let message = format!("must be one of: {}", spec.members.join(", "));
+                Err(refuse_at(location, spec, path, "in", &message))
+            } else {
+                Ok(Value::from(raw))
             }
         }
         ParamKind::Object | ParamKind::JsonObject => {

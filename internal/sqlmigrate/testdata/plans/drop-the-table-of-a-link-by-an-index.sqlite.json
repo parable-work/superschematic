@@ -1,0 +1,40 @@
+{
+  "dialect": "sqlite",
+  "expanded": "c5b61afa6e54d8b85035a7392292e4bc874ba84117c2a4dbdd2b53e511b8941d",
+  "from": "c5b61afa6e54d8b85035a7392292e4bc874ba84117c2a4dbdd2b53e511b8941d",
+  "hash": "0ffc5d0c46ba66fa56d85976859b7720e8b0a32ae12f7cf61a82fb5d170d839b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropIndex",
+      "phase": "contract",
+      "statements": [
+        "DROP INDEX \"uq_order_code\""
+      ],
+      "subject": "table/order/index/uq_order_code",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line",
+          "reason": "Dropping table order_line deletes its rows (OrderLine).",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 2,
+      "op": "dropTable",
+      "phase": "contract",
+      "statements": [
+        "DROP TABLE \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "2ec8ae000f9bcee3638d572c99c4809c844e97a5316c488d3114527f5431910c",
+  "toModel": null,
+  "version": 1
+}

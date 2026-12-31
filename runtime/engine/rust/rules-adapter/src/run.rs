@@ -1424,7 +1424,7 @@ fn prepared(
     present(&mut command, options);
     if let Action::Create { id, .. } = &mut command.action {
         if id.as_deref().is_none_or(str::is_empty) {
-            *id = Some(new_key(table)?);
+            *id = Some(new_key(table, host.now())?);
         }
     }
     Ok(command)
@@ -1444,12 +1444,16 @@ fn present(command: &mut Command, options: &ExecuteOptions) {
     }
 }
 
-/// A key for a create that names none: a UUID's wire form, or a UUID's
-/// text for a string key.
-fn new_key(table: &Table) -> Result<String, Refusal> {
+/// A key for a create that names none at `now`: a UUID's wire form, of the
+/// key's version, or a random UUID's text for a string key.
+fn new_key(table: &Table, now: i64) -> Result<String, Refusal> {
     let key_type = table.key.type_name.as_str();
     if UUID_TYPES.contains(&key_type) {
-        return Ok(base62(uuid::Uuid::new_v4().as_u128()));
+        let key = match table.key.uuid_version {
+            Some(7) => new_v7(now),
+            _ => uuid::Uuid::new_v4(),
+        };
+        return Ok(base62(key.as_u128()));
     }
     if key_type == "string" {
         return Ok(uuid::Uuid::new_v4().to_string());
@@ -1458,6 +1462,15 @@ fn new_key(table: &Table) -> Result<String, Refusal> {
         "a create of {} names no key, and the adapter makes none for a key of type {key_type}: pass the id",
         table.type_name
     )))
+}
+
+/// A version 7 UUID (RFC 9562): `now` in milliseconds, then random bits.
+fn new_v7(now: i64) -> uuid::Uuid {
+    let mut random = [0; 10];
+    random.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[6..]);
+    // A version 4 UUID's third group begins with its version, which the
+    // builder writes over, and its fourth with its variant, which stays.
+    uuid::Builder::from_unix_timestamp_millis(now.max(0).unsigned_abs(), &random).into_uuid()
 }
 
 /// Refuses a create or an update whose own fields name a field a behavior

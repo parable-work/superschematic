@@ -80,7 +80,7 @@ func TestNumberingFixtureLoads(t *testing.T) {
 			t.Errorf("Invoice's %s queue = %s, want none", kind, queue.Name)
 		}
 	}
-	if len(invoice.Indexes) != 1 || !slices.Equal(invoice.Indexes[0].Keys, []string{"customer", "number"}) || !invoice.Indexes[0].Unique {
+	if len(invoice.Indexes) != 1 || !invoice.Indexes[0].OverFields("customer", "number") || !invoice.Indexes[0].Unique {
 		t.Errorf("Invoice's indexes = %s", marshal(t, invoice.Indexes))
 	}
 	compareExpanded(t, db, "fixture-numbering-db.expanded.json")

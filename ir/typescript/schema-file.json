@@ -132,6 +132,15 @@
         "validateDimensions": {
           "type": "integer"
         },
+        "validateIn": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "validateListMax": {
           "type": "integer"
         },
@@ -5961,6 +5970,200 @@
       "properties": {},
       "type": "object"
     },
+    "CheckCondition": {
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/CheckTest"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "description": "A condition over the fields of one value, all parts of which must hold: tests by the field's name, or a value the field must equal, and the groups allOf, anyOf and hasValue.",
+      "minProperties": 1,
+      "properties": {
+        "allOf": {
+          "items": {
+            "$ref": "#/$defs/CheckCondition"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "anyOf": {
+          "items": {
+            "$ref": "#/$defs/CheckCondition"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "hasValue": {
+          "$ref": "#/$defs/CheckHas"
+        }
+      },
+      "type": "object"
+    },
+    "CheckDef": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "require": {
+          "$ref": "#/$defs/CheckCondition"
+        },
+        "when": {
+          "$ref": "#/$defs/CheckCondition"
+        }
+      },
+      "required": [
+        "name",
+        "require",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CheckFieldRef": {
+      "additionalProperties": false,
+      "description": "Another field of the value, by its name.",
+      "properties": {
+        "field": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "CheckHas": {
+      "additionalProperties": false,
+      "description": "Which of several fields have a value, whatever it is: exactly one of them, or all or none. Each list that is set must hold.",
+      "minProperties": 1,
+      "properties": {
+        "allOrNone": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "exactlyOne": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    "CheckOperand": {
+      "description": "What a test compares a field with: another field of the value, or a value.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CheckFieldRef"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "CheckTest": {
+      "additionalProperties": false,
+      "properties": {
+        "between": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CheckOperand"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "eq": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "gt": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "gte": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "in": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "isNull": {
+          "type": "boolean"
+        },
+        "lt": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "lte": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "ne": {
+          "$ref": "#/$defs/CheckOperand"
+        },
+        "notIn": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "ClassificationDef": {
       "additionalProperties": false,
       "properties": {
@@ -7328,8 +7531,23 @@
           "default": false,
           "type": "boolean"
         },
+        "uuidVersion": {
+          "default": 0,
+          "maximum": 7,
+          "minimum": 7,
+          "type": "integer"
+        },
         "validateDimensions": {
           "type": "integer"
+        },
+        "validateIn": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "validateListMax": {
           "type": "integer"
@@ -7863,13 +8081,22 @@
         "efConstruction": {
           "type": "integer"
         },
-        "expression": {
-          "default": "",
-          "type": "string"
+        "include": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "includeDeleted": {
+          "default": false,
+          "type": "boolean"
         },
         "keys": {
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/IndexKey"
           },
           "type": "array"
         },
@@ -7908,6 +8135,52 @@
         "keys"
       ],
       "type": "object"
+    },
+    "IndexExpression": {
+      "additionalProperties": false,
+      "description": "A key of an index that is an expression over the table's columns.",
+      "properties": {
+        "desc": {
+          "default": false,
+          "description": "Orders the key from its highest value to its lowest.",
+          "type": "boolean"
+        },
+        "expression": {
+          "description": "The SQL expression whose value the key is, over the table's column names.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "fields": {
+          "description": "The fields whose columns the expression reads, each once; none for one that reads none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "ops": {
+          "description": "The operator class of this key alone.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "fields",
+        "expression"
+      ],
+      "type": "object"
+    },
+    "IndexKey": {
+      "description": "A key of an index: a field's name, after a minus sign for descending order, or an expression over the table's columns.",
+      "oneOf": [
+        {
+          "pattern": "^-?[^-]",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/IndexExpression"
+        }
+      ]
     },
     "InvitationOperationsConfig": {
       "additionalProperties": false,
@@ -9478,6 +9751,17 @@
         "type": {
           "default": "",
           "type": "string"
+        },
+        "value": {
+          "default": "",
+          "type": "string"
+        },
+        "within": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
         }
       },
       "type": "object"
@@ -11003,6 +11287,13 @@
         },
         "channelIdentities": {
           "$ref": "#/$defs/ChannelIdentitiesDef"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CheckDef"
+          },
+          "type": "array"
         },
         "classification": {
           "$ref": "#/$defs/ClassificationDef"

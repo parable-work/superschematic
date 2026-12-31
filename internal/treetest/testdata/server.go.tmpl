@@ -14,14 +14,18 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+{{- if .Workers }}
 	"time"
+{{- end }}
 
 	"github.com/go-chi/chi/v5"
 {{- if not .SQLite }}
 	_ "github.com/jackc/pgx/v5/stdlib"
 {{- end }}
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+{{- if .Workers }}
 	"github.com/parable-work/superschematic/runtime/http/go/worker"
+{{- end }}
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"go.uber.org/zap"
 {{- if .SQLite }}
@@ -71,6 +75,7 @@ func start(ctx context.Context) (http.Handler, error) {
 	if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: logger}); err != nil {
 		return nil, err
 	}
+{{- if .Workers }}
 	var queues []worker.Queue
 {{- range .Workers }}
 	queues = append(queues, api.{{ . }}Queues(db, logger)...)
@@ -78,6 +83,7 @@ func start(ctx context.Context) (http.Handler, error) {
 	go func() {
 		must(0, worker.RunAll(ctx, queues, worker.Options{Concurrency: 2, Idle: 50 * time.Millisecond}))
 	}()
+{{- end }}
 	return router, nil
 }
 

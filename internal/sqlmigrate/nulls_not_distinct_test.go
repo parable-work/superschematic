@@ -16,7 +16,7 @@ func TestPostgresIndexWritesNullsNotDistinct(t *testing.T) {
 
 	from := &Table{Name: "invoice_line", Indexes: []*Index{{Name: "uq_invoice_line_sku", Columns: []string{"invoice_id", "sku"}, Method: "BTREE", Unique: true}}}
 	to := &Table{Name: "invoice_line", Indexes: []*Index{idx}}
-	d := &differ{}
+	d := &differ{dialect: postgresDialect{}, from: &Model{}, to: &Model{}}
 	d.diffIndexes(from, to, func(columns []string) []string { return columns })
 	if len(d.changes) != 1 || d.changes[0].op != opReplaceIndex || d.changes[0].index != idx {
 		t.Fatalf("changing nullsNotDistinct planned %+v, want the index replaced", d.changes)

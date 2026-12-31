@@ -1,0 +1,41 @@
+{
+  "dialect": "postgres",
+  "expanded": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "a90d7afe6a487ee796e869f493fcec981e758470979993b031fc22576306dcd0",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from",
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_moved_from FOREIGN KEY (sku, moved_from) REFERENCES \"order\" (region, id) ON DELETE SET NULL (moved_from) DEFERRABLE INITIALLY IMMEDIATE NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_moved_from",
+          "reason": "Validating fk_order_line_moved_from fails when a row of order_line has a sku, moved_from that order(region, id) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_moved_from"
+        }
+      ],
+      "index": 2,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    }
+  ],
+  "to": "c290675fa5934653b8d6224f42254f71727a6fc686f482117ca3e36c1ebb1c7e",
+  "toModel": null,
+  "version": 1
+}

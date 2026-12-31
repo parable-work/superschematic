@@ -19,7 +19,9 @@ import (
 // workerdNotesFiles is a schemas root in the YAML form: notes-api, a
 // TypeScript API that counts the rows of notes-db, a SQLite database, and
 // a stack with an environment on the workerd target for each isolateMode,
-// on the ports given.
+// on the ports given. Each places gate-api, a TypeScript API that verifies
+// who calls it and so does not start without its callers' issuers, on a
+// Tailscale host.
 func workerdNotesFiles(composed, isolated int) map[string]string {
 	return map[string]string{
 		"notes-db/schema.config.yaml": `name: notes-db
@@ -70,6 +72,31 @@ operationSets:
         httpMethod: GET
         restPath: summary
 `,
+		"gate-api/schema.config.yaml": `name: gate-api
+kind: API
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT }
+`,
+		"gate-api/src/api.schema.yaml": `name: gate-api
+kind: API
+types:
+  Gate:
+    name: Gate
+    role: APIView
+    fields:
+      - { name: open, typeRef: { name: boolean }, required: true }
+operationSets:
+  - name: Gates
+    serviceCallers: { mode: require }
+    operations:
+      - name: getGate
+        typeRef: { name: Gate }
+        required: true
+        httpMethod: GET
+        restPath: gate
+`,
 		"notes-stack/schema.config.yaml": "name: notes-stack\nkind: Stack\noutputs: {}\n",
 		"notes-stack/src/stack.schema.yaml": fmt.Sprintf(`kind: Stack
 types:
@@ -79,20 +106,37 @@ types:
     stack:
       deploy:
         - { name: notes-api, kind: API }
+        - { name: gate-api, kind: API }
       expose:
         - { service: { name: notes-api, kind: API } }
+  Mesh:
+    name: Mesh
+    role: EmbeddedStruct
+    network:
+      members:
+        - service: { name: gate-api, kind: API }
+      peers:
+        box: { os: linux, ssh: true }
   Composed:
     name: Composed
     role: EmbeddedStruct
     environment:
       target: workerd
       values: { port: %d }
+      networks: &networks
+        - { of: Mesh, provider: tailscale, values: { tailnetId: T123CNTRL } }
+      settings: &settings
+        - of: { service: { name: gate-api, kind: API } }
+          platform: tailscale.host
+          values: { host: box, os: linux, runtime: workerd }
   Isolated:
     name: Isolated
     role: EmbeddedStruct
     environment:
       target: workerd
       values: { port: %d, isolateMode: multi-isolate }
+      networks: *networks
+      settings: *settings
 `, composed, isolated),
 	}
 }
@@ -115,7 +159,8 @@ export const create: Constructor = deps => ({
 // workerd the token its admin hook wants in the variable the bundle's
 // configuration reads, so the hook makes the D1 database's tables, which
 // the API then reads. Nobody else has the token, and no generated file
-// holds it.
+// holds it. The server the environment places on a host is not in the
+// bundle, which would not start with it, and stack dev says it runs none.
 func TestStackDevMigratesWorkerdD1(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: stack dev runs Bun and workerd")
@@ -193,6 +238,9 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 			}
 			if !strings.Contains(log.String(), "migrated D1 notes-db") {
 				t.Errorf("stack dev migrated no D1 database:\n%s", log)
+			}
+			if !strings.Contains(log.String(), "not run gate-api (tailscale.host)\n") {
+				t.Errorf("stack dev does not say it leaves gate-api out:\n%s", log)
 			}
 			origin := fmt.Sprintf("http://127.0.0.1:%d", ports[environment])
 			if status, _, body := request(t, http.MethodGet, origin+"/api/summary", "", nil); status != http.StatusOK || !strings.Contains(string(body), `"notes":0`) {

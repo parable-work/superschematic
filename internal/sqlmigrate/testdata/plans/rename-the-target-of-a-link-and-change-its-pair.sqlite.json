@@ -1,0 +1,173 @@
+{
+  "dialect": "sqlite",
+  "expanded": "9930769977246403ec5bfcf8d967883d497f0b31077d0e62fe82e28a55bd17f8",
+  "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "hash": "cb7700fa9bdd75f55aec4590d63fa532617e308dad2a75ff6800e674291d06b4",
+  "renames": [
+    "order=purchase"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/purchase",
+          "reason": "Table order is renamed to purchase: servers built from the previous version still use the old name.",
+          "subject": "table/purchase"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME TO \"purchase\""
+      ],
+      "subject": "table/purchase",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/purchase_label",
+          "reason": "Table order_label is renamed to purchase_label, following --rename order=purchase: servers built from the previous version still use the old name.",
+          "subject": "table/purchase_label"
+        }
+      ],
+      "index": 2,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_label\" RENAME TO \"purchase_label\""
+      ],
+      "subject": "table/purchase_label",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/purchase_id",
+          "reason": "order_line.order_id is renamed to order_line.purchase_id, following --rename order=purchase: servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/purchase_id"
+        }
+      ],
+      "index": 3,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" RENAME COLUMN \"order_id\" TO \"purchase_id\""
+      ],
+      "subject": "table/order_line/column/purchase_id",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/purchase_label/column/purchase_id",
+          "reason": "order_label.order_id is renamed to purchase_label.purchase_id, following --rename order=purchase: servers built from the previous version still use the old name.",
+          "subject": "table/purchase_label/column/purchase_id"
+        }
+      ],
+      "index": 4,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"purchase_label\" RENAME COLUMN \"order_id\" TO \"purchase_id\""
+      ],
+      "subject": "table/purchase_label/column/purchase_id",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/purchase",
+          "reason": "Copying order_line, purchase and purchase_label holds the database's write lock for time that grows with the tables.",
+          "subject": "table/purchase"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/purchase",
+          "reason": "SQLite's ALTER TABLE cannot drop NOT NULL from placed_at, so the step rebuilds purchase with the tables that reference it, directly or through another table: order_line and purchase_label. It copies the rows of each table it keeps into a new table, drops the old tables and renames the new ones.",
+          "subject": "table/purchase"
+        }
+      ],
+      "index": 5,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_purchase\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"code\" TEXT NOT NULL CHECK (length(\"code\") \u003e= 2 AND length(\"code\") \u003c= 80),\n  \"customer_id\" TEXT NOT NULL,\n  \"total\" INTEGER NOT NULL CHECK (\"total\" \u003e= -9007199254740991 AND \"total\" \u003c= 9007199254740991),\n  \"reference\" TEXT,\n  \"note\" TEXT,\n  \"placed_at\" TEXT,\n  \"region\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"customer_id\") REFERENCES \"customer\" (\"id\") ON DELETE RESTRICT\n)",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"moved_from\" TEXT,\n  \"purchase_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"region\", \"moved_from\") REFERENCES \"_new_purchase\" (\"region\", \"id\") ON DELETE NO ACTION,\n  FOREIGN KEY (\"purchase_id\") REFERENCES \"_new_purchase\" (\"id\") ON DELETE CASCADE\n)",
+        "CREATE TABLE \"_new_purchase_label\" (\n  \"purchase_id\" TEXT NOT NULL,\n  \"label_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"purchase_id\", \"label_id\"),\n  FOREIGN KEY (\"label_id\") REFERENCES \"label\" (\"id\") ON DELETE CASCADE,\n  FOREIGN KEY (\"purchase_id\") REFERENCES \"_new_purchase\" (\"id\") ON DELETE CASCADE\n)",
+        "CREATE UNIQUE INDEX \"purchase_region_id_key\" ON \"_new_purchase\" (\"region\", \"id\")",
+        "INSERT INTO \"_new_purchase\" (\"id\", \"code\", \"customer_id\", \"total\", \"reference\", \"note\", \"placed_at\", \"region\")\nSELECT \"id\", \"code\", \"customer_id\", \"total\", \"reference\", \"note\", \"placed_at\", \"region\"\nFROM \"purchase\"",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"purchase_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"purchase_id\"\nFROM \"order_line\"",
+        "INSERT INTO \"_new_purchase_label\" (\"purchase_id\", \"label_id\")\nSELECT \"purchase_id\", \"label_id\"\nFROM \"purchase_label\"",
+        "DROP TABLE \"order_line\"",
+        "DROP TABLE \"purchase_label\"",
+        "DROP TABLE \"purchase\"",
+        "ALTER TABLE \"_new_purchase\" RENAME TO \"purchase\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
+        "ALTER TABLE \"_new_purchase_label\" RENAME TO \"purchase_label\"",
+        "CREATE INDEX \"idx_purchase_customer_placed_at\" ON \"purchase\" (\"customer_id\", \"placed_at\")",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"purchase\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"moved_from\" = NULL\n    WHERE \"region\" = OLD.\"region\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "table/purchase",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_moved_from",
+          "reason": "Validating fk_order_line_moved_from fails when a row of order_line has a sku, moved_from that purchase(region, id) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_moved_from"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot change foreign key fk_order_line_moved_from, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 6,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\"",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"moved_from\" TEXT,\n  \"purchase_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"sku\", \"moved_from\") REFERENCES \"purchase\" (\"region\", \"id\") ON DELETE NO ACTION,\n  FOREIGN KEY (\"purchase_id\") REFERENCES \"purchase\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"purchase_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"purchase_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"purchase\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"moved_from\" = NULL\n    WHERE \"sku\" = OLD.\"region\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "replaceTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\"",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"purchase\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"moved_from\" = NULL\n    WHERE \"sku\" = OLD.\"region\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "trigger/purchase/trg_order_line_moved_from_set_null",
+      "transactional": true
+    }
+  ],
+  "to": "0ce456e7f6555e849852bee33222d9141112563656f5242fd2dc083b87521051",
+  "toModel": null,
+  "version": 1
+}

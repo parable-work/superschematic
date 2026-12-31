@@ -185,6 +185,14 @@ type TypeValidator struct {
 	// policy.
 	AllowsUnknownFields bool
 
+	// ChecksID names the static that holds the type's @check declarations,
+	// "" for a type with none. Checks are the declarations, each a Rust
+	// literal of its JSON, and CheckRelations the to-one relations they
+	// read, each a pair of the field and the related type's key.
+	ChecksID       string
+	Checks         []string
+	CheckRelations []string
+
 	// Stream holds the single-pass zero-DOM streaming plan for
 	// parse_<type>_bytes when every field can be streamed directly; nil falls
 	// back to serde_json::from_slice + parse_<type>.
@@ -192,11 +200,12 @@ type TypeValidator struct {
 }
 
 // CollectsErrors reports whether validate_<type> can add an error: a
-// @strictJSON type's can, and so can that of a type with a field that has
-// a check. Only then is its errors binding `let mut`: rustc's unused_mut
-// lint warns about a `let mut` that nothing changes.
+// @strictJSON type's can, and so can that of a type with a @check or with a
+// field that has a check of its own. Only then is its errors binding
+// `let mut`: rustc's unused_mut lint warns about a `let mut` that nothing
+// changes.
 func (t TypeValidator) CollectsErrors() bool {
-	if t.Strict {
+	if t.Strict || t.ChecksID != "" {
 		return true
 	}
 	for _, f := range t.Fields {
@@ -457,6 +466,9 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 			Strict:              t.StrictJSON,
 			AllowsUnknownFields: t.AllowUnknownFields,
 		}
+		if err := setChecks(&tv, t); err != nil {
+			panic(err) // The loader has read each one from the same JSON.
+		}
 		rulesIDs := map[string]bool{}
 		for _, f := range t.Fields {
 			fv := FieldValidator{
@@ -549,6 +561,30 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 	annotateNormalizations(info, in.importedObjects, in.importedUnions)
 	annotateStreamTypeSpecs(info.Types, rustTypesByName, scalarsByCheck, scalarRustTypes, enumsByCheck)
 	return info
+}
+
+// checksID names the static that holds a type's @check declarations.
+func checksID(typeName string) string { return constName(typeName) + "_CHECKS" }
+
+// setChecks gives tv the @check declarations of t.
+func setChecks(tv *TypeValidator, t codegen.TypeInfo) error {
+	if len(t.Checks) == 0 {
+		return nil
+	}
+	tv.ChecksID = checksID(t.Name)
+	for _, check := range t.Checks {
+		declaration, err := codegen.CheckJSON(check, nil, true)
+		if err != nil {
+			return err
+		}
+		tv.Checks = append(tv.Checks, rustutil.RawString(declaration))
+	}
+	for _, read := range t.CheckReads {
+		if read.RelatedKey != "" {
+			tv.CheckRelations = append(tv.CheckRelations, "("+rustutil.Quote(read.Field.Name)+", "+rustutil.Quote(read.RelatedKey)+")")
+		}
+	}
+	return nil
 }
 
 // annotateNormalizations computes the fixed-point closure of types and unions
@@ -872,11 +908,23 @@ func ruleExpr(rule codegen.ValidationRule, rulesID string) (string, *PatternStat
 		return fmt.Sprintf("rt::Rule::Min(%s, %s)", f64Literal(floatValue(rule.Value)), message), nil
 	case "max":
 		return fmt.Sprintf("rt::Rule::Max(%s, %s)", f64Literal(floatValue(rule.Value)), message), nil
+	case "in":
+		return fmt.Sprintf("rt::Rule::In(&[%s], %s)", quotedMembers(rule, ", "), message), nil
 	case "pattern":
 		pattern := &PatternStatic{ID: strings.TrimSuffix(rulesID, "_RULES") + "_PATTERN", Source: fmt.Sprint(rule.Value)}
 		return fmt.Sprintf("rt::Rule::Pattern(&%s, %s)", pattern.ID, message), pattern
 	}
 	return "", nil
+}
+
+// quotedMembers are the members Validate's in allows, as Rust strings.
+func quotedMembers(rule codegen.ValidationRule, separator string) string {
+	members, _ := rule.Value.([]string)
+	out := make([]string, len(members))
+	for i, member := range members {
+		out[i] = rustutil.Quote(member)
+	}
+	return strings.Join(out, separator)
 }
 
 // digitRuleExprs renders a field's digit rules (D84) as runtime Rules,

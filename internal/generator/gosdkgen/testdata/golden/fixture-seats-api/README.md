@@ -8,7 +8,7 @@ Generated Go SDK for the `fixture-seats-api` API. Auto-generated from GraphQL sc
 
 - Typed namespace clients and endpoint methods
 - Auth header injection (static token or token provider callback)
-- Timeout and base URL configuration
+- Timeout and base URL configuration: an attempt of a call may take 30 seconds, and five seconds more than the operation's `@timeout` when that is longer. `SDKConfig.Timeout` sets one time for every call
 - Query/path/body request handling
 - Encrypted payload helpers for encrypted endpoints
 - Multipart file upload helpers

@@ -339,39 +339,16 @@ type ForeignKey struct {
 	RefColumns     []string `json:"refColumns"`
 	OnDelete       string   `json:"onDelete"`
 	SetNullColumns []string `json:"setNullColumns,omitempty"`
-}
-
-// Index is one index that is not a constraint's.
-type Index struct {
-	Name    string   `json:"name"`
-	Columns []string `json:"columns"`
-	// Method is the access method: "BTREE", "GIN", "GIST".
-	Method string `json:"method"`
-	// Opclass is the operator class every column is indexed with
-	// ("gin_trgm_ops"); empty means the default.
-	Opclass string `json:"opclass,omitempty"`
-	Unique  bool   `json:"unique,omitempty"`
-	// NullsNotDistinct makes nulls collide in a unique index (D125).
-	NullsNotDistinct bool `json:"nullsNotDistinct,omitempty"`
-	// Where is a partial index's predicate, without WHERE.
-	Where string `json:"where,omitempty"`
-	// Expression is the raw expression the index covers instead of its
-	// columns, which are then the columns of its keys (D83).
-	Expression string `json:"expression,omitempty"`
-	// InTransaction builds the index, on a table the plan does not create,
-	// inside its step's transaction rather than concurrently (D83).
-	InTransaction bool `json:"inTransaction,omitempty"`
-	// With are a vector index's storage parameters, "m = 16,
-	// ef_construction = 64" (D84); empty for the method's defaults.
-	With string `json:"with,omitempty"`
-	// LeadTenant is set when a tenant-scoped unique expression index leads
-	// with tenant_id before the expression (#923).
-	LeadTenant bool `json:"leadTenant,omitempty"`
+	// Deferrable is a key whose check a transaction may have wait (DEFERRABLE
+	// INITIALLY IMMEDIATE), on Postgres: SQLite defers every key of a
+	// transaction or none.
+	Deferrable bool `json:"deferrable,omitempty"`
 }
 
 // Check is a CHECK constraint over one column (D83): the values an enum
-// column holds, the bounds and pattern of a scalar or Validate rule, or a
-// 1D list's length and enum-element rules, ANDed. The dialect renders its
+// column holds, the bounds and pattern of a scalar or Validate rule, a 1D
+// list's length and enum-element rules, or the kind of JSON the column's
+// type says, ANDed. The dialect renders its
 // predicate (sqlutil.Check.Expression / SQLiteExpression).
 type Check struct {
 	Name   string `json:"name"`
@@ -393,9 +370,26 @@ type Check struct {
 	// ListMin and ListMax bound a 1D list column's element count.
 	ListMin *int `json:"listMin,omitempty"`
 	ListMax *int `json:"listMax,omitempty"`
+	// JSON is the one kind of JSON value a JSON column holds, "array" or
+	// "object". The models of earlier versions hold none.
+	JSON sqlutil.JSONKind `json:"json,omitempty"`
+	// JSONAsText says that the column is of Postgres's type JSON, not JSONB.
+	JSONAsText bool `json:"jsonAsText,omitempty"`
 	// Variant holds a variant field's JSON column to the member its
 	// sibling column names (D149), which each dialect renders its own way.
 	Variant *sqlutil.VariantCheck `json:"variant,omitempty"`
+	// Row holds a row to a @check declaration, across its columns; Column
+	// is then empty, and the declaration's name tells the check apart.
+	Row *sqlutil.RowCheck `json:"row,omitempty"`
+}
+
+// place is what a check of a table is told apart by: the column it holds,
+// which has at most one, or the name of its @check declaration.
+func (c *Check) place() string {
+	if c.Row != nil {
+		return "@check " + c.Row.Name
+	}
+	return c.Column
 }
 
 // spec is the check's rule as sqlutil renders it.
@@ -403,7 +397,7 @@ func (c *Check) spec() sqlutil.Check {
 	return sqlutil.Check{
 		Column: c.Column, In: c.In, ElementsIn: c.ElementsIn,
 		Min: c.Min, Max: c.Max, MinLength: c.MinLength, MaxLength: c.MaxLength,
-		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, Variant: c.Variant,
+		Pattern: c.Pattern, ListMin: c.ListMin, ListMax: c.ListMax, JSON: c.JSON, JSONAsText: c.JSONAsText, Variant: c.Variant, Row: c.Row,
 	}
 }
 
@@ -415,9 +409,25 @@ func sameRule(a, b *Check) bool {
 	return slices.Equal(a.In, b.In) && slices.Equal(a.ElementsIn, b.ElementsIn) &&
 		eqF(a.Min, b.Min) && eqF(a.Max, b.Max) &&
 		eqI(a.MinLength, b.MinLength) && eqI(a.MaxLength, b.MaxLength) &&
-		a.Pattern == b.Pattern &&
+		a.Pattern == b.Pattern && a.JSON == b.JSON && a.JSONAsText == b.JSONAsText &&
 		eqI(a.ListMin, b.ListMin) && eqI(a.ListMax, b.ListMax) &&
-		reflect.DeepEqual(a.Variant, b.Variant)
+		reflect.DeepEqual(a.Variant, b.Variant) && sameRowCheck(a.Row, b.Row)
+}
+
+// sameRowCheck reports whether two @check declarations hold a row to the
+// same predicate. A declaration that is written another way and gives the
+// same SQL is the same.
+func sameRowCheck(a, b *sqlutil.RowCheck) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	for name, how := range a.Columns {
+		if other, both := b.Columns[name]; both && other.Kind != how.Kind {
+			return false // One text, and another comparison.
+		}
+	}
+	left, right := sqlutil.Check{Row: a}, sqlutil.Check{Row: b}
+	return left.Expression(sqlutil.QuoteIdentifier) == right.Expression(sqlutil.QuoteIdentifier)
 }
 
 // RawSQL is a piece of raw SQL the schema declares (@rawSql, D83). A plan

@@ -236,7 +236,30 @@ export function table(_name: string): ClassDecorator {
  */
 export type IndexMethod = "btree" | "gin" | "gist" | "brin" | "hnsw" | "ivfflat";
 
-export interface IndexOptions {
+/**
+ * A key of an index that is an expression over the table's columns, such as
+ * `{ fields: ["name"], expression: "lower(name)" }`. `fields` lists exactly
+ * the fields whose columns the expression reads, none for one that reads
+ * none; a column stands in it by its name in the database. It may hold
+ * columns, texts, numbers, TRUE, FALSE, calls of functions,
+ * `CAST(value AS text)`, parentheses, and the operators `||`, `->` and `->>`.
+ */
+export interface IndexExpression<T> {
+  readonly fields: readonly (keyof T & string)[];
+  readonly expression: string;
+  /** The operator class of this key alone, in place of the index's `ops`. */
+  readonly ops?: string;
+  /** Orders the key from its highest value to its lowest, the rows without one last. */
+  readonly desc?: boolean;
+}
+
+/**
+ * A key of an index: a field, `"-"` before its name for descending order as
+ * in `sortBy`, or an expression over the table's columns.
+ */
+export type IndexKey<T> = (keyof T & string) | `-${keyof T & string}` | IndexExpression<T>;
+
+export interface IndexOptions<T = Record<string, unknown>> {
   readonly unique?: boolean;
   /**
    * Nulls collide in this unique index: two rows whose keys are both null
@@ -262,11 +285,23 @@ export interface IndexOptions {
   /** Makes the index partial: a raw SQL predicate over the table's columns, without WHERE. */
   readonly where?: string;
   /**
-   * Indexes a raw SQL expression over the table's columns, such as
-   * `lower(email)`, instead of the keys' columns. The keys name the fields it
-   * reads, and the index's default name.
+   * @deprecated An expression is a key of the index, `{ fields, expression }`.
+   * The build refuses this option and prints the key that replaces it.
    */
   readonly expression?: string;
+  /**
+   * Fields whose values the index keeps beside its keys, so that a read of
+   * these alone takes them from the index (Postgres's `INCLUDE`). They take
+   * no part in its order or in what is unique. For `btree` and `gist`; the
+   * sqlite dialect refuses it.
+   */
+  readonly include?: readonly (keyof T & string)[];
+  /**
+   * Makes a unique index of a table with `deletedAt` hold the deleted rows
+   * too: no row takes the value of a deleted one. Without it, a unique index
+   * holds the rows that are not deleted.
+   */
+  readonly includeDeleted?: boolean;
   /**
    * How a migration plan builds the index on a table that holds data: true,
    * the default, builds it concurrently, outside a transaction; false builds
@@ -288,13 +323,13 @@ export interface IndexOptions {
 }
 
 /**
- * An index over the listed fields, unique when asked. The engine keeps an
- * engine type's index too, over its fields alone: method, ops, where,
- * expression and concurrently are for tables.
+ * An index over the listed keys, in order, unique when asked: a field
+ * (`"dueAt"`), a field in descending order (`"-dueAt"`), or an expression
+ * (`{ fields: ["name"], expression: "lower(name)" }`).
  */
 export function index<T>(
-  _keys: readonly (keyof T)[],
-  _uniqueOrOptions?: boolean | IndexOptions,
+  _keys: readonly IndexKey<T>[],
+  _uniqueOrOptions?: boolean | IndexOptions<T>,
 ): ClassDecorator {
   return noopClassDecorator;
 }

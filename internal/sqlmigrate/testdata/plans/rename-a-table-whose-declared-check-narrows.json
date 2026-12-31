@@ -1,0 +1,118 @@
+{
+  "dialect": "postgres",
+  "expanded": "c3d6523011a64652114cac807ca8d80ce1770ba29ff2c4fb6a9e80ad5a0df00d",
+  "from": "8da174fd04b168830423b1964a730a3ba2bc7854683d62629e0ed98942ce335f",
+  "hash": "b75303e3e5acb44a8981a8e8bbb2ad23634be5fa6915f42ac04e29a4fcb184b7",
+  "renames": [
+    "order_line=item"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/item",
+          "reason": "Table order_line is renamed to item: servers built from the previous version still use the old name.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME TO item"
+      ],
+      "subject": "table/item",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_no_more_than_sent TO ck_item_no_more_than_sent"
+      ],
+      "subject": "table/item/constraint/ck_item_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_quantity TO ck_item_quantity"
+      ],
+      "subject": "table/item/constraint/ck_item_quantity",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_returned TO ck_item_returned"
+      ],
+      "subject": "table/item/constraint/ck_item_returned",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT fk_order_line_order_id TO fk_item_order_id"
+      ],
+      "subject": "table/item/constraint/fk_item_order_id",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT order_line_pkey TO item_pkey"
+      ],
+      "subject": "table/item/constraint/item_pkey",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "replaceCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM item WHERE (returned \u003c= quantity) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_item_no_more_than_sent of item is violated by some row', TABLE = 'item', CONSTRAINT = 'ck_item_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE item DROP CONSTRAINT ck_item_no_more_than_sent, ADD CONSTRAINT ck_item_no_more_than_sent CHECK (returned \u003c= quantity) NOT VALID"
+      ],
+      "subject": "table/item/constraint/ck_item_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/item/constraint/ck_item_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of item gets a CHECK in the database: validating ck_item_no_more_than_sent fails when a row of item holds values its @check refuses, quantity, returned among them.",
+          "subject": "table/item/constraint/ck_item_no_more_than_sent"
+        }
+      ],
+      "index": 8,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE item DROP CONSTRAINT IF EXISTS ck_item_no_more_than_sent, ADD CONSTRAINT ck_item_no_more_than_sent CHECK ((sku = 'sample' OR returned \u003c= quantity)) NOT VALID",
+        "ALTER TABLE item VALIDATE CONSTRAINT ck_item_no_more_than_sent",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM item WHERE (returned \u003c= quantity) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_item_no_more_than_sent of item is violated by some row', TABLE = 'item', CONSTRAINT = 'ck_item_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE item DROP CONSTRAINT ck_item_no_more_than_sent, ADD CONSTRAINT ck_item_no_more_than_sent CHECK (returned \u003c= quantity) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE item VALIDATE CONSTRAINT ck_item_no_more_than_sent; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE item DROP CONSTRAINT IF EXISTS ck_item_no_more_than_sent, ADD CONSTRAINT ck_item_no_more_than_sent CHECK ((sku = 'sample' OR returned \u003c= quantity)) NOT VALID; COMMIT; ALTER TABLE item VALIDATE CONSTRAINT ck_item_no_more_than_sent; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_item_no_more_than_sent of item is violated by some row', TABLE = 'item', CONSTRAINT = 'ck_item_no_more_than_sent'; END $$"
+      ],
+      "subject": "table/item/constraint/ck_item_no_more_than_sent",
+      "transactional": false
+    }
+  ],
+  "to": "df37250885dabf27ea19c05fe7e58309a6bfee8fc3e65d5adbe52d2ec7718aab",
+  "toModel": null,
+  "version": 1
+}

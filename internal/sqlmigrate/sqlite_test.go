@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/goldentest"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -88,15 +89,27 @@ func refusedSchemas(t *testing.T) []struct {
 			"OrderSummary is a projection (report.order_summary), which the sqlite dialect does not support"},
 		{"GIN index", shop(func(s *ir.Schema) {
 			addField(s, "Order", &ir.FieldDef{Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsArray: true}})
-			typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, ir.IndexDef{Keys: []string{"tags"}})
+			typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, ir.IndexDef{Keys: ir.IndexKeys("tags")})
 		}), "the index idx_order_tags of Order is a GIN index, which the sqlite dialect does not support"},
 		{"nullsNotDistinct", shop(func(s *ir.Schema) {
-			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: []string{"id"}, Name: "one", Unique: true, NullsNotDistinct: true}}
+			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("id"), Name: "one", Unique: true, NullsNotDistinct: true}}
 		}), "the index uq_label_one of Label makes nulls collide (nullsNotDistinct), which the sqlite dialect does not support"},
 		{"GIST index", shop(func(s *ir.Schema) {
 			addField(s, "Label", &ir.FieldDef{Name: "path", TypeRef: scalar(s, "LTREE")})
-			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: []string{"path"}}}
+			typeNamed(s, "Label").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("path")}}
 		}), "the index idx_label_path of Label is a GIST index, which the sqlite dialect does not support"},
+		{"a check of decimals", shop(func(s *ir.Schema) {
+			s.Scalars[ir.DecimalScalarName] = &ir.ScalarDef{Name: ir.DecimalScalarName, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
+			for _, name := range []string{"low", "high"} {
+				addField(s, "Label", &ir.FieldDef{Name: name, TypeRef: ir.TypeRef{Name: ir.DecimalScalarName}, Required: true})
+			}
+			typeNamed(s, "Label").Checks = []*ir.CheckDef{{
+				Name:    "rising",
+				Message: "From low to high.",
+				Kinds:   map[string]ir.CheckKind{"low": ir.CheckDecimal, "high": ir.CheckDecimal},
+				Require: &ir.CheckCondition{Fields: map[string]*ir.CheckTest{"high": {Gt: &ir.CheckOperand{Field: "low"}}}},
+			}}
+		}), "the @check rising of Label compares decimals (high), which the sqlite dialect does not support"},
 		{"LTREE", typed("LTREE"), "column label.place (Label.place) is LTREE, which the sqlite dialect has no storage for"},
 		{"POINT", typed("POINT"), "column label.place (Label.place) is POINT, which the sqlite dialect has no storage for"},
 		{"GEOGRAPHY", typed("GEOGRAPHY"), "column label.place (Label.place) is GEOGRAPHY, which the sqlite dialect has no storage for"},
@@ -118,7 +131,7 @@ func TestSQLiteHoldsVectorsAsJSONText(t *testing.T) {
 		addField(s, "Label", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Required: true, ValueRules: rules})
 		addField(s, "Label", &ir.FieldDef{Name: "half", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, Halfvec: true, ValueRules: rules})
 		addField(s, "Label", &ir.FieldDef{Name: "sections", TypeRef: ir.TypeRef{Name: ir.VectorScalarName, IsArray: true}, ValueRules: rules})
-		typeNamed(s, "Label").Indexes = append(typeNamed(s, "Label").Indexes, ir.IndexDef{Keys: []string{"embedding"}, Method: "hnsw", Ops: "vector_cosine_ops"})
+		typeNamed(s, "Label").Indexes = append(typeNamed(s, "Label").Indexes, ir.IndexDef{Keys: ir.IndexKeys("embedding"), Method: "hnsw", Ops: "vector_cosine_ops"})
 	}))
 	model, err := BuildModel(s, sqlgen.Options{SchemaName: "shop-db"}, SQLite)
 	if err != nil {
@@ -305,6 +318,17 @@ func TestSQLiteHazardClasses(t *testing.T) {
 		{plan: "drop-unique", op: "dropUnique", phase: Contract},
 
 		{plan: "add-relation", op: "addColumn", phase: Expand},
+		// The unique index that a link's pairs need refuses no row, and the
+		// trigger that empties a link comes with its foreign key.
+		{plan: "hold-plain-id-within", op: "addUnique", phase: Expand, want: []HazardClass{blockingClass}},
+		{plan: "hold-plain-id-within", op: "copyTable", phase: Contract, want: []HazardClass{blockingClass, dataDependent, copyTable}},
+		{plan: "hold-plain-id-within", op: "createTrigger", phase: Contract},
+		{plan: "add-plain-id-within", op: "copyTable", phase: Expand, want: []HazardClass{blockingClass, copyTable}},
+		{plan: "add-plain-id-within", op: "createTrigger", phase: Expand},
+		{plan: "change-on-delete-within", op: "dropTrigger", phase: Contract},
+		{plan: "change-on-delete-within-to-set-null", op: "createTrigger", phase: Contract},
+		{plan: "change-the-pair-of-a-link", op: "replaceTrigger", phase: Contract},
+		{plan: "rename-column-of-a-pair", op: "replaceTrigger", phase: Expand},
 		{plan: "relation-on-existing-column", op: "copyTable", phase: Contract,
 			want: []HazardClass{blockingClass, dataDependent, copyTable}, reason: "add foreign key fk_customer_referrer_id"},
 		{plan: "change-on-delete", op: "copyTable", phase: Contract, want: []HazardClass{blockingClass, copyTable},
@@ -608,6 +632,7 @@ func TestSQLiteDefault(t *testing.T) {
 	tests := []struct{ def, pg, want string }{
 		{"", "TEXT", ""},
 		{"gen_random_uuid()", "UUID", sqliteUUIDDefault},
+		{sqlutil.PostgresNewUUIDv7, "UUID", sqlutil.SQLiteNewUUIDv7},
 		{"CURRENT_TIMESTAMP", "TIMESTAMPTZ", "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"},
 		{"CURRENT_DATE", "DATE", "(strftime('%Y-%m-%d', 'now'))"},
 		{"CURRENT_TIME", "TIME", "(strftime('%H:%M:%f', 'now'))"},

@@ -194,7 +194,7 @@ export const checkoutTable: TableDefinition = {
   columns: [
     { name: "id", column: "id", field: "id", qualified: "checkout.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "title", column: "title", field: "title", qualified: "checkout.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
-    { name: "lines", column: "lines", field: "lines", qualified: "checkout.lines", json: true, required: true },
+    { name: "lines", column: "lines", field: "lines", qualified: "checkout.lines", json: true, jsonKind: "array", required: true },
     { name: "wrapId", column: "wrap_id", field: "wrap", qualified: "checkout.wrap_id", uuid: true, relation: "Inventory", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "holdsState", column: "holds_state", field: "holdsState", qualified: "checkout.holds_state", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "holdsTotal", column: "holds_total", field: "holdsTotal", qualified: "checkout.holds_total", json: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },

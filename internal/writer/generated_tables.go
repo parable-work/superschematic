@@ -55,7 +55,10 @@ func GeneratedTables(schema *ir.Schema, reg *registry.Registry) ([]byte, error) 
 			copied := *fd
 			// What a field is in the database stays with the expansion.
 			copied.Unique, copied.SearchField, copied.DistinctNull = false, false, false
-			if copied.Relation != nil {
+			switch {
+			case copied.IsForeignKey():
+				copied.Relation = nil
+			case copied.Relation != nil:
 				copied.Relation = &ir.RelationDef{Type: copied.Relation.Type}
 			}
 			fields = append(fields, &copied)

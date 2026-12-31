@@ -1,16 +1,16 @@
 // fixture-merge-access-db's tables under per-record access, end to end
-// (D147, D156): labels with an audience, the notes and boards that
+// (D147, D156): labels with an audience, the notes, pins and boards that
 // reference them, and brands whose name is Aliased. TestMergeAccessEndToEnd
 // generates the package, type-checks it, applies the generated create.sql
 // in a schema of its own and runs these cases through the generated
 // repositories on Postgres. A merge finds only the two rows its caller may
 // write, and writes no row of another table its caller may not write: one
-// that would repoint a note or a board's pair beyond the caller is refused,
-// MergeError out_of_reach naming the table and no key of the row, and
-// writes nothing, where a merge outside any operation repoints them.
-// Aliased's resolve answers no row for a brand the caller does not see, and
-// a name another brand holds is refused naming neither its key nor its
-// fields.
+// that would repoint a note or a board's pair beyond the caller, or remove
+// a pin that was taken off the label that stays, is refused, MergeError
+// out_of_reach naming the table and no key of the row, and writes nothing,
+// where a merge outside any operation writes them. Aliased's resolve
+// answers no row for a brand the caller does not see, and a name another
+// brand holds is refused naming neither its key nor its fields.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { MergeError, NotFoundError } from '@superschematic/http-runtime/postgres';
 import { createOrm, type FixtureMergeAccessDbOrm } from './orm';
@@ -128,6 +128,41 @@ describe.skipIf(dsn === '')('Postgres', () => {
     const merged = await system.label.mergeInto({ from: goes as never, into: stays as never });
     expect(merged.repointed).toEqual({ 'Board.labels': 1, LabelNote: 1 });
     expect([await held(goes), await notes(stays), await pairs(stays)]).toEqual([false, 1, 1]);
+  });
+
+  const pin = async (on: string, author: string, place: string) =>
+    (await system.labelPin.createOne({ labelId: on, author, place, audience: 'private' } as never)).id as string;
+  /** A pin of bob's that was taken off the label. */
+  const takenOff = async (on: string, place: string) => {
+    const key = await pin(on, bob, place);
+    await asBob.labelPin.deleteOne(key as never);
+    return key;
+  };
+  /** The pins on a label, and those that were taken off it. */
+  const pins = async (on: string) => [
+    await count('SELECT count(*) AS n FROM label_pin WHERE deleted_at IS NULL AND label_id = $1::uuid', on),
+    await count('SELECT count(*) AS n FROM label_pin WHERE deleted_at IS NOT NULL AND label_id = $1::uuid', on),
+  ];
+
+  test('a user who may not write a pin that was taken off the label that stays merges neither, naming the pins, and writes nothing', async () => {
+    const stays = await label('stuck', alice, 'private');
+    const goes = await label('jammed', alice, 'private');
+    const hidden = await takenOff(stays, 'shelf');
+    await pin(goes, alice, 'shelf');
+    await beyond(asAlice, goes, stays, 'LabelPin', hidden);
+    expect([await held(goes), await pins(goes), await pins(stays)]).toEqual([true, [1, 0], [0, 1]]);
+    // Outside any operation the merge removes it for the pin that moves.
+    const merged = await system.label.mergeInto({ from: goes as never, into: stays as never });
+    expect([merged.repointed, merged.deleted, await pins(stays)]).toEqual([{ LabelPin: 1 }, { LabelPin: 1 }, [1, 0]]);
+  });
+
+  test('a pin that was taken off the label that stays asks nothing of the caller when no pin meets it', async () => {
+    const stays = await label('loud', alice, 'private');
+    const goes = await label('noisy', alice, 'private');
+    await takenOff(stays, 'wall');
+    await pin(goes, alice, 'shelf');
+    const merged = await asAlice.label.mergeInto({ from: goes as never, into: stays as never });
+    expect([merged.repointed, merged.deleted, await pins(stays)]).toEqual([{ LabelPin: 1 }, {}, [1, 1]]);
   });
 
   test('a party merges two labels only when its grants reach the notes on the one merged away', async () => {

@@ -143,8 +143,8 @@ func checkRichTextField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, base
 		refuse("takes no Validate<T, C>", "a document has rules of its own, and its limits are 32 blocks deep and 20000 nodes; drop Validate")
 	}
 	for _, idx := range td.Indexes {
-		if slices.Contains(idx.Keys, fd.Name) && idx.Unique {
-			refuse("cannot be a key of a unique index", "two documents are compared by no index; drop it from @index(["+strings.Join(idx.Keys, ", ")+"])")
+		if slices.Contains(idx.Reads(), fd.Name) && idx.Unique {
+			refuse("cannot be a key of a unique index", "two documents are compared by no index; drop it from "+indexLabel(idx))
 			break
 		}
 	}
@@ -271,6 +271,9 @@ func checkBlockAttr(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, fail fun
 		return
 	case fd.HasMany || fd.ManyToMany:
 		fail("%s is a relation to many rows, and an attribute holds one key; use Relation<%s>, one block for each row, or a list of keys", attr, fd.TypeRef.Name)
+		return
+	case fd.IsForeignKey():
+		fail("%s is a ForeignKey, and a block has no foreign key: the document keeps the reference when the row goes; use Relation<%s>", attr, fd.Relation.Type)
 		return
 	case fd.Relation != nil:
 		checkBlockRef(schema, fd, attr, fail)

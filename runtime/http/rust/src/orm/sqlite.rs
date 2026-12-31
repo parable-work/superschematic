@@ -1241,20 +1241,22 @@ impl Client for SqliteClient<'_> {
         let mut prepared = self
             .connection
             .prepare_cached(&sql)
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let mut rows = prepared
             .query(params_from_iter(args))
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let mut out = Vec::new();
         loop {
             let row = match rows.next() {
                 Ok(Some(row)) => row,
                 Ok(None) => break,
-                Err(err) => return Err(failure(&context(), &err)),
+                Err(err) => return Err(failure(&context(), &err).on(table)),
             };
             let mut members = Values::new();
             for (i, column) in table.columns.iter().enumerate() {
-                let cell = row.get_ref(i).map_err(|err| failure(&context(), &err))?;
+                let cell = row
+                    .get_ref(i)
+                    .map_err(|err| failure(&context(), &err).on(table))?;
                 let value = member(cell, column).map_err(|err| {
                     Error::Definition(format!("{}.{}: {err}", table.name, column.name))
                 })?;
@@ -1262,7 +1264,9 @@ impl Client for SqliteClient<'_> {
             }
             let mut extras = Vec::with_capacity(extra);
             for i in table.columns.len()..table.columns.len() + extra {
-                let cell = row.get_ref(i).map_err(|err| failure(&context(), &err))?;
+                let cell = row
+                    .get_ref(i)
+                    .map_err(|err| failure(&context(), &err).on(table))?;
                 extras.push(member(cell, &Column::default()).map_err(Error::Definition)?);
             }
             out.push((members, extras));
@@ -1281,20 +1285,22 @@ impl Client for SqliteClient<'_> {
         let mut prepared = self
             .connection
             .prepare_cached(&sql)
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let mut rows = prepared
             .query(params_from_iter(args))
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let mut out = Vec::new();
         loop {
             let row = match rows.next() {
                 Ok(Some(row)) => row,
                 Ok(None) => break,
-                Err(err) => return Err(failure(&context(), &err)),
+                Err(err) => return Err(failure(&context(), &err).on(table)),
             };
             let mut cells = Vec::with_capacity(columns.len());
             for (i, column) in columns.iter().enumerate() {
-                let cell = row.get_ref(i).map_err(|err| failure(&context(), &err))?;
+                let cell = row
+                    .get_ref(i)
+                    .map_err(|err| failure(&context(), &err).on(table))?;
                 cells.push(member(cell, column).map_err(|err| {
                     Error::Definition(format!("{}.{}: {err}", table.name, column.name))
                 })?);
@@ -1311,7 +1317,7 @@ impl Client for SqliteClient<'_> {
             .connection
             .prepare_cached(&sql)
             .and_then(|mut prepared| prepared.execute(params_from_iter(args)))
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         Ok(changed as u64)
     }
 
@@ -1321,17 +1327,17 @@ impl Client for SqliteClient<'_> {
         let mut prepared = self
             .connection
             .prepare_cached(&sql)
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let mut rows = prepared
             .query(params_from_iter(args))
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         match rows.next() {
             Ok(Some(row)) => row
                 .get(0)
                 .map(Some)
-                .map_err(|err| failure(&context(), &err)),
+                .map_err(|err| failure(&context(), &err).on(table)),
             Ok(None) => Ok(None),
-            Err(err) => Err(failure(&context(), &err)),
+            Err(err) => Err(failure(&context(), &err).on(table)),
         }
     }
 
@@ -1577,7 +1583,9 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
                     return Error::Constraint(Constraint {
                         kind,
                         columns: constraint_columns(&message),
-                        constraint: None,
+                        constraint: message
+                            .strip_prefix("CHECK constraint failed: ")
+                            .map(str::to_owned),
                         message,
                     });
                 }

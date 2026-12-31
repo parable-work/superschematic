@@ -1,10 +1,11 @@
 import { covers, type Principal } from './auth.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
+import { CHECK_VIOLATION, FOREIGN_KEY_VIOLATION, INSUFFICIENT_PRIVILEGE, NOT_NULL_VIOLATION, UNIQUE_VIOLATION, databaseError } from './database-error.js';
 import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
-import { calledOrm, type MergeableRepository, type PlainRepository } from './orm.js';
+import { calledOrm, type ColumnLink, type MergeableRepository, type PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
-import { HttpProblem, badRequest, conflict, forbidden, notFound, unauthorized, unprocessableEntity } from './problem.js';
+import { HttpProblem, badRequest, conflict, forbidden, membersRefusal, notFound, refusedCheck, unauthorized, unprocessableEntity } from './problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { revealed } from './secret.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
@@ -244,6 +245,8 @@ interface ColumnShape {
   readonly required?: boolean;
   /** The target type of a to-one relation, whose key the column holds. */
   readonly relation?: string;
+  /** The foreign key of a plain ID (ForeignKey), and of a relation that holds members equal on both rows (within). */
+  readonly link?: ColumnLink;
   /** The column holds a UUID, or with list a list of them. */
   readonly uuid?: boolean;
   /** The column holds a list. */
@@ -309,144 +312,6 @@ export function memberRefusal(member: string, validator: string, message: string
   return membersRefusal([member], validator, message, cause);
 }
 
-/** memberRefusal of each of members, which break the same rule. */
-export function membersRefusal(members: readonly string[], validator: string, message: string, cause: unknown): HttpProblem {
-  return badRequest('Request body does not match the declared input', {
-    cause,
-    details: { location: 'body', reason: 'validation failed' },
-    extensions: { errors: Object.fromEntries(members.map(member => [member, [{ validator, message }]])) },
-  });
-}
-
-/** A Postgres error, as the driver throws one: its SQLSTATE, and the words it has for the row, the columns, the constraint, and the message. */
-interface DatabaseError {
-  readonly code: string;
-  readonly detail?: string;
-  readonly column?: string;
-  readonly constraint?: string;
-  readonly message?: string;
-}
-
-/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, a null a column does not take, a @fenced or @stateMachine check refusal, and an RLS insufficient_privilege refusal. */
-const UNIQUE_VIOLATION = '23505';
-const FOREIGN_KEY_VIOLATION = '23503';
-const NOT_NULL_VIOLATION = '23502';
-const CHECK_VIOLATION = '23514';
-const INSUFFICIENT_PRIVILEGE = '42501';
-
-const SQLSTATE = /^[0-9A-Z]{5}$/u;
-
-/** The SQLite constraint messages mapped onto Postgres's SQLSTATEs so table routes handle both dialects alike. */
-const SQLITE_CONSTRAINTS: readonly { readonly words: string; readonly code: string }[] = [
-  { words: 'UNIQUE constraint failed: ', code: UNIQUE_VIOLATION },
-  { words: 'NOT NULL constraint failed: ', code: NOT_NULL_VIOLATION },
-  { words: 'FOREIGN KEY constraint failed: ', code: FOREIGN_KEY_VIOLATION },
-  { words: 'FOREIGN KEY constraint failed', code: FOREIGN_KEY_VIOLATION },
-];
-
-const SQLITE_STATE_GUARD_SUFFIX = ' cannot make this move: its state machine does not list it';
-const SQLITE_DIRECTORY_GUARD = /(\S+) is the directory's: only the directory sync writes the row/u;
-
-/** Parses a SQLite or D1 constraint message into a Postgres-shaped DatabaseError, or undefined for any other message. */
-function sqliteDatabaseError(message: string): DatabaseError | undefined {
-  // A @fenced trigger aborts with "<table>.<column> is fenced: ..." (D119);
-  // map it to Postgres check_violation (23514) with <table>_<column>_fence.
-  const fencedAt = message.indexOf(' is fenced:');
-  if (fencedAt > 0) {
-    let target = message.slice(0, fencedAt);
-    const sep = Math.max(target.lastIndexOf(' '), target.lastIndexOf(':'), target.lastIndexOf('\t'), target.lastIndexOf('\n'));
-    if (sep >= 0) target = target.slice(sep + 1);
-    const dot = target.indexOf('.');
-    if (dot > 0 && dot < target.length - 1) {
-      const table = target.slice(0, dot);
-      const column = target.slice(dot + 1);
-      return { code: CHECK_VIOLATION, column, constraint: `${table}_${column}_fence` };
-    }
-  }
-  // A @stateMachine guard aborts with "<table>.<column> cannot make this move: its state machine does not list it" (D118);
-  // map it to Postgres check_violation (23514) with <table>_<column>_transition_guard.
-  const guardAt = message.indexOf(SQLITE_STATE_GUARD_SUFFIX);
-  if (guardAt > 0) {
-    let target = message.slice(0, guardAt);
-    const sep = Math.max(target.lastIndexOf(' '), target.lastIndexOf(':'), target.lastIndexOf('\t'), target.lastIndexOf('\n'));
-    if (sep >= 0) target = target.slice(sep + 1);
-    const dot = target.indexOf('.');
-    if (dot > 0 && dot < target.length - 1) {
-      const table = target.slice(0, dot);
-      const column = target.slice(dot + 1);
-      return {
-        code: CHECK_VIOLATION,
-        column,
-        constraint: `${table}_${column}_transition_guard`,
-        message: `${target}${SQLITE_STATE_GUARD_SUFFIX}`,
-      };
-    }
-  }
-  // The guard of a row the issuer's directory keeps aborts with "<table> is
-  // the directory's: ..." (#1323); map it to <table>_directory_guard.
-  const directory = SQLITE_DIRECTORY_GUARD.exec(message);
-  if (directory) return { code: CHECK_VIOLATION, constraint: `${directory[1]}_directory_guard` };
-  for (const { words, code } of SQLITE_CONSTRAINTS) {
-    const at = message.indexOf(words);
-    if (at < 0) continue;
-    if (!words.endsWith(': ')) return { code };
-    let named = message.slice(at + words.length);
-    const d1 = named.indexOf(': SQLITE_CONSTRAINT');
-    if (d1 >= 0) named = named.slice(0, d1);
-    const paren = named.indexOf(' (');
-    if (paren >= 0) named = named.slice(0, paren);
-    if (named.startsWith('index ')) return { code };
-    const columns: string[] = [];
-    for (const part of named.split(', ')) {
-      const dot = part.lastIndexOf('.');
-      if (dot < 0) {
-        columns.length = 0;
-        break;
-      }
-      columns.push(part.slice(dot + 1).trim());
-    }
-    if (code === UNIQUE_VIOLATION) {
-      return columns.length > 0 ? { code, detail: `Key (${columns.join(', ')})=(...) already exists.` } : { code };
-    }
-    if (code === NOT_NULL_VIOLATION) {
-      return columns.length === 1 ? { code, column: columns[0] } : { code };
-    }
-    if (code === FOREIGN_KEY_VIOLATION) {
-      return columns.length === 1 ? { code, detail: `Key (${columns[0]})=(...) is not present.`, column: columns[0] } : { code };
-    }
-    return { code };
-  }
-  return undefined;
-}
-
-/** The Postgres or SQLite constraint error an error is, or is caused by; undefined for any other. */
-export function databaseError(error: unknown): DatabaseError | undefined {
-  for (let candidate = error, depth = 0; candidate !== null && typeof candidate === 'object' && depth < 4; depth++) {
-    const { code, detail, column, constraint, message } = candidate as {
-      code?: unknown;
-      detail?: unknown;
-      column?: unknown;
-      constraint?: unknown;
-      message?: unknown;
-    };
-    if (typeof code === 'string' && SQLSTATE.test(code)) {
-      return {
-        code,
-        ...(typeof detail === 'string' ? { detail } : {}),
-        ...(typeof column === 'string' ? { column } : {}),
-        ...(typeof constraint === 'string' ? { constraint } : {}),
-        ...(typeof message === 'string' ? { message } : {}),
-      };
-    }
-    if (typeof message === 'string') {
-      const sqlite = sqliteDatabaseError(message);
-      if (sqlite !== undefined) return sqlite;
-    }
-    candidate = (candidate as { cause?: unknown }).cause;
-  }
-  return undefined;
-}
-
 /** A column's name as Postgres reports it: without the quotes a statement names it in. */
 function unquoted(column: string): string {
   return column.startsWith('"') && column.endsWith('"') && column.length > 1 ? column.slice(1, -1).replaceAll('""', '"') : column;
@@ -459,19 +324,31 @@ function unquoted(column: string): string {
  * expression, whose parts are no column.
  */
 function violatedColumns(detail: string | undefined, columns: readonly ColumnShape[], tenantColumn?: string): ColumnShape[] | undefined {
-  const listed = /\(([^()]*)\)=\(/u.exec(detail ?? '')?.[1];
+  const listed = listedColumns(detail);
   if (listed === undefined) return undefined;
   const skipTenant = tenantColumn !== undefined ? unquoted(tenantColumn) : 'tenant_id';
   const hasDeclaredTenant = columns.some(candidate => unquoted(candidate.column) === skipTenant);
   const out: ColumnShape[] = [];
-  for (const part of listed.split(',')) {
-    const name = unquoted(part.trim());
+  for (const name of listed) {
     if (name === skipTenant && !hasDeclaredTenant) continue;
     const column = columns.find(candidate => unquoted(candidate.column) === name);
     if (!column) return undefined;
     out.push(column);
   }
   return out.length > 0 ? out : undefined;
+}
+
+/** The names a constraint's detail lists before the values, unquoted; none for a detail that lists none. */
+function listedColumns(detail: string | undefined): string[] | undefined {
+  return /\(([^()]*)\)=\(/u
+    .exec(detail ?? '')?.[1]
+    ?.split(',')
+    .map(part => unquoted(part.trim()));
+}
+
+/** The type a column names a row of: a to-one relation's target, or that of a plain ID a foreign key holds. */
+function namedBy(column: ColumnShape | undefined): string | undefined {
+  return column?.relation ?? column?.link?.type;
 }
 
 /** A list of names as a sentence holds it: a, b and c. */
@@ -498,12 +375,18 @@ function listed(names: readonly string[]): string {
  * - on a create and an update, a foreign key that names no row (23503):
  *   400 at the body's member that holds it, validator reference, or 404
  *   not_found when the member is a parent's, the row the path names;
+ * - on those, a member that a link of another row holds the value of
+ *   (linked) and that the write changes (23503 of that row's table): 409
+ *   conflict, the row is still referenced;
  * - on a delete, a foreign key that still holds the row (23503 too):
  *   409 conflict, the row is still referenced;
  * - a null a column does not take (23502): 400 at the body's member,
  *   validator required, as updateOne's own check answers it;
  * - a team or a membership the issuer's directory keeps (23514 under its
- *   guard's name): 409 conflict.
+ *   guard's name): 409 conflict;
+ * - a row a @check of the table does not allow (23514): the check's
+ *   sentence, 400 at the members the body's own validator puts it at, or
+ *   409 conflict for an operation that takes no body.
  */
 function refusalOf(
   operation: TableOperation,
@@ -511,7 +394,8 @@ function refusalOf(
   error: unknown,
   fences: readonly FenceShape[] = [],
   tableName?: string,
-  tenantColumn?: string
+  tenantColumn?: string,
+  linked: readonly string[] = []
 ): unknown {
   if (error instanceof HttpProblem) return error;
   const name = error instanceof Error ? error.name : undefined;
@@ -542,6 +426,10 @@ function refusalOf(
   if (name === 'AccessRefusedError') return forbidden(`${operation.type}: the row is not one the caller's grants reach`, { cause: error });
   // A create that gives a row its times, from a caller who may not (#1044).
   if (name === 'ImportForbiddenError') return forbidden(`${operation.type}: its caller may not give a row its times`, { cause: error });
+  // A row that breaks a @check of its table. A delete that keeps the row, by
+  // its deletedAt, has no body to name a member of.
+  const broken = refusedCheck(error);
+  if (broken) return operation.body ? broken : conflict((error as Error).message, { cause: error });
   const failed = databaseError(error);
   if (!failed) return error;
   const body = operation.body ?? [];
@@ -558,8 +446,16 @@ function refusalOf(
       // another table still points at this one.
       if (operation.kind === 'delete') return conflict(`${operation.type} is still referenced`, { cause: error });
       if (operation.kind !== 'create' && operation.kind !== 'update' && operation.kind !== 'upsert' && operation.kind !== 'restore') return error;
-      for (const column of violatedColumns(failed.detail, columns, tenantColumn) ?? []) {
-        const related = column.relation ?? 'row';
+      // The constraint tells a link whose columns do not: one that lists the
+      // members it holds equal on both rows beside its own column, and one
+      // whose column another row's link holds the value of.
+      const names = listedColumns(failed.detail) ?? [];
+      const own = columns.find(column => column.link?.constraint !== undefined && column.link.constraint === failed.constraint && names.includes(unquoted(column.column)));
+      if (own) return namesNone(operation, own, error);
+      const violated = violatedColumns(failed.detail, columns, tenantColumn) ?? [];
+      if (violated.length > 1 || violated.some(column => linked.includes(column.name))) return conflict(`${operation.type} is still referenced`, { cause: error });
+      for (const column of violated) {
+        const related = namedBy(column) ?? 'row';
         if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
         if (body.includes(column.name)) return memberRefusal(column.name, 'reference', `names no ${related}`, error);
       }
@@ -603,6 +499,13 @@ function refusalOf(
   return error;
 }
 
+/** The problem of a write whose column names no row: 404 for a parent of the path, 400 at the member for any other. */
+function namesNone(operation: TableOperation, column: ColumnShape, error: unknown): HttpProblem {
+  const related = namedBy(column) ?? 'row';
+  if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
+  return memberRefusal(column.name, 'reference', `names no ${related}`, error);
+}
+
 /**
  * Runs a table operation's work in one transaction of the repositories,
  * as the route's principal, or as no one without one. A principal whose
@@ -619,6 +522,7 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
   let fences: readonly FenceShape[] = [];
   let tableName: string | undefined;
   let tenantColumn: string | undefined;
+  let linked: readonly string[] | undefined;
   try {
     return await coreOperation(() =>
       (calledOrm(orm, ctx.principal ?? null) as OrmShape)
@@ -629,13 +533,14 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
           columns = columnsOf(repository);
           fences = fencesOf(repository);
           tableName = repository.def?.table;
+          linked = repository.def?.linked;
           tenantColumn = repository.def?.tenantScoped ? (repository.def.tenantColumn ?? 'tenant_id') : undefined;
           await liveParents(operation, columns, tx, request);
           return work(repository, tx);
         })
     );
   } catch (error) {
-    throw refusalOf(operation, columns, error, fences, tableName, tenantColumn);
+    throw refusalOf(operation, columns, error, fences, tableName, tenantColumn, linked);
   }
 }
 
@@ -1325,8 +1230,14 @@ function stripNullBehaviorMembers(value: unknown): unknown {
  * system, including soft-deleted rows) so a missing parent answers 404 and a
  * missing body reference answers 400 at that member, matching Postgres and the
  * Rust runtime.
+ *
+ * A link that holds members equal on both rows (within) is read with them, each
+ * as the write set it or as row, the row that an update changes, keeps it. When
+ * every column of the write names its row, a link of another row holds the
+ * value of a member that the write changed: the 409 of a row still referenced.
  */
-async function probeForeignKeys(operation: TableOperation, columns: readonly ColumnShape[], tx: TxShape, written: Values, error: unknown): Promise<never> {
+async function probeForeignKeys(operation: TableOperation, repository: RepositoryShape, tx: TxShape, written: Values, error: unknown, row?: Row): Promise<never> {
+  const columns = columnsOf(repository);
   const failed = databaseError(error);
   if (failed?.code === FOREIGN_KEY_VIOLATION && failed.detail === undefined) {
     const system = tx.asSystem?.() ?? tx;
@@ -1335,18 +1246,39 @@ async function probeForeignKeys(operation: TableOperation, columns: readonly Col
       const value = written[member];
       if (value === undefined || value === null) continue;
       const column = columns.find(candidate => candidate.name === member);
-      if (!column?.relation) continue;
-      const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === column.relation) as RepositoryShape | undefined;
-      const targetKey = target?.def?.columns?.find(candidate => candidate.key)?.name;
-      if (!target || !targetKey) continue;
-      const found = await target.findOne({ [targetKey]: { eq: value } }, { includeDeleted: true });
-      if (found === null) {
-        if (operation.parents?.includes(member)) throw notFound(`${column.relation} not found`, { cause: error });
-        if (body.includes(member)) throw memberRefusal(member, 'reference', `names no ${column.relation}`, error);
-      }
+      if (!column || namedBy(column) === undefined || column.link?.within) continue;
+      if ((await names(system, column, { [member]: value })) === false) throw namesNone(operation, column, error);
+    }
+    const held = { ...row, ...written };
+    for (const column of columns) {
+      const within = column.link?.within;
+      if (!within || (held[column.name] ?? null) === null) continue;
+      if (![column.name, ...Object.keys(within)].some(member => Object.hasOwn(written, member))) continue;
+      if ((await names(system, column, held)) === false) throw namesNone(operation, column, error);
+    }
+    if (operation.kind !== 'create' && repository.def?.linked?.some(member => Object.hasOwn(written, member))) {
+      throw conflict(`${operation.type} is still referenced`, { cause: error });
     }
   }
   throw error;
+}
+
+/**
+ * Whether a row, deleted or not, is the one column names among the values of
+ * its row, with the members its link holds equal on both. None when it cannot
+ * be told: a table the caller's repositories do not hold, and a member with a
+ * default that the database fills in.
+ */
+async function names(system: TxShape, column: ColumnShape, values: Values): Promise<boolean | undefined> {
+  const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === namedBy(column)) as RepositoryShape | undefined;
+  const member = column.link?.value ?? target?.def?.columns?.find(candidate => candidate.key)?.name;
+  if (!target || member === undefined) return undefined;
+  const filter: Record<string, { eq: unknown }> = { [member]: { eq: values[column.name] } };
+  for (const [mine, theirs] of Object.entries(column.link?.within ?? {})) {
+    if ((values[mine] ?? null) === null) return undefined;
+    filter[theirs] = { eq: values[mine] };
+  }
+  return (await target.findOne(filter, { includeDeleted: true })) !== null;
 }
 
 /**
@@ -1400,7 +1332,7 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
     try {
       created = behaviors ? await repository.createOne(input, { behaviors }) : await repository.createOne(input);
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, input, error);
+      await probeForeignKeys(operation, repository, tx, input, error);
       throw error;
     }
     // The state the body names for the row to start in (D109): the row is
@@ -1496,7 +1428,7 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
           ? await repository.updateOneIfVersion(row[operation.key!], expectedVersion, update)
           : await repository.updateOne(row[operation.key!], update);
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, update, error);
+      await probeForeignKeys(operation, repository, tx, update, error, row);
       throw error;
     }
     const hydrated = await hydrateWrittenRow(repository, operation, columns, updated);
@@ -1583,7 +1515,7 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
     try {
       upserted = await repository.upsertOne(input, [key], update);
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, input, error);
+      await probeForeignKeys(operation, repository, tx, input, error);
       throw error;
     }
     const hydrated = await hydrateWrittenRow(repository, operation, columns, upserted);
@@ -1685,7 +1617,7 @@ export function tableRestore(orm: object, operation: TableOperation, ctx: Reques
     try {
       restored = await repository.restore!(row[operation.key!], patch, expectedVersion !== undefined ? { expectedVersion } : {});
     } catch (error) {
-      await probeForeignKeys(operation, columns, tx, patch, error);
+      await probeForeignKeys(operation, repository, tx, patch, error, row);
       throw error;
     }
     const hydrated = await hydrateWrittenRow(repository, operation, columns, restored);

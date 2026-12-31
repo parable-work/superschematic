@@ -169,10 +169,10 @@ WHERE table_schema = $1 AND table_name = 'board' ORDER BY ordinal_position`, sch
 			text: [4]string{`[[], ["x"]]`, `[[]]`, `[[{"x": 1, "y": 1}], []]`, sqlNull},
 		},
 		{
-			name: "a nil required list is JSON null, as in every JSON column",
+			name: "a nil required list is an empty list, as in every JSON column",
 			in:   board{States: [][]string{{"empty"}}, Walls: [][]boardPoint{}},
-			want: board{States: [][]string{{"empty"}}, Walls: [][]boardPoint{}},
-			text: [4]string{`null`, `[["empty"]]`, `[]`, sqlNull},
+			want: board{Labels: [][]string{}, States: [][]string{{"empty"}}, Walls: [][]boardPoint{}},
+			text: [4]string{`[]`, `[["empty"]]`, `[]`, sqlNull},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

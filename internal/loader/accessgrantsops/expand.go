@@ -169,7 +169,7 @@ func ownerOf(td *ir.TypeDef) (ir.AccessGrantOwner, bool) {
 	name := auditCreatedBy
 	if td.Audience != nil && td.Audience.Owner != "" {
 		name = td.Audience.Owner
-		if fd := fieldNamed(td, strings.TrimSuffix(name, "Id")); fd != nil && fd.Relation != nil && !fd.TypeRef.IsArray {
+		if fd := fieldNamed(td, strings.TrimSuffix(name, "Id")); fd != nil && fd.IsRelation() && !fd.TypeRef.IsArray {
 			return ir.AccessGrantOwner{Type: td.Name, Field: fd.Name, Relation: true}, true
 		}
 	}
@@ -177,7 +177,7 @@ func ownerOf(td *ir.TypeDef) (ir.AccessGrantOwner, bool) {
 	switch {
 	case fd == nil || fd.TypeRef.IsArray:
 		return ir.AccessGrantOwner{}, false
-	case fd.Relation != nil:
+	case fd.IsRelation():
 		return ir.AccessGrantOwner{Type: td.Name, Field: fd.Name, Relation: true}, true
 	case fd.TypeRef.Name == uuidScalar:
 		return ir.AccessGrantOwner{Type: td.Name, Field: fd.Name}, true

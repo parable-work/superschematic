@@ -1,0 +1,74 @@
+{
+  "dialect": "sqlite",
+  "expanded": "f36eb7a573d620ad34e05e492bb4a276618cd7fcab3fbed2b5c4e3cd0a050484",
+  "from": "cbf77075a93055053b700d9a1dc861587b700b241887055160a3e5c2d75dcb7f",
+  "hash": "047e89a234720c6eaebca5198425a557c34af7ca8906395687adbbdbd0e7962f",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot change the @check no_more_than_sent, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"returned\" INTEGER NOT NULL CHECK (\"returned\" \u003e= -9007199254740991 AND \"returned\" \u003c= 9007199254740991),\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  CONSTRAINT \"ck_order_line_no_more_than_sent\" CHECK ((\"returned\" \u003c= \"quantity\" OR (\"returned\" \u003e= 0 AND \"returned\" \u003c= 8)))\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"returned\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"returned\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of order_line gets a CHECK in the database: validating ck_order_line_no_more_than_sent fails when a row of order_line holds values its @check refuses, returned among them.",
+          "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot change the @check no_more_than_sent, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 2,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"returned\" INTEGER NOT NULL CHECK (\"returned\" \u003e= -9007199254740991 AND \"returned\" \u003c= 9007199254740991),\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE,\n  CONSTRAINT \"ck_order_line_no_more_than_sent\" CHECK (\"returned\" \u003e= 0 AND \"returned\" \u003c= 8)\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"returned\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"returned\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "58b7c364bee18f2583fff223deb50b0cba8e5050d5093517104c69f4402dffa1",
+  "toModel": null,
+  "version": 1
+}

@@ -120,6 +120,20 @@ export abstract class ErasureWork {}
     `@tenantGlobal()`, as `Receipt` is above: a tenant-scoped row always names
     its tenant. An `@accessLog` of such a database is `@tenantGlobal()` too, and
     then the erasure does not reach it.
+
+  An erasure takes along every row whose `Relation` names an erased one, whatever
+  its `onDelete` says. A plain ID that a foreign key holds
+  ([`ForeignKey`](/superschematic/guides/database-tables/#a-plain-id-that-the-database-holds))
+  does what its `onDelete` says, so a person's erasure takes along what they made
+  only where the schema says so:
+  - `CASCADE`: the row is erased.
+  - `SET NULL`, `SET DEFAULT`: the row stays, and the database empties its ID.
+  - `NO ACTION`, `RESTRICT`: the delete would be refused, so `check` asks for the
+    table in `retentionExempt`, which empties the ID and keeps the row. The ID is
+    `Nullable` then.
+
+  `check` refuses one whose `value` only the fields of its `within` make unique,
+  since the purge follows a link by one column.
 - **`@erasure("requests" | "manifests" | "servingLeases" | "work")`** marks the
   four control tables of the pipeline. Leave each class empty; the loader fills
   all columns and indexes:
@@ -307,9 +321,9 @@ For Postgres, `sqlgen` and `sqlmigrate` emit:
   erased. The `verifying` stage finds a mention written meanwhile.
 
 For SQLite, `sqlgen` and `sqlmigrate` emit equivalent `BEFORE INSERT / UPDATE`
-triggers using `RAISE(ABORT, 'root_fenced')` on the root and the tables that name
-it directly, though no runtime has an erasure
-store that sets a fence there ([Run the routes](#run-the-routes)).
+triggers using `RAISE(ABORT, 'root_fenced')` on the root and the tables that hold
+its key, though no runtime has an erasure store that sets a fence there
+([Run the routes](#run-the-routes)).
 
 Across Go (`apperror`), TypeScript (`toErasureProblem`) and Rust (`ApiError`),
 `SSE01` / `root_fenced` maps uniformly to HTTP `403` with RFC 9457 problem code

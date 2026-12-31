@@ -87,6 +87,15 @@ CREATE INDEX {{ quote $history.RetentionIndexName }} ON {{ $history.QuotedName }
 COMMENT ON TABLE {{ $history.QuotedName }} IS 'Version history for {{ $history.SourceTableName }}';
 {{- end }}
 {{- end }}
+{{- range $table := .Tables }}
+{{- range $idx := $table.Indexes }}
+{{- if $idx.Referred }}
+
+-- A foreign key refers to this unique index
+{{ $idx.Statement $table.QuotedName }}
+{{- end }}
+{{- end }}
+{{- end }}
 
 -- Add foreign key constraints
 {{- range $table := .Tables }}
@@ -97,7 +106,8 @@ ALTER TABLE {{ $table.QuotedName }}
   ADD CONSTRAINT {{ quote $fk.ConstraintName }}
   FOREIGN KEY ({{ join $fk.AllQuotedColumns ", " }})
   REFERENCES {{ $fk.QuotedRefTable }}({{ join $fk.AllQuotedRefColumns ", " }})
-  ON DELETE {{ $fk.OnDeleteClause }};
+  ON DELETE {{ $fk.OnDeleteClause }}{{ if $fk.Deferrable }}
+  DEFERRABLE INITIALLY IMMEDIATE{{ end }};
 {{- end }}
 {{- end }}
 {{- end }}
@@ -134,8 +144,10 @@ ALTER TABLE {{ $jt.QuotedName }}
 {{- range $table := .Tables }}
 {{- if $table.Indexes }}
 {{- range $idx := $table.Indexes }}
+{{- if not $idx.Referred }}
 
-CREATE {{ if $idx.Unique }}UNIQUE {{ end }}INDEX {{ quote $idx.Name }} ON {{ $table.QuotedName }} USING {{ $idx.Type }} ({{ $idx.Elements }}){{ if $idx.NullsNotDistinct }} NULLS NOT DISTINCT{{ end }}{{ if $idx.With }} WITH ({{ $idx.With }}){{ end }}{{ if $idx.Where }} WHERE {{ $idx.Where }}{{ end }};
+{{ $idx.Statement $table.QuotedName }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if $table.SearchFields }}

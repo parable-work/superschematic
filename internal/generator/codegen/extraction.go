@@ -160,11 +160,13 @@ func ExtractTypes(schema *ir.Schema, scalars []ScalarInfo, config ExtractionConf
 			Versioned:          typeDef.Versioned,
 			VersionedConfig:    typeDef.VersionedConfig,
 			Optimistic:         typeDef.Optimistic,
+			Checks:             typeDef.Checks,
 		}
 
 		for _, field := range typeDef.Fields {
 			typeInfo.Fields = append(typeInfo.Fields, ExtractFieldInfo(field, scalarMap, schema, config))
 		}
+		typeInfo.CheckReads = checkReads(typeDef, typeInfo.Fields, schema)
 
 		types = append(types, typeInfo)
 	}
@@ -306,7 +308,7 @@ func ExtractFieldInfo(field *ir.FieldDef, scalarMap ScalarMap, schema *ir.Schema
 		}
 	}
 
-	if field.Relation != nil || field.HasMany || field.ManyToMany {
+	if field.IsRelation() || field.HasMany || field.ManyToMany {
 		fieldInfo.IsRelation = true
 	}
 
@@ -588,6 +590,14 @@ func buildValidations(scalar *ScalarInfo, field *ir.FieldDef, required bool) []V
 				Validator: "max",
 				Message:   fmt.Sprintf("must be at most %g", *field.ValidateMax),
 				Value:     *field.ValidateMax,
+			})
+		}
+
+		if field.HasIn() {
+			rules = append(rules, ValidationRule{
+				Validator: "in",
+				Message:   field.InMessage(),
+				Value:     field.ValidateIn,
 			})
 		}
 	}

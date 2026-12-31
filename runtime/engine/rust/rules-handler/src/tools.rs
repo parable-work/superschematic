@@ -140,6 +140,9 @@ fn fields_schema(model: &Model, create: bool) -> Value {
     }
     for field in model.fields.iter().filter(|field| !field.kept) {
         let mut schema = json_type(&field.kind);
+        if field.allowed.is_some() {
+            schema["enum"] = json!(field.members());
+        }
         if field.list {
             schema = json!({"type": "array", "items": schema});
         }
@@ -972,6 +975,26 @@ mod tests {
                 "idempotentHint": true,
             })
         );
+    }
+
+    #[test]
+    fn a_tool_lists_the_members_that_a_field_may_hold() {
+        let document = json!({
+            "name": "Notice",
+            "kind": "General",
+            "enums": {"Channel": {"name": "Channel", "values": [
+                {"name": "Email", "serializedAs": "email"}, {"name": "Push", "serializedAs": "push"}]}},
+            "types": {"Notice": {"name": "Notice", "fields": [
+                {"name": "any", "typeRef": {"name": "Channel"}},
+                {"name": "part", "typeRef": {"name": "Channel"}, "validateIn": ["push"]}]}}
+        });
+        let model = crate::document::read(&document, &Declarations::ported()).expect("reads");
+        let listed = fields_schema(&model, true)["properties"].clone();
+        assert_eq!(
+            listed["any"],
+            json!({"type": "string", "enum": ["email", "push"]})
+        );
+        assert_eq!(listed["part"], json!({"type": "string", "enum": ["push"]}));
     }
 
     #[test]

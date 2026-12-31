@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -146,6 +147,89 @@ func TestEnvironmentFactsHostWorkerdBundles(t *testing.T) {
 			}
 			if got := slices.Sorted(maps.Keys(facts.bundles)); !slices.Equal(got, want) {
 				t.Errorf("bundles = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// offTargetEnvironment is an environment on the workerd target whose
+// notes-api runs in the bundle and calls desk-api and door-api, which with
+// every other deployable run elsewhere: on managed hosts, or on the guest
+// provider testcloud. Each of those reads a variable and a secret named for
+// it.
+func offTargetEnvironment(isolateMode string) *ir.ResolvedEnvironment {
+	reads := func(d *ir.ResolvedDeployable) *ir.ResolvedDeployable {
+		field := ir.EnvName(d.Name)
+		d.Language = APILanguageTypeScript
+		d.Bindings = append(d.Bindings,
+			&ir.Binding{Field: field + "_NAME", Source: ir.BindingLiteral, Value: "its name"},
+			&ir.Binding{Field: field + "_KEY", Source: ir.BindingSecret, Secret: field + ".KEY"})
+		return d
+	}
+	call := func(to string) (*ir.Edge, *ir.Binding) {
+		e := &ir.Edge{ID: "http:notes-api->" + to, Kind: ir.EdgeHTTP, From: "notes-api", To: to, Service: ir.ServiceRef{Name: to, Kind: ir.SchemaKindAPI}}
+		return e, &ir.Binding{Field: ir.EnvName(to) + "_SERVICE", Source: ir.BindingDerived, Edge: e.ID}
+	}
+	toDesk, desk := call("desk-api")
+	toDoor, door := call("door-api")
+	return &ir.ResolvedEnvironment{
+		Stack: "notes-stack", Environment: "Mixed", Target: "workerd",
+		Values: map[string]any{"isolateMode": isolateMode},
+		Guests: []*ir.GuestProvider{{Provider: "testcloud", Deployables: []string{"desk-api", "desk-prune", "desk-web"}}},
+		Edges:  []*ir.Edge{toDesk, toDoor},
+		Deployables: []*ir.ResolvedDeployable{
+			reads(&ir.ResolvedDeployable{Name: "desk-api", Kind: ir.DeployableServer, Artifact: ir.ArtifactImage}),
+			reads(&ir.ResolvedDeployable{Name: "desk-prune", Kind: ir.DeployableJob, Artifact: ir.ArtifactImage, Job: &ir.ResolvedJob{Schedule: "0 * * * *"}}),
+			{Name: "desk-web", Kind: ir.DeployableSite, Site: &ir.ResolvedSite{Dir: "desk-web"}},
+			reads(&ir.ResolvedDeployable{Name: "door-api", Kind: ir.DeployableServer, Artifact: ir.ArtifactHost}),
+			reads(&ir.ResolvedDeployable{Name: "door-notify", Kind: ir.DeployableWorker, Artifact: ir.ArtifactHost, Worker: &ir.ResolvedWorker{Instances: 1}}),
+			reads(&ir.ResolvedDeployable{Name: "notes-api", Kind: ir.DeployableServer, Artifact: ir.ArtifactBundle, Exposed: true, Bindings: []*ir.Binding{desk, door}}),
+		},
+	}
+}
+
+// TestWorkerdBundleHoldsWhatRunsInIt: a workerd environment's bundle, of
+// either isolateMode, imports, binds and calls nothing of what the
+// environment places on a managed host or a guest provider, whose values its
+// process does not have. An environment that places everything elsewhere has
+// no bundle.
+func TestWorkerdBundleHoldsWhatRunsInIt(t *testing.T) {
+	r := run{Options: Options{Naming: naming.Default(), OutputRoot: "/dist"}}
+	for isolateMode, holds := range map[string]map[string]string{
+		"composed": {
+			"entrypoint.ts":  "import server_0 from '../../../server/notes-stack/notes-api/fetch.ts';",
+			"wrangler.jsonc": `"NOTES_API_NAME": "its name"`,
+		},
+		"multi-isolate": {
+			"isolates/notes-api.ts": `export { default } from "../../../../server/notes-stack/notes-api/fetch.ts";`,
+			"workerd.capnp":         `(name = "NOTES_API_NAME", text = "its name")`,
+		},
+	} {
+		t.Run(isolateMode, func(t *testing.T) {
+			env := offTargetEnvironment(isolateMode)
+			bundles, err := r.planWorkerd("notes-stack", []*ir.ResolvedEnvironment{env}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(bundles) != 1 {
+				t.Fatalf("planned %d bundles, want 1", len(bundles))
+			}
+			for file, want := range holds {
+				if !strings.Contains(string(bundles[0].Files[file]), want) {
+					t.Errorf("%s has no %s:\n%s", file, want, bundles[0].Files[file])
+				}
+			}
+			for file, data := range bundles[0].Files {
+				for _, elsewhere := range []string{"desk", "door"} {
+					if strings.Contains(strings.ToLower(file+string(data)), elsewhere) {
+						t.Errorf("%s holds something of %s, which runs elsewhere:\n%s", file, elsewhere, data)
+					}
+				}
+			}
+
+			env.Deployables = slices.DeleteFunc(env.Deployables, func(d *ir.ResolvedDeployable) bool { return d.Name == "notes-api" })
+			if bundles, err = r.planWorkerd("notes-stack", []*ir.ResolvedEnvironment{env}, nil); err != nil || len(bundles) != 0 {
+				t.Errorf("an environment with nothing on the target: %d bundles, %v, want none", len(bundles), err)
 			}
 		})
 	}

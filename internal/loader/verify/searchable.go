@@ -73,7 +73,7 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 				// The document's plain text (#1348).
 			case fd.IsRichText():
 				fail("title names %s, a RichText field: a title is one line, and a document has no first one; name a text field, and the document in body", name)
-			case fd.Relation != nil || !ir.TextValue(schema, fd.TypeRef):
+			case fd.IsRelation() || !ir.TextValue(schema, fd.TypeRef):
 				fail("%s names %s, which holds %s; a title or a body is a text field", role, name, typeLabel(fd.TypeRef))
 			}
 		}

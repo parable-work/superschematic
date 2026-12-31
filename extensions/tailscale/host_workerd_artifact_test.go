@@ -77,8 +77,8 @@ const doorKey = "door-key-line-1\ndoor-key-line-2 'q' \"d\" $HOME %y \\z"
 // tailscale.host with runtime: "workerd" starts and answers whatever its
 // config requires: a literal, a parameter, a peer's address, a Secret<T>,
 // and what an http edge derives for its caller and its callee. It does in
-// an environment of any target, the workerd target's among them, whose
-// composed bundle a host does not run.
+// an environment of any target, the workerd target's among them, which has
+// no composed bundle when its servers are all on hosts.
 //
 // The test builds testdata/services with the generator and deploys both
 // servers with DeployHost, each to a host that is a directory of this
@@ -105,9 +105,8 @@ func TestTailscaleHostWorkerdArtifactServes(t *testing.T) {
 
 	for _, env := range envs {
 		t.Run(env.Environment, func(t *testing.T) {
-			_, err := os.Stat(filepath.Join(outputRoot, "workerd", "door-stack", env.Environment, "bundle.ts"))
-			if composed := err == nil; composed != (env.Target == "workerd") {
-				t.Fatalf("a composed bundle of target %s: %v", env.Target, err)
+			if _, err := os.Stat(filepath.Join(outputRoot, "workerd", "door-stack", env.Environment)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a composed bundle of an environment of target %s that runs nothing in one: %v", env.Target, err)
 			}
 			values, secrets := doorValues(t, env)
 			lock, door := newLocalHost(t, workerd), newLocalHost(t, workerd)
@@ -338,7 +337,7 @@ func TestTailscaleHostWorkerdArtifactNeedsTheServersBundle(t *testing.T) {
 }
 
 // workerdTargetExtension registers a target named workerd, the one the stack's
-// build writes a composed bundle for.
+// build writes a composed bundle for when something runs in it.
 type workerdTargetExtension struct{}
 
 func (workerdTargetExtension) Name() string { return "test-workerd-target" }

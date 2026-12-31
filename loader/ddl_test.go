@@ -37,7 +37,7 @@ func TestLoadDDLFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	category := schema.Types["Category"]
-	if len(category.Indexes) != 2 || category.Indexes[0].Expression != "lower(label)" || !category.Indexes[0].Unique || category.Indexes[1].Where != "active" {
+	if len(category.Indexes) != 2 || category.Indexes[0].KeyLabel() != `[{ fields: ["label"], expression: "lower(label)" }]` || !category.Indexes[0].Unique || category.Indexes[1].Where != "active" {
 		t.Errorf("Category's indexes = %+v", category.Indexes)
 	}
 	line := schema.Types["LineItem"]

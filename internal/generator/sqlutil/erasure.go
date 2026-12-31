@@ -236,7 +236,7 @@ func erasureHopColumn(db *ir.Schema, td *ir.TypeDef, hop ir.ErasureHop) (string,
 		if i < 0 {
 			return "", false
 		}
-		field = td.Indexes[i].Keys[0]
+		field = td.Indexes[i].Keys[0].Field
 	}
 	f := FieldNamed(td, field)
 	if f == nil {

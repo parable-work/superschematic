@@ -61,6 +61,22 @@ var ErrMergeSelfReference = errors.New("the row that stays sits under the row me
 // outside any operation, and AsSystem's, writes every row.
 var ErrMergeOutOfReach = errors.New("a row the merge would write is one the caller may not write")
 {{- end }}
+{{- if .MergesPart }}
+
+// ErrMergeParted is returned by MergeInto, before it writes, when a link holds
+// fields equal on both of its rows (within) and the merge would part them: a
+// row names the row merged away, and the row that stays has another value
+// there. The error says which link.
+var ErrMergeParted = errors.New("the merge would part fields that a link holds equal on both rows")
+
+// mergePart reads whether a merge would part the fields a link holds equal on
+// both rows: parted finds a row it would, taking the key of the row merged
+// away as $1 and the key of the row that stays as $2, and why says what.
+type mergePart struct {
+	parted string
+	why    string
+}
+{{- end }}
 
 // mergeStatement is one statement of a merge: its SQL, which takes the key
 // of the row merged away as $1 and the key of the row that stays as $2,
@@ -184,6 +200,11 @@ type mergeStep struct {
 	// the merged rows' own (sqlutil.MergeStep.Reach).
 	reachType string
 	reachRows string
+	{{- if .MergesReachInto }}
+	// reachInto reports that reachRows takes the key of the row that stays
+	// as $2: the step removes deleted rows that reference it.
+	reachInto bool
+	{{- end }}
 	{{- end }}
 	{{- if .HasMergeSearchWakes }}
 	searchQueue string
@@ -191,6 +212,18 @@ type mergeStep struct {
 }
 {{- range .Repositories }}
 {{- if .Merge }}
+{{- if .Merge.Parts }}
+
+// {{ lowerFirst .TypeName }}MergeParts are the links that a merge of {{ .TypeName }} could part.
+var {{ lowerFirst .TypeName }}MergeParts = []mergePart{
+{{- range .Merge.Parts }}
+	{
+		parted: {{ goRawString .Parted }},
+		why:    {{ printf "%q" .Why }},
+	},
+{{- end }}
+}
+{{- end }}
 
 // {{ lowerFirst .TypeName }}MergeSteps are the relations of the schema that reference {{ .TypeName }}.
 var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
@@ -233,6 +266,9 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 		{{- if and $.HeldByAccess .Reach }}
 		reachType: {{ printf "%q" .Reach.Type }},
 		reachRows: {{ goRawString .Reach.Rows }},
+		{{- if .Reach.Into }}
+		reachInto: true,
+		{{- end }}
 		{{- end }}
 		{{- if $sq := $.SearchQueueOf .Source }}
 		searchQueue: {{ printf "%q" $sq }},
@@ -242,6 +278,11 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 }
 
 {{ docComment "" (printf "MergeInto folds the %s row from into the row into (D147), in one transaction, the repository's own when it runs in one. It locks both rows, and for each relation of the schema that references %s it deletes the rows that reference from and that a unique index of their table would refuse once they referenced into, stamping one deleted where its table deletes softly and the index holds live rows alone, then repoints every other row that references from to into, deleted rows among them; the rows of a @manyToMany's join table and a @hasMany's back-reference are relations too. Then it deletes from as DeleteOne does%s%s. It returns how many rows of each table it repointed and deleted. It returns ErrMergeSelf, wrapped, when from and into are one row,%s ErrNotFound, wrapped, when either is no%s row, and ErrMergeSelfReference, wrapped, when into sits under from, at any depth, through a relation of %s to itself.%s A refused merge writes nothing. A relation of another schema's table, or of a table outside the schema, is not repointed: its foreign key decides what the delete of from does to it." .TypeName .TypeName (or (and .HasSoftDelete ", softly") "") (or (and .HasBehaviors ", through the behaviors' core") "") (or (and .Merge.RequiresUser " ErrNoUserInContext when the context names no user, since the merge stamps a row deleted,") "") (or (and .HasSoftDelete " live") "") .TypeName (or (and $.HeldByAccess " Under WithPrincipal (D156, D180) it keeps to the caller: either row the caller may not write is ErrNotFound, and a row of another table it would repoint or delete that the caller may not write is ErrMergeOutOfReach, wrapped, naming the table, each before it writes.") "")) }}
+{{- if .Merge.Parts }}
+// It returns ErrMergeParted, wrapped, before it writes, when a row that names
+// from holds a value that a link keeps equal on both rows and that into does
+// not have.
+{{- end }}
 func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyType }}) (*MergeResult, error) {
 	if from == into {
 		return nil, fmt.Errorf("merge {{ .TypeName }} %v: %w", from, ErrMergeSelf)
@@ -336,7 +377,14 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 				continue
 			}
 			args := []any{fromKey}
+			{{- if $.MergesReachInto }}
+			if step.reachInto {
+				args = append(args, intoKey)
+			}
+			paramNum := len(args)
+			{{- else }}
 			paramNum := 1
+			{{- end }}
 			conditions := accessConditions(ctx, step.reachType, &args, &paramNum, true)
 			if len(conditions) == 0 {
 				continue
@@ -349,6 +397,31 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 			if beyond {
 				return nil, fmt.Errorf("merge {{ .TypeName }} %v: %s holds a row that references it, which the caller may not write: %w", from, step.reachType, ErrMergeOutOfReach)
 			}
+		}
+		{{- end }}
+		{{- if .Merge.Parts }}
+		// The fields a link holds equal on both rows stay equal: read with
+		// both rows locked, before a statement writes.
+		for _, part := range {{ lowerFirst .TypeName }}MergeParts {
+			found, err := tx.Query(ctx, part.parted, fromKey, intoKey)
+			if err != nil {
+				return nil, fmt.Errorf("merge {{ .TypeName }}: read what it would part: %w", err)
+			}
+			parted := found.Next()
+			found.Close()
+			if err := found.Err(); err != nil {
+				return nil, fmt.Errorf("merge {{ .TypeName }}: read what it would part: %w", err)
+			}
+			if parted {
+				return nil, fmt.Errorf("merge {{ .TypeName }} %v into %v: %s: %w", from, into, part.why, ErrMergeParted)
+			}
+		}
+		{{- end }}
+		{{- if .Merge.Defer }}
+		// Both sides of a pair move, one statement after another: the
+		// constraints wait for the last one.
+		if _, err := tx.Exec(ctx, {{ goRawString .Merge.Defer }}); err != nil {
+			return nil, fmt.Errorf("merge {{ .TypeName }}: have the constraints wait: %w", err)
 		}
 		{{- end }}
 		result = &MergeResult{Repointed: map[string]int{}, Deleted: map[string]int{}}
@@ -412,6 +485,11 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 		{{- if .Merge.HistoryActor }}
 		if err := clearHistoryActor(ctx, tx); err != nil {
 			return nil, err
+		}
+		{{- end }}
+		{{- if .Merge.Settle }}
+		if _, err := tx.Exec(ctx, {{ goRawString .Merge.Settle }}); err != nil {
+			return nil, fmt.Errorf("merge {{ .TypeName }}: hold the constraints again: %w", err)
 		}
 		{{- end }}
 		if err := (&{{ .Name }}{tx: tx, txDB: r.database()}).DeleteOne(ctx, from); err != nil {

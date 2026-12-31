@@ -1,0 +1,82 @@
+{
+  "dialect": "postgres",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "351abb3d33702bfb0d235dc67e5baa5326de6b1604f6aed95284e1ce9a2d7a5a",
+  "renames": [
+    "order_line=item"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/item",
+          "reason": "Table order_line is renamed to item: servers built from the previous version still use the old name.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME TO item"
+      ],
+      "subject": "table/item",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_quantity TO ck_item_quantity"
+      ],
+      "subject": "table/item/constraint/ck_item_quantity",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT fk_order_line_moved_from TO fk_item_moved_from"
+      ],
+      "subject": "table/item/constraint/fk_item_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT fk_order_line_order_id TO fk_item_order_id"
+      ],
+      "subject": "table/item/constraint/fk_item_order_id",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT order_line_pkey TO item_pkey"
+      ],
+      "subject": "table/item/constraint/item_pkey",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item ALTER COLUMN sku DROP NOT NULL"
+      ],
+      "subject": "table/item/column/sku",
+      "transactional": true
+    }
+  ],
+  "to": "c8f57526faf43fd4d751d79894ace988b0b022d53cdd86c594ce8717626d7d98",
+  "toModel": null,
+  "version": 1
+}

@@ -1,0 +1,36 @@
+{
+  "dialect": "sqlite",
+  "from": "caad679ae9a19ab577a8f9109f21faa7a2969746928e98a435829c0687413e45",
+  "hash": "c94a8ff8f41808e828351e124385dcb854abb1c933df110aee21e7b3d96b416b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line/index/idx_order_line_sku",
+          "reason": "Building the index holds the database's write lock for time that grows with order_line.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/index/idx_order_line_sku",
+          "reason": "OrderLine.sku becomes unique among live rows alone: an upsert by it fails in servers built from the previous version, whose ON CONFLICT names the whole index.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        }
+      ],
+      "index": 1,
+      "op": "replaceIndex",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX \"idx_order_line_sku\"",
+        "CREATE UNIQUE INDEX \"idx_order_line_sku\" ON \"order_line\" (\"sku\") WHERE deleted_at IS NULL"
+      ],
+      "subject": "table/order_line/index/idx_order_line_sku",
+      "transactional": true
+    }
+  ],
+  "to": "55ae4a227c554ec22a55586672ae76c9c9af6c0288fdf6cc65b9fb0f1dbe5b5a",
+  "toModel": null,
+  "version": 1
+}

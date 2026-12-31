@@ -38,7 +38,7 @@ func TestMigratePlanFromDatabaseFlagErrors(t *testing.T) {
 		{[]string{"--from-database", "app.db", "--from-ref", "main", "--from", "a"}, "--from, --from-ref and --from-database all name the previous version; give one"},
 		{[]string{"--drop", "view:order_totals"}, "--drop names an object of the file --from-database reads; give --from-database with it"},
 		{[]string{"--dialect", "sqlite", "--from", "model.json", "--drop", "view:order_totals"}, "--drop names an object of the file --from-database reads"},
-		{[]string{"--dialect", "sqlite", "--from-database", "app.db", "--drop", "table:order"}, `--drop: drop "table:order": want <kind>:<name>, the kind one of trigger, view, index and virtual-table (trigger:audit_order)`},
+		{[]string{"--dialect", "sqlite", "--from-database", "app.db", "--drop", "table:order"}, `--drop: drop "table:order": want <kind>:<name>, the kind one of trigger, view and virtual-table (trigger:audit_order)`},
 		{[]string{"--dialect", "sqlite", "--from-database", "app.db", "--drop", "order_totals"}, `--drop: drop "order_totals": want <kind>:<name>`},
 		{[]string{"--print-model", "--dialect", "sqlite", "--from-database", "app.db", "--format", "json", "--out", "p.json"}, "--print-model prints the file's model and plans nothing; drop --out, --format"},
 		{[]string{"--print-model", "--drop", "view:order_totals"}, "--print-model prints the new version's model and plans nothing; drop --drop"},

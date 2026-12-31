@@ -102,7 +102,7 @@ func TestSeedRowsAllowsToOneRelations(t *testing.T) {
 			{Name: "fallback", TypeRef: ir.TypeRef{Name: "Region"}, Required: false, Relation: &ir.RelationDef{Type: "Region"}},
 			{Name: "code", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
 		},
-		Indexes: []ir.IndexDef{{Keys: []string{"region", "code"}, Unique: true, Name: "region_code"}},
+		Indexes: []ir.IndexDef{{Keys: ir.IndexKeys("region", "code"), Unique: true, Name: "region_code"}},
 		SeedRows: &ir.SeedRows{Rows: []map[string]any{
 			{"region": "eu", "fallback": nil, "code": "fr"},
 			{"region": "us", "code": "ca"},

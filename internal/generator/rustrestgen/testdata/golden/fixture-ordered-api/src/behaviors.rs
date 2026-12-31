@@ -163,7 +163,8 @@ pub const RULES_LAYOUT: &str = r#"{
       "key": {
         "field": "id",
         "column": "id",
-        "type": "Identity.UUID"
+        "type": "Identity.UUID",
+        "uuidVersion": 7
       },
       "version": "_version",
       "own": [
@@ -286,7 +287,8 @@ pub const RULES_LAYOUT: &str = r#"{
       "key": {
         "field": "id",
         "column": "id",
-        "type": "Identity.UUID"
+        "type": "Identity.UUID",
+        "uuidVersion": 7
       },
       "version": "_version",
       "own": [

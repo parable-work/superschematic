@@ -195,6 +195,8 @@ type TablesInfo struct {
 	UsesStates          bool
 	UsesMembers         bool
 	UsesStateTransition bool
+	// Linked: a table of Rows is Linked.
+	Linked bool
 	// UsesLiveParents: an operation sits under a parent whose table keeps
 	// deleted rows, whose live row it reads first (tableLiveParent, #1046).
 	UsesLiveParents bool
@@ -240,6 +242,10 @@ type TableRows struct {
 	Type    string
 	Columns []TableColumn
 	Fences  []TableFence
+	// Linked is a table with a field that a link of another row holds the
+	// value of (sqlutil.LinkedFields): a write that changes it is refused while
+	// such a row names this one, by that row's foreign key.
+	Linked bool
 }
 
 // TableFence is one @fenced counter of TableRows (D119): the constraint its
@@ -254,6 +260,10 @@ type TableColumn struct {
 	Column  string
 	Member  string
 	Related string
+	// Keys are the names of the constraint of the column's foreign key: as
+	// SQLite's ORM writes it, and as Postgres cuts a long one. None for a
+	// column without one.
+	Keys []string
 }
 
 // TableView is the function that fills a view from a row of its table.
@@ -2157,8 +2167,17 @@ func (b *tableBuilder) tableRows(owner string, view *tableView) (string, error) 
 		if c.Internal || c.Audit != "" || c.Def == nil {
 			continue
 		}
-		rows.Columns = append(rows.Columns, TableColumn{Column: c.Name, Member: member(c), Related: c.Relation})
+		column := TableColumn{Column: c.Name, Member: member(c), Related: c.Names()}
+		if c.Link != nil {
+			whole := "fk_" + view.model.Name + "_" + c.Name
+			column.Keys = slices.Compact([]string{sqlutil.ServerConstraintName(whole), whole})
+		}
+		rows.Columns = append(rows.Columns, column)
 	}
+	for _, table := range b.tables {
+		rows.Linked = rows.Linked || len(sqlutil.LinkedFields([]sqlutil.TableModel{*table}, view.model.Type)) > 0
+	}
+	b.info.Linked = b.info.Linked || rows.Linked
 	for _, fence := range view.model.Fences {
 		rows.Fences = append(rows.Fences, TableFence{Constraint: fence.Constraint, Field: fence.Field})
 	}

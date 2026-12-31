@@ -14,6 +14,7 @@
 package versiongraph
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -50,7 +51,7 @@ var ReleasedFields = []string{"entityKey", "commit", "sequence"}
 
 // releasedIndex is unique per root and entity: the slot a release writes.
 func releasedIndex(rootField string) ir.IndexDef {
-	return ir.IndexDef{Keys: []string{rootField, "entityKey"}, Unique: true, Name: "root_entity"}
+	return ir.IndexDef{Keys: ir.IndexKeys(rootField, "entityKey"), Unique: true, Name: "root_entity"}
 }
 
 // The indexes the expansion adds: a ref's name is unique per root, a
@@ -60,26 +61,26 @@ func releasedIndex(rootField string) ir.IndexDef {
 // (entityKey, ref). Each call returns fresh key slices, so no schema shares
 // them.
 func refIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"root", "name"}, Unique: true, Name: "root_name"}
+	return ir.IndexDef{Keys: ir.IndexKeys("root", "name"), Unique: true, Name: "root_name"}
 }
 
 func commitIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"root", "sequence"}, Unique: true, Name: "root_sequence"}
+	return ir.IndexDef{Keys: ir.IndexKeys("root", "sequence"), Unique: true, Name: "root_sequence"}
 }
 
 func patchIndexes() []ir.IndexDef {
 	return []ir.IndexDef{
-		{Keys: []string{"commit", "entityKind", "entityKey"}, Unique: true, Name: "entity"},
-		{Keys: []string{"entityId", "entityVersion"}, Name: "entity_version"},
+		{Keys: ir.IndexKeys("commit", "entityKind", "entityKey"), Unique: true, Name: "entity"},
+		{Keys: ir.IndexKeys("entityId", "entityVersion"), Name: "entity_version"},
 	}
 }
 
 func releaseIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"root"}, Unique: true, Name: "root"}
+	return ir.IndexDef{Keys: ir.IndexKeys("root"), Unique: true, Name: "root"}
 }
 
 func memberIndex() ir.IndexDef {
-	return ir.IndexDef{Keys: []string{"entityKey", "ref"}, Unique: true, Name: "entity_ref", Origin: ir.OriginVersionGraph}
+	return ir.IndexDef{Keys: ir.IndexKeys("entityKey", "ref"), Unique: true, Name: "entity_ref", Origin: ir.OriginVersionGraph}
 }
 
 // GeneratedIndex is an index the expansion adds: the type whose table
@@ -215,7 +216,7 @@ func (g *graph) rootField(member *ir.TypeDef) string {
 }
 
 func (g *graph) relatesToRoot(fd *ir.FieldDef) bool {
-	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField {
+	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.IsForeignKey() {
 		return false
 	}
 	if fd.Relation != nil && fd.Relation.Type != "" {
@@ -243,7 +244,7 @@ func ReleasedContent(fd *ir.FieldDef, root string) bool {
 		return false
 	}
 	if !fd.TypeRef.IsArray && !fd.TypeRef.IsMap && !fd.JsonField {
-		if fd.Relation != nil && fd.Relation.Type != "" {
+		if fd.IsRelation() && fd.Relation.Type != "" {
 			return fd.Relation.Type != root
 		}
 		return fd.TypeRef.Name != root
@@ -292,16 +293,19 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 	sequence := scalarField("sequence", int64Scalar, true)
 	sequence.Comment = "That commit's sequence: the published version whose release last wrote the row."
 	fields = append(fields, commit, sequence)
+	for _, fd := range fields {
+		keepPairs(fd, func(name string) bool { return name == rootField || content[name] })
+	}
 
 	indexes := []ir.IndexDef{releasedIndex(rootField)}
 	for _, idx := range member.Indexes {
 		carried := idx.Origin == "" && len(idx.Keys) > 0
-		for _, key := range idx.Keys {
-			carried = carried && content[key]
+		for _, field := range slices.Concat(idx.Reads(), idx.Include) {
+			carried = carried && content[field]
 		}
 		if carried {
 			copied := idx
-			copied.Keys = append([]string(nil), idx.Keys...)
+			copied.Keys = slices.Clone(idx.Keys)
 			indexes = append(indexes, copied)
 		}
 	}
@@ -318,6 +322,25 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 		released.SQLName = sqlutil.ReleasedTableName(member)
 	}
 	g.addType(released)
+}
+
+// keepPairs leaves a link the pairs of fields (within) whose own field a
+// released table has too: it has none that a commit leaves out.
+func keepPairs(fd *ir.FieldDef, has func(name string) bool) {
+	if fd.Relation == nil || fd.Relation.Within == nil {
+		return
+	}
+	link := *fd.Relation
+	link.Within = nil
+	for _, mine := range fd.Relation.Partners() {
+		if has(mine) {
+			if link.Within == nil {
+				link.Within = map[string]string{}
+			}
+			link.Within[mine] = fd.Relation.Within[mine]
+		}
+	}
+	fd.Relation = &link
 }
 
 // addEnums adds <Name>EntityKind, one value per member type, and

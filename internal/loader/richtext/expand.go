@@ -57,7 +57,7 @@ func expandBlock(td *ir.TypeDef) {
 	td.JsonField = true
 	limit := refKeyMaxLength
 	for i, fd := range td.Fields {
-		if fd == nil || fd.Relation == nil {
+		if fd == nil || !fd.IsRelation() {
 			continue
 		}
 		td.Block.Refs = append(td.Block.Refs, ir.RichTextRef{Attr: fd.Name, Table: fd.TypeRef.Name})

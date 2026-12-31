@@ -1,0 +1,29 @@
+{
+  "dialect": "sqlite",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "5d68a7955da5823838150d453372fe0a8cbe22095743a6185914c76047d6de3e",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order/index/idx_order_customer_reference_desc_id_desc",
+          "reason": "Building the index holds the database's write lock for time that grows with order.",
+          "subject": "table/order/index/idx_order_customer_reference_desc_id_desc"
+        }
+      ],
+      "index": 1,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_order_customer_reference_desc_id_desc\" ON \"order\" (\"customer_id\", \"reference\" DESC, \"id\" DESC)"
+      ],
+      "subject": "table/order/index/idx_order_customer_reference_desc_id_desc",
+      "transactional": true
+    }
+  ],
+  "to": "3b321a95aa3454cde79c75838ed13f5dc829a03a8b38d0ab3543a8a165acb538",
+  "toModel": null,
+  "version": 1
+}

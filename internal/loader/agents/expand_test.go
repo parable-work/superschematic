@@ -362,7 +362,7 @@ func TestAgentsOptionalMemoryTableLoads(t *testing.T) {
 	}
 	foundUnique := false
 	for _, idx := range td.Indexes {
-		if idx.Name == "agent_scope_slug" && idx.Unique && slices.Equal(idx.Keys, []string{"agentId", "scopeKey", "slug"}) {
+		if idx.Name == "agent_scope_slug" && idx.Unique && idx.OverFields("agentId", "scopeKey", "slug") {
 			foundUnique = true
 		}
 	}

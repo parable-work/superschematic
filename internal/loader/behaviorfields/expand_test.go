@@ -245,7 +245,7 @@ func TestExpandDerivedOwnedIndexes(t *testing.T) {
 	var got []string
 	for _, idx := range ticket.Indexes {
 		if idx.Origin == ir.OriginBehavior {
-			got = append(got, strings.Join(idx.Keys, ","))
+			got = append(got, strings.Join(idx.Reads(), ","))
 		}
 	}
 	if want := "derivedHasStale,derivedHasFailed"; strings.Join(got, ",") != want {

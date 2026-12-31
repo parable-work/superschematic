@@ -139,7 +139,7 @@ func (c *HTTPClient) DoSubscribe(
 			}
 		}
 
-		resp, err := c.sendStream(req)
+		resp, err := c.sendStream(req, c.attemptTimeout(ctx))
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil

@@ -94,6 +94,28 @@ func quotedIdentifier(name string) string {
 // truncates an identifier.
 const PostgresIdentifierLimit = 63
 
+// ServerConstraintName returns the identifier PostgreSQL will create for name.
+// The server truncates anything past 63 bytes, so emitting the truncated form
+// keeps the generated DDL honest about what ends up in the database instead of
+// naming a constraint that never exists under that name, and a refusal names
+// the constraint by it.
+//
+// Unlike an index, a foreign key name is built from a table and a column the
+// author already named, so there is no shorter name to offer them; the failure
+// worth reporting is two constraints on one table collapsing into one, which
+// sqlgen catches.
+func ServerConstraintName(name string) string {
+	if len(name) <= PostgresIdentifierLimit {
+		return name
+	}
+	// Mirror pg_mbcliplen: never cut a multi-byte character in half.
+	end := PostgresIdentifierLimit
+	for end > 0 && !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end]
+}
+
 // nameIdentifier is a table or column name @table and @column take (D85):
 // letters, digits and underscores, not starting with a digit, which every
 // statement quotes where Postgres and SQLite need it (QuoteIdentifier).
@@ -116,9 +138,10 @@ func CheckOverrideName(name string) error {
 
 var indexPurposeName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// IndexName builds the identifier of an index over keys (field names) on
-// tableName. Without a purpose name the identifier is idx_{table}_{columns};
-// with one it is {idx|uq}_{table}_{purpose}.
+// IndexName builds the identifier of an index over keys on tableName. Without
+// a purpose name the identifier is idx_{table}_{columns}, a column followed by
+// desc when its key is in descending order; with one it is
+// {idx|uq}_{table}_{purpose}.
 //
 // PostgreSQL truncates identifiers past 63 bytes, which silently collapses two
 // distinct indexes into one name. Rather than pack or hash a name to fit, an
@@ -126,38 +149,72 @@ var indexPurposeName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 // reads better than any suffix the generator could derive. An index an
 // expansion adds, which no author can name, is shortened instead
 // (GeneratedIndexNameIn, D200).
-func IndexName(tableName string, keys []string, purpose string, unique bool) (string, error) {
-	parts := make([]string, len(keys))
-	for i, key := range keys {
-		parts[i] = ColumnNameOf(key)
-	}
-	return indexName(tableName, keys, parts, purpose, unique)
+func IndexName(tableName string, keys []ir.IndexKey, purpose string, unique bool) (string, error) {
+	return indexName(tableName, keys, indexNameColumns(nil, keys), purpose, unique)
 }
 
 // IndexNameIn is IndexName of an @index of td, whose keys name td's
 // fields: the table is td's (TableName), and a key whose field takes a
 // name from @column (D85) is spelled by it in the default name.
-func IndexNameIn(td *ir.TypeDef, keys []string, purpose string, unique bool) (string, error) {
-	parts := make([]string, len(keys))
-	for i, key := range keys {
-		parts[i] = ColumnNameOf(key)
-		if f := FieldNamed(td, key); f != nil && f.SQLName != "" {
-			parts[i] = f.SQLName
-		}
-	}
-	return indexName(TableName(td), keys, parts, purpose, unique)
+func IndexNameIn(td *ir.TypeDef, keys []ir.IndexKey, purpose string, unique bool) (string, error) {
+	return indexName(TableName(td), keys, indexNameColumns(td, keys), purpose, unique)
 }
 
-func indexName(tableName string, keys, columns []string, purpose string, unique bool) (string, error) {
+// indexNameColumns spells the keys in a default name: a field's column, and
+// for an expression each column it reads that no key before it did, with desc
+// after a key in descending order. td, when there is one, declares the fields.
+func indexNameColumns(td *ir.TypeDef, keys []ir.IndexKey) []string {
+	var parts []string
+	spelled := map[string]bool{}
+	for _, key := range keys {
+		for _, field := range key.Reads() {
+			if spelled[field] {
+				continue
+			}
+			spelled[field] = true
+			column := ColumnNameOf(field)
+			if td != nil {
+				if f := FieldNamed(td, field); f != nil && f.SQLName != "" {
+					column = f.SQLName
+				}
+			}
+			parts = append(parts, column)
+		}
+		if key.Desc {
+			parts = append(parts, "desc")
+		}
+	}
+	return parts
+}
+
+// IndexKeyList names an index's keys in an error: a field by its name, and an
+// expression by its text.
+func IndexKeyList(keys []ir.IndexKey) string {
+	names := make([]string, len(keys))
+	for i, key := range keys {
+		names[i] = key.Field
+		if key.Expression != "" {
+			names[i] = key.Expression
+		}
+		if key.Desc {
+			names[i] = "-" + names[i]
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+func indexName(tableName string, keys []ir.IndexKey, columns []string, purpose string, unique bool) (string, error) {
 	if purpose == "" {
-		parts := make([]string, 0, 2+len(keys))
-		parts = append(parts, "idx", tableName)
-		parts = append(parts, columns...)
-		name := strings.Join(parts, "_")
+		if len(columns) == 0 {
+			return "", fmt.Errorf(
+				"index on %s over %s reads no column, so it has no default name; give it a purpose name: @index([...], { name: 'purpose' })",
+				tableName, IndexKeyList(keys))
+		}
+		name := strings.Join(append([]string{"idx", tableName}, columns...), "_")
 		if len(name) > PostgresIdentifierLimit {
 			return "", fmt.Errorf(
 				"index on %s over %s generates %q (%d bytes), over PostgreSQL's %d-byte limit; give it a purpose name: @index([...], { name: 'purpose' })",
-				tableName, strings.Join(keys, ", "), name, len(name), PostgresIdentifierLimit)
+				tableName, IndexKeyList(keys), name, len(name), PostgresIdentifierLimit)
 		}
 		return name, nil
 	}
@@ -183,21 +240,12 @@ func indexName(tableName string, keys, columns []string, purpose string, unique 
 // author can give it a purpose name, so a default name over PostgreSQL's
 // limit is shortened (ShortIdentifier) instead of refused. Any other
 // problem is IndexNameIn's.
-func GeneratedIndexNameIn(td *ir.TypeDef, keys []string, purpose string, unique bool) (string, error) {
+func GeneratedIndexNameIn(td *ir.TypeDef, keys []ir.IndexKey, purpose string, unique bool) (string, error) {
 	name, err := IndexNameIn(td, keys, purpose, unique)
 	if err == nil || purpose != "" {
 		return name, err
 	}
-	parts := make([]string, 0, 2+len(keys))
-	parts = append(parts, "idx", TableName(td))
-	for _, key := range keys {
-		column := ColumnNameOf(key)
-		if f := FieldNamed(td, key); f != nil && f.SQLName != "" {
-			column = f.SQLName
-		}
-		parts = append(parts, column)
-	}
-	return ShortIdentifier(strings.Join(parts, "_")), nil
+	return ShortIdentifier(strings.Join(append([]string{"idx", TableName(td)}, indexNameColumns(td, keys)...), "_")), nil
 }
 
 // ShortIdentifier fits a generated identifier to PostgreSQL's 63 bytes in a

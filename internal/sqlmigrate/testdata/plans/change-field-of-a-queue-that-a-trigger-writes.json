@@ -1,0 +1,21 @@
+{
+  "dialect": "postgres",
+  "from": "db4a9709288ebf0b38a6bf1871474d975f0aa8cf44941513129e91425901a43d",
+  "hash": "cb473fc56bf9a854904f6c19c5a0782c3d075ecaa50f68ec0b8eb0a4e35809be",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_shipped_queue ALTER COLUMN order_id DROP NOT NULL"
+      ],
+      "subject": "table/order_shipped_queue/column/order_id",
+      "transactional": true
+    }
+  ],
+  "to": "b4b355e5de0c099510f269d304d780a4e701afa3fb553e244881738783644ca1",
+  "toModel": null,
+  "version": 1
+}

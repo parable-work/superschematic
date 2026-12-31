@@ -8,13 +8,17 @@ use std::time::Duration;
 
 {{- if .SQLite }}
 use api::runtime::orm::sqlite::{rusqlite, Database};
+{{- if .Workers }}
 use api::runtime::worker::{self, drain::DrainOptions};
+{{- end }}
 {{- else }}
 use api::runtime::orm::postgres::{deadpool_postgres, tokio_postgres};
 use api::runtime::postgres::Pool;
+{{- if .Workers }}
 use api::runtime::worker::{self, Options};
 {{- end }}
-use api::runtime::{bearer_token, ApiError, Authenticator, Principal, Shutdown};
+{{- end }}
+use api::runtime::{bearer_token, ApiError, Authenticator, Principal{{ if .Workers }}, Shutdown{{ end }}};
 {{- if .Tenants }}
 use api::runtime::tenancy::{TenantError, TenantHostLookup};
 {{- end }}

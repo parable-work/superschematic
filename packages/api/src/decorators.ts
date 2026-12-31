@@ -721,7 +721,11 @@ export function bodyLimit(_cfg: BodyLimitConfig): ClassDecorator & MethodDecorat
   return noopClassOrMethodDecorator;
 }
 
-/** Bounds how long a route's request may take; on a class, each route of the set's. */
+/**
+ * Bounds how long a route's request may take; on a class, each route of the
+ * set's. The generated SDKs wait as long: an attempt of a call may take five
+ * seconds more than this, and 30 seconds at least.
+ */
 export function timeout(_cfg: TimeoutConfig): ClassDecorator & MethodDecorator {
   return noopClassOrMethodDecorator;
 }

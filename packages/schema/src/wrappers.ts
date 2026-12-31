@@ -5,9 +5,11 @@
  * expression a text must match. `precision` and `scale` bound a
  * `Generic.Decimal`'s digits, in all and after the point, and make a DB
  * column `NUMERIC(p,s)`; `dimensions` is an `Embedding.Vector`'s length,
- * and makes a DB column `vector(n)`.
+ * and makes a DB column `vector(n)`. `in` names the members of an enum that
+ * the value may hold: `Validate<Kind, { in: [Kind.Album, Kind.Photo] }>`.
+ * The generated types stay the whole enum.
  */
-export type ValidateConfig = {
+export type ValidateConfig<T = unknown> = {
   readonly min?: number;
   readonly max?: number;
   /** Largest multipart upload in bytes; only on a file-upload scalar field. */
@@ -24,7 +26,20 @@ export type ValidateConfig = {
   readonly scale?: number;
   /** The length of every `Embedding.Vector` value; only on an `Embedding.Vector` field. */
   readonly dimensions?: number;
+  /** The members of the value's enum that it may hold; only on one value of an enum. */
+  readonly in?: EnumPart<T>;
 };
+
+/** Members of the enum `T`, as a list, and never for a type that is no enum. */
+type EnumPart<T> = [Bare<T>] extends [string]
+  ? string extends Bare<T>
+    ? never
+    : [Bare<T>] extends [{ readonly __brand: string }]
+      ? never
+      : readonly Bare<T>[]
+  : unknown extends T
+    ? readonly unknown[]
+    : never;
 
 /**
  * The phantom base of every wrapper below: it carries the wrapped type and
@@ -34,6 +49,9 @@ export type ValidateConfig = {
  * type, as `@superschematic/stack` types an environment's `env`.
  */
 export type Wrapped<T> = { readonly __wrapped: T };
+
+/** A field's type without null, undefined and the wrappers around it. */
+export type Bare<F> = NonNullable<F> extends Wrapped<infer T> ? Bare<T> : NonNullable<F>;
 
 /**
  * The decoders fill in `V` when a payload leaves the field out. On a required date, time or timestamp field of a
@@ -45,7 +63,7 @@ export type PlatformDefault<T> = T & Wrapped<T> & { readonly __platformDefault: 
 /** The field may be absent or null; `name?: T` means the same. */
 export type Nullable<T> = T | null;
 /** `T` with the rules of `C` (ValidateConfig), which every generated decoder checks. */
-export type Validate<T, C extends ValidateConfig> = T & Wrapped<T> & { readonly __validate: C };
+export type Validate<T, C extends ValidateConfig<T>> = T & Wrapped<T> & { readonly __validate: C };
 /** A value kept out of logs: mask helpers clear it, and an `@envVars` loader marks it secret. */
 export type Secret<T> = T & Wrapped<T> & { readonly __secret: true };
 /**

@@ -68,7 +68,7 @@ export interface SDKConfig {
   /** Encryption configuration (used for encrypted endpoints) */
   encryption?: EncryptionConfig;
 
-  /** Optional request timeout in milliseconds (default: 30000) */
+  /** Optional request timeout in milliseconds (default: 30000{{if .HasOperationTimeouts}}, and five seconds more than the operation's @timeout when that is longer{{end}}) */
   timeout?: number;
 
   /** Enable debug logging */
@@ -269,6 +269,14 @@ export interface HttpRequestOptions {
    * for it, and the client checks the answer against it.
    */
   streamContentType?: string;
+{{- if .HasOperationTimeouts}}
+  /**
+   * How long the operation may take, in milliseconds, which a generated
+   * method says when its @timeout is longer than the default of 30 seconds.
+   * SDKConfig.timeout replaces it.
+   */
+  operationTimeout?: number;
+{{- end}}
 }
 
 /**

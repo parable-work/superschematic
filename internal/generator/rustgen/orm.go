@@ -399,6 +399,10 @@ type ormTable struct {
 	TenantColumn  string         `json:"tenantColumn,omitempty"`
 	StateMachines []string       `json:"stateMachines,omitempty"`
 	Fences        []ormFence     `json:"fences,omitempty"`
+	Checks        []ormRowCheck  `json:"checks,omitempty"`
+	// Linked are the members that a link of another row holds the value of
+	// (sqlutil.LinkedMembers).
+	Linked []string `json:"linked,omitempty"`
 	// TableOrder is the order a person sets the rows of a table that
 	// composes Ordered in (#1316, sqlutil.TableModel.TableOrder), in the
 	// definition's dialect: the terms a find_page that names no sort
@@ -484,10 +488,21 @@ type ormSeat struct {
 // dialect, each statement that takes the acting user saying how its column
 // holds one.
 type ormMerge struct {
-	Lock         string         `json:"lock"`
-	HistoryActor bool           `json:"historyActor,omitempty"`
-	RequiresUser bool           `json:"requiresUser,omitempty"`
-	Steps        []ormMergeStep `json:"steps"`
+	Lock         string `json:"lock"`
+	HistoryActor bool   `json:"historyActor,omitempty"`
+	RequiresUser bool   `json:"requiresUser,omitempty"`
+	// Parts, Defer and Settle are the plan's, the runtime's orm::MergePart
+	// among them.
+	Parts  []ormMergePart `json:"parts,omitempty"`
+	Defer  string         `json:"defer,omitempty"`
+	Settle string         `json:"settle,omitempty"`
+	Steps  []ormMergeStep `json:"steps"`
+}
+
+// ormMergePart is sqlutil.MergePart as the runtime reads it.
+type ormMergePart struct {
+	Parted string `json:"parted"`
+	Why    string `json:"why"`
 }
 
 type ormMergeStep struct {
@@ -520,6 +535,8 @@ type ormMergeDocuments struct {
 type ormMergeReach struct {
 	Type string `json:"type"`
 	Rows string `json:"rows"`
+	// Into reports that Rows takes the key of the row that stays too.
+	Into bool `json:"into,omitempty"`
 }
 
 // ormMergeStatement is a merge's statement, its actor "uuid" for a
@@ -550,11 +567,14 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel, layout *be
 		}
 		return out
 	}
-	out := &ormMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser, Steps: []ormMergeStep{}}
+	out := &ormMerge{Lock: plan.Lock, HistoryActor: plan.HistoryActor, RequiresUser: plan.RequiresUser, Defer: plan.Defer, Settle: plan.Settle, Steps: []ormMergeStep{}}
+	for _, part := range plan.Parts {
+		out.Parts = append(out.Parts, ormMergePart{Parted: part.Parted, Why: part.Why})
+	}
 	for _, step := range plan.Steps {
 		s := ormMergeStep{Source: step.Source, Field: step.Field, SelfReference: step.SelfReference, Repoint: statement(step.Source, step.Repoint)}
 		if step.Reach != nil {
-			s.Reach = &ormMergeReach{Type: step.Reach.Type, Rows: step.Reach.Rows}
+			s.Reach = &ormMergeReach{Type: step.Reach.Type, Rows: step.Reach.Rows, Into: step.Reach.Into}
 		}
 		if documents := step.Documents; documents != nil {
 			s.Documents = &ormMergeDocuments{Type: documents.Type, Member: documents.Use, Operation: documents.Operation, Table: documents.Table, Rows: documents.Rows}
@@ -674,6 +694,16 @@ type ormFence struct {
 	Constraint string   `json:"constraint,omitempty"`
 }
 
+// ormRowCheck is a @check of a table's type, the runtime's orm::RowCheck:
+// sqlutil's CheckModel, with which a route answers the database's refusal
+// of a row the check does not allow.
+type ormRowCheck struct {
+	Constraint string   `json:"constraint"`
+	Name       string   `json:"name"`
+	Message    string   `json:"message"`
+	Under      []string `json:"under"`
+}
+
 type ormBehaviors struct {
 	Owned    []string `json:"owned"`
 	NoUpsert bool     `json:"noUpsert,omitempty"`
@@ -714,6 +744,7 @@ type ormColumn struct {
 	Field               string          `json:"field"`
 	Qualified           string          `json:"qualified"`
 	JSON                bool            `json:"json,omitempty"`
+	JSONKind            string          `json:"jsonKind,omitempty"`
 	RichText            json.RawMessage `json:"richText,omitempty"`
 	List                bool            `json:"list,omitempty"`
 	UUID                bool            `json:"uuid,omitempty"`
@@ -726,6 +757,7 @@ type ormColumn struct {
 	Binary              bool            `json:"binary,omitempty"`
 	Key                 bool            `json:"key,omitempty"`
 	Auto                bool            `json:"auto,omitempty"`
+	UUIDVersion         int             `json:"uuidVersion,omitempty"`
 	Required            bool            `json:"required,omitempty"`
 	Internal            bool            `json:"internal,omitempty"`
 	Encrypted           bool            `json:"encrypted,omitempty"`
@@ -734,9 +766,13 @@ type ormColumn struct {
 	BlindIndexQualified string          `json:"blindIndexQualified,omitempty"`
 	Audit               string          `json:"audit,omitempty"`
 	Relation            string          `json:"relation,omitempty"`
-	Default             json.RawMessage `json:"default,omitempty"`
-	Filter              []string        `json:"filter,omitempty"`
-	Sortable            bool            `json:"sortable,omitempty"`
+	// Link is the foreign key of a plain ID, and of a relation that holds
+	// fields equal on both rows, the runtime's orm::ColumnLink; nil for any
+	// other.
+	Link     *sqlutil.LinkMembers `json:"link,omitempty"`
+	Default  json.RawMessage      `json:"default,omitempty"`
+	Filter   []string             `json:"filter,omitempty"`
+	Sortable bool                 `json:"sortable,omitempty"`
 }
 
 type ormUniqueKey struct {
@@ -745,6 +781,9 @@ type ormUniqueKey struct {
 	Rows       string `json:"rows,omitempty"`
 	Held       string `json:"held,omitempty"`
 	Expression bool   `json:"expression,omitempty"`
+	// Batch is what an upsert_many asks of a key of several parts, the
+	// runtime's orm::UniqueKeyBatch; nil for any other.
+	Batch *sqlutil.UniqueKeyBatch `json:"batch,omitempty"`
 }
 
 type ormReference struct {
@@ -1006,6 +1045,10 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				Constraint: fence.Constraint,
 			})
 		}
+		for _, check := range t.Checks {
+			table.Checks = append(table.Checks, ormRowCheck(check))
+		}
+		table.Linked = sqlutil.LinkedMembers(tables, t)
 		var behaviors *ormBehaviors
 		// The owned fields a behavior narrows to an enum (a Workflow's
 		// state, a Reconcile's observed state, a Pool member's
@@ -1109,6 +1152,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			if err != nil {
 				return nil, fmt.Errorf("rustgen: table %s: %w", t.Type, err)
 			}
+			column.Link = sqlutil.LinkMembersOf(tables, t, &c)
 			if c.Def != nil && c.Def.Owned() && !c.IsArray() {
 				if stateEnum := stateFields[c.Field]; stateEnum != "" {
 					member.Type = stateEnum
@@ -1230,7 +1274,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		info.Parties = info.Parties || onPostgres.Party != nil || onPostgres.Conversations != ""
 		info.Agents = info.Agents || onPostgres.Agents != ""
 		for _, k := range t.UniqueKeys {
-			onPostgres.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression}
+			onPostgres.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression, Batch: k.Batch()}
 		}
 		postgres.Tables = append(postgres.Tables, onPostgres)
 		if opts.SQLite {
@@ -1275,7 +1319,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				}
 				for _, k := range t.UniqueKeys {
 					k = k.SQLite()
-					onSQLite.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression}
+					onSQLite.UniqueKeys[k.Name] = ormUniqueKey{Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression, Batch: k.Batch()}
 				}
 				// The calendar and search read the same tables on SQLite
 				// (#615), the search's words in the FTS5 table beside the
@@ -1605,18 +1649,18 @@ func writtenDefault(c sqlutil.ColumnModel, policy sqlutil.DDLPolicy) (json.RawMe
 	if c.Def == nil || c.Default == nil || c.DefaultsToNow() {
 		return nil, false
 	}
-	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON); !core {
+	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON, c.JSONKind); !core {
 		return nil, false
 	}
-	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON); carried {
+	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON, c.JSONKind); carried {
 		return nil, false
 	}
 	if sqlutil.IsTextType(c.Type) {
 		text, err := json.Marshal(*c.Default)
 		return text, err == nil
 	}
-	// A boolean or a number, which ColumnDefault takes only as JSON writes
-	// it.
+	// A boolean, a number, a list or a map, which ColumnDefault takes only as
+	// JSON writes it.
 	literal := json.RawMessage(*c.Default)
 	return literal, json.Valid(literal)
 }
@@ -1656,6 +1700,7 @@ func rustORMColumn(c sqlutil.ColumnModel, info *TypeInfo, uuidType string, keyTy
 		// column carries the default, which an insert that leaves the
 		// member unset takes, as the Go ORM's does.
 		Auto:                c.AutoGenerated || c.DefaultsToNow() || c.Default != nil,
+		UUIDVersion:         c.UUIDVersion,
 		Required:            c.Required,
 		Internal:            c.Internal,
 		Encrypted:           c.Encrypted,
@@ -1684,6 +1729,9 @@ func rustORMColumn(c sqlutil.ColumnModel, info *TypeInfo, uuidType string, keyTy
 	// A list of a JSON scalar is a list each element of which is JSON.
 	if !column.Encrypted && cl.AnyJSON && c.IsArray() && !cl.JSON {
 		column.JSON = true
+	}
+	if column.JSON {
+		column.JSONKind = string(c.JSONKind)
 	}
 	// An unset enum's default is written by the insert, as the Go ORM
 	// writes it; any other default is the column's own.

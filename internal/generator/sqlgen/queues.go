@@ -93,7 +93,7 @@ func convertQueueToTable(typeDef *ir.TypeDef, schema *ir.Schema, deps map[string
 		{ir.QueueColumnClaimExpiresAt, ir.QueueStateClaimed},
 		{ir.QueueColumnUpdatedAt, ir.QueueStateDone},
 	} {
-		indexName, err := sqlutil.IndexName(name, []string{idx.column}, "", false)
+		indexName, err := sqlutil.IndexName(name, ir.IndexKeys(idx.column), "", false)
 		if err != nil {
 			return Table{}, err
 		}
@@ -123,7 +123,7 @@ func convertQueueToTable(typeDef *ir.TypeDef, schema *ir.Schema, deps map[string
 			for j, column := range idx.Columns {
 				columns[j] = sqlutil.Unquote(column)
 			}
-			if idx.Name, err = sqlutil.IndexName(name, columns, typeDef.Indexes[i].Name, idx.Unique); err != nil {
+			if idx.Name, err = sqlutil.IndexName(name, ir.IndexKeys(columns...), typeDef.Indexes[i].Name, idx.Unique); err != nil {
 				return Table{}, fmt.Errorf("queue %s: %w", typeDef.Name, err)
 			}
 			if tenantScoped && idx.Unique && (len(idx.Columns) == 0 || sqlutil.Unquote(idx.Columns[0]) != ir.TenantIDColumn) {
@@ -246,8 +246,8 @@ func splitQueueIndexes(td *ir.TypeDef) (*ir.TypeDef, []ir.IndexDef) {
 // keysQueueColumn reports whether a key of idx, an index the loader added, is
 // a column the queue keeps and no field of its message.
 func keysQueueColumn(td *ir.TypeDef, idx ir.IndexDef) bool {
-	return idx.Origin != "" && slices.ContainsFunc(idx.Keys, func(key string) bool {
-		return sqlutil.FieldNamed(td, key) == nil && slices.Contains(ir.QueueColumns(), sqlutil.ColumnNameOf(key))
+	return idx.Origin != "" && slices.ContainsFunc(idx.Keys, func(key ir.IndexKey) bool {
+		return sqlutil.FieldNamed(td, key.Field) == nil && slices.Contains(ir.QueueColumns(), sqlutil.ColumnNameOf(key.Field))
 	})
 }
 
@@ -257,11 +257,11 @@ func keysQueueColumn(td *ir.TypeDef, idx ir.IndexDef) bool {
 func queueLogIndex(table string, td *ir.TypeDef, idx ir.IndexDef) (Index, error) {
 	out := Index{Name: sqlutil.ShortIdentifier("idx_" + table + "_" + idx.Name), Type: "BTREE"}
 	for _, key := range idx.Keys {
-		column := sqlutil.ColumnNameOf(key)
-		if fd := sqlutil.FieldNamed(td, key); fd != nil {
+		column := sqlutil.ColumnNameOf(key.Field)
+		if fd := sqlutil.FieldNamed(td, key.Field); fd != nil {
 			column = sqlutil.ColumnName(fd)
 		} else if !slices.Contains(ir.QueueColumns(), column) {
-			return Index{}, fmt.Errorf("index key %q names no field of the message and no column the queue keeps", key)
+			return Index{}, fmt.Errorf("index key %q names no field of the message and no column the queue keeps", key.Field)
 		}
 		out.Columns = append(out.Columns, sqlutil.QuoteIdentifier(column))
 	}

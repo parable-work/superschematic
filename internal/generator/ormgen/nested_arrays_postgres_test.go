@@ -463,9 +463,9 @@ func TestBoardArraysOfArraysOnPostgres(t *testing.T) {
 		{"labels", ` + "`" + `[["a", null]]` + "`" + `, "[]", "labels[0][1]: null element"},
 		{"states", ` + "`" + `[[], ["filled", null]]` + "`" + `, "[]", "states[1][1]: null element"},
 		{"walls", ` + "`" + `[[{"x": 1, "y": 2}, null]]` + "`" + `, "[]", "walls[0][1]: null element"},
-		{"scores", ` + "`" + `[[1.5, null]]` + "`" + `, "null", "scores[0][1]: null element"},
-		{"tags", ` + "`" + `["a", null]` + "`" + `, "null", "tags[1]: null element"},
-		{"corners", ` + "`" + `[null, {"x": 1, "y": 2}]` + "`" + `, "null", "corners[0]: null element"},
+		{"scores", ` + "`" + `[[1.5, null]]` + "`" + `, "[]", "scores[0][1]: null element"},
+		{"tags", ` + "`" + `["a", null]` + "`" + `, "[]", "tags[1]: null element"},
+		{"corners", ` + "`" + `[null, {"x": 1, "y": 2}]` + "`" + `, "[]", "corners[0]: null element"},
 		{"moves", ` + "`" + `[[{"kind": "clear", "x": 1, "y": 2}, null]]` + "`" + `, "[]", "decode item [0][1]"},
 	} {
 		storeJSON(tc.column, tc.value)

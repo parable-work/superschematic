@@ -380,6 +380,19 @@ export const {{.Const}}: TableDefinition = {
 {{- if .RequiresUser}}
     requiresUser: true,
 {{- end}}
+{{- if .Parts}}
+    parts: [
+{{- range .Parts}}
+      { parted: {{jsonString .Parted}}, why: {{jsonString .Why}} },
+{{- end}}
+    ],
+{{- end}}
+{{- if .Defer}}
+    defer: {{jsonString .Defer}},
+{{- end}}
+{{- if .Settle}}
+    settle: {{jsonString .Settle}},
+{{- end}}
     steps: [
 {{- range .Steps}}
       {
@@ -407,7 +420,7 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
         repoint: { sql: {{jsonString .Repoint.SQL}}{{if .Repoint.Actor}}, actor: {{jsonString .Repoint.Actor}}{{end}} },
 {{- with .Reach}}
-        reach: { type: {{jsonString .Type}}, rows: {{jsonString .Rows}} },
+        reach: { type: {{jsonString .Type}}, rows: {{jsonString .Rows}}{{if .Into}}, into: true{{end}} },
 {{- end}}
       },
 {{- end}}
@@ -418,6 +431,16 @@ export const {{.Const}}: TableDefinition = {
   fences: [
 {{- range .Fences}}
     { field: {{jsonString .Field}}, column: {{jsonString .Column}}{{if .Covers}}, covers: [{{range $i, $c := .Covers}}{{if $i}}, {{end}}{{jsonString $c}}{{end}}]{{end}}, bump: {{jsonString .Bump}}, constraint: {{jsonString .Constraint}} },
+{{- end}}
+  ],
+{{- end}}
+{{- if .Linked}}
+  linked: [{{range $i, $m := .Linked}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}],
+{{- end}}
+{{- if .Checks}}
+  checks: [
+{{- range .Checks}}
+    { constraint: {{jsonString .Constraint}}, name: {{jsonString .Name}}, message: {{jsonString .Message}}, under: [{{range $i, $m := .Under}}{{if $i}}, {{end}}{{jsonString $m}}{{end}}] },
 {{- end}}
   ],
 {{- end}}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // update rewrites the parity vectors from this package's sealing.
@@ -495,6 +496,27 @@ func TestErrorNamesTheCellAlone(t *testing.T) {
 	_, err = ParseKeys("not base64!")
 	if msg := err.Error(); strings.Contains(msg, "not base64!") {
 		t.Errorf("the keys' message holds the key: %q", msg)
+	}
+}
+
+func TestNewRowKeyV7BeginsWithTheTime(t *testing.T) {
+	before := time.Now().UnixMilli()
+	a, b := NewRowKeyV7(), NewRowKeyV7()
+	after := time.Now().UnixMilli()
+	for _, u := range [][16]byte{a, b} {
+		var ms int64
+		for _, digit := range u[:6] {
+			ms = ms<<8 | int64(digit)
+		}
+		if ms < before || ms > after {
+			t.Errorf("%x begins with %d, want a time from %d to %d", u, ms, before, after)
+		}
+		if u[6]>>4 != 7 || u[8]>>6 != 2 {
+			t.Errorf("%x is no version 7 UUID", u)
+		}
+	}
+	if a == b {
+		t.Errorf("two keys are both %x", a)
 	}
 }
 

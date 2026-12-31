@@ -223,7 +223,11 @@ A list and a map take one default each, the empty one:
 that leaves the key out then reads as an empty list or an empty map in
 all four languages, in the type's decoder and in the validating parse. A
 map without the default is read as before: Go leaves it nil, and
-TypeScript, Python and Rust refuse a payload without it.
+TypeScript, Python and Rust refuse a payload without it. A list or a map
+that a DB table holds in a `JSONB` column may declare another one,
+`Default<JsonField<string[]>, '["weigh", "seal"]'>`: it is the column's
+`DEFAULT`, which a row that leaves the column out takes, and no decoder
+fills it in.
 
 A `Generic.JSON` field's `V` is the JSON of its default, and the default
 is the value that text parses to, in all four languages:
@@ -260,6 +264,7 @@ its lines and checks the country code:
 | `uploadMaxBytes` | file-upload scalars |
 | `precision`, `scale` | `Generic.Decimal`, a value or each element of a list: at most `scale` digits after the point, 0 unless set, and at most `precision - scale` before it; a DB column is `NUMERIC(p,s)` |
 | `dimensions` | `Embedding.Vector`, a value or each element of a list: exactly that many numbers; a DB column is pgvector's `vector(n)` |
+| `in` | one value of an enum: the members it may hold |
 
 On a list field a value constraint holds for each element and a list
 constraint for the list. Both go in one config, or the element carries
@@ -285,6 +290,22 @@ The same applies to maps and query parameters:
 - On a nullable string (`Nullable<Validate<string, { maxLength: 256 }>>`),
   an empty string `""` still passes unless you also set `minLength: 1` (or
   a non-empty `pattern`).
+
+An enum's value takes `in` and no other constraint:
+
+```ts
+channel: Validate<Channel, { in: [Channel.Email, Channel.Push] }>;
+```
+
+Every generated validator, server and schema runtime refuses another member
+as `in` (`must be one of: email, push`), and an SDK refuses one in a query
+parameter before it sends it. The OpenAPI document, the tools and the
+generated forms list these members alone, and a DB column's `CHECK` takes no
+other. The generated types stay the whole enum in every language, so a value
+moves between two such fields as it is, and a longer list changes no type. A
+field's default and the states of its `@stateMachine` are among the members.
+`in` takes no list's elements, text or numbers: a fixed set of words is an
+enum, and a set of numbers is a [`@check`](#a-rule-over-several-fields).
 
 The build checks a pattern with Go's `regexp`, and the generated
 validators and SDKs and the schema runtimes match it as Go does.
@@ -368,10 +389,106 @@ view, an embedded struct or an input type) is checked for presence only.
 
 The generated servers check every request against them and answer 400,
 and every generated SDK checks an input before it sends it. On a DB table,
-`min` and `max` on a number column and `minLength` and `maxLength` on a
-text column are the column's `CHECK` constraint too, which a row written
+`min` and `max` on a number column, `minLength` and `maxLength` on a text
+column and `in` on an enum's are the column's `CHECK` constraint too, which a row written
 outside the generated code meets as well; a pattern and the list rules are
 not part of the DDL ([Columns](/superschematic/guides/database-tables/#columns)).
+
+### A rule over several fields
+
+`Validate` holds one field. `@check<T>` on the class holds a whole value to
+a rule that reads more than one of its fields:
+
+```ts
+import { Nullable, check } from "@superschematic/schema";
+import { Relation } from "@superschematic/db";
+
+@check<Grant>({
+  name: "window",
+  when: { startsAt: { isNull: false }, endsAt: { isNull: false } },
+  require: { endsAt: { gt: { field: "startsAt" } } },
+  message: "It has to end after it starts.",
+})
+@check<Grant>({
+  name: "second_person",
+  require: { approver: { ne: { field: "requester" } } },
+  message: "Nobody approves their own access.",
+})
+export abstract class Grant {
+  startsAt: Nullable<Temporal.DateTime>;
+  endsAt: Nullable<Temporal.DateTime>;
+  requester: Relation<Member>;
+  approver: Nullable<Relation<Member>>;
+}
+```
+
+`require` is what must be true, and `message` is what a reader is told when
+it is not. `when` says which values the rule is about; without it, it is
+about each one. Both are conditions over the class's fields. A field maps to
+a value it must equal or to an object of tests, and all of them must hold:
+
+| Test | Holds when the field |
+| --- | --- |
+| `eq`, `ne` | is, or is not, the operand |
+| `gt`, `gte`, `lt`, `lte` | comes after or before it; numbers, times and days have an order, and text has none |
+| `between: [a, b]` | lies from the first to the second, both included |
+| `in`, `notIn` | is one, or none, of a list of values |
+| `isNull` | has no value (`true`), or has one (`false`) |
+
+An operand is a value, or `{ field: "startsAt" }`, another field of the class
+whose type can be compared with this one's. Beside the fields, `allOf` and
+`anyOf` take a list of conditions of which each, or at least one, holds.
+`hasValue` says which of several fields have a value, whatever it is:
+`exactlyOne` of them, or `allOrNone`:
+
+```ts
+require: { hasValue: { exactlyOne: ["connection", "group"] } }
+require: { hasValue: { allOrNone: ["closedAt", "closedBy", "closeReason"] } }
+```
+
+Two values compare by the field's type, not by how they look: a number and a
+decimal by every digit, a time by its millisecond, a day as a day, and a
+text, an enum or an id in its canonical form. An `Encrypted<T>` or
+`Secret<T>` field, a list, a map and a JSON value compare with nothing: a
+check only asks whether they have a value. An empty text and an empty list
+are values, but for an optional field in Go whose type leaves an empty value
+out: there it has none
+([go.optional_zero](/superschematic/reference/naming/#gooptional_zero)).
+
+A field with no value equals nothing and comes neither before nor after
+anything, and it is `ne` a field that has a value. When such a comparison in
+`require` alone would decide about a value, the build stops and names the
+field: say in `when` that the rule is about values that have it, or require
+it with `isNull: false`.
+
+A check that only says from where to where one number goes is refused: write
+`Validate<T, { min, max }>` on the field, which a form, an API document and
+the column read as well. So is one that only names the members one enum
+field may hold: write `Validate<T, { in }>`.
+
+A type with a check has no field named `allOf`, `anyOf` or `hasValue`, since
+a condition would read it as a group.
+
+What comes of a check:
+
+- Every generated validator, in Go, TypeScript, Python and Rust, judges it
+  after the fields' own rules, and only when each field it reads passed
+  them. The error stands under each field `require` tests, with the check's
+  `name` as its validator and the `message`.
+- On a DB table it is a `CHECK` constraint, `ck_<table>_<name>`
+  ([Rows held to a rule](/superschematic/guides/database-tables/#rows-held-to-a-rule)).
+- A class that extends another has its checks. A `@source` view or input has
+  those of its table whose fields it holds. When a payload leaves out a field
+  that such a check reads, the validator does not judge it: the write leaves
+  the field as it is, and the database judges the row.
+- The OpenAPI document gives each sentence in the type's description and the
+  whole check under `x-superschematic-checks`, and a tool's description ends
+  with the sentences of its input.
+
+A check sees one value, as it will be saved. It does not see other rows (a
+unique index does), the value before the write (a
+[state machine](/superschematic/guides/database-tables/#state-machines)
+does), who writes or what time it is.
 
 ## Enums
 

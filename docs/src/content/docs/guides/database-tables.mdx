@@ -32,6 +32,20 @@ quoted: the `Order` class is the `"order"` table.
 - `@key` marks the primary key. `AutoGenerate<Identity.UUID>` makes it a
   `UUID DEFAULT gen_random_uuid()`, so the ORM leaves a zero id out of an
   insert and the row type holds the id as a pointer until then.
+- `AutoGenerate<Identity.UUID, { version: 7 }>` makes ids that begin with the
+  time they were made, to the millisecond, so new rows lie side by side in
+  the primary key's index. The column's default makes them, on every
+  supported Postgres and on SQLite, and so does the generated code where it
+  makes the key before the insert: on a table that composes a behavior or
+  has an `Encrypted<T>` field. Whoever sees such an id can read when the row
+  was made, so an id that opens something by being known stays as it is,
+  and the build refuses the option on a `Secret<T>`. It refuses it in a
+  [version graph](/superschematic/reference/version-graphs/) too, whose
+  engine makes every id itself. The ids promise no order: clocks differ,
+  those of one millisecond are random among themselves, a caller may send
+  one, and older rows have random ones. Sort by `createdAt` and the id.
+  Changing the version of a table with rows changes how new ids are made
+  alone: the ids it has stay.
 - A class that other tables extend, like `Auditable`, is not a table: its
   fields become columns of each table that extends it. `createdAt` and
   `updatedAt` are audit timestamps: a required one defaults to
@@ -69,7 +83,7 @@ The field's type decides its column:
 
 A field is `NOT NULL` unless it is `Nullable<T>`. A required array column
 defaults to the empty array `'{}'`, whatever its element type, and a
-required `JSONB` column has no default.
+required `JSONB` column has no default but the one its field declares.
 
 A `Temporal.LocalDateTime` is a wall date-time: a date and a time of day
 with no zone, the nine o'clock an appointment keeps when the clocks
@@ -101,8 +115,15 @@ held to them:
   leaves such a field unset writes the same value; a Go create writes the
   row's own, which `New<Type>()` starts at the default. An optional
   field's column defaults to `NULL`, which the ORMs write for an unset
-  value; a UUID, a time, a map or a value of a `@jsonField` type keeps its
+  value; a UUID, a time or one value of a `@jsonField` type keeps its
   default in the decoders alone, since `V` is written in the wire form.
+- A list or a map in a `JSONB` column has its default the same way:
+  `Default<Record<string, number>, '{"weight": 20}'>` is `limits JSONB
+  DEFAULT '{"weight":20}'::jsonb NOT NULL`, its keys sorted. The build
+  refuses one of another kind than the column's, or a list of a length that
+  `listMin` and `listMax` leave out. The decoders know the empty list and
+  the empty map alone
+  ([Defaults](/superschematic/guides/modeling-types/#defaults)).
 - A required date, time or timestamp has no default, so an import or a
   script that leaves out a posting date fails `NOT NULL` rather than
   record today. Its column takes the time of the insert only when it is an
@@ -113,7 +134,8 @@ held to them:
   `Default<Temporal.Time, "now">` `CURRENT_TIME`, on Postgres and SQLite.
   A create through either ORM may leave such a field unset (Go: its zero
   value), and the database fills it in; no decoder does.
-- An enum column has a `CHECK` that its members' values hold it to:
+- An enum column has a `CHECK` that holds it to its members' values, or to
+  the ones `Validate`'s `in` names:
   `CONSTRAINT ck_order_status CHECK (status IN ('placed', 'fulfilled',
   'shipped', 'cancelled'))`.
 - `Validate`'s `min` and `max` on a number column, and `minLength` and
@@ -131,8 +153,10 @@ held to them:
   an enum is held to its members (`col <@ ARRAY[...]::text[]`) on
   Postgres.
 
-A check is named `ck_<table>_<column>`, and `NULL` passes it. A map, a
-list of lists and a JSON value get neither a default nor a check. A project whose
+- A `JSONB` column whose type says one kind of JSON holds that kind alone
+  ([JSON columns](#json-columns)).
+
+A check is named `ck_<table>_<column>`, and `NULL` passes it. A project whose
 databases another compiler built can turn the checks and the
 `Default<T, V>` defaults off, and give every required date, time or
 timestamp the time of the insert, in the naming file's
@@ -345,6 +369,89 @@ on Postgres and SQLite; it is how a list the build serves answers `ne`,
 `notIn` and `isNull=true` of a
 [filter through a relation](/superschematic/guides/api-routes/#filters-through-relations).
 
+### A plain ID that the database holds
+
+A field may stay the ID that it is, such as who made a row, and still name a
+row that exists. `ForeignKey<T, Target, { onDelete }>` says so:
+
+```ts
+import { AutoGenerate, ForeignKey, Relation, key } from "@superschematic/db";
+
+export abstract class Message {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  problem: Relation<Problem>;
+  text: string;
+  createdBy: ForeignKey<Identity.UserID, User, { onDelete: "NO ACTION" }>;
+  replyTo: Nullable<ForeignKey<Identity.UUID, Message, { onDelete: "SET NULL" }>>;
+}
+```
+
+The column has the field's own name, and every generated type holds the ID. No
+read includes the row, and a filter compares the ID as it does any other
+value. A `Relation` is for a row that a read includes.
+
+- `T` is the type of the target's key, or one that the scalar library compares
+  with it, as `Identity.UserID` with an `Identity.UUID`.
+- `onDelete` takes the actions of a relation and has no default, since a row
+  that goes with whoever made it is seldom what is meant.
+- `value: "email"` holds another field of the target than its key. The target
+  says that one row alone has the value, by `@unique` or a unique `@index`. One
+  with `deletedAt` needs an index that holds
+  [deleted rows too](#a-unique-index-and-deleted-rows), so that a link to a
+  deleted row stays.
+- A write whose ID names no row is refused. An operation the build serves
+  answers it [400 at the field](/superschematic/guides/api-routes/#refusals).
+- The build makes no index for the column, as it makes none for a relation's.
+
+In JSON and YAML the field has the ID's type, and `relation` names the target:
+
+```yaml
+- name: createdBy
+  typeRef: { name: Identity.UserID }
+  required: true
+  relation: { type: User, onDelete: NO ACTION }
+```
+
+A target is a table of the same schema. An API's field that names an item of
+another service is a
+[`RefersTo`](/superschematic/reference/references-and-search/).
+
+### Fields that both rows hold equal
+
+A reaction belongs to a problem and names a message, and the message has to be
+one of that problem. `within` pairs the fields that hold the same value on both
+rows, on a `Relation` and on a `ForeignKey`:
+
+```ts
+export abstract class Reaction {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  problem: Relation<Problem>;
+  message: Relation<Message, { within: { problem: "problem" } }>;
+  emoji: string;
+}
+```
+
+A pair names a field of this class, then the target's. A relation goes by its
+own name. The foreign key holds each pair beside the reference, so a write that
+would part one is refused from either side: a reaction with a message of
+another problem, which a route answers 400 at `messageId`, and a move of a
+message to another problem while a reaction names it, which it answers 409.
+
+- Both fields of a pair are required, since a database compares no pair with an
+  empty one, and their values compare.
+- The target needs a unique index over the same fields. The build adds it for
+  the target's key, and for a `value` that is unique by itself. It refuses no
+  row there, since that one field is unique already. A `value` that is unique
+  only together with the paired fields needs the target's own index over them.
+- `SET NULL` empties the reference and leaves the pairs, which stay true
+  without the link: a reply is still in its problem. Postgres does it from
+  version 15 on. On SQLite, which has no such action for a part of a key, a
+  trigger empties it. `SET DEFAULT` is refused.
+- On a [`@tenantScoped`](/superschematic/guides/multi-tenancy/) table the build
+  holds the tenant of both rows equal without a word.
+
 ## One-to-many
 
 `HasMany<T>` on the parent is the other side of a `Relation` on the child.
@@ -376,9 +483,20 @@ left out, in Go, TypeScript and Rust, on Postgres and on SQLite.
 ## Indexes
 
 `@index<T>(keys, options?)` on the class adds an index over the listed
-fields, in order. A relation field indexes its foreign key column.
-`{ unique: true }` makes it unique, and `name` names it. A key that names
-no field fails the build. The other options shape the index:
+keys, in order. A key is a field, a field in descending order (`"-"` before
+its name, as in `sortBy`), or [an expression](#an-expression-as-a-key):
+
+```ts
+@index<Article>(["space", "-editedAt", "-id"])
+@index<Article>(["space", { fields: ["title"], expression: "lower(title)" }], { unique: true, name: "space_title" })
+```
+
+A relation field indexes its foreign key column. `{ unique: true }` makes the
+index unique, and `name` names it. Without a name it is
+`idx_<table>_<columns>`, with `_desc` after a column whose key descends:
+`idx_article_space_edited_at_desc_id_desc`. A key that names no field fails
+the build, and so does a field that is a key twice. The other options shape
+the index:
 
 | Option | What it does |
 | --- | --- |
@@ -387,26 +505,164 @@ no field fails the build. The other options shape the index:
 | `m`, `efConstruction` | an `hnsw` index's links per vector (2 to 100, 16 unless set) and candidates per vector while it builds (4 to 1000, at least twice `m`, 64 unless set) |
 | `lists` | an `ivfflat` index's lists (1 to 32768, 100 unless set) |
 | `where` | makes the index partial: a SQL predicate over the table's columns, without `WHERE`. On a unique index of a soft-deletable table it is ANDed with `deleted_at IS NULL` |
-| `expression` | indexes a SQL expression over the table's columns, such as `lower(email)`, in place of the keys' columns; the keys name the fields it reads and give the index its default name |
+| `include` | fields whose values the index keeps [beside its keys](#values-beside-the-keys) |
+| `includeDeleted` | a unique index of a table with `deletedAt` [holds the deleted rows too](#a-unique-index-and-deleted-rows) |
 | `nullsNotDistinct` | on a unique index, nulls collide: two rows whose keys are both null conflict, as Postgres's `NULLS NOT DISTINCT` does. Without it a unique index takes any number of rows with a null key. It needs `unique: true`, and the sqlite dialect refuses it (D125) |
 | `concurrently` | how a migration plan builds the index on a table that holds rows: `true`, the default, builds it concurrently, outside a transaction; `false` builds it inside the step's transaction, which blocks writes while it builds |
 
-`where` and `expression` are SQL, written once for every dialect the
-service lists, and hold one expression each. SQLite takes an expression
-and a predicate, and refuses a method other than BTREE and an operator
-class.
+`where` is SQL, written once for every dialect the service lists, and holds
+one expression. SQLite takes a predicate, a descending key and an expression,
+and refuses a method other than BTREE, an operator class and `include`.
 
 <Snippet file="schemas/services/shop-db/src/orders.schema.ts" symbol="Review" />
 
 <Snippet file="testdata/generated/sql/shop-db/create.sql" from="CREATE INDEX idx_order_customer_placed_at" to="idx_review_search_trgm" />
 
-`one_per_author` is unique only among rows that are not deleted: on a
-table with `deletedAt`, a unique index leaves deleted rows out.
+### The order of a list
 
 A [page](#pages) reads fastest with an index over the columns its filter
 compares for equality, then its sort's column, then the key: the index
 holds the page's rows in its order, from the cursor's on.
-`idx_order_customer_placed_at` serves a shopper's orders by `placedAt`.
+`idx_order_customer_placed_at` serves a shopper's orders by `placedAt`, and
+serves them from the newest too, since a database reads an index backwards.
+
+A key in descending order is for two lists that this does not serve. One
+sorts by a field that may have no value: a generated list ends with those
+rows either way, so the index of a list that descends says so, and holds
+them last (`DESC NULLS LAST` on Postgres, which else begins with them). The
+other sorts by several fields in different directions. A list ends its order
+with the key, in the direction of the last field, so its index does too:
+`["space", "-editedAt", "-id"]`. A method that keeps no order, such as
+`gin`, takes no descending key.
+
+### An expression as a key
+
+`{ fields, expression }` is a key whose value is what a SQL expression makes
+of the row's columns: `lower(title)` finds and holds apart titles without
+regard to case. It stands beside other keys, or alone. `ops` names the
+operator class of this key alone, and `desc: true` puts it in descending
+order.
+
+`fields` lists exactly the fields whose columns the expression reads, and the
+build holds the two to each other. An expression names a column as the
+database does (`space_id`, not `space`), without quotes. It may hold:
+
+- columns, texts in single quotes, numbers, `TRUE` and `FALSE`;
+- calls of functions, `lower(title)`;
+- `CAST(value AS text)`, and no other cast;
+- the operators `||`, `->` and `->>`, and parentheses.
+
+Any other SQL of an index belongs in [`@rawSql`](#raw-sql), which names its
+databases. Postgres takes a function that always gives the same answer
+(`IMMUTABLE`), one of your own among them, and refuses any other when it
+makes the index. For a service that lists `sqlite`, the build takes SQLite's
+own functions of that kind. One difference stays: SQLite's `lower` and
+`upper` change the letters a to z alone.
+
+An expression may read no column. `TRUE` is one value for every row, so this
+index lets a space have one open run at a time:
+
+```ts
+@index<ImportRun>(["space", { fields: [], expression: "TRUE" }], { unique: true, name: "one_open", where: "open" })
+```
+
+An index with such an expression needs a `name`.
+
+An upsert is keyed by the fields the keys read, each once, in their order:
+`upsertOne(input, ["space", "title"], update)`.
+
+### Values beside the keys
+
+`include` keeps the values of more fields in the index (Postgres's
+`INCLUDE`), so that a list of titles is read from the index alone:
+
+```ts
+@index<Article>(["author", "-editedAt"], { include: ["title", "state"] })
+```
+
+They take no part in the index's order or in what is unique. A `btree` or
+`gist` index takes them. A list, a map, JSON, a document, a vector, a
+`Secret<T>` or an `Encrypted<T>` is none of them, and neither is a key.
+
+Postgres refuses a row whose entry in the index has more than 2704 bytes,
+its keys and these values together. The build adds up the longest entry, a
+text's `maxLength` at four bytes a character. It refuses the index when that
+is more, and warns when a text has no `maxLength` or a key is an expression,
+since it then cannot tell.
+
+### A unique index and deleted rows
+
+On a table with `deletedAt`, a unique index leaves deleted rows out, so
+another row may take the value of a deleted one. `one_per_author` above is
+unique among the reviews that are not deleted.
+
+`includeDeleted: true` makes the index hold every row until it is removed for
+good, for a value that is used once: a request's token, an invitation's
+address.
+
+- A create with a value that a deleted row holds conflicts, as with a live
+  one.
+- An upsert that meets a deleted row changes nothing and fails with
+  `NotFoundError` (Go: `ErrNotFound`).
+- A restore never meets another row with the row's value, unless its patch
+  sets another value.
+- A [merge](#merging-rows) that would give two rows one value removes the one
+  that pointed at the row merged away, for good. When only the other one is
+  deleted, it removes that one.
+
+It needs `unique: true` and a table with `deletedAt`, and takes no `where`: a
+deleted row that left the condition would give its value free.
+
+## Rows held to a rule
+
+A [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields)
+on a table's class is a `CHECK` constraint of the table, so the database
+holds a row to it whoever writes it:
+
+```sql
+CONSTRAINT ck_grant_second_person CHECK (approver_id IS DISTINCT FROM requester_id)
+```
+
+The constraint is named `ck_<table>_<name>`, cut to the 63 bytes Postgres
+keeps. The check of a column is named `ck_<table>_<column>` the same way. A
+`@check` whose name is that of another one or of a column, after the cut too,
+fails the build, since a refusal names the constraint alone.
+Its predicate is written so that a null never makes it unknown, which a
+`CHECK` would let pass. A to-one relation is compared by the key it holds. A
+time is compared by its millisecond, as the validators compare it.
+
+An update that changes one of a check's fields is judged by the database,
+which alone knows the others. The server answers its refusal as the validator
+does: 400, with the check's sentence under the fields it requires something
+of. That holds for the generated routes of a
+[table operation](/superschematic/guides/api-routes/#refusals) and for an
+operation the implementation writes, when it returns or throws what the
+repository gave it. A table operation's delete, which on a table with
+`deletedAt` is an update, has no body, so it is 409 with the sentence.
+
+Code that wants to know which check a row broke asks the repository's error:
+Go's `orm.CheckViolation(err)`, TypeScript's `CheckViolationError` and Rust's
+`Error::CheckViolation` name the check, its sentence and its fields.
+
+A migration plan adds the constraint of a new check in its contract phase,
+after the servers that know it are deployed, and names it as a hazard,
+`data-dependent`. On Postgres the step first looks for a row that breaks the
+check, and stops there. Repair those rows first, or let the check count from a
+day on:
+
+```ts
+when: { createdAt: { gte: "2026-12-25T00:00:00Z" } }
+```
+
+While a check changes, the servers of two versions write. Until the contract
+phase the database takes what the check of either version takes. A check that
+is dropped goes in the expand phase, and a change of the `message` alone
+changes no table. The history of a `@versioned` table keeps none of them, since
+an old version of a row may break a newer check.
+
+A database with the sqlite dialect refuses a check that compares decimals,
+because SQLite keeps fifteen digits of one and would answer otherwise than
+the validators. Hold an amount as a whole number of its smallest unit there.
 
 ## Vectors
 
@@ -1136,6 +1392,28 @@ field `TEXT`; a migration plan from a database it built casts the column
 with `USING shipping_address::JSONB`, which fails on text that is not JSON
 (`data-dependent`).
 
+The database holds such a column to the kind of JSON its type says, so a
+list never becomes an object, whoever writes the row:
+
+| The field's type | The column's `CHECK` |
+| --- | --- |
+| `JsonField<T[]>`, a list of a `@jsonField` type, a list of lists | `jsonb_typeof(col) = 'array'`, and a list's `listMin` and `listMax` as its length |
+| a map, `Generic.StringMap`, one value of a `@jsonField` type | `jsonb_typeof(col) = 'object'` |
+| `Generic.JSON`, and a `JsonField<T>` of one text or number | none: it may be anything, or the validators judge it |
+
+SQLite asks `json_type` and `json_array_length`. JSON's `null` is none of
+these kinds, so the check refuses it. An optional field without a value is
+SQL's `NULL`, which passes. A required list or map without one is stored as
+empty by the Go ORM, `[]` for a `nil` list and `{}` for a `nil` map, as the
+API sends it, and the TypeScript and Rust repositories refuse `null` as they
+refuse a missing value. A list whose `listMin` is over zero has no empty
+value to store, so the database refuses a `nil` one. In a `Generic.JSON`
+column JSON's `null` stays a value.
+
+A database that an earlier compiler made gets these checks in its next
+plan's `contract` phase
+([Defaults and checks](/superschematic/reference/migrations/#defaults-and-checks)).
+
 A field of a union is a `JSONB` column too. A field of a variant union,
 whose member a sibling field names (see
 [Modeling types](/superschematic/guides/modeling-types/#a-field-whose-shape-another-field-picks)),
@@ -1794,9 +2072,9 @@ result, err := db.Label.MergeInto(ctx, defect, bug)
 
 The build writes the merge from the schema: every foreign key of the
 schema that references the table, and every unique key of a referencing
-table that holds its column. The foreign keys are each to-one relation of
-a table, the table's own to itself among them; the two columns of a
-`ManyToMany`'s join table, whichever side the table is on; and the column
+table that holds its column. The foreign keys are each to-one relation and
+each `ForeignKey` of a table, the table's own to itself among them; the two
+columns of a `ManyToMany`'s join table, whichever side the table is on; and the column
 a `HasMany` of the table adds to a target that declares no relation back. So a merge reaches the relations the schema has, not
 the ones a caller remembers, and a new relation is merged from the build
 that adds it. In one transaction, the repository's own when it runs in
@@ -1809,16 +2087,19 @@ one, `mergeInto`:
    unique key of their table would refuse once they referenced `into`: a
    document that carries both labels keeps the one that pointed at
    `into`. It checks the primary key, a `@unique` relation and each
-   unique `@index`, one over an `expression` that reads the relation's
+   unique `@index`, one with an expression that reads the relation's
    column too, each with its `where` and its `nullsNotDistinct`. Where the
    referencing table deletes softly and the index holds live rows alone,
    the row is stamped deleted, with `deletedBy`, as its own delete would
-   stamp it. Anywhere else it is removed. A pair of a join table that
-   would repeat is removed.
+   stamp it. Anywhere else it is removed. An index that holds
+   [deleted rows too](#a-unique-index-and-deleted-rows) never costs a live
+   row for a deleted one: the deleted row that references `into` is removed.
+   A pair of a join table that would repeat is removed.
 3. Repoints every other row that references `from` to `into`, deleted
    rows among them, stamping `updatedAt`, and `updatedBy` when a user
-   acts, where the referencing table keeps them. The documents that name
-   `from` name `into` from then on
+   acts, where the referencing table keeps them. A `ForeignKey` by a `value`
+   takes that of `into`. The documents that name `from` name `into` from then
+   on
    ([A merge and the documents that name the row](#a-merge-and-the-documents-that-name-the-row)).
 4. Deletes `from` as `deleteOne` does: softly on a table with
    `deletedAt`, and through the behaviors' core on a table that composes
@@ -1835,8 +2116,16 @@ no live row (`ErrNotFound`, `NotFoundError`), and when `into` sits under
 `from` through a relation of the table to itself, referencing it or a row
 under it at any depth, which the repoint would turn on itself or into a
 cycle (`ErrMergeSelfReference`, code `self_reference`): point `into`
-elsewhere first. The walk up from `into` visits each row once, so a cycle
-the rows already hold ends it. A merge that stamps a row deleted, `from` on a
+elsewhere first. It is refused too when it would leave a row naming one with
+another value in a field that
+[both hold equal](#fields-that-both-rows-hold-equal), or when `into` has no
+value for a `ForeignKey` that holds one of `from` (`ErrMergeParted`, code
+`parted`): two photos of two albums, where a comment's photo is one of its own
+album. A merge of the two albums moves both sides together, and the constraints
+wait for its last step. On SQLite every foreign key of the transaction then
+waits until the commit, so a later statement that breaks one fails there. The
+walk up from `into` visits each row once, so a cycle the rows already hold ends
+it. A merge that stamps a row deleted, `from` on a
 soft-deletable table or a refused row of one, needs an acting user as a
 soft delete does, and fails before it writes without one
 (`ErrNoUserInContext`, `NoUserError`). Under per-record access a merge
@@ -1933,12 +2222,12 @@ So must every row the merge would repoint or delete. A note on `from`
 that someone else keeps private, or a board of theirs that carries
 `from`, is a row the caller would change without being able to see it.
 Before it writes, with both rows locked, the merge reads each relation's
-rows that reference `from` against the conditions of the caller's write
-of their table. At the first it may not write, it refuses and writes
-nothing: `ErrMergeOutOfReach` in Go, and code `out_of_reach` of a
-`MergeError` in TypeScript and of `Error::Merge` in Rust. The refusal names
-the table and carries no key or field of the row; a merge route answers
-it 403.
+rows that reference `from`, and the deleted ones of `into` that it would
+remove, against the conditions of the caller's write of their table. At the
+first it may not write, it refuses and writes nothing:
+`ErrMergeOutOfReach` in Go, and code `out_of_reach` of a `MergeError` in
+TypeScript and of `Error::Merge` in Rust. The refusal names the table and
+carries no key or field of the row; a merge route answers it 403.
 
 - A pair of a `ManyToMany`'s join table is its declaring row's: a merge
   of a label checks the boards whose `Board.labels` hold it. The pairs

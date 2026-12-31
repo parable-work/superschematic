@@ -15,7 +15,8 @@ import (
 // typed value breaks by field path, in the map src/validation.rs declares.
 //
 // It checks the rules a field declares with Validate<T, {...}>, also when T
-// is a scalar: min, max, minLength, maxLength, pattern, listMin and listMax.
+// is a scalar: min, max, minLength, maxLength, pattern, listMin and listMax,
+// and the type's @check declarations.
 // A limit is checked at its effective bound, the field's merged with its
 // scalar's, which is the bound a limit constant holds (D160). A scalar's
 // own rules of another kind, and its type, stay with the validators of the
@@ -31,6 +32,7 @@ var validateRuleKinds = map[string]bool{
 	"min": true, "max": true,
 	"minLength": true, "maxLength": true, "pattern": true,
 	"listMin": true, "listMax": true,
+	"in": true,
 }
 
 // validateRules returns the rules validate() checks for a field: the ones
@@ -220,6 +222,15 @@ func (ctx *validateContext) typeBody(typ TypeInfo) string {
 		b.WriteString(checks.String())
 		writeLine(&b, 2, "}")
 	}
+	if typ.ChecksID != "" {
+		// A @check judges the value as JSON, the form the type writes.
+		writeLine(&b, 2, "if let Ok(value) = serde_json::to_value(self) {")
+		writeLine(&b, 3, "let paths: Vec<String> = errors.keys().cloned().collect();")
+		writeLine(&b, 3, "for refusal in crate::validators::"+typ.ChecksID+".refused(&value, paths.iter().map(String::as_str)) {")
+		writeLine(&b, 4, "crate::validation::add(&mut errors, refusal.field, refusal.validator, refusal.message);")
+		writeLine(&b, 3, "}")
+		writeLine(&b, 2, "}")
+	}
 	return b.String()
 }
 
@@ -381,6 +392,8 @@ func (ctx *validateContext) valueChecks(b *strings.Builder, field FieldInfo, lea
 				value = fmt.Sprintf("(*%s as f64)", expr)
 			}
 			condition = fmt.Sprintf("%s %s %s", value, op, ctx.bound(field, rule.Validator, literal))
+		case "in":
+			condition = fmt.Sprintf("!matches!(%s.as_str(), %s)", expr, quotedMembers(rule, " | "))
 		default:
 			continue
 		}

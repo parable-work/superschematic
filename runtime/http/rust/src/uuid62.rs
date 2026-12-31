@@ -47,9 +47,46 @@ pub fn parse_uuid(text: &str) -> Option<uuid::Uuid> {
     uuid::Uuid::parse_str(text).ok()
 }
 
+/// A new UUID of a key's version: 7 begins with the time in milliseconds
+/// (RFC 9562), and any other is version 4, all random.
+#[cfg(any(test, feature = "postgres", feature = "sqlite"))]
+pub fn new_uuid(version: Option<u8>) -> uuid::Uuid {
+    let random = uuid::Uuid::new_v4();
+    if version != Some(7) {
+        return random;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut rest = [0; 10];
+    rest.copy_from_slice(&random.as_bytes()[6..]);
+    let millis = u64::try_from(now.as_millis()).unwrap_or(0);
+    uuid::Builder::from_unix_timestamp_millis(millis, &rest).into_uuid()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_uuid_is_of_the_keys_version() {
+        let millis = |uuid: uuid::Uuid| uuid.as_u128() >> 80;
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+        assert_eq!(new_uuid(None).get_version_num(), 4);
+        let before = now();
+        let (a, b) = (new_uuid(Some(7)), new_uuid(Some(7)));
+        for uuid in [a, b] {
+            assert_eq!(uuid.get_version_num(), 7);
+            assert_eq!(uuid.get_variant(), uuid::Variant::RFC4122);
+            assert!((before..=now()).contains(&millis(uuid)), "{uuid}");
+        }
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn a_uuid_is_base62_on_the_wire() {

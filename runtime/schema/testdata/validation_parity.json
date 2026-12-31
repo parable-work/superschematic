@@ -180,6 +180,22 @@
         "maxLength": 80,
         "minLength": 2
       },
+      "Identity.UUID": {
+        "name": "Identity.UUID",
+        "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+        "languagePrimitive": "string",
+        "primitive": "String",
+        "typeMappings": {
+          "go": "IdentityUUID",
+          "json_schema": "string",
+          "python": "uuid.UUID",
+          "rust": "uuid::Uuid",
+          "sql": "UUID",
+          "typescript": "string"
+        },
+        "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+        "hasCustomParse": true
+      },
       "Network.Url": {
         "name": "Network.Url",
         "description": "Valid HTTP/HTTPS URL",
@@ -297,6 +313,133 @@
           }
         ],
         "jsonField": true
+      },
+      "CheckMatrix": {
+        "name": "CheckMatrix",
+        "owner": "src/parity-matrix.schema.json",
+        "role": "EmbeddedStruct",
+        "fields": [
+          {
+            "name": "startsAt",
+            "typeRef": {
+              "name": "Temporal.DateTime"
+            }
+          },
+          {
+            "name": "endsAt",
+            "typeRef": {
+              "name": "Temporal.DateTime"
+            }
+          },
+          {
+            "name": "reason",
+            "typeRef": {
+              "name": "string"
+            },
+            "validateMaxLength": 8
+          },
+          {
+            "name": "requester",
+            "typeRef": {
+              "name": "Identity.UUID"
+            },
+            "required": true
+          },
+          {
+            "name": "approver",
+            "typeRef": {
+              "name": "Identity.UUID"
+            }
+          },
+          {
+            "name": "seats",
+            "typeRef": {
+              "name": "Generic.Int64"
+            }
+          },
+          {
+            "name": "tags",
+            "typeRef": {
+              "name": "string",
+              "isArray": true
+            },
+            "validateMaxLength": 4
+          }
+        ],
+        "checks": [
+          {
+            "name": "window",
+            "when": {
+              "endsAt": {
+                "isNull": false
+              },
+              "startsAt": {
+                "isNull": false
+              }
+            },
+            "require": {
+              "endsAt": {
+                "gt": {
+                  "field": "startsAt"
+                }
+              }
+            },
+            "message": "It has to end after it starts.",
+            "kinds": {
+              "endsAt": "time",
+              "startsAt": "time"
+            }
+          },
+          {
+            "name": "closing",
+            "require": {
+              "hasValue": {
+                "allOrNone": [
+                  "endsAt",
+                  "reason"
+                ]
+              }
+            },
+            "message": "Say when it ends, and why.",
+            "kinds": {
+              "endsAt": "time",
+              "reason": "text"
+            }
+          },
+          {
+            "name": "second_person",
+            "require": {
+              "approver": {
+                "ne": {
+                  "field": "requester"
+                }
+              }
+            },
+            "message": "Nobody approves their own access.",
+            "kinds": {
+              "approver": "id",
+              "requester": "id"
+            }
+          },
+          {
+            "name": "large",
+            "when": {
+              "seats": {
+                "gte": 10
+              }
+            },
+            "require": {
+              "tags": {
+                "isNull": false
+              }
+            },
+            "message": "Tag a large one.",
+            "kinds": {
+              "seats": "whole",
+              "tags": "presence"
+            }
+          }
+        ]
       },
       "DigitMatrix": {
         "name": "DigitMatrix",
@@ -671,6 +814,15 @@
             }
           },
           {
+            "name": "tone",
+            "typeRef": {
+              "name": "ParityShade"
+            },
+            "validateIn": [
+              "light"
+            ]
+          },
+          {
             "name": "point",
             "typeRef": {
               "name": "ParityPoint"
@@ -722,6 +874,24 @@
               "name": "ParityShade"
             },
             "required": true
+          }
+        ],
+        "jsonField": true
+      },
+      "ParityToned": {
+        "name": "ParityToned",
+        "owner": "src/parity-matrix.schema.json",
+        "role": "EmbeddedStruct",
+        "fields": [
+          {
+            "name": "tone",
+            "typeRef": {
+              "name": "ParityShade"
+            },
+            "required": true,
+            "validateIn": [
+              "light"
+            ]
           }
         ],
         "jsonField": true
@@ -1910,6 +2080,96 @@
       },
       "want": {
         "shade": [
+          "enum"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_allowed",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": "light"
+      },
+      "want": {}
+    },
+    {
+      "name": "enum_part_left_out",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": "dark"
+      },
+      "want": {
+        "tone": [
+          "in"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_required",
+      "type": "ParityToned",
+      "payload": {
+        "tone": "dark"
+      },
+      "want": {
+        "tone": [
+          "in"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_required_missing",
+      "type": "ParityToned",
+      "payload": {},
+      "want": {
+        "tone": [
+          "required"
+        ]
+      }
+    },
+    {
+      "name": "enum_part_null",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": null
+      },
+      "want": {}
+    },
+    {
+      "name": "enum_part_no_member",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "tone": "purple"
+      },
+      "want": {
+        "tone": [
           "enum"
         ]
       }
@@ -3382,6 +3642,82 @@
         ],
         "jsonList": [
           "type"
+        ]
+      }
+    },
+    {
+      "name": "check_holds",
+      "type": "CheckMatrix",
+      "payload": {
+        "startsAt": "2026-01-01T09:00:00Z",
+        "endsAt": "2026-01-01T09:30:00Z",
+        "reason": "over",
+        "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d",
+        "approver": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7e",
+        "seats": 10,
+        "tags": []
+      },
+      "want": {}
+    },
+    {
+      "name": "check_says_nothing_of_what_is_empty",
+      "type": "CheckMatrix",
+      "payload": {
+        "startsAt": "2026-01-01T09:00:00Z",
+        "endsAt": null,
+        "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d",
+        "seats": 9
+      },
+      "want": {}
+    },
+    {
+      "name": "check_refuses",
+      "type": "CheckMatrix",
+      "payload": {
+        "startsAt": "2026-01-01T09:00:00Z",
+        "endsAt": "2026-01-01T10:00:00+01:00",
+        "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d",
+        "approver": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d",
+        "seats": 10
+      },
+      "want": {
+        "approver": [
+          "second_person"
+        ],
+        "endsAt": [
+          "closing",
+          "window"
+        ],
+        "reason": [
+          "closing"
+        ],
+        "tags": [
+          "large"
+        ]
+      }
+    },
+    {
+      "name": "check_waits_for_its_fields",
+      "type": "CheckMatrix",
+      "payload": {
+        "startsAt": "2026-01-01T09:00:00Z",
+        "endsAt": "2026-01-01T08:00:00Z",
+        "reason": "far too long",
+        "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d",
+        "seats": 10,
+        "tags": [
+          "too long"
+        ]
+      },
+      "want": {
+        "endsAt": [
+          "window"
+        ],
+        "reason": [
+          "maxLength"
+        ],
+        "tags[0]": [
+          "maxLength"
         ]
       }
     },

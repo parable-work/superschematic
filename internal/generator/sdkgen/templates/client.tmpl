@@ -657,7 +657,7 @@ export class HttpClient {
   }
 
   /**
-   * Merge caller cancellation with config.timeout (default 30000ms).
+   * Merge caller cancellation with config.timeout (default 30000ms{{if .HasOperationTimeouts}} or operationTimeout{{end}}).
    *
    * Both sources abort the transport: a caller AbortSignal and the SDK timeout.
    * timeout <= 0 disables the timeout arm only; caller signals still apply.
@@ -855,7 +855,7 @@ export class HttpClient {
       throw new NetworkError('Request error: ' + message);
     }
 
-    const timeoutMs = this.config.timeout === undefined ? 30000 : this.config.timeout;
+    const timeoutMs = this.config.timeout === undefined ? {{if .HasOperationTimeouts}}(options.operationTimeout ?? 30000){{else}}30000{{end}} : this.config.timeout;
     const { signal, cleanup, stopTimeout } = this.mergeSignals(requestConfig.signal, timeoutMs);
     let streamed = false;
 
@@ -986,6 +986,9 @@ export class HttpClient {
                 forward: options.forward,
                 responseType: options.responseType,
                 streamContentType: options.streamContentType,
+{{- if .HasOperationTimeouts}}
+                operationTimeout: options.operationTimeout,
+{{- end}}
               },
               { ...attempt, serviceRetried: true, freshServiceToken: true },
               startMs
@@ -1031,6 +1034,9 @@ export class HttpClient {
               signal: requestConfig.signal,
               responseType: options.responseType,
               streamContentType: options.streamContentType,
+{{- if .HasOperationTimeouts}}
+              operationTimeout: options.operationTimeout,
+{{- end}}
             },
             { ...attempt, userRefreshed: true, freshServiceToken: false },
             startMs

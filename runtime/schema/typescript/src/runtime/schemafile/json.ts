@@ -211,3 +211,31 @@ export function compareUTF8(a: string, b: string): number {
 export function formatFloat64(value: number): string {
   return Object.is(value, -0) ? '-0' : String(value);
 }
+
+const numberParts = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/;
+
+/** The largest power of ten Go's big.Rat reads a number with. */
+const MAX_EXPONENT = 1e6;
+
+/**
+ * decimalDigits writes a number literal with all its digits, without an
+ * exponent and without zeros that say nothing, so every form of one number
+ * is one text. It returns undefined for an exponent Go does not read.
+ */
+export function decimalDigits(literal: string): string | undefined {
+  const [, sign, whole, fraction = '', exponent = '0'] = numberParts.exec(literal) as RegExpExecArray;
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (digits === '') {
+    return '0';
+  }
+  const scale = Number(exponent) - fraction.length;
+  if (Math.abs(scale) > MAX_EXPONENT) {
+    return undefined;
+  }
+  if (scale >= 0) {
+    return sign + digits + '0'.repeat(scale);
+  }
+  const padded = digits.padStart(1 - scale, '0');
+  const point = padded.length + scale;
+  return sign + `${padded.slice(0, point)}.${padded.slice(point)}`.replace(/\.?0+$/, '');
+}

@@ -83,6 +83,7 @@ fn refusal(err: &Error) -> Value {
             json!({"unique": constraint.columns})
         }
         Error::Constraint(constraint) => json!(format!("{:?}", constraint.kind)),
+        Error::CheckViolation(violation) => json!({"check": violation.check.name}),
         Error::Busy(_) => json!("busy"),
         Error::Refused(refusal) => json!({"refused": refusal.code}),
         Error::Merge { code, .. } => json!({"merge": code}),

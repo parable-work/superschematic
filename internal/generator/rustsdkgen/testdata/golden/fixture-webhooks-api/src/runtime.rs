@@ -83,6 +83,8 @@ pub struct ForwardedUser {
 
 #[derive(Clone, Default)]
 pub struct RequestOptions {
+    /// How long an attempt of this call may take, in place of
+    /// `ClientConfig::timeout_ms`.
     pub timeout_ms: Option<u64>,
     pub request_hook: Option<RequestHook>,
     /// Forward this end user instead of the configured auth.

@@ -138,8 +138,8 @@ func TestOwnedFieldsAreTheTablesToEveryCheck(t *testing.T) {
 		t.Fatalf("a schema whose features name owned fields: %v", err)
 	}
 	order := schema.Types["Order"]
-	if got := order.Indexes[1].Keys; !slices.Equal(got, []string{"title", "statusEnteredAt"}) {
-		t.Errorf("Order's unique index keys = %v", got)
+	if index := order.Indexes[1]; !index.OverFields("title", "statusEnteredAt") {
+		t.Errorf("Order's unique index keys = %v", index.Keys)
 	}
 	if got := order.EnqueueOnChange[0].Fields; !slices.Equal(got, []string{"status"}) {
 		t.Errorf("Order's @enqueueOnChange fields = %v", got)

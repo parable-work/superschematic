@@ -141,6 +141,8 @@ func sqliteDefault(def, pg string) (string, error) {
 		return "", nil
 	case "gen_random_uuid()":
 		return sqliteUUIDDefault, nil
+	case strings.ToLower(sqlutil.PostgresNewUUIDv7):
+		return sqlutil.SQLiteNewUUIDv7, nil
 	case "current_timestamp", "now()", "statement_timestamp()":
 		return sqliteTimestampDefault, nil
 	case "current_date":

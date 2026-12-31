@@ -98,6 +98,9 @@ has the link, so keep it out of logs.
 ## Request Options
 
 Use `RequestOptions` for per-request timeout overrides or to attach a request hook.
+Without one, an attempt of a call may take `ClientConfig::timeout_ms`, and
+without that 30 seconds, or five seconds more than the operation's `@timeout`
+when that is longer.
 
 ```rust
 use std::sync::Arc;
@@ -118,8 +121,8 @@ A list's export answers every row, as the server sends them, as an
 `Result`. It ends with `None` only after the last row. One the server could
 not finish yields its problem as `SDKError::Api`, one that was cut an
 `SDKError::Contract` or an `SDKError::Network`, and dropping it ends the
-request. The client's timeout bounds the whole export: give a long one
-`RequestOptions::timeout_ms`.
+request. The timeout ends with the response headers, so the rows take as long
+as they take.
 {{- end}}
 {{- if .HasFilteredEndpoints}}
 

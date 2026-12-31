@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -146,4 +147,29 @@ func (f fixture) workspace(t *testing.T, bunPath string, pinned bool) (uiDir str
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, out))
 	}
 	return uiDir, run
+}
+
+// TestAPlainIDIsChosenFromTheRowsItNames: a form offers the rows that a plain
+// ID may name (ForeignKey) as it does a relation's, each by the value that the
+// field holds, its key or another. The package type checks where the ID's own
+// type is not the key's.
+func TestAPlainIDIsChosenFromTheRowsItNames(t *testing.T) {
+	f := fixture{service: "fixture-links-api", database: "fixture-links-db"}.load(t)
+	var got []string
+	for _, choice := range f.pkg.Choices {
+		got = append(got, choice.Target+"."+choice.Value)
+	}
+	slices.Sort(got)
+	if want := []string{"CommentView.id", "MemberView.email", "MemberView.id", "PhotoView.id"}; !slices.Equal(got, want) {
+		t.Errorf("the forms choose from %v, want %v", got, want)
+	}
+	if testing.Short() {
+		t.Skip("skipping the TypeScript check in -short mode")
+	}
+	bunPath, err := exec.LookPath("bun")
+	if err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
+	}
+	uiDir, run := f.workspace(t, bunPath, false)
+	run(uiDir, "x", "tsc", "--noEmit", "--pretty", "false", "-p", ".")
 }

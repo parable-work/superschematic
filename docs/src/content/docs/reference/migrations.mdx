@@ -84,7 +84,7 @@ and to `--out` as JSON.
 | `--from-documents` | none | a published schema document for comparing Behaviors with `--from <model.json>`. Repeat for every document |
 | `--timer-snapshot` | none | JSON file of pending deadlines for a [Behavior review](#review-behavior-changes) |
 | `--from-database` | none | the previous version: a SQLite file built by hand, read into a model ([A file built by hand](#a-file-built-by-hand)); needs `--dialect sqlite`, and cannot be combined with `--from` or `--from-ref` |
-| `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>`, `index:<name>` or `virtual-table:<name>`; repeatable |
+| `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>` or `virtual-table:<name>`; repeatable |
 | `--rename` | none | `old=new` for a table, `oldTable.oldColumn=newTable.newColumn` for a column ([Renames](#renames)); repeatable |
 | `--reader` | none | an API or General service directory outside the schemas root whose `@source` views read the database ([Readers](#readers)); repeatable |
 | `--dialect` | `postgres` | the database dialect: `postgres`, or `sqlite` for a service whose `outputs.sql.dialects` lists it ([SQLite](#sqlite)) |
@@ -430,8 +430,10 @@ A column dropped in `contract` that is `NOT NULL` first loses the
 constraint in `expand`, so the new servers can insert without it. A step
 that no order keeps both versions' servers working with, such as a rename,
 a retype, a required column without a default or a unique constraint on an
-existing table, stays in `expand` and carries `compat`. A deploy without a
-rollout runs both phases back to back.
+existing table, stays in `expand` and carries `compat`. The unique constraint
+that a link's [paired fields](/superschematic/guides/database-tables/#fields-that-both-rows-hold-equal)
+need holds the target's key, so it refuses no row and carries no hazard. A
+deploy without a rollout runs both phases back to back.
 
 Steps run in this order: renames; creates and adds in dependency order,
 a generated column such as `search_text` after the columns it reads;
@@ -449,15 +451,21 @@ SQLite has no online forms; [SQLite](#sqlite) says what its steps do.
 
 | Change | Online form |
 | --- | --- |
-| an index | `CREATE INDEX CONCURRENTLY`, outside a transaction |
+| an index | `CREATE INDEX CONCURRENTLY`, outside a transaction. One that replaces another is built beside it under a name of its own. Once it is whole the two change names in one statement, and then the old one goes, so nothing that stops the step leaves the table without one |
 | a foreign key | added `NOT VALID`, then validated |
-| a check | added `NOT VALID`, then validated |
+| a check | added `NOT VALID`, then validated. In `contract` the step first looks for a row that breaks it, and stops there: with the check added, such a row could change in no column. One that a server writes right after the look is found by the validation, which runs outside a transaction: it takes the check out again, or puts the old one back, and stops too |
 | `SET NOT NULL` | a `CHECK (col IS NOT NULL) NOT VALID`, validated first, so Postgres skips the scan |
 | a unique constraint | added `USING INDEX` over an index built concurrently |
 
 A step outside a transaction carries recovery statements, such as dropping
 the invalid index a failed concurrent build leaves, which the runner runs
 before it tries the step again.
+
+Postgres ties a foreign key to the one unique index it was made with, and
+drops no index that a key is tied to. So the planner refuses a plan that
+changes such an index, or puts another in its place: take the link out in one
+deploy, change the index in the next, and put the link back in a third. A plan
+that drops the table of a link takes the link out first.
 
 ### Between the phases
 
@@ -597,10 +605,29 @@ enum's members and `Validate`'s bounds are its column's `CHECK`
 | a default dropped | `DROP DEFAULT` in `contract` |
 | a check on a column the plan adds | added `NOT VALID` and validated, in `expand` |
 | a check on a column the previous version has | added `NOT VALID`, then validated, in `contract` (`data-dependent`): the previous version's servers may write values outside it until the rollout |
-| an enum gains a member | the check replaced in `expand`, which every value the previous one took passes |
-| an enum loses a member | the check replaced in `contract` (`data-dependent`) |
-| any other change of a check | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`) |
+| an enum, or a field's `in`, gains a member | the check replaced in `expand`, which every value the previous one took passes |
+| an enum, or a field's `in`, loses a member | the check replaced in `contract` (`data-dependent`) |
+| a `@check` that changes | in `expand` replaced by one that a row passes when it passes the check of either version, and in `contract` by the new one (`data-dependent`). When one version's takes all that the other's takes, that one stands between the phases, and only one of the two steps is left |
+| any other change of a check, and a `@check` over a column whose type changes too | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`). Between the phases the database holds a row to neither, and the servers of both versions to their own |
 | a check dropped | in `expand`; one on a column `contract` drops goes with the column |
+
+A database whose plan was made before its JSON columns were held to a kind
+([JSON columns](/superschematic/guides/database-tables/#json-columns)) gets
+a check on each list and map, without a change of the schema. The generated
+code of earlier versions wrote JSON's `null` for a required list or map
+without a value, which the check refuses. So the hazard names it, with the
+statement that repairs those rows:
+
+```sql
+UPDATE parcel SET tags = '[]' WHERE tags = 'null';
+```
+
+An object that has members its type requires needs them there, in place of
+`{}`.
+
+The plan does not run it: a `@versioned` table records every write, and a
+`@fenced` field counts them, so the write is yours to make. Run it before
+`contract`, when no server of the previous version is left.
 
 An enum's values are a wire contract beyond its check (#647). The model
 records each enum the service uses, with its values and where it is used:
@@ -1132,7 +1159,7 @@ its `ALTER TABLE` can:
 | Change | Step |
 | --- | --- |
 | a table or a column renamed | `ALTER TABLE ... RENAME TO`, `RENAME COLUMN` |
-| a column added | `ADD COLUMN`, unless the column is `NOT NULL` without a constant default, has a default that is not a constant (the UUID and time defaults above), or has a foreign key and is `NOT NULL` or has a default. `search_text` is `VIRTUAL`, which `ADD COLUMN` adds |
+| a column added | `ADD COLUMN`, unless the column is `NOT NULL` without a constant default, has a default that is not a constant (the UUID and time defaults above), or has a foreign key and is `NOT NULL` or has a default, or one over several columns. `search_text` is `VIRTUAL`, which `ADD COLUMN` adds |
 | a column dropped | `DROP COLUMN` (`blocking`: SQLite rewrites the table; `search_text` has no values to rewrite). Its indexes are dropped before it, and a foreign key over it makes its table's rebuild drop it instead |
 | the search fields changed | `search_text` dropped and added again with its new expression, in one step |
 | an index or a unique field added or dropped | `CREATE INDEX`, `CREATE UNIQUE INDEX`, `DROP INDEX`; building an index on a table the previous version has is `blocking` |
@@ -1142,7 +1169,10 @@ its `ALTER TABLE` can:
 Every other change to a table rebuilds it: a type, a list's element, a
 nullability, a default, a check added over a column the table has, changed
 or dropped, a foreign key added over a column the table has, changed or
-dropped, and a column `ADD COLUMN` cannot add. The rebuild is
+dropped, and a column `ADD COLUMN` cannot add. So does the rename of a table
+with a [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields):
+the check's name holds the table's, SQLite renames no check, and a route finds
+the declaration by that name. The rebuild is
 SQLite's copy-table procedure, run for the table and every table that
 references it, directly or through another table, in one step:
 
@@ -1150,7 +1180,9 @@ references it, directly or through another table, in one step:
    to the step's commit;
 2. create each table as the phase leaves it under a temporary name
    (`_new_order`), with its primary key, its checks and its foreign keys,
-   which name the other new tables;
+   which name the other new tables, and the unique index that another new
+   table's foreign key refers to, without which SQLite writes no row of that
+   table;
 3. copy the rows, referenced tables first, mapping each column to its
    name after the renames, filling the columns a table gains from their
    defaults, leaving `search_text` to SQLite, which computes it, casting
@@ -1159,9 +1191,16 @@ references it, directly or through another table, in one step:
    element](#a-lists-element));
 4. drop the old tables, referencing tables first;
 5. rename each new table, which rewrites the foreign keys that name it;
-6. create the unique indexes and indexes again, and the triggers the phase
-   leaves on each table, which SQLite drops with the old one, after the
+6. create the other unique indexes and indexes again, and the triggers the
+   phase leaves on each table, which SQLite drops with the old one, after the
    copy, so the copied rows enqueue nothing.
+
+SQLite gives a copy no name that a trigger of another table uses. So the step
+drops such a trigger first, and creates it again at the end when the phase
+keeps it. One that empties a
+[link](/superschematic/guides/database-tables/#fields-that-both-rows-hold-equal)
+when the row it names goes is such a trigger. It is created in the phase of the
+link's foreign key.
 
 The phase then ends by running the raw SQL again
 ([Raw SQL](#raw-sql)), which the old tables took with them too.
@@ -1276,8 +1315,9 @@ the feature and the dialect:
 - projections;
 - an index method other than BTREE, such as the GIN or GIST an `@index`
   over a list, a JSON or an `LTREE` column picks, an operator class
-  (`ops`), and a unique index whose nulls collide (`nullsNotDistinct`,
-  D125);
+  (`ops`), columns kept beside an index's keys (`include`), an expression
+  that calls a function SQLite does not have, and a unique index whose nulls
+  collide (`nullsNotDistinct`, D125);
 - the types SQLite has no storage for: `LTREE` and the PostGIS types
   (`POINT`, `GEOGRAPHY`, `GEOMETRY`), whose error names the fix,
   `outputs.sql.dialects: ["postgres"]`. A pgvector `vector(n)` is held
@@ -1371,17 +1411,18 @@ indexes, checks and triggers, in the model's forms:
 - A `PRIMARY KEY` column takes `NULL` in SQLite unless it says `NOT NULL`
   or is the rowid (`INTEGER PRIMARY KEY`), and reads so.
 - A `CHECK` in one of the forms a schema's checks take reads as that
-  check, however it is spaced or quoted.
+  check, however it is spaced or quoted. The one of a `@check` declaration
+  keeps the name the file has, and the plan gives it the schema's.
 - A unique index is a unique constraint when the schema's table has one
   over the same columns.
-- An index of one key that is an expression, or in a collation that is
-  not its column's, is an expression index; a descending key reads as its
-  column.
+- A key of an index that is an expression, or in a collation that is not
+  its column's, is an expression. A descending key reads as its column when
+  the schema's index has the same keys and none that descends.
 
 What only the compiler knows, the file cannot say, and the model takes it
 from the schema for the tables and columns both hold, by name: the schema
-field a column stores, the names of keys and checks, and what a `TEXT`
-column holds as JSON. A text column the schema declares as a list or a
+field a column stores, the names of keys and of a column's checks, and what
+a `TEXT` column holds as JSON. A text column the schema declares as a list or a
 JSON value is taken to hold one; the read does not look at rows. A table
 or a column the schema names otherwise is matched with `--rename`
 ([Renames](#renames)), given to the plan and to `--print-model` alike.
@@ -1401,10 +1442,9 @@ writes it, in `expand`, which drops them; the `copy-table` hazard's reason
 names each. A `UNIQUE` the schema declares too becomes the schema's unique
 index in that rebuild.
 
-A view, a virtual table, a trigger that is not the schema's, and an index
-of several keys with an expression or another collation among them are
-objects no model holds. They stop the plan, which names each and the flag
-that drops it:
+A view, a virtual table and a trigger that is not the schema's are objects
+no model holds. They stop the plan, which names each and the flag that drops
+it:
 
 ```
 --from-database legacy.db: sqlmigrate: the file holds 2 objects the model has no form of, which a plan would leave in a file no model describes:

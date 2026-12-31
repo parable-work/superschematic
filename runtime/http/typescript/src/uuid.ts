@@ -82,3 +82,10 @@ export function idKey(id: unknown): string {
   const n = uuidValue(text);
   return n === undefined ? text : base62UUID(n);
 }
+
+/** A new version 7 UUID (RFC 9562), hyphenated: the time in milliseconds, then random bits. */
+export function uuidV7(now: number = Date.now()): string {
+  const random = crypto.randomUUID();
+  const time = Math.max(0, Math.trunc(now)).toString(16).padStart(12, '0');
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15)}`;
+}

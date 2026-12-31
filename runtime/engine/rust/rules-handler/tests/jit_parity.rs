@@ -20,6 +20,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
 
     let order_doc = json!({
         "name": "Order",
+        "enums": {"Tone": {"name": "Tone", "values": [{"name": "Calm", "serializedAs": "calm"}, {"name": "Loud", "serializedAs": "loud"}]}},
         "behaviors": [
             {
                 "name": "Workflow",
@@ -38,7 +39,8 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
             {"name": "amount", "typeRef": {"name": "Generic.Int64"}, "validateMin": 0},
             {"name": "score", "typeRef": {"name": "number"}},
             {"name": "vip", "typeRef": {"name": "boolean"}, "default": false},
-            {"name": "dueAt", "typeRef": {"name": "Temporal.DateTime"}}
+            {"name": "dueAt", "typeRef": {"name": "Temporal.DateTime"}},
+            {"name": "tone", "typeRef": {"name": "Tone"}, "validateIn": ["calm"]}
         ]
     });
 
@@ -75,7 +77,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
         // Invalid create: must refuse identically with exact validation issues
         Request::Create {
             type_name: "Order".into(),
-            data: obj(json!({"amount": -5, "status": "paid", "unknown": 1})),
+            data: obj(json!({"amount": -5, "status": "paid", "unknown": 1, "tone": "loud"})),
             params: Map::new(),
         },
         // Transition o1 draft -> paid

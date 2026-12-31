@@ -1,0 +1,56 @@
+{
+  "dialect": "postgres",
+  "expanded": "2502619fedfcf45c3363136ca52185f023cb88de9fc18b2389f414bf62302a3a",
+  "from": "7d70c86b8c4dc4c095bb9d20fe95ca9c0d56a8348e30d99aa70c5a64153b1e11",
+  "hash": "f01896b7c65f3afc2d7975cd3ecf006c12236d0b7cc01d8ea3d624232b8cde18",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_extras"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (extras IS NULL OR CASE WHEN jsonb_typeof(extras) = 'array' THEN jsonb_array_length(extras) \u003e= 1 AND jsonb_array_length(extras) \u003c= 5 ELSE false END) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_extras CHECK (extras IS NULL OR CASE WHEN jsonb_typeof(extras) = 'array' THEN jsonb_array_length(extras) \u003e= 1 AND jsonb_array_length(extras) \u003c= 5 ELSE false END) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_extras",
+          "reason": "OrderLine.extras gets a CHECK in the database: validating ck_order_line_extras fails when a row of order_line holds anything but a JSON list of 1 to 5 elements. The generated code of earlier versions wrote JSON's null for one without a value: give those rows a list first.",
+          "subject": "table/order_line/constraint/ck_order_line_extras"
+        }
+      ],
+      "index": 3,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_extras",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (extras IS NULL OR CASE WHEN jsonb_typeof(extras) = 'array' THEN jsonb_array_length(extras) \u003e= 1 AND jsonb_array_length(extras) \u003c= 5 ELSE false END) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_extras CHECK (extras IS NULL OR CASE WHEN jsonb_typeof(extras) = 'array' THEN jsonb_array_length(extras) \u003e= 1 AND jsonb_array_length(extras) \u003c= 5 ELSE false END) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_extras; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_extras; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": false
+    }
+  ],
+  "to": "1659bf27aaffae00e8df2602ee3ab96cd5f920b1bc5983dec4883aa8f8135545",
+  "toModel": null,
+  "version": 1
+}

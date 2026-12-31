@@ -232,10 +232,11 @@ func sameColumnType(schema *ir.Schema, columnType, keyType string) bool {
 		strings.EqualFold(a.TypeMappings["sql"], b.TypeMappings["sql"])
 }
 
-// isTableRelation reports whether fd refers to a DB table of this schema:
-// a to-one relation (a column) or a list relation (none).
+// isTableRelation reports whether fd is a relation to a DB table of this
+// schema: a to-one relation (a column) or a list relation (none). A plain ID
+// that a foreign key holds is a column of its own name.
 func isTableRelation(schema *ir.Schema, fd *ir.FieldDef) bool {
-	return !fd.JsonField && isDBTable(schema.Types[relationTarget(fd)])
+	return !fd.JsonField && !fd.IsForeignKey() && isDBTable(schema.Types[relationTarget(fd)])
 }
 
 func relationTarget(fd *ir.FieldDef) string {

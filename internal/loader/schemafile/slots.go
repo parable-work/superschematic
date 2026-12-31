@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -15,9 +16,9 @@ import (
 // registered extension or a "documents" key that is not a registered
 // document, anywhere the decoded form carries such a slot, and a type's
 // behavior entry that names no registered behavior or has a config its
-// declaration rejects. The JSON Schema would reject the same payloads, but
-// its message names a JSON pointer; this one names the key or behavior and
-// where it sits.
+// declaration rejects, and an index's expression beside its keys. The JSON
+// Schema would reject the same payloads, but its message names a JSON
+// pointer; this one names the key or behavior and where it sits.
 func checkSlotNames(payload map[string]any, f form, reg *registry.Registry) error {
 	switch f {
 	case formDocument:
@@ -39,6 +40,9 @@ func checkSlotNames(payload map[string]any, f form, reg *registry.Registry) erro
 				if err := checkBehaviorRefs(td, fmt.Sprintf("type %q", name), reg); err != nil {
 					return err
 				}
+				if err := checkIndexExpressions(td, fmt.Sprintf("type %q", name)); err != nil {
+					return err
+				}
 			}
 		}
 		if sets, ok := payload["operationSets"].([]any); ok {
@@ -57,7 +61,10 @@ func checkSlotNames(payload map[string]any, f form, reg *registry.Registry) erro
 		if err := checkTypeExtensionNames(payload, fmt.Sprintf("type %q", name), reg); err != nil {
 			return err
 		}
-		return checkBehaviorRefs(payload, fmt.Sprintf("type %q", name), reg)
+		if err := checkBehaviorRefs(payload, fmt.Sprintf("type %q", name), reg); err != nil {
+			return err
+		}
+		return checkIndexExpressions(payload, fmt.Sprintf("type %q", name))
 	case formOperationSet:
 		return checkOperationSetExtensionNames(payload, reg)
 	}
@@ -179,6 +186,30 @@ func checkBehaviorRefs(td map[string]any, where string, reg *registry.Registry) 
 		if err := behavior.ValidateConfig(config); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+	}
+	return nil
+}
+
+// checkIndexExpressions refuses an expression that is a member of one of a
+// type's indexes, which it was before it became one of the keys, and says
+// which key replaces it. Entries whose shape is wrong are left to the JSON
+// Schema.
+func checkIndexExpressions(td map[string]any, where string) error {
+	indexes, _ := td["indexes"].([]any)
+	for _, raw := range indexes {
+		index, _ := raw.(map[string]any)
+		expression, ok := index["expression"].(string)
+		if !ok {
+			continue
+		}
+		var fields []string
+		keys, _ := index["keys"].([]any)
+		for _, key := range keys {
+			if field, ok := key.(string); ok {
+				fields = append(fields, field)
+			}
+		}
+		return fmt.Errorf("%s: an index has no member expression: %s", where, sqlutil.ExpressionKeyInstead(fields, expression, true))
 	}
 	return nil
 }

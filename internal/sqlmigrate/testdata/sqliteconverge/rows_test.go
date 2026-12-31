@@ -16,9 +16,11 @@ import (
 // rowsCase is one table TestRows inserts rows into, as TestVariantChecksOnSQLite
 // in the sqlmigrate package writes it to rows.json beside the service's
 // sqlite/create.sql: the table, the columns every insert sets, each with
-// its literal, and the rows.
+// its literal, and the rows. Named is the name of the check that refuses
+// them, when the file gives it one: a column's own check has none.
 type rowsCase struct {
 	Table  string            `json:"table"`
+	Named  string            `json:"named"`
 	Insert map[string]string `json:"insert"`
 	Rows   []caseRow         `json:"rows"`
 }
@@ -93,6 +95,8 @@ func TestRows(t *testing.T) {
 					t.Errorf("%s is taken, and the check should refuse it", row.Name)
 				case !errors.As(err, &sqliteErr) || sqliteErr.Code() != constraintCheck:
 					t.Errorf("%s fails with %v, want SQLITE_CONSTRAINT_CHECK (%d)", row.Name, err, constraintCheck)
+				case !strings.Contains(err.Error(), "CHECK constraint failed: "+rc.Named):
+					t.Errorf("%s is refused with %v, want the check %s", row.Name, err, rc.Named)
 				default:
 					refused++
 				}

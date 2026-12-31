@@ -14,6 +14,7 @@ import (
 // openAPIVendorKeys holds the vendor-extension keys written into an OpenAPI
 // document, derived from Naming.VendorExtensionPrefix before OpenAPIHook runs.
 type openAPIVendorKeys struct {
+	checks    string
 	docs      string
 	reference string
 	search    string
@@ -22,6 +23,7 @@ type openAPIVendorKeys struct {
 
 func openAPIKeysForNaming(n naming.Naming) openAPIVendorKeys {
 	return openAPIVendorKeys{
+		checks:    n.VendorKey("checks"),
 		docs:      n.VendorKey("docs"),
 		reference: n.VendorKey("reference"),
 		search:    n.VendorKey("search"),
@@ -41,6 +43,7 @@ func generateOpenAPISpec(output *APIOutput, schema *ir.Schema, dependencies map[
 	keys := openAPIKeysForNaming(output.Naming)
 	components, built := buildOpenAPISchemas(output.Endpoints, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 	addOpenAPIFieldReferences(components, built.types, schema, dependencies, keys.reference)
+	addOpenAPIChecks(components, built.types, keys.checks)
 	markOwnedFieldsReadOnly(components, built.types, schema, dependencies)
 
 	// info.version and servers are placeholders: the generated server
@@ -297,6 +300,7 @@ func queryParamOpenAPISchema(param Param, scalarExamples, scalarDescriptions, sc
 		pattern: param.ValidatePattern,
 		listMin: param.ValidateListMin, listMax: param.ValidateListMax,
 		dimensions: param.ValidateDimensions,
+		in:         param.ValidateIn,
 	}, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 }
 
@@ -368,6 +372,9 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		parameters := buildCommonHeaderParameters(output)
 		for _, param := range endpoint.PathParams {
 			paramSchema := typeToOpenAPISchema(param.Type, scalarExamples, scalarDescriptions, scalarMap)
+			if param.HasIn() {
+				paramSchema = enumPartSchema(param.ValidateIn)
+			}
 			definition := map[string]interface{}{
 				"name":        param.Name,
 				"in":          "path",
@@ -509,6 +516,7 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 					pattern: arg.ValidatePattern,
 					listMin: arg.ValidateListMin, listMax: arg.ValidateListMax,
 					dimensions: arg.ValidateDimensions,
+					in:         arg.ValidateIn,
 				}, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 				openAPIParameterKeys(property, arg, keys)
 				properties[arg.Name] = property
@@ -833,6 +841,7 @@ func openAPITypeSchema(typeDef *ir.TypeDef, schemas map[string]interface{}, sche
 			pattern: field.ValidatePattern,
 			listMin: field.ValidateListMin, listMax: field.ValidateListMax,
 			dimensions: field.ValidateDimensions,
+			in:         field.ValidateIn,
 		}, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 		if field.RequiredNull {
 			fieldSchema = openAPINullOnlySchema()
@@ -861,7 +870,7 @@ func openAPITypeSchema(typeDef *ir.TypeDef, schemas map[string]interface{}, sche
 			required = append(required, field.Name)
 		}
 
-		if !field.RequiredNull {
+		if !field.RequiredNull && !field.HasIn() {
 			addSchemaFromIR(schemas, field.TypeRef.Name, schema, dependencies, scalarExamples, scalarDescriptions, scalarMap, built)
 		}
 	}
@@ -894,6 +903,8 @@ type openAPIBounds struct {
 	// dimensions is an Embedding.Vector's length (D84): each vector, an
 	// array, holds exactly that many items.
 	dimensions *int
+	// in are the members of its enum that the value may hold.
+	in []string
 }
 
 // openAPIFieldSchema is the schema of a field of a type, of a body argument
@@ -903,7 +914,17 @@ type openAPIBounds struct {
 // items of an array, the values of a map. listMin and listMax bound the
 // array itself, the outer one of an array of arrays; a map has none. A
 // required array without listMin may be empty; only listMin >= 1 forbids [].
+// A part of an enum is written in place, since the enum's component lists
+// every member.
 func openAPIFieldSchema(typeRef ir.TypeRef, required bool, bounds openAPIBounds, scalarExamples, scalarDescriptions, scalarMap map[string]string, schema *ir.Schema, dependencies map[string]*ir.Schema) map[string]interface{} {
+	if bounds.in != nil {
+		part := enumPartSchema(bounds.in)
+		if !required {
+			// OpenAPI 3.0 takes a null that the flag allows and the enum lists.
+			part["enum"], part["nullable"] = append(part["enum"].([]interface{}), nil), true
+		}
+		return part
+	}
 	fieldSchema := typeRefToOpenAPISchema(typeRef, !required, scalarExamples, scalarDescriptions, scalarMap, schema, dependencies)
 	valueSchema := openAPIConstraintTarget(fieldSchema, typeRef)
 	applyOpenAPIScalarConstraints(valueSchema, typeRef.Name, schema, dependencies)
@@ -1091,6 +1112,7 @@ func openAPIEnumSchema(enumDef *ir.EnumDef) map[string]interface{} {
 	if doc := codegen.DocText(enumDef.Description, enumDef.Comment); doc != "" {
 		schemaObj["description"] = doc
 	}
+
 	return schemaObj
 }
 
@@ -1144,6 +1166,16 @@ func nullableOpenAPISchema(schema map[string]interface{}, refType string) map[st
 			},
 		},
 	}
+}
+
+// enumPartSchema is the schema of a value that may hold these members of its
+// enum.
+func enumPartSchema(members []string) map[string]interface{} {
+	values := make([]interface{}, len(members))
+	for i, member := range members {
+		values[i] = member
+	}
+	return map[string]interface{}{"type": "string", "enum": values}
 }
 
 // openAPIRefType is the JSON type of the component typeName references,

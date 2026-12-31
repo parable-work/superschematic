@@ -595,7 +595,7 @@ func plBuildWithout(change func(schema *ir.Schema)) func(schema *ir.Schema) {
 		for _, name := range []string{"Folder", "Document", "Sheet"} {
 			td := schema.Types[name]
 			td.Fields = slices.DeleteFunc(td.Fields, func(fd *ir.FieldDef) bool { return fd.Origin == ir.OriginAccess })
-			td.Indexes = slices.DeleteFunc(td.Indexes, func(index ir.IndexDef) bool { return strings.HasPrefix(index.Keys[0], "effective") })
+			td.Indexes = slices.DeleteFunc(td.Indexes, func(index ir.IndexDef) bool { return strings.HasPrefix(index.Keys[0].Field, "effective") })
 		}
 		change(schema)
 		access.Expand(schema)

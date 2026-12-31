@@ -333,6 +333,20 @@ pub static {{.RichTextID}}: rt::RichTextField = rt::RichTextField::new({{rustStr
 static {{.RulesID}}: &[rt::Rule] = &[{{join .Rules ", "}}];
 {{- end}}
 {{- end}}
+{{- if .ChecksID}}
+
+/// What must be true of one `{{.Name}}`, across its fields (`@check`).
+pub(crate) static {{.ChecksID}}: std::sync::LazyLock<rt::Checks> = std::sync::LazyLock::new(|| {
+    rt::Checks::new(
+        &[
+{{- range .Checks}}
+            {{.}},
+{{- end}}
+        ],
+        &[{{join .CheckRelations ", "}}],
+    )
+});
+{{- end}}
 
 /// Validates a JSON value as `{{.Name}}`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -366,6 +380,9 @@ pub fn {{.Fn}}(value: &Value) -> ValidationErrors {
 {{- template "fieldChecks" (fieldData . $type)}}
     }
 {{- end}}
+{{- end}}
+{{- if .ChecksID}}
+    {{.ChecksID}}.judge(value, &mut errors);
 {{- end}}
     errors
 }

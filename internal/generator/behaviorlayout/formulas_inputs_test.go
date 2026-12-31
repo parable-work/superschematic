@@ -181,7 +181,7 @@ func TestLayoutOfFormulasRows(t *testing.T) {
 		if idx.Unique {
 			t.Errorf("the index on %v is unique", idx.Keys)
 		}
-		keys = append(keys, strings.Join(idx.Keys, "+"))
+		keys = append(keys, strings.Join(idx.Reads(), "+"))
 	}
 	for _, want := range []string{"sheet+position", "area+sku"} {
 		if !slices.Contains(keys, want) {

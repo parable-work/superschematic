@@ -46,8 +46,11 @@ type ORMOutput struct {
 	ModuleDependencyReplaces []ModuleDependencyReplace
 	// IndirectModules are the Go types modules the ORM reaches through its
 	// types module (Options.ModuleClosure), required as indirect.
-	IndirectModules          []string
-	Repositories             []Repository
+	IndirectModules []string
+	Repositories    []Repository
+	// Checks are the @check declarations of the tables, which CheckViolation
+	// finds by their constraints.
+	Checks                   []CheckRule
 	HasSoftDeletes           bool
 	HasVersionedRepositories bool
 	HasGenericJSON           bool
@@ -67,6 +70,11 @@ type ORMOutput struct {
 	// the text before FenceAssignmentInfix (sqlutil.AssignmentInfix).
 	HasFences            bool
 	FenceAssignmentInfix string
+
+	// HasJSONContainers is true when a column holds the JSON of a list or a
+	// map alone, a list of lists aside: a write stores a nil one as empty, and
+	// the module carries marshalJSONContainerFieldValue.
+	HasJSONContainers bool
 
 	// HasArraysOfArrays is true when a column is an array of arrays (T[][]);
 	// it emits the encoder those columns write through.
@@ -346,6 +354,30 @@ func (o *ORMOutput) HasMergeSearchWakes() bool {
 	return false
 }
 
+// MergesReachInto reports whether a merge step of the schema removes deleted
+// rows that reference the row that stays (sqlutil.MergeReach.Into).
+func (o *ORMOutput) MergesReachInto() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool { return mergeReachesInto(r.Merge) })
+}
+
+func mergeReachesInto(plan *sqlutil.MergePlan) bool {
+	return plan != nil && slices.ContainsFunc(plan.Steps, func(step sqlutil.MergeStep) bool { return step.Reach != nil && step.Reach.Into })
+}
+
+// HasLinkPairs reports whether a link of the schema holds fields equal on both
+// of its rows (within).
+func (o *ORMOutput) HasLinkPairs() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool {
+		return r.Table != nil && sqlutil.HasPairs([]sqlutil.TableModel{*r.Table})
+	})
+}
+
+// MergesPart reports whether a merge of the schema could part the fields a
+// link holds equal on both rows (sqlutil.MergePlan.Parts).
+func (o *ORMOutput) MergesPart() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool { return r.Merge != nil && len(r.Merge.Parts) > 0 })
+}
+
 // HasMergeSearchWakesFor reports whether any merge step of repo targets a
 // table with a SearchQueue.
 func (o *ORMOutput) HasMergeSearchWakesFor(repo Repository) bool {
@@ -587,7 +619,10 @@ type Repository struct {
 	HasTypedEncryptedFields bool
 	HasBlindIndexFields     bool
 	GeneratesKey            bool
-	PrimaryKeyIsPointer     bool
+	// NewRowKey is the fieldcrypt function that makes such a key: NewRowKey,
+	// or NewRowKeyV7 for a key of AutoGenerate<T, { version: 7 }>.
+	NewRowKey           string
+	PrimaryKeyIsPointer bool
 
 	// VectorFields are the table's vector(n) fields (D84), which Nearest
 	// orders its rows by; a table with one gets Nearest, and findRows
@@ -968,8 +1003,11 @@ type Field struct {
 	DeclaredDefault    string // the @default as the schema writes it, "" without one (HasDefault)
 	DefaultsToNow      bool   // Default<T, "now"> (D88): a create that leaves it zero leaves it to the database
 	IsJSONField        bool   // stored as JSONB (maps, @jsonField, T[][]); scanned via []byte + JSON codec
-	IsScalarType       bool   // scalar or enum (value type in typegen output)
-	JSONUnionDecoder   string // generated per-repository decoder for a closed-union JSON field
+	// JSONKind is the one kind of JSON value the field's JSON column holds,
+	// "" for any (sqlutil.JSONKindOf).
+	JSONKind         sqlutil.JSONKind
+	IsScalarType     bool   // scalar or enum (value type in typegen output)
+	JSONUnionDecoder string // generated per-repository decoder for a closed-union JSON field
 	// VariantByFunc names the generated function that reads a variant
 	// field's sibling from the row (D149), whose value JSONUnionDecoder
 	// then decodes the member it names by; VariantByBody is its body, over
@@ -1504,6 +1542,23 @@ func (o *ORMOutput) HasPlainUpdatableIDLists() bool {
 	return false
 }
 
+// CheckRule is a @check of a table, as database.go lists it.
+type CheckRule struct {
+	Type string
+	sqlutil.CheckModel
+}
+
+// checkRules lists the @check declarations of tables, in the tables' order.
+func checkRules(tables []sqlutil.TableModel) []CheckRule {
+	var rules []CheckRule
+	for _, table := range tables {
+		for _, check := range table.Checks {
+			rules = append(rules, CheckRule{Type: table.Type, CheckModel: check})
+		}
+	}
+	return rules
+}
+
 // HasBehaviorCoreIDLists reports whether any non-released, behavior-composed
 // repository has a mutable ID-list own column in the behaviors' layout (#814).
 func (o *ORMOutput) HasBehaviorCoreIDLists() bool {
@@ -1534,6 +1589,50 @@ func (f Field) JSONDecodeCall(src, dst string) string {
 	default:
 		return "unmarshalJSONFieldValue(" + src + ", " + dst + ")"
 	}
+}
+
+// JSONContainer reports whether the field is a list, a map or a scalar that is
+// one (Generic.StringMap), whose JSON column holds that kind of JSON value
+// alone.
+func (f Field) JSONContainer() bool {
+	return f.IsJSONField && f.JSONKind != "" && (f.IsArray || f.IsMap || f.IsScalarType)
+}
+
+// JSONDefault is the declared default, as JSON, of a required list or map in a
+// JSON column, which a create stores for a nil one; "" without one, and for an
+// empty one, which is what a nil one is stored as anyway.
+func (f Field) JSONDefault() string {
+	if !f.JSONContainer() || !f.IsRequired || !f.HasDefault {
+		return ""
+	}
+	// Verification refuses a default that is no JSON of the kind.
+	text, err := sqlutil.JSONKindDefault(f.DeclaredDefault, f.JSONKind, nil, nil)
+	if err != nil || text == f.JSONKind.Empty() {
+		return ""
+	}
+	return text
+}
+
+// HasJSONDefaults reports whether a list or a map of the table has a default
+// that a create fills in (Field.JSONDefault).
+func (r Repository) HasJSONDefaults() bool { return anyJSONDefault(r.Fields) }
+
+func anyJSONDefault(fields []Field) bool {
+	return slices.ContainsFunc(fields, func(f Field) bool { return f.JSONDefault() != "" })
+}
+
+// JSONEncodeCall is the call that encodes src, the field's value, for its
+// JSON column. The JSON of a nil list or map is null, which the column does
+// not hold, so one is stored as empty, as the API sends it. SetNull is how an
+// update sets an optional one to null.
+func (f Field) JSONEncodeCall(src string) string {
+	switch {
+	case f.IsArrayOfArrays:
+		return "marshalArrayOfArraysFieldValue(" + src + ")"
+	case f.JSONContainer():
+		return fmt.Sprintf("marshalJSONContainerFieldValue(%s, %q)", src, f.JSONKind.Empty())
+	}
+	return "marshalJSONFieldValue(" + src + ")"
 }
 
 // ValueGoType is the Go type typegen emits for the field's value: GoType
@@ -1957,6 +2056,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	hasOptimisticTables := false
 	hasHistoryActor := false
 	hasGenericJSON := false
+	hasJSONContainers := false
 	hasArraysOfArrays := false
 	hasJSONListFields := false
 	hasGenericJSONLists := false
@@ -2017,6 +2117,9 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		for _, field := range repo.Fields {
 			if field.PreservesExplicitJSONNull {
 				hasGenericJSON = true
+			}
+			if field.JSONContainer() && !field.IsArrayOfArrays {
+				hasJSONContainers = true
 			}
 			if field.IsArrayOfArrays && !field.IsTypedEncrypted {
 				hasArraysOfArrays = true
@@ -2095,6 +2198,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		IndirectModules:          goutil.UniqueModules([]string{opts.TypesModule}, opts.ModuleClosure),
 		Naming:                   opts.Naming,
 		Repositories:             repositories,
+		Checks:                   checkRules(tables),
 		HasSoftDeletes:           hasSoftDeletes,
 		HasVersionedRepositories: hasVersionedRepositories,
 		HasVersionFences:         hasVersionFences,
@@ -2103,6 +2207,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		FenceAssignmentInfix:     sqlutil.AssignmentInfix,
 		HasHistoryActor:          hasHistoryActor,
 		HasGenericJSON:           hasGenericJSON,
+		HasJSONContainers:        hasJSONContainers,
 		HasArraysOfArrays:        hasArraysOfArrays,
 		HasJSONListFields:        hasJSONListFields,
 		HasGenericJSONLists:      hasGenericJSONLists,
@@ -2161,7 +2266,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		// whether a target row holds a key.
 		targets := make(map[string]sqliteTarget, len(output.Repositories))
 		for _, repo := range output.Repositories {
-			targets[repo.TypeName] = sqliteTarget{member: repo.PrimaryKeyField, table: repo.TableName, quoted: repo.QuotedTableName, key: repo.QuotedPrimaryKey, tenantScoped: repo.TenantScoped}
+			targets[repo.TypeName] = sqliteTarget{member: repo.PrimaryKeyField, table: repo.TableName, quoted: repo.QuotedTableName, key: repo.QuotedPrimaryKey, tenantScoped: repo.TenantScoped, model: repo.Table}
 		}
 		for i := range output.Repositories {
 			repo := &output.Repositories[i]
@@ -2738,6 +2843,8 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 	// NULL and its decoder keeps no null token.
 	isRichText := fieldDef.IsRichText()
 	preservesExplicitJSONNull := isScalar && irType == "Generic.JSON" && !isArray && !isMap && !isRichText
+	columnType := sqlutil.ColumnType(schema, fieldDef, sqlutil.ScalarSQLTypes(schema))
+	jsonKind := sqlutil.JSONKindOf(fieldDef, columnType, traits.StructuredJSON, isScalar, isEnum || isUnion)
 
 	field := Field{
 		Name:                      fieldDef.Name,
@@ -2761,6 +2868,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		HasDefault:                fieldDef.Default != nil,
 		DeclaredDefault:           declaredDefault(fieldDef.Default),
 		IsJSONField:               class.JSON,
+		JSONKind:                  jsonKind,
 		IsScalarType:              isScalar || isEnum,
 		IsNullableEnum:            isNullableEnum,
 		IsNullableScalar:          isNullableScalar,
@@ -2775,7 +2883,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		IsVector:                  class.Vector && !isArray,
 		IsVectorList:              class.Vector && isArray,
 		IsDecimal:                 class.Decimal,
-		Dimensions:                sqlutil.VectorDimensions(sqlutil.ColumnType(schema, fieldDef, sqlutil.ScalarSQLTypes(schema))),
+		Dimensions:                sqlutil.VectorDimensions(columnType),
 		IsUUIDLike:                class.UUIDLike,
 		IsStringLike:              class.StringLike,
 		IsIntLike:                 class.IntLike,
@@ -3156,6 +3264,10 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	repo.TenantScoped = table.TenantScoped
 	repo.TenantColumn = table.TenantColumn
 	repo.GeneratesKey = table.GeneratesKey()
+	repo.NewRowKey = "NewRowKey"
+	if key := table.KeyColumn(); key != nil && key.UUIDVersion == 7 {
+		repo.NewRowKey = "NewRowKeyV7"
+	}
 	repo.Clauses = sqlutil.PostgresClauses()
 	repo.BatchRows = table.BatchRows()
 	repo.QualifiedKey = table.KeyColumn().Qualified

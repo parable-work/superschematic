@@ -209,7 +209,8 @@ CREATE TABLE tasting (
   deleted_on_ref BOOLEAN DEFAULT false NOT NULL,
   _version BIGINT DEFAULT 1 NOT NULL,
   CONSTRAINT ck_tasting_servings CHECK (servings >= -9007199254740991 AND servings <= 9007199254740991),
-  CONSTRAINT ck_tasting_verdict CHECK (verdict IN ('again', 'tweak', 'never'))
+  CONSTRAINT ck_tasting_verdict CHECK (verdict IN ('again', 'tweak', 'never')),
+  CONSTRAINT ck_tasting_bites CHECK (jsonb_typeof(bites) = 'array')
 );
 
 COMMENT ON TABLE tasting IS 'A tasting of the recipe. Its columns hold a value of every class a

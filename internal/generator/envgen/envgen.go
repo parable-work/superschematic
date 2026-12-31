@@ -600,6 +600,9 @@ func extractConfigFieldIR(field *ir.FieldDef, schema *ir.Schema, enumMap map[str
 
 	if isEnum {
 		configField.EnumValues = enumConfig.Values
+		if field.HasIn() {
+			configField.EnumValues = field.ValidateIn
+		}
 	}
 
 	if isScalar {

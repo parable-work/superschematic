@@ -46,7 +46,7 @@ func Expand(schema *ir.Schema) []string {
 		if endpoints && td.MCPEvents.Part == ir.MCPEventsPartDeliveries {
 			// createdAt is no field of the message: it is a column every
 			// queue keeps (ir.QueueColumnCreatedAt), which sqlgen resolves.
-			indexes = append(indexes, ir.IndexDef{Name: DeliveryLogIndexName, Keys: []string{"subscriptionId", "createdAt"}})
+			indexes = append(indexes, ir.IndexDef{Name: DeliveryLogIndexName, Keys: ir.IndexKeys("subscriptionId", "createdAt")})
 		}
 		fill(td, fields, indexes)
 		used = true
@@ -143,8 +143,8 @@ func logFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, "ISO-8601 timestamp when the event occurred."), fielddef.Now()),
 	}
 	indexes := []ir.IndexDef{
-		{Name: "name_seq", Keys: []string{"name", "seq"}},
-		{Name: "created_at", Keys: []string{"createdAt"}},
+		{Name: "name_seq", Keys: ir.IndexKeys("name", "seq")},
+		{Name: "created_at", Keys: ir.IndexKeys("createdAt")},
 	}
 	return fields, indexes
 }
@@ -165,8 +165,8 @@ func subscriptionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("updatedAt", dateTimeScalar, "Timestamp when the subscription was last refreshed."), fielddef.Now()),
 	}
 	indexes := []ir.IndexDef{
-		{Name: "event_expires", Keys: []string{"eventName", "expiresAt"}},
-		{Name: "caller", Keys: []string{"callerSubject"}},
+		{Name: "event_expires", Keys: ir.IndexKeys("eventName", "expiresAt")},
+		{Name: "caller", Keys: ir.IndexKeys("callerSubject")},
 	}
 	return fields, indexes
 }
@@ -194,7 +194,7 @@ func endpointFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		sealed(fielddef.Optional("previousSecret", "string", "The signing secret the last rotation replaced, encrypted at rest.")),
 		fielddef.Optional("previousSecretUntil", dateTimeScalar, "When a delivery stops being signed with the replaced secret too."),
 	}
-	return fields, []ir.IndexDef{{Name: OwnerIndexName, Keys: []string{"owner", "createdAt"}}}
+	return fields, []ir.IndexDef{{Name: OwnerIndexName, Keys: ir.IndexKeys("owner", "createdAt")}}
 }
 
 func deliveryFields() []*ir.FieldDef {

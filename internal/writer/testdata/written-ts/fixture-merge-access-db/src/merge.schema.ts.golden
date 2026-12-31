@@ -1,6 +1,6 @@
-import { Aliased, AutoGenerate, ManyToMany, Mergeable, Relation, User, UserRole, accessGrants, audience, key, unique } from "@superschematic/db";
+import { Aliased, AutoGenerate, ManyToMany, Mergeable, Relation, User, UserRole, accessGrants, audience, index, key, unique } from "@superschematic/db";
 import { Nullable } from "@superschematic/schema";
-import { Contact, Identity } from "superscalar";
+import { Contact, Identity, Temporal } from "superscalar";
 
 // A person who signs in.
 export abstract class Account implements User<{ login: "email" }> {
@@ -68,6 +68,27 @@ export abstract class LabelNote {
   author: Identity.UUID;
 
   text: string;
+}
+
+// A label pinned at a place, its author's whatever its audience. A place
+// has one pin of a label for good, also after it was taken off: a merge of
+// two labels pinned at one place removes the pin that was taken off the
+// label that stays, so a caller who may not write it is refused (D156).
+@index<LabelPin>(["label", "place"], { unique: true, includeDeleted: true })
+@audience<LabelPin>({ owner: "author" })
+export abstract class LabelPin {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  label: Relation<Label, { onDelete: "CASCADE" }>;
+
+  author: Identity.UUID;
+
+  place: string;
+
+  deletedAt: Nullable<Temporal.DateTime>;
+
+  deletedBy: Nullable<Identity.UUID>;
 }
 
 // A named set of permissions, and the rows a grant of it reaches (D156).

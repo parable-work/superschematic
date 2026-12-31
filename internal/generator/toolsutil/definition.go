@@ -106,15 +106,16 @@ func NewToolOperation(
 
 // ToolDescription is a tool's description: the operation's description,
 // else "<name> endpoint", noting that it requires authentication when no
-// @docs record describes it, then PagedDescription's and
-// FilteredDescription's sentences.
-func ToolDescription(description, name string, docs *ir.OperationDocs, requiresAuth bool, page *apigen.PageInfo, filter *apigen.FilterInfo) string {
+// @docs record describes it, then CheckedDescription's, PagedDescription's
+// and FilteredDescription's sentences.
+func ToolDescription(description, name string, docs *ir.OperationDocs, requiresAuth bool, checks []string, page *apigen.PageInfo, filter *apigen.FilterInfo) string {
 	if description == "" {
 		description = fmt.Sprintf("%s endpoint", name)
 	}
 	if docs == nil && requiresAuth {
 		description = fmt.Sprintf("%s (Requires authentication)", description)
 	}
+	description = CheckedDescription(description, checks)
 	description = PagedDescription(description, page)
 	return FilteredDescription(description, filter, page)
 }

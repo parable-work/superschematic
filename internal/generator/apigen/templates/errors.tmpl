@@ -6,7 +6,7 @@ import (
 {{- if $.Naming.GoAPI.AppErrorContext }}
 	"context"
 {{- end }}
-{{- if .HasTenancy }}
+{{- if or .HasTenancy .Deps.Checks }}
 	"errors"
 {{- end }}
 	"net/http"
@@ -17,7 +17,8 @@ import (
 	runtimeapperror "{{ $.Naming.HTTPRuntimeGoModule }}/apperror"
 	"go.uber.org/zap"
 
-{{ if .ErrorsImportsORM }}	orm "{{ .TenancyORMModule }}"
+{{ if .Deps.Checks }}	database "{{ .Deps.ORMModule }}"
+{{ end }}{{ if .ErrorsImportsORM }}	orm "{{ .TenancyORMModule }}"
 {{ end }}	types "{{ .TypesModule }}"
 )
 
@@ -47,6 +48,9 @@ type ValidationAppError = runtimeapperror.ValidationAppError
 // request the client canceled or whose deadline passed
 // (go_api.app_error_context).
 func RespondAppError(w http.ResponseWriter, ctx context.Context, logger *zap.Logger, err error) {
+{{- if .Deps.Checks }}
+	err = answerCheckViolation(err)
+{{- end }}
 {{- if .HasTenancy }}
 	err = sanitizeTenantError(err)
 {{- end }}
@@ -54,10 +58,43 @@ func RespondAppError(w http.ResponseWriter, ctx context.Context, logger *zap.Log
 }
 {{- else }}
 func RespondAppError(w http.ResponseWriter, logger *zap.Logger, err error) {
+{{- if .Deps.Checks }}
+	err = answerCheckViolation(err)
+{{- end }}
 {{- if .HasTenancy }}
 	err = sanitizeTenantError(err)
 {{- end }}
 	runtimeapperror.Respond(w, logger, err)
+}
+{{- end }}
+{{- if .Deps.Checks }}
+
+// answerCheckViolation is err as a route answers it: when the database
+// refused a row that breaks a @check, the 400 that the validator of a body
+// with the same values answers, with the check's sentence under its fields.
+// An error that names an answer of its own keeps it. InternalError(err) names
+// none: it is what an implementation answers when it did not expect err.
+func answerCheckViolation(err error) error {
+	var answered *AppError
+	for inner := err; errors.As(inner, &answered); inner = answered.Err {
+		silent := InternalError(answered.Err)
+		if answered.Code != silent.Code || answered.Message != silent.Message || answered.ErrorCode != "" || answered.Details != nil {
+			return err
+		}
+	}
+	var refused *ValidationAppError
+	if errors.As(err, &refused) {
+		return err
+	}
+	rule, broken := database.CheckViolation(err)
+	if !broken {
+		return err
+	}
+	refusals := types.NewValidationErrors()
+	for _, field := range rule.Fields {
+		refusals.AddFieldError(field, rule.Name, rule.Message)
+	}
+	return NewValidationError(refusals, err)
 }
 {{- end }}
 {{- if .HasTenancy }}

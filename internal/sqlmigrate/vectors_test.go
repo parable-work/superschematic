@@ -56,7 +56,7 @@ var vectorCases = map[string][]vectorPlan{
 		}},
 		{name: "add-column-and-index", change: func(s *ir.Schema) {
 			addField(s, "Account", &ir.FieldDef{Name: "email", TypeRef: stringRef})
-			typeNamed(s, "Account").Indexes = []ir.IndexDef{{Keys: []string{"email"}}}
+			typeNamed(s, "Account").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("email")}}
 		}},
 		{name: "rename-column", change: func(s *ir.Schema) {
 			fieldNamed(s, "Account", "name").Name = "displayName"
@@ -133,7 +133,7 @@ var sqliteVectorCases = map[string][]vectorPlan{
 		}},
 		{name: "add-column-and-index", change: func(s *ir.Schema) {
 			addField(s, "Account", &ir.FieldDef{Name: "email", TypeRef: stringRef})
-			typeNamed(s, "Account").Indexes = []ir.IndexDef{{Keys: []string{"email"}}}
+			typeNamed(s, "Account").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("email")}}
 		}},
 		{name: "rename-column", change: func(s *ir.Schema) {
 			fieldNamed(s, "Account", "name").Name = "displayName"

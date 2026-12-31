@@ -207,10 +207,20 @@ pub const DEFAULT_SYSTEM_ACTOR: &str = "00000000-0000-4000-8000-000000000000";
 impl Definition {
     /// Reads a definition from the JSON a types crate holds.
     pub fn parse(json: &str) -> Result<Self, Error> {
-        let definition: Definition = serde_json::from_str(json)
+        let mut definition: Definition = serde_json::from_str(json)
             .map_err(|err| Error::Definition(format!("the ORM's definition: {err}")))?;
-        for table in &definition.tables {
+        let checks: Vec<(String, RowCheck)> = definition
+            .tables
+            .iter()
+            .flat_map(|table| {
+                let of = |check: &RowCheck| (table.name.clone(), check.clone());
+                table.checks.iter().map(of)
+            })
+            .collect();
+        let checks = Arc::new(checks);
+        for table in &mut definition.tables {
             table.check()?;
+            table.all_checks = Arc::clone(&checks);
         }
         Ok(definition)
     }
@@ -459,6 +469,21 @@ pub struct Table {
     /// most tables.
     #[serde(default)]
     pub fences: Vec<Fence>,
+    /// The @check declarations the database holds the table's rows to, in
+    /// the order declared; none for most tables.
+    #[serde(default)]
+    pub checks: Vec<RowCheck>,
+    /// The @check declarations of every table of the definition, each with its
+    /// table's type: a delete that empties the link of another table's row may
+    /// break one of that table's.
+    #[serde(skip)]
+    pub(crate) all_checks: Arc<Vec<(String, RowCheck)>>,
+    /// The members that a link of another row holds the value of: the one
+    /// that a plain ID refers to (value), and those that a link holds equal on
+    /// both rows (within). The database refuses a write that changes one while
+    /// such a row names this one.
+    #[serde(default)]
+    pub linked: Vec<String>,
     /// The order a person sets the rows of a table that composes Ordered
     /// in (#1316): what the use's `within` holds, when it names a field,
     /// then the row's position. A `find_page` that names no sort orders by
@@ -647,10 +672,38 @@ pub struct Merge {
     /// writes, as a soft delete does.
     #[serde(default)]
     pub requires_user: bool,
+    /// The links that hold fields equal on both of their rows (within) and
+    /// that the merge could part: it refuses, before it writes, when one of
+    /// them finds a row.
+    #[serde(default)]
+    pub parts: Vec<MergePart>,
+    /// Has the constraints of the links whose rows and fields both move wait
+    /// until the last step.
+    #[serde(default)]
+    pub defer: Option<String>,
+    /// Holds the constraints that `defer` had wait again. SQLite's wait until
+    /// the commit, and it has none.
+    #[serde(default)]
+    pub settle: Option<String>,
     /// The relations that reference the table, by source and field.
     #[serde(default)]
     pub steps: Vec<MergeStep>,
 }
+
+/// A link that holds fields equal on both of its rows (within), which a merge
+/// could part.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MergePart {
+    /// Finds a row whose fields the merge would part, taking the key of the
+    /// row merged away first and the key of the row that stays second.
+    pub parted: String,
+    /// Says what the merge would part.
+    pub why: String,
+}
+
+/// The code of [`Error::Merge`] for a merge that would part the fields a link
+/// holds equal on both of its rows.
+pub const MERGE_PARTED: &str = "parted";
 
 /// One relation that references a Mergeable table (D147).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -724,6 +777,10 @@ pub struct MergeReach {
     /// that takes the key of the row merged away first, which the
     /// conditions of the caller's write of the table's rows are added to.
     pub rows: String,
+    /// `rows` takes the key of the row that stays second: the step removes
+    /// deleted rows that reference it.
+    #[serde(default)]
+    pub into: bool,
 }
 
 /// One statement of a merge (D147): its SQL, and how it takes the acting
@@ -1033,6 +1090,20 @@ pub struct Fence {
     pub constraint: String,
 }
 
+/// A @check of a table's type, as a route answers the database's refusal
+/// of a row it does not allow.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RowCheck {
+    /// The constraint that holds a row to it (`ck_<table>_<name>`).
+    pub constraint: String,
+    /// Its name, which an error gives as its validator.
+    pub name: String,
+    /// What a refusal says.
+    pub message: String,
+    /// The members of a body the error stands under.
+    pub under: Vec<String>,
+}
+
 /// What a repository reads of the behaviors a table composes (D103): the
 /// columns their fields own, which only their operations change.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1196,6 +1267,25 @@ impl Table {
 /// The member a row holds its version under, on an `@optimistic` table.
 pub const VERSION: &str = "_version";
 
+/// What the foreign key of a column names, by the members of the two rows.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ColumnLink {
+    /// The table type the column names a row of.
+    #[serde(rename = "type")]
+    pub table: String,
+    /// The member of that row whose value the column holds, when it is not
+    /// the key.
+    pub value: Option<String>,
+    /// The members that hold the same value on both rows: one of this row, by
+    /// that of the row named.
+    pub within: BTreeMap<String, String>,
+    /// The constraint of a link that says within, and of one whose column
+    /// another row's link holds the value of: by it a refusal is told to be
+    /// this link's.
+    pub constraint: Option<String>,
+}
+
 /// A column of a table and what the repositories write and filter.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1211,6 +1301,10 @@ pub struct Column {
     pub qualified: String,
     /// The column holds its value as JSON.
     pub json: bool,
+    /// The one kind of JSON value a JSON column holds, `array` or `object`,
+    /// which its CHECK holds it to: null is no value of it. `None` for a
+    /// column of any JSON value.
+    pub json_kind: Option<String>,
     /// A RichText field's documents (#1348), which a create and an update
     /// are held to. Its null is SQL NULL, no document.
     pub rich_text: Option<RichTextColumn>,
@@ -1238,6 +1332,9 @@ pub struct Column {
     pub key: bool,
     /// A column the database fills unless a write sets it.
     pub auto: bool,
+    /// 7 for a key whose new values are version 7 UUIDs, which begin with
+    /// the time; `None` for version 4.
+    pub uuid_version: Option<u8>,
     /// A column that takes no NULL.
     pub required: bool,
     /// Internal metadata, such as `_version`, which no write sets.
@@ -1259,6 +1356,9 @@ pub struct Column {
     pub audit: Option<String>,
     /// The target type of a to-one relation, whose key the column holds.
     pub relation: Option<String>,
+    /// The foreign key of a plain ID (ForeignKey), and of a relation that
+    /// holds members equal on both rows (within).
+    pub link: Option<ColumnLink>,
     /// The schema's default, which a create that leaves the member unset
     /// writes.
     pub default: Option<Value>,
@@ -1302,10 +1402,10 @@ impl RichTextColumn {
 }
 
 impl Column {
-    /// Whether a null written to the column is the JSON null: a JSON
-    /// column that takes no NULL.
+    /// Whether a null written to the column is the JSON null: a column of
+    /// any JSON value that takes no NULL.
     fn json_null(&self) -> bool {
-        self.json && self.required && self.rich_text.is_none()
+        self.json && self.required && self.rich_text.is_none() && self.json_kind.is_none()
     }
 
     /// Whether the column holds a list of UUIDs (not JSON or encrypted),
@@ -1317,6 +1417,19 @@ impl Column {
     /// The column's name without the quotes SQL needs around it.
     pub fn unquoted(&self) -> &str {
         self.column.trim_matches('"')
+    }
+
+    /// The table type the column names a row of: a to-one relation's target,
+    /// or that of a plain ID a foreign key holds.
+    pub fn names(&self) -> Option<&str> {
+        self.relation
+            .as_deref()
+            .or_else(|| self.link.as_ref().map(|link| link.table.as_str()))
+    }
+
+    /// The link of a column that holds members equal on both rows (within).
+    pub(crate) fn paired(&self) -> Option<&ColumnLink> {
+        self.link.as_ref().filter(|link| !link.within.is_empty())
     }
 }
 
@@ -1334,8 +1447,28 @@ pub struct UniqueKey {
     /// An expression key's read of the row that holds one input's value
     /// of it, its parameters the key's columns' values in order.
     pub held: String,
-    /// A unique index over an expression.
+    /// A unique index with an expression among its keys.
     pub expression: bool,
+    /// What an `upsert_many` asks about a batch of inputs on a key of
+    /// several parts, one of them an expression; none for a key over one
+    /// expression, whose `held` says it all.
+    pub batch: Option<UniqueKeyBatch>,
+}
+
+/// The statements of an `upsert_many` on a key of several parts.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct UniqueKeyBatch {
+    /// A text that holds a row's value of each part of the key, null when
+    /// one is.
+    pub key: String,
+    /// That text of each tuple `%s`: an input's place, and its columns'
+    /// values.
+    pub eval: String,
+    /// The row that holds each tuple's value of the key.
+    pub rows: String,
+    /// The type each value of a tuple is cast to; empty on SQLite.
+    pub types: Vec<String>,
 }
 
 /// A to-one relation of another table that points at a table: the filter
@@ -1391,6 +1524,8 @@ pub enum Error {
     /// foreign key that names no row, a column that takes no null, or a
     /// check.
     Constraint(Constraint),
+    /// The database refused a row that breaks a `@check` of its table.
+    CheckViolation(Box<CheckViolation>),
     /// SQLite's writer was held past the busy timeout, or Postgres ended
     /// the transaction to break a deadlock or a serialization failure: the
     /// write may be tried again (D58, #819).
@@ -1406,7 +1541,7 @@ pub enum Error {
     /// row of another table the caller may not write (`out_of_reach`),
     /// which a table operation answers 403.
     Merge {
-        /// `self`, `self_reference` or `out_of_reach`.
+        /// `self`, `self_reference`, `parted` or `out_of_reach`.
         code: &'static str,
         /// What it says.
         message: String,
@@ -1479,11 +1614,21 @@ pub struct Constraint {
     /// The columns the database named, unquoted, when it named any.
     pub columns: Vec<String>,
     /// The constraint name the database reported, when it named one (e.g.
-    /// a `@fenced` trigger's `<table>_<column>_fence` or a `@stateMachine`
-    /// guard's `<table>_<column>_transition_guard`).
+    /// a `@fenced` trigger's `<table>_<column>_fence`, a `@stateMachine`
+    /// guard's `<table>_<column>_transition_guard` or a `@check`'s
+    /// `ck_<table>_<name>`).
     pub constraint: Option<String>,
     /// The database's message.
     pub message: String,
+}
+
+/// A row the database refused because it breaks a `@check` of its table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckViolation {
+    /// The table's type.
+    pub table: String,
+    /// The check, which the validators of the same values name in an error.
+    pub check: RowCheck,
 }
 
 impl fmt::Display for Error {
@@ -1504,6 +1649,7 @@ impl fmt::Display for Error {
                 "no acting user: the write stamps who made it; open the repositories as a user, or as the system",
             ),
             Error::Constraint(constraint) => f.write_str(&constraint.message),
+            Error::CheckViolation(broken) => f.write_str(&broken.check.message),
             Error::Refused(refusal) => write!(f, "{}: {}", refusal.code, refusal.message),
             Error::Merge { message, .. }
             | Error::AccessRefused { message, .. }
@@ -1515,6 +1661,31 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// The error of a statement on `table`: a row, of it or of a table whose
+    /// rows name its own, that breaks a `@check` is an
+    /// [`Error::CheckViolation`], and any other error stays as it is.
+    pub fn on(self, table: &Table) -> Self {
+        let Error::Constraint(Constraint {
+            kind: ConstraintKind::Check,
+            constraint: Some(name),
+            ..
+        }) = &self
+        else {
+            return self;
+        };
+        let broken = table
+            .all_checks
+            .iter()
+            .find(|(_, check)| check.constraint == *name);
+        match broken {
+            Some((of, check)) => Error::CheckViolation(Box::new(CheckViolation {
+                table: of.clone(),
+                check: check.clone(),
+            })),
+            None => self,
+        }
+    }
+
     /// A refusal of the behaviors' core (D103) as a repository's error:
     /// its code, the status the code answers with, its message and the
     /// details its problem carries. The core's `busy`, a row that kept

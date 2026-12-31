@@ -575,11 +575,12 @@ func uniqueOver(schema *ir.Schema, td *ir.TypeDef, fields []string) bool {
 	}
 	columns := behaviorlayout.SpecFields(schema, td)
 	for _, idx := range td.Indexes {
-		if !idx.Unique || idx.Where != "" || idx.Expression != "" {
+		keys, all := idx.FieldKeys()
+		if !idx.Unique || idx.Where != "" || !all {
 			continue
 		}
 		var over []string
-		for _, key := range idx.Keys {
+		for _, key := range keys {
 			if td.TenantScoped && sqlutil.IndexKeyMatches(key, ir.TenantIDColumn) {
 				continue
 			}

@@ -601,7 +601,8 @@ type HeldReference struct {
 
 // FieldReference is the reference that field of holder holds: its
 // RefersTo, as written; or, when it writes none, the one derived from
-// holder's @source when the field is a relation's key (D61, amended) and
+// holder's @source when the field is a relation's key (D61, amended), or
+// reads a plain ID that a foreign key holds ([ForeignKeyOf]), and
 // the derived reference resolves. derived reports the second. It is nil
 // when the field refers to nothing.
 //
@@ -645,9 +646,12 @@ func FieldReference(schema *Schema, dependencies map[string]*Schema, holder *Typ
 		return nil, false
 	}
 	service, _ := splitSourceTarget(holder.Source.Target)
-	relation, ok := RelationKey(sourceType(schema, dependencies, holder.Source.Target), field)
+	source := sourceType(schema, dependencies, holder.Source.Target)
+	relation, ok := RelationKey(source, field)
 	if !ok {
-		return nil, false
+		if relation, ok = ForeignKeyOf(source, field); !ok {
+			return nil, false
+		}
 	}
 	related := relation.TypeRef.Name
 	if relation.Relation.Type != "" {
@@ -658,7 +662,9 @@ func FieldReference(schema *Schema, dependencies map[string]*Schema, holder *Typ
 	if service != "" {
 		target = service + "." + related
 	}
-	if !RelationKeyFits(sourceType(schema, dependencies, target), field) {
+	of := sourceType(schema, dependencies, target)
+	plain := relation.IsForeignKey()
+	if !plain && !RelationKeyFits(of, field) {
 		return nil, false
 	}
 	candidates := ReferenceCandidates(schema, dependencies, target)
@@ -666,11 +672,58 @@ func FieldReference(schema *Schema, dependencies map[string]*Schema, holder *Typ
 		return nil, false
 	}
 	ref = &ReferenceDef{Type: candidates[0].Name}
+	holds := field.TypeRef.Name
+	if plain {
+		// The ID holds the target's key, or the value it names, whose type its
+		// own compares with: the loader of the database holds it to that.
+		held := referredField(of, relation.Relation)
+		if held == nil {
+			return nil, false
+		}
+		holds = held.TypeRef.Name
+		if held.Name != "id" {
+			ref.Value = held.Name
+		}
+	}
 	resolved, err := ResolveReference(schema, dependencies, ref)
-	if err != nil || resolved.Value.TypeRef.Name != field.TypeRef.Name {
+	if err != nil || resolved.Value.TypeRef.Name != holds {
 		return nil, false
 	}
 	return ref, true
+}
+
+// ForeignKeyOf reports the plain ID that field reads, on a type sourced from
+// source: source's field of the same name and type, when a foreign key holds
+// it to a row of another table (FieldDef.IsForeignKey).
+func ForeignKeyOf(source *TypeDef, field *FieldDef) (link *FieldDef, ok bool) {
+	if source == nil || field == nil || field.Virtual {
+		return nil, false
+	}
+	for _, f := range source.Fields {
+		if f != nil && f.Name == field.Name {
+			return f, f.IsForeignKey() && f.TypeRef == field.TypeRef && !f.TypeRef.IsArray && !f.TypeRef.IsMap
+		}
+	}
+	return nil, false
+}
+
+// referredField is the field of related whose value a plain ID holds: the one
+// its link names, else the @key, else id; nil when related is nil or has none.
+func referredField(related *TypeDef, link *RelationDef) *FieldDef {
+	if related == nil {
+		return nil
+	}
+	var id *FieldDef
+	for _, f := range related.Fields {
+		switch {
+		case f == nil:
+		case link.Value != "" && f.Name == link.Value, link.Value == "" && f.Key:
+			return f
+		case link.Value == "" && f.Name == "id":
+			id = f
+		}
+	}
+	return id
 }
 
 // RelationKey reports the relation whose key field is, on a type sourced

@@ -515,6 +515,70 @@ var parityInputs = []struct{ name, registry, input string }{
 	{"an enum member title with a DEL", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "a\u007fb"}]}`},
 	{"an enum member title with a comment's end", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "a */ b"}]}`},
 	{"an enum member title that ends a comment", "core", `{"kind": "Enum", "name": "OrderStatus", "values": [{"name": "OnHold", "title": "*/"}]}`},
+	// The keys of an index: a field's name, one in descending order, and an
+	// expression, each written as it was read.
+	{"index keys in both orders and over expressions", "core", `{"name": "Article", "role": "DBTable", "fields": [
+		{"name": "ref", "typeRef": {"name": "Identity.UUID"}, "required": true}, {"name": "name", "typeRef": {"name": "String"}}, {"name": "editedAt", "typeRef": {"name": "Temporal.DateTime"}}],
+		"indexes": [
+			{"keys": ["ref", "-editedAt", "-id"]},
+			{"keys": ["ref", {"fields": ["name"], "expression": "lower(name)", "ops": "text_pattern_ops", "desc": true}], "include": ["name", "editedAt"]},
+			{"keys": [{"fields": [], "expression": "TRUE"}], "unique": true, "includeDeleted": true, "name": "one_article"}]}`},
+	{"zero values of an index", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}],
+		"indexes": [{"keys": ["name", {"fields": ["name"], "expression": "lower(name)", "desc": false}], "unique": false, "includeDeleted": false, "where": "", "name": "", "ops": "", "method": ""}]}`},
+	{"an index that includes no field", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["name"], "include": []}]}`},
+	{"an index that includes a field twice", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["name"], "include": ["name", "name"]}]}`},
+	{"an index key of a minus sign alone", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["-"]}]}`},
+	{"an index key of two minus signs", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["--name"]}]}`},
+	{"an empty index key", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [""]}]}`},
+	{"a number as an index key", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [1]}]}`},
+	{"an expression key without its fields", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"expression": "lower(name)"}]}]}`},
+	{"an expression key without its expression", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"fields": ["name"]}]}]}`},
+	{"an expression key of an empty expression", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"fields": ["name"], "expression": ""}]}]}`},
+	{"an expression key with another word", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": [{"fields": ["name"], "expression": "lower(name)", "nulls": "first"}]}]}`},
+	{"an expression for a whole index", "core", `{"name": "Article", "role": "DBTable", "fields": [{"name": "name", "typeRef": {"name": "String"}}], "indexes": [{"keys": ["name"], "expression": "lower(name)"}]}`},
+	// The conditions of a check: a field maps to a value or to its tests,
+	// and the groups stand beside the fields.
+	{"checks of a type", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [
+		{"name": "kind", "typeRef": {"name": "String"}}, {"name": "seats", "typeRef": {"name": "Integer"}}, {"name": "price", "typeRef": {"name": "Float"}}, {"name": "paid", "typeRef": {"name": "Boolean"}},
+		{"name": "startsAt", "typeRef": {"name": "Temporal.DateTime"}}, {"name": "endsAt", "typeRef": {"name": "Temporal.DateTime"}}],
+		"checks": [
+			{"name": "ends_after", "require": {"endsAt": {"gt": {"field": "startsAt"}}}, "message": "A booking ends after it starts."},
+			{"name": "group_price", "when": {"kind": "group", "anyOf": [{"paid": false}, {"seats": {"between": [10, {"field": "price"}]}}]},
+			 "require": {"allOf": [{"price": {"in": [1.0, 2.50, 1E2, -0]}}, {"kind": {"isNull": false}}], "hasValue": {"exactlyOne": ["seats", "price"], "allOrNone": ["startsAt", "endsAt"]}}, "message": "Choose a price."}]}`},
+	{"a check's test with the literals it takes", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}],
+		"checks": [{"name": "price", "require": {"price": {"gte": 0.10, "lt": 1e3, "notIn": [3, 4.0], "isNull": false}}, "message": "A price."}]}`},
+	{"a check's numbers keep each digit", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}],
+		"checks": [{"name": "price", "require": {"price": {"in": [12345678901234567890123, 0.1000000000000000000001, 1.50e-3, 25E+2, -0.0, 1e21, -1.5e-7, 10, 100.0]}}, "message": "A price."}]}`},
+	{"a check's fields with the names of other things", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [
+		{"name": "documents", "typeRef": {"name": "Integer"}}, {"name": "constructor", "typeRef": {"name": "String"}}, {"name": "extensions", "typeRef": {"name": "Float"}}],
+		"checks": [{"name": "names", "require": {"documents": 1.0, "constructor": "a", "extensions": {"gt": 2.0, "in": [1e1]}}, "message": "Names."}]}`},
+	{"a check's number of an exponent past Go's", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}], "checks": [{"name": "price", "require": {"price": 1e-1000001}, "message": "A price."}]}`},
+	{"a check that compares with a field of no name", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}], "checks": [{"name": "price", "require": {"price": {"gt": {"field": ""}}}, "message": "A price."}]}`},
+	{"a check that compares with a field alone", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "price", "typeRef": {"name": "Float"}}], "checks": [{"name": "price", "require": {"price": {"field": "seats"}}, "message": "A price."}]}`},
+	// The other places a definition takes a value of one of several types.
+	{"a message's condition and a currency", "core", `{"kind": "DB", "name": "orders", "types": {"Order": {"name": "Order", "role": "DBTable",
+		"fields": [{"name": "total", "typeRef": {"name": "Float"}, "display": {"currency": {"field": "code"}}}, {"name": "tax", "typeRef": {"name": "Float"}, "display": {"currency": "GBP"}}],
+		"enqueueOnChange": [{"queue": "totals", "on": ["create"], "message": {"total": "total"}, "when": [{"field": "total", "gt": 1.0, "lte": 1E2, "notIn": [2.50, "a", true]}]}]}}}`},
+	{"a check without a message", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": 1}}]}`},
+	{"a check that requires nothing", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {}, "message": "Seats."}]}`},
+	{"a check's test of an unknown word", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": {"atLeast": 1}}, "message": "Seats."}]}`},
+	{"a check's test of null", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": null}, "message": "Seats."}]}`},
+	{"a check's list of no value", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"seats": {"in": []}}, "message": "Seats."}]}`},
+	{"a check that says nothing of which field has a value", "core", `{"name": "Booking", "role": "EmbeddedStruct", "fields": [{"name": "seats", "typeRef": {"name": "Integer"}}], "checks": [{"name": "seats", "require": {"hasValue": {}}, "message": "Seats."}]}`},
+	// A part of an enum, which a field's validateIn lists.
+	{"a part of an enum", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": ["Placed", "Shipped"]}]}`},
+	{"a part of an enum without a member", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": []}]}`},
+	// What a link says beyond its target: a plain ID holds another field than
+	// the key, and pairs of fields hold the same value on both rows.
+	{"a plain ID that a foreign key holds", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "problem", "typeRef": {"name": "String"}, "required": true},
+		{"name": "author", "typeRef": {"name": "String"}, "relation": {"within": {"problem": "problem", "area": "region"}, "value": "email", "type": "User", "onDelete": "SET NULL"}}]}`},
+	{"a relation with pairs of fields named like other things", "core", `{"name": "Reaction", "role": "DBTable", "fields": [
+		{"name": "message", "typeRef": {"name": "Message"}, "required": true, "relation": {"type": "Message", "within": {"documents": "extensions", "constructor": "types", "extensions": "kind"}}}]}`},
+	{"zero values of a link", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "value": "", "field": "", "within": {}}}]}`},
+	{"a pair with a number", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "within": {"problem": 1}}}]}`},
+	{"pairs as a list", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "within": ["problem"]}}]}`},
+	{"a link with another word", "core", `{"name": "Reaction", "role": "DBTable", "fields": [{"name": "author", "typeRef": {"name": "String"}, "relation": {"type": "User", "onDelete": "CASCADE", "onUpdate": "CASCADE"}}]}`},
+	{"a part of an enum with a member twice", "core", `{"name": "Order", "role": "EmbeddedStruct", "fields": [{"name": "status", "typeRef": {"name": "OrderStatus"}, "validateIn": ["Placed", "Placed"]}]}`},
 }
 
 // parityFiles are data-form files the JSON writer wrote for the loader's

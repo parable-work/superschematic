@@ -11,6 +11,7 @@ import {
 import { createDefaultScalarValidatorRegistry } from './registry';
 import { parseSchema, parseSchemaJson } from '../json/reader';
 import { richTextFieldMessages } from '../richtext/field';
+import { refusedChecks } from './checks';
 import { compilePattern } from './pattern';
 import { isAnyJSONScalar, jsonShapeOf, structuredJSONType } from './types';
 import type { FieldDef, SchemaInput, ScalarDef, Schema, TypeDef, UnionDef, ValidationOptions } from './types';
@@ -94,7 +95,13 @@ function resolveRefKind(
   return builtinScalars.has(typeName) ? 'builtin' : 'builtin';
 }
 
-function validateEnumValue(schema: Schema, enumName: string, value: unknown): ValidationError[] {
+/** Checks a value against its enum, and against the part of it that the field's `in` allows. */
+function validateEnumValue(
+  schema: Schema,
+  enumName: string,
+  value: unknown,
+  part: readonly string[] | null = null
+): ValidationError[] {
   if (typeof value !== 'string') {
     return [{ validator: 'type', message: `${enumName} must be a string.` }];
   }
@@ -107,7 +114,7 @@ function validateEnumValue(schema: Schema, enumName: string, value: unknown): Va
   for (const enumValue of enumDef.values) {
     const candidate = enumValue.serializedAs || enumValue.name;
     if (candidate === value) {
-      return [];
+      return part && !part.includes(value) ? [{ validator: 'in', message: `must be one of: ${part.join(', ')}` }] : [];
     }
   }
 
@@ -573,7 +580,7 @@ function validateSingleField(
   }
 
   if (kind === 'enum') {
-    const fieldErrors = validateEnumValue(schema, field.typeRef.name, value);
+    const fieldErrors = validateEnumValue(schema, field.typeRef.name, value, field.validateIn);
     setFieldErrors(errors, key, fieldErrors);
     return;
   }
@@ -828,7 +835,34 @@ function validateTypeDef(
   for (const field of typeDef.fields) {
     validateField(schema, typeDef, field, data, errors, options);
   }
+  validateChecks(typeDef, data, errors);
   return errors;
+}
+
+/**
+ * Judges data by the type's @check declarations, once each field they read
+ * holds by itself. A check names the fields, and data and errors have their
+ * keys.
+ */
+function validateChecks(typeDef: TypeDef, data: Record<string, unknown>, errors: ValidationErrors): void {
+  if (!typeDef.checks?.length) {
+    return;
+  }
+  const keys: Record<string, string> = {};
+  const values: Record<string, unknown> = {};
+  const failed: Record<string, true> = {};
+  const paths = Object.keys(errors);
+  for (const field of typeDef.fields) {
+    const key = field.jsonKey || field.name;
+    keys[field.name] = key;
+    values[field.name] = data[key];
+    if (paths.some((path) => path === key || path.startsWith(`${key}[`) || path.startsWith(`${key}.`))) {
+      failed[field.name] = true;
+    }
+  }
+  for (const refusal of refusedChecks(typeDef.checks, values, failed)) {
+    addFieldError(errors, keys[refusal.key] ?? refusal.key, refusal.validator, refusal.message);
+  }
 }
 
 function finalizeResult(errors: ValidationErrors): ValidationResult {

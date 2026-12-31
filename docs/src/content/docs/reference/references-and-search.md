@@ -159,6 +159,11 @@ does not hold one value of that type is no key: it refers to nothing, the
 loader refuses nothing of it, and the implementation fills it, as it fills
 any `@virtual` field.
 
+A field that reads a plain ID which a foreign key holds
+([`ForeignKey`](/superschematic/guides/database-tables/#a-plain-id-that-the-database-holds))
+is such a key too, under the field's own name: `createdBy` refers to the type
+that is `@source(User)`. One that holds a `value` refers by that field.
+
 A key that writes no `RefersTo` refers to the API's one object type that
 is `@source(U)`, by its `id`. Every other member is unsaid, and
 `ir.ResolveReference` derives it, as for a written one. The reference

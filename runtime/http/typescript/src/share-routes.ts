@@ -1,12 +1,13 @@
 import type { AccessCaller } from './caller.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
+import { databaseError } from './database-error.js';
 import type { RequestContext } from './operation.js';
 import { calledOrm, holdRow, ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
 import { HttpProblem, conflict, forbidden, notFound, unauthorized } from './problem.js';
 import { rowAccess } from './rowfeature-routes.js';
 import { SHARE_LINK_HEADER, SHARE_LINK_TOKEN_PREFIX, SIGN_IN_REQUIRED, type ShareTargetDefinition } from './share.js';
 import { linkEnded, linkPrincipal, openShareLink, repositoryOfType, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
-import { databaseError, memberRefusal } from './table-routes.js';
+import { memberRefusal } from './table-routes.js';
 import { idKey, uuidValue } from './uuid.js';
 
 /*

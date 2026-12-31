@@ -1,0 +1,42 @@
+{
+  "dialect": "sqlite",
+  "from": "55ae4a227c554ec22a55586672ae76c9c9af6c0288fdf6cc65b9fb0f1dbe5b5a",
+  "hash": "f11ab6769964a9470589fa8261869b220d3be9dd5fb3629651935b4dc9b51dd1",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line/index/idx_order_line_sku",
+          "reason": "Building the index holds the database's write lock for time that grows with order_line.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/index/idx_order_line_sku",
+          "reason": "OrderLine.sku becomes unique: servers built from the previous version may write duplicates.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/index/idx_order_line_sku",
+          "reason": "Building the unique index fails when order_line holds duplicate values of OrderLine.sku, deleted rows among them.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        }
+      ],
+      "index": 1,
+      "op": "replaceIndex",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX \"idx_order_line_sku\"",
+        "CREATE UNIQUE INDEX \"idx_order_line_sku\" ON \"order_line\" (\"sku\")"
+      ],
+      "subject": "table/order_line/index/idx_order_line_sku",
+      "transactional": true
+    }
+  ],
+  "to": "caad679ae9a19ab577a8f9109f21faa7a2969746928e98a435829c0687413e45",
+  "toModel": null,
+  "version": 1
+}

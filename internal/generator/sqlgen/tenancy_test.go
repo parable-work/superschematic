@@ -81,7 +81,7 @@ func multiTenantTestSchema() *ir.Schema {
 			{Name: "role", TypeRef: ir.TypeRef{Name: "UserRole"}, Required: true, Relation: &ir.RelationDef{Type: "UserRole", OnDelete: "CASCADE"}},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"user", "role"}, Unique: true, Name: "user_role"},
+			{Keys: ir.IndexKeys("user", "role"), Unique: true, Name: "user_role"},
 		},
 	}
 
@@ -121,9 +121,9 @@ func multiTenantTestSchema() *ir.Schema {
 			{Name: "tags", TypeRef: ir.TypeRef{Name: "Tag", IsArray: true}, ManyToMany: true},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"code", "slug"}, Unique: true, Name: "code_slug"},
-			{Keys: []string{"slug"}, Unique: true, Name: "slug_lower", Expression: "lower(slug)"},
-			{Keys: []string{"title"}, Name: "title"},
+			{Keys: ir.IndexKeys("code", "slug"), Unique: true, Name: "code_slug"},
+			{Keys: []ir.IndexKey{{Fields: []string{"slug"}, Expression: "lower(slug)"}}, Unique: true, Name: "slug_lower"},
+			{Keys: ir.IndexKeys("title"), Name: "title"},
 		},
 	}
 
@@ -196,7 +196,7 @@ func multiTenantTestSchema() *ir.Schema {
 			{Name: ir.SearchIndexedAtField, TypeRef: dtRef, Required: true, Origin: ir.OriginSearch},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{ir.SearchSourceTableField, ir.SearchSourceKeyField}, Unique: true, Name: "source", Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.SearchSourceTableField, ir.SearchSourceKeyField), Unique: true, Name: "source", Origin: ir.OriginSearch},
 		},
 	}
 
@@ -345,6 +345,46 @@ func TestTenancyPostgresDDL(t *testing.T) {
 	} {
 		if !strings.Contains(dropSQL, drop) {
 			t.Errorf("drop.sql missing expected statement %q", drop)
+		}
+	}
+}
+
+// TestAUniqueIndexOfATenantLeadsWithIt: a unique index of a @tenantScoped table
+// holds the tenant first, once where the schema says so itself, and also before
+// a key that names it later.
+func TestAUniqueIndexOfATenantLeadsWithIt(t *testing.T) {
+	lower := ir.IndexKey{Fields: []string{"label"}, Expression: "lower(label)"}
+	for _, tc := range []struct {
+		keys []ir.IndexKey
+		want string
+	}{
+		{ir.IndexKeys("label"), "(tenant_id, label)"},
+		{ir.IndexKeys("tenantId", "label"), "(tenant_id, label)"},
+		{ir.IndexKeys("label", "tenantId"), "(tenant_id, label, tenant_id)"},
+		{[]ir.IndexKey{lower}, "(tenant_id, (lower(label)))"},
+		{append(ir.IndexKeys("tenantId"), lower), "(tenant_id, (lower(label)))"},
+		{append(ir.IndexKeys("-label"), lower), "(tenant_id, label DESC, (lower(label)))"},
+	} {
+		schema := multiTenantTestSchema()
+		tag := schema.Types["Tag"]
+		tag.Fields = append(tag.Fields, &ir.FieldDef{Name: "tenantId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true})
+		tag.Indexes = []ir.IndexDef{{Keys: tc.keys, Unique: true, Name: "once"}}
+		out, err := Generate(schema, Options{SchemaName: "saas-db"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := WriteDDL(out, dir); err != nil {
+			t.Fatal(err)
+		}
+		create, err := os.ReadFile(filepath.Join(dir, "create.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, line, _ := strings.Cut(string(create), "tag_once ON tag USING BTREE ")
+		line, _, _ = strings.Cut(line, ";")
+		if line = strings.ReplaceAll(line, `"`, ""); line != tc.want {
+			t.Errorf("%v: the index is over %s, want %s", tc.keys, line, tc.want)
 		}
 	}
 }

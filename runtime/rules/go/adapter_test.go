@@ -130,6 +130,22 @@ func TestCreateWithNoIDGetsAUUIDKeyInItsWireForm(t *testing.T) {
 			t.Errorf("the key's column = %q, want a hyphenated UUID", column)
 		}
 
+		// A key of version 7 begins with the host's time, 5000 ms.
+		byTime := orderLayout("Identity.UUID", false)
+		byTime.Types["Order"].Key.UUIDVersion = 7
+		err = inTx(t, db, coreHost(byTime), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.RunCreate(context.Background(), host, "Order", map[string]any{"title": "Clock"}, alice, &rules.CreateOptions{
+				ExecuteOptions: rules.ExecuteOptions{OwnColumns: map[string]any{"title": "Clock"}},
+			})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := db.Rows(t, `SELECT id FROM "order" WHERE title = 'Clock'`); len(rows) != 1 || !regexp.MustCompile(`^00000000-1388-7[0-9a-f]{3}-[89ab]`).MatchString(fmt.Sprint(rows[0][0])) {
+			t.Errorf("a key of version 7 made at 5000 ms is %v", rows)
+		}
+
 		// A string key gets a UUID's hyphenated text, and a key of another
 		// type none.
 		stringKeys := &rules.Layout{Types: map[string]*rules.Table{"Order": orderTable("order", "string", false, workflowConfig)}}

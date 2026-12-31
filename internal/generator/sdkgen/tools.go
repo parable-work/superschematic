@@ -226,7 +226,7 @@ func endpointToTool(
 ) ToolDefinition {
 	toolName := endpoint.ToolName
 
-	description := toolsutil.ToolDescription(endpoint.Description, endpoint.Name, endpoint.Docs, endpoint.RequiresAuth, endpoint.Page, endpoint.Filter)
+	description := toolsutil.ToolDescription(endpoint.Description, endpoint.Name, endpoint.Docs, endpoint.RequiresAuth, endpoint.InputChecks, endpoint.Page, endpoint.Filter)
 
 	pathParams := make([]ToolPathParam, len(endpoint.PathParams))
 	for i, p := range endpoint.PathParams {
@@ -236,6 +236,7 @@ func endpointToTool(
 			Type:        p.IRType,
 			Reference:   p.Reference,
 			Description: p.Description,
+			In:          p.In,
 		}
 	}
 

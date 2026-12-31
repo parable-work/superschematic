@@ -551,6 +551,25 @@ var {{ lowerFirst .Name }}Queue = queueTable{
 // worker extends the claim while its handler runs.
 const {{ .Name }}Lease = {{ .LeaseSeconds }} * time.Second
 
+{{- if .HasJSONDefaults }}
+
+// fill{{ .Name }}Defaults is msg with the schema default of each list and map
+// that it leaves nil.
+func fill{{ .Name }}Defaults(msg *types.{{ .Name }}) (*types.{{ .Name }}, error) {
+	filled := *msg
+	{{- range .Fields }}
+	{{- if .JSONDefault }}
+	if filled.{{ toGoName .Name }} == nil {
+		if err := unmarshalJSONFieldValue([]byte({{ printf "%q" .JSONDefault }}), &filled.{{ toGoName .Name }}); err != nil {
+			return nil, fmt.Errorf("enqueue {{ $q.Name }}: the default of {{ .Name }}: %w", err)
+		}
+	}
+	{{- end }}
+	{{- end }}
+	return &filled, nil
+}
+{{- end }}
+
 // Enqueue{{ .Name }} writes msg into the queue {{ .Name }} in tx, the caller's
 // transaction: the message is due once tx commits, and never if it rolls
 // back. A field writes its column as a table's field does
@@ -570,6 +589,12 @@ func Enqueue{{ .Name }}(ctx context.Context, tx TxInterface, msg *types.{{ .Name
 // gives it: under replace, msg's fields and this due time.
 {{- end }}
 func Enqueue{{ .Name }}In(ctx context.Context, tx TxInterface, msg *types.{{ .Name }}, delay time.Duration) error {
+	{{- if .HasJSONDefaults }}
+	msg, err := fill{{ .Name }}Defaults(msg)
+	if err != nil {
+		return err
+	}
+	{{- end }}
 	var columns []string
 	var values []any
 	{{- range .Fields }}
@@ -591,7 +616,7 @@ func Enqueue{{ .Name }}In(ctx context.Context, tx TxInterface, msg *types.{{ .Na
 	columns = append(columns, `{{ .QuotedDBName }}`)
 	{{- if .IsJSONField }}
 	{
-		value, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(msg.{{ toGoName .Name }})
+		value, err := {{ .JSONEncodeCall (printf "msg.%s" (toGoName .Name)) }}
 		if err != nil {
 			return fmt.Errorf("enqueue {{ $q.Name }}: field {{ .Name }}: %w", err)
 		}
@@ -632,7 +657,7 @@ func Enqueue{{ .Name }}In(ctx context.Context, tx TxInterface, msg *types.{{ .Na
 	{{- end }}
 		columns = append(columns, `{{ .QuotedDBName }}`)
 		{{- if .IsJSONField }}
-		value, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(msg.{{ toGoName .Name }})
+		value, err := {{ .JSONEncodeCall (printf "msg.%s" (toGoName .Name)) }}
 		if err != nil {
 			return fmt.Errorf("enqueue {{ $q.Name }}: field {{ .Name }}: %w", err)
 		}

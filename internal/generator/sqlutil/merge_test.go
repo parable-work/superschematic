@@ -275,7 +275,7 @@ func TestMergePlanOfUniqueIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tagged := schema.Types["DocumentLabel"]
-	tagged.Indexes = append(tagged.Indexes, ir.IndexDef{Keys: []string{"document", "label"}, Unique: true, Name: "pinned", Where: "document_id IS NOT NULL"})
+	tagged.Indexes = append(tagged.Indexes, ir.IndexDef{Keys: ir.IndexKeys("document", "label"), Unique: true, Name: "pinned", Where: "document_id IS NOT NULL"})
 	tables, err := TablesOf(schema, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -303,10 +303,52 @@ func TestMergePlanOfUniqueIndexes(t *testing.T) {
 	tagged.GraphMember = nil
 
 	coded := schema.Types["LabelCode"]
-	coded.Indexes = append(coded.Indexes, ir.IndexDef{Unique: true, Name: "code_only", Expression: "lower(code)"})
-	if _, err := MergePlanOf(schema, tables, "Label"); err == nil || !strings.Contains(err.Error(), "LabelCode has a unique @index that lists no keys (code_only), and LabelCode.label references Label, which implements Mergeable") {
-		t.Errorf("MergePlanOf with a unique index that lists no keys = %v, want it refused", err)
+	coded.Indexes = append(coded.Indexes, ir.IndexDef{Unique: true, Name: "code_only"})
+	if _, err := MergePlanOf(schema, tables, "Label"); err == nil || !strings.Contains(err.Error(), "LabelCode has a unique @index with no keys, and LabelCode.label references Label, which implements Mergeable") {
+		t.Errorf("MergePlanOf with a unique index with no keys = %v, want it refused", err)
 	}
+}
+
+// TestMergePlanOfStampsLast: a collision that stamps a row deleted moves the row
+// as well. A unique index that holds deleted rows too would refuse that, so the
+// collisions that remove a row come first, whatever the order of the indexes.
+func TestMergePlanOfStampsLast(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-merge-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	followed := schema.Types["Subscription"]
+	followed.Fields = append(followed.Fields, &ir.FieldDef{Name: "token", TypeRef: ir.TypeRef{Name: "string"}, Required: true})
+	followed.Indexes = append(followed.Indexes, ir.IndexDef{Keys: ir.IndexKeys("label", "token"), Unique: true, IncludeDeleted: true})
+	tables, err := TablesOf(schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := MergePlanOf(schema, tables, "Label")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range plan.Steps {
+		if step.Source != "Subscription" {
+			continue
+		}
+		var ways []string
+		for _, collision := range step.Collisions {
+			if strings.Contains(collision.SQL, " UPDATE subscription SET deleted_at = now()") {
+				ways = append(ways, "stamps")
+			} else if strings.Contains(collision.SQL, " DELETE FROM subscription ") {
+				ways = append(ways, "deletes")
+			}
+		}
+		// The rows of a token that a live row has, the deleted rows of the one
+		// that stays, the rows that one of those still has, and the live rows of
+		// the subscriber.
+		if want := []string{"deletes", "deletes", "deletes", "stamps"}; !slices.Equal(ways, want) {
+			t.Errorf("the collisions of Subscription.label go %v, want %v", ways, want)
+		}
+		return
+	}
+	t.Error("the merge has no step for Subscription")
 }
 
 // TestMergePlanOfRowReferences verifies that merging a Mergeable table repoints
@@ -551,5 +593,70 @@ func TestMergePlanOfAppendOnlyDocuments(t *testing.T) {
 		if slices.Contains(sources, "Page") || !slices.Contains(sources, "PageReferences") {
 			t.Errorf("%s: the steps of a merge of Invoice write %v, want the references of Page and not Page", dialect, sources)
 		}
+	}
+}
+
+// TestMergePlanOfPairs: a merge refuses first where it would leave a row
+// naming one with another value in a field that both hold equal (within), and
+// where the row that stays has no value for a link by one. Where both sides of
+// a pair move, the constraints wait for the last statement.
+func TestMergePlanOfPairs(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-links-db"), loader.WithRegistry(registry.New(naming.Default())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := func(plan *MergePlan) (out []string) {
+		for _, part := range plan.Parts {
+			out = append(out, part.Source+"."+part.Field+": "+part.Why)
+		}
+		return out
+	}
+	plans := func(name string) (postgres, sqlite *MergePlan) {
+		t.Helper()
+		tables, err := TablesOf(schema, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if postgres, err = MergePlanOf(schema, tables, name); err != nil {
+			t.Fatal(err)
+		}
+		if sqlite, err = SQLiteMergePlanOf(schema, tables, name); err != nil {
+			t.Fatal(err)
+		}
+		return postgres, sqlite
+	}
+	const constraints = "SET CONSTRAINTS fk_comment_photo_id, fk_comment_reply_to, fk_photo_original_id"
+	for _, tc := range []struct {
+		name          string
+		parts         []string
+		defer_, after string
+	}{
+		{name: "Member", parts: []string{"Comment.reviewer: Comment.reviewer names it by its email, and the row that stays has none"}},
+		{name: "Photo", parts: []string{
+			"Comment.photo: Comment.photo names it within album, where the row that stays holds another value",
+			"Photo.original: Photo.original names it within album, where the row that stays holds another value",
+		}},
+		{name: "Album", defer_: constraints + " DEFERRED", after: constraints + " IMMEDIATE"},
+	} {
+		postgres, sqlite := plans(tc.name)
+		if got := why(postgres); !slices.Equal(got, tc.parts) || !slices.Equal(got, why(sqlite)) {
+			t.Errorf("a merge of %s parts\n%q\n%q on SQLite\nwant\n%q", tc.name, got, why(sqlite), tc.parts)
+		}
+		if postgres.Defer != tc.defer_ || postgres.Settle != tc.after {
+			t.Errorf("a merge of %s has the constraints wait by %q and %q, want %q and %q", tc.name, postgres.Defer, postgres.Settle, tc.defer_, tc.after)
+		}
+		if waits := tc.defer_ != ""; (sqlite.Defer == "PRAGMA defer_foreign_keys = ON") != waits || sqlite.Settle != "" {
+			t.Errorf("a merge of %s on SQLite has the constraints wait by %q and %q", tc.name, sqlite.Defer, sqlite.Settle)
+		}
+	}
+
+	// A comment holds its album as a value that no foreign key names: a merge
+	// moves the photo's side alone.
+	album := FieldNamed(schema.Types["Comment"], "album")
+	album.TypeRef.Name, album.Relation = "Identity.UUID", nil
+	postgres, _ := plans("Album")
+	want := []string{"Comment.photo: Comment.photo holds album and Photo.album to one value, and one of them alone names it by a foreign key"}
+	if got := why(postgres); !slices.Equal(got, want) {
+		t.Errorf("a merge of Album parts %q, want %q", got, want)
 	}
 }

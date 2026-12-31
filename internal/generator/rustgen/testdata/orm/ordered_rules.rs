@@ -266,6 +266,10 @@ macro_rules! cases {
         for name in ["v1", "v2", "v3"] {
             made.push($run!(views.create_one(&values(json!({"name": name})))).expect("create a view"));
         }
+        // The behaviors' code makes a view's key, of the version the schema
+        // names.
+        let ids = member(&made, "id");
+        assert!(ids.iter().all(|id| (number(id) >> 76) & 0xf == 7), "{ids:?}");
         $exec!("INSERT INTO \"view\" (id, \"name\") VALUES ('00000000-0000-4000-8000-000000000004', 'v-old')".to_owned());
         $run!(orm.view_rank().unwrap().move_to_start(&key_of(&made[2]), &ViewRankMoveToStartParams {}, &no_options))
             .expect("moveToStart");

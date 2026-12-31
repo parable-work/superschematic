@@ -1,0 +1,152 @@
+{
+  "dialect": "postgres",
+  "enums": [
+    {
+      "name": "ArticleState",
+      "uses": [
+        {
+          "column": "state",
+          "kind": "column",
+          "table": "article",
+          "target": "Article.state"
+        }
+      ],
+      "values": [
+        "draft",
+        "published"
+      ]
+    }
+  ],
+  "extensions": [
+    "pgcrypto"
+  ],
+  "service": "fixture-index-include-db",
+  "tables": [
+    {
+      "checks": [
+        {
+          "column": "slug",
+          "maxLength": 60,
+          "name": "ck_article_slug"
+        },
+        {
+          "column": "state",
+          "in": [
+            "draft",
+            "published"
+          ],
+          "name": "ck_article_state"
+        },
+        {
+          "column": "title",
+          "maxLength": 200,
+          "name": "ck_article_title"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Article.id",
+          "type": "UUID"
+        },
+        {
+          "name": "author",
+          "origin": "Article.author",
+          "type": "UUID"
+        },
+        {
+          "name": "slug",
+          "origin": "Article.slug",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Article.title",
+          "type": "TEXT"
+        },
+        {
+          "name": "state",
+          "origin": "Article.state",
+          "type": "TEXT"
+        },
+        {
+          "name": "body",
+          "origin": "Article.body",
+          "type": "TEXT"
+        },
+        {
+          "name": "edited_at",
+          "nullable": true,
+          "origin": "Article.editedAt",
+          "type": "TIMESTAMPTZ"
+        }
+      ],
+      "comment": "An article. A list of an author's reads each title and state from the\nindex alone, its slug is unique, and a search by the start of a title\ntakes the operator class for patterns.",
+      "indexes": [
+        {
+          "columns": [
+            "author",
+            "edited_at"
+          ],
+          "include": [
+            "title",
+            "state"
+          ],
+          "keys": [
+            {
+              "column": "author"
+            },
+            {
+              "column": "edited_at",
+              "desc": true,
+              "nullsLast": true
+            }
+          ],
+          "method": "BTREE",
+          "name": "idx_article_author_list"
+        },
+        {
+          "columns": [
+            "author",
+            "title"
+          ],
+          "keys": [
+            {
+              "column": "author"
+            },
+            {
+              "desc": true,
+              "expression": "lower(title)",
+              "nullsLast": true,
+              "opclass": "text_pattern_ops"
+            }
+          ],
+          "method": "BTREE",
+          "name": "idx_article_author_title"
+        },
+        {
+          "columns": [
+            "slug"
+          ],
+          "include": [
+            "title"
+          ],
+          "method": "BTREE",
+          "name": "idx_article_slug",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "article",
+      "origin": "Article",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "article_pkey"
+      }
+    }
+  ],
+  "version": 1
+}

@@ -12,7 +12,7 @@ export enum CategoryKind {
 // A category of spending. A category may sit under another, and deleting
 // the parent leaves its children at the top level. A label is unique
 // whatever its case, and the active categories are looked up by kind.
-@index<Category>(["label"], { unique: true, name: "label_lower", expression: "lower(label)" })
+@index<Category>([{ fields: ["label"], expression: "lower(label)" }], { unique: true, name: "label_lower" })
 @index<Category>(["kind"], { name: "active_kind", where: "active" })
 export abstract class Category {
   @key

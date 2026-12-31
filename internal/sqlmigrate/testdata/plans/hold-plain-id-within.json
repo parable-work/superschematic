@@ -1,0 +1,63 @@
+{
+  "dialect": "postgres",
+  "expanded": "340d46a1c63b26b52202f74e4294a756d6bbbe9444748fffba6b43d461914e95",
+  "from": "444e8e5daa1a03c35f86cdb7847a616ace6b68874ad7ac36e00a74337459a570",
+  "hash": "79476116f63c64b3f46931a37cc2e85faad7266c0d861b67851794637f3e621b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "buildUniqueIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS order_region_id_key"
+      ],
+      "statements": [
+        "CREATE UNIQUE INDEX CONCURRENTLY order_region_id_key ON \"order\" USING BTREE (region, id)"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": false
+    },
+    {
+      "index": 2,
+      "op": "addUnique",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" ADD CONSTRAINT order_region_id_key UNIQUE USING INDEX order_region_id_key"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "addForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_moved_from FOREIGN KEY (region, moved_from) REFERENCES \"order\" (region, id) ON DELETE SET NULL (moved_from) DEFERRABLE INITIALLY IMMEDIATE NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_moved_from",
+          "reason": "Validating fk_order_line_moved_from fails when a row of order_line has a region, moved_from that order(region, id) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_moved_from"
+        }
+      ],
+      "index": 4,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    }
+  ],
+  "to": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "toModel": null,
+  "version": 1
+}

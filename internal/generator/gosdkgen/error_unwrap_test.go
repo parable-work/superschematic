@@ -87,6 +87,24 @@ func TestNetworkErrorIsNotAnAPIError(t *testing.T) {
 	if errors.As(err, &apiErr) {
 		t.Fatalf("errors.As found an *APIError behind a transport failure: %+v", apiErr)
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v ran out of no time", err)
+	}
+}
+
+// An application writes such an error too, in its tests, and may leave out the
+// name of the field.
+func TestANetworkErrorOfAnApplication(t *testing.T) {
+	for _, err := range []error{
+		sdk.NetworkError{&sdk.APIError{Message: "request failed"}},
+		&sdk.NetworkError{&sdk.APIError{Message: "request failed"}},
+		&sdk.NetworkError{},
+		(*sdk.NetworkError)(nil),
+	} {
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%#v ran out of no time", err)
+		}
+	}
 }
 
 func TestNilWrapperUnwrapsToNil(t *testing.T) {

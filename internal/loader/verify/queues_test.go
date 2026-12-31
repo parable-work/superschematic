@@ -28,11 +28,13 @@ func TestQueuesRefusedInIR(t *testing.T) {
 	schema.Types["OrderPlaced"] = &ir.TypeDef{Name: "OrderPlaced", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{}, Fields: []*ir.FieldDef{field("orderId", nil)}}
 	schema.Types["AsTable"] = &ir.TypeDef{Name: "AsTable", Role: ir.RoleDBTable, Queue: &ir.QueueDef{}, Fields: []*ir.FieldDef{field("orderId", nil)}}
 	schema.Types["Empty"] = &ir.TypeDef{Name: "Empty", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{}}
-	schema.Types["Indexed"] = &ir.TypeDef{Name: "Indexed", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{}, Fields: []*ir.FieldDef{field("orderId", nil)}, Indexes: []ir.IndexDef{{Keys: []string{"orderId"}}}}
+	schema.Types["Indexed"] = &ir.TypeDef{Name: "Indexed", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{}, Fields: []*ir.FieldDef{field("orderId", nil)}, Indexes: []ir.IndexDef{{Keys: ir.IndexKeys("orderId")}}}
 	schema.Types["Bad"] = &ir.TypeDef{Name: "Bad", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{Retries: &negative, Lease: "90"}, Fields: []*ir.FieldDef{
 		field("attempts", nil),
 		field("key", func(f *ir.FieldDef) { f.Key = true }),
-		field("related", func(f *ir.FieldDef) { f.Relation = &ir.RelationDef{Type: "Order"} }),
+		field("related", func(f *ir.FieldDef) {
+			f.TypeRef, f.Relation = ir.TypeRef{Name: "Order"}, &ir.RelationDef{Type: "Order"}
+		}),
 		field("order", func(f *ir.FieldDef) { f.TypeRef = ir.TypeRef{Name: "Order"} }),
 		field("other", func(f *ir.FieldDef) { f.TypeRef = ir.TypeRef{Name: "OrderPlaced"} }),
 	}}

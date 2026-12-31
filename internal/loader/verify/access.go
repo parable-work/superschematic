@@ -91,7 +91,7 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 		}
 	} else {
 		owner := fieldNamed(td, strings.TrimSuffix(a.Owner, "Id"))
-		if owner == nil || owner.Relation == nil {
+		if owner == nil || !owner.IsRelation() {
 			owner = fieldNamed(td, a.Owner)
 		}
 		switch {
@@ -99,7 +99,7 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 			fail("owner %s is no field of %s; name a field that holds the owner's id, or a to-one relation", a.Owner, td.Name)
 		case owner.TypeRef.IsArray:
 			fail("owner %s is a list, and a row has one owner", a.Owner)
-		case owner.Relation != nil:
+		case owner.IsRelation():
 			target := schema.Types[owner.Relation.Type]
 			if target == nil || keyScalar(target) != "Identity.UUID" {
 				fail("owner %s is a relation to %s, whose key is no Identity.UUID, and an audience names principals by their ids", a.Owner, owner.Relation.Type)
@@ -111,7 +111,7 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 	if a.InheritFrom != "" {
 		parent := fieldNamed(td, a.InheritFrom)
 		switch {
-		case parent == nil || parent.Relation == nil || parent.TypeRef.IsArray:
+		case parent == nil || !parent.IsRelation() || parent.TypeRef.IsArray:
 			fail("inheritFrom %s is no to-one relation of %s; name the relation to the row whose audience a row inherits", a.InheritFrom, td.Name)
 		case schema.Types[parent.Relation.Type] == nil || schema.Types[parent.Relation.Type].Audience == nil:
 			fail("inheritFrom %s is a relation to %s, which is no @audience table, so it has no audience to inherit; mark %s @audience", a.InheritFrom, parent.Relation.Type, parent.Relation.Type)

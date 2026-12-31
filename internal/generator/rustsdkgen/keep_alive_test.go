@@ -12,8 +12,8 @@ import (
 // connection for as long as the Go client does until a server states less,
 // a number read from the Go SDK's client template. The crate's client module
 // holds it as POOL_IDLE_TIMEOUT, builds reqwest with it, and builds reqwest
-// again, with the client's timeout and redirect rule, when a response's
-// Keep-Alive states less than twice the pool's idle time.
+// again, with the client's redirect rule, when a response's Keep-Alive
+// states less than twice the pool's idle time.
 func TestSDKFollowsTheIdleTimeoutTheServerStates(t *testing.T) {
 	goClient, err := os.ReadFile(filepath.Join("..", "gosdkgen", "templates", "client.tmpl"))
 	if err != nil {
@@ -33,13 +33,13 @@ func TestSDKFollowsTheIdleTimeoutTheServerStates(t *testing.T) {
 		filepath.Join("src", "client.rs"): {
 			"pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(" + seconds + ");",
 			"pool: Arc<RwLock<ConnectionPool>>,",
-			"let client = build_client(timeout, POOL_IDLE_TIMEOUT, follow_redirects)",
+			"let client = build_client(POOL_IDLE_TIMEOUT, follow_redirects)",
 			".pool_idle_timeout(pool_idle_timeout)",
 			"pub fn pool_idle_timeout(&self) -> Duration {",
 			"self.follow_keep_alive(response.version(), response.headers());",
 			"if !matches!(version, reqwest::Version::HTTP_10 | reqwest::Version::HTTP_11) {",
 			"let idle_timeout = stated / 2;",
-			"let Ok(client) = build_client(self.timeout, idle_timeout, self.follow_redirects) else {",
+			"let Ok(client) = build_client(idle_timeout, self.follow_redirects) else {",
 			"if idle_timeout < pool.idle_timeout {",
 			"let (client, request) = request.build_split();",
 		},
@@ -67,8 +67,8 @@ func TestSDKFollowsTheIdleTimeoutTheServerStates(t *testing.T) {
 // shares it; the client opens a new connection where the server would close
 // the old one under its request, the failure a server that states nothing
 // leaves it with; the pool built for a new idle time keeps the client's
-// timeout and its redirect rule; and a Transport is handed that pool's
-// reqwest client.
+// redirect rule, and a call on it the client's timeout; and a Transport is
+// handed that pool's reqwest client.
 const keepAliveSDKTest = `use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

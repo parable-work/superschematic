@@ -433,6 +433,13 @@ func (b *builder) paramAs(p apigen.Param, place paramPlace, prefix string, parse
 		}
 		spec = append(spec, ".enum_values(&["+strings.Join(literals, ", ")+"])")
 	}
+	if p.HasIn() {
+		literals := make([]string, len(p.ValidateIn))
+		for i, member := range p.ValidateIn {
+			literals[i] = rustString(member)
+		}
+		spec = append(spec, ".members(&["+strings.Join(literals, ", ")+"])")
+	}
 	if p.DefaultValue != nil {
 		spec = append(spec, ".default_value("+rustString(*p.DefaultValue)+")")
 	}

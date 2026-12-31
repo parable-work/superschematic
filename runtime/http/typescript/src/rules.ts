@@ -8,7 +8,7 @@ import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { settleFormulas, staleFormulaRows, type FormulaSettling } from './rules-formulas.js';
 import { readPermissions } from './rules-permissions.js';
 import { quoteIdentifier as quote } from './sql-text.js';
-import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
+import { uuidFromDb, uuidToDb, uuidV7, uuidValue } from './uuid.js';
 
 /*
 The adapter of the behaviors' pure core (D103): the one host every
@@ -700,6 +700,12 @@ export interface RulesColumn {
    * value.
    */
   readonly list?: boolean;
+  /**
+   * 7 for a key of which a create that names none makes a version 7 UUID,
+   * which begins with the time in milliseconds. Absent for any other column,
+   * and for a key that is version 4, all random.
+   */
+  readonly uuidVersion?: 7;
 }
 
 /** A behavior's declared field and the column it takes. */
@@ -2683,7 +2689,7 @@ function prepared(host: RulesHost, table: RulesTable, command: CoreCommand, prec
   if (preconditions !== undefined && Object.keys(preconditions).length > 0) run = { ...run, preconditions: { ...run.preconditions, ...preconditions } };
   const action = run.action;
   if (action.kind === 'create' && (action.id === undefined || action.id === null || action.id === '')) {
-    run = { ...run, action: { ...action, id: newKey(table) } };
+    run = { ...run, action: { ...action, id: newKey(table, run.now) } };
   }
   return run;
 }
@@ -2694,9 +2700,9 @@ const UUID_TYPES: ReadonlySet<string> = new Set(['Identity.UUID', 'Identity.User
 /** The most values a statement binds on a SQLite store: D1's limit of 100 bound parameters, which bun:sqlite's far higher one admits too. A read of a page's sub-table rows binds its keys in runs of this many. */
 const SQLITE_BOUND_VALUES = 100;
 
-/** A key for a create that names none: a UUID's wire form, or a UUID's text for a string key. */
-function newKey(table: RulesTable): string {
-  if (UUID_TYPES.has(table.key.type)) return uuidFromDb(crypto.randomUUID());
+/** A key for a create that names none at `now`: a UUID's wire form, of the key's version, or a random UUID's text for a string key. */
+function newKey(table: RulesTable, now: number): string {
+  if (UUID_TYPES.has(table.key.type)) return uuidFromDb(table.key.uuidVersion === 7 ? uuidV7(now) : crypto.randomUUID());
   if (table.key.type === 'string') return crypto.randomUUID();
   throw new RulesRefusal({
     code: 'invalid_argument',

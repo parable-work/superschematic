@@ -323,6 +323,9 @@ pub fn check_str_rules(errors: &mut ValidationErrors, path: &str, text: &str, ru
             Rule::MaxLength(max, message) if code_points(text) > max => {
                 errors.add(path, "maxLength", message);
             }
+            Rule::In(members, message) if !members.contains(&text) => {
+                errors.add(path, "in", message);
+            }
             Rule::Pattern(pattern, message) if !pattern.is_match(text) => {
                 errors.add(path, "pattern", message);
             }

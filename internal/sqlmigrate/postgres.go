@@ -3,6 +3,7 @@ package sqlmigrate
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -340,32 +341,14 @@ func indexSQL(table string, idx *Index, concurrently bool) string {
 	if concurrently {
 		b.WriteString("CONCURRENTLY ")
 	}
-	columns := make([]string, len(idx.Columns))
-	for i, col := range idx.Columns {
-		columns[i] = q(col)
-	}
-	if idx.Expression != "" {
-		expr := "(" + idx.Expression + ")"
-		if idx.Opclass != "" {
-			expr += " " + idx.Opclass
-		}
-		if idx.LeadTenant {
-			columns = []string{q(ir.TenantIDColumn), expr}
-		} else {
-			columns = []string{expr}
-		}
-	} else {
-		for i := range columns {
-			if idx.Opclass != "" {
-				columns[i] += " " + idx.Opclass
-			}
-		}
-	}
 	method := idx.Method
 	if method == "" {
 		method = "BTREE"
 	}
-	fmt.Fprintf(&b, "%s ON %s USING %s (%s)", q(idx.Name), q(table), method, strings.Join(columns, ", "))
+	fmt.Fprintf(&b, "%s ON %s USING %s (%s)", q(idx.Name), q(table), method, idx.keysSQL(q))
+	if len(idx.Include) > 0 {
+		b.WriteString(" INCLUDE (" + quoteList(idx.Include) + ")")
+	}
 	if idx.NullsNotDistinct {
 		b.WriteString(" NULLS NOT DISTINCT")
 	}
@@ -381,7 +364,10 @@ func indexSQL(table string, idx *Index, concurrently bool) string {
 // index creates or replaces an index. On a table the previous version has
 // it is built concurrently, outside a transaction, except on a partitioned
 // table, where Postgres cannot, and for an index that declares
-// concurrently: false (D83).
+// concurrently: false (D83). One that replaces another is built under a name
+// of its own. Once it stands the two change names in one statement, and then
+// the old one goes. So whatever stops the step, an index of the name is there,
+// and what it holds unique stays so.
 func (postgresDialect) index(c *change) *Step {
 	name := q(c.index.Name)
 	if c.created || c.partitioned || c.index.InTransaction {
@@ -399,16 +385,26 @@ func (postgresDialect) index(c *change) *Step {
 		}
 		return step
 	}
-	var statements []string
-	if c.op == opReplaceIndex {
-		statements = append(statements, "DROP INDEX CONCURRENTLY IF EXISTS "+name)
-	}
+	var statements, recovery []string
 	if c.dedupe != nil {
 		statements = append(statements, dedupeSQL(c.table, c.dedupe, "now()", q))
 	}
-	step := stepFor(c, append(statements, indexSQL(c.table, c.index, true))...)
+	built := *c.index
+	if c.op == opReplaceIndex {
+		built.Name = c.building
+	}
+	statements = append(statements, indexSQL(c.table, &built, true))
+	recovery = append(recovery, "DROP INDEX CONCURRENTLY IF EXISTS "+q(built.Name))
+	if c.op == opReplaceIndex {
+		dropOld := "DROP INDEX CONCURRENTLY IF EXISTS " + q(c.leaving)
+		statements = append(statements,
+			doSQL("BEGIN ALTER INDEX IF EXISTS "+name+" RENAME TO "+q(c.leaving)+"; ALTER INDEX "+q(built.Name)+" RENAME TO "+name+"; END"),
+			dropOld)
+		recovery = append(recovery, dropOld)
+	}
+	step := stepFor(c, statements...)
 	step.Transactional = false
-	step.Recovery = []string{"DROP INDEX CONCURRENTLY IF EXISTS " + name}
+	step.Recovery = recovery
 	return step
 }
 
@@ -435,6 +431,9 @@ func foreignKeySQL(table string, fk *ForeignKey, notValid bool) string {
 		" ON DELETE " + fk.OnDelete
 	if fk.OnDelete == "SET NULL" && len(fk.SetNullColumns) > 0 {
 		s += " (" + quoteList(fk.SetNullColumns) + ")"
+	}
+	if fk.Deferrable {
+		s += " DEFERRABLE INITIALLY IMMEDIATE"
 	}
 	if notValid {
 		s += " NOT VALID"
@@ -472,6 +471,13 @@ func (postgresDialect) foreignKey(c *change) rendered {
 // creates, CREATE TABLE declares it. On a table the previous version has,
 // it is added NOT VALID, which takes its lock only briefly, and validated in
 // a step of its own, which reads the table without blocking writes.
+//
+// Until somebody repairs it, a row that breaks it can change in no column. So
+// one that comes in contract, over rows of the previous version, looks for such
+// a row first: the plan stops, and the table is as it was. A server may write
+// one between the look and the constraint. The validation finds it, and leaves
+// the table without the constraint, or with the one that was there: hence it
+// ends its transaction itself, and its recovery adds the constraint again.
 func (postgresDialect) check(c *change) rendered {
 	ck := c.check
 	if c.created {
@@ -479,13 +485,57 @@ func (postgresDialect) check(c *change) rendered {
 	}
 	table, name := q(c.table), q(ck.Name)
 	var statements []string
-	if c.op == opReplaceCheck {
-		statements = append(statements, "ALTER TABLE "+table+" DROP CONSTRAINT "+name)
+	if c.phase == Contract {
+		statements = append(statements, refuseRowsSQL(c))
 	}
-	add := stepFor(c, append(statements, "ALTER TABLE "+table+" ADD CONSTRAINT "+name+" CHECK ("+ck.spec().Expression(q)+") NOT VALID")...)
+	constraint := func(ck *Check) string {
+		return "ADD CONSTRAINT " + name + " CHECK (" + ck.spec().Expression(q) + ") NOT VALID"
+	}
+	put, undo := constraint(ck), "DROP CONSTRAINT IF EXISTS "+name
+	if c.op == opReplaceCheck {
+		put, undo = "DROP CONSTRAINT "+name+", "+put, undo+", "+constraint(c.oldCheck)
+	}
+	add := stepFor(c, append(statements, "ALTER TABLE "+table+" "+put)...)
 	validate := stepFor(c, "ALTER TABLE "+table+" VALIDATE CONSTRAINT "+name)
 	validate.Op = "validateCheck"
+	if c.phase == Contract {
+		whole := validate.Statements[0]
+		back := []string{"ALTER TABLE " + table + " " + undo}
+		if c.op == opReplaceCheck {
+			back = append(back, whole)
+		}
+		validate.Transactional = false
+		validate.Recovery = slices.Concat(back, add.Statements)
+		validate.Statements = []string{doSQL("BEGIN BEGIN " + whole + "; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; " +
+			strings.Join(append(back, brokenSQL(c)), "; COMMIT; ") + "; END")}
+	}
 	return rendered{steps: []*Step{add, validate}, main: 1}
+}
+
+// refuseRowsSQL fails, as VALIDATE CONSTRAINT would, when a row of the check's
+// table breaks it. The validation sees every row, and a query only those that
+// the table's row-level security shows it, so this one asks across tenants.
+func refuseRowsSQL(c *change) string {
+	ck, across := c.check, ""
+	if c.hidden {
+		across = "PERFORM set_config('app.tenant_bypass', 'on', true); "
+	}
+	return doSQL("BEGIN " + across + "IF EXISTS (SELECT FROM " + q(c.table) + " WHERE (" + ck.spec().Expression(q) + ") IS FALSE) THEN " + brokenSQL(c) + "; END IF; END")
+}
+
+// brokenSQL says of a row what VALIDATE CONSTRAINT says of it.
+func brokenSQL(c *change) string {
+	return "RAISE check_violation USING MESSAGE = " + sqlutil.QuoteLiteral("check constraint "+c.check.Name+" of "+c.table+" is violated by some row") +
+		", TABLE = " + sqlutil.QuoteLiteral(c.table) + ", CONSTRAINT = " + sqlutil.QuoteLiteral(c.check.Name)
+}
+
+// doSQL runs a block of PL/pgSQL, between dollar quotes that it does not hold.
+func doSQL(block string) string {
+	quote := "$$"
+	for n := 1; strings.Contains(block, quote); n++ {
+		quote = fmt.Sprintf("$do%d$", n)
+	}
+	return "DO " + quote + " " + block + " " + quote
 }
 
 // setNotNull makes a column of a table the previous version has NOT NULL

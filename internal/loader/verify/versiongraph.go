@@ -462,7 +462,7 @@ func checkConflictUnits(td *ir.TypeDef, r *Result) {
 
 // relatesTo reports whether fd is a to-one relation to the named table.
 func relatesTo(fd *ir.FieldDef, table string) bool {
-	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField {
+	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.IsForeignKey() {
 		return false
 	}
 	if fd.Relation != nil && fd.Relation.Type != "" {

@@ -81,7 +81,7 @@ export abstract class Board {
 
 // A label's code in another system, once per label without regard to case:
 // its unique index is over an expression that reads the relation's column.
-@index<LabelCode>(["label", "code"], { unique: true, name: "label_code_lower", expression: "(CAST(label_id AS text) || ':' || lower(code))" })
+@index<LabelCode>([{ fields: ["label", "code"], expression: "(CAST(label_id AS text) || ':' || lower(code))" }], { unique: true, name: "label_code_lower" })
 export abstract class LabelCode {
   @key
   id: AutoGenerate<Identity.UUID>;

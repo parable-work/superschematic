@@ -68,7 +68,7 @@ func TestWriteDocumentFormRoundTrips(t *testing.T) {
 					},
 					{Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsArray: true}},
 				},
-				Indexes: []ir.IndexDef{{Keys: []string{"id"}}},
+				Indexes: []ir.IndexDef{{Keys: ir.IndexKeys("id")}},
 			},
 		},
 		Enums: map[string]*ir.EnumDef{

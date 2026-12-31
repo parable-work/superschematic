@@ -29,6 +29,7 @@ import {
   type TableOperation,
   type TableRequest,
 } from './index';
+import { CheckViolationError } from './orm';
 import { sqliteOrm } from './orm-sqlite';
 import { openSqlite } from './sqlite';
 import type { Clauses, OrmDefinition, TableStatements } from './orm';
@@ -987,6 +988,85 @@ describe('an error of the transaction', () => {
     expect(dup).toMatchObject({ status: 409, code: 'conflict', detail: 'TeamMember with that teamId and member already exists' });
   });
 
+  // A photo's album is what a comment's link holds equal to its own (within),
+  // and its slot is what a frame refers to (value).
+  const photoDef = {
+    name: 'Photo',
+    linked: ['albumId', 'slot'],
+    columns: [
+      { name: 'id', column: 'id', key: true, required: true },
+      { name: 'albumId', column: 'album_id', required: true, relation: 'Album', link: { type: 'Album', constraint: 'fk_photo_album_id' } },
+      { name: 'slot', column: 'slot', required: true },
+      { name: 'originalId', column: 'original_id', relation: 'Photo', link: { type: 'Photo', within: { albumId: 'albumId' }, constraint: 'fk_photo_original_id' } },
+      { name: 'author', column: 'author', link: { type: 'Member' } },
+      { name: 'reviewer', column: 'reviewer', link: { type: 'Member', value: 'email' } },
+    ],
+  };
+  const photo: TableOperation = { kind: 'update', type: 'Photo', repository: 'photo', key: 'id', view: ['id'], body: ['albumId', 'slot', 'originalId', 'author', 'reviewer'] };
+  const namesNo = (member: string, type: string) => ({ status: 400, errors: { [member]: [{ validator: 'reference', message: `names no ${type}` }] } });
+  const referenced = { status: 409, code: 'conflict', detail: 'Photo is still referenced' };
+
+  test('Postgres tells a link that names no row from one of another row by its constraint and its columns', async () => {
+    for (const [constraint, detail, want] of [
+      ['fk_photo_original_id', 'Key (album_id, original_id)=(a1, p9) is not present in table "photo".', namesNo('originalId', 'Photo')],
+      ['fk_photo_original_id', 'Key (album_id, id)=(a1, p1) is still referenced from table "photo".', referenced],
+      ['fk_comment_photo_id', 'Key (album_id, id)=(a1, p1) is still referenced from table "comment".', referenced],
+      ['fk_photo_album_id', 'Key (album_id)=(a9) is not present in table "album".', namesNo('albumId', 'Album')],
+      ['fk_frame_slot', 'Key (slot)=(pier) is still referenced from table "frame".', referenced],
+      ['fk_photo_author', 'Key (author)=(m9) is not present in table "member".', namesNo('author', 'Member')],
+    ] as const) {
+      const { columns, ...rest } = photoDef;
+      const { orm } = fake(
+        'photo',
+        columns,
+        {
+          findOne: () => ({ id: 'p1' }),
+          updateOne: () => {
+            throw pgError('23503', { constraint, detail });
+          },
+        },
+        rest
+      );
+      expect(await problemOf(tableUpdate(orm, photo, ctx, request({ id: 'p1' }, { slot: 'x' })))).toMatchObject(want);
+    }
+  });
+
+  test('SQLite, which names no constraint, reads each link a write touches, with the members the row keeps', async () => {
+    const answer = async (missing: string, patch: Record<string, unknown>) => {
+      const asked: [string, unknown][] = [];
+      const reads = (type: string, def: object) => ({
+        def,
+        findOne: async (filter: unknown) => {
+          asked.push([type, filter]);
+          return type === missing ? null : { id: 'x' };
+        },
+      });
+      const key = [{ name: 'id', column: 'id', key: true, required: true }];
+      const system = { photo: reads('Photo', photoDef), album: reads('Album', { name: 'Album', columns: key }), member: reads('Member', { name: 'Member', columns: key }) };
+      const row = { id: 'p1', albumId: 'a1', slot: 'pier', originalId: 'p0', author: 'm1', reviewer: null };
+      const tx = {
+        photo: { def: photoDef, findOne: async () => row, updateOne: () => Promise.reject(new Error('FOREIGN KEY constraint failed')) },
+        asSystem: () => system,
+      };
+      const orm = { as: () => orm, withBehaviorCaller: () => orm, transaction: <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx) };
+      return { problem: await problemOf(tableUpdate(orm, photo, ctx, request({ id: 'p1' }, patch))), asked };
+    };
+    // The link is read when the write sets the other member of its pair.
+    const moved = await answer('Photo', { albumId: 'a2' });
+    expect(moved.problem).toMatchObject(namesNo('originalId', 'Photo'));
+    expect(moved.asked).toEqual([
+      ['Album', { id: { eq: 'a2' } }],
+      ['Photo', { id: { eq: 'p0' }, albumId: { eq: 'a2' } }],
+    ]);
+    expect((await answer('Member', { author: 'm9' })).problem).toMatchObject(namesNo('author', 'Member'));
+    const reviewed = await answer('Member', { reviewer: 'nobody@example.com' });
+    expect(reviewed.problem).toMatchObject(namesNo('reviewer', 'Member'));
+    expect(reviewed.asked).toEqual([['Member', { email: { eq: 'nobody@example.com' } }]]);
+    // Each link names its row, so a link of another row names this one.
+    expect((await answer('none', { slot: 'dock' })).problem).toMatchObject(referenced);
+    expect((await answer('none', { albumId: 'a2' })).problem).toMatchObject(referenced);
+  });
+
   test('fence trigger refusals answer 409 conflict on Postgres and SQLite, and non-fence CHECK constraints stay unmapped (D119)', async () => {
     const updateDelivery: TableOperation = {
       kind: 'update',
@@ -1051,6 +1131,58 @@ describe('an error of the transaction', () => {
     // A non-fence CHECK constraint (23514 with another constraint name) is not mapped to 409.
     const otherCheck = Object.assign(new Error('new row violates check constraint "delivery_weight_positive"'), { code: '23514', constraint: 'delivery_weight_positive' });
     await expect(tableUpdate(ormFor(otherCheck), updateDelivery, ctx, request({ id: 'd1' }, { address: '2 Main St' }))).rejects.toBe(otherCheck);
+  });
+
+  test("a row that breaks a @check answers the check's sentence at its members", async () => {
+    const deliveryDef = {
+      name: 'Delivery',
+      table: 'delivery',
+      key: 'id',
+      columns: [
+        { name: 'id', column: 'id', key: true, required: true },
+        { name: 'packedAt', column: 'packed_at' },
+        { name: 'shippedAt', column: 'shipped_at' },
+        { name: 'carrierId', column: 'carrier_id', relation: 'Carrier' },
+      ],
+    };
+    // The repositories name the check that a refused row breaks.
+    const broken = (name: string, message: string, under: string[]) =>
+      new CheckViolationError('Delivery', { constraint: `ck_delivery_${name}`, name, message, under }, new Error(`CHECK constraint failed: ck_delivery_${name}`));
+    const afterPacked = broken('shipped_after_packed', 'A delivery ships after it is packed', ['shippedAt']);
+    const withCarrier = broken('shipped_together', 'A shipped delivery names its carrier', ['carrierId', 'shippedAt']);
+    const ormFor = (refused: unknown) => {
+      const repo = {
+        def: deliveryDef,
+        findOne: () => Promise.resolve({ id: 'd1' }),
+        updateOne: () => Promise.reject(refused),
+        deleteOne: () => Promise.reject(refused),
+      };
+      const tx = { delivery: repo, asSystem: () => ({ delivery: repo }) };
+      return {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      };
+    };
+    const updateDelivery: TableOperation = { kind: 'update', type: 'Delivery', repository: 'delivery', key: 'id', view: ['id'], body: ['packedAt', 'shippedAt', 'carrierId'] };
+    const update = (refused: unknown) => problemOf(tableUpdate(ormFor(refused), updateDelivery, ctx, request({ id: 'd1' }, { packedAt: '2026-12-26T09:00:00.000Z' })));
+
+    const problem = await update(afterPacked);
+    expect(problem).toMatchObject({ status: 400, details: { location: 'body', reason: 'validation failed' } });
+    expect(problem.errors).toEqual({ shippedAt: [{ validator: 'shipped_after_packed', message: 'A delivery ships after it is packed' }] });
+    const failure = [{ validator: 'shipped_together', message: 'A shipped delivery names its carrier' }];
+    expect((await update(withCarrier)).errors).toEqual({ carrierId: failure, shippedAt: failure });
+
+    // A delete that stamps the row writes it, and takes no body to put the error at.
+    const deleteDelivery: TableOperation = { kind: 'delete', type: 'Delivery', repository: 'delivery', key: 'id', view: ['id'] };
+    const deleted = await problemOf(tableDelete(ormFor(afterPacked), deleteDelivery, ctx, request({ id: 'd1' })));
+    expect(deleted).toMatchObject({ status: 409, code: 'conflict', detail: 'A delivery ships after it is packed' });
   });
 
   test('state-guard trigger refusals answer 409 conflict on Postgres and SQLite (D118)', async () => {

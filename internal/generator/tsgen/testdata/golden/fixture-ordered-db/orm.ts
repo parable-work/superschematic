@@ -473,7 +473,7 @@ export const taskTable: TableDefinition = {
   table: "task",
   key: "id",
   columns: [
-    { name: "id", column: "id", field: "id", qualified: "task.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "id", column: "id", field: "id", qualified: "task.id", uuid: true, key: true, auto: true, uuidVersion: 7, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "title", column: "title", field: "title", qualified: "task.title", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "lane", column: "lane", field: "lane", qualified: "task.lane", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "rank", column: "rank", field: "rank", qualified: "task.rank", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
@@ -527,7 +527,8 @@ export const taskTable: TableDefinition = {
 };
 
 /**
- * A row of View, the "view" table: A view of the workspace, all of them in one order.
+ * A row of View, the "view" table: A view of the workspace, all of them in one order. The behaviors' code
+ * makes its key, a version 7 UUID.
  */
 export interface ViewRow {
   id: T.IdentityUUID;
@@ -637,7 +638,7 @@ export const viewTable: TableDefinition = {
   table: "\"view\"",
   key: "id",
   columns: [
-    { name: "id", column: "id", field: "id", qualified: "\"view\".id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
+    { name: "id", column: "id", field: "id", qualified: "\"view\".id", uuid: true, key: true, auto: true, uuidVersion: 7, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "\"view\".\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "rank", column: "rank", field: "rank", qualified: "\"view\".rank", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "_version", column: "_version", field: "_version", qualified: "\"view\"._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
@@ -839,7 +840,8 @@ export const fixtureOrderedDbRules: RulesLayout = {
       "key": {
         "field": "id",
         "column": "id",
-        "type": "Identity.UUID"
+        "type": "Identity.UUID",
+        "uuidVersion": 7
       },
       "version": "_version",
       "own": [
@@ -962,7 +964,8 @@ export const fixtureOrderedDbRules: RulesLayout = {
       "key": {
         "field": "id",
         "column": "id",
-        "type": "Identity.UUID"
+        "type": "Identity.UUID",
+        "uuidVersion": 7
       },
       "version": "_version",
       "own": [

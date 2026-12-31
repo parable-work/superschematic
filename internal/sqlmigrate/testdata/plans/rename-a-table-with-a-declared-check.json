@@ -1,0 +1,82 @@
+{
+  "dialect": "postgres",
+  "from": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "hash": "b014791935516126fb9362a36014b27e8152a6da75fcc200051eb21245444fe2",
+  "renames": [
+    "order_line=item"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/item",
+          "reason": "Table order_line is renamed to item: servers built from the previous version still use the old name.",
+          "subject": "table/item"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME TO item"
+      ],
+      "subject": "table/item",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_no_more_than_sent TO ck_item_no_more_than_sent"
+      ],
+      "subject": "table/item/constraint/ck_item_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_quantity TO ck_item_quantity"
+      ],
+      "subject": "table/item/constraint/ck_item_quantity",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT ck_order_line_returned TO ck_item_returned"
+      ],
+      "subject": "table/item/constraint/ck_item_returned",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT fk_order_line_order_id TO fk_item_order_id"
+      ],
+      "subject": "table/item/constraint/fk_item_order_id",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE item RENAME CONSTRAINT order_line_pkey TO item_pkey"
+      ],
+      "subject": "table/item/constraint/item_pkey",
+      "transactional": true
+    }
+  ],
+  "to": "df37250885dabf27ea19c05fe7e58309a6bfee8fc3e65d5adbe52d2ec7718aab",
+  "toModel": null,
+  "version": 1
+}

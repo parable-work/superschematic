@@ -27,7 +27,7 @@ import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDis
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { FORMULAS_CALLER, type FormulaRunner, type FormulaSettling } from './rules-formulas.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type ExecuteOptions, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type ExecuteOptions, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions, type RulesStore } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -37,9 +37,10 @@ import { mentionedPeople, mentionsDefinitionOf, mentionsOf, mentionsUnread } fro
 import { MEMBERS_PRINCIPAL, isMembersPrincipal, marksGuests, type PeopleDefinition, type ShareDefinition } from './share.js';
 import { likePattern, searchTerms } from './search.js';
 import { SecretValue, revealed } from './secret.js';
-import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
+import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidV7, uuidValue } from './uuid.js';
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
+import { CHECK_VIOLATION, databaseError } from './database-error.js';
 import { SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
 import { BehaviorSignalCollector, reportBehaviorSignals, type BehaviorSignal, type BehaviorSignalHook } from './behavior-signal.js';
 import { BehaviorWakeCollector, reportBehaviorWakes, type BehaviorWake, type BehaviorWakeHook } from './behavior-wake.js';
@@ -246,16 +247,22 @@ export interface TableColumn extends RowField {
   readonly field: string;
   /** The column qualified by its table, as a condition and an order name it. */
   readonly qualified: string;
+  /** The one kind of JSON value a JSON column holds, which its CHECK holds it to: null is no value of it. Unset for a column of any JSON value. */
+  readonly jsonKind?: 'array' | 'object';
   /** The primary key. */
   readonly key?: boolean;
   /** A column the database fills unless a write sets it (AutoGenerate). */
   readonly auto?: boolean;
+  /** 7 for a key whose new values are version 7 UUIDs, which begin with the time; unset for version 4. */
+  readonly uuidVersion?: 7;
   /** Internal metadata, such as _version, which no write sets. */
   readonly internal?: boolean;
   /** The audit field the column is. */
   readonly audit?: 'createdAt' | 'updatedAt' | 'createdBy' | 'updatedBy' | 'deletedAt' | 'deletedBy';
   /** The target type of a to-one relation, whose key the column holds. */
   readonly relation?: string;
+  /** The foreign key of a plain ID (ForeignKey), and of a relation that holds fields equal on both rows (within). */
+  readonly link?: ColumnLink;
   /** The schema's default, which a create that leaves the member unset writes. */
   readonly default?: unknown;
   /** The operations of the column's filter, in the order their conditions are written. */
@@ -276,6 +283,18 @@ export interface TableColumn extends RowField {
   readonly compare?: string;
   /** Why the column may not hold a value, a message for each reason, none when it may: a RichText field's document (#1348). A create and an update of a value it refuses throw InvalidValueError, and null is SQL NULL. */
   readonly refuse?: (value: unknown) => readonly string[];
+}
+
+/** What the foreign key of a column names, by the members of the two rows. */
+export interface ColumnLink {
+  /** The table type the column names a row of. */
+  readonly type: string;
+  /** The member of that row whose value the column holds, when it is not the key. */
+  readonly value?: string;
+  /** The members that hold the same value on both rows (within): one of this row, by that of the row named. */
+  readonly within?: Readonly<Record<string, string>>;
+  /** The constraint of a link that says within, and of one whose column another row's link holds the value of: by it a refusal is told to be this link's. */
+  readonly constraint?: string;
 }
 
 /** A table's statements on Postgres, sqlutil.TableStatements: format strings of %s and %d alone. */
@@ -414,8 +433,17 @@ export interface UniqueKeyDefinition {
   readonly rows?: string;
   /** An expression key's read of the row that holds one input's value of it, $1 on its columns' values (D105); absent for a key over columns. */
   readonly held?: string;
-  /** A unique index over an expression, whose rows an upsert cannot match to its inputs by their columns. */
+  /** A unique index with an expression among its keys, whose rows an upsert cannot match to its inputs by their columns. */
   readonly expression?: boolean;
+  /**
+   * What upsertMany asks about a batch of inputs on a key of several parts,
+   * one of them an expression: key, a text that holds a row's value of each
+   * part, null when one is; eval, that text of each tuple %s, an input's
+   * place and its columns' values, each cast to its type of types on
+   * Postgres; and rows, the row that holds each tuple's value of the key.
+   * Absent for a key over one expression, whose held says them all.
+   */
+  readonly batch?: { readonly key: string; readonly eval: string; readonly rows: string; readonly types?: readonly string[] };
 }
 
 /** A to-one relation of another table that points at a table: the filter member that probes for it. */
@@ -471,11 +499,22 @@ export interface MergeStep {
    * SELECT 1 FROM that table WHERE a condition that takes the key of the row
    * merged away as $1, which the conditions of the caller's write of type's
    * rows are added to. A merge for a caller refuses, before it writes, when
-   * one of them is a row the caller may not write. Absent for a step whose
-   * rows are the merged rows' own: an Aliased use's, and the pairs of a
-   * @manyToMany the table declares.
+   * one of them is a row the caller may not write. With into, rows takes
+   * the key of the row that stays as $2: the step removes deleted rows that
+   * reference it. Absent for a step whose rows are the merged rows' own: an
+   * Aliased use's, and the pairs of a @manyToMany the table declares.
    */
-  readonly reach?: { readonly type: string; readonly rows: string };
+  readonly reach?: { readonly type: string; readonly rows: string; readonly into?: boolean };
+}
+
+/**
+ * A link that holds fields equal on both of its rows (within), which a merge
+ * could part: parted finds a row it would, taking the key of the row merged
+ * away as $1 and the key of the row that stays as $2, and why says what.
+ */
+export interface MergePart {
+  readonly parted: string;
+  readonly why: string;
 }
 
 /** What mergeInto of a table that implements Mergeable runs (D147), written at build time from the schema's relations and unique indexes. */
@@ -486,6 +525,11 @@ export interface MergeDefinition {
   readonly historyActor?: boolean;
   /** The merge stamps a row deleted, so it needs an acting user before it writes, as a soft delete does. */
   readonly requiresUser?: boolean;
+  /** The merge refuses, before it writes, when one of them finds a row. */
+  readonly parts?: readonly MergePart[];
+  /** Has the constraints of the links whose rows and fields both move wait until the last step, and settle holds them again. On SQLite the foreign keys wait until the commit, and there is no settle. */
+  readonly defer?: string;
+  readonly settle?: string;
   readonly steps: readonly MergeStep[];
 }
 
@@ -517,7 +561,8 @@ export interface MergeableRepository<Key> {
    * NotFoundError when either is no live row, or in an operation one the
    * caller may not write (D156); MergeError when they are one row, when
    * into sits under from, at any depth, through a relation of the table to
-   * itself, and in an operation when a row it would
+   * itself, when a link holds a field equal on both rows (within) and into
+   * has another value there (parted), and in an operation when a row it would
    * repoint or delete is one the caller may not write (out_of_reach,
    * naming its table); NoUserError, before it writes, when it stamps a row
    * deleted and no user acts. Its writes of the referencing tables are
@@ -530,14 +575,15 @@ export interface MergeableRepository<Key> {
 /**
  * The error of a merge the repository refuses before it writes: of a row
  * into itself (self), into a row that references the one merged away
- * through a relation of the table to itself (self_reference), or, in an
+ * through a relation of the table to itself (self_reference), one that would
+ * part the fields a link holds equal on both rows (parted), or, in an
  * operation (D156), one that would repoint or delete a row of another
  * table the caller may not write (out_of_reach), which a table operation
  * answers 403.
  */
 export class MergeError extends Error {
   constructor(
-    readonly code: 'self' | 'self_reference' | 'out_of_reach',
+    readonly code: 'self' | 'self_reference' | 'parted' | 'out_of_reach',
     message: string
   ) {
     super(message);
@@ -614,6 +660,15 @@ export interface TableDefinition {
   readonly history?: TableHistoryDefinition;
   /** The table's @fenced fields, in the order declared (D119); absent for a table with none. */
   readonly fences?: readonly FenceDefinition[];
+  /** The @check declarations the database holds the table's rows to, in the order declared; absent for a table with none. */
+  readonly checks?: readonly CheckDefinition[];
+  /**
+   * The members that a link of another row holds the value of: the one that a
+   * plain ID refers to (value), and those that a link holds equal on both rows
+   * (within). The database refuses a write that changes one while such a row
+   * names this one. Absent for a table with none.
+   */
+  readonly linked?: readonly string[];
   /** What mergeInto runs, for a table that implements Mergeable (D147); absent for any other. */
   readonly merge?: MergeDefinition;
   /** The search column, qualified, of a table with search fields, or of a view's source with them (D99). */
@@ -926,6 +981,18 @@ export interface FenceDefinition {
   readonly bump: string;
   /** The constraint name the fence's database trigger raises (<table>_<column>_fence). */
   readonly constraint?: string;
+}
+
+/** A @check of a table's type, as a route answers the database's refusal of a row it does not allow. */
+export interface CheckDefinition {
+  /** The constraint that holds a row to it (ck_<table>_<name>). */
+  readonly constraint: string;
+  /** Its name, which an error gives as its validator. */
+  readonly name: string;
+  /** What a refusal says. */
+  readonly message: string;
+  /** The members of a body the error stands under. */
+  readonly under: readonly string[];
 }
 
 /**
@@ -1313,6 +1380,49 @@ export class InvalidValueError extends Error {
     super(`orm: ${table}.${field}: ${reasons.join('; ')}`);
     this.name = 'InvalidValueError';
   }
+}
+
+/**
+ * A write of a row that breaks a @check of its table, which the database
+ * refused. It names the check as the validators of the same values do, by
+ * its name, its sentence and the fields it requires something of. A route
+ * answers it as it answers the body's own check. The cause is the
+ * database's error.
+ */
+export class CheckViolationError extends Error {
+  /** The SQLSTATE of a refused CHECK, on SQLite too. */
+  readonly code = CHECK_VIOLATION;
+  readonly constraint: string;
+  readonly check: string;
+  readonly fields: readonly string[];
+  constructor(
+    readonly table: string,
+    check: CheckDefinition,
+    cause: unknown
+  ) {
+    super(check.message, { cause });
+    this.name = 'CheckViolationError';
+    this.constraint = check.constraint;
+    this.check = check.name;
+    this.fields = check.under;
+  }
+}
+
+/** Each ORM's @checks by the constraint that holds a row to one, with the table's name. */
+const checksOfOrms = new WeakMap<OrmDefinition, ReadonlyMap<string, { readonly table: string; readonly check: CheckDefinition }>>();
+
+/** error as the repositories throw it: a CheckViolationError when the database refused a row that breaks a @check of a table of orm, and error itself for any other. */
+function refusedWrite(orm: OrmDefinition | undefined, error: unknown): unknown {
+  if (orm === undefined) return error;
+  let checks = checksOfOrms.get(orm);
+  if (checks === undefined) {
+    checks = new Map(Object.values(orm.tables).flatMap(table => (table.checks ?? []).map(check => [check.constraint, { table: table.name, check }] as const)));
+    checksOfOrms.set(orm, checks);
+  }
+  if (checks.size === 0 || error instanceof CheckViolationError) return error;
+  const failed = databaseError(error);
+  const broken = failed?.code === CHECK_VIOLATION && failed.constraint !== undefined ? checks.get(failed.constraint) : undefined;
+  return broken ? new CheckViolationError(broken.table, broken.check, error) : error;
 }
 
 /**
@@ -2688,6 +2798,8 @@ export interface OrmRuntime {
 interface Runner {
   readonly queryable: OrmQueryable;
   readonly inTransaction: boolean;
+  /** The ORM whose @checks a refused write is named by (CheckViolationError). */
+  readonly orm?: OrmDefinition;
   /** The pg types each statement reads with on Postgres; none on SQLite (OrmRuntime). */
   readonly types?: unknown;
   /** The pool a write that takes more than one statement opens a transaction on, outside one (D89). */
@@ -2718,8 +2830,12 @@ interface WakeReport {
 type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'formulas' | 'wake' | 'wakes' | 'signalHook' | 'signals'>;
 
 async function run(runner: Runner, text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> {
-  const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
-  return { rows: result.rows as Record<string, unknown>[], rowCount: result.rowCount ?? 0 };
+  try {
+    const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
+    return { rows: result.rows as Record<string, unknown>[], rowCount: result.rowCount ?? 0 };
+  } catch (error) {
+    throw refusedWrite(runner.orm, error);
+  }
 }
 
 /**
@@ -2735,7 +2851,11 @@ async function runUnit(runner: Runner, statements: readonly OrmStatement[]): Pro
     for (const statement of statements) out.push(await run(runner, statement.text, [...statement.values]));
     return out;
   }
-  return sqlite.batch(statements);
+  try {
+    return await sqlite.batch(statements);
+  } catch (error) {
+    throw refusedWrite(runner.orm, error);
+  }
 }
 
 type Values = Record<string, unknown>;
@@ -3804,6 +3924,7 @@ class TableRepository implements PlainRepository<Values> {
         const txRunner: Runner = {
           queryable: client,
           inTransaction: true,
+          orm: this.orm,
           types: this.runner.types,
           sqlite: this.runner.sqlite,
           permissionsLookup: this.runner.permissionsLookup,
@@ -3972,7 +4093,7 @@ class TableRepository implements PlainRepository<Values> {
     const out = { ...input };
     const key = this.keyColumn();
     const unset = (v: unknown): boolean => v === undefined || v === null || v === '';
-    if (key.uuid && unset(out[key.name])) out[key.name] = crypto.randomUUID();
+    if (key.uuid && unset(out[key.name])) out[key.name] = key.uuidVersion === 7 ? uuidV7() : crypto.randomUUID();
     for (const column of this.encrypted) {
       const value = out[column.name];
       if (value === undefined) continue;
@@ -4881,8 +5002,8 @@ class TableRepository implements PlainRepository<Values> {
 
   /**
    * Whether a create writes the column, and what: the member when set, else
-   * its default, as Go writes an unset enum's. null sets a required JSON
-   * column to the JSON null.
+   * its default, as Go writes an unset enum's. null sets a required column of
+   * any JSON value to the JSON null.
    */
   private insertValue(input: Values, column: TableColumn): { set: boolean; value?: unknown } {
     const value = input[column.name];
@@ -6761,8 +6882,8 @@ class TableRepository implements PlainRepository<Values> {
         // The conditions are written by the repository of the step's
         // table, which keeps to the same caller; the read runs here.
         const held = repo.peerOfType(step.reach.type);
-        const values: unknown[] = [from];
-        const conditions = held.accessConditions(values, 1, true);
+        const values: unknown[] = step.reach.into ? [from, into] : [from];
+        const conditions = held.accessConditions(values, values.length, true);
         if (conditions.length === 0) continue;
         const writable = fill(this.group, conditions.join(this.clauses.and));
         const { rows } = await run(runner, `${step.reach.rows} AND NOT COALESCE(${writable}, FALSE) LIMIT 1`, values);
@@ -6770,6 +6891,14 @@ class TableRepository implements PlainRepository<Values> {
           throw new MergeError('out_of_reach', `${this.def.name} ${String(input.from)} cannot be merged away: ${step.reach.type} holds a row that references it, which the caller may not write`);
         }
       }
+      // The fields a link holds equal on both rows stay equal: read with
+      // both rows locked, before a statement writes.
+      for (const part of merge.parts ?? []) {
+        if ((await run(runner, part.parted, [from, into])).rows.length > 0) {
+          throw new MergeError('parted', `${this.def.name} ${String(input.from)} cannot be merged into ${String(input.into)}: ${part.why}`);
+        }
+      }
+      if (merge.defer !== undefined) await run(runner, merge.defer, []);
       const args = (statement: MergeStatement): unknown[] => {
         if (statement.actor === undefined) return [from, into];
         if (repo.user === undefined) return [from, into, null];
@@ -6803,6 +6932,7 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
       if (merge.historyActor) await run(runner, this.orm.clearHistoryActor, []);
+      if (merge.settle !== undefined) await run(runner, merge.settle, []);
       await repo.deleteOne(input.from);
       return { repointed, deleted };
     };
@@ -7224,10 +7354,22 @@ class TableRepository implements PlainRepository<Values> {
     for (const def of Object.values(this.orm.tables)) {
       if (def.tenantScoped) tenantTables.add(columnKey(def.table));
     }
-    const wrapTenant = (base: ReturnType<typeof sqliteRulesStore>) =>
+    // What the core writes is refused by the same checks as a repository's
+    // own statement.
+    const named = (store: RulesStore): RulesStore => ({
+      ...store,
+      apply: async statements => {
+        try {
+          return await store.apply(statements);
+        } catch (error) {
+          throw refusedWrite(this.orm, error);
+        }
+      },
+    });
+    const wrapTenant = (base: RulesStore) =>
       tenantTables.size === 0
-        ? base
-        : tenantRulesStore(base, tenantTables, () => {
+        ? named(base)
+        : tenantRulesStore(named(base), tenantTables, () => {
             const scope = effectiveTenantOf(this.boundTenant, this.systemBypass);
             return { tenantId: scope.tenant?.tenantId, bypass: scope.bypass };
           });
@@ -8120,9 +8262,9 @@ class TableRepository implements PlainRepository<Values> {
   }
 }
 
-/** Whether null is a value of the column: the JSON null, in a JSON column that may not be SQL NULL. */
+/** Whether null is a value of the column: the JSON null, in a column of any JSON value that may not be SQL NULL. */
 function jsonNull(column: TableColumn): boolean {
-  return Boolean((column.json || column.jsonText) && column.required && !column.refuse);
+  return Boolean((column.json || column.jsonText) && column.required && !column.refuse && !column.jsonKind);
 }
 
 /** Whether update sets a field of a table of columns, a column an update sets (setClauses'): any but the key, the audit fields and internal metadata. */
@@ -8141,9 +8283,10 @@ interface ParsedExpressionKey {
 /**
  * Derives the SQL expression, Postgres parameter cast types, batched
  * evaluation SQL, and batched ordinality lookup SQL from sqlutil's
- * UniqueKeyDefinition.held query (D105).
+ * UniqueKeyDefinition.held query (D105), or takes them from its batch.
  */
 function parseExpressionKey(def: TableDefinition, name: string, key: UniqueKeyDefinition, keyColumns: readonly TableColumn[], dialect: 'postgres' | 'sqlite'): ParsedExpressionKey {
+  if (key.batch) return { exprSQL: key.batch.key, colTypes: key.batch.types, evalSQL: key.batch.eval, rowsSQL: key.batch.rows };
   const held = key.held;
   if (!held) {
     throw new Error(`orm: ${def.name}'s unique key ${name}, over an expression, has no read of the row that holds it; regenerate the types package`);
@@ -8314,7 +8457,7 @@ function declaredQueries(
       return inTransaction(
         runner.pool,
         'BEGIN',
-        client => run({ queryable: client, inTransaction: true, types: runner.types, sqlite: runner.sqlite }, text, values),
+        client => run({ queryable: client, inTransaction: true, orm: runner.orm, types: runner.types, sqlite: runner.sqlite }, text, values),
         local
       );
     }
@@ -8358,13 +8501,16 @@ function queryOf(orm: OrmDefinition, runner: Runner, acting: Acting, keys: Field
   return async <Row>(text: string | OrmQueryConfig, values?: readonly unknown[], options?: OrmQueryOptions): Promise<OrmQueryResult<Row>> => {
     const config = typeof text === 'string' ? { text, values: [...(values ?? [])] } : { ...text, values: [...(text.values ?? values ?? [])] };
     const decode = options?.decode;
+    const refused = (error: unknown): never => {
+      throw refusedWrite(orm, error);
+    };
     if (decode === undefined) {
-      const result = await runner.queryable.query(config);
+      const result = await runner.queryable.query(config).catch(refused);
       return { rows: result.rows as Row[], rowCount: result.rowCount };
     }
     // The rows read as a repository reads them, with its types.
     const types = config.types ?? runner.types;
-    const result = await runner.queryable.query(types === undefined ? config : { ...config, types });
+    const result = await runner.queryable.query(types === undefined ? config : { ...config, types }).catch(refused);
     const read: (row: Record<string, unknown>) => unknown | Promise<unknown> = Array.isArray(decode)
       ? row => decodeRow(row, decode as readonly RowField[])
       : row => new TableRepository(orm, decode as TableDefinition, runner, acting, keys).read(row);
@@ -8405,7 +8551,7 @@ function txOf<R>(
   boundTenant: TenantContext | undefined = undefined,
   systemBypass = false
 ): OrmTx<R> {
-  const runner: Runner = { queryable: client, inTransaction: true, ...base };
+  const runner: Runner = { queryable: client, inTransaction: true, orm, ...base };
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
@@ -8601,6 +8747,7 @@ function ormWith<R>(
   const runner: Runner = {
     queryable: pool,
     inTransaction: false,
+    orm,
     pool,
     types: runtime.types,
     sqlite: pool.sqlite,

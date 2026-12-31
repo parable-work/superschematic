@@ -855,7 +855,7 @@ superschematic migrate plan --request - < request.json > response.json
 | `--from-documents` | none | a published schema document to compare Behaviors with `--from <model.json>`. Repeat for each document |
 | `--timer-snapshot` | none | JSON file of [pending timers](/superschematic/reference/migrations/#count-pending-timers) for the review |
 | `--from-database` | none | the previous version: a SQLite file built by hand, read into a model through `superschematic-migrate inspect`; needs `--dialect sqlite`, and cannot be combined with `--from` or `--from-ref` |
-| `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>`, `index:<name>` or `virtual-table:<name>`; repeatable |
+| `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>` or `virtual-table:<name>`; repeatable |
 | `--rename` | none | a rename: `old=new` for a table, `oldTable.oldColumn=newTable.newColumn` for a column; repeatable |
 | `--reader` | none | an API or General service directory outside the schemas root whose `@source` views read the database; repeatable |
 | `--dialect` | `postgres` | the database dialect: `postgres`, or `sqlite` for a service whose `outputs.sql.dialects` lists it |
@@ -1354,7 +1354,9 @@ it reads each D1 database's SQLite file, which workerd keeps under
 `workerd-data/d1/D1Database/` (the bundle's `data/d1/D1Database/` in
 multi-isolate mode), with the migration runner, shows the migration
 status as the model dev applied, keeps workerd's lines as the process
-`workerd`, and retries, drops and runs nothing.
+`workerd`, and retries, drops and runs nothing. What the environment
+places off the target, on a `tailscale.host` say, dev lists as `not run`,
+and it refuses an environment that places everything elsewhere.
 
 With no `--environment`, dev runs the stack's one environment on the
 local target; a stack with none runs its one environment that builds as

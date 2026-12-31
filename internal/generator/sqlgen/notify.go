@@ -89,7 +89,7 @@ func subscriptionTrigger(td *ir.TypeDef, source *Table) (SubscriptionTrigger, er
 
 	relationFields := make(map[string]bool)
 	for _, fd := range td.Fields {
-		if fd != nil && fd.Relation != nil {
+		if fd != nil && fd.IsRelation() {
 			relationFields[fd.Name] = true
 		}
 	}

@@ -215,6 +215,87 @@ func TestLoadServiceChecksFieldDefaults(t *testing.T) {
 			name:  "empty list default of a list of JSON values",
 			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isArray": true}, "required": true, "default": "[]"}`,
 		},
+		{
+			name:  "list default of JSON values of several kinds",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isArray": true}, "required": true, "default": "[1, \"x\", {\"a\": null}]"}`,
+		},
+		{
+			name:      "list default of JSON values that holds a null",
+			field:     `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isArray": true}, "required": true, "default": "[1, null]"}`,
+			wantError: "Widget.meta: default[1] must not be null",
+		},
+		// The default of a map is an object whose every member is a value of
+		// the map's type.
+		{
+			name:  "empty map default",
+			field: `{"name": "limits", "typeRef": {"name": "number", "isMap": true}, "required": true, "default": "{}"}`,
+		},
+		{
+			name:  "map default whose members are of its type",
+			field: `{"name": "limits", "typeRef": {"name": "number", "isMap": true}, "required": true, "default": "{\"depth\": 2, \"weight\": 30.5}"}`,
+		},
+		{
+			name:      "map default with a null member",
+			field:     `{"name": "limits", "typeRef": {"name": "number", "isMap": true}, "required": true, "default": "{\"depth\": 2, \"weight\": null}"}`,
+			wantError: `Widget.limits: default["weight"] must be a number`,
+		},
+		{
+			name:      "map default with a member of another type",
+			field:     `{"name": "limits", "typeRef": {"name": "number", "isMap": true}, "required": true, "default": "{\"weight\": \"heavy\"}"}`,
+			wantError: `Widget.limits: default["weight"] must be a number`,
+		},
+		{
+			name:      "map default whose member breaks its scalar",
+			field:     `{"name": "ranks", "typeRef": {"name": "Acme.Rank", "isMap": true}, "required": true, "default": "{\"a\": 5, \"b\": 6}"}`,
+			wantError: `Widget.ranks: default["b"] must be at most 5`,
+		},
+		{
+			name:      "map default whose member is no member of its enum",
+			field:     `{"name": "stages", "typeRef": {"name": "Stage", "isMap": true}, "required": true, "default": "{\"a\": \"archived\"}"}`,
+			wantError: `Widget.stages: default["a"] has invalid Stage value "archived"`,
+		},
+		{
+			name:  "map default of lists",
+			field: `{"name": "groups", "typeRef": {"name": "string", "isMap": true, "isArray": true}, "required": true, "default": "{\"a\": [\"x\"], \"b\": []}"}`,
+		},
+		{
+			name:      "map default of lists with a list that holds a number",
+			field:     `{"name": "groups", "typeRef": {"name": "string", "isMap": true, "isArray": true}, "required": true, "default": "{\"a\": [1]}"}`,
+			wantError: `Widget.groups: default["a"][0] must be a string`,
+		},
+		{
+			name:      "map default whose member breaks the field's maxLength",
+			field:     `{"name": "labels", "typeRef": {"name": "string", "isMap": true}, "required": true, "validateMaxLength": 4, "default": "{\"a\": \"left\", \"b\": \"right\"}"}`,
+			wantError: `Widget.labels: default["b"] must contain at most 4 characters`,
+		},
+		{
+			name:      "map default with more entries than listMax",
+			field:     `{"name": "labels", "typeRef": {"name": "string", "isMap": true}, "required": true, "validateListMax": 1, "default": "{\"a\": \"left\", \"b\": \"right\"}"}`,
+			wantError: "Widget.labels: default must contain at most 1 entries",
+		},
+		{
+			name:      "map default of lists whose element breaks the field's maxLength",
+			field:     `{"name": "groups", "typeRef": {"name": "string", "isMap": true, "isArray": true}, "required": true, "validateListMax": 1, "validateMaxLength": 4, "default": "{\"a\": [\"left\", \"right\"]}"}`,
+			wantError: `Widget.groups: default["a"][1] must contain at most 4 characters`,
+		},
+		{
+			name:  "map default of JSON values, of which null is one",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isMap": true}, "required": true, "default": "{\"a\": 1, \"b\": [\"x\"], \"c\": null}"}`,
+		},
+		{
+			name:  "map default of lists of JSON values",
+			field: `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isMap": true, "isArray": true}, "required": true, "default": "{\"a\": [1, null]}"}`,
+		},
+		{
+			name:      "map default of lists of JSON values with one that is no list",
+			field:     `{"name": "meta", "typeRef": {"name": "Generic.JSON", "isMap": true, "isArray": true}, "required": true, "default": "{\"a\": 1}"}`,
+			wantError: `Widget.meta: default["a"] must be an array`,
+		},
+		{
+			name:      "map default that is a list",
+			field:     `{"name": "labels", "typeRef": {"name": "string", "isMap": true}, "required": true, "default": "[]"}`,
+			wantError: "Widget.labels: default must be a JSON object",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -239,6 +320,36 @@ func TestLoadServiceChecksFieldDefaults(t *testing.T) {
 				}`,
 			})
 			assertLoad(t, dir, tt.wantError)
+		})
+	}
+}
+
+// TestLoadServiceChecksQueueDefaults: the fields of a queue's message are
+// checked as every other field, since the queue's columns take their defaults
+// (a map's too).
+func TestLoadServiceChecksQueueDefaults(t *testing.T) {
+	for value, wantError := range map[string]string{
+		`{}`:            "",
+		`{"a": "left"}`: "",
+		`[]`:            "ParcelLeft.labels: default must be a JSON object",
+		`{"a": 1}`:      `ParcelLeft.labels: default["a"] must be a string`,
+	} {
+		t.Run(value, func(t *testing.T) {
+			dir := writeService(t, map[string]string{
+				"schema.config.json": `{"name": "temp-service", "kind": "DB", "outputs": {}}`,
+				"tsconfig.json":      viewTSConfig(t),
+				"src/parcel.schema.ts": `
+import { Default } from "@superschematic/schema";
+import { queue } from "@superschematic/db";
+
+@queue()
+export abstract class ParcelLeft {
+  parcel: string;
+  labels: Default<Record<string, string>, '` + value + `'>;
+}
+`,
+			})
+			assertLoad(t, dir, wantError)
 		})
 	}
 }

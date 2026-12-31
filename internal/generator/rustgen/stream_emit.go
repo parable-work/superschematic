@@ -125,6 +125,10 @@ func buildStreamTypeSpec(
 	if rt == nil || rt.WireName != "" || len(rt.Fields) != len(tv.Fields) {
 		return nil
 	}
+	// A @check judges the whole value, as JSON.
+	if tv.ChecksID != "" {
+		return nil
+	}
 	defaultsByName := make(map[string]string, len(tv.Defaults))
 	for _, d := range tv.Defaults {
 		defaultsByName[d.Name] = d.JSON

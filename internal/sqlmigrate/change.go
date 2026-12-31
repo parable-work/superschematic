@@ -220,6 +220,9 @@ type change struct {
 	check     *Check
 	oldCheck  *Check
 	newColumn bool
+	// hidden says that row-level security shows the rows of the check's table
+	// to one tenant alone, in the previous version or in the new one.
+	hidden bool
 	// raw is a piece of raw SQL the change runs, oldRaw one it undoes.
 	raw        *RawSQL
 	oldRaw     *RawSQL
@@ -247,6 +250,10 @@ type change struct {
 	// marks done the ready messages of a key but the one the queue's
 	// onDuplicate keeps, so the build finds none it refuses.
 	dedupe *QueueKey
+
+	// building and leaving are the names that a replaced index's successor and
+	// the index itself have on their way.
+	building, leaving string
 
 	// backfill is set on the creation of an @enqueueOnChange trigger with
 	// backfill on a table the previous model has (D88), or on a trigger or

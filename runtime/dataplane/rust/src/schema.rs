@@ -37,6 +37,15 @@ pub struct TypeDef {
     pub strict_json: bool,
     #[serde(default)]
     pub allow_unknown_fields: bool,
+    #[serde(default)]
+    pub checks: Vec<CheckDef>,
+}
+
+/// A rule over several fields of one value (`@check`), which a plan refuses.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CheckDef {
+    #[serde(default)]
+    pub name: String,
 }
 
 /// One field declaration inside a [`TypeDef`].
@@ -76,6 +85,10 @@ pub struct FieldDef {
     pub validate_scale: Option<usize>,
     #[serde(default)]
     pub validate_dimensions: Option<usize>,
+    /// The members of its enum that the field may hold, by their wire values;
+    /// `None` for any.
+    #[serde(default)]
+    pub validate_in: Option<Vec<String>>,
 }
 
 /// Field type reference with array / nested-array / map flags.

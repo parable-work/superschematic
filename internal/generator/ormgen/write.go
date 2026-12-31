@@ -58,6 +58,9 @@ type RepositoryOutput struct {
 	// told otherwise (ORMOutput.DefaultNearestK, #662).
 	DefaultNearestK int
 
+	// HasLinkPairs is ORMOutput.HasLinkPairs.
+	HasLinkPairs bool
+
 	// SchemaHasBlindIndexFields reports whether any repository in the schema
 	// has a @blindIndex Encrypted<T> field (#661), so filter calls bind the
 	// database keyring before evaluating predicates.
@@ -78,6 +81,12 @@ func (r RepositoryOutput) BehaviorSignals() bool { return r.orm.BehaviorSignals(
 // MergeDocumentsHolder is ORMOutput.MergeDocumentsHolder.
 func (r RepositoryOutput) MergeDocumentsHolder(documents *sqlutil.MergeDocuments) (Repository, error) {
 	return r.orm.MergeDocumentsHolder(documents)
+}
+
+// MergeReachesInto is ORMOutput.MergesReachInto of the repository's own merge
+// on SQLite.
+func (r RepositoryOutput) MergeReachesInto() bool {
+	return r.SQLite != nil && mergeReachesInto(r.SQLite.Merge)
 }
 
 // HasMergeSearchWakes reports whether any SQLite merge step targets a table
@@ -418,6 +427,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 			orm:                   output,
 		}
 		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
+		repoOutput.HasLinkPairs = output.HasLinkPairs()
 		repositoryTasks = append(repositoryTasks, func() error {
 			filename := fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName))
 			if err := generateFile(generator, "repository.tmpl", filepath.Join(outputDir, filename), repoOutput); err != nil {

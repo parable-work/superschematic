@@ -318,7 +318,7 @@ func sealPlaidItem(keys *fieldcrypt.Keyring, input *types.PlaidItem) (*types.Pla
 	}
 	sealed := *input
 	if _, ok := plaidItemKeyText(sealed.Id); !ok {
-		key := types.IdentityUUID(fieldcrypt.NewRowKey())
+		key := types.IdentityUUID(fieldcrypt.NewRowKeyV7())
 		sealed.Id = &key
 	}
 	row, hasKey := plaidItemKeyText(sealed.Id)
