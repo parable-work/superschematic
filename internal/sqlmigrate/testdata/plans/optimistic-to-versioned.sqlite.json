@@ -1,0 +1,62 @@
+{
+  "dialect": "sqlite",
+  "from": "6cce1af62418baf63cf19d41da0a88ef588e7895a7081ea4a01f244410212acb",
+  "hash": "b4265235f31d424f9a0251c9ace788343651ee9ed3d4ba7e5b25ebc424fd9406",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE \"product_history\" (\n  \"history_id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"id\" TEXT NOT NULL,\n  \"_version\" INTEGER NOT NULL,\n  \"operation\" TEXT NOT NULL,\n  \"data\" TEXT NOT NULL,\n  \"recorded_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"history_id\")\n)"
+      ],
+      "subject": "table/product_history",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_product_history_id_recorded\" ON \"product_history\" (\"id\", \"recorded_at\")"
+      ],
+      "subject": "table/product_history/index/idx_product_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX \"uq_product_history_id_version\" ON \"product_history\" (\"id\", \"_version\")"
+      ],
+      "subject": "table/product_history/index/uq_product_history_id_version",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/product_history",
+          "reason": "Seeding product_history writes one image of every row of product while the step holds the database's write lock.",
+          "subject": "table/product_history"
+        }
+      ],
+      "index": 4,
+      "op": "seedHistory",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_product_capture_history_delete\" AFTER DELETE ON \"product\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"product_history\" (\"id\", _version, operation, data) VALUES (OLD.\"id\", OLD._version + 1, 'DELETE', json_object('id', OLD.\"id\", 'title', OLD.\"title\", 'price', OLD.\"price\", '_version', OLD._version + 1, 'search_text', OLD.\"search_text\"));\nEND",
+        "CREATE TRIGGER \"trg_product_capture_history_write_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"product_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'title', \"title\", 'price', \"price\", '_version', \"_version\", 'search_text', \"search_text\") FROM \"product\" WHERE rowid = NEW.rowid;\nEND",
+        "CREATE TRIGGER \"trg_product_capture_history_write_update\" AFTER UPDATE ON \"product\" FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  INSERT INTO \"product_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'UPDATE', json_object('id', \"id\", 'title', \"title\", 'price', \"price\", '_version', \"_version\", 'search_text', \"search_text\") FROM \"product\" WHERE rowid = NEW.rowid;\nEND",
+        "INSERT INTO \"product_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'title', \"title\", 'price', \"price\", '_version', \"_version\", 'search_text', \"search_text\") FROM \"product\""
+      ],
+      "subject": "table/product_history",
+      "transactional": true
+    }
+  ],
+  "to": "33918ea1209f58178c41482d38cf96889b4cbc7e11235bd7f3a7a70c2c3c2dc0",
+  "toModel": null,
+  "version": 1
+}

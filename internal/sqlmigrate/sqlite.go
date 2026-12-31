@@ -44,12 +44,13 @@ func qsList(names []string) string {
 // never indexed, unique or under a foreign key when DROP COLUMN runs: its
 // indexes and unique indexes are dropped before it in contract, a foreign
 // key over it is dropped by a rebuild the drop then joins, and the primary
-// key never changes.
+// key never changes. A history's seed changes no table that holds rows but by
+// its triggers.
 func (sqliteDialect) canAlter(c *change) bool {
 	switch c.op {
 	case opRenameTable, opRenameColumn, opRenameConstraint, opRenameIndex,
 		opCreateIndex, opReplaceIndex, opAddUnique, opDropUnique, opDropIndex, opDropColumn,
-		opRegenerateColumn, opCreateTrigger, opReplaceTrigger, opRenameTrigger, opDropTrigger:
+		opRegenerateColumn, opCreateTrigger, opReplaceTrigger, opRenameTrigger, opDropTrigger, opSeedHistory:
 		return true
 	case opAddColumn:
 		return sqliteAddable(c.column, foreignKeyOver(c.tableDef, c.column.Name) != nil)

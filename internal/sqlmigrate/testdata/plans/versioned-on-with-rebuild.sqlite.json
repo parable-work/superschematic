@@ -1,0 +1,103 @@
+{
+  "dialect": "sqlite",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "f9af8fae8cfc60cdccbedae6de16301095a4cd1e97ed29a3cfc8ba45b79de2de",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE \"order_line_history\" (\n  \"history_id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"id\" TEXT NOT NULL,\n  \"_version\" INTEGER NOT NULL,\n  \"operation\" TEXT NOT NULL,\n  \"data\" TEXT NOT NULL,\n  \"recorded_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"history_id\")\n)"
+      ],
+      "subject": "table/order_line_history",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/quantity",
+          "reason": "OrderLine.quantity changes from INTEGER to REAL: the cast truncates or rounds values REAL cannot hold exactly.",
+          "subject": "table/order_line/column/quantity"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/quantity",
+          "reason": "OrderLine.quantity changes from INTEGER to REAL: servers built from the previous version still read and write INTEGER.",
+          "subject": "table/order_line/column/quantity"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot drop the check on quantity and change the type of quantity, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 2,
+      "op": "copyTable",
+      "phase": "expand",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" REAL NOT NULL,\n  \"order_id\" TEXT NOT NULL,\n  \"_version\" INTEGER DEFAULT 1 NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"order_id\")\nSELECT \"id\", \"sku\", CAST(\"quantity\" AS REAL), \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_order_line_history_id_recorded\" ON \"order_line_history\" (\"id\", \"recorded_at\")"
+      ],
+      "subject": "table/order_line_history/index/idx_order_line_history_id_recorded",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX \"uq_order_line_history_id_version\" ON \"order_line_history\" (\"id\", \"_version\")"
+      ],
+      "subject": "table/order_line_history/index/uq_order_line_history_id_version",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line_history",
+          "reason": "Seeding order_line_history writes one image of every row of order_line while the step holds the database's write lock.",
+          "subject": "table/order_line_history"
+        }
+      ],
+      "index": 5,
+      "op": "seedHistory",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_line_bump_version\" AFTER UPDATE ON \"order_line\" FOR EACH ROW WHEN NEW._version = OLD._version BEGIN UPDATE \"order_line\" SET _version = OLD._version + 1 WHERE rowid = NEW.rowid; END",
+        "CREATE TRIGGER \"trg_order_line_capture_history_delete\" AFTER DELETE ON \"order_line\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"order_line_history\" (\"id\", _version, operation, data) VALUES (OLD.\"id\", OLD._version + 1, 'DELETE', json_object('id', OLD.\"id\", 'sku', OLD.\"sku\", 'quantity', OLD.\"quantity\", 'order_id', OLD.\"order_id\", '_version', OLD._version + 1));\nEND",
+        "CREATE TRIGGER \"trg_order_line_capture_history_write_insert\" AFTER INSERT ON \"order_line\" FOR EACH ROW\nBEGIN\n  INSERT INTO \"order_line_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'sku', \"sku\", 'quantity', \"quantity\", 'order_id', \"order_id\", '_version', \"_version\") FROM \"order_line\" WHERE rowid = NEW.rowid;\nEND",
+        "CREATE TRIGGER \"trg_order_line_capture_history_write_update\" AFTER UPDATE ON \"order_line\" FOR EACH ROW WHEN NEW._version IS NOT OLD._version\nBEGIN\n  INSERT INTO \"order_line_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'UPDATE', json_object('id', \"id\", 'sku', \"sku\", 'quantity', \"quantity\", 'order_id', \"order_id\", '_version', \"_version\") FROM \"order_line\" WHERE rowid = NEW.rowid;\nEND",
+        "INSERT INTO \"order_line_history\" (\"id\", _version, operation, data) SELECT \"id\", _version, 'INSERT', json_object('id', \"id\", 'sku', \"sku\", 'quantity', \"quantity\", 'order_id', \"order_id\", '_version', \"_version\") FROM \"order_line\""
+      ],
+      "subject": "table/order_line_history",
+      "transactional": true
+    }
+  ],
+  "to": "9149983a6cf4ccd13ed70cb4dc2f3576032c717ea6e00d3ec4d73a18f58a9e47",
+  "toModel": null,
+  "version": 1
+}
