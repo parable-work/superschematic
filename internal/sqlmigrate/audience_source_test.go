@@ -248,16 +248,21 @@ type sourceRun struct {
 	dialect Dialect
 	changes []func(*ir.Schema)
 	levels  []string
+	// versioned has the plan make every table @versioned too.
+	versioned bool
 }
 
 // eachSourceCase runs test for each case on each dialect, with levels and
-// without, and on SQLite also with the pages or their parents rebuilt.
+// without, on SQLite also with the pages or their parents rebuilt, and on
+// both with every table made @versioned by the same plan.
 func eachSourceCase(t *testing.T, test func(t *testing.T, run sourceRun, tc sourceCase, create string, plan *Plan)) {
 	for _, run := range []sourceRun{
 		{name: "postgres", dialect: Postgres},
 		{name: "sqlite", dialect: SQLite},
 		{name: "sqlite, the pages rebuilt", dialect: SQLite, changes: []func(*ir.Schema){sourceRebuilt("Page")}},
 		{name: "sqlite, the spaces rebuilt", dialect: SQLite, changes: []func(*ir.Schema){sourceRebuilt("Space")}},
+		{name: "postgres, versioned", dialect: Postgres, changes: []func(*ir.Schema){sourceVersioned}, versioned: true},
+		{name: "sqlite, versioned", dialect: SQLite, changes: []func(*ir.Schema){sourceVersioned}, versioned: true},
 	} {
 		for _, levels := range [][]string{nil, {ir.LevelRead, ir.LevelEdit}} {
 			run := run
@@ -313,7 +318,17 @@ func TestAudienceSourceChanges(t *testing.T) {
 		for _, step := range plan.Steps {
 			scripts = append(scripts, sourceStep(step, sourceNulls))
 		}
-		answers := plBuildScripts(t, run.dialect, create, append(scripts, sourceResolved(run.dialect, tc.after, levels)))
+		scripts = append(scripts, sourceResolved(run.dialect, tc.after, levels))
+		if run.versioned {
+			scripts = append(scripts, sourceHistories(run.dialect, tc.after, levels))
+		}
+		answers := plBuildScripts(t, run.dialect, create, scripts)
+		if run.versioned {
+			if got := answers[len(answers)-1]; got != sourceSeeded {
+				t.Errorf("after the plan the histories are\n%s\nwant\n%s", got, sourceSeeded)
+			}
+			answers = answers[:len(answers)-1]
+		}
 		if answers[0] != "1" {
 			t.Fatalf("the rows: %s", answers[0])
 		}

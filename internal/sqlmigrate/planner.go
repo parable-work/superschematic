@@ -264,6 +264,12 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 			rb.triggers = map[string][]*Trigger{}
 		}
 		rb.triggers[name] = d.phaseTriggers(phase, name)
+		if phase == Expand && d.seeds[name] != nil {
+			// The seed creates these, once the rebuild has resolved the
+			// rows it copies.
+			seeded := d.seeds[name].seed.triggers
+			rb.triggers[name] = slices.DeleteFunc(rb.triggers[name], func(t *Trigger) bool { return slices.Contains(seeded, t) })
+		}
 	}
 	d.passWithin(changes, out)
 	d.takeDownTriggers(phase, changes, out)
@@ -567,13 +573,14 @@ func (d *differ) renamed(t *Trigger) bool {
 
 // rebuildOf returns the rebuild that makes c, or nil: c changes a table a
 // rebuild copies, or drops one, and is not a rename of a table or of a
-// column; or passWithin had the rebuild make it.
+// column, nor the seed of the table's history, which comes after every
+// rebuild; or passWithin had the rebuild make it.
 func (d *differ) rebuildOf(c *change, rebuilds map[string]*tableRebuild) *tableRebuild {
 	if c.within != nil {
 		return c.within
 	}
 	rb := rebuilds[c.table]
-	if rb == nil || c.op == opRenameTable || c.op == opRenameColumn {
+	if rb == nil || c.op == opRenameTable || c.op == opRenameColumn || c.op == opSeedHistory {
 		return nil
 	}
 	if c.op == opDropTable || d.existing(c) {

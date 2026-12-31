@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1033,6 +1035,56 @@ func TestProducersAndPoliciesGetCopies(t *testing.T) {
 	}
 }
 
+// TestPlatformSeesTheBasesSettings: a platform is given, for a member of a
+// parameterized environment, the settings its deployable has in the nearest
+// environment without parameters, its parents' merged in, beside the
+// member's own. Any other environment has none, and each call a copy.
+func TestPlatformSeesTheBasesSettings(t *testing.T) {
+	var base, settings map[string]any
+	ext := &broken{
+		settings: json.RawMessage(`{"type": "object", "properties": {"host": {"type": "string"}, "size": {"type": "integer"}, "zone": {"type": "string"}}}`),
+		lower: func(ctx registry.PlatformContext) (registry.Lowered, error) {
+			base, settings = maps.Clone(ctx.BaseSettings), ctx.Deployable.Settings
+			if ctx.BaseSettings != nil {
+				ctx.BaseSettings["host"] = "meddled"
+			}
+			return registry.Lowered{}, nil
+		},
+	}
+	reg := assemble(t, ext)
+	s, services := brokenStack()
+	set := func(values map[string]any) []*ir.DeployableSettings {
+		return []*ir.DeployableSettings{{Of: stacktest.Of(stacktest.ShopAPI), Values: values}}
+	}
+	s.Environments = []*ir.Environment{
+		{Name: "Root", Target: "broken", Settings: set(map[string]any{"host": "root", "zone": "a"})},
+		{Name: "Parent", Extends: "Root", Settings: set(map[string]any{"host": "parent"})},
+		{Name: "Child", Extends: "Parent", Parameters: []string{"pr"}, Settings: set(map[string]any{"size": float64(1)})},
+		{Name: "Grandchild", Extends: "Child", Parameters: []string{"shard"}, Settings: set(map[string]any{"host": "grandchild"})},
+		{Name: "Unset", Target: "broken"},
+		{Name: "UnsetChild", Extends: "Unset", Parameters: []string{"pr"}, Settings: set(map[string]any{"host": "child"})},
+	}
+	parents := map[string]any{"host": "parent", "zone": "a"}
+	for _, c := range []struct {
+		environment    string
+		base, settings map[string]any
+	}{
+		{"Root", nil, map[string]any{"host": "root", "zone": "a"}},
+		{"Parent", nil, parents},
+		{"Child", parents, map[string]any{"host": "parent", "zone": "a", "size": float64(1)}},
+		{"Grandchild", parents, map[string]any{"host": "grandchild", "zone": "a", "size": float64(1)}},
+		{"UnsetChild", nil, map[string]any{"host": "child"}},
+	} {
+		env := mustResolve(t, reg, s, services, c.environment)
+		if !reflect.DeepEqual(base, c.base) || !reflect.DeepEqual(settings, c.settings) {
+			t.Errorf("%s's platform sees the base's settings %v beside %v, want %v beside %v", c.environment, base, settings, c.base, c.settings)
+		}
+		if got := env.Deployable("shop-api").Settings; !reflect.DeepEqual(got, c.settings) {
+			t.Errorf("%s's shop-api has the settings %v, want %v", c.environment, got, c.settings)
+		}
+	}
+}
+
 // broken is an extension whose server platform lowers what a test says,
 // for the graph checks.
 type broken struct {
@@ -1041,6 +1093,8 @@ type broken struct {
 	name    any
 	address any
 	policy  func(*ir.ResolvedEnvironment) []string
+	// settings is the server platform's settings schema; nil takes none.
+	settings json.RawMessage
 	// connection is what broken.sql derives; nil is a connection string.
 	connection any
 }
@@ -1058,7 +1112,7 @@ func (b *broken) Register(r *registry.Registry) error {
 		name = "shop-api"
 	}
 	if err := r.RegisterPlatform(registry.PlatformSpec{
-		Name: "broken.run", Provider: "broken", Kind: ir.DeployableServer, Languages: []string{registry.APILanguageGo},
+		Name: "broken.run", Provider: "broken", Kind: ir.DeployableServer, Languages: []string{registry.APILanguageGo}, Settings: b.settings,
 		NameOf:    func(registry.PlatformContext) any { return name },
 		AddressOf: func(registry.PlatformContext) any { return address },
 		Lower:     b.lower,

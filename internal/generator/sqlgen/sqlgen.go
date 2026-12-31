@@ -1371,6 +1371,7 @@ func buildHistoryTable(table Table, typeDef *ir.TypeDef, actorSetting string) (H
 	}
 
 	historyName := table.Name + "_history"
+	historyTriggers := HistoryTriggers(table.Name)
 	history := HistoryTable{
 		Name:                   historyName,
 		QuotedName:             sqlutil.QuoteIdentifier(historyName),
@@ -1385,9 +1386,9 @@ func buildHistoryTable(table Table, typeDef *ir.TypeDef, actorSetting string) (H
 		RetentionIndexName:     "idx_" + historyName + "_recorded",
 		FunctionName:           table.Name + "_capture_history",
 		PruneFunctionName:      table.Name + "_prune_history",
-		VersionTriggerName:     "trg_" + table.Name + "_bump_version",
-		WriteTriggerName:       "trg_" + table.Name + "_capture_history_write",
-		DeleteTriggerName:      "trg_" + table.Name + "_capture_history_delete",
+		VersionTriggerName:     historyTriggers[0],
+		WriteTriggerName:       historyTriggers[1],
+		DeleteTriggerName:      historyTriggers[2],
 		DefaultPartitionName:   historyName + "_default",
 		QuotedDefaultPartition: sqlutil.QuoteIdentifier(historyName + "_default"),
 	}
