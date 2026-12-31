@@ -1085,6 +1085,73 @@ func TestPlatformSeesTheBasesSettings(t *testing.T) {
 	}
 }
 
+// TestMembersInheritTheSameNode: a node its producer says a member of a
+// parameterized environment may inherit is the parent's when the parent
+// makes the same one, and the member's own when the two differ, or when what
+// it reads is the member's.
+func TestMembersInheritTheSameNode(t *testing.T) {
+	size := func(n int) map[string]any { return map[string]any{"size": float64(n)} }
+	reads := func(v any) map[string]any { return map[string]any{"parts": []any{v}} }
+	ext := &broken{lower: func(ctx registry.PlatformContext) (registry.Lowered, error) {
+		child := ctx.Environment.Name != "Parent"
+		out := registry.Lowered{}
+		add := func(id string, props map[string]any) {
+			out.Resources = append(out.Resources, &ir.Resource{ID: id, Type: "broken:thing", Properties: props})
+			out.MayInherit = append(out.MayInherit, id)
+		}
+		// Two nodes other nodes read: one inherited, one each makes.
+		out.Resources = append(out.Resources,
+			&ir.Resource{ID: "base", Type: "broken:thing", Inherited: child},
+			&ir.Resource{ID: "each", Type: "broken:thing"},
+			&ir.Resource{ID: "unnamed", Type: "broken:thing", Properties: size(1)})
+		add("same", size(1))
+		add("reads-base", reads(ir.Output{Resource: "base", Name: "id"}))
+		add("reads-each", reads(ir.Output{Resource: "each", Name: "id"}))
+		if child {
+			add("differs", size(2))
+			add("lacks", size(1))
+			add("reads-parameter", reads(ir.Parameter("pr")))
+		} else {
+			add("differs", size(1))
+		}
+		return out, nil
+	}}
+	reg := assemble(t, ext)
+	s, services := brokenStack()
+	s.Environments = append(s.Environments, &ir.Environment{Name: "Grandchild", Extends: "Child", Parameters: []string{"shard"}})
+	for environment, want := range map[string][]string{
+		"Parent": nil,
+		"Child":  {"base", "reads-base", "same"},
+		// Child alone makes lacks and differs, once per member.
+		"Grandchild": {"base", "reads-base", "same"},
+	} {
+		env := mustResolve(t, reg, s, services, environment)
+		var inherited []string
+		for _, res := range env.Resources.Resources {
+			if res.Inherited {
+				inherited = append(inherited, res.ID)
+			}
+			made := slices.ContainsFunc(env.DeployOrder, func(step *ir.DeployStep) bool { return slices.Contains(step.Resources, res.ID) })
+			if made == res.Inherited {
+				t.Errorf("%s: %s is inherited: %v, and a step makes it: %v", environment, res.ID, res.Inherited, made)
+			}
+		}
+		if !slices.Equal(inherited, want) {
+			t.Errorf("%s inherits %v, want %v", environment, inherited, want)
+		}
+	}
+
+	// Whose the node is cannot be told from a parent that does not resolve.
+	ext.lower = func(ctx registry.PlatformContext) (registry.Lowered, error) {
+		if ctx.Environment.Name == "Parent" {
+			return registry.Lowered{}, errors.New("quota exceeded")
+		}
+		return registry.Lowered{Resources: []*ir.Resource{{ID: "same", Type: "broken:thing"}}, MayInherit: []string{"same"}}, nil
+	}
+	_, errs := resolve(t, assemble(t, ext), s, services, "Child")
+	mustFail(t, errs, stack.CodeGraph, "resource same may be one environment Parent makes, which does not resolve")
+}
+
 // broken is an extension whose server platform lowers what a test says,
 // for the graph checks.
 type broken struct {

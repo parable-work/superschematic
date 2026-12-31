@@ -2244,7 +2244,9 @@ project, with empty databases. A second warning is of workloads with one name
 in one namespace of one cluster: give each environment a `namespace` of its
 own. An account an environment names in `existingGsaEmail` and an instance it
 names in `existingInstance` are not its own to make, so two environments may
-share them without a warning. A value `stack secrets set` stores in Secret
+share them without a warning. A member of a parameterized environment that
+takes its parent's account inherits the grants its parent makes to it, and
+its destroy leaves them. A value `stack secrets set` stores in Secret
 Manager is one for every environment of the stack in the project, and no
 warning says so.
 

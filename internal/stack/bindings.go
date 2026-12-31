@@ -617,7 +617,7 @@ func (r *resolver) connectEdges() {
 			}
 		}
 		r.checkParameters(where, values[id])
-		r.produce(id, ir.PhaseInfrastructure, connected.Resources)
+		r.produce(id, ir.PhaseInfrastructure, connected.Resources, connected.MayInherit...)
 		ran[id] = true
 		if connected.Callee == nil {
 			continue

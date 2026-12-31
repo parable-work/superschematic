@@ -134,7 +134,12 @@ left without a phase gets its producer's default: rollout for a server's
 own resources, exposure for DNS records, infrastructure otherwise. Mark a
 node `Inherited` when a member of a parameterized environment reads it
 from the parent instead of creating it, as the gcp target does with a
-database instance.
+database instance. Where that depends on what the parent makes, name the
+node's ID in `Lowered.MayInherit` instead, and resolution marks it
+`Inherited` when the parent's graph has the same node: one of its ID, type
+and properties that reads no parameter and no output of a node the member
+makes. The gke target does so with a grant to an account made elsewhere,
+which the member and its parent may both adopt.
 
 A server platform sets each binding on the server. A derived binding is
 one environment variable per member of its value, and
@@ -297,7 +302,9 @@ a script reading `main.js` and its source map.
 edge with its field set, and copies of both deployables with their names
 and addresses. It returns a `registry.Connected`: the edge's nodes, such
 as an IAM grant, and `Value`, the derived binding's value on the calling
-server.
+server. Its `MayInherit` names the nodes a member of a parameterized
+environment inherits when its parent makes the same ones, as a platform's
+does.
 
 That value has a contract per edge kind, in `ir/derived_value.go`, and
 resolution refuses one that breaks it with `lowering`, naming the member

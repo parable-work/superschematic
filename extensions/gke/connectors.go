@@ -25,7 +25,10 @@ func workloadIdentityOf(env registry.StackEnvironment, from ir.ResolvedDeployabl
 // instance with IAM database authentication. When both the database instance
 // (existingInstance) and workload identity (existingWorkloadIdentity) are
 // adopted from base platform infrastructure, it returns the connection binding
-// without emitting duplicate IAM or SQL user resources.
+// without emitting duplicate IAM or SQL user resources. A member of a
+// parameterized environment shares its parent's instance, so where the two
+// adopt one GSA the grants and the database user are the parent's, which the
+// member inherits (registry.Connected.MayInherit).
 func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
@@ -92,17 +95,18 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	if gsaNode != "" {
 		dbUser.DependsOn = []string{gsaNode}
 	}
+	client := grant("cloudsql-client", "roles/cloudsql.client")
+	login := grant("cloudsql-login", "roles/cloudsql.instanceUser")
 	return registry.Connected{
-		Resources: []*ir.Resource{
-			grant("cloudsql-client", "roles/cloudsql.client"),
-			grant("cloudsql-login", "roles/cloudsql.instanceUser"),
-			dbUser,
-		},
-		Value: connVal,
+		Resources:  []*ir.Resource{client, login, dbUser},
+		MayInherit: []string{client.ID, login.ID, dbUser.ID},
+		Value:      connVal,
 	}, nil
 }
 
-// connectStorage grants objectUser on the GCS bucket to the workload's GSA.
+// connectStorage grants objectUser on the GCS bucket to the workload's GSA. A
+// member of a parameterized environment has a bucket of its own, and so a
+// grant of its own, whichever GSA it runs as.
 func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	if !isEnabled(from) {
@@ -125,7 +129,9 @@ func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 	}, nil
 }
 
-// connectMemoryStore grants Valkey IAM access to the workload's GSA.
+// connectMemoryStore grants Valkey IAM access to the workload's GSA. A member
+// of a parameterized environment shares its parent's instance, so where the
+// two adopt one GSA it inherits the parent's grant.
 func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
@@ -139,9 +145,11 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 		return registry.Connected{Value: val}, nil
 	}
 	member, _, _ := workloadIdentityOf(ctx.Environment, from)
+	grantID := from.Name + ".memorystore." + to.Name
 	return registry.Connected{
+		MayInherit: []string{grantID},
 		Resources: []*ir.Resource{{
-			ID:   from.Name + ".memorystore." + to.Name,
+			ID:   grantID,
 			Type: gcp.TypeProjectIAMMember,
 			Properties: map[string]any{
 				"project": v.project,

@@ -124,6 +124,18 @@ type Lowered struct {
 	// `stack secrets set` asks for it and `stack plan` names it while it has
 	// no value; a field of the same identity shares it.
 	Secrets []string
+
+	// MayInherit are the IDs of the nodes among Resources that a member of a
+	// parameterized environment inherits when its parent makes the same one,
+	// such as an IAM grant to an account both adopt: a grant has no name
+	// that would keep two apart, so one environment makes it, and the
+	// other's destroy leaves it. Resolution compares the two graphs, and
+	// marks a node Inherited (ir.Resource) when the parent's has one of its
+	// ID, type and properties, and nothing it reads is the member's own: a
+	// parameter, or an output of a node the member makes. Any other node,
+	// and every one of an environment without parameters, stays the
+	// environment's to make.
+	MayInherit []string
 }
 
 // UnrealizableError is a platform's refusal of a deployable it cannot
@@ -386,6 +398,11 @@ type ConnectorContext struct {
 type Connected struct {
 	// Resources are the edge's nodes: an IAM grant, a network rule.
 	Resources []*ir.Resource
+
+	// MayInherit are the IDs of the nodes among Resources that a member of a
+	// parameterized environment inherits when its parent makes the same one,
+	// as Lowered.MayInherit are a platform's.
+	MayInherit []string
 
 	// Value is the derived binding's value: what fills the edge's config
 	// field on the From server.
