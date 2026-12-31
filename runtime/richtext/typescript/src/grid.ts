@@ -113,7 +113,8 @@ export function isBlank(node: ProseNode): boolean {
 
 /** Pieces of inline content one after another, a line break between each two. */
 export function joinLines(lines: readonly Fragment[], schema: Schema): Fragment {
-  return lines.reduce((all, line, i) => (i === 0 ? line : all.append(Fragment.from(schema.node('hardBreak'))).append(line)), Fragment.empty);
+  // In one array: a draft may have thousands of cells at one place.
+  return Fragment.fromArray(lines.flatMap((line, i) => (i === 0 ? line.content : [schema.node('hardBreak'), ...line.content])));
 }
 
 /**
