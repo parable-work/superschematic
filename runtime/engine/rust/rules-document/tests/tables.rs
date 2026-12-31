@@ -379,6 +379,34 @@ fn a_cell_with_the_id_of_the_paragraph_below_takes_nothing_from_it() {
 }
 
 #[test]
+fn a_cell_with_the_id_of_what_an_item_a_reader_made_holds_takes_nothing_from_it() {
+    let spec = spec();
+    let doc = draft(1);
+    let paragraph = |words: &str| Block::new("paragraph", cell(words).body);
+    let first = Block::new("listItem", Body::Blocks(vec![table(&[&["a", "b"]])]));
+    let other = Block::new("listItem", Body::Blocks(vec![paragraph("other")]));
+    let list = Block::new("bulletList", Body::Blocks(vec![first, other]));
+    let blocks = vec![list, paragraph("below")];
+    write(&doc, &Doc { blocks }, &spec);
+    // Somebody's edit leaves the paragraph in the list, and in no item.
+    let page = read(&doc, &spec);
+    let list = node(&page.blocks[0]);
+    let below = node(&page.blocks[1]);
+    let tree = doc.get_tree("body");
+    tree.mov(below, TreeParentId::Node(list)).expect("it moves");
+    doc.commit();
+    let mut page = read(&doc, &spec);
+    let items = held(&mut page.blocks[0]);
+    assert_eq!((items[2].id.as_ref(), items[2].children().len()), (None, 1));
+    let id = items[2].children()[0].id.clone();
+    held(&mut held(&mut held(&mut items[0])[0])[2])[0].id = id.clone();
+    write(&doc, &page, &spec);
+    let after = read(&doc, &spec);
+    assert_eq!(all_words(&after), all_words(&page));
+    assert_eq!(after.blocks[0].children()[2].children()[0].id, id);
+}
+
+#[test]
 fn a_cell_nobody_made_is_made_when_somebody_types_in_it() {
     let spec = spec();
     let (ann, page) = one_table(&[&["a"], &["b"]], &spec);

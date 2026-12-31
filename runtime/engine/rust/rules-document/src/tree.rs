@@ -755,6 +755,13 @@ fn tree_id(text: &str) -> Option<TreeID> {
     TreeID::try_from(text).ok()
 }
 
+// ids_in is the nodes a block and all in it name.
+fn ids_in(block: &Block) -> HashSet<TreeID> {
+    let mut ids = HashSet::new();
+    block.walk(&mut |inner| ids.extend(inner.id.as_deref().and_then(tree_id)));
+    ids
+}
+
 struct Writer<'w> {
     tree: &'w LoroTree,
     spec: &'w Spec,
@@ -893,7 +900,8 @@ impl Writer<'_> {
         have: Option<&[Block]>,
         want: &[Block],
     ) -> LoroResult<()> {
-        // Each has its id before what is in the others may take it.
+        // Each has its id before what is in the others may take it, and so has
+        // what is in one that has none, such as an item a reader made up.
         let ids: Vec<Option<TreeID>> = want.iter().map(|block| self.named(block)).collect();
         let stays = have.is_some_and(|have| {
             have.len() == want.len()
@@ -903,19 +911,19 @@ impl Writer<'_> {
                     .zip(&ids)
                     .all(|((have, want), id)| match &have.id {
                         Some(_) => have.id == want.id && id.is_some(),
-                        None => have == want,
+                        None => have == want && ids_in(want).is_disjoint(&self.seen),
                     })
         }) && want.iter().all(|block| self.stands(block, parent));
         if stays {
             self.kept.insert(parent);
+            for block in want.iter().filter(|block| block.id.is_none()) {
+                let inner = ids_in(block);
+                self.whole.extend(&inner);
+                self.seen.extend(inner);
+            }
             for (block, id) in want.iter().zip(ids) {
-                match id {
-                    Some(id) => self.block(id, block, false)?,
-                    None => block.walk(&mut |inner| {
-                        let id = inner.id.as_deref().and_then(tree_id);
-                        self.seen.extend(id);
-                        self.whole.extend(id);
-                    }),
+                if let Some(id) = id {
+                    self.block(id, block, false)?;
                 }
             }
             return Ok(());
