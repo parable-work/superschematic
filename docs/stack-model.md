@@ -4714,6 +4714,13 @@ binding names the API (`callersOf`) and the edges it comes from. An API no
 other server calls gets the field with no issuers, so its server starts
 and refuses every service credential.
 
+A connector says that an environment makes no call over its edge
+(`Connected.Off`) when a setting of the target turns off the workload at
+one end, as `disabled: true` does on `gke`. It gives no issuer then, and
+the edge adds no caller to the field: with its only caller off, an API has
+no issuers. A workload that is off here and runs elsewhere is a caller from
+outside the stack.
+
 **Callers from outside the stack (#1409).** Only a deployable of the
 environment has edges, so a service of another stack or another cloud
 project is declared on the server it calls, in its settings'

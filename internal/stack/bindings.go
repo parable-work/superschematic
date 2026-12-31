@@ -597,7 +597,7 @@ func (r *resolver) connect(e *edge) (registry.Connected, bool) {
 func (r *resolver) connectEdges() {
 	values := map[string]any{}
 	callees := map[string]any{}
-	ran := map[string]bool{}
+	ran, off := map[string]bool{}, map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(r.edges)) {
 		e := r.edges[id]
 		connected, ok := r.connect(e)
@@ -619,6 +619,13 @@ func (r *resolver) connectEdges() {
 		r.checkParameters(where, values[id])
 		r.produce(id, ir.PhaseInfrastructure, connected.Resources)
 		ran[id] = true
+		if connected.Off {
+			if connected.Callee != nil {
+				r.fail(CodeLowering, "connector %s on edge %s says the call is off and gives %s a caller to verify; a call that is off has none", e.res.Connector, id, e.res.To)
+			}
+			off[id] = true
+			continue
+		}
 		if connected.Callee == nil {
 			continue
 		}
@@ -645,6 +652,6 @@ func (r *resolver) connectEdges() {
 			}
 		}
 	}
-	r.fillCallers(callees, ran)
+	r.fillCallers(callees, ran, off)
 	r.fillCORS()
 }

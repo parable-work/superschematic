@@ -325,6 +325,11 @@ server connector's `Connect`, which sees the job or the worker as `From`,
 as gcp's do. For an http edge, the callee's issuer lists the job or the
 worker as a caller that serves its API.
 
+If your target has a setting that turns a workload off in an environment,
+as gke's `disabled` does, set `Off` on the `registry.Connected` of an http
+edge from or to such a workload, and leave `Callee` unset. The callee then
+has no caller from that edge.
+
 ### Across providers
 
 The core registers a generic connector for http edges, `generic.http`,

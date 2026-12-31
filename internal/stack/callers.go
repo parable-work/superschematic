@@ -15,13 +15,14 @@ import (
 // service credential: the connector of each http edge to the API from
 // another server returns an issuer listing the edge's caller
 // (registry.Connected.Callee), and the resolver merges those entries by
-// issuer into an ir.ServiceAuth. An API no other server calls gets the
-// field with no issuers, so its server starts and refuses every service
-// credential. A call within one server stays on loopback with the
-// server's own loopback credential, which its server accepts beside the
-// field (section 9.9), so it adds no entry. A caller from outside the
-// stack, which no edge gives, is an entry its server's settings declare
-// (external_callers.go, #1409), merged with the edges'.
+// issuer into an ir.ServiceAuth. An edge whose call is off in the
+// environment (registry.Connected.Off) adds no entry. An API no other
+// server calls gets the field with no issuers, so its server starts and
+// refuses every service credential. A call within one server stays on
+// loopback with the server's own loopback credential, which its server
+// accepts beside the field (section 9.9), so it adds no entry. A caller
+// from outside the stack, which no edge gives, is an entry its server's
+// settings declare (external_callers.go, #1409), merged with the edges'.
 
 // hasServiceClause reports whether an operation of svc has a service
 // clause, its own or its set's.
@@ -119,9 +120,10 @@ func checkCallee(e *edge, callee any) error {
 
 // fillCallers sets the value of each callers field: the entries the
 // connectors of its edges gave and those of its callers from outside the
-// stack, merged by issuer. callees holds each
-// edge's entry, and connected the edges whose connector ran.
-func (r *resolver) fillCallers(callees map[string]any, connected map[string]bool) {
+// stack, merged by issuer. callees holds each edge's entry, connected the
+// edges whose connector ran, and off those whose call is off, which have no
+// entry.
+func (r *resolver) fillCallers(callees map[string]any, connected, off map[string]bool) {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		for _, b := range r.deployables[name].res.Bindings {
 			if b.CallersOf == "" {
@@ -130,6 +132,9 @@ func (r *resolver) fillCallers(callees map[string]any, connected map[string]bool
 			var entries []callerEntry
 			missing := false
 			for _, id := range b.Edges {
+				if off[id] {
+					continue
+				}
 				callee, ok := callees[id]
 				if !ok {
 					missing = true

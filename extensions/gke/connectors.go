@@ -162,11 +162,17 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 
 // connectHTTP creates a NetworkPolicy admitting the caller pod and wires
 // in-cluster Service URL + projected service account token authentication.
+// A call from or to a disabled workload is off: it has the URL alone, and
+// the callee does not have the caller's ServiceAccount as a caller, since the
+// stack does not make that account and another workload may run as it.
 func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
-	if from.Name == to.Name || !isEnabled(from) || !isEnabled(to) {
+	if from.Name == to.Name {
 		return registry.Connected{Value: ir.ServiceEndpoint{URL: to.Address}}, nil
+	}
+	if !isEnabled(from) || !isEnabled(to) {
+		return registry.Connected{Value: ir.ServiceEndpoint{URL: to.Address}, Off: true}, nil
 	}
 	policy := &ir.Resource{
 		ID:    from.Name + ".calls." + to.Name,

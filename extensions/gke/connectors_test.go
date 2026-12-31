@@ -179,6 +179,172 @@ func TestCallsToAnotherStack(t *testing.T) {
 	}
 }
 
+// TestCallsOfWorkloadsTurnedOff: a workload with `disabled: true` makes no
+// call and takes none, so the API it calls, whose operation has a service
+// clause, does not have it as a caller, and nothing of it is in the cluster.
+// The calls between the others are as they are with every workload on.
+func TestCallsOfWorkloadsTurnedOff(t *testing.T) {
+	var (
+		orders  = ir.ServiceRef{Name: "orders", Kind: ir.SchemaKindAPI}
+		returns = ir.ServiceRef{Name: "returns", Kind: ir.SchemaKindAPI}
+		stock   = ir.ServiceRef{Name: "stock", Kind: ir.SchemaKindAPI}
+		off     = map[string]any{"disabled": true}
+	)
+	const clusterIssuer = "https://container.googleapis.com/v1/projects/acme-shop/locations/us-east1/clusters/acme-shop-gke"
+	resolve := func(t *testing.T, callers []ir.ServiceRef, settings ...*ir.DeployableSettings) *ir.ResolvedEnvironment {
+		t.Helper()
+		services := []stack.Service{{
+			Name: stock.Name, Kind: ir.SchemaKindAPI, Language: registry.APILanguageGo,
+			Operations: []stack.Operation{{Name: "Items.get", ServiceCallers: &ir.ServiceCallers{
+				Mode: ir.ServiceCallersRequire, From: []string{orders.Name, returns.Name},
+			}}},
+		}}
+		for _, name := range []string{orders.Name, returns.Name} {
+			svc := stack.Service{
+				Name: name, Kind: ir.SchemaKindAPI, Language: registry.APILanguageGo,
+				Operations: []stack.Operation{{Name: "Items.get"}},
+			}
+			if slices.ContainsFunc(callers, func(ref ir.ServiceRef) bool { return ref.Name == name }) {
+				svc.Calls = []ir.ServiceRef{stock}
+			}
+			services = append(services, svc)
+		}
+		env, err := stack.Resolve(assembleGKE(t), stack.Input{
+			Stack: &ir.Stack{
+				Name: "Shop", Deploy: []ir.ServiceRef{orders, returns, stock},
+				Environments: []*ir.Environment{{
+					Name: "Staging", Target: gke.Target,
+					Values:   map[string]any{"project": "acme-shop", "region": "us-east1", "cluster": "acme-shop-gke", "namespace": "shop"},
+					Settings: settings,
+				}},
+			},
+			Services:    services,
+			Environment: "Staging",
+		})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		return env
+	}
+	set := func(ref ir.ServiceRef, values map[string]any) *ir.DeployableSettings {
+		return &ir.DeployableSettings{Of: stacktest.Of(ref), Values: values}
+	}
+	// value is what a workload's config field holds.
+	value := func(t *testing.T, env *ir.ResolvedEnvironment, name, field string) string {
+		t.Helper()
+		for _, b := range env.Deployable(name).Bindings {
+			if b.Field == field {
+				return mustJSON(t, b.Value)
+			}
+		}
+		t.Fatalf("%s has no %s", name, field)
+		return ""
+	}
+	// admitted are the callers stock verifies, each its issuer, deployable
+	// and subject.
+	admitted := func(t *testing.T, env *ir.ResolvedEnvironment) []string {
+		t.Helper()
+		var field struct {
+			Issuers []ir.ServiceAuthIssuer `json:"issuers"`
+		}
+		if err := json.Unmarshal([]byte(value(t, env, stock.Name, "STOCK_CALLERS")), &field); err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, issuer := range field.Issuers {
+			for _, c := range issuer.Callers {
+				out = append(out, fmt.Sprintf("%v %s %v", issuer.Issuer, c.Deployable, c.Subject))
+			}
+		}
+		return out
+	}
+	// nodes are the environment's nodes that name has: its workload's, those
+	// of its calls and those of the calls to it.
+	nodes := func(env *ir.ResolvedEnvironment, name string) map[string]*ir.Resource {
+		out := map[string]*ir.Resource{}
+		for _, r := range env.Resources.Resources {
+			if strings.HasPrefix(r.ID, name+".") || strings.HasSuffix(r.ID, ".calls."+name) {
+				out[r.ID] = r
+			}
+		}
+		return out
+	}
+	container := func(t *testing.T, env *ir.ResolvedEnvironment, name string) string {
+		t.Helper()
+		return mustJSON(t, env.Resources.Resource(name + ".deployment").Properties["spec"])
+	}
+	const (
+		ordersCaller  = clusterIssuer + " orders system:serviceaccount:shop:orders"
+		returnsCaller = clusterIssuer + " returns system:serviceaccount:shop:returns"
+	)
+
+	t.Run("the only caller", func(t *testing.T) {
+		on := resolve(t, []ir.ServiceRef{orders})
+		if got, want := admitted(t, on), []string{ordersCaller}; !slices.Equal(got, want) {
+			t.Fatalf("with orders on, stock admits %q, want %q", got, want)
+		}
+		env := resolve(t, []ir.ServiceRef{orders}, set(orders, off))
+		// No issuers: the server starts, and refuses every service credential.
+		if got := value(t, env, stock.Name, "STOCK_CALLERS"); got != `{"issuers":[]}` {
+			t.Errorf("STOCK_CALLERS = %s, want no issuers", got)
+		}
+		if got := container(t, env, stock.Name); !strings.Contains(got, `{"name":"STOCK_CALLERS_ISSUERS","value":"0"}`) {
+			t.Errorf("stock's pod does not say it has no issuers: %s", got)
+		}
+		if left := nodes(env, orders.Name); len(left) > 0 {
+			t.Errorf("orders is off and has the nodes %v", slices.Sorted(maps.Keys(left)))
+		}
+	})
+
+	t.Run("one of two callers", func(t *testing.T) {
+		callers := []ir.ServiceRef{orders, returns}
+		on, env := resolve(t, callers), resolve(t, callers, set(orders, off))
+		if got, want := admitted(t, on), []string{ordersCaller, returnsCaller}; !slices.Equal(got, want) {
+			t.Fatalf("with both on, stock admits %q, want %q", got, want)
+		}
+		if got, want := admitted(t, env), []string{returnsCaller}; !slices.Equal(got, want) {
+			t.Errorf("stock admits %q, want %q", got, want)
+		}
+		if left := nodes(env, orders.Name); len(left) > 0 {
+			t.Errorf("orders is off and has the nodes %v", slices.Sorted(maps.Keys(left)))
+		}
+		if got, want := mustJSON(t, nodes(env, returns.Name)), mustJSON(t, nodes(on, returns.Name)); got != want {
+			t.Errorf("returns's nodes are\n  %s\nwant them as with orders on\n  %s", got, want)
+		}
+		if env.Resources.Resource("returns.calls.stock") == nil {
+			t.Error("no NetworkPolicy admits returns's pods to stock")
+		}
+	})
+
+	t.Run("a caller whose account another one runs as", func(t *testing.T) {
+		shared := map[string]any{"serviceAccountName": "shop-runner", "existingServiceAccount": true}
+		sharedOff := maps.Clone(shared)
+		maps.Copy(sharedOff, off)
+		env := resolve(t, []ir.ServiceRef{orders, returns}, set(orders, sharedOff), set(returns, shared))
+		if got, want := admitted(t, env), []string{clusterIssuer + " returns system:serviceaccount:shop:shop-runner"}; !slices.Equal(got, want) {
+			t.Errorf("stock admits %q, want %q", got, want)
+		}
+	})
+
+	t.Run("the callee", func(t *testing.T) {
+		env := resolve(t, []ir.ServiceRef{orders, returns}, set(stock, off))
+		if got := value(t, env, stock.Name, "STOCK_CALLERS"); got != `{"issuers":[]}` {
+			t.Errorf("STOCK_CALLERS = %s, want no issuers", got)
+		}
+		if left := nodes(env, stock.Name); len(left) > 0 {
+			t.Errorf("stock is off and has the nodes %v", slices.Sorted(maps.Keys(left)))
+		}
+		for _, name := range []string{orders.Name, returns.Name} {
+			if got, want := value(t, env, name, "STOCK_SERVICE"), `{"url":"http://stock.shop.svc.cluster.local"}`; got != want {
+				t.Errorf("%s's STOCK_SERVICE = %s, want %s", name, got, want)
+			}
+			if got := container(t, env, name); strings.Contains(got, "call-token-") {
+				t.Errorf("%s's pod mounts a token for stock, which is off: %s", name, got)
+			}
+		}
+	})
+}
+
 // TestEveryWorkloadPlatformMakesAnExternalCredential: each platform of the
 // extension that runs code makes the credential, so none refuses a `uses`
 // entry's audience.
