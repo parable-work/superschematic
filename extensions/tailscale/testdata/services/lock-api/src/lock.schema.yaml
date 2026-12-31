@@ -1,0 +1,26 @@
+name: lock-api
+kind: API
+types:
+  Lock:
+    name: Lock
+    role: APIView
+    fields:
+      - name: door
+        typeRef: { name: string }
+        required: true
+      - name: state
+        typeRef: { name: string }
+        required: true
+operationSets:
+  - name: Locks
+    serviceCallers: { mode: require }
+    operations:
+      - name: getLock
+        typeRef: { name: Lock }
+        required: true
+        httpMethod: GET
+        restPath: locks/{door}
+        arguments:
+          - name: door
+            typeRef: { name: string }
+            required: true

@@ -1,0 +1,42 @@
+{
+  "dialect": "sqlite",
+  "from": "a1fc761d0c76dd99811ac60f56a70bb3c7e8013c4500596bb0a430c75af9c67b",
+  "hash": "d34ed8396c2930d185bbb8a0e34ec0d646933acc978f04dadbbf003416636a31",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_insert\"",
+        "CREATE TRIGGER \"trg_product_audience_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- The @audience of Product (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'product.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'product.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"product\" SET \"effective_audience\" = CASE \"product\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"product\".\"buyer\" IS NULL THEN '[]' ELSE json_array(\"product\".\"buyer\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"buyer\" AS value WHERE \"product\".\"buyer\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"buyer\" IS NULL THEN '[]' ELSE json_array(\"product\".\"buyer\") END END,\n    \"effective_agents\" = \"product\".\"agent_access\"\n    WHERE \"product\".\"id\" = NEW.\"id\";\nEND"
+      ],
+      "subject": "trigger/product/trg_product_audience_insert",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/product/trg_product_audience_update",
+          "reason": "Backfilling trg_product_audience_update resolves the audience of every row of product.",
+          "subject": "trigger/product/trg_product_audience_update"
+        }
+      ],
+      "index": 2,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_update\"",
+        "CREATE TRIGGER \"trg_product_audience_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"buyer\" IS NULL THEN '[]' ELSE json_array(NEW.\"buyer\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"buyer\" AS value WHERE NEW.\"buyer\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"buyer\" IS NULL THEN '[]' ELSE json_array(NEW.\"buyer\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Product (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'product.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'product.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"product\" SET \"effective_audience\" = CASE \"product\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"product\".\"buyer\" IS NULL THEN '[]' ELSE json_array(\"product\".\"buyer\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"buyer\" AS value WHERE \"product\".\"buyer\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"buyer\" IS NULL THEN '[]' ELSE json_array(\"product\".\"buyer\") END END,\n    \"effective_agents\" = \"product\".\"agent_access\"\n    WHERE \"product\".\"id\" = NEW.\"id\";\nEND",
+        "UPDATE \"product\" SET \"audience\" = \"audience\""
+      ],
+      "subject": "trigger/product/trg_product_audience_update",
+      "transactional": true
+    }
+  ],
+  "to": "f679b1b705a224cc2d168c4b783a58e7af222c16ccc750934648d996c2901b30",
+  "toModel": null,
+  "version": 1
+}

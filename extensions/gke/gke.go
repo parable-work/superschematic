@@ -41,6 +41,7 @@ const (
 	PolicyPublicOnlyIfExposed = "gke-public-only-if-exposed"
 	PolicyNoWildcardRBAC      = "gke-no-wildcard-rbac"
 	PolicyProductionHA        = "gke-production-databases-highly-available"
+	PolicyConfigMapOwners     = "gke-config-maps-read-by-their-workload"
 )
 
 // Additional Kubernetes / GKE resource types beyond extensions/kubernetes.
@@ -165,7 +166,8 @@ const emptyDirVolumeSchema = `{
   "properties": {
     "name": {"type": "string", "minLength": 1},
     "mountPath": {"type": "string", "minLength": 1},
-    "sizeLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"}
+    "sizeLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "medium": {"enum": ["Memory"]}
   },
   "additionalProperties": false
 }`
@@ -232,8 +234,10 @@ const sidecarContainerSchema = `{
     "volumeMounts": {"type": "array", "items": ` + volumeMountSchema + `},
     "readinessPath": {"type": "string", "pattern": "^/"},
     "readinessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
+    "readinessScheme": {"enum": ["HTTP", "HTTPS"]},
     "livenessPath": {"type": "string", "pattern": "^/"},
     "livenessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
+    "livenessScheme": {"enum": ["HTTP", "HTTPS"]},
     "tcpProbePort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]}
   },
   "additionalProperties": false
@@ -313,6 +317,201 @@ const egressRuleSchema = `{
   "additionalProperties": false
 }`
 
+const probeSchema = `{
+  "type": "object",
+  "properties": {
+    "httpGet": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^/"},
+        "port": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
+        "scheme": {"enum": ["HTTP", "HTTPS"]}
+      },
+      "additionalProperties": false
+    },
+    "grpc": {
+      "type": "object",
+      "required": ["port"],
+      "properties": {
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "service": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "exec": {
+      "type": "object",
+      "required": ["command"],
+      "properties": {
+        "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      },
+      "additionalProperties": false
+    },
+    "tcpSocket": {
+      "type": "object",
+      "required": ["port"],
+      "properties": {
+        "port": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]}
+      },
+      "additionalProperties": false
+    },
+    "initialDelaySeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+    "periodSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+    "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+    "successThreshold": {"type": "integer", "minimum": 1, "maximum": 100},
+    "failureThreshold": {"type": "integer", "minimum": 1, "maximum": 100}
+  },
+  "additionalProperties": false
+}`
+
+const hpaMetricSchema = `{
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": {"enum": ["Resource", "External", "Pods"]},
+    "resource": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"enum": ["cpu", "memory"]},
+        "averageUtilization": {"type": "integer", "minimum": 1, "maximum": 100},
+        "averageValue": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "external": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "matchLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+        "targetType": {"enum": ["Value", "AverageValue"]},
+        "value": {"type": "string", "minLength": 1},
+        "averageValue": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "pods": {
+      "type": "object",
+      "required": ["name", "averageValue"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "averageValue": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}`
+
+const hpaScalingPolicySchema = `{
+  "type": "object",
+  "required": ["type", "value", "periodSeconds"],
+  "properties": {
+    "type": {"enum": ["Pods", "Percent"]},
+    "value": {"type": "integer", "minimum": 1},
+    "periodSeconds": {"type": "integer", "minimum": 1, "maximum": 1800}
+  },
+  "additionalProperties": false
+}`
+
+const hpaScalingRulesSchema = `{
+  "type": "object",
+  "properties": {
+    "stabilizationWindowSeconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+    "selectPolicy": {"enum": ["Max", "Min", "Disabled"]},
+    "policies": {"type": "array", "minItems": 1, "items": ` + hpaScalingPolicySchema + `}
+  },
+  "additionalProperties": false
+}`
+
+const hpaBehaviorSchema = `{
+  "type": "object",
+  "properties": {
+    "scaleUp": ` + hpaScalingRulesSchema + `,
+    "scaleDown": ` + hpaScalingRulesSchema + `
+  },
+  "additionalProperties": false
+}`
+
+const backendLoggingSchema = `{
+  "type": "object",
+  "required": ["enabled"],
+  "properties": {
+    "enabled": {"type": "boolean"},
+    "sampleRate": {"type": "integer", "minimum": 0, "maximum": 1000000}
+  },
+  "additionalProperties": false
+}`
+
+const httpRouteRuleSchema = `{
+  "type": "object",
+  "properties": {
+    "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "urlRewrite": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["ReplaceFullPath", "ReplacePrefixMatch"]},
+        "replaceFullPath": {"type": "string", "pattern": "^/"},
+        "replacePrefixMatch": {"type": "string", "pattern": "^/"}
+      },
+      "additionalProperties": false
+    },
+    "requestRedirect": {
+      "type": "object",
+      "properties": {
+        "scheme": {"enum": ["http", "https"]},
+        "hostname": {"type": "string", "minLength": 1},
+        "statusCode": {"enum": [301, 302]}
+      },
+      "additionalProperties": false
+    },
+    "backends": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "serviceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "weight": {"type": "integer", "minimum": 0, "maximum": 1000000}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}`
+
+const extraRouteSchema = `{
+  "type": "object",
+  "required": ["name"],
+  "properties": {
+    "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "sectionName": {"type": "string", "minLength": 1},
+    "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "serviceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "rules": {"type": "array", "minItems": 1, "items": ` + httpRouteRuleSchema + `},
+    "securityPolicy": {"type": "string", "minLength": 1},
+    "backendTimeoutSec": {"type": "integer", "minimum": 1, "maximum": 86400},
+    "backendConnectionDrainingSec": {"type": "integer", "minimum": 0, "maximum": 3600},
+    "backendLogging": ` + backendLoggingSchema + `,
+    "healthCheckPath": {"type": "string", "pattern": "^/"},
+    "healthCheckPortSpecification": {"enum": ["USE_FIXED_PORT", "USE_SERVING_PORT"]}
+  },
+  "additionalProperties": false
+}`
+
+const nodeAffinitySchema = `{
+  "type": "object",
+  "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+}`
+
 const deploymentSettings = `{
   "type": "object",
   "properties": {
@@ -325,6 +524,8 @@ const deploymentSettings = `{
     "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 10, "maximum": 100},
+    "hpaMetrics": {"type": "array", "minItems": 1, "items": ` + hpaMetricSchema + `},
+    "hpaBehavior": ` + hpaBehaviorSchema + `,
     "minAvailable": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+%$"}]},
     "maxUnavailable": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+%$"}]},
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
@@ -336,30 +537,51 @@ const deploymentSettings = `{
     "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "args": {"type": "array", "items": {"type": "string"}},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "portName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$"},
     "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "exposePrimaryPort": {"type": "boolean"},
     "readinessPath": {"type": "string", "pattern": "^/"},
+    "readinessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
     "livenessPath": {"type": "string", "pattern": "^/"},
+    "livenessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
+    "readinessProbe": ` + probeSchema + `,
+    "livenessProbe": ` + probeSchema + `,
+    "startupProbe": ` + probeSchema + `,
     "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
     "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
     "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
     "hostname": {"type": "string", "minLength": 1},
+    "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "securityPolicy": {"type": "string", "minLength": 1},
     "backendTimeoutSec": {"type": "integer", "minimum": 1, "maximum": 86400},
+    "backendConnectionDrainingSec": {"type": "integer", "minimum": 0, "maximum": 3600},
+    "backendLogging": ` + backendLoggingSchema + `,
+    "healthCheckPath": {"type": "string", "pattern": "^/"},
+    "healthCheckPortSpecification": {"enum": ["USE_FIXED_PORT", "USE_SERVING_PORT"]},
+    "extraRoutes": {"type": "array", "minItems": 1, "items": ` + extraRouteSchema + `},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "nodeAffinity": ` + nodeAffinitySchema + `,
+    "podAntiAffinity": {"enum": ["preferred", "required"]},
+    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
     "readOnlyRootFilesystem": {"type": "boolean"},
+    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"]},
+    "fsGroup": {"type": "integer", "minimum": 1},
+    "automountServiceAccountToken": {"type": "boolean"},
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "existingServiceAccount": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "selectorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
+    "fieldRefEnv": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
     "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
     "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
     "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
@@ -393,17 +615,25 @@ const backgroundSettings = `{
     "args": {"type": "array", "items": {"type": "string"}},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "nodeAffinity": ` + nodeAffinitySchema + `,
+    "podAntiAffinity": {"enum": ["preferred", "required"]},
+    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
     "readOnlyRootFilesystem": {"type": "boolean"},
+    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"]},
+    "fsGroup": {"type": "integer", "minimum": 1},
+    "automountServiceAccountToken": {"type": "boolean"},
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "existingServiceAccount": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "selectorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
+    "fieldRefEnv": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
     "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
     "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
     "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
@@ -446,17 +676,25 @@ const cronJobSettings = `{
     "args": {"type": "array", "items": {"type": "string"}},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "nodeAffinity": ` + nodeAffinitySchema + `,
+    "podAntiAffinity": {"enum": ["preferred", "required"]},
+    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
     "readOnlyRootFilesystem": {"type": "boolean"},
+    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"]},
+    "fsGroup": {"type": "integer", "minimum": 1},
+    "automountServiceAccountToken": {"type": "boolean"},
     "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
     "existingGsaEmail": {"type": "string", "minLength": 1},
     "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
     "existingServiceAccount": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "selectorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podNameEnv": {"type": "string", "minLength": 1},
+    "fieldRefEnv": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
     "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
     "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
     "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
@@ -622,6 +860,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyPublicOnlyIfExposed, Check: checkPublicOnlyIfExposed},
 			{Name: PolicyNoWildcardRBAC, Check: checkNoWildcardRBAC},
 			{Name: PolicyProductionHA, Check: checkProductionHA},
+			{Name: PolicyConfigMapOwners, Check: checkConfigMapOwners},
 		},
 		Conflicts: conflicts,
 		State:     stateStore{ext: e},

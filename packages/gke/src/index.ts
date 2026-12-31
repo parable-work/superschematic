@@ -29,6 +29,11 @@ export interface GkeValues {
   readonly region: string;
   readonly cluster: string;
   readonly namespace: string;
+  /**
+   * Makes the namespace. A member of a parameterized environment inherits its parent's when it is in it, and does not
+   * delete it. When a member's own values name another namespace, its members share that one and only the first can
+   * make it, so make that namespace outside the stack if the environment has several members at a time.
+   */
   readonly createNamespace?: boolean;
   readonly namespaceLabels?: Readonly<Record<string, string>>;
   readonly inCluster?: boolean;
@@ -73,6 +78,7 @@ export interface GkeEmptyDirVolume {
   readonly name: string;
   readonly mountPath?: string;
   readonly sizeLimit?: string;
+  readonly medium?: "Memory";
 }
 
 export interface GkeConfigMapVolume {
@@ -119,16 +125,139 @@ export interface GkeSidecarContainer {
   readonly volumeMounts?: readonly GkeVolumeMount[];
   readonly readinessPath?: string;
   readonly readinessPort?: string | number;
+  readonly readinessScheme?: "HTTP" | "HTTPS";
   readonly livenessPath?: string;
   readonly livenessPort?: string | number;
+  readonly livenessScheme?: "HTTP" | "HTTPS";
   readonly tcpProbePort?: string | number;
+}
+
+export interface GkeProbe {
+  readonly httpGet?: {
+    readonly path: string;
+    readonly port?: string | number;
+    readonly scheme?: "HTTP" | "HTTPS";
+  };
+  readonly grpc?: {
+    readonly port: number;
+    readonly service?: string;
+  };
+  readonly exec?: {
+    readonly command: readonly string[];
+  };
+  readonly tcpSocket?: {
+    readonly port: string | number;
+  };
+  readonly initialDelaySeconds?: number;
+  readonly periodSeconds?: number;
+  readonly timeoutSeconds?: number;
+  readonly successThreshold?: number;
+  readonly failureThreshold?: number;
+}
+
+export interface GkeHpaMetric {
+  readonly type: "Resource" | "External" | "Pods";
+  readonly resource?: {
+    readonly name: "cpu" | "memory";
+    readonly averageUtilization?: number;
+    readonly averageValue?: string;
+  };
+  readonly external?: {
+    readonly name: string;
+    readonly matchLabels?: Readonly<Record<string, string>>;
+    readonly targetType?: "Value" | "AverageValue";
+    readonly value?: string;
+    readonly averageValue?: string;
+  };
+  readonly pods?: {
+    readonly name: string;
+    readonly averageValue: string;
+  };
+}
+
+export interface GkeHpaScalingPolicy {
+  readonly type: "Pods" | "Percent";
+  readonly value: number;
+  readonly periodSeconds: number;
+}
+
+export interface GkeHpaScalingRules {
+  readonly stabilizationWindowSeconds?: number;
+  readonly selectPolicy?: "Max" | "Min" | "Disabled";
+  readonly policies?: readonly GkeHpaScalingPolicy[];
+}
+
+export interface GkeHpaBehavior {
+  readonly scaleUp?: GkeHpaScalingRules;
+  readonly scaleDown?: GkeHpaScalingRules;
+}
+
+export interface GkeBackendLogging {
+  readonly enabled: boolean;
+  readonly sampleRate?: number;
+}
+
+export interface GkeHttpRoutePathRewrite {
+  readonly type: "ReplaceFullPath" | "ReplacePrefixMatch";
+  readonly replaceFullPath?: string;
+  readonly replacePrefixMatch?: string;
+}
+
+export interface GkeHttpRouteRedirect {
+  readonly scheme?: "http" | "https";
+  readonly hostname?: string;
+  readonly statusCode?: 301 | 302;
+}
+
+export interface GkeHttpRouteBackend {
+  readonly serviceName?: string;
+  readonly port?: number;
+  readonly weight?: number;
+}
+
+export interface GkeHttpRouteRule {
+  readonly exactPaths?: readonly string[];
+  readonly pathPrefixes?: readonly string[];
+  readonly urlRewrite?: GkeHttpRoutePathRewrite;
+  readonly requestRedirect?: GkeHttpRouteRedirect;
+  readonly backends?: readonly GkeHttpRouteBackend[];
+}
+
+export interface GkeExtraRoute {
+  /** Resource name for this HTTPRoute (suffixed per member in parameterized environments). */
+  readonly name: string;
+  /** Optional Gateway listener override (defaults to gke.gateway.sectionName). */
+  readonly sectionName?: string;
+  /**
+   * The route's hosts, used as written. A member of a parameterized environment cannot take one of its parent's, as with
+   * the workload's `hostname`, so set `extraRoutes` there to routes on other hosts.
+   */
+  readonly hostnames?: readonly string[];
+  /** Optional dedicated ClusterIP Service targeting this workload's pods, for distinct backend or health-check policies. */
+  readonly serviceName?: string;
+  readonly servicePort?: number;
+  readonly exactPaths?: readonly string[];
+  readonly pathPrefixes?: readonly string[];
+  readonly rules?: readonly GkeHttpRouteRule[];
+  readonly securityPolicy?: string;
+  readonly backendTimeoutSec?: number;
+  readonly backendConnectionDrainingSec?: number;
+  readonly backendLogging?: GkeBackendLogging;
+  readonly healthCheckPath?: string;
+  readonly healthCheckPortSpecification?: "USE_FIXED_PORT" | "USE_SERVING_PORT";
 }
 
 export interface GkeIngressPeer {
   readonly cidr?: string;
   readonly except?: readonly string[];
   readonly namespace?: string;
+  /** Labels of the peer's pods, matched as written in every environment. */
   readonly podLabels?: Readonly<Record<string, string>>;
+  /**
+   * The peer's pods by `app.kubernetes.io/name`: a workload's `appName`, or its resource name. In a member of a
+   * parameterized environment each name also matches the member's own pods (`web-api` and `web-api-pr123`), unless
+   * `namespace` is another namespace than the member's.
+   */
   readonly podNames?: readonly string[];
 }
 
@@ -138,6 +267,11 @@ export interface GkeIngressRule {
 }
 
 export interface GkeInlineConfigMap {
+  /**
+   * The object's name. In a member of a parameterized environment the parameters follow it (`app-config-pr123`), there
+   * and where the same workload's `configMapVolumes` and `existingConfigMaps`, its sidecars' included, name it. A name
+   * written elsewhere, such as in `args`, stays as it is, and another workload cannot read a member's ConfigMap.
+   */
   readonly name: string;
   readonly data: Readonly<Record<string, string>>;
   readonly labels?: Readonly<Record<string, string>>;
@@ -152,7 +286,13 @@ export interface GkeEgressPeer {
   readonly cidr?: string;
   readonly except?: readonly string[];
   readonly namespace?: string;
+  /** Labels of the peer's pods, matched as written in every environment. */
   readonly podLabels?: Readonly<Record<string, string>>;
+  /**
+   * The peer's pods by `app.kubernetes.io/name`: a workload's `appName`, or its resource name. In a member of a
+   * parameterized environment each name also matches the member's own pods (`web-api` and `web-api-pr123`), unless
+   * `namespace` is another namespace than the member's.
+   */
   readonly podNames?: readonly string[];
 }
 
@@ -173,7 +313,11 @@ export interface GkeBackgroundSettings {
   readonly image?: string;
   /** Overrides the default Kubernetes resource name derived from the workload name (DNS-1123 label). */
   readonly resourceName?: string;
-  /** Overrides the `app.kubernetes.io/name` label and selector independently of `resourceName` (DNS-1123 label). */
+  /**
+   * Overrides the `app.kubernetes.io/name` label and selector independently of `resourceName` (DNS-1123 label). In a
+   * member of a parameterized environment the parameters follow it (`web-api-pr123`), so neither the member's Service,
+   * NetworkPolicy and other selectors nor its parent's reach the other's pods.
+   */
   readonly appName?: string;
   readonly cpu?: string;
   readonly cpuLimit?: string;
@@ -185,19 +329,44 @@ export interface GkeBackgroundSettings {
   readonly args?: readonly string[];
   readonly runtimeClassName?: string;
   readonly nodeSelector?: Readonly<Record<string, string>>;
+  /** Required node affinity expressions (`In` operator) keyed by node label name. */
+  readonly nodeAffinity?: Readonly<Record<string, readonly string[]>>;
+  /** Spreads replicas of this workload across nodes (`preferred` uses weight 100). */
+  readonly podAntiAffinity?: "preferred" | "required";
+  /** Topology key for `podAntiAffinity` (defaults to `kubernetes.io/hostname`). */
+  readonly podAntiAffinityTopologyKey?: string;
   readonly tolerations?: readonly GkeToleration[];
   readonly readOnlyRootFilesystem?: boolean;
+  /** Container-level seccomp profile override (pod defaults to `RuntimeDefault`). */
+  readonly seccompProfile?: "RuntimeDefault" | "Unconfined";
+  /** Optional pod-level `securityContext.fsGroup`. */
+  readonly fsGroup?: number;
+  /** Explicitly controls `automountServiceAccountToken` on the pod spec. */
+  readonly automountServiceAccountToken?: boolean;
   readonly terminationGracePeriodSeconds?: number;
   readonly existingGsaEmail?: string;
   readonly existingWorkloadIdentity?: boolean;
-  /** Overrides the Kubernetes ServiceAccount name independently of `resourceName` (DNS-1123 label). */
+  /**
+   * Overrides the Kubernetes ServiceAccount name independently of `resourceName` (DNS-1123 label). In a member of a
+   * parameterized environment the parameters follow it (`runner-pr123`), so the member has an account of its own beside
+   * its parent's; with `existingServiceAccount` the name is as written there too. A Workload Identity binding made
+   * elsewhere (`existingWorkloadIdentity`) must name the member's account, or the member set `existingServiceAccount`
+   * to run as its parent's.
+   */
   readonly serviceAccountName?: string;
-  /** References an existing Kubernetes ServiceAccount without creating a ServiceAccount resource. */
+  /**
+   * References an existing Kubernetes ServiceAccount without creating a ServiceAccount resource. Every environment that
+   * takes the setting, members of a parameterized one included, uses the one account `serviceAccountName` names.
+   */
   readonly existingServiceAccount?: boolean;
   readonly serviceAccountAnnotations?: Readonly<Record<string, string>>;
+  /** Additional labels merged into pod labels and Deployment, Service, PDB, and NetworkPolicy selectors. */
+  readonly selectorLabels?: Readonly<Record<string, string>>;
   readonly podLabels?: Readonly<Record<string, string>>;
   readonly podAnnotations?: Readonly<Record<string, string>>;
   readonly podNameEnv?: string;
+  /** Downward API `fieldRef` environment variables mapping env var name to Kubernetes `fieldPath`. */
+  readonly fieldRefEnv?: Readonly<Record<string, string>>;
   readonly extraEnv?: Readonly<Record<string, string>>;
   readonly configMaps?: readonly GkeInlineConfigMap[];
   readonly hostAliases?: readonly GkeHostAlias[];
@@ -223,20 +392,51 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly minReplicas?: number;
   readonly maxReplicas?: number;
   readonly targetCPUUtilizationPercentage?: number;
+  /** Custom autoscaling/v2 HPA metrics (supersedes default CPU target when set). */
+  readonly hpaMetrics?: readonly GkeHpaMetric[];
+  /** Optional autoscaling/v2 HPA scaleUp/scaleDown stabilization and rate policies. */
+  readonly hpaBehavior?: GkeHpaBehavior;
   readonly minAvailable?: number | string;
   readonly maxUnavailable?: number | string;
   readonly port?: number;
+  /** Overrides the primary container and Service port name (defaults to `http`). */
+  readonly portName?: string;
   readonly servicePort?: number;
+  /** When false and sidecar or extra ports declare service ports, omits the primary container port from the Service. */
+  readonly exposePrimaryPort?: boolean;
   readonly readinessPath?: string;
+  readonly readinessPort?: string | number;
   readonly livenessPath?: string;
+  readonly livenessPort?: string | number;
+  readonly readinessProbe?: GkeProbe;
+  readonly livenessProbe?: GkeProbe;
+  readonly startupProbe?: GkeProbe;
   readonly extraPorts?: readonly GkeExtraPort[];
   readonly ingressRules?: readonly GkeIngressRule[];
   readonly egressRules?: readonly GkeEgressRule[];
+  /**
+   * The public host, used as written, in place of `<resource name>.<domain>`. A member of a parameterized environment
+   * cannot serve its parent's: resolution refuses an exposed one that inherits it. Leave it out of both, and each member
+   * has a host of its own under the domain, or set another in the parameterized environment, which its members share, so
+   * it suits one member at a time.
+   */
   readonly hostname?: string;
+  /**
+   * Multiple hostnames for the primary Gateway HTTPRoute (supersedes `hostname` on the route when set). A member of a
+   * parameterized environment cannot take one of its parent's, as with `hostname`.
+   */
+  readonly hostnames?: readonly string[];
   readonly pathPrefixes?: readonly string[];
   readonly exactPaths?: readonly string[];
   readonly securityPolicy?: string;
   readonly backendTimeoutSec?: number;
+  readonly backendConnectionDrainingSec?: number;
+  readonly backendLogging?: GkeBackendLogging;
+  /** Overrides the Gateway HealthCheckPolicy requestPath independently of container readinessPath. */
+  readonly healthCheckPath?: string;
+  readonly healthCheckPortSpecification?: "USE_FIXED_PORT" | "USE_SERVING_PORT";
+  /** Additional Gateway HTTPRoutes (with optional dedicated Services and backend/health policies) for an exposed workload. */
+  readonly extraRoutes?: readonly GkeExtraRoute[];
 }
 
 export interface GkeCronJobSettings extends GkeBackgroundSettings {

@@ -107,8 +107,12 @@ func (p postgresDialect) render(c *change) (rendered, error) {
 		return one(stepFor(c, c.function.Definition)), nil
 	case opReplaceFunction:
 		var statements []string
+		locks := c.locks
 		if c.backfill {
-			statements = append(statements, "LOCK TABLE "+q(c.trigger.Table)+" IN SHARE ROW EXCLUSIVE MODE")
+			locks = c.trigger.Table
+		}
+		if locks != "" {
+			statements = append(statements, "LOCK TABLE "+q(locks)+" IN SHARE ROW EXCLUSIVE MODE")
 		}
 		if c.oldFunc.Arguments != c.function.Arguments {
 			statements = append(statements, "DROP FUNCTION "+q(c.function.Name)+"("+c.oldFunc.Arguments+")")

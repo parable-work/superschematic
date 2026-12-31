@@ -255,6 +255,22 @@ pub fn a_ready_made_plan_answers_none(open: Open<'_>, binaries: &Binaries) {
             json!([key(), to("door", "Door"), field("shown", "string")]),
         )
     };
+    let search = |mut searchable: Value| {
+        searchable["queue"] = json!("Indexing");
+        let mut page = table(
+            "Page",
+            json!([]),
+            json!([
+                key(),
+                field("name", "string"),
+                field("note", "string"),
+                secret("pin")
+            ]),
+        );
+        page["searchable"] = searchable;
+        json!({"Page": page,
+            "Indexing": {"name": "Indexing", "role": "EmbeddedStruct", "queue": {"retries": 1}, "fields": []}})
+    };
     for (what, types) in [
         (
             "a path",
@@ -272,6 +288,26 @@ pub fn a_ready_made_plan_answers_none(open: Open<'_>, binaries: &Binaries) {
             json!({"Page": table("Page",
                 json!([{"name": "Collaborative", "implements": true, "config": {"fields": ["pin"]}}]),
                 json!([key(), secret("pin")]))}),
+        ),
+        (
+            "a rollup",
+            json!({
+                "Door": table("Door",
+                    json!([{"name": "Rollups", "implements": true, "config": {"rollups": {
+                        "pins": {"schema": "Visit", "link": "door", "function": "countBy", "field": "pin"}}}}]),
+                    json!([key()])),
+                "Visit": table("Visit",
+                    json!([{"name": "Constants", "implements": true, "config": {"fields": ["note"]}}]),
+                    json!([key(), field("note", "string"), secret("pin"), to("door", "Door")]))}),
+        ),
+        ("a search's title", search(json!({"title": "pin"}))),
+        (
+            "a search's body",
+            search(json!({"title": "name", "body": ["note", "pin"]})),
+        ),
+        (
+            "a search's scope",
+            search(json!({"title": "name", "scope": "pin"})),
         ),
     ] {
         let publish = planned_open(&runtime, binaries, &types);

@@ -473,10 +473,16 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 		})
 		if tt.History != "" && table.History == "" {
 			key := q(tt.PrimaryKey.Columns[0])
+			// One image of each row, whatever the plan's backfills wrote
+			// before it, which moves no version the plan itself starts.
+			started := ""
+			if columnNamed(table, "_version") == nil {
+				started = " AND t._version = 1"
+			}
 			checks = append(checks, seedCheck{
 				Name: "history of " + tt.Name + " is seeded",
-				SQL: fmt.Sprintf("SELECT count(*) = 1 FROM %s h JOIN %s t ON h.%s = t.%s AND h._version = t._version AND h.operation = 'INSERT'",
-					q(tt.History), q(tt.Name), key, key),
+				SQL: fmt.Sprintf("SELECT count(*) > 0 AND count(*) = (SELECT count(*) FROM %[2]s) AND count(*) = (SELECT count(*) FROM %[1]s) FROM %[1]s h JOIN %[2]s t ON h.%[3]s = t.%[3]s AND h._version = t._version AND h.operation = 'INSERT'%[4]s",
+					q(tt.History), q(tt.Name), key, started),
 			})
 			for _, col := range tt.HistoryExclude {
 				checks = append(checks, seedCheck{

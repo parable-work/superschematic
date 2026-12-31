@@ -362,15 +362,17 @@ func (t AudienceTrigger) LevelsKey() string {
 	if len(t.Levels) == 0 {
 		return ""
 	}
-	key := strings.Join(t.levelNames(), ",") + " of " + t.Owner + " in " + t.Parent + "." + t.ParentColumn
+	key := strings.Join(t.levelNames(), ",") + t.Source().phrase()
 	if t.Public {
 		key += " public"
 	}
 	if t.Links {
 		key += " links"
 	}
-	return "audience_levels = " + sqlutil.QuoteLiteral(key)
+	return levelsKeyPrefix + sqlutil.QuoteLiteral(key)
 }
+
+const levelsKeyPrefix = "audience_levels = "
 
 // FunctionSQL renders the Postgres trigger function of the table's
 // audience: it refuses an unknown audience or agent access with
@@ -385,7 +387,7 @@ func (t AudienceTrigger) FunctionSQL() string {
 		fmt.Fprintf(&b, "  parent_%s UUID[];\n", level.Name)
 	}
 	b.WriteString("  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\n")
-	fmt.Fprintf(&b, "BEGIN\n  -- The @audience of %s (D156): the row's audience resolved into\n  -- %s and %s, whatever writes the row.\n", t.Origin, t.Effective, t.EffectiveAgents)
+	fmt.Fprintf(&b, "BEGIN\n  "+audienceMark+"%s (D156): the row's audience resolved into\n  -- %s and %s, whatever writes the row.\n", t.Origin, t.Effective, t.EffectiveAgents)
 	fmt.Fprintf(&b, "  IF NEW.%s IS NULL OR NEW.%s NOT IN (%s) THEN\n    RAISE EXCEPTION '%s.%s is none of %s: %%', NEW.%s\n      %s\n  END IF;\n",
 		t.Audience, t.Audience, literals(audiences), raiseFormat(t.Table), raiseFormat(sqlutil.Unquote(t.Audience)), raiseFormat(strings.Join(audiences, ", ")), t.Audience, using)
 	fmt.Fprintf(&b, "  IF NEW.%s IS NULL OR NEW.%s NOT IN (%s) THEN\n    RAISE EXCEPTION '%s.%s is none of %s: %%', NEW.%s\n      %s\n  END IF;\n",
@@ -584,7 +586,7 @@ func (c AudienceCascade) BackfillSQL() string {
 // worker resolves them after the commit (#734).
 func (c AudienceCascade) FunctionSQL() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "BEGIN\n  -- The children that inherit the audience of %s (D156), resolved\n  -- again when its own resolved audience changes.\n", c.Origin)
+	fmt.Fprintf(&b, "BEGIN\n  "+cascadeMark+"%s (D156), resolved\n  -- again when its own resolved audience changes.\n", c.Origin)
 	b.WriteString("  IF ")
 	for _, column := range slices.Concat([]string{c.Effective}, c.Levels) {
 		fmt.Fprintf(&b, "NEW.%s IS DISTINCT FROM OLD.%s OR ", column, column)

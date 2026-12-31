@@ -193,11 +193,12 @@ func (d *differ) prevColumnNames(table, prevTable string, names []string) []stri
 	return out
 }
 
-// diffTriggers matches triggers by table and name, following renames. A
-// trigger whose table becomes versioned is created with the history seed.
-// A trigger that refuses a write is placed by a rule of its own
-// (placeRefusing).
+// diffTriggers matches triggers by table and name, following renames. The
+// triggers that keep the history of a table that becomes versioned are
+// created with the history seed (seedOf). A trigger that refuses a write is
+// placed by a rule of its own (placeRefusing).
 func (d *differ) diffTriggers() {
+	d.readAudiences()
 	from := map[string]*Trigger{}
 	for _, t := range d.from.Triggers {
 		from[t.Table+"/"+t.Name] = t
@@ -238,7 +239,7 @@ func (d *differ) diffTriggers() {
 			// trigger, which has another name, empties it.
 			ft, prevName = nil, tt.Name
 		}
-		seed := d.seeds[tt.Table]
+		seed := d.seedOf(tt)
 		if ft == nil {
 			if seed != nil {
 				seed.seed.triggers = append(seed.seed.triggers, tt)
@@ -330,6 +331,7 @@ func (d *differ) diffTriggers() {
 		}
 		d.add(c)
 	}
+	d.resolveAudiences()
 	for _, seed := range d.seeds {
 		sort.Slice(seed.seed.triggers, func(i, j int) bool {
 			return triggerOrder(seed.seed.triggers[i]) < triggerOrder(seed.seed.triggers[j])
@@ -403,6 +405,29 @@ func (d *differ) renamedLinkTrigger(t *Trigger) *Trigger {
 	out := *t
 	out.Table, out.Definition = renamed.Table, renamed.Definition
 	return &out
+}
+
+// seedOf is the history seed that creates t, one of the triggers that keep
+// the history of a table that becomes versioned, or nil. Every other trigger
+// the table gains has a step of its own, as on any table, which runs its
+// backfill: with the seed it would be created without one, and an @audience
+// would leave each row's lists null, which is everyone. The seed goes after
+// all of those (rankOf).
+func (d *differ) seedOf(t *Trigger) *change {
+	seed := d.seeds[t.Table]
+	if seed == nil || !isHistoryTrigger(t) {
+		return nil
+	}
+	return seed
+}
+
+// isHistoryTrigger reports whether t keeps its table's history.
+func isHistoryTrigger(t *Trigger) bool {
+	name := t.Name
+	for _, event := range sqliteWriteEvents {
+		name = strings.TrimSuffix(name, event)
+	}
+	return slices.Contains(sqlgen.HistoryTriggers(t.Table), name)
 }
 
 // placeRefusing places tt, a trigger of the new model that refuses a write
@@ -746,9 +771,14 @@ func (d *differ) sameTrigger(ft, tt *Trigger) bool {
 
 // whenChanged reports whether an @enqueueOnChange trigger's When predicate
 // changed from ft to tt, after applying column renames on ft's table
-// (D88, #667).
+// (D88, #667), or the levels' key of an @audience's, after applying those of
+// the table and column names it holds (#1324).
 func (d *differ) whenChanged(ft, tt *Trigger) bool {
-	return renameInWhen(ft.When, ft.Table, d.renames) != tt.When
+	when := renameInWhen(ft.When, ft.Table, d.renames)
+	if a := d.audiences[tt.Table]; a != nil && a.was != nil {
+		when = sqlgen.LevelsKeyFrom(when, *a.was, *a.renamed)
+	}
+	return when != tt.When
 }
 
 // prevEnqueueSibling returns a previous model's sibling event trigger for a

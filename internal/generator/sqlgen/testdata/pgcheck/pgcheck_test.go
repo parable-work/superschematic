@@ -100,7 +100,8 @@ func scratchDatabase(t *testing.T, ctx context.Context, prefix string) *pgx.Conn
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	database := fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+	// Processes that start together may read one time.
+	database := fmt.Sprintf("%s_%d_%d", prefix, os.Getpid(), time.Now().UnixNano())
 	t.Cleanup(func() {
 		if _, err := admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)"); err != nil {
 			t.Errorf("drop database: %v", err)

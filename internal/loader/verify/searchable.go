@@ -17,10 +17,11 @@ import (
 // triggers keep its index row, as on Postgres; only the TypeScript runtime
 // searches it, so a service that lists sqlite takes no Rust types, whose
 // search runs on Postgres alone (refuseSQLiteReaders). The title and body
-// are text fields
-// of the table, and the scope a field of it holding one value. None of
-// them is Encrypted<T>: an index row holds its text in the clear, so an
-// encrypted field is never indexed. comments: true needs a table that
+// are text fields of the table, and the scope a field of it holding one
+// value. None of them is Encrypted<T>: an index row holds its text in the
+// clear, so an encrypted field is never indexed. None is Secret<T> either:
+// a hit shows the title and a piece of the text its words matched, and a
+// search is narrowed by the scope. comments: true needs a table that
 // implements Comments, and attachments: true one that declares
 // @attachments. The queue is a @queue class of the schema that declares
 // no fields, which the expansion fills. And no authored type takes the
@@ -66,6 +67,8 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 				fail("%s names %s, which is no field of %s", role, name, td.Name)
 			case fd.EncryptedAtRest:
 				fail("%s names %s, which is Encrypted<T>: an index row holds its text in the clear, so an encrypted field is never indexed; leave it out", role, name)
+			case fd.Secret:
+				fail("%s names %s, which is Secret<T>: a hit shows the title and the text its words matched, so a secret field is never indexed; leave it out", role, name)
 			case fd.IsRichText() && role == "body":
 				// The document's plain text (#1348).
 			case fd.IsRichText():
@@ -81,6 +84,8 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 				fail("scope names %s, which is no field of %s", s.Scope, td.Name)
 			case fd.EncryptedAtRest:
 				fail("scope names %s, which is Encrypted<T>, and an index row copies its scope in the clear", s.Scope)
+			case fd.Secret:
+				fail("scope names %s, which is Secret<T>, and a search narrowed by it would show it", s.Scope)
 			case fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.IsRichText():
 				fail("scope names %s, which holds %s; a scope is one value, a text or a key", s.Scope, typeLabel(fd.TypeRef))
 			}

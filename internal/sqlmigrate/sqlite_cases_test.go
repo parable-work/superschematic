@@ -136,6 +136,25 @@ var sqliteOnlyCases = []planCase{
 			enqueueShip(s, []string{"insert", "update"}, "note")
 			fieldNamed(s, "OrderShipped", "orderId").Required = false
 		}},
+	// Two tables gain an audience and become @versioned: the seed of each
+	// history goes after the rows are resolved.
+	{name: "versioned-on-with-audience-sqlite", before: productLines, after: func(s *ir.Schema) {
+		audienceLines(nil)(s)
+		versioned(s, "Product", nil)
+		versioned(s, "OrderLine", nil)
+	}, rows: resolvedLines("each line sees what its product does", "effective_audience")},
+	// The table that becomes @versioned is copied too, which leaves its
+	// history to the seed.
+	{name: "versioned-on-with-rebuild", after: func(s *ir.Schema) {
+		versioned(s, "OrderLine", nil)
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = numberRef
+	}},
+	{name: "change-audience-owner-sqlite", before: ownedLines("id", "product"), after: ownedLines("buyer", "product"),
+		rows: ownedLinesResolved("each line sees what its product's buyer does", "p.buyer", "p.buyer")},
+	{name: "change-audience-parent-sqlite", before: ownedLines("id", "product"), after: ownedLines("id", "customer"),
+		rows: ownedLinesResolved("each line sees what its customer does", "p.id", "c.id")},
+	{name: "remove-audience-parent-sqlite", before: ownedLines("id", "product"), after: ownedLines("id", ""),
+		rows: ownedLinesResolved("each line is its own alone", "p.id", "l.id")},
 	// A table that other tables reference, renamed and rebuilt: order
 	// references it with ON DELETE RESTRICT, which dropping the old table
 	// would refuse with foreign keys on.
@@ -340,6 +359,15 @@ func resolvedLines(name, column string) extraRows {
 		seed: []string{`UPDATE "order_line" SET "product_id" = (SELECT "id" FROM "product")`},
 		checks: []seedCheck{{Name: name,
 			SQL: `SELECT count(*) > 0 AND count(*) = sum(NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_product_audience_update') OR (p."` + column + `" = json_array(p."id") AND l."` + column + `" = json_array(p."id"))) FROM "order_line" l JOIN "product" p ON l."product_id" = p."id"`}},
+	}
+}
+
+// ownedLinesResolved is ownedLineRows on SQLite.
+func ownedLinesResolved(name, product, line string) extraRows {
+	return extraRows{
+		seed: ownedLineSeed,
+		checks: []seedCheck{{Name: name,
+			SQL: `SELECT count(*) > 0 AND count(*) = sum(p."effective_audience" = json_array(` + product + `) AND l."effective_audience" = json_array(` + line + `)) FROM "order_line" l JOIN "product" p ON l."product_id" = p."id" JOIN "customer" c ON l."customer_id" = c."id"`}},
 	}
 }
 

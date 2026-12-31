@@ -71,6 +71,14 @@ func (h HistoryTable) PruneFunctionSQL() (string, error) {
 	return renderObject("pruneFunction", h)
 }
 
+// HistoryTriggers are the names of the triggers that keep the history of the
+// @versioned table: the version bump, the capture of a write and the capture
+// of a delete. On SQLite the capture of a write is a trigger per event, whose
+// name follows it (sqlmigrate).
+func HistoryTriggers(table string) []string {
+	return []string{"trg_" + table + "_bump_version", "trg_" + table + "_capture_history_write", "trg_" + table + "_capture_history_delete"}
+}
+
 // Triggers returns the history triggers on the source table, in the order
 // create.sql creates them.
 func (h HistoryTable) Triggers() []Trigger {

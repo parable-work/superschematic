@@ -1,0 +1,91 @@
+{
+  "dialect": "postgres",
+  "from": "4d86f06c3e0383534d742ee81ac78cb0a2c8f82093e0e0a8cef58654809ba248",
+  "hash": "18b7e908b2b9677d343d6840dafc528ecefc2c00e80e4e437d0e527580c11330",
+  "renames": [
+    "product.buyer=product.purchaser",
+    "order_line.product_id=order_line.article_id"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/article_id",
+          "reason": "order_line.product_id is renamed to order_line.article_id (OrderLine.article): servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/article_id"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME COLUMN product_id TO article_id"
+      ],
+      "subject": "table/order_line/column/article_id",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/product/column/purchaser",
+          "reason": "product.buyer is renamed to product.purchaser (Product.purchaser): servers built from the previous version still use the old name.",
+          "subject": "table/product/column/purchaser"
+        }
+      ],
+      "index": 2,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product RENAME COLUMN buyer TO purchaser"
+      ],
+      "subject": "table/product/column/purchaser",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME CONSTRAINT fk_order_line_product_id TO fk_order_line_article_id"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_article_id",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION order_line_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of OrderLine (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named', 'inherit') THEN\n    RAISE EXCEPTION 'order_line.audience is none of everyone, private, named, inherit: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'order_line.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  IF NEW.audience = 'inherit' AND NEW.article_id IS NOT NULL THEN\n    SELECT p.effective_audience, p.effective_agents INTO parent_audience, parent_agents\n      FROM product p WHERE p.id = NEW.article_id;\n    has_parent := FOUND;\n  END IF;\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/order_line_audience",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of Product (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN\n    RAISE EXCEPTION 'product.audience is none of everyone, private, named: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'product.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.purchaser]::UUID[], NULL);\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_audience",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_audience_cascade() RETURNS trigger AS $$\nBEGIN\n  -- The children that inherit the audience of Product (D156), resolved\n  -- again when its own resolved audience changes.\n  IF NEW.effective_audience IS DISTINCT FROM OLD.effective_audience OR NEW.effective_agents IS DISTINCT FROM OLD.effective_agents THEN\n    UPDATE order_line SET audience = audience WHERE article_id = NEW.id AND audience = 'inherit';\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_audience_cascade",
+      "transactional": true
+    }
+  ],
+  "to": "741a37b28918e617b93c1b5c1132d0774b65f22d05db1f29eee8fad493817e75",
+  "toModel": null,
+  "version": 1
+}

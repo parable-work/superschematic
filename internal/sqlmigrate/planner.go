@@ -253,7 +253,8 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 		if rb == nil {
 			continue
 		}
-		if rb.at == nil && first[c.table] == c {
+		// What waits for another table's triggers has the step wait too.
+		if rb.at == nil && first[c.table] == c || c.afterTriggers {
 			rb.at = c
 		}
 		rb.changes = append(rb.changes, c)
@@ -263,7 +264,14 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 			rb.triggers = map[string][]*Trigger{}
 		}
 		rb.triggers[name] = d.phaseTriggers(phase, name)
+		if phase == Expand && d.seeds[name] != nil {
+			// The seed creates these, once the rebuild has resolved the
+			// rows it copies.
+			seeded := d.seeds[name].seed.triggers
+			rb.triggers[name] = slices.DeleteFunc(rb.triggers[name], func(t *Trigger) bool { return slices.Contains(seeded, t) })
+		}
 	}
+	d.passWithin(changes, out)
 	d.takeDownTriggers(phase, changes, out)
 
 	// Collect dependent raw SQL pieces to take down before each rebuild.
@@ -468,18 +476,21 @@ func (d *differ) takeDownTriggers(phase Phase, changes []*change, rebuilds map[s
 	for _, t := range d.to.Triggers {
 		after[t.Name] = t
 	}
+	leave := func(c *change) {
+		if c.op == opRenameTrigger || c.op == opReplaceTrigger {
+			delete(found, c.oldName)
+		}
+		if c.oldTrigger != nil {
+			delete(found, c.oldTrigger.Name)
+		}
+		if c.trigger != nil {
+			found[c.trigger.Name] = c.trigger
+		}
+	}
 	for _, c := range changes {
 		rb := d.rebuildOf(c, rebuilds)
 		if rb == nil {
-			if c.op == opRenameTrigger || c.op == opReplaceTrigger {
-				delete(found, c.oldName)
-			}
-			if c.oldTrigger != nil {
-				delete(found, c.oldTrigger.Name)
-			}
-			if c.trigger != nil {
-				found[c.trigger.Name] = c.trigger
-			}
+			leave(c)
 			continue
 		}
 		if rb.at != c {
@@ -521,6 +532,39 @@ func (d *differ) takeDownTriggers(phase Phase, changes []*change, rebuilds map[s
 				found[t.Name] = t
 			}
 		}
+		for _, c := range rb.changes {
+			if c.within != nil {
+				leave(c)
+			}
+		}
+	}
+}
+
+// passWithin has a rebuild of a table that comes to inherit from another
+// write that one's cascade too, when the cascade's own place is after it
+// (passFirst): the step resolves the rows it copies, and a change of their
+// parent's reaches them from then on. Of several such rebuilds the first
+// writes it.
+func (d *differ) passWithin(changes []*change, rebuilds map[string]*tableRebuild) {
+	passing := map[string][]*change{}
+	for _, c := range changes {
+		for _, child := range c.passesTo {
+			passing[child] = append(passing[child], c)
+		}
+	}
+	for i, at := range changes {
+		rb := d.rebuildOf(at, rebuilds)
+		if rb == nil || rb.at != at {
+			continue
+		}
+		for _, rt := range rb.tables {
+			for _, c := range passing[rt.name] {
+				if d.rebuildOf(c, rebuilds) == nil && slices.Index(changes, c) > i {
+					c.within = rb
+					rb.changes = append(rb.changes, c)
+				}
+			}
+		}
 	}
 }
 
@@ -539,10 +583,14 @@ func (d *differ) renamed(t *Trigger) bool {
 
 // rebuildOf returns the rebuild that makes c, or nil: c changes a table a
 // rebuild copies, or drops one, and is not a rename of a table or of a
-// column.
+// column, nor the seed of the table's history, which comes after every
+// rebuild; or passWithin had the rebuild make it.
 func (d *differ) rebuildOf(c *change, rebuilds map[string]*tableRebuild) *tableRebuild {
+	if c.within != nil {
+		return c.within
+	}
 	rb := rebuilds[c.table]
-	if rb == nil || c.op == opRenameTable || c.op == opRenameColumn {
+	if rb == nil || c.op == opRenameTable || c.op == opRenameColumn || c.op == opSeedHistory {
 		return nil
 	}
 	if c.op == opDropTable || d.existing(c) {

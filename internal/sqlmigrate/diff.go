@@ -123,6 +123,10 @@ type differ struct {
 	// table/name.
 	expandedTriggers map[string]*Trigger
 
+	// audiences are the new model's @audience tables, by name
+	// (readAudiences).
+	audiences map[string]*tableAudience
+
 	// alterations are the column changes that may need views or generated
 	// columns taken down around them; they become changes once grouped.
 	alterations []*pendingAlteration

@@ -77,10 +77,18 @@ type StackEnvironment struct {
 // NameOf sees no ResourceName, Address or Bindings; AddressOf sees the
 // ResourceName; Lower sees all three. Identity is true when a server or an
 // app serves an API over the user model (Service.Identity, D50).
+//
+// BaseSettings are, in a parameterized environment, the deployable's
+// platform settings in Environment.Base, whose members inherit each one
+// their own environment does not set: a platform compares the two to tell a
+// value that is the base's, such as a public host only one of them can
+// serve. Nil for any other environment and for a deployable the base does
+// not set.
 type PlatformContext struct {
-	Environment StackEnvironment
-	Deployable  ir.ResolvedDeployable
-	Identity    bool
+	Environment  StackEnvironment
+	Deployable   ir.ResolvedDeployable
+	Identity     bool
+	BaseSettings map[string]any
 }
 
 // Lowered is what a platform lowers one deployable to.

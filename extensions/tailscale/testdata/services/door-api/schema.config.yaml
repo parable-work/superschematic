@@ -1,7 +1,10 @@
 # A TypeScript API with no database, which door-stack runs on a host of its
-# own.
+# own. Its config holds a value of each source an environment gives one
+# from, and it calls lock-api, on another host.
 name: door-api
 kind: API
+calls:
+  - { name: lock-api, kind: API }
 outputs:
   types:
     typescript: { enabled: true }

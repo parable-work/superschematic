@@ -301,8 +301,9 @@ python:
 # SUPERSCHEMATIC_TEST_S3_ENDPOINT and SUPERSCHEMATIC_TEST_AZURE_ENDPOINT
 # name, when they are set; memorystore-redis, a memory
 # store on Redis (D75), whose tests run on the Valkey
-# SUPERSCHEMATIC_TEST_MEMORY_STORE names, when it is set, and beside a
-# worker's two; and otel, a deployable's
+# SUPERSCHEMATIC_TEST_MEMORY_STORE names, when it is set, beside a worker's
+# two, and with otel, which alone builds the tests of the metrics the store
+# records; and otel, a deployable's
 # trace export (D67), alone and with postgres, as a worker builds it. The
 # migration runner an embedded environment's binary carries (D116,
 # runtime/migrate/rust) runs its tests beside the Go runner's binary, which
@@ -330,6 +331,8 @@ rust:
 		&& cargo clippy --all-targets --features memorystore-redis -- -D warnings \
 		&& cargo test --features memorystore-redis \
 		&& cargo clippy --all-targets --features memorystore-redis,postgres,logging -- -D warnings \
+		&& cargo clippy --all-targets --features memorystore-redis,otel -- -D warnings \
+		&& cargo test --features memorystore-redis,otel --test memorystore_redis \
 		&& cargo clippy --all-targets --features otel -- -D warnings && cargo test --features otel \
 		&& cargo clippy --all-targets --features postgres,otel -- -D warnings \
 		&& cargo test --features postgres,otel \

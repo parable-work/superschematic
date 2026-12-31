@@ -175,11 +175,11 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		Properties: map[string]any{
 			"metadata": metadataOf(ctx.Environment, v, to, resname.Join(from.ResourceName, "-calls-", to.ResourceName)),
 			"spec": map[string]any{
-				"podSelector": map[string]any{"matchLabels": selectorOf(to)},
+				"podSelector": map[string]any{"matchLabels": selectorOf(ctx.Environment, to)},
 				"policyTypes": []any{"Ingress"},
 				"ingress": []any{map[string]any{
 					"from": []any{map[string]any{
-						"podSelector": map[string]any{"matchLabels": selectorOf(from)},
+						"podSelector": map[string]any{"matchLabels": selectorOf(ctx.Environment, from)},
 					}},
 				}},
 			},
@@ -188,7 +188,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	attachK8sProvider(v, policy)
 	connResources := []*ir.Resource{k8sProviderResource(v), policy}
 	if v.createNamespace {
-		connResources = append(connResources, namespaceResource(v))
+		connResources = append(connResources, namespaceResource(ctx.Environment))
 	}
 	serves := make([]string, len(from.Services))
 	for i, ref := range from.Services {
@@ -203,7 +203,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		Callers: []ir.ServiceAuthCaller{{
 			Deployable: from.Name,
 			Serves:     serves,
-			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", ksaNameOf(from)),
+			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", ksaNameOf(ctx.Environment, from)),
 		}},
 	}
 	if v.jwksURL == kubernetes.DefaultJWKSURL {
