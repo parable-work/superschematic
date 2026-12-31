@@ -407,15 +407,21 @@ fn a_cell_with_the_id_of_what_an_item_a_reader_made_holds_takes_nothing_from_it(
 }
 
 #[test]
-fn what_a_row_says_itself_is_there_once_when_its_table_becomes_another_block() {
+fn what_a_table_or_a_row_says_itself_is_there_once_when_the_table_becomes_another_block() {
     let spec = spec();
-    for kind in ["callout", "columns"] {
+    for (kind, says) in [
+        ("callout", 0),
+        ("columns", 0),
+        ("callout", 1),
+        ("columns", 1),
+    ] {
         let (doc, page) = one_table(&[&["a"]], &spec);
         let tree = doc.get_tree("body");
-        let parts = page.blocks[0].children();
-        // A row that was a paragraph holds its text yet, and with no column
-        // the table shows nothing.
-        let typed = text_of(&tree, node(&parts[1]));
+        let table = &page.blocks[0];
+        let parts = table.children();
+        // One that was a paragraph holds its text yet, and with no column the
+        // table shows nothing.
+        let typed = text_of(&tree, node([table, &parts[1]][says]));
         typed.insert(0, "typed").expect("typed");
         tree.delete(node(&parts[0])).expect("deleted");
         doc.commit();

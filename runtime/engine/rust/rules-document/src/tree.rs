@@ -1071,7 +1071,10 @@ impl Writer<'_> {
             (Body::Blocks(_), Some(Holds::Table)) => self.table(id, shown, want),
             (Body::Text(runs), Some(holds)) => self.text(id, holds, runs),
             (Body::Blocks(children), _) => {
-                let have = shown.and_then(|block| match &block.body {
+                // A table's own text is no part of what it shows, so a list
+                // is laid out anew, even an empty one.
+                let have = shown.filter(|block| block.kind != "table");
+                let have = have.and_then(|block| match &block.body {
                     Body::Blocks(children) => Some(children.as_slice()),
                     _ => None,
                 });
