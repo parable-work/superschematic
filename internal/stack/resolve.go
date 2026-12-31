@@ -197,7 +197,11 @@ type deployable struct {
 	res      *ir.ResolvedDeployable
 	decl     *ir.DeployableDecl
 	settings settings
-	platform registry.PlatformSpec
+	// baseValues are the platform settings the deployable has in the
+	// environment a parameterized one's members share the resources of
+	// (registry.PlatformContext.BaseSettings), nil when that sets none.
+	baseValues map[string]any
+	platform   registry.PlatformSpec
 	// fields are a server's or a job's config fields by name.
 	fields map[string]*field
 	// job is a job's declaration, nil for every other kind.
@@ -871,7 +875,17 @@ func (r *resolver) resolveDeployableRef(where string, ref ir.DeployableRef) (*de
 // chain, the root first: a later platform replaces an earlier one, and
 // values and env keys merge key by key.
 func (r *resolver) applySettings() {
+	member := false
 	for _, env := range r.env.chain {
+		if len(env.Parameters) > 0 && !member {
+			// What is merged so far is the base's (stackEnvironment).
+			member = true
+			for _, d := range r.deployables {
+				if d.settings.values != nil {
+					d.baseValues = deepCopy(d.settings.values).(map[string]any)
+				}
+			}
+		}
 		seen := map[string]bool{}
 		for i, entry := range env.Settings {
 			if entry == nil {
@@ -1409,11 +1423,15 @@ func (r *resolver) platformContext(d *deployable) registry.PlatformContext {
 			}
 		}
 	}
-	return registry.PlatformContext{
+	ctx := registry.PlatformContext{
 		Environment: r.stackEnvironment(),
 		Deployable:  cloneDeployable(d.res),
 		Identity:    identity,
 	}
+	if d.baseValues != nil {
+		ctx.BaseSettings = deepCopy(d.baseValues).(map[string]any)
+	}
+	return ctx
 }
 
 // nameDeployables asks each platform for its deployable's name and

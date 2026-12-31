@@ -22,8 +22,18 @@ type family struct {
 	staging, preview map[string]any
 
 	// orders and stock are the settings of each API in Staging, which
-	// Preview has too.
-	orders, stock map[string]any
+	// Preview has too, and previewOrders are Preview's of orders over them.
+	orders, stock, previewOrders map[string]any
+
+	// domain is Staging's domain, which Preview has too.
+	domain string
+
+	// exposed has the stack expose orders.
+	exposed bool
+
+	// admits has stock's operation require orders as its caller, so stock
+	// is given the caller to verify.
+	admits bool
 }
 
 func (f family) resolve(t *testing.T, environment string) (*ir.ResolvedEnvironment, error) {
@@ -32,24 +42,35 @@ func (f family) resolve(t *testing.T, environment string) (*ir.ResolvedEnvironme
 	stock := ir.ServiceRef{Name: "stock", Kind: ir.SchemaKindAPI}
 	values := map[string]any{"project": "acme-shop", "region": "us-east1", "cluster": "acme-shop-gke", "namespace": "shop"}
 	maps.Copy(values, f.staging)
-	service := func(name string, calls ...ir.ServiceRef) stack.Service {
+	var callers *ir.ServiceCallers
+	if f.admits {
+		callers = &ir.ServiceCallers{Mode: ir.ServiceCallersRequire, From: []string{orders.Name}}
+	}
+	service := func(name string, admits *ir.ServiceCallers, calls ...ir.ServiceRef) stack.Service {
 		return stack.Service{
 			Name: name, Kind: ir.SchemaKindAPI, Language: registry.APILanguageGo, Calls: calls,
-			Operations: []stack.Operation{{Name: "Items.get"}},
+			Operations: []stack.Operation{{Name: "Items.get", ServiceCallers: admits}},
 		}
 	}
+	var expose []ir.DeployableRef
+	if f.exposed {
+		expose = append(expose, ir.DeployableRef{Service: &orders})
+	}
 	return stack.Resolve(assembleGKE(t), stack.Input{
-		Stack: &ir.Stack{Name: "shop-stack", Deploy: []ir.ServiceRef{orders, stock}, Environments: []*ir.Environment{
+		Stack: &ir.Stack{Name: "shop-stack", Deploy: []ir.ServiceRef{orders, stock}, Expose: expose, Environments: []*ir.Environment{
 			{
-				Name: "Staging", Target: gke.Target, Values: values,
+				Name: "Staging", Target: gke.Target, Values: values, Domain: f.domain,
 				Settings: []*ir.DeployableSettings{
 					{Of: ir.DeployableRef{Service: &orders}, Values: f.orders},
 					{Of: ir.DeployableRef{Service: &stock}, Values: f.stock},
 				},
 			},
-			{Name: "Preview", Extends: "Staging", Parameters: []string{"pr"}, Values: f.preview},
+			{
+				Name: "Preview", Extends: "Staging", Parameters: []string{"pr"}, Values: f.preview,
+				Settings: []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &orders}, Values: f.previewOrders}},
+			},
 		}},
-		Services:    []stack.Service{service("orders", stock), service("stock")},
+		Services:    []stack.Service{service("orders", nil, stock), service("stock", callers)},
 		Environment: environment,
 	})
 }
@@ -246,30 +267,373 @@ func TestMembersReadNoConfigMapOfAnotherWorkload(t *testing.T) {
 }
 
 // TestMembersShareNoObjectWithTheirParent: in one namespace, no Kubernetes
-// object a member makes has the name of one its parent makes.
+// object a member makes has the name of one its parent makes, whichever
+// settings name it.
 func TestMembersShareNoObjectWithTheirParent(t *testing.T) {
 	orders := configured()
 	orders["rbac"] = []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"get"}}}
 	orders["clusterRbac"] = orders["rbac"]
 	orders["minAvailable"] = 1
-	f := family{staging: map[string]any{"createNamespace": true}, orders: orders}
-	objects := func(environment string) map[string]string {
-		out := map[string]string{}
-		for _, res := range f.mustResolve(t, environment).Resources.Resources {
-			metadata, ok := res.Properties["metadata"].(map[string]any)
-			if ok && !res.Inherited {
-				out[res.Type+" "+mustJSON(t, metadata["name"])] = res.ID
+	orders["maxReplicas"] = 3
+	orders["securityPolicy"] = "edge"
+	named := maps.Clone(orders)
+	named["resourceName"], named["serviceAccountName"], named["appName"] = "shop-orders", "orders-runner", "orders-app"
+	for _, c := range []struct {
+		name, account string
+		orders        map[string]any
+	}{
+		{"names of the workload's", "orders", orders},
+		{"names of its settings'", "orders-runner", named},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := family{
+				staging: map[string]any{"createNamespace": true, "gateway": map[string]any{"name": "edge"}},
+				orders:  c.orders, domain: "shop.example", exposed: true,
+			}
+			objects := func(environment string) map[string]string {
+				out := map[string]string{}
+				for _, res := range f.mustResolve(t, environment).Resources.Resources {
+					if res.Inherited {
+						continue
+					}
+					if metadata, ok := res.Properties["metadata"].(map[string]any); ok {
+						out[res.Type+" "+mustJSON(t, metadata["name"])] = res.ID
+					}
+					manifests, _ := res.Properties["objs"].([]any)
+					for _, raw := range manifests {
+						manifest := raw.(map[string]any)
+						out[manifest["kind"].(string)+" "+mustJSON(t, manifest["metadata"].(map[string]any)["name"])] = res.ID
+					}
+				}
+				return out
+			}
+			parents := objects("Staging")
+			resource := "orders"
+			if name, ok := c.orders["resourceName"].(string); ok {
+				resource = name
+			}
+			for _, object := range []string{
+				kubernetes.TypeServiceAccount + ` "` + c.account + `"`, gke.TypeNamespace + ` "shop"`,
+				`HTTPRoute "` + resource + `-route"`, `GCPBackendPolicy "` + resource + `-bp"`,
+			} {
+				if parents[object] == "" {
+					t.Fatalf("Staging does not make %s: %v", object, parents)
+				}
+			}
+			for object, id := range objects("Preview") {
+				if parents[object] != "" {
+					t.Errorf("Preview and Staging both make %s, as %s", object, id)
+				}
+			}
+		})
+	}
+}
+
+// TestMembersHaveServiceAccountsOfTheirOwn: the parameters follow the name
+// serviceAccountName gives an account the stack makes, in the object, in
+// the identity it is bound to and in what a callee knows the caller by. The
+// name of an account made elsewhere is as the setting says.
+func TestMembersHaveServiceAccountsOfTheirOwn(t *testing.T) {
+	for _, c := range []struct {
+		name, environment     string
+		orders, previewOrders map[string]any
+		makes                 bool
+		account, member       string
+		subject               string
+	}{
+		{
+			"the stack's", "Staging", map[string]any{"serviceAccountName": "runner"}, nil, true,
+			`"runner"`, `"serviceAccount:acme-shop.svc.id.goog[shop/runner]"`, `"system:serviceaccount:shop:runner"`,
+		},
+		{
+			"the stack's", "Preview", map[string]any{"serviceAccountName": "runner"}, nil, true,
+			`{"$concat":["runner-pr",{"$parameter":"pr"}]}`,
+			`{"$concat":["serviceAccount:acme-shop.svc.id.goog[shop/runner-pr",{"$parameter":"pr"},"]"]}`,
+			`{"$concat":["system:serviceaccount:shop:runner-pr",{"$parameter":"pr"}]}`,
+		},
+		{
+			"one made elsewhere", "Staging", map[string]any{"serviceAccountName": "runner", "existingServiceAccount": true}, nil, false,
+			`"runner"`, `"serviceAccount:acme-shop.svc.id.goog[shop/runner]"`, `"system:serviceaccount:shop:runner"`,
+		},
+		{
+			"one made elsewhere", "Preview", map[string]any{"serviceAccountName": "runner", "existingServiceAccount": true}, nil, false,
+			`"runner"`, `"serviceAccount:acme-shop.svc.id.goog[shop/runner]"`, `"system:serviceaccount:shop:runner"`,
+		},
+		{
+			"the parent's", "Preview", map[string]any{"serviceAccountName": "runner"}, map[string]any{"existingServiceAccount": true}, false,
+			`"runner"`, `"serviceAccount:acme-shop.svc.id.goog[shop/runner]"`, `"system:serviceaccount:shop:runner"`,
+		},
+	} {
+		t.Run(c.name+" in "+c.environment, func(t *testing.T) {
+			env := family{orders: c.orders, previewOrders: c.previewOrders, admits: true}.mustResolve(t, c.environment)
+			account := env.Resources.Resource("orders.account")
+			if (account != nil) != c.makes {
+				t.Fatalf("%s makes the account: %v, want %v", c.environment, account != nil, c.makes)
+			}
+			pod := env.Resources.Resource("orders.deployment").Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			runsAs := pod["serviceAccountName"]
+			if c.makes {
+				if want := (ir.Output{Resource: account.ID, Name: "metadata.name"}); runsAs != want {
+					t.Errorf("the pod runs as %v, want %v", runsAs, want)
+				}
+				runsAs = account.Properties["metadata"].(map[string]any)["name"]
+			}
+			if got := mustJSON(t, runsAs); got != c.account {
+				t.Errorf("the workload runs as %s, want %s", got, c.account)
+			}
+			if got := mustJSON(t, env.Resources.Resource("orders.workload-identity").Properties["member"]); got != c.member {
+				t.Errorf("the identity is bound to %s, want %s", got, c.member)
+			}
+			// The callers field of what stock is given.
+			if got := mustJSON(t, env.Deployable("stock").Bindings); !strings.Contains(got, `"subject":`+c.subject) {
+				t.Errorf("stock does not know its caller as %s: %s", c.subject, got)
+			}
+		})
+	}
+}
+
+// selection is a selector and the object it is of.
+type selection struct {
+	of     string
+	labels map[string]any
+}
+
+// selections are what env's objects select pods by, and pods the labels of
+// the pods its Deployments run, by the Deployment's node.
+func selections(env *ir.ResolvedEnvironment) (selectors []selection, pods map[string]map[string]any) {
+	pods = map[string]map[string]any{}
+	matchLabels := func(v any) map[string]any {
+		selector, _ := v.(map[string]any)
+		labels, _ := selector["matchLabels"].(map[string]any)
+		return labels
+	}
+	for _, res := range env.Resources.Resources {
+		spec, ok := res.Properties["spec"].(map[string]any)
+		if !ok {
+			continue
+		}
+		var labels map[string]any
+		switch res.Type {
+		case kubernetes.TypeService:
+			labels, _ = spec["selector"].(map[string]any)
+		case kubernetes.TypeNetworkPolicy:
+			labels = matchLabels(spec["podSelector"])
+		case kubernetes.TypeDeployment:
+			labels = matchLabels(spec["selector"])
+			template := spec["template"].(map[string]any)
+			pods[res.ID] = template["metadata"].(map[string]any)["labels"].(map[string]any)
+			affinity, _ := template["spec"].(map[string]any)["affinity"].(map[string]any)
+			if anti, ok := affinity["podAntiAffinity"].(map[string]any); ok {
+				term := anti["requiredDuringSchedulingIgnoredDuringExecution"].([]any)[0].(map[string]any)
+				selectors = append(selectors, selection{res.ID + " anti-affinity", matchLabels(term["labelSelector"])})
+			}
+		case gke.TypePDB:
+			labels = matchLabels(spec["selector"])
+		default:
+			continue
+		}
+		selectors = append(selectors, selection{res.ID, labels})
+	}
+	return selectors, pods
+}
+
+// TestMembersSelectNoPodOfTheirParents: in one namespace, what a member's
+// objects select is among its own pods, and what its parent's select is
+// among the parent's, whether appName names the pods or the workload does.
+func TestMembersSelectNoPodOfTheirParents(t *testing.T) {
+	for name, orders := range map[string]map[string]any{
+		"the workload's name": {},
+		"appName":             {"appName": "orders-app"},
+		"appName and labels":  {"appName": "orders-app", "selectorLabels": map[string]any{"tier": "api"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			orders["minAvailable"], orders["podAntiAffinity"] = 1, "required"
+			f := family{
+				staging: map[string]any{"gateway": map[string]any{"name": "edge"}}, domain: "shop.example", exposed: true,
+				orders: orders,
+			}
+			orders["extraRoutes"] = []any{map[string]any{"name": "models", "serviceName": "orders-models"}}
+			staging, stagingPods := selections(f.mustResolve(t, "Staging"))
+			preview, previewPods := selections(f.mustResolve(t, "Preview"))
+			// orders' Deployment, its anti-affinity, two Services, a
+			// NetworkPolicy and a PDB, stock's Deployment, Service and
+			// NetworkPolicy, and the edge's NetworkPolicy.
+			if len(staging) != 10 || len(preview) != 10 {
+				t.Fatalf("Staging has %d selectors and Preview %d, want 10: %v", len(staging), len(preview), staging)
+			}
+			selects := func(s selection, pods map[string]map[string]any) bool {
+				for _, labels := range pods {
+					if len(s.labels) > 0 && !slices.ContainsFunc(slices.Collect(maps.Keys(s.labels)), func(key string) bool {
+						return mustJSON(t, labels[key]) != mustJSON(t, s.labels[key])
+					}) {
+						return true
+					}
+				}
+				return false
+			}
+			for _, s := range staging {
+				if !selects(s, stagingPods) || selects(s, previewPods) {
+					t.Errorf("Staging's %s selects %v: its own pods %v, Preview's %v", s.of, s.labels, selects(s, stagingPods), selects(s, previewPods))
+				}
+			}
+			for _, s := range preview {
+				if !selects(s, previewPods) || selects(s, stagingPods) {
+					t.Errorf("Preview's %s selects %v: its own pods %v, Staging's %v", s.of, s.labels, selects(s, previewPods), selects(s, stagingPods))
+				}
+			}
+		})
+	}
+}
+
+// TestMembersPodNamesReachTheirOwnPods: a name podNames gives a peer in the
+// member's namespace selects the member's own pods of that name beside the
+// ones it is written for. A peer in another namespace, and every peer in an
+// environment without parameters, has the names as written.
+func TestMembersPodNamesReachTheirOwnPods(t *testing.T) {
+	const written = `["orders-app","collector"]`
+	const both = `["orders-app","collector",{"$concat":["orders-app-pr",{"$parameter":"pr"}]},{"$concat":["collector-pr",{"$parameter":"pr"}]}]`
+	peers := func() []any {
+		names := []any{"orders-app", "collector"}
+		return []any{
+			map[string]any{"podNames": names},
+			map[string]any{"podNames": names, "namespace": "shop"},
+			map[string]any{"podNames": names, "namespace": "telemetry"},
+		}
+	}
+	f := family{
+		orders: map[string]any{"appName": "orders-app"},
+		stock: map[string]any{
+			"ingressRules": []any{map[string]any{"from": peers()}},
+			"egressRules":  []any{map[string]any{"to": peers()}},
+		},
+	}
+	for environment, want := range map[string][]string{
+		"Staging": {written, written, written},
+		"Preview": {both, both, written},
+	} {
+		spec := f.mustResolve(t, environment).Resources.Resource("stock.ingress").Properties["spec"].(map[string]any)
+		for rules, key := range map[string]string{"ingress": "from", "egress": "to"} {
+			var got []string
+			for _, raw := range spec[rules].([]any)[0].(map[string]any)[key].([]any) {
+				expression := raw.(map[string]any)["podSelector"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
+				got = append(got, mustJSON(t, expression["values"]))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s's %s rule selects the names\n%v\nwant\n%v", environment, rules, got, want)
 			}
 		}
-		return out
 	}
-	parents := objects("Staging")
-	if parents[kubernetes.TypeServiceAccount+` "orders"`] == "" || parents[gke.TypeNamespace+` "shop"`] == "" {
-		t.Fatalf("Staging's objects are %v", parents)
+}
+
+// TestMembersServeNoHostOfTheirParents: a member that takes a host its
+// parent's settings write is refused with the way out for the setting, and
+// one with a host of its own, or under the domain, is not.
+func TestMembersServeNoHostOfTheirParents(t *testing.T) {
+	const domain = "shop.example"
+	gateway := map[string]any{"gateway": map[string]any{"name": "edge"}}
+	route := func(host string) []any {
+		return []any{map[string]any{"name": "models", "hostnames": []any{host}}}
 	}
-	for object, id := range objects("Preview") {
-		if parents[object] != "" {
-			t.Errorf("Preview and Staging both make %s, as %s", object, id)
-		}
+	for _, c := range []struct {
+		name string
+		f    family
+		// refusal is what the refusal says, nil for none, and address
+		// orders' public address in Preview where there is none.
+		refusal []string
+		address string
+	}{
+		{
+			name: "hostname",
+			f:    family{staging: gateway, domain: domain, exposed: true, orders: map[string]any{"hostname": "orders.example"}},
+			refusal: []string{
+				"environment Preview would serve it at a host of environment Staging", "orders.example (hostname)",
+				"set hostname in Preview to a host of its own", "leave it out of Staging and Preview", "under the domain shop.example",
+			},
+		},
+		{
+			name:    "hostname with no domain",
+			f:       family{staging: gateway, exposed: true, orders: map[string]any{"hostname": "orders.example"}},
+			refusal: []string{"orders.example (hostname)", "under a domain you set in Staging"},
+		},
+		{
+			name:    "hostname with no gateway",
+			f:       family{domain: domain, exposed: true, orders: map[string]any{"hostname": "orders.example"}},
+			refusal: []string{"orders.example (hostname)"},
+		},
+		{
+			name: "one of hostnames",
+			f: family{
+				staging: gateway, domain: domain, exposed: true,
+				orders:        map[string]any{"hostnames": []any{"orders.example", "*.orders.example"}},
+				previewOrders: map[string]any{"hostnames": []any{"previews.example", "*.orders.example"}},
+			},
+			refusal: []string{": *.orders.example (hostnames);", "set hostnames in Preview"},
+		},
+		{
+			name: "hostname beside hostnames of the member's",
+			f: family{
+				staging: gateway, domain: domain, exposed: true, orders: map[string]any{"hostname": "orders.example"},
+				previewOrders: map[string]any{"hostnames": []any{"previews.example"}},
+			},
+			refusal: []string{"orders.example (hostname)"},
+		},
+		{
+			name: "an extra route's",
+			f: family{
+				staging: gateway, domain: domain, exposed: true,
+				orders: map[string]any{"extraRoutes": route("models.example")},
+			},
+			refusal: []string{"models.example (extraRoutes)", "set extraRoutes in Preview to routes on hosts of its own"},
+		},
+		{
+			name: "hosts of the member's own",
+			f: family{
+				staging: gateway, domain: domain, exposed: true,
+				orders:        map[string]any{"hostname": "orders.example", "extraRoutes": route("models.example")},
+				previewOrders: map[string]any{"hostname": "previews.example", "extraRoutes": route("models.previews.example")},
+			},
+			address: `"https://previews.example"`,
+		},
+		{
+			name:    "hosts under the domain",
+			f:       family{staging: gateway, domain: domain, exposed: true},
+			address: `{"$concat":["https://orders-pr",{"$parameter":"pr"},".shop.example"]}`,
+		},
+		{
+			name:    "a workload that is not exposed",
+			f:       family{staging: gateway, domain: domain, orders: map[string]any{"hostname": "orders.example"}},
+			address: `null`,
+		},
+		{
+			name: "a workload the parent turns off",
+			f: family{
+				staging: gateway, domain: domain, exposed: true,
+				orders:        map[string]any{"hostname": "orders.example", "disabled": true},
+				previewOrders: map[string]any{"disabled": false},
+			},
+			address: `"https://orders.example"`,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.f.mustResolve(t, "Staging")
+			env, err := c.f.resolve(t, "Preview")
+			if c.refusal == nil {
+				if err != nil {
+					t.Fatalf("Resolve(Preview): %v", err)
+				}
+				if got := mustJSON(t, env.Deployable("orders").PublicAddress); got != c.address {
+					t.Errorf("Preview's orders is at %s, want %s", got, c.address)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Resolve took a member at its parent's host")
+			}
+			for _, want := range append([]string{string(stack.CodeUnrealizable)}, c.refusal...) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal is\n%v\nwant it to say %q", err, want)
+				}
+			}
+		})
 	}
 }

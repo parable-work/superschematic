@@ -494,6 +494,16 @@ func TestGKEExtraRoutesSuffixedInParameterizedMember(t *testing.T) {
 					Name:       "Preview",
 					Extends:    "Staging",
 					Parameters: []string{"pr"},
+					Settings: []*ir.DeployableSettings{{
+						Of: ir.DeployableRef{Service: &apiSvc},
+						Values: map[string]any{
+							"extraRoutes": []any{map[string]any{
+								"name":        "alt-route",
+								"serviceName": "web-api-alt",
+								"hostnames":   []any{"alt.preview.example.com"},
+							}},
+						},
+					}},
 				},
 			},
 		},
