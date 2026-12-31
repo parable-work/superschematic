@@ -36,7 +36,8 @@ func rollup(function string, more map[string]any) map[string]any {
 // config is held to the tables of its database, which a type's define
 // check on the core cannot see: the rollup's table, its relation to this
 // table, the Workflow all and any read and the field each function reads,
-// in the engine's words where it has them; latest waits, in the core's.
+// in the engine's words where it has them; latest waits, in the core's. A
+// rollup reads no secret field, its link among them.
 // Rollups over the rows a HasMany lists loads.
 func TestRollupsConfigIsHeldToItsTables(t *testing.T) {
 	const prefix = "type Project: behavior Rollups config: "
@@ -51,6 +52,14 @@ func TestRollupsConfigIsHeldToItsTables(t *testing.T) {
 			prefix + "rollup byAttempts: countBy takes a string, enum or boolean field, and Task's attempts holds a number"},
 		{"a sum of a string", project(map[string]any{"total": rollup("sum", map[string]any{"field": "title"})}),
 			prefix + "rollup total: sum takes a number or integer field, and Task's title holds a string"},
+		{"a max of a secret", edits(project(map[string]any{"most": rollup("max", map[string]any{"field": "pin"})}), hiding("pin", "number", "secret")),
+			prefix + "rollup most: max reads Task's pin, which is secret: a secret is in no operation's result"},
+		{"a countBy field that is secret", edits(project(map[string]any{"byCode": rollup("countBy", map[string]any{"field": "code"})}), hiding("code", "string", "secret")),
+			prefix + "rollup byCode: countBy reads Task's code, which is secret: a secret is in no operation's result"},
+		{"a countBy field encrypted at rest", edits(project(map[string]any{"byCode": rollup("countBy", map[string]any{"field": "code"})}), hiding("code", "string", "encryptedAtRest")),
+			prefix + "rollup byCode: countBy reads Task's code, which is secret: a secret is in no operation's result"},
+		{"a count through a secret relation", edits(project(map[string]any{"tasks": rollup("count", nil)}), secretProject),
+			prefix + "rollup tasks: count reads Task's project, which is secret: a secret is in no operation's result"},
 		{"latest", project(map[string]any{"last": rollup("latest", map[string]any{"field": "title"})}),
 			prefix + "rollup last: latest reads the linked row created last, and a table's row carries no time of its creation the core reads: latest waits for a later step (D104's step 4)"},
 	})
@@ -65,7 +74,25 @@ func TestRollupsConfigIsHeldToItsTables(t *testing.T) {
 			"done":     rollup("all", map[string]any{"gatedStates": []any{"done"}, "outcomes": []any{"success"}}),
 			"any":      rollup("any", nil),
 		}),
+		"a table with a secret no rollup reads": edits(project(map[string]any{"attempts": rollup("sum", map[string]any{"field": "attempts"})}), hiding("pin", "number", "secret")),
 	})
+}
+
+// hiding gives Task a field no answer holds, marked as mark says: secret or
+// encryptedAtRest.
+func hiding(name, typeName, mark string) func(doc, task map[string]any) {
+	return func(_, task map[string]any) {
+		addField(task, taskField(name, typeName, map[string]any{mark: true}))
+	}
+}
+
+// secretProject marks Task's relation to its Project secret.
+func secretProject(_, task map[string]any) {
+	for _, field := range task["fields"].([]any) {
+		if field := field.(map[string]any); field["name"] == "project" {
+			field["secret"] = true
+		}
+	}
 }
 
 // dependencies gives Task the implements Dependencies use of config beside

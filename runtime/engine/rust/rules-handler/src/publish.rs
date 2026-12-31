@@ -77,6 +77,7 @@ pub(crate) fn publish(
     }
     derived_linked_check(&model, &live.models)?;
     formulas_linked_check(&model, &live.models)?;
+    rollups_linked_check(&model, &live.models)?;
     let old = live.models.get(type_name).cloned();
     let renamed = field_renames(type_name, renames, old.as_ref(), &model)?;
     let version = live.versions.get(type_name).copied().unwrap_or(0) + 1;
@@ -692,9 +693,10 @@ pub(crate) fn answered_secret_check(model: &Model) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Checks what the Derived and Formulas uses of `models` read of one another's
-/// types, each against all of them: what a publish in development mode checks
-/// of the type it publishes, for a host that publishes them at once.
+/// Checks what the Derived, Formulas and Rollups uses of `models` read of one
+/// another's types, each against all of them, and what a search over each
+/// reads: what a publish in development mode checks of the type it publishes,
+/// for a host that publishes them at once and serves a search.
 pub fn linked_check(models: &BTreeMap<String, Model>) -> Result<(), Refusal> {
     let named: BTreeMap<&str, &Model> = models
         .iter()
@@ -703,6 +705,114 @@ pub fn linked_check(models: &BTreeMap<String, Model>) -> Result<(), Refusal> {
     for model in models.values() {
         derived_linked_check(model, models)?;
         formulas_linked_check_of(model, &named)?;
+        rollups_secret_check(model, |name| models.get(name))?;
+        searchable_secret_check(model)?;
+    }
+    Ok(())
+}
+
+/// Checks the rollups `model` has a part in, against the published models
+/// with `model` among them: those of its own Rollups use, and those another
+/// type's takes over its rows, since a version may make a field secret. A
+/// rollup between two other types is left to a publish of either, so that a
+/// type with one to refuse holds no other type back.
+fn rollups_linked_check(
+    model: &Model,
+    live_models: &BTreeMap<String, Model>,
+) -> Result<(), Refusal> {
+    rollups_secret_check(model, |name| {
+        if name == model.name {
+            Some(model)
+        } else {
+            live_models.get(name)
+        }
+    })?;
+    for owner in live_models
+        .values()
+        .filter(|owner| owner.name != model.name)
+    {
+        rollups_secret_check(owner, |name| (name == model.name).then_some(model))?;
+    }
+    Ok(())
+}
+
+/// Checks that no rollup of `owner` reads a field marked `secret` of the rows
+/// it is over, its link among them, as the compiler does: whoever reads the
+/// row is answered the value. A type `over` does not give is not checked.
+fn rollups_secret_check<'m>(
+    owner: &Model,
+    over: impl Fn(&str) -> Option<&'m Model>,
+) -> Result<(), Refusal> {
+    for used in &owner.uses {
+        if used.spec.behavior != "Rollups" {
+            continue;
+        }
+        let rollups = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("rollups"))
+            .and_then(Value::as_object);
+        for (name, rollup) in rollups.into_iter().flatten() {
+            let named = |member: &str| {
+                rollup
+                    .get(member)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            };
+            let Some(linking) = over(named("schema")) else {
+                continue;
+            };
+            let read = [named("link"), named("field")];
+            if let Some(read) = read.into_iter().find(|read| reads_secret(linking, read)) {
+                return Err(rule_refusal(
+                    owner,
+                    used,
+                    "Rollups",
+                    format!(
+                        "rollup {name}: {} reads {}'s {read}, which is secret: a secret is in no operation's result",
+                        named("function"),
+                        linking.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a config that names a field of `model`, or a relation of it by its
+/// name, names one marked `secret`.
+fn reads_secret(model: &Model, name: &str) -> bool {
+    model
+        .field(name)
+        .or_else(|| model.relation(name))
+        .is_some_and(|field| field.secret)
+}
+
+/// Checks that the `@searchable` of a type names no field marked `secret`, as
+/// the compiler does: a hit shows the title and the text its words matched,
+/// and a search is narrowed by the scope.
+fn searchable_secret_check(model: &Model) -> Result<(), Refusal> {
+    let at = format!("{}/searchable", model.at);
+    let Some(searchable) = model.document.pointer(&at).and_then(Value::as_object) else {
+        return Ok(());
+    };
+    for role in ["title", "body", "scope"] {
+        let named = match searchable.get(role) {
+            Some(Value::Array(named)) => named.iter().collect(),
+            named => Vec::from_iter(named),
+        };
+        let mut named = named.into_iter().filter_map(Value::as_str);
+        if let Some(name) = named.find(|name| reads_secret(model, name)) {
+            return Err(document::document_refusal(
+                &model.name,
+                vec![superschematic_rules::SchemaIssue::new(
+                    at,
+                    format!("{role} names {name}, which is secret: a search shows what it finds"),
+                )],
+            ));
+        }
     }
     Ok(())
 }

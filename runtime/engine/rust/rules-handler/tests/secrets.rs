@@ -134,3 +134,62 @@ fn a_config_that_answers_a_secret_is_refused() {
         document: tree("title"),
     });
 }
+
+/// A rollup is over another type's rows, so a publish of either type is
+/// refused, and a type with no part in it is not held back.
+#[test]
+fn a_rollup_over_a_secret_is_refused() {
+    let count = json!({"schema": "Visit", "link": "door", "function": "count"});
+    let most = json!({"schema": "Visit", "link": "door", "function": "max", "field": "code"});
+    let kinds = json!({"schema": "Visit", "link": "door", "function": "countBy", "field": "kind"});
+    let door = |rollup: &Value| {
+        json!({"name": "Door", "fields": [text("name")], "behaviors": [
+            {"name": "Rollups", "implements": true, "config": {"rollups": {"seen": rollup}}}]})
+    };
+    let visit = |hidden: &str| {
+        let mut document = json!({"name": "Visit", "fields": [
+            text("kind"), {"name": "code", "typeRef": {"name": "number"}},
+            {"name": "door", "typeRef": {"name": "Door"}, "relation": {"type": "Door"}}
+        ]});
+        for field in document["fields"].as_array_mut().into_iter().flatten() {
+            if field["name"] == hidden {
+                field["secret"] = json!(true);
+            }
+        }
+        document
+    };
+    for (rollup, hidden, reads) in [
+        (&count, "door", "count reads Visit's door"),
+        (&most, "code", "max reads Visit's code"),
+        (&kinds, "kind", "countBy reads Visit's kind"),
+    ] {
+        let why = format!(
+            "type Door: behavior Rollups config: rollup seen: {reads}, which is secret: a secret is in no operation's result"
+        );
+        // The rows come to hold a secret under the rollup.
+        let mut host = Host::new();
+        host.publish(door(rollup));
+        host.publish(visit(""));
+        host.ok(&Request::Define {
+            document: visit(hidden),
+        });
+        let publish = |name: &str| request(json!({"kind": "publish", "type": name}));
+        let refused = host.refused(&publish("Visit"));
+        assert_eq!(refused.code, Code::InvalidSchema, "{refused:?}");
+        assert!(refused.message.contains(&why), "{refused:?}");
+        host.publish(json!({"name": "Bell", "fields": [text("name")]}));
+
+        // The rollup comes to the rows that hold one.
+        let mut host = Host::new();
+        host.publish(json!({"name": "Door", "fields": [text("name")]}));
+        host.publish(visit(hidden));
+        host.ok(&Request::Define {
+            document: door(rollup),
+        });
+        let refused = host.refused(&publish("Door"));
+        assert_eq!(refused.code, Code::InvalidSchema, "{refused:?}");
+        assert!(refused.message.contains(&why), "{refused:?}");
+        host.publish(visit(""));
+        host.ok(&publish("Door"));
+    }
+}
