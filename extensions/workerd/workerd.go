@@ -117,7 +117,6 @@ const (
 	TypeMemoryStore = "workerd:storage/memorystore:MemoryStore"
 	TypeSite        = "workerd:runtime/site:Site"
 	TypeCluster     = "workerd:runtime/cluster:Cluster"
-	TypeLoopback    = "workerd:runtime/loopback:Key"
 )
 
 // Extension is the self-hosted workerd extension.
@@ -452,15 +451,6 @@ var resourceTypes = map[string]string{
 	    "bucket": {"type": "string", "minLength": 1},
 	    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
 	    "keySecret": {"type": "string", "minLength": 1}
-	  },
-	  "additionalProperties": false
-	}`,
-	TypeLoopback: `{
-	  "type": "object",
-	  "required": ["server", "algorithm"],
-	  "properties": {
-	    "server": {"type": "string", "minLength": 1},
-	    "algorithm": {"enum": ["Ed25519"]}
 	  },
 	  "additionalProperties": false
 	}`,

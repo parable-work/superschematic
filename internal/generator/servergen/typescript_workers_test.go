@@ -300,7 +300,7 @@ func TestTypeScriptWorkersEntrypointWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"import { binding, perIsolate, requestIP, serviceFetch, stackEnvOf, stackEnvWithSecrets } from '@superschematic/http-runtime/workers';",
+		"import { binding, perIsolate, requestIP, serviceFetch, stackEnvOf, stackEnvWithSecrets, workerdServiceCredential, workerdServiceKeys } from '@superschematic/http-runtime/workers';",
 		"import { openR2Bucket } from '@superschematic/http-runtime/r2';",
 		"// shop-api's config holds Secret<T> fields, which a Worker reads only within\n// a request, so the isolate's first request loads it.",
 		"const values = await stackEnvWithSecrets(env, ['STRIPE_KEY'], ['STRIPE_KEY']);",
@@ -312,7 +312,7 @@ func TestTypeScriptWorkersEntrypointWiring(t *testing.T) {
 		"fetch: telemetry.traced(serviceFetch(binding(env, bindingName('SHOP_PRICING_SERVICE', endpoint.binding?.name), 'service'))),",
 		"const shopApiAuthenticate = await construct('shop-api', 'authenticator', () => shopApiImpl.authenticate(shopApiDeps));",
 		"const shopApiManualRoutes = await construct('shop-api', 'manual routes', () => shopApiImpl.createManualRoutes(shopApiDeps));",
-		"authenticate: shopApiAuthenticate, authenticateService: serviceAuthenticator(shopApiConfig.SHOP_API_CALLERS), manualRoutes: shopApiManualRoutes",
+		"authenticate: shopApiAuthenticate, authenticateService: serviceAuthenticator(shopApiConfig.SHOP_API_CALLERS, workerdServiceKeys(env)), manualRoutes: shopApiManualRoutes",
 		"const dispatch: Handle = (request, ctx) =>",
 		"waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise)",
 		"return corsHandler(",
@@ -473,7 +473,7 @@ func TestTypeScriptWorkersEntrypointCallsInProcess(t *testing.T) {
 
 	fetch := plan("shop-pricing", "shop-quotes")
 	for _, want := range []string{
-		"import { binding, perIsolate, requestIP, serviceFetch, stackEnvOf } from '@superschematic/http-runtime/workers';",
+		"import { binding, perIsolate, requestIP, serviceFetch, stackEnvOf, workerdServiceCredential } from '@superschematic/http-runtime/workers';",
 		"let self: Handle | undefined;",
 		"  app.onError(errorHandler(undefined, { logger }));\n  const dispatch: Handle = (request, ctx) =>",
 		"  self = request => dispatch(request);\n",
@@ -562,7 +562,7 @@ func TestTypeScriptWorkersCallAnAPIItServesWithItsLoopbackKey(t *testing.T) {
 		"const tsPricingClient = newTsPricingClient(tsCheckoutConfig.TS_PRICING_SERVICE, loopback);",
 		"function newTsPricingClient(endpoint: Service, loopback: Loopback): tsPricingSdk.TsPricingSDK {",
 		"    fetch: telemetry.traced(inProcess),\n    serviceCredential: serviceCredentialFor(endpoint.credential) ?? loopback.credential,\n",
-		"authenticateService: serviceAuthenticator(loopback.accept(tsPricingConfig.TS_PRICING_CALLERS))",
+		"authenticateService: serviceAuthenticator(loopback.accept(tsPricingConfig.TS_PRICING_CALLERS), workerdServiceKeys(env))",
 	} {
 		if !strings.Contains(string(fetch), want) {
 			t.Errorf("fetch.ts does not hold %q:\n%s", want, fetch)

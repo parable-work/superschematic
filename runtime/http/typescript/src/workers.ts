@@ -20,7 +20,8 @@ import { isSqlDatabase, type SqlDatabase } from './d1.js';
 import type { Logger } from './logger.js';
 import { isR2BucketBinding, type R2BucketBinding } from './r2.js';
 import { parseQueueWakes, QUEUE_WAKES_VARIABLE, queueWaker, setProcessQueueWaker, wakeRunId, type QueueWakeBinding } from './queue-wake.js';
-import type { StackEnv } from './stackconfig.js';
+import { fetchJwks, unverifiedPayload, type ServiceAuthenticatorOptions } from './serviceauth.js';
+import { SERVICE_AUTHORIZATION_HEADER, type Service, type ServiceCredentialConfig, type StackEnv } from './stackconfig.js';
 import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker.js';
 
 /*
@@ -41,6 +42,10 @@ and its bindings with (D64, section 18.5 of docs/stack-model.md):
   binding by the name the config's value gives, and refuses one that is
   missing or of another kind, naming it; serviceFetch makes a service
   binding the fetch of an SDK client.
+- workerdServiceCredential and workerdServiceKeys are the two ends of a call
+  between servers of one self-hosted workerd bundle, whose process makes the
+  callers' keys (section 22). Without the bundle's binding they change
+  nothing.
 - requestIP reads CF-Connecting-IP, the client's address, where the Hono
   adapter reads Bun.serve's server.requestIP: app.fetch(request, {
   requestIP }), so rate limits key by the client.
@@ -149,6 +154,65 @@ export function binding<K extends BindingKind>(env: WorkersEnv, name: string, ki
  */
 export function serviceFetch(fetcher: ServiceFetcher): typeof fetch {
   return ((input: RequestInfo | URL, init?: RequestInit) => fetcher.fetch(input, init)) as typeof fetch;
+}
+
+/**
+ * The binding through which a Worker of a self-hosted workerd bundle has the
+ * process sign its service tokens, and reads its callers' public keys: the
+ * bundle's service-keys.js, which holds each server's key in memory (section
+ * 22 of docs/stack-model.md). stack/workerdconfig holds the same names.
+ */
+export const WORKERD_SERVICE_KEYS = 'WORKERD_SERVICE_KEYS';
+
+/** The origin of the URLs that binding answers. No request to it leaves the process. */
+const WORKERD_SERVICE_KEYS_ORIGIN = 'http://service-keys.workerd.internal';
+
+/** A token of the bundle's is asked for again when less than this remains. */
+const WORKERD_TOKEN_REFRESH_BEFORE_MS = 60_000;
+
+/**
+ * The service credential of the server, job or worker named caller for a
+ * callee in the same workerd bundle: a token the process signs as caller, for
+ * the deployable the endpoint's binding reaches. Undefined when the Worker
+ * has no WORKERD_SERVICE_KEYS binding, as on Cloudflare, or the endpoint
+ * names no binding.
+ *
+ * A token is cached until a minute before it expires. Requests that find none
+ * each ask for their own: a Worker may lose a promise of a request that ends.
+ */
+export function workerdServiceCredential(env: WorkersEnv, caller: string, endpoint: Service): ServiceCredentialConfig | undefined {
+  const audience = endpoint.binding?.worker;
+  if (env[WORKERD_SERVICE_KEYS] === undefined || !audience) return undefined;
+  const keys = binding(env, WORKERD_SERVICE_KEYS, 'service');
+  let cached: { token: string; refreshAt: number } | undefined;
+  return {
+    headers: [SERVICE_AUTHORIZATION_HEADER],
+    token: async fresh => {
+      if (!fresh && cached && Date.now() < cached.refreshAt) return cached.token;
+      const response = await keys.fetch(`${WORKERD_SERVICE_KEYS_ORIGIN}/token`, { method: 'POST', body: JSON.stringify({ caller, audience }) });
+      const token = await response.text();
+      if (!response.ok) throw new Error(`the bundle's service keys answered ${response.status} for a token of ${caller}: ${token.trim()}`);
+      const exp = unverifiedPayload(token)?.exp;
+      cached = { token, refreshAt: typeof exp === 'number' ? exp * 1000 - WORKERD_TOKEN_REFRESH_BEFORE_MS : 0 };
+      return token;
+    },
+  };
+}
+
+/**
+ * The options of a service authenticator on a Worker: it reads the keys of a
+ * caller in the same workerd bundle through the WORKERD_SERVICE_KEYS binding,
+ * and fetches any other issuer's as it does everywhere.
+ */
+export function workerdServiceKeys(env: WorkersEnv): ServiceAuthenticatorOptions {
+  return {
+    fetchKeys: async (url, bearer, ca) => {
+      if (!url.startsWith(`${WORKERD_SERVICE_KEYS_ORIGIN}/`)) return fetchJwks(url, bearer, ca);
+      const response = await binding(env, WORKERD_SERVICE_KEYS, 'service').fetch(url);
+      if (!response.ok) throw new Error(`the bundle's service keys answered ${response.status} for ${url}`);
+      return response.json();
+    },
+  };
 }
 
 /** The secrets of each env, by name: each awaited once per isolate, and again after a failure. */

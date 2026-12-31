@@ -481,7 +481,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function fetchJwks(url: string, bearer?: string, ca?: string): Promise<unknown> {
+/** How an authenticator fetches a key set unless its fetchKeys option says otherwise. */
+export async function fetchJwks(url: string, bearer?: string, ca?: string): Promise<unknown> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   return fetchKeySet(url, headers, ca);

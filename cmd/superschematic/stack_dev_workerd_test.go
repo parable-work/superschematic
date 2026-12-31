@@ -34,6 +34,12 @@ type workerdNotes struct {
 type workerdNotesAPI struct {
 	name, dialects, implementation string
 	exposed                        bool
+
+	// calls is the name of another of the project's APIs this one's
+	// implementation calls, and requiresCaller has each operation refuse a
+	// request without a service credential.
+	calls          string
+	requiresCaller bool
 }
 
 // files is the project's schemas root in the YAML form.
@@ -41,7 +47,14 @@ func (n workerdNotes) files() map[string]string {
 	var deploy, expose string
 	files := map[string]string{"notes-stack/schema.config.yaml": "name: notes-stack\nkind: Stack\noutputs: {}\n"}
 	for _, api := range n.apis {
-		fill := strings.NewReplacer("$name", api.name, "$Name", strings.ToUpper(api.name[:1])+api.name[1:], "$dialects", api.dialects).Replace
+		var calls, callers string
+		if api.calls != "" {
+			calls = fmt.Sprintf("calls:\n  - { name: %ss-api, kind: API }\n", api.calls)
+		}
+		if api.requiresCaller {
+			callers = "    serviceCallers: { mode: require }\n"
+		}
+		fill := strings.NewReplacer("$name", api.name, "$Name", strings.ToUpper(api.name[:1])+api.name[1:], "$dialects", api.dialects, "$calls", calls, "$callers", callers).Replace
 		files[api.name+"s-db/schema.config.yaml"] = fill(`name: $names-db
 kind: DB
 outputs:
@@ -68,10 +81,12 @@ types:
 kind: API
 dependencies:
   - { name: $names-db, kind: DB }
-outputs:
+$callsoutputs:
   types:
     typescript: { enabled: true }
   api: { enabled: true, language: TYPESCRIPT }
+  sdk:
+    typescript: { enabled: true }
 `)
 		files[api.name+"s-api/src/api.schema.yaml"] = fill(`name: $names-api
 kind: API
@@ -83,7 +98,7 @@ types:
       - { name: $names, typeRef: { name: number }, required: true }
 operationSets:
   - name: $Names
-    operations:
+$callers    operations:
       - name: get$NameSummary
         typeRef: { name: $NameSummary }
         required: true
@@ -335,6 +350,91 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestStackDevServesWorkerdCalls runs `superschematic stack dev` on a workerd
+// environment of each isolateMode whose notes-api calls tags-api, which
+// refuses a request without a service credential. Both start, though no file
+// or variable gives either a key, and the call carries notes-api's token,
+// which the process signed: tags-api answers with who called it. A request
+// from outside has no such token.
+func TestStackDevServesWorkerdCalls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("-short: stack dev runs Bun and workerd")
+	}
+	ports := map[string]int{"Composed": freePort(t), "Isolated": freePort(t)}
+	tags := workerdD1API("tag", true)
+	tags.requiresCaller = true
+	// 7 when notes-api is the caller, so notes-api answers with 7 notes.
+	tags.implementation = `import type { Constructor } from '@schemas/tags-api-api';
+
+export const create: Constructor = () => ({
+  tags: {
+    async getTagSummary(_args, ctx) {
+      const caller = ctx.serviceCaller;
+      return { tags: caller?.deployable === 'notes-api' && caller.serves.join() === 'notes-api' ? 7 : -1 };
+    },
+  },
+});
+`
+	notes := workerdD1API("note", true)
+	notes.calls = "tag"
+	notes.implementation = `import type { Constructor } from '@schemas/notes-api-api';
+
+export const create: Constructor = deps => ({
+  notes: {
+    async getNoteSummary() {
+      return { notes: (await deps.tagsApi.tags.getTagSummary()).tags };
+    },
+  },
+});
+`
+	project := workerdNotes{
+		apis:     []workerdNotesAPI{notes, tags},
+		composed: fmt.Sprintf("port: %d", ports["Composed"]),
+		isolated: fmt.Sprintf("port: %d", ports["Isolated"]),
+	}
+	schemasRoot, workerd := project.project(t)
+	t.Setenv("SUPERSCHEMATIC_WORKERD", workerd)
+
+	for _, environment := range []string{"Composed", "Isolated"} {
+		t.Run(environment, func(t *testing.T) {
+			base := fmt.Sprintf("http://127.0.0.1:%d/api/", ports[environment])
+			servesTheCall := func(t *testing.T) {
+				t.Helper()
+				// The second call finds the token and the public key the
+				// first one asked the process for, on requests of their own.
+				for range 2 {
+					if status, _, body := request(t, http.MethodGet, base+"notes", "", nil); status != http.StatusOK || !strings.Contains(string(body), `"notes":7}`) {
+						t.Errorf("GET /api/notes = %d %s, want what tags-api answers notes-api", status, body)
+					}
+				}
+				// The multi-isolate router sends a path to the first exposed
+				// server alone, so there tags-api takes no request from
+				// outside.
+				want := http.StatusUnauthorized
+				if environment == "Isolated" {
+					want = http.StatusNotFound
+				}
+				if status, _, body := request(t, http.MethodGet, base+"tags", "", nil); status != want {
+					t.Errorf("GET /api/tags from outside = %d %s, want %d", status, body, want)
+				}
+			}
+			log, stop := startStackDevOnWorkerd(t, environment)
+			servesTheCall(t)
+			stop()
+			if t.Failed() {
+				t.Logf("stack dev said:\n%s", log)
+			}
+
+			// The bundle's image holds what the call needs too, and is given
+			// nothing for it.
+			image := layOutWorkerdImage(t, filepath.Join(schemasRoot, "dist", "workerd", "notes-stack", environment))
+			stop = image.start(t, workerd, nil, nil, ports[environment], "/readyz")
+			servesTheCall(t)
+			stop()
+		})
+	}
 }
 
 // startStackDevOnWorkerd runs `stack dev` on the environment, with the

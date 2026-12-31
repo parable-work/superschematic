@@ -1206,6 +1206,13 @@ target embeds, and none of this package:
   `WorkersBindingError` naming one that is missing or of another kind.
   `serviceFetch(binding)` is the `fetch` an SDK client takes, so its calls
   go through the service binding.
+- `workerdServiceCredential(env, caller, endpoint)` and
+  `workerdServiceKeys(env)` are the caller's credential and the callee's
+  `serviceAuthenticator` options for a call within one self-hosted workerd
+  bundle, whose process makes the signing keys (section 22). They act
+  through the bundle's `WORKERD_SERVICE_KEYS` binding: on Cloudflare, which
+  has none, the first is undefined and the second fetches every key set as
+  usual.
 - `requestIP(request)` reads `CF-Connecting-IP` in the shape of Bun's
   `server.requestIP`, which the Hono adapter reads from the bindings
   `app.fetch` takes: `app.fetch(request, { requestIP })`.

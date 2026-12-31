@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,6 +63,27 @@ const (
 // environment's bundle.ts gives node-postgres this one, and leaves the
 // Worker's fetch and its other sockets the public internet alone.
 const PostgresNetworkBinding = "WORKERD_POSTGRES_NETWORK"
+
+// The service keys of a self-hosted bundle: the process makes, in memory,
+// the key each of its servers, jobs and workers signs its calls to the
+// bundle's other servers with (ServiceKeysScript, D37).
+const (
+	// ServiceKeysBinding is the binding a Worker of the bundle asks for a
+	// token, or for a caller's public key, through. The HTTP runtime's
+	// ./workers entry holds the same name.
+	ServiceKeysBinding = "WORKERD_SERVICE_KEYS"
+
+	// ServiceKeysOrigin is the origin of the URLs that binding answers. The
+	// runtime sends a request for one through the binding alone, so none
+	// leaves the process.
+	ServiceKeysOrigin = "http://service-keys.workerd.internal"
+)
+
+// ServiceKeysURL is the jwksUrl of a caller in the bundle: where the servers
+// it calls read its public key.
+func ServiceKeysURL(caller string) string {
+	return ServiceKeysOrigin + "/keys/" + url.PathEscape(caller)
+}
 
 // IsolateDataDirs are the directories a multi-isolate workerd.capnp's disk
 // services name under data/. workerd makes none of them, and refuses to

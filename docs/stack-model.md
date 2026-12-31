@@ -7882,9 +7882,57 @@ Whatever runs that deployable ships it, and its values are not the
 bundle's process's, which reads every server's config as it starts and
 would exit without one. An environment that places everything elsewhere
 has no bundle, and `stack dev` refuses to run it, naming where each
-deployable is. A `workerd.server` calls no server on `tailscale.host`:
-resolution refuses the edge, since the one joins no private network and
-the other has no public address.
+deployable is.
+
+A call between two servers of the bundle, or from a job or worker of it,
+stays in the process, in either `isolateMode`. The `workerd.server-server`
+connector gives the caller's endpoint a service binding, named for the
+endpoint's field, and `workerd` answers it:
+
+- **Composed**, one Worker runs both ends, and `workerd` gives a Worker no
+  service binding to itself: a `wrangler.jsonc` has no field for one, and a
+  Worker's `fetch` may not connect to its own address. So `entrypoint.ts`
+  adds each binding to the Worker's `env` as it loads, and its `fetch` is
+  the called server's own handler.
+- **Multi-isolate**, it is a service binding of the caller's isolate to the
+  callee's.
+
+The callee still verifies who calls, by a signed token in
+`Service-Authorization` (D37), and never by the platform's word (D64). The
+process makes the keys itself, as a server's loopback key is made (section
+9.9), so no node, secret or file of the environment holds one, and a bundle
+starts with nothing to set. `service-keys.js` (`stack/workerdconfig`) makes
+an Ed25519 key for each caller the first time it is asked, since `workerd`
+gives no random values while a module loads, and keeps it in memory: a
+restart, and each process of a cluster, has keys of its own, which is
+enough for a call that never leaves the process. A bundle has the module
+when a server of it verifies a caller in it, behind the binding
+`WORKERD_SERVICE_KEYS`, which the runtime's `./workers` entry asks:
+
+- the caller's `workerdServiceCredential` for a token as itself, for the
+  callee's name, good for five minutes;
+- the callee's `workerdServiceKeys` for a caller's public key, whose
+  `jwksUrl`, `http://service-keys.workerd.internal/keys/<caller>`, that
+  binding alone answers. An issuer with any other `jwksUrl` is fetched as
+  on every target.
+
+In a multi-isolate bundle the module is a Worker of its own, and the props
+of each isolate's binding name the one caller it signs as, so an isolate
+can neither read a private key nor sign as another server. The props bound
+what a caller may sign, and no callee learns who calls from them. A composed
+bundle is one isolate, and its servers trust each other with everything it
+holds, these keys among it.
+
+A caller outside the bundle is verified only when its issuer needs nothing
+a deploy creates. That leaves out a server on `tailscale.host` or on a
+guest provider, whose key is a node of the environment's (section 6.2's
+generic http edge): the build writes the bundle before any deploy, and
+nothing gives it the key's public half. The bundle starts
+without that issuer, the calls within it work, and an operation that
+requires a caller answers that server 401 `service_unauthorized`. The build
+says so for each such caller. In the other direction a `workerd.server`
+calls no server on `tailscale.host`: resolution refuses the edge, since the
+one joins no private network and the other has no public address.
 
 A composed bundle that reaches Postgres has a `workerd.capnp` in place of
 its `wrangler.jsonc` (`workerd_composed_capnp.go`), with the same bindings
