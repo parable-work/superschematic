@@ -413,7 +413,11 @@ export class Writer {
       const equal = groupBy(here, one => says(one.node));
       const matched: { readonly at: number; readonly index: number }[] = [];
       gap.forEach((want, at) => {
-        const one = equal.get(says(want.node))?.shift();
+        const same = equal.get(says(want.node)) ?? [];
+        // Of several that are equal, such as rows, the next after the last
+        // that was matched: the ones below one that went stay where they are.
+        const last = matched.at(-1)?.index ?? low;
+        const [one] = same.splice(Math.max(0, same.findIndex(({ index }) => index > last)), 1);
         if (one === undefined) return;
         take(want, one);
         // An empty block says nothing of the ones beside it.

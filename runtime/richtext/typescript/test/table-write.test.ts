@@ -498,3 +498,9 @@ test('a page put in without its ids takes the ones there were, while others type
   two.type('?', two.at('k!', true));
   expect(settle([one, two])).toContain('tableRow(tableCell() tableCell() tableCell("k!?") tableCell("l")))');
 });
+
+test('a row less in a table of equal rows, without ids, moves none of the others', () => {
+  const [one] = people(['one'], [grid(...Array.from({ length: 12 }, (_, i) => ['task', i % 3 ? 'open' : 'done']))]) as [Person];
+  // The row and its two cells are marked, and eight letters go.
+  expect(replace(one, page => void (page.content![0]!.content as Json[]).splice(4, 1))).toBe(3 + 8);
+});
