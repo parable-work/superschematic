@@ -148,20 +148,18 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	}
 	switch {
 	case isMultiIsolate:
-		for _, sub := range workerdconfig.IsolateDataDirs() {
-			if err := os.MkdirAll(filepath.Join(bundleDir, "data", sub), 0o755); err != nil {
-				return err
-			}
+		disks, err := workerdDiskArgs(capnpPath, dataDir, workerdconfig.IsolateDisks())
+		if err != nil {
+			return err
 		}
-		args = []string{
+		args = append([]string{
 			"serve", "--experimental",
 			"--socket-addr", fmt.Sprintf("http=127.0.0.1:%d", port),
-			capnpPath,
-		}
+		}, append(disks, capnpPath)...)
 		configLabel = "workerd.capnp (multi-isolate)"
 		tokenEnv = workerdconfig.MigrateTokenBinding
 	case hasCapnp:
-		disks, err := workerdDiskArgs(capnpPath, dataDir)
+		disks, err := workerdDiskArgs(capnpPath, dataDir, workerdconfig.ComposedDisks(false))
 		if err != nil {
 			return err
 		}
@@ -205,7 +203,8 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	// Apply local D1 SQLite migrations via the live admin hook so the dev
 	// database always matches the current schema.
-	hosted, err := migrateWorkerdDevD1Databases(ctx, out, p, env, stateDir, baseURL, migrateToken)
+	modelsDir := workerdModels(stateDir, isMultiIsolate)
+	hosted, err := migrateWorkerdDevD1Databases(ctx, out, p, env, modelsDir, baseURL, migrateToken)
 	if err != nil {
 		_ = procexec.TerminateGroup(run.Process.Pid)
 		if waitErr := <-done; waitErr != nil {
@@ -232,7 +231,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		} else {
 			live := workerdConsoleLive{
 				files:  local.SQLiteFiles{Environment: env, Files: files},
-				models: filepath.Join(stateDir, workerdModelsDir),
+				models: modelsDir,
 			}
 			defer startConsole(ctx, out, consoleAt, workerdConsoleEnvironment(env), hosted, live, output)()
 		}
@@ -277,17 +276,19 @@ func workerdHasCapnp(dir string) (bool, error) {
 	return err == nil, err
 }
 
-// workerdDiskArgs points each disk service of a composed bundle's
-// workerd.capnp at the directory under dataDir where workerd keeps the same
-// data for a wrangler.jsonc, which it makes: workerd refuses to start
-// without one.
-func workerdDiskArgs(capnpPath, dataDir string) ([]string, error) {
+// workerdDiskArgs points each of the disk services the bundle's
+// workerd.capnp defines at its directory under dataDir, which it makes:
+// workerd refuses to start without one. The configuration names directories
+// of the bundle's data/, where its image keeps the data, but each build
+// deletes the bundle. A composed bundle's are the ones where workerd keeps
+// the same data for a wrangler.jsonc.
+func workerdDiskArgs(capnpPath, dataDir string, disks []workerdconfig.Disk) ([]string, error) {
 	config, err := os.ReadFile(capnpPath)
 	if err != nil {
 		return nil, err
 	}
 	var args []string
-	for _, disk := range workerdconfig.ComposedDisks(false) {
+	for _, disk := range disks {
 		if !bytes.Contains(config, []byte("(name = "+workerdconfig.CapnpQuote(disk.Service)+", ")) {
 			continue
 		}
@@ -402,7 +403,7 @@ func migrateWorkerdDevD1Databases(
 	out io.Writer,
 	p *stackProject,
 	env *ir.ResolvedEnvironment,
-	stateDir, baseURL, token string,
+	modelsDir, baseURL, token string,
 ) (map[string]console.Service, error) {
 	hosted := map[string]console.Service{}
 	var d1Services []struct {
@@ -454,7 +455,6 @@ func migrateWorkerdDevD1Databases(
 	}
 	defer version.close()
 
-	modelsDir := filepath.Join(stateDir, workerdModelsDir)
 	client := &http.Client{Timeout: 30 * time.Second}
 	for _, item := range d1Services {
 		to, err := version.model(item.service, sqlmigrate.SQLite)

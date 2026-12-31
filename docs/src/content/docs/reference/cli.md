@@ -1351,12 +1351,11 @@ runs too: dev bundles it with Bun and serves it with `workerd serve` on
 admin hook, and keeps its data in the state directory's `workerd-data`,
 which `--remove-data` removes. The console serves over it read-only:
 it reads each D1 database's SQLite file, which workerd keeps under
-`workerd-data/d1/D1Database/` (the bundle's `data/d1/D1Database/` in
-multi-isolate mode), with the migration runner, shows the migration
-status as the model dev applied, keeps workerd's lines as the process
-`workerd`, and retries, drops and runs nothing. What the environment
-places off the target, on a `tailscale.host` say, dev lists as `not run`,
-and it refuses an environment that places everything elsewhere.
+`workerd-data/d1/D1Database/`, with the migration runner, shows the
+migration status as the model dev applied, keeps workerd's lines as the
+process `workerd`, and retries, drops and runs nothing. What the
+environment places off the target, on a `tailscale.host` say, dev lists as
+`not run`, and it refuses an environment that places everything elsewhere.
 
 With no `--environment`, dev runs the stack's one environment on the
 local target; a stack with none runs its one environment that builds as
