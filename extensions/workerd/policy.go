@@ -19,7 +19,7 @@ func checkClusterOptIn(env *ir.ResolvedEnvironment) []string {
 	var out []string
 	if v.mode == ModeCluster {
 		if v.isolateMode == IsolateModeMulti {
-			out = append(out, fmt.Sprintf("environment %s combines workerd.mode = %q with workerd.isolateMode = %q; bucket-backed clustering requires isolateMode: %q (wrangler.jsonc)", env.Environment, ModeCluster, IsolateModeMulti, IsolateModeComposed))
+			out = append(out, fmt.Sprintf("environment %s combines workerd.mode = %q with workerd.isolateMode = %q; bucket-backed clustering requires isolateMode: %q", env.Environment, ModeCluster, IsolateModeMulti, IsolateModeComposed))
 		}
 		if !v.experimentalCluster {
 			out = append(out, fmt.Sprintf("environment %s sets workerd.mode = %q without workerd.experimentalCluster = true; clustered workerd is experimental and requires explicit opt-in", env.Environment, ModeCluster))
@@ -146,4 +146,22 @@ func checkOneSite(env *ir.ResolvedEnvironment) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("environment %s declares %d sites (%s), but a composed workerd bundle serves one site origin", env.Environment, len(sites), strings.Join(sites, ", "))}
+}
+
+// checkSingleReplica refuses more than one replica of a single-mode
+// environment on Kubernetes that keeps state: each workerd would hold
+// databases of its own, and fire every schedule.
+func checkSingleReplica(env *ir.ResolvedEnvironment) []string {
+	v := valuesFromMap(env.Values)
+	if v.kubernetes == nil || v.kubernetes.replicas <= 1 || v.mode == ModeCluster {
+		return nil
+	}
+	deployables := make([]ir.ResolvedDeployable, len(env.Deployables))
+	for i, d := range env.Deployables {
+		deployables[i] = *d
+	}
+	if !keepsState(deployables) {
+		return nil
+	}
+	return []string{fmt.Sprintf("environment %s sets workerd.kubernetes.replicas = %d with workerd.mode = %q, and it keeps D1 databases, buckets, memory stores or workflows on disk, which replicas do not share; run one replica, or set mode: %q", env.Environment, v.kubernetes.replicas, v.mode, ModeCluster)}
 }

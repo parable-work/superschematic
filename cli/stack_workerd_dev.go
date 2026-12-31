@@ -36,14 +36,18 @@ const (
 	workerdAdminD1Path    = "/__superschematic/admin/d1-migrate"
 	workerdDevMigrateEnv  = workerdconfig.MigrateTokenBinding
 	workerdBinaryEnvVar   = "SUPERSCHEMATIC_WORKERD"
+	workerdCapnpFile      = "workerd.capnp"
 )
 
 // runStackDevWorkerd runs an environment targeting `workerd` directly on this
-// machine using the generated composed (`wrangler.jsonc`) or multi-isolate
-// (`workerd.capnp`) bundle, with local D1/R2/DO state persisted under the
-// environment's state directory until Ctrl-C. What env places off the
-// target, on a managed host say, it does not run. It serves the console over
-// the D1 databases' files (workerdConsoleLive) unless --console-port is 0.
+// machine using the generated composed (`wrangler.jsonc`, or `workerd.capnp`
+// when it reaches Postgres) or multi-isolate (`workerd.capnp`) bundle, with
+// local D1/R2/DO state persisted under the environment's state directory until
+// Ctrl-C. What env places off the target, on a managed host say, it does not
+// run. A Postgres database is the caller's: stack dev neither starts nor
+// migrates one, and wants its connection string in the variable the bundle
+// reads it from. It serves the console over the D1 databases' files
+// (workerdConsoleLive) unless --console-port is 0.
 func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
 	out := cmd.OutOrStdout()
 	stateDir, err := local.EnsureStateDir(p.schemasRoot, env.Stack, env.Environment)
@@ -77,6 +81,10 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 			return fmt.Errorf("stack dev has nothing to run: environment %s runs nothing on the workerd target, so the build writes no bundle for it. Not on the target: %s", env.Environment, elsewhere)
 		}
 		return fmt.Errorf("workerd bundle not found at %s (run `superschematic stack build` first): %w", bundleDir, err)
+	}
+
+	if err := checkWorkerdPostgresURLs(env, os.Getenv); err != nil {
+		return err
 	}
 
 	bunBin, err := exec.LookPath("bun")
@@ -131,11 +139,16 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	var args []string
 	var configLabel string
 	// The variable the bundle's configuration reads the token from: a
-	// wrangler.jsonc binds it as a secret, a workerd.capnp by its name.
+	// composed one binds it as a secret, a multi-isolate one by its name.
 	tokenEnv := workerdconfig.SecretEnvVar(workerdconfig.MigrateTokenSecret)
-	if isMultiIsolate {
-		capnpPath := filepath.Join(bundleDir, "workerd.capnp")
-		for _, sub := range []string{"d1", "do", "r2"} {
+	capnpPath := filepath.Join(bundleDir, workerdCapnpFile)
+	hasCapnp, err := workerdHasCapnp(bundleDir)
+	if err != nil {
+		return err
+	}
+	switch {
+	case isMultiIsolate:
+		for _, sub := range workerdconfig.IsolateDataDirs() {
 			if err := os.MkdirAll(filepath.Join(bundleDir, "data", sub), 0o755); err != nil {
 				return err
 			}
@@ -147,7 +160,17 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		}
 		configLabel = "workerd.capnp (multi-isolate)"
 		tokenEnv = workerdconfig.MigrateTokenBinding
-	} else {
+	case hasCapnp:
+		disks, err := workerdDiskArgs(capnpPath, dataDir)
+		if err != nil {
+			return err
+		}
+		args = append([]string{
+			"serve", "--experimental",
+			"--socket-addr", fmt.Sprintf("http=127.0.0.1:%d", port),
+		}, append(disks, capnpPath)...)
+		configLabel = "workerd.capnp (composed)"
+	default:
 		wranglerPath := filepath.Join(bundleDir, "wrangler.jsonc")
 		args = []string{
 			"serve", "--experimental",
@@ -241,6 +264,64 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		}
 	}
 	return runErr
+}
+
+// workerdHasCapnp reports whether the bundle in dir is configured by a
+// workerd.capnp, as a multi-isolate one is and a composed one that reaches
+// Postgres, and not by a wrangler.jsonc.
+func workerdHasCapnp(dir string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dir, workerdCapnpFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// workerdDiskArgs points each disk service of a composed bundle's
+// workerd.capnp at the directory under dataDir where workerd keeps the same
+// data for a wrangler.jsonc, which it makes: workerd refuses to start
+// without one.
+func workerdDiskArgs(capnpPath, dataDir string) ([]string, error) {
+	config, err := os.ReadFile(capnpPath)
+	if err != nil {
+		return nil, err
+	}
+	var args []string
+	for _, disk := range workerdconfig.ComposedDisks(false) {
+		if !bytes.Contains(config, []byte("(name = "+workerdconfig.CapnpQuote(disk.Service)+", ")) {
+			continue
+		}
+		dir := filepath.Join(dataDir, filepath.FromSlash(disk.Dir))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		args = append(args, "--directory-path", disk.Service+"="+dir)
+	}
+	return args, nil
+}
+
+// checkWorkerdPostgresURLs refuses an environment with a Postgres database
+// whose connection string is not in the variable its bundle reads it from:
+// its servers would stop as they load.
+func checkWorkerdPostgresURLs(env *ir.ResolvedEnvironment, getenv func(string) string) error {
+	if env.Resources == nil {
+		return nil
+	}
+	var missing []string
+	for _, node := range env.Resources.Resources {
+		if node == nil {
+			continue
+		}
+		secret, _ := node.Properties["urlSecret"].(string)
+		if secret == "" || strings.TrimSpace(getenv(workerdconfig.SecretEnvVar(secret))) != "" {
+			continue
+		}
+		missing = append(missing, fmt.Sprintf("%s (the database of %v)", workerdconfig.SecretEnvVar(secret), node.Properties["service"]))
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("environment %s reaches Postgres, which stack dev neither starts nor migrates on the workerd target; set each connection string: %s", env.Environment, strings.Join(missing, ", "))
 }
 
 // workerdElsewhere names what env runs off the workerd target, which is in

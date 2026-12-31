@@ -17,15 +17,21 @@ installed `superschematic` binary links it.
 | --- | --- |
 | `workerd.go` | the platforms, connectors, the target with its values schema, and the closed schemas of the `workerd:` resource types |
 | `lower.go` | each platform's `Lower`: `workerd:` nodes, or pulumi-kubernetes nodes when the environment sets `kubernetes` |
-| `kubernetes.go` | the Kubernetes lowering: Deployment with the cluster flags over the pod's IP, Services, ServiceAccount and NetworkPolicies |
-| `connectors.go` | D1, Postgres (`<FIELD>_URL`), R2, Durable Object, service-binding and site edges |
-| `policy.go` | `workerd-cluster-opt-in`, `workerd-no-kv-or-cf-queues`, `public-only-if-exposed`, `workerd-no-untrusted-sandbox`, `workerd-one-site` |
+| `kubernetes.go` | the Kubernetes lowering, which every deployable of the bundle shares: one Deployment of its image with the secrets its deployables read, the volume a single-mode environment keeps its data on, Services, ServiceAccount and NetworkPolicies |
+| `connectors.go` | D1, Postgres (`<FIELD>_URL`, a secret's value), R2, Durable Object, service-binding and site edges |
+| `policy.go` | `workerd-cluster-opt-in`, `workerd-no-kv-or-cf-queues`, `public-only-if-exposed`, `workerd-no-untrusted-sandbox`, `workerd-one-site`, `workerd-single-replica` |
 | `migrations.go` | the migration runner: Postgres through `superschematic-migrate`, D1 through the bundle's `/__superschematic/admin/d1-migrate` hook |
 | `state.go` | the state store, a local directory that `WORKERD_STATE_DIR` overrides |
 
 The bundle itself is written by the core's stack build
-(`internal/generator/servergen/workerd.go` and `workerd_capnp.go`), and
-`stack dev` runs it (`cli/stack_workerd_dev.go`).
+(`internal/generator/servergen/workerd.go`, `workerd_capnp.go` for a
+multi-isolate one and `workerd_composed_capnp.go` for a composed one that
+reaches Postgres), and `stack dev` runs it (`cli/stack_workerd_dev.go`).
+
+A bundle's process reads each secret from its own variable,
+`WORKERD_SECRET_<NAME>`. A Postgres database's connection string is one,
+`WORKERD_SECRET_DATABASE_<SERVICE>_URL` unless the database's setting names
+another secret with `urlSecret`.
 
 Environment variables the deploy reads:
 

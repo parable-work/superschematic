@@ -20,7 +20,9 @@ func connectD1(ctx registry.ConnectorContext) (registry.Connected, error) {
 
 // connectPostgres derives a direct Postgres TCP connection string reference
 // (`<FIELD>_URL`, consumed by `workersPostgresPool`, #1084) from the
-// database's node without requiring Cloudflare Hyperdrive.
+// database's node without requiring Cloudflare Hyperdrive. The string is a
+// secret's value, which the node names (postgresSecretID): the bundle binds
+// the variable to the process's one for that secret, and no file holds it.
 func connectPostgres(ctx registry.ConnectorContext) (registry.Connected, error) {
 	return registry.Connected{
 		Value: ir.DatabaseConnection{

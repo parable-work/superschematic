@@ -89,6 +89,15 @@ type PlatformContext struct {
 	Deployable   ir.ResolvedDeployable
 	Identity     bool
 	BaseSettings map[string]any
+
+	// Deployables are copies of the environment's deployables, sorted by
+	// name, Deployable among them, as Lower sees it. They are for a
+	// platform that runs several deployables in one process, and so lowers
+	// each to a node they share: every one of them returns that node, the
+	// same from each, and resolution keeps it once, with all of them its
+	// owners. Lower alone receives them, since no other function is called
+	// once every deployable has its name, address and bindings.
+	Deployables []ir.ResolvedDeployable
 }
 
 // Lowered is what a platform lowers one deployable to.

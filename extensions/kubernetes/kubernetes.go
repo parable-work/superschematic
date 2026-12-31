@@ -96,6 +96,11 @@ const (
 	TypeServiceAccount = "kubernetes:core/v1:ServiceAccount"
 	TypeSecret         = "kubernetes:core/v1:Secret"
 	TypeNetworkPolicy  = "kubernetes:networking.k8s.io/v1:NetworkPolicy"
+
+	// TypeVolumeClaim is the claim of the disk a single-node workerd
+	// environment keeps its data on (extensions/workerd). The kubernetes
+	// target emits none.
+	TypeVolumeClaim = "kubernetes:core/v1:PersistentVolumeClaim"
 )
 
 // The cluster's own files every pod has, which the kubelet mounts unless

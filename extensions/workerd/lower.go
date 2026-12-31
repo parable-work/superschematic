@@ -22,11 +22,22 @@ func serverAddress(ctx registry.PlatformContext) any {
 	return "http://127.0.0.1:" + strconv.Itoa(v.port)
 }
 
+// publicAddress is where a browser reaches the environment's bundle: its
+// domain, whose proxy terminates TLS in front of the bundle. Without one it is
+// the address the environment's own servers use, which on Kubernetes only the
+// cluster resolves.
+func publicAddress(ctx registry.PlatformContext) any {
+	if ctx.Environment.Domain != "" {
+		return "https://" + ctx.Environment.Domain
+	}
+	return serverAddress(ctx)
+}
+
 func serverPublicAddress(ctx registry.PlatformContext) any {
 	if !ctx.Deployable.Exposed {
 		return nil
 	}
-	return serverAddress(ctx)
+	return publicAddress(ctx)
 }
 
 func siteAddress(ctx registry.PlatformContext) any {
@@ -34,7 +45,7 @@ func siteAddress(ctx registry.PlatformContext) any {
 }
 
 func sitePublicAddress(ctx registry.PlatformContext) any {
-	return serverAddress(ctx)
+	return publicAddress(ctx)
 }
 
 func composedServiceName(env registry.StackEnvironment) string {
@@ -52,6 +63,32 @@ func postgresSecretID(d ir.ResolvedDeployable, service string) string {
 	return "Database." + ir.EnvName(service) + "_URL"
 }
 
+// postgresURLSecrets are the secrets that hold the connection strings of the
+// environment's Postgres databases, by the ID of each database's node, whose
+// url a binding to it references (connectPostgres).
+func postgresURLSecrets(all []ir.ResolvedDeployable) map[string]string {
+	out := map[string]string{}
+	for _, d := range all {
+		if d.Platform != Postgres {
+			continue
+		}
+		for _, svc := range d.Services {
+			out[postgresResourceID(d.Name, svc.Name)] = postgresSecretID(d, svc.Name)
+		}
+	}
+	return out
+}
+
+// urlSecret is the secret, of postgresURLSecrets', whose value a derived
+// variable's is; "" when the variable is no connection string.
+func urlSecret(v ir.DerivedVariable, secrets map[string]string) string {
+	ref, ok := v.Value.(ir.Output)
+	if !ok {
+		return ""
+	}
+	return secrets[ref.Resource]
+}
+
 func d1ResourceID(deployable, service string) string {
 	return deployable + ".d1." + service
 }
@@ -62,7 +99,7 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if v.kubernetes != nil {
 		return lowerKubernetesRuntime(ctx, v)
 	}
-	bindings, secrets, err := workerBindings(d, v)
+	bindings, secrets, err := workerBindings(d, v, postgresURLSecrets(ctx.Deployables))
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -110,7 +147,7 @@ func lowerCron(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if v.kubernetes != nil {
 		return lowerKubernetesRuntime(ctx, v)
 	}
-	bindings, secrets, err := workerBindings(d, v)
+	bindings, secrets, err := workerBindings(d, v, postgresURLSecrets(ctx.Deployables))
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -144,13 +181,13 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if d.Worker == nil {
 		return registry.Lowered{}, fmt.Errorf("workerd: worker %s has no worker spec", d.Name)
 	}
-	if d.Worker.Instances == 0 && !d.Worker.Scales() {
+	if drainerOff(d) {
 		return registry.Lowered{}, nil
 	}
 	if v.kubernetes != nil {
 		return lowerKubernetesRuntime(ctx, v)
 	}
-	bindings, secrets, err := workerBindings(d, v)
+	bindings, secrets, err := workerBindings(d, v, postgresURLSecrets(ctx.Deployables))
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -179,6 +216,11 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 		}},
 		Secrets: secrets,
 	}, nil
+}
+
+// drainerOff reports whether the environment runs no instance of a worker.
+func drainerOff(d ir.ResolvedDeployable) bool {
+	return d.Worker != nil && d.Worker.Instances == 0 && !d.Worker.Scales()
 }
 
 func lowerD1(ctx registry.PlatformContext) (registry.Lowered, error) {
@@ -318,7 +360,10 @@ func clusterResource(env registry.StackEnvironment, v envValues) (*ir.Resource, 
 	}, v.cluster.keySecret
 }
 
-func workerBindings(d ir.ResolvedDeployable, v envValues) ([]any, []string, error) {
+// workerBindings are the bindings of a deployable's Worker, and the secrets
+// they read. A Postgres connection string is a secret's value, of the ones
+// urlSecrets gives by database node.
+func workerBindings(d ir.ResolvedDeployable, v envValues, urlSecrets map[string]string) ([]any, []string, error) {
 	var bindings []any
 	var secrets []string
 	for _, b := range d.Bindings {
@@ -329,6 +374,13 @@ func workerBindings(d ir.ResolvedDeployable, v envValues) ([]any, []string, erro
 				return nil, nil, fmt.Errorf("workerd: %s: binding %s: %w", d.Name, b.Field, err)
 			}
 			for _, dv := range vars {
+				if secret := urlSecret(dv, urlSecrets); secret != "" {
+					bindings = append(bindings, map[string]any{"name": dv.Name, "type": "secrets_store_secret", "secret": secret})
+					if !slices.Contains(secrets, secret) {
+						secrets = append(secrets, secret)
+					}
+					continue
+				}
 				bindings = append(bindings, map[string]any{"name": dv.Name, "type": "plain_text", "value": dv.Value})
 			}
 		case ir.BindingLiteral, ir.BindingPeer:

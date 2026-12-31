@@ -1153,6 +1153,61 @@ func (b *broken) Register(r *registry.Registry) error {
 	})
 }
 
+// TestLowerSeesTheEnvironmentsDeployables: a platform that runs several
+// deployables in one process lowers each to a node they share, so Lower
+// gets every deployable of the environment, resolved, its own among them,
+// as copies.
+func TestLowerSeesTheEnvironmentsDeployables(t *testing.T) {
+	seen := map[string][]ir.ResolvedDeployable{}
+	look := func(ctx registry.PlatformContext) {
+		seen[ctx.Deployable.Name] = ctx.Deployables
+		for i := range ctx.Deployables {
+			for _, b := range ctx.Deployables[i].Bindings {
+				b.Field = "CHANGED"
+			}
+		}
+	}
+	reg := assemble(t, &broken{
+		lower: func(ctx registry.PlatformContext) (registry.Lowered, error) {
+			look(ctx)
+			return registry.Lowered{}, nil
+		},
+		lowerDB: func(ctx registry.PlatformContext) []*ir.Resource {
+			look(ctx)
+			return nil
+		},
+	})
+	s, services := brokenStack()
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, d := range env.Deployables {
+		want = append(want, d.Name)
+		for _, b := range d.Bindings {
+			if b.Field == "CHANGED" {
+				t.Errorf("Lower was given %s's own bindings, not copies", d.Name)
+			}
+		}
+	}
+	if len(want) < 2 || len(seen) != len(want) {
+		t.Fatalf("lowered %d of the deployables %v", len(seen), want)
+	}
+	for name, deployables := range seen {
+		var got []string
+		for _, d := range deployables {
+			got = append(got, d.Name)
+			if d.ResourceName == nil || d.Address == nil || d.Kind == ir.DeployableServer && len(d.Bindings) == 0 {
+				t.Errorf("Lower of %s sees %s unresolved: %+v", name, d.Name, d)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Lower of %s sees %v, want %v", name, got, want)
+		}
+	}
+}
+
 // brokenStack deploys shop-api alone on the broken target, in Parent and
 // in Child, which extends Parent with a parameter.
 func brokenStack() (*ir.Stack, []stack.Service) {

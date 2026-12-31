@@ -39,6 +39,64 @@ const (
 	MigrateTokenSecret = "Workerd.MIGRATE_TOKEN"
 )
 
+// Where the image of a self-hosted bundle, which its generated Dockerfile
+// builds, keeps the state of its databases, buckets, memory stores and
+// workflows, and the user it runs as, which has to be able to write there.
+const (
+	// ImageUser is the user and the group of docker.io/cloudflare/workerd.
+	ImageUser = 65532
+
+	// ImageDataDir is the --data-dir of an image that runs a
+	// wrangler.jsonc.
+	ImageDataDir = "/data"
+
+	// ImageIsolateDataDir is the directory an image that runs a
+	// workerd.capnp keeps its IsolateDataDirs in, or its ComposedDataDirs:
+	// data/, beside the configuration.
+	ImageIsolateDataDir = "/app/data"
+)
+
+// PostgresNetworkBinding is the service binding through which a Worker of a
+// workerd.capnp opens its sockets to Postgres. The network service it names
+// admits private addresses, which a Worker's own network does not: the
+// environment's bundle.ts gives node-postgres this one, and leaves the
+// Worker's fetch and its other sockets the public internet alone.
+const PostgresNetworkBinding = "WORKERD_POSTGRES_NETWORK"
+
+// IsolateDataDirs are the directories a multi-isolate workerd.capnp's disk
+// services name under data/. workerd makes none of them, and refuses to
+// start without one its configuration names.
+func IsolateDataDirs() []string { return []string{"d1", "do", "r2"} }
+
+// Disk is a disk service of a composed workerd.capnp, and its directory
+// under the environment's data directory, slashed; "" is the data directory
+// itself.
+type Disk struct{ Service, Dir string }
+
+// ComposedDisks are the disk services a composed workerd.capnp may define:
+// the ones workerd defines for a wrangler.jsonc, in the directories it keeps
+// under --data-dir, so that an environment whose configuration changes from
+// the one to the other keeps its data. A memory store's objects have a
+// directory of their own in the data directory, or in a cluster in do/.
+func ComposedDisks(cluster bool) []Disk {
+	objects := ""
+	if cluster {
+		objects = "do"
+	}
+	return []Disk{
+		{Service: "cache", Dir: "cache"},
+		{Service: "cron-storage", Dir: "cron"},
+		{Service: "d1-storage", Dir: "d1"},
+		{Service: "do-storage", Dir: objects},
+		{Service: "r2-storage", Dir: ""},
+		{Service: "workflows-storage", Dir: "workflows"},
+	}
+}
+
+// ComposedDataDirs are the directories a composed workerd.capnp names under
+// data/, beside data/ itself: as with IsolateDataDirs, workerd makes none.
+func ComposedDataDirs() []string { return []string{"cache", "cron", "d1", "do", "workflows"} }
+
 var compatDateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 // Config is a wrangler.json / wrangler.jsonc configuration consumed natively

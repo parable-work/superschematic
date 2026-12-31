@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -36,8 +37,9 @@ func OffWorkerd(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable) bool {
 }
 
 // WorkerdInput describes everything needed to emit a composed self-hosted
-// `workerd` bundle (`entrypoint.ts`, `bundle.ts`, `wrangler.jsonc`,
-// `Dockerfile`, `package.json`, `tsconfig.json`) for one environment (#1086).
+// `workerd` bundle (`entrypoint.ts`, `bundle.ts`, `wrangler.jsonc` or
+// `workerd.capnp`, `Dockerfile`, `package.json`, `tsconfig.json`) for one
+// environment (#1086).
 type WorkerdInput struct {
 	Stack             string
 	Environment       string
@@ -50,6 +52,13 @@ type WorkerdInput struct {
 	NodeCompat        bool
 	Naming            naming.Naming
 
+	// PublicPort reports that the bundle's one port takes traffic from
+	// outside, through a Service of Kubernetes, while a server of the
+	// bundle may not be exposed: the composed entrypoint then answers no
+	// request for such a server by its path. A multi-isolate router never
+	// does.
+	PublicPort bool
+
 	Servers      []WorkerdServerInput
 	Jobs         []WorkerdJobInput
 	Workers      []WorkerdWorkerInput
@@ -59,6 +68,13 @@ type WorkerdInput struct {
 	Site         *WorkerdSiteInput
 	Vars         map[string]string
 	Secrets      []WorkerdSecretInput
+
+	// PostgresURLs are the connection strings of the Postgres databases the
+	// environment's servers, jobs and workers reach, each server's own
+	// (WorkerdServerInput.PostgresURLs) among them. A composed environment
+	// with one is configured by a workerd.capnp, not a wrangler.jsonc
+	// (renderWorkerdComposedCapnp).
+	PostgresURLs []WorkerdSecretInput
 }
 
 type WorkerdServiceCall struct {
@@ -78,6 +94,11 @@ type WorkerdServerInput struct {
 	R2Buckets    []WorkerdR2Input
 	MemoryStores []WorkerdMemoryStoreInput
 	Calls        []WorkerdServiceCall
+
+	// PostgresURLs are the connection strings of the server's Postgres
+	// databases: the variable its config reads each from, and the secret
+	// that holds it.
+	PostgresURLs []WorkerdSecretInput
 
 	// Modules are the file names of the WebAssembly modules fetch.ts
 	// imports (TypeScriptServer.BundleModuleFiles).
@@ -151,6 +172,12 @@ type WorkerdBundle struct {
 	Files       map[string][]byte
 }
 
+// WorkerdD1ID is the database_id a composed bundle gives the D1 database of a
+// DB service, which names the file workerd keeps it in.
+func WorkerdD1ID(stack, environment, service string) string {
+	return strings.ToLower(stack + "-" + environment + "-" + service)
+}
+
 // PlanWorkerd plans every file of a composed self-hosted `workerd` bundle.
 // It is pure and byte-deterministic.
 func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
@@ -173,13 +200,18 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 	if mode == "" {
 		mode = "single"
 	}
+	// node-postgres runs on Node's modules.
+	if len(in.PostgresURLs) > 0 {
+		in.NodeCompat = true
+	}
 	if in.IsolateMode == "multi-isolate" {
 		return planWorkerdMultiIsolate(in, port, compatDate)
 	}
 
 	files := map[string][]byte{}
 
-	// 1. wrangler.jsonc via stack/workerdconfig.
+	// 1. wrangler.jsonc via stack/workerdconfig, or the workerd.capnp that
+	// says the same and binds Postgres.
 	compatFlags := []string{"nodejs_als"}
 	if in.NodeCompat {
 		compatFlags = []string{"nodejs_compat"}
@@ -284,17 +316,29 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 			cfg.Vars["SITE_FALLBACK"] = in.Site.Fallback
 		}
 	}
-	wranglerBytes, err := cfg.Marshal()
-	if err != nil {
-		return nil, fmt.Errorf("servergen: workerd wrangler.jsonc: %w", err)
+	if len(in.PostgresURLs) > 0 {
+		capnp, err := renderWorkerdComposedCapnp(in, cfg, port, mode == "cluster")
+		if err != nil {
+			return nil, fmt.Errorf("servergen: composed workerd.capnp: %w", err)
+		}
+		files["workerd.capnp"] = []byte(capnp)
+	} else {
+		wranglerBytes, err := cfg.Marshal()
+		if err != nil {
+			return nil, fmt.Errorf("servergen: workerd wrangler.jsonc: %w", err)
+		}
+		files["wrangler.jsonc"] = wranglerBytes
 	}
-	files["wrangler.jsonc"] = wranglerBytes
 
 	// 2. entrypoint.ts
 	files["entrypoint.ts"] = []byte(renderWorkerdEntrypoint(in))
 
 	// 3. bundle.ts
-	files["bundle.ts"] = []byte(renderWorkerdBundleTS(in))
+	bundleTS, err := renderWorkerdBundleTS(in)
+	if err != nil {
+		return nil, err
+	}
+	files["bundle.ts"] = []byte(bundleTS)
 
 	// 4. Dockerfile (minimal official docker.io/cloudflare/workerd image).
 	files["Dockerfile"] = []byte(renderWorkerdDockerfile(in, mode, port, clusterPort))
@@ -340,7 +384,7 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 	}, nil
 }
 
-// bindsMigrateToken reports whether the composed wrangler.jsonc binds the D1
+// bindsMigrateToken reports whether the composed configuration binds the D1
 // admin hook's token as a secret of its own: when the bundle has a D1
 // database to migrate, and no config of its servers holds the name.
 func (in WorkerdInput) bindsMigrateToken() bool {
@@ -413,6 +457,18 @@ const SERVERS: ReadonlyArray<{ readonly name: string; readonly prefix: string; r
 			tsQuote(s.Deployable), tsQuote(s.RoutePrefix), i)
 	}
 	b.WriteString("];\n\n")
+	routed := "SERVERS"
+	if in.PublicPort {
+		var exposed []string
+		for _, s := range in.Servers {
+			if s.Exposed {
+				exposed = append(exposed, s.Deployable)
+			}
+		}
+		b.WriteString("// The port takes traffic from outside, so a request reaches the exposed servers\n// alone by its path.\n")
+		fmt.Fprintf(&b, "const ROUTED = SERVERS.filter(s => (%s as readonly string[]).includes(s.name));\n\n", workerdModulesTS(exposed))
+		routed = "ROUTED"
+	}
 
 	b.WriteString("const SCHEDULED: ReadonlyArray<{ readonly name: string; readonly cron: string; readonly handler: ScheduledHandler }> = [\n")
 	for i, j := range in.Jobs {
@@ -564,15 +620,15 @@ export default {
 `)
 	}
 
-	b.WriteString(`    if (SERVERS.length === 1) {
-      return SERVERS[0]!.handler.fetch(request, env, ctx);
+	b.WriteString(strings.ReplaceAll(`    if ($routed.length === 1) {
+      return $routed[0]!.handler.fetch(request, env, ctx);
     }
-    for (const s of SERVERS) {
+    for (const s of $routed) {
       if (s.prefix && (url.pathname === s.prefix || url.pathname.startsWith(s.prefix + '/'))) {
         return s.handler.fetch(request, env, ctx);
       }
     }
-    for (const s of SERVERS) {
+    for (const s of $routed) {
       const res = await s.handler.fetch(request, env, ctx);
       if (res.status !== 404) return res;
     }
@@ -587,7 +643,7 @@ export default {
     }
   },
 };
-`)
+`, "$routed", routed))
 	return b.String()
 }
 
@@ -662,7 +718,61 @@ function carryModules(name: string, metafile: Bun.BuildMetafile | undefined, mod
 }
 `
 
-func renderWorkerdBundleTS(in WorkerdInput) string {
+// workerdNodeModulesTS is the plugin a bundle.ts keeps Node's modules external
+// with, the one a Workers server's own bundle.ts has.
+func workerdNodeModulesTS() (string, error) {
+	set, err := templates()
+	if err != nil {
+		return "", fmt.Errorf("servergen: templates: %w", err)
+	}
+	var b strings.Builder
+	if err := set.ExecuteTemplate(&b, "ts-node-modules-plugin", nil); err != nil {
+		return "", fmt.Errorf("servergen: node modules plugin: %w", err)
+	}
+	return b.String() + "\n", nil
+}
+
+// workerdPostgresNetworkTS is the plugin a bundle.ts opens node-postgres's
+// sockets with through the network service of the environment's workerd.capnp.
+const workerdPostgresNetworkTS = `
+/** The namespace of the cloudflare:sockets node-postgres is given. */
+const POSTGRES_NETWORK = 'superschematic-postgres-network';
+
+/** Whether the last build gave node-postgres its sockets. */
+let postgresSockets = false;
+
+/**
+ * Opens node-postgres's sockets through the Worker's binding of the network
+ * workerd.capnp defines for them, which reaches a database on a private
+ * address. A socket or a fetch of anything else in the bundle goes through
+ * the Worker's own network, the public internet alone.
+ */
+const postgresNetwork: BunPlugin = {
+  name: 'postgres-network',
+  setup(build) {
+    postgresSockets = false;
+    build.onResolve({ filter: /^cloudflare:sockets$/ }, args => {
+      if (!/[\\/]pg-cloudflare[\\/]/.test(args.importer)) return undefined;
+      postgresSockets = true;
+      return { path: 'cloudflare:sockets', namespace: POSTGRES_NETWORK };
+    });
+    build.onLoad({ filter: /.*/, namespace: POSTGRES_NETWORK }, () => ({
+      contents: [
+        "import { env } from 'cloudflare:workers';",
+        "export const connect = (address, options) => env.` + workerdconfig.PostgresNetworkBinding + `.connect(address, options);",
+      ].join('\n'),
+      loader: 'js',
+    }));
+  },
+};
+
+/** Throws when the build did not give node-postgres its sockets: workerd would refuse it a database on a private address. */
+function requirePostgresNetwork(name: string): void {
+  if (!postgresSockets) throw new Error('nothing ' + name + ' imports is the cloudflare:sockets of pg-cloudflare, which node-postgres opens its sockets with on workerd');
+}
+`
+
+func renderWorkerdBundleTS(in WorkerdInput) (string, error) {
 	var b strings.Builder
 	b.WriteString("// Code generated by superschematic. DO NOT EDIT.\n")
 	fmt.Fprintf(&b, "// Bundles the composed workerd environment %s of stack %s.\n", in.Environment, in.Stack)
@@ -678,20 +788,18 @@ func renderWorkerdBundleTS(in WorkerdInput) string {
 	}
 	b.WriteString("\nconst checkOnly = process.argv.includes('--check');\n")
 	b.WriteString("const outDir = checkOnly ? mkdtempSync(join(tmpdir(), 'superschematic-workerd-')) : resolve(process.argv[2] ?? join(import.meta.dir, 'dist'));\n")
+	var plugins []string
 	if in.NodeCompat {
-		b.WriteString(`
-const NODE_MODULES = new Set(builtinModules.map(name => name.replace(/^node:/, '')).filter(name => !name.startsWith('_')));
-const nodeModules: BunPlugin = {
-  name: 'node-modules',
-  setup(build) {
-    build.onResolve({ filter: /^(node:)?[a-z_]+(\/[a-z_]+)?$/ }, args => {
-      const name = args.path.replace(/^node:/, '');
-      if (!NODE_MODULES.has(name)) return undefined;
-      return { path: ` + "`node:${name}`" + `, external: true };
-    });
-  },
-};
-`)
+		plugin, err := workerdNodeModulesTS()
+		if err != nil {
+			return "", err
+		}
+		b.WriteString("\n" + plugin)
+		plugins = append(plugins, "nodeModules")
+	}
+	if len(in.PostgresURLs) > 0 {
+		b.WriteString(workerdPostgresNetworkTS)
+		plugins = append(plugins, "postgresNetwork")
 	}
 	b.WriteString(workerdCarryModulesTS)
 	b.WriteString(`
@@ -709,15 +817,19 @@ try {
     external: ['cloudflare:*', 'node:*', '*.wasm'],
     metafile: true,
 `)
-	if in.NodeCompat {
-		b.WriteString("    plugins: [nodeModules],\n")
+	if len(plugins) > 0 {
+		fmt.Fprintf(&b, "    plugins: [%s],\n", strings.Join(plugins, ", "))
 	}
 	b.WriteString(`  });
   if (!result.success) {
     for (const log of result.logs) console.error(log);
     process.exit(1);
   }
-  carryModules('the bundle', result.metafile, ` + workerdModulesTS(in.modules()) + `, outDir);
+`)
+	if len(in.PostgresURLs) > 0 {
+		b.WriteString("  requirePostgresNetwork('the bundle');\n")
+	}
+	b.WriteString(`  carryModules('the bundle', result.metafile, ` + workerdModulesTS(in.modules()) + `, outDir);
   if (!existsSync(join(outDir, 'main.js'))) {
     throw new Error('bundle produced no main.js in ' + outDir);
   }
@@ -729,7 +841,7 @@ try {
   if (checkOnly) rmSync(outDir, { recursive: true, force: true });
 }
 `)
-	return b.String()
+	return b.String(), nil
 }
 
 func renderWorkerdDockerfile(in WorkerdInput, mode string, port, clusterPort int) string {
@@ -738,20 +850,45 @@ func renderWorkerdDockerfile(in WorkerdInput, mode string, port, clusterPort int
 	fmt.Fprintf(&b, "# Self-hosted workerd runtime image for stack %s environment %s (%s mode, #1086).\n", in.Stack, in.Environment, mode)
 	b.WriteString("# Multi-arch (linux/amd64, linux/arm64) with zero Rust or Bun toolchain in the final image.\n")
 	fmt.Fprintf(&b, "FROM %s\n\n", WorkerdImage)
+	// The whole command: a container's arguments are options after it, as a
+	// cluster's --cluster-addr is (extensions/workerd's Deployment).
+	config, dataDir := "wrangler.jsonc", workerdconfig.ImageDataDir
+	command := []string{"workerd", "serve", "--experimental", "/app/wrangler.jsonc", "--data-dir", dataDir, "--socket-addr", fmt.Sprintf("http=*:%d", port)}
+	if len(in.PostgresURLs) > 0 {
+		config, dataDir = "workerd.capnp", workerdconfig.ImageIsolateDataDir
+		command = []string{"workerd", "serve", "--experimental", "/app/workerd.capnp"}
+	}
 	b.WriteString("WORKDIR /app\n")
-	b.WriteString("COPY wrangler.jsonc /app/wrangler.jsonc\n")
+	fmt.Fprintf(&b, "COPY %s /app/%s\n", config, config)
 	b.WriteString("COPY dist/ /app/dist/\n")
 	if in.Site != nil {
 		b.WriteString("COPY assets/ /app/assets/\n")
 	}
-	b.WriteString("\nVOLUME [\"/data\"]\n")
+	if len(in.PostgresURLs) > 0 {
+		b.WriteString(workerdDataDirs(append([]string{""}, workerdconfig.ComposedDataDirs()...)))
+	}
+	fmt.Fprintf(&b, "\nVOLUME [%q]\n", dataDir)
 	fmt.Fprintf(&b, "EXPOSE %d\n", port)
 	if mode == "cluster" {
 		fmt.Fprintf(&b, "EXPOSE %d\n", clusterPort)
 	}
-	b.WriteString("\nENTRYPOINT [\"workerd\", \"serve\", \"--experimental\", \"/app/wrangler.jsonc\", \"--data-dir\", \"/data\", \"--socket-addr\", \"http=*:")
-	b.WriteString(strconv.Itoa(port))
-	b.WriteString("\"]\n")
+	quoted := make([]string, len(command))
+	for i, arg := range command {
+		quoted[i] = strconv.Quote(arg)
+	}
+	fmt.Fprintf(&b, "\nENTRYPOINT [%s]\n", strings.Join(quoted, ", "))
+	return b.String()
+}
+
+// workerdDataDirs are the lines that make the directories of an image's disk
+// services, which a workerd.capnp names under data/.
+func workerdDataDirs(dirs []string) string {
+	var b strings.Builder
+	b.WriteString("\n# workerd makes no directory of its disk services. Each is a copy of the base\n")
+	b.WriteString("# image's own data directory, which is empty and its user's.\n")
+	for _, dir := range dirs {
+		fmt.Fprintf(&b, "COPY --from=%s --chown=%d:%d %s/ %s/\n", WorkerdImage, workerdconfig.ImageUser, workerdconfig.ImageUser, workerdconfig.ImageDataDir, path.Join(workerdconfig.ImageIsolateDataDir, dir))
+	}
 	return b.String()
 }
 

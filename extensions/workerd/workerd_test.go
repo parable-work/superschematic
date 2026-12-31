@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -173,6 +175,32 @@ func TestResolveFullTypeScriptStackSingleMode(t *testing.T) {
 	if !strings.Contains(string(pricingJSON), "ledger-db.postgres.ledger-db") {
 		t.Errorf("pricing-api should bind direct Postgres URL output, got: %s", string(pricingJSON))
 	}
+
+	// The connection string is a secret's value: pricing-api's Worker binds
+	// that secret, and it alone reads it.
+	const urlSecret = "Database.LEDGER_DB_URL"
+	bound := map[string]bool{}
+	for _, r := range env.Resources.Resources {
+		data, err := json.Marshal(r.Properties["bindings"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `{"name":"LEDGER_DB_DATABASE_URL","secret":"`+urlSecret+`","type":"secrets_store_secret"}`) {
+			for _, owner := range r.Owners {
+				bound[owner] = true
+			}
+		} else if strings.Contains(string(data), "LEDGER_DB_DATABASE_URL") {
+			t.Errorf("%s binds the connection string as no secret: %s", r.ID, data)
+		}
+	}
+	if len(bound) != 1 || !bound["pricing-api"] {
+		t.Errorf("the Workers of %v bind %s, want pricing-api's", bound, urlSecret)
+	}
+	for _, secret := range env.Secrets {
+		if reads := slices.Contains(secret.Readers, "pricing-api"); secret.ID == urlSecret && !reads || slices.Contains(secret.Readers, "notes-api") && secret.ID == urlSecret {
+			t.Errorf("the readers of %s are %v", urlSecret, secret.Readers)
+		}
+	}
 }
 
 func TestResolveKubernetesClusterLowering(t *testing.T) {
@@ -211,18 +239,31 @@ func TestResolveKubernetesClusterLowering(t *testing.T) {
 		resByID[r.ID] = r
 	}
 
-	// Check downward-API POD_IP and cluster args on notes-api Deployment.
-	dep := resByID["notes-api.deployment"]
-	if dep == nil || dep.Type != kubernetes.TypeDeployment {
-		t.Fatalf("missing notes-api.deployment (got %+v)", dep)
+	// One image runs the whole bundle, so the environment has one
+	// Deployment, which every deployable of the bundle owns.
+	const name = "acme-stack-prod-workerd"
+	bundled := []string{"notes-api", "notes-api-notify", "notes-api-prune", "notes-web", "pricing-api"}
+	for _, r := range env.Resources.Resources {
+		if r.Type == kubernetes.TypeDeployment && r.ID != name+".deployment" {
+			t.Errorf("the environment has a second Deployment, %s", r.ID)
+		}
+		if r.Type == kubernetes.TypeVolumeClaim {
+			t.Errorf("a cluster keeps its state in its bucket, and has the volume %s", r.ID)
+		}
+		if strings.HasPrefix(r.Type, "kubernetes:") && !slices.Equal(r.Owners, bundled) {
+			t.Errorf("%s is of %v, want %v", r.ID, r.Owners, bundled)
+		}
+	}
+	dep := resByID[name+".deployment"]
+	if dep == nil || dep.Type != kubernetes.TypeDeployment || dep.Phase != ir.PhaseRollout {
+		t.Fatalf("missing %s.deployment, of the rollout (got %+v)", name, dep)
 	}
 	depJSON, _ := json.Marshal(dep.Properties)
 	depStr := string(depJSON)
 	for _, want := range []string{
 		`"fieldPath":"status.podIP"`,
-		`"--cluster-addr"`,
-		`"$(POD_IP):7000"`,
-		`"--cluster-advertise"`,
+		// Options after the image's own command, which starts workerd.
+		`"args":["--cluster-addr","$(POD_IP):7000","--cluster-advertise","$(POD_IP):7000"]`,
 		`"WORKERD_CLUSTER_BUCKET"`,
 		`"s3://acme-workerd-state/prod"`,
 		`"WORKERD_CLUSTER_KEY"`,
@@ -232,45 +273,197 @@ func TestResolveKubernetesClusterLowering(t *testing.T) {
 		`"replicas":3`,
 	} {
 		if !strings.Contains(depStr, want) {
-			t.Errorf("notes-api.deployment missing %s:\n%s", want, depStr)
+			t.Errorf("%s.deployment missing %s:\n%s", name, want, depStr)
 		}
 	}
 
-	// The server that binds the D1 database may be given its admin hook's
-	// token, from a Secret the pod starts without, and pricing-api, on
-	// Postgres, is not. The environment's secrets, which a deploy checks,
+	// The pod may be given the D1 admin hook's token, from a Secret it
+	// starts without. The environment's secrets, which a deploy checks,
 	// leave it out.
 	if want := `{"name":"WORKERD_SECRET_WORKERD_MIGRATE_TOKEN","valueFrom":{"secretKeyRef":{"key":"value","name":"acme-stack-workerd-migrate-token","optional":true}}}`; !strings.Contains(depStr, want) {
-		t.Errorf("notes-api.deployment missing %s:\n%s", want, depStr)
-	}
-	if pricing, _ := json.Marshal(resByID["pricing-api.deployment"].Properties); strings.Contains(string(pricing), "MIGRATE_TOKEN") {
-		t.Errorf("pricing-api.deployment, which binds no D1 database, takes the migrate token:\n%s", pricing)
+		t.Errorf("%s.deployment missing %s:\n%s", name, want, depStr)
 	}
 	for _, secret := range env.Secrets {
 		if strings.Contains(secret.ID, "MIGRATE_TOKEN") {
 			t.Errorf("the environment's secrets hold %s", secret.ID)
 		}
+		// Only the deployable that reads a secret is its reader, though the
+		// pod they share takes it.
+		if secret.ID == "NotesConfig.API_KEY" && slices.Contains(secret.Readers, "pricing-api") {
+			t.Errorf("pricing-api is a reader of %s", secret.ID)
+		}
 	}
 
-	// Exposed server gets LoadBalancer; internal pricing-api gets ClusterIP.
-	notesSvc := resByID["notes-api.service"]
-	if notesSvc == nil || notesSvc.Properties["spec"].(map[string]any)["type"] != "LoadBalancer" {
-		t.Errorf("expected exposed notes-api.service to be LoadBalancer, got %+v", notesSvc)
+	// notes-api is exposed, so the environment's Service, at the address
+	// the servers are given, is a LoadBalancer.
+	svc := resByID[name+".service"]
+	if svc == nil || svc.Properties["spec"].(map[string]any)["type"] != "LoadBalancer" {
+		t.Errorf("expected %s.service to be a LoadBalancer, got %+v", name, svc)
 	}
-	pricingSvc := resByID["pricing-api.service"]
-	if pricingSvc == nil || pricingSvc.Properties["spec"].(map[string]any)["type"] != "ClusterIP" {
-		t.Errorf("expected unexposed pricing-api.service to be ClusterIP, got %+v", pricingSvc)
+	if got, want := env.Deployable("pricing-api").Address, "http://"+name+".acme-prod.svc.cluster.local"; got != want {
+		t.Errorf("pricing-api's address = %v, want %s", got, want)
 	}
 
 	// Headless cluster Service + strict pod-to-pod cluster NetworkPolicy.
-	clusterSvc := resByID["acme-stack-prod-workerd.cluster-service"]
+	clusterSvc := resByID[name+".cluster-service"]
 	if clusterSvc == nil || clusterSvc.Properties["spec"].(map[string]any)["clusterIP"] != "None" {
 		t.Errorf("expected headless cluster service, got %+v", clusterSvc)
 	}
-	clusterNP := resByID["acme-stack-prod-workerd.cluster-netpol"]
+	clusterNP := resByID[name+".cluster-netpol"]
 	if clusterNP == nil || clusterNP.Type != kubernetes.TypeNetworkPolicy {
 		t.Errorf("expected strict cluster NetworkPolicy, got %+v", clusterNP)
 	}
+}
+
+// TestResolveKubernetesSingleLowering: a single-mode environment on
+// Kubernetes is one pod, which starts by its image's own command and keeps
+// its data on a volume, mounted where the image of its isolateMode keeps it;
+// one that keeps no state has no volume, and may have replicas.
+func TestResolveKubernetesSingleLowering(t *testing.T) {
+	reg := newRegistry(t)
+	resolve := func(t *testing.T, services []stack.Service, st *ir.Stack) (*ir.ResolvedEnvironment, error) {
+		t.Helper()
+		return stack.Resolve(reg, stack.Input{Stack: st, Services: services, Environment: "Prod"})
+	}
+	environment := func(isolateMode string, k8s map[string]any) *ir.Environment {
+		values := map[string]any{"namespace": "acme-prod", "imageRepository": "ghcr.io/acme"}
+		maps.Copy(values, k8s)
+		return &ir.Environment{Name: "Prod", Target: workerd.Target, Values: map[string]any{"isolateMode": isolateMode, "kubernetes": values}}
+	}
+	property := func(t *testing.T, env *ir.ResolvedEnvironment, typ string) string {
+		t.Helper()
+		for _, r := range env.Resources.Resources {
+			if r.Type == typ {
+				data, err := json.Marshal(r.Properties["spec"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+		}
+		return ""
+	}
+
+	// The same stack with no Postgres database, nor the API that has it.
+	withoutPostgres := func() ([]stack.Service, func(*ir.Environment) *ir.Stack) {
+		gone := []string{"ledger-db", "pricing-api"}
+		services := slices.DeleteFunc(fullTSServices(), func(s stack.Service) bool { return slices.Contains(gone, s.Name) })
+		for i := range services {
+			services[i].Calls = slices.DeleteFunc(services[i].Calls, func(ref ir.ServiceRef) bool { return slices.Contains(gone, ref.Name) })
+		}
+		return services, func(env *ir.Environment) *ir.Stack {
+			st := fullStack(env)
+			st.Deploy = slices.DeleteFunc(st.Deploy, func(ref ir.ServiceRef) bool { return slices.Contains(gone, ref.Name) })
+			return st
+		}
+	}
+	const isolateMounts = `[{"mountPath":"/app/data/d1","name":"data","subPath":"d1"},{"mountPath":"/app/data/do","name":"data","subPath":"do"},{"mountPath":"/app/data/r2","name":"data","subPath":"r2"}]`
+	for _, tc := range []struct {
+		name, isolateMode string
+		postgres          bool
+		mounts            string
+	}{
+		{"composed", workerd.IsolateModeComposed, false, `[{"mountPath":"/data","name":"data"}]`},
+		// The volume's own layout is the same: a database added later finds
+		// what the environment kept without one.
+		{"composed with Postgres", workerd.IsolateModeComposed, true, `[{"mountPath":"/app/data","name":"data"},{"mountPath":"/app/data/cache","name":"data","subPath":"cache"},{"mountPath":"/app/data/cron","name":"data","subPath":"cron"},{"mountPath":"/app/data/d1","name":"data","subPath":"d1"},{"mountPath":"/app/data/do","name":"data","subPath":"do"},{"mountPath":"/app/data/workflows","name":"data","subPath":"workflows"}]`},
+		{"multi-isolate", workerd.IsolateModeMulti, false, isolateMounts},
+		{"multi-isolate with Postgres", workerd.IsolateModeMulti, true, isolateMounts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services, stackOf := fullTSServices(), fullStack
+			if !tc.postgres {
+				services, stackOf = withoutPostgres()
+			}
+			env, err := resolve(t, services, stackOf(environment(tc.isolateMode, map[string]any{"storage": "20Gi", "storageClass": "fast"})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := property(t, env, kubernetes.TypeVolumeClaim), `{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"20Gi"}},"storageClassName":"fast"}`; got != want {
+				t.Errorf("the volume claim = %s, want %s", got, want)
+			}
+			deployment := property(t, env, kubernetes.TypeDeployment)
+			for _, want := range []string{
+				`"replicas":1`,
+				`"strategy":{"type":"Recreate"}`,
+				`"securityContext":{"fsGroup":65532}`,
+				`"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"acme-stack-prod-workerd-data"}}]`,
+				`"volumeMounts":` + tc.mounts,
+			} {
+				if !strings.Contains(deployment, want) {
+					t.Errorf("the Deployment has no %s:\n%s", want, deployment)
+				}
+			}
+			// The pod takes the connection string from the Secret that holds
+			// it, which it does not start without.
+			const url = `{"name":"WORKERD_SECRET_DATABASE_LEDGER_DB_URL","valueFrom":{"secretKeyRef":{"key":"value","name":"acme-stack-database-ledger-db-url"}}}`
+			if got := strings.Contains(deployment, url); got != tc.postgres {
+				t.Errorf("the Deployment has the connection string's Secret: %t, want %t:\n%s", got, tc.postgres, deployment)
+			}
+			for _, refuse := range []string{`"args"`, `"command"`, "CLUSTER"} {
+				if strings.Contains(deployment, refuse) {
+					t.Errorf("the Deployment has %s:\n%s", refuse, deployment)
+				}
+			}
+		})
+	}
+
+	// A browser is outside the cluster: it is given the environment's domain,
+	// and the environment's own servers the Service's name.
+	t.Run("a domain is the public address", func(t *testing.T) {
+		for domain, public := range map[string]string{
+			"acme.example": "https://acme.example",
+			"":             "http://acme-stack-prod-workerd.acme-prod.svc.cluster.local",
+		} {
+			prod := environment(workerd.IsolateModeComposed, nil)
+			prod.Domain = domain
+			env, err := resolve(t, fullTSServices(), fullStack(prod))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[ir.DeployableKind]bool{}
+			for _, d := range env.Deployables {
+				if d.Kind != ir.DeployableServer && d.Kind != ir.DeployableSite || d.Kind == ir.DeployableServer && !d.Exposed {
+					continue
+				}
+				seen[d.Kind] = true
+				if want := "http://acme-stack-prod-workerd.acme-prod.svc.cluster.local"; d.Address != want {
+					t.Errorf("domain %q: %s's address = %v, want %s", domain, d.Name, d.Address, want)
+				}
+				if d.PublicAddress != public {
+					t.Errorf("domain %q: %s's public address = %v, want %s", domain, d.Name, d.PublicAddress, public)
+				}
+			}
+			if !seen[ir.DeployableServer] || !seen[ir.DeployableSite] {
+				t.Fatalf("the stack has no exposed server or no site: %v", seen)
+			}
+		}
+	})
+
+	t.Run("replicas do not share a disk", func(t *testing.T) {
+		_, err := resolve(t, fullTSServices(), fullStack(environment(workerd.IsolateModeComposed, map[string]any{"replicas": float64(2)})))
+		if err == nil || !strings.Contains(err.Error(), workerd.PolicySingleReplica) {
+			t.Fatalf("expected a %s refusal, got %v", workerd.PolicySingleReplica, err)
+		}
+	})
+
+	t.Run("without state", func(t *testing.T) {
+		api := ir.ServiceRef{Name: "quotes-api", Kind: ir.SchemaKindAPI}
+		services := []stack.Service{{Name: api.Name, Kind: api.Kind, Language: registry.APILanguageTypeScript}}
+		env, err := resolve(t, services, &ir.Stack{Name: "acme-stack", Deploy: []ir.ServiceRef{api}, Environments: []*ir.Environment{environment(workerd.IsolateModeComposed, map[string]any{"replicas": float64(2)})}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claim := property(t, env, kubernetes.TypeVolumeClaim); claim != "" {
+			t.Errorf("an environment that keeps nothing has the volume claim %s", claim)
+		}
+		if deployment := property(t, env, kubernetes.TypeDeployment); !strings.Contains(deployment, `"replicas":2`) || strings.Contains(deployment, "volume") || strings.Contains(deployment, "Recreate") {
+			t.Errorf("the Deployment = %s", deployment)
+		}
+		if service := property(t, env, kubernetes.TypeService); !strings.Contains(service, `"ClusterIP"`) {
+			t.Errorf("no server is exposed, and the Service = %s", service)
+		}
+	})
 }
 
 func TestPoliciesAndRefusals(t *testing.T) {
