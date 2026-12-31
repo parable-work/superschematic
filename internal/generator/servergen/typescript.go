@@ -1242,6 +1242,7 @@ var tsReserved = []string{
 	"d1Database", "SqlDatabase", "unavailable",
 	// fetch.ts's, the Workers entrypoint's (D64).
 	"env", "build", "perIsolate", "requestIP", "stackEnvOf", "stackEnvWithSecrets", "binding", "serviceFetch",
+	"workerdServiceCredential", "workerdServiceKeys",
 	"openR2Bucket", "openDurableObjectMemoryStore", "openWorkersMemoryStore", "bindingName", "values", "bindings", "Handle",
 	// scheduled.ts's, a job's on Cron Triggers (D64).
 	"ScheduledController", "TIMEOUT_MS", "TRIES", "tryOnce", "untilAborted", "controller", "attempt", "last",
@@ -2030,11 +2031,16 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 	if a.WrapAuthenticate != "" {
 		out = append(out, "wrapAuthenticate: "+a.WrapAuthenticate)
 	}
-	switch {
-	case a.Callers != "" && a.Loopback != "":
-		out = append(out, "authenticateService: serviceAuthenticator("+a.Loopback+".accept("+a.Config+"."+a.Callers+"))")
-	case a.Callers != "":
-		out = append(out, "authenticateService: serviceAuthenticator("+a.Config+"."+a.Callers+")")
+	if a.Callers != "" {
+		accepted := a.Config + "." + a.Callers
+		if a.Loopback != "" {
+			accepted = a.Loopback + ".accept(" + accepted + ")"
+		}
+		if workers {
+			// A caller in the same workerd bundle has its key there.
+			accepted += ", workerdServiceKeys(env)"
+		}
+		out = append(out, "authenticateService: serviceAuthenticator("+accepted+")")
 	}
 	if a.ManualRoutes != "" {
 		out = append(out, "manualRoutes: "+a.ManualRoutes)
@@ -2589,9 +2595,10 @@ func (s *TypeScriptServer) CallsInProcess() bool {
 // always (a job's and a worker's entry takes the builder alone, to keep a
 // formula evaluator, #1314); the readers of the string bindings, and of the
 // secret ones when a config has a Secret<T> field, when it reads a config;
-// and the binding lookup, with the transport through a service binding,
-// when the server calls an API another server serves, lists a bucket or
-// reaches a D1 database.
+// the binding lookup, with the transport through a service binding and the
+// credential of a workerd bundle, when the server calls an API another
+// server serves, lists a bucket or reaches a D1 database; and the reader of
+// that bundle's keys when an API verifies its callers.
 func (s *TypeScriptServer) WorkersImports() []string {
 	var out []string
 	if s.BindsServices() || len(s.Buckets) > 0 || len(s.Databases) > 0 || len(s.MemoryStores) > 0 {
@@ -2626,6 +2633,12 @@ func (s *TypeScriptServer) WorkersImports() []string {
 		// drain.ts starts its other instances' claim loops (#670) and its
 		// self-wakes through its own wake relay.
 		out = append(out, "fanOutFiring", "scheduleSelfWake")
+	}
+	if s.BindsServices() {
+		out = append(out, "workerdServiceCredential")
+	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.Callers != "" }) {
+		out = append(out, "workerdServiceKeys")
 	}
 	return out
 }

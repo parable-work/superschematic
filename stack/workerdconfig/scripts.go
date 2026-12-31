@@ -21,4 +21,9 @@ var (
 	// wakes another drainer's QueueWake Workflow.
 	//go:embed wake-relay.js
 	WakeRelayScript string
+
+	// ServiceKeysScript is the module that makes and holds the service
+	// keys of a self-hosted bundle, and signs with them.
+	//go:embed service-keys.js
+	ServiceKeysScript string
 )

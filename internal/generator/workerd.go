@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // planWorkerd plans a composed self-hosted `workerd` bundle under
@@ -41,8 +42,35 @@ func (r run) planWorkerd(stackName string, envs []*ir.ResolvedEnvironment, tsPla
 			return nil, err
 		}
 		bundles = append(bundles, bundle)
+		if err := r.noteWorkerdRefusals(env); err != nil {
+			return nil, err
+		}
 	}
 	return bundles, nil
+}
+
+// noteWorkerdRefusals says which callers the servers of env's bundle refuse:
+// each deployable outside the bundle whose service tokens nothing in it can
+// verify.
+func (r run) noteWorkerdRefusals(env *ir.ResolvedEnvironment) error {
+	for _, d := range env.Deployables {
+		if servergen.OffWorkerd(env, d) {
+			continue
+		}
+		for _, b := range d.Bindings {
+			if b.CallersOf == "" {
+				continue
+			}
+			callers, err := workerdCallersOf(env, d, b)
+			if err != nil {
+				return err
+			}
+			for _, name := range callers.refused {
+				r.Logf("  - environment %s: %s, in the workerd bundle, refuses the service credential of %s, which runs outside it: the bundle holds the keys of its own callers alone\n", env.Environment, d.Name, name)
+			}
+		}
+	}
+	return nil
 }
 
 func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByName map[string]*servergen.TypeScriptServer) (servergen.WorkerdInput, error) {
@@ -147,6 +175,15 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 						})
 					}
 				case ir.BindingDerived:
+					if b.CallersOf != "" {
+						callers, err := workerdCallersOf(env, d, b)
+						if err != nil {
+							return in, err
+						}
+						maps.Copy(srvIn.Vars, callers.vars)
+						srvIn.VerifiesCalls = srvIn.VerifiesCalls || callers.inBundle
+						continue
+					}
 					e := edgesByID[b.Edge]
 					if e == nil {
 						continue
@@ -187,12 +224,14 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 						srvIn.Vars[b.Field+"_DURABLE_OBJECT_CLASS_NAME"] = "MemoryStoreObject"
 						srvIn.Vars[b.Field+"_DURABLE_OBJECT_SCRIPT_NAME"] = "workerd-composed"
 					case ir.EdgeHTTP:
-						// Only a server of the bundle has an isolate to bind.
-						if target := env.Deployable(e.To); target != nil && target.Kind == ir.DeployableServer && target.Language == APILanguageTypeScript && !servergen.OffWorkerd(env, target) {
-							srvIn.Calls = append(srvIn.Calls, servergen.WorkerdServiceCall{
-								Binding:          "SVC_" + ir.EnvName(e.To),
-								TargetDeployable: e.To,
-							})
+						call, vars, err := workerdCall(env, d, b, e)
+						if err != nil {
+							return in, err
+						}
+						maps.Copy(srvIn.Vars, vars)
+						if call != nil {
+							srvIn.Calls = append(srvIn.Calls, *call)
+							srvIn.SignsCalls = srvIn.SignsCalls || workerdVerifies(env.Deployable(e.To), e.Service.Name)
 						}
 					}
 				}
@@ -285,6 +324,15 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 					})
 				}
 			case ir.BindingDerived:
+				if b.CallersOf != "" {
+					callers, err := workerdCallersOf(env, d, b)
+					if err != nil {
+						return in, err
+					}
+					maps.Copy(in.Vars, callers.vars)
+					in.ServiceKeys = in.ServiceKeys || callers.inBundle
+					continue
+				}
 				e := edgesByID[b.Edge]
 				if e == nil {
 					continue
@@ -338,6 +386,17 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 						in.Vars[b.Field+"_DURABLE_OBJECT_CLASS_NAME"] = "MemoryStoreObject"
 						in.Vars[b.Field+"_DURABLE_OBJECT_SCRIPT_NAME"] = "workerd-composed"
 					}
+				case ir.EdgeHTTP:
+					// The callers of one API have the same values, so one
+					// set of variables holds them all.
+					call, vars, err := workerdCall(env, d, b, e)
+					if err != nil {
+						return in, err
+					}
+					maps.Copy(in.Vars, vars)
+					if call != nil && !slices.Contains(in.Calls, *call) {
+						in.Calls = append(in.Calls, *call)
+					}
 				}
 			}
 		}
@@ -346,6 +405,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	slices.SortFunc(in.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+	slices.SortFunc(in.Calls, func(a, b servergen.WorkerdServiceCall) int { return strings.Compare(a.Binding, b.Binding) })
 	slices.SortFunc(in.PostgresURLs, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
 	// extensions/workerd gives the environment's pods one Service, public
 	// when a server is exposed or it has a site.
@@ -355,6 +415,102 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	// Keep Vars deterministic (PlanWorkerd sorts on marshal).
 	_ = maps.Keys(in.Vars)
 	return in, nil
+}
+
+// workerdCall is the service binding of deployable d's http edge e to another
+// server of the bundle, and the variables of the edge's binding b, which its
+// client reads. An API that d serves itself has the variables alone: its
+// client hands each call to the server's own app. A server elsewhere has
+// neither, since the bundle holds no isolate of it.
+func workerdCall(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable, b *ir.Binding, e *ir.Edge) (*servergen.WorkerdServiceCall, map[string]string, error) {
+	target := env.Deployable(e.To)
+	if target == nil || target.Kind != ir.DeployableServer || target.Language != APILanguageTypeScript || servergen.OffWorkerd(env, target) {
+		return nil, nil, nil
+	}
+	vars, _, err := workerdLiterals(b.Field, b.Value)
+	if err != nil {
+		return nil, nil, fmt.Errorf("environment %s: %s: binding %s: %w", env.Environment, d.Name, b.Field, err)
+	}
+	if e.To == d.Name {
+		return nil, vars, nil
+	}
+	return &servergen.WorkerdServiceCall{Binding: b.Field, TargetDeployable: e.To}, vars, nil
+}
+
+// workerdLiterals are the variables of a derived binding's value, and whether
+// it holds each: one that references what a deploy creates has no value the
+// bundle's configuration could.
+func workerdLiterals(field string, value any) (vars map[string]string, whole bool, err error) {
+	derived, err := ir.DerivedVariables(field, value)
+	if err != nil {
+		return nil, false, err
+	}
+	vars, whole = map[string]string{}, true
+	for _, v := range derived {
+		if s, ok := v.Value.(string); ok {
+			vars[v.Name] = s
+		} else {
+			whole = false
+		}
+	}
+	return vars, whole, nil
+}
+
+// workerdCallers is what the bundle has of an API's callers field.
+type workerdCallers struct {
+	// vars are the field's variables, over the issuers whose keys the
+	// bundle can read. There is always a count of them, which the server's
+	// config does not load without.
+	vars map[string]string
+
+	// inBundle reports that one of the issuers is a deployable of the
+	// bundle, which signs with the bundle's service keys.
+	inBundle bool
+
+	// refused are the deployables whose key only a deploy creates: a caller
+	// on a managed host, or on a guest provider. The bundle has no key of
+	// theirs, so a server refuses the tokens they send.
+	refused []string
+}
+
+// workerdCallersOf reads the callers field b of server d.
+func workerdCallersOf(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable, b *ir.Binding) (workerdCallers, error) {
+	fail := func(err error) (workerdCallers, error) {
+		return workerdCallers{}, fmt.Errorf("environment %s: %s: binding %s: %w", env.Environment, d.Name, b.Field, err)
+	}
+	var out workerdCallers
+	value, _ := b.Value.(map[string]any)
+	issuers, _ := value["issuers"].([]any)
+	kept := []any{}
+	for _, issuer := range issuers {
+		vars, whole, err := workerdLiterals(b.Field, map[string]any{"issuers": []any{issuer}})
+		if err != nil {
+			return fail(err)
+		}
+		if !whole {
+			callers, _ := issuer.(map[string]any)["callers"].([]any)
+			for _, caller := range callers {
+				if name, ok := caller.(map[string]any)["deployable"].(string); ok {
+					out.refused = append(out.refused, name)
+				}
+			}
+			continue
+		}
+		kept = append(kept, issuer)
+		out.inBundle = out.inBundle || strings.HasPrefix(vars[b.Field+"_ISSUERS_0_JWKS_URL"], workerdconfig.ServiceKeysOrigin+"/")
+	}
+	vars, _, err := workerdLiterals(b.Field, map[string]any{"issuers": kept})
+	if err != nil {
+		return fail(err)
+	}
+	out.vars = vars
+	return out, nil
+}
+
+// workerdVerifies reports whether server d verifies the callers of the API
+// named api.
+func workerdVerifies(d *ir.ResolvedDeployable, api string) bool {
+	return slices.ContainsFunc(d.Bindings, func(b *ir.Binding) bool { return b.CallersOf == api })
 }
 
 // workerdPostgresURLs are the variables of a deployable's binding to a

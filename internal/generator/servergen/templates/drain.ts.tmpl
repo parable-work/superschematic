@@ -389,14 +389,15 @@ function bindingName(field: string, name: string | undefined): string {
 /**
  * Builds the client of {{ .Service }}, which the worker reaches through the service
  * binding its endpoint, the field its edge derives, names, with the service
- * credential the edge's connector chose (docs/stack-model.md, section 18.10).
+ * credential the edge's connector chose (docs/stack-model.md, section
+ * 18.10), or the token a self-hosted workerd bundle signs (section 22).
  * The worker serves no request, so it forwards no end user.
  */
 function {{ .Constructor }}(endpoint: Service): {{ .Module }}.{{ .Class }} {
   return new {{ .Module }}.{{ .Class }}({
     baseUrl: endpoint.url,
     fetch: telemetry.traced(serviceFetch(binding(env, bindingName({{ tsQuote .Field }}, endpoint.binding?.name), 'service'))),
-    serviceCredential: serviceCredentialFor(endpoint.credential),
+    serviceCredential: serviceCredentialFor(endpoint.credential) ?? workerdServiceCredential(env, {{ tsQuote $.Name }}, endpoint),
   });
 }
 {{- end }}

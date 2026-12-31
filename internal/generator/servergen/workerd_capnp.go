@@ -58,6 +58,9 @@ func planWorkerdMultiIsolate(in WorkerdInput, port int, compatDate string) (*Wor
 	if hasMemoryStore {
 		files["memorystore-object.js"] = []byte(workerdconfig.MemoryStoreObjectScript)
 	}
+	if in.ServiceKeys {
+		files["service-keys.js"] = []byte(workerdconfig.ServiceKeysScript)
+	}
 
 	// Per-server isolate wrappers (`isolates/<slug>.ts`).
 	for _, srv := range in.Servers {
@@ -176,6 +179,13 @@ func renderWorkerdCapnpConfig(
 	if slices.ContainsFunc(in.Servers, func(srv WorkerdServerInput) bool { return len(srv.PostgresURLs) > 0 }) {
 		b.WriteString(capnpPostgresNetwork)
 	}
+	if in.ServiceKeys {
+		// An isolate of its own holds every caller's private key.
+		b.WriteString("    (name = \"service-keys\", worker = (\n")
+		b.WriteString("      modules = [(name = \"service-keys.js\", esModule = embed \"service-keys.js\")],\n")
+		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpStr(workerdCapnpInternalCompatDate))
+		b.WriteString("    )),\n")
+	}
 
 	flagsList := capnpStrs(compatFlags)
 
@@ -219,6 +229,15 @@ func renderWorkerdCapnpConfig(
 		for _, call := range srv.Calls {
 			fmt.Fprintf(&b, "        (name = %s, service = %s),\n",
 				capnpStr(call.Binding), capnpStr("srv-"+workerdSlug(call.TargetDeployable)))
+		}
+		switch {
+		case srv.SignsCalls:
+			// The props name the one caller the isolate signs as.
+			fmt.Fprintf(&b, "        (name = %s, service = (name = \"service-keys\", %s)),\n",
+				capnpStr(workerdconfig.ServiceKeysBinding), capnpProps("signs", srv.Deployable))
+		case srv.VerifiesCalls:
+			// Without props it reads public keys alone.
+			fmt.Fprintf(&b, "        (name = %s, service = \"service-keys\"),\n", capnpStr(workerdconfig.ServiceKeysBinding))
 		}
 		b.WriteString("      ],\n")
 		b.WriteString("    )),\n")
@@ -584,6 +603,9 @@ func renderWorkerdCapnpDockerfile(in WorkerdInput, port int, hasMemoryStore bool
 	b.WriteString("COPY dist/ /app/dist/\n")
 	if hasMemoryStore {
 		b.WriteString("COPY memorystore-object.js /app/memorystore-object.js\n")
+	}
+	if in.ServiceKeys {
+		b.WriteString("COPY service-keys.js /app/service-keys.js\n")
 	}
 	if in.Site != nil {
 		b.WriteString("COPY assets/ /app/assets/\n")

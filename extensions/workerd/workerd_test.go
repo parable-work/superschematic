@@ -176,6 +176,21 @@ func TestResolveFullTypeScriptStackSingleMode(t *testing.T) {
 		t.Errorf("pricing-api should bind direct Postgres URL output, got: %s", string(pricingJSON))
 	}
 
+	// The process makes the key notes-api signs its calls with, so no node
+	// holds it: pricing-api reads its public half from the bundle, and
+	// notes-api's endpoint names the audience it signs for.
+	for binding, want := range map[string]string{
+		notesStr:            `{"binding":{"name":"PRICING_API_SERVICE","worker":"pricing-api"},"url":"http://127.0.0.1:8080"}`,
+		string(pricingJSON): `"issuer":"notes-api","jwksUrl":"http://service-keys.workerd.internal/keys/notes-api","maxLifetimeSeconds":300`,
+	} {
+		if !strings.Contains(binding, want) {
+			t.Errorf("the bindings of a call in the bundle lack %s: %s", want, binding)
+		}
+	}
+	if resources, _ := json.Marshal(env.Resources); strings.Contains(string(resources), "Ed25519") {
+		t.Errorf("a node holds a service key: %s", resources)
+	}
+
 	// The connection string is a secret's value: pricing-api's Worker binds
 	// that secret, and it alone reads it.
 	const urlSecret = "Database.LEDGER_DB_URL"

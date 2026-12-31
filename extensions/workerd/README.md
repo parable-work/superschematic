@@ -33,6 +33,12 @@ A bundle's process reads each secret from its own variable,
 `WORKERD_SECRET_DATABASE_<SERVICE>_URL` unless the database's setting names
 another secret with `urlSecret`.
 
+A call between two servers of the bundle stays in its process, which makes
+the key each caller signs with in memory (`stack/workerdconfig/service-keys.js`):
+the connector's issuer names a `jwksUrl` that the bundle alone answers, and
+the edge has no node. A caller outside the bundle whose key a deploy
+creates, such as a server on `tailscale.host`, is refused with a 401.
+
 Environment variables the deploy reads:
 
 | Variable | Used for |

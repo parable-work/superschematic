@@ -526,7 +526,8 @@ function {{ .Constructor }}(endpoint: Service): {{ .Module }}.{{ .Class }} {
 /**
  * Builds the client of {{ .Service }}, which the server reaches through the service
  * binding its endpoint, the field its edge derives, names, with the service
- * credential the edge's connector chose (docs/stack-model.md, section 18.10).
+ * credential the edge's connector chose (docs/stack-model.md, section
+ * 18.10), or the token a self-hosted workerd bundle signs (section 22).
  * The end user travels per call: an implementation passes { forward: ctx }
  * with each call it makes for a request.
  */
@@ -534,7 +535,7 @@ function {{ .Constructor }}(endpoint: Service): {{ .Module }}.{{ .Class }} {
   return new {{ .Module }}.{{ .Class }}({
     baseUrl: endpoint.url,
     fetch: telemetry.traced(serviceFetch(binding(env, bindingName({{ tsQuote .Field }}, endpoint.binding?.name), 'service'))),
-    serviceCredential: serviceCredentialFor(endpoint.credential),
+    serviceCredential: serviceCredentialFor(endpoint.credential) ?? workerdServiceCredential(env, {{ tsQuote $.Name }}, endpoint),
   });
 }
 {{- end }}

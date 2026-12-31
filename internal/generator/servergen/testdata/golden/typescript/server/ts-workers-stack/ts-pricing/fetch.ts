@@ -34,7 +34,7 @@ import { env } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import { createLogger, serviceAuthenticator, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
-import { binding, openDurableObjectMemoryStore, perIsolate, requestIP, stackEnvOf } from '@superschematic/http-runtime/workers';
+import { binding, openDurableObjectMemoryStore, perIsolate, requestIP, stackEnvOf, workerdServiceKeys } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import * as tsPricingApi from '@schemas/ts-pricing-api';
 import * as tsPricingImpl from '@schemas/ts-pricing-implementation';
@@ -79,7 +79,7 @@ async function build(): Promise<Handle> {
     logger: logger.child({ api: 'ts-pricing' }),
   };
   const tsPricingImplementations = await construct('ts-pricing', 'implementation', () => tsPricingImpl.create(tsPricingDeps));
-  app.route('/', tsPricingApi.buildRouter(tsPricingImplementations, { authenticateService: serviceAuthenticator(tsPricingConfig.TS_PRICING_CALLERS), logger }));
+  app.route('/', tsPricingApi.buildRouter(tsPricingImplementations, { authenticateService: serviceAuthenticator(tsPricingConfig.TS_PRICING_CALLERS, workerdServiceKeys(env)), logger }));
   app.notFound(notFoundHandler());
   app.onError(errorHandler(undefined, { logger }));
   const dispatch: Handle = (request, ctx) =>

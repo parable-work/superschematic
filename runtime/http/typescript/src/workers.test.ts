@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { createLogger } from './logger';
 import { wakeRunId } from './queue-wake';
-import { loadBucket, loadDatabase, loadService } from './stackconfig';
+import { serviceAuthenticator } from './serviceauth';
+import { loadBucket, loadCallers, loadDatabase, loadService } from './stackconfig';
 import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker';
 import {
   WorkersBindingError,
@@ -16,6 +17,8 @@ import {
   serviceFetch,
   stackEnvOf,
   stackEnvWithSecrets,
+  workerdServiceCredential,
+  workerdServiceKeys,
   type WorkersEnv,
 } from './workers';
 
@@ -71,6 +74,88 @@ describe('binding', () => {
     expect(() => binding(env(), 'SHOP_DB_DATABASE_D1_BINDING', 'd1')).toThrow('is not a D1 database');
     expect(() => binding(env(), 'ORDERS_DB', 'd1')).toThrow('the Worker has no binding ORDERS_DB, which its config names as a D1 database');
     expect(() => binding(env(), 'SHOP_API_SERVICE', 'secret')).toThrow(WorkersBindingError);
+  });
+});
+
+describe('the service keys of a self-hosted workerd bundle', () => {
+  /** What stack/workerdconfig ships, as each bundle runs it. */
+  type Keys = { default: { fetch(request: Request, env: unknown, ctx: { props?: { signs?: string } }): Promise<Response> } };
+  const endpoint = loadService('SHOP_API_SERVICE', stackEnvOf(env()));
+
+  /** The WORKERD_SERVICE_KEYS binding of a server that signs as signs, or that only verifies. */
+  async function keysOf(signs?: string) {
+    const deployed = (await import('../../../../stack/workerdconfig/service-keys.js')) as unknown as Keys;
+    const asked: string[] = [];
+    const fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      asked.push(`${request.method} ${new URL(request.url).pathname}`);
+      return deployed.default.fetch(request, {}, signs === undefined ? {} : { props: { signs } });
+    };
+    return { asked, fetch };
+  }
+
+  /** shop-api's callers field, over one caller in the bundle, as the workerd target binds it. */
+  const callers = loadCallers('SHOP_API_CALLERS', {
+    SHOP_API_CALLERS_ISSUERS: '1',
+    SHOP_API_CALLERS_ISSUERS_0_ISSUER: 'web-api',
+    SHOP_API_CALLERS_ISSUERS_0_AUDIENCE: 'shop-api',
+    SHOP_API_CALLERS_ISSUERS_0_ALGORITHMS: 'EdDSA',
+    SHOP_API_CALLERS_ISSUERS_0_JWKS_URL: 'http://service-keys.workerd.internal/keys/web-api',
+    SHOP_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS: '300',
+    SHOP_API_CALLERS_ISSUERS_0_CALLERS: '1',
+    SHOP_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT: 'web-api',
+    SHOP_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE: 'web-api',
+    SHOP_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES: 'web-api',
+  });
+  const requestWith = (token: string) => ({ headers: new Headers({ 'service-authorization': `Bearer ${token}` }) }) as never;
+
+  test('sign a call the callee verifies, and are asked once for each', async () => {
+    const signer = await keysOf('web-api');
+    const reader = await keysOf();
+    const credential = workerdServiceCredential(env({ WORKERD_SERVICE_KEYS: signer }), 'web-api', endpoint)!;
+    const verify = serviceAuthenticator(callers, workerdServiceKeys(env({ WORKERD_SERVICE_KEYS: reader })));
+
+    expect(credential.headers).toEqual(['Service-Authorization']);
+    const token = await credential.token(false);
+    expect(await credential.token(false)).toBe(token);
+    for (let i = 0; i < 2; i++) expect(await verify(requestWith(token))).toEqual({ deployable: 'web-api', serves: ['web-api'], subject: 'web-api' });
+    expect(signer.asked).toEqual(['POST /token']);
+    expect(reader.asked).toEqual(['GET /keys/web-api']);
+
+    // A 401 asks for another, which the same key signs.
+    const fresh = await credential.token(true);
+    expect(fresh).not.toBe(token);
+    expect((await verify(requestWith(fresh)))?.deployable).toBe('web-api');
+  });
+
+  test('sign as no one but the server the binding names', async () => {
+    for (const signs of ['shop-api', undefined]) {
+      const forged = workerdServiceCredential(env({ WORKERD_SERVICE_KEYS: await keysOf(signs) }), 'web-api', endpoint)!;
+      await expect(forged.token(false)).rejects.toThrow("the bundle's service keys answered 403 for a token of web-api");
+    }
+  });
+
+  test('are no credential for another audience, or another caller', async () => {
+    const verify = serviceAuthenticator(callers, workerdServiceKeys(env({ WORKERD_SERVICE_KEYS: await keysOf() })));
+    const signed = async (caller: string, worker: string) =>
+      workerdServiceCredential(env({ WORKERD_SERVICE_KEYS: await keysOf(caller) }), caller, { url: 'http://any', binding: { name: 'ANY', worker } })!.token(false);
+    await expect(verify(requestWith(await signed('web-api', 'orders-api')))).rejects.toMatchObject({ status: 401 });
+    await expect(verify(requestWith(await signed('orders-api', 'shop-api')))).rejects.toMatchObject({ status: 401 });
+  });
+
+  test('change nothing on a Worker that has no binding of them', async () => {
+    expect(workerdServiceCredential(env(), 'web-api', endpoint)).toBeUndefined();
+    // The bundle's URL is never fetched: only its binding answers it.
+    await expect(workerdServiceKeys(env()).fetchKeys!('http://service-keys.workerd.internal/keys/web-api')).rejects.toThrow(
+      'the Worker has no binding WORKERD_SERVICE_KEYS'
+    );
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: request => Response.json({ keys: [], as: request.headers.get('authorization') }) });
+    try {
+      const url = `http://127.0.0.1:${server.port}/keys`;
+      expect(await workerdServiceKeys(env()).fetchKeys!(url, 'a-bearer')).toEqual({ keys: [], as: 'Bearer a-bearer' });
+    } finally {
+      await server.stop(true);
+    }
   });
 });
 

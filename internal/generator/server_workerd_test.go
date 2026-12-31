@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 func TestEnvironmentFactsLocalWorkerdBundles(t *testing.T) {
@@ -230,6 +231,161 @@ func TestWorkerdBundleHoldsWhatRunsInIt(t *testing.T) {
 			env.Deployables = slices.DeleteFunc(env.Deployables, func(d *ir.ResolvedDeployable) bool { return d.Name == "notes-api" })
 			if bundles, err = r.planWorkerd("notes-stack", []*ir.ResolvedEnvironment{env}, nil); err != nil || len(bundles) != 0 {
 				t.Errorf("an environment with nothing on the target: %d bundles, %v, want none", len(bundles), err)
+			}
+		})
+	}
+}
+
+// callsEnvironment is an environment on the workerd target whose notes-api
+// and job notes-prune call tags-api, which verifies who calls it: them, a
+// partner whose keys are on the internet, and door-api, which runs on a
+// managed host and signs with a key a deploy creates. notes-api also calls
+// itself, and plain-api, which verifies no one.
+func callsEnvironment(isolateMode string) *ir.ResolvedEnvironment {
+	server := func(name string, bindings ...*ir.Binding) *ir.ResolvedDeployable {
+		return &ir.ResolvedDeployable{
+			Name: name, Kind: ir.DeployableServer, Language: APILanguageTypeScript, Artifact: ir.ArtifactBundle,
+			Services: []ir.ServiceRef{{Name: name, Kind: ir.SchemaKindAPI}}, Bindings: bindings,
+		}
+	}
+	env := &ir.ResolvedEnvironment{
+		Stack: "notes-stack", Environment: "Calls", Target: "workerd",
+		Values: map[string]any{"isolateMode": isolateMode},
+	}
+	call := func(from, to string) *ir.Binding {
+		field := ir.EnvName(to) + "_SERVICE"
+		e := &ir.Edge{ID: "http:" + from + "->" + to, Kind: ir.EdgeHTTP, From: from, To: to, Service: ir.ServiceRef{Name: to, Kind: ir.SchemaKindAPI}, Field: field}
+		env.Edges = append(env.Edges, e)
+		value := map[string]any{"url": "http://127.0.0.1:8080"}
+		if from != to {
+			value["binding"] = map[string]any{"name": field, "worker": to}
+		}
+		return &ir.Binding{Field: field, Source: ir.BindingDerived, Edge: e.ID, Value: value}
+	}
+	issuer := func(caller, member string, keys any) map[string]any {
+		return map[string]any{
+			"issuer": caller, "audience": "tags-api", "algorithms": []any{"EdDSA"}, member: keys,
+			"callers": []any{map[string]any{"subject": caller, "deployable": caller, "serves": []any{caller}}},
+		}
+	}
+	callers := &ir.Binding{Field: "TAGS_API_CALLERS", Source: ir.BindingDerived, CallersOf: "tags-api", Value: map[string]any{"issuers": []any{
+		issuer("door-api", "keys", []any{map[string]any{"pem": ir.Output{Resource: "door-api.key", Name: "publicKeyPem"}}}),
+		issuer("notes-api", "jwksUrl", workerdconfig.ServiceKeysURL("notes-api")),
+		issuer("notes-prune", "jwksUrl", workerdconfig.ServiceKeysURL("notes-prune")),
+		issuer("partner", "jwksUrl", "https://partner.example/keys"),
+	}}}
+	job := server("notes-prune", call("notes-prune", "tags-api"))
+	job.Kind, job.Job = ir.DeployableJob, &ir.ResolvedJob{Schedule: "0 * * * *"}
+	door := server("door-api")
+	door.Artifact = ir.ArtifactHost
+	env.Deployables = []*ir.ResolvedDeployable{
+		door,
+		server("notes-api", call("notes-api", "notes-api"), call("notes-api", "plain-api"), call("notes-api", "tags-api")),
+		job,
+		server("plain-api"),
+		server("tags-api", callers),
+	}
+	return env
+}
+
+// TestWorkerdBundleBindsItsCalls: a workerd environment's bundle, of either
+// isolateMode, gives a caller the address and the service binding of each
+// server of the bundle it calls, and a callee the issuers whose keys the
+// bundle can read, so neither exits as workerd loads its config. A
+// multi-isolate one lets an isolate sign as its own server alone. The build
+// says which caller has no key in the bundle, and binds nothing of it.
+func TestWorkerdBundleBindsItsCalls(t *testing.T) {
+	type holds struct {
+		files  map[string][]string
+		absent map[string][]string
+	}
+	for isolateMode, want := range map[string]holds{
+		"composed": {
+			files: map[string][]string{
+				"entrypoint.ts": {
+					"  'PLAIN_API_SERVICE': serviceBinding('plain-api'),\n  'TAGS_API_SERVICE': serviceBinding('tags-api'),\n",
+					"  'WORKERD_SERVICE_KEYS': { fetch:",
+				},
+				"wrangler.jsonc": {
+					`"NOTES_API_SERVICE_URL": "http://127.0.0.1:8080"`,
+					`"TAGS_API_SERVICE_BINDING_NAME": "TAGS_API_SERVICE"`,
+					`"TAGS_API_SERVICE_BINDING_WORKER": "tags-api"`,
+					`"TAGS_API_SERVICE_URL": "http://127.0.0.1:8080"`,
+					`"TAGS_API_CALLERS_ISSUERS": "3"`,
+					`"TAGS_API_CALLERS_ISSUERS_0_JWKS_URL": "http://service-keys.workerd.internal/keys/notes-api"`,
+					`"TAGS_API_CALLERS_ISSUERS_1_JWKS_URL": "http://service-keys.workerd.internal/keys/notes-prune"`,
+					`"TAGS_API_CALLERS_ISSUERS_2_JWKS_URL": "https://partner.example/keys"`,
+				},
+				"service-keys.js": {"export async function serviceKeys("},
+			},
+			// A call to itself goes to the server's own app.
+			absent: map[string][]string{"entrypoint.ts": {"'NOTES_API_SERVICE'"}},
+		},
+		"multi-isolate": {
+			files: map[string][]string{
+				"workerd.capnp": {
+					`(name = "NOTES_API_SERVICE_URL", text = "http://127.0.0.1:8080")`,
+					`(name = "TAGS_API_SERVICE_URL", text = "http://127.0.0.1:8080")`,
+					`(name = "TAGS_API_SERVICE_BINDING_NAME", text = "TAGS_API_SERVICE")`,
+					`(name = "PLAIN_API_SERVICE", service = "srv-plain-api")`,
+					`(name = "TAGS_API_SERVICE", service = "srv-tags-api")`,
+					`(name = "service-keys", worker = (`,
+					`(name = "WORKERD_SERVICE_KEYS", service = (name = "service-keys", props = (json = "{\"signs\":\"notes-api\"}")))`,
+					`(name = "WORKERD_SERVICE_KEYS", service = "service-keys")`,
+					`(name = "TAGS_API_CALLERS_ISSUERS", text = "3")`,
+					`(name = "TAGS_API_CALLERS_ISSUERS_0_JWKS_URL", text = "http://service-keys.workerd.internal/keys/notes-api")`,
+				},
+				"service-keys.js": {"export default {"},
+				"Dockerfile":      {"COPY service-keys.js /app/service-keys.js"},
+			},
+			absent: map[string][]string{"workerd.capnp": {`(name = "NOTES_API_SERVICE", service`}},
+		},
+	} {
+		t.Run(isolateMode, func(t *testing.T) {
+			var log strings.Builder
+			r := run{Options: Options{Naming: naming.Default(), OutputRoot: "/dist", Log: &log}}
+			env := callsEnvironment(isolateMode)
+			bundles, err := r.planWorkerd("notes-stack", []*ir.ResolvedEnvironment{env}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for file, texts := range want.files {
+				for _, text := range texts {
+					if !strings.Contains(string(bundles[0].Files[file]), text) {
+						t.Errorf("%s has no %s:\n%s", file, text, bundles[0].Files[file])
+					}
+				}
+			}
+			for file, texts := range want.absent {
+				for _, text := range texts {
+					if strings.Contains(string(bundles[0].Files[file]), text) {
+						t.Errorf("%s has %s:\n%s", file, text, bundles[0].Files[file])
+					}
+				}
+			}
+			for file, data := range bundles[0].Files {
+				if strings.Contains(string(data), "door-api") {
+					t.Errorf("%s holds something of door-api, whose key the bundle does not have:\n%s", file, data)
+				}
+			}
+			if got := log.String(); !strings.Contains(got, "environment Calls: tags-api, in the workerd bundle, refuses the service credential of door-api, which runs outside it") || strings.Count(got, "refuses") != 1 {
+				t.Errorf("the build says %q of the caller it has no key of", got)
+			}
+
+			// With no caller the count alone is bound, which the config of
+			// a server that verifies its callers does not load without.
+			tags := env.Deployable("tags-api")
+			env.Deployables = []*ir.ResolvedDeployable{tags}
+			tags.Bindings[0].Value = map[string]any{"issuers": []any{}}
+			if bundles, err = r.planWorkerd("notes-stack", []*ir.ResolvedEnvironment{env}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, made := bundles[0].Files["service-keys.js"]; made {
+				t.Error("a bundle with no call in it holds service keys")
+			}
+			config := string(bundles[0].Files["wrangler.jsonc"]) + string(bundles[0].Files["workerd.capnp"])
+			if !strings.Contains(config, `"TAGS_API_CALLERS_ISSUERS": "0"`) && !strings.Contains(config, `(name = "TAGS_API_CALLERS_ISSUERS", text = "0")`) {
+				t.Errorf("the configuration binds no count of tags-api's callers:\n%s", config)
 			}
 		})
 	}

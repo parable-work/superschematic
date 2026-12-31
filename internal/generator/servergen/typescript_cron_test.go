@@ -185,7 +185,7 @@ func TestTypeScriptCronEntrypointWiring(t *testing.T) {
 	for _, want := range []string{
 		"import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';",
 		"import { createLogger, serviceCredentialFor, type Service } from '@superschematic/http-runtime';",
-		"import { binding, serviceFetch, stackEnvOf, stackEnvWithSecrets } from '@superschematic/http-runtime/workers';",
+		"import { binding, serviceFetch, stackEnvOf, stackEnvWithSecrets, workerdServiceCredential } from '@superschematic/http-runtime/workers';",
 		"import { openR2Bucket } from '@superschematic/http-runtime/r2';",
 		"const TIMEOUT_MS = 120 * 1000;",
 		"const TRIES: number = 3;",
