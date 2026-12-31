@@ -22,6 +22,10 @@ import (
 type workerdNotes struct {
 	apis               []workerdNotesAPI
 	composed, isolated string
+	// gate has each environment place gate-api on a Tailscale host: a
+	// TypeScript API that verifies who calls it, and so does not start
+	// without its callers' issuers.
+	gate bool
 }
 
 // workerdNotesAPI is a TypeScript API, <name>s-api, which counts the rows of
@@ -91,6 +95,51 @@ operationSets:
 			expose += fill("        - { service: { name: $names-api, kind: API } }\n")
 		}
 	}
+	var mesh, placed string
+	if n.gate {
+		files["gate-api/schema.config.yaml"] = `name: gate-api
+kind: API
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT }
+`
+		files["gate-api/src/api.schema.yaml"] = `name: gate-api
+kind: API
+types:
+  Gate:
+    name: Gate
+    role: APIView
+    fields:
+      - { name: open, typeRef: { name: boolean }, required: true }
+operationSets:
+  - name: Gates
+    serviceCallers: { mode: require }
+    operations:
+      - name: getGate
+        typeRef: { name: Gate }
+        required: true
+        httpMethod: GET
+        restPath: gate
+`
+		deploy += "        - { name: gate-api, kind: API }\n"
+		mesh = `  Mesh:
+    name: Mesh
+    role: EmbeddedStruct
+    network:
+      members:
+        - service: { name: gate-api, kind: API }
+      peers:
+        box: { os: linux, ssh: true }
+`
+		placed = `      networks:
+        - { of: Mesh, provider: tailscale, values: { tailnetId: T123CNTRL } }
+      settings:
+        - of: { service: { name: gate-api, kind: API } }
+          platform: tailscale.host
+          values: { host: box, os: linux, runtime: workerd }
+`
+	}
 	files["notes-stack/src/stack.schema.yaml"] = fmt.Sprintf(`kind: Stack
 types:
   Notes:
@@ -99,19 +148,19 @@ types:
     stack:
       deploy:
 %s      expose:
-%s  Composed:
+%s%s  Composed:
     name: Composed
     role: EmbeddedStruct
     environment:
       target: workerd
       values: { %s }
-  Isolated:
+%s  Isolated:
     name: Isolated
     role: EmbeddedStruct
     environment:
       target: workerd
       values: { isolateMode: multi-isolate, %s }
-`, deploy, expose, n.composed, n.isolated)
+%s`, deploy, expose, mesh, n.composed, placed, n.isolated, placed)
 	return files
 }
 
@@ -188,7 +237,8 @@ func (n workerdNotes) project(t *testing.T) (schemasRoot, workerd string) {
 // workerd the token its admin hook wants in the variable the bundle's
 // configuration reads, so the hook makes the D1 database's tables, which
 // the API then reads. Nobody else has the token, and no generated file
-// holds it.
+// holds it. The server the environment places on a host is not in the
+// bundle, which would not start with it, and stack dev says it runs none.
 func TestStackDevMigratesWorkerdD1(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: stack dev runs Bun and workerd")
@@ -198,6 +248,7 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 		apis:     []workerdNotesAPI{workerdD1API("note", true)},
 		composed: fmt.Sprintf("port: %d", ports["Composed"]),
 		isolated: fmt.Sprintf("port: %d", ports["Isolated"]),
+		gate:     true,
 	}.project(t)
 	const token = "stack-dev-workerd-token"
 	t.Setenv("SUPERSCHEMATIC_WORKERD", workerd)
@@ -208,6 +259,9 @@ func TestStackDevMigratesWorkerdD1(t *testing.T) {
 			log, stop := startStackDevOnWorkerd(t, environment)
 			if !strings.Contains(log.String(), "migrated D1 notes-db") {
 				t.Errorf("stack dev migrated no D1 database:\n%s", log)
+			}
+			if !strings.Contains(log.String(), "not run gate-api (tailscale.host)\n") {
+				t.Errorf("stack dev does not say it leaves gate-api out:\n%s", log)
 			}
 			origin := fmt.Sprintf("http://127.0.0.1:%d", ports[environment])
 			if status, _, body := request(t, http.MethodGet, origin+"/api/notes", "", nil); status != http.StatusOK || !strings.Contains(string(body), `"notes":0`) {

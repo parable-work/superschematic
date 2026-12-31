@@ -26,6 +26,16 @@ func WorkerdDir(outputRoot, stack, environment string) string {
 	return filepath.Join(outputRoot, "workerd", stack, environment)
 }
 
+// OffWorkerd reports whether env, an environment on the workerd target, runs
+// d somewhere else than in its bundle: on a managed host, whose deployer
+// ships d alone, or on a guest provider's platform (D63). The bundle's
+// process has none of d's configuration, so the bundle holds nothing of it.
+func OffWorkerd(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable) bool {
+	return d.HasHost() || slices.ContainsFunc(env.Guests, func(g *ir.GuestProvider) bool {
+		return g != nil && slices.Contains(g.Deployables, d.Name)
+	})
+}
+
 // WorkerdInput describes everything needed to emit a composed self-hosted
 // `workerd` bundle (`entrypoint.ts`, `bundle.ts`, `wrangler.jsonc` or
 // `workerd.capnp`, `Dockerfile`, `package.json`, `tsconfig.json`) for one

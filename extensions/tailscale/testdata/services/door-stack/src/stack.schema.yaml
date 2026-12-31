@@ -1,7 +1,8 @@
 # door-api and lock-api on workerd, each on a host of its own of the Mesh
 # tailnet: Production in an environment of a target of the test's
 # (testcloud, sidecarTargetExtension's), and SelfHosted in one of a target
-# named workerd, which the build writes a composed workerd bundle for.
+# named workerd, for which the build writes no composed workerd bundle, since
+# nothing would run in it.
 kind: Stack
 types:
   Door:

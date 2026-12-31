@@ -16,7 +16,8 @@ import (
 
 // planWorkerd plans a composed self-hosted `workerd` bundle under
 // `<output-root>/workerd/<stack>/<environment>/` for every resolved
-// environment on the `workerd` target (#1086).
+// environment on the `workerd` target (#1086) that runs something in one:
+// an environment whose servers are all on managed hosts, say, has none.
 func (r run) planWorkerd(stackName string, envs []*ir.ResolvedEnvironment, tsPlans []*servergen.TypeScriptServer) ([]*servergen.WorkerdBundle, error) {
 	tsByName := map[string]*servergen.TypeScriptServer{}
 	for _, s := range tsPlans {
@@ -31,6 +32,9 @@ func (r run) planWorkerd(stackName string, envs []*ir.ResolvedEnvironment, tsPla
 		in, err := r.workerdInput(stackName, env, tsByName)
 		if err != nil {
 			return nil, err
+		}
+		if len(in.Servers)+len(in.Jobs)+len(in.Workers) == 0 && in.Site == nil {
+			continue
 		}
 		bundle, err := servergen.PlanWorkerd(in)
 		if err != nil {
@@ -100,6 +104,9 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 	seenSecrets := map[string]bool{}
 
 	for _, d := range env.Deployables {
+		if servergen.OffWorkerd(env, d) {
+			continue
+		}
 		var modules []string
 		if ts := tsByName[d.Name]; ts != nil {
 			modules = ts.BundleModuleFiles()
@@ -180,7 +187,8 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 						srvIn.Vars[b.Field+"_DURABLE_OBJECT_CLASS_NAME"] = "MemoryStoreObject"
 						srvIn.Vars[b.Field+"_DURABLE_OBJECT_SCRIPT_NAME"] = "workerd-composed"
 					case ir.EdgeHTTP:
-						if target := env.Deployable(e.To); target != nil && target.Kind == ir.DeployableServer && target.Language == APILanguageTypeScript {
+						// Only a server of the bundle has an isolate to bind.
+						if target := env.Deployable(e.To); target != nil && target.Kind == ir.DeployableServer && target.Language == APILanguageTypeScript && !servergen.OffWorkerd(env, target) {
 							srvIn.Calls = append(srvIn.Calls, servergen.WorkerdServiceCall{
 								Binding:          "SVC_" + ir.EnvName(e.To),
 								TargetDeployable: e.To,

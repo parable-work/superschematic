@@ -7868,6 +7868,17 @@ Workers bundle carries (section 18.5), and `workerd.capnp` lists each as a
 module of the server's isolate. A `Secret<T>` is a Secrets Store binding
 `workerd` reads from `WORKERD_SECRET_<NAME>`.
 
+The bundle holds what runs in it, and nothing of a deployable the
+environment places on a managed host or on a guest provider (section 6.2):
+no import, no variable, secret or binding, and no service binding to it.
+Whatever runs that deployable ships it, and its values are not the
+bundle's process's, which reads every server's config as it starts and
+would exit without one. An environment that places everything elsewhere
+has no bundle, and `stack dev` refuses to run it, naming where each
+deployable is. A `workerd.server` calls no server on `tailscale.host`:
+resolution refuses the edge, since the one joins no private network and
+the other has no public address.
+
 A composed bundle that reaches Postgres has a `workerd.capnp` in place of
 its `wrangler.jsonc` (`workerd_composed_capnp.go`), with the same bindings
 and each service's data where workerd keeps it for a `wrangler.jsonc`, so an
@@ -7932,7 +7943,8 @@ TypeScript deployables in one local `workerd` process
 `runtime: "workerd"` ships a server's bundle to a BYO host (#1105): the
 one the server's own `bundle.ts` writes, which the build writes for it as
 for a server on Cloudflare Workers (section 18.5), on the workerd target
-too, since a host runs one server and holds no other's values.
+too, since a host runs one server and holds no other's values, and the
+environment's bundle holds none of the host's.
 
 The deploy writes that bundle a `workerd.capnp`
 (`extensions/tailscale/host_workerd_config.go`) and not a

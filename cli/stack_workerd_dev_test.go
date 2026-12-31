@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
@@ -65,6 +67,27 @@ func TestDevEnvironmentSelectsWorkerd(t *testing.T) {
 	}
 	if got.Target != workerdTargetName || got.Environment != "SelfHosted" {
 		t.Fatalf("implicit got %s/%s, want workerd/SelfHosted", got.Target, got.Environment)
+	}
+}
+
+// TestStackDevWorkerdWithoutABundle: stack dev of a workerd environment that
+// places every server elsewhere, which the build writes no bundle for, names
+// where they are instead of asking for another build.
+func TestStackDevWorkerdWithoutABundle(t *testing.T) {
+	dir := t.TempDir()
+	p := &stackProject{schemasRoot: dir, outputRoot: filepath.Join(dir, "dist")}
+	env := &ir.ResolvedEnvironment{
+		Stack: "door-stack", Environment: "Hosts", Target: workerdTargetName,
+		Guests: []*ir.GuestProvider{{Provider: "kubernetes", Deployables: []string{"lock-api"}}},
+		Deployables: []*ir.ResolvedDeployable{
+			{Name: "door-api", Kind: ir.DeployableServer, Platform: "tailscale.host", Artifact: ir.ArtifactHost},
+			{Name: "lock-api", Kind: ir.DeployableServer, Platform: "kubernetes.deployment"},
+		},
+	}
+	err := runStackDevWorkerd(&cobra.Command{}, p, env, &stackDevFlags{})
+	want := "stack dev has nothing to run: environment Hosts runs nothing on the workerd target, so the build writes no bundle for it. Not on the target: door-api (tailscale.host), lock-api (kubernetes.deployment)"
+	if err == nil || err.Error() != want {
+		t.Errorf("stack dev = %v, want %s", err, want)
 	}
 }
 
