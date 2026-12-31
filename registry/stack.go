@@ -396,11 +396,18 @@ type Connected struct {
 	// ir.ServiceAuthIssuer whose one caller is From, with the APIs From
 	// serves (D37). Resolution merges the entries of the edges to an API
 	// into the API's callers field when an operation of the API has a
-	// service clause, and refuses an edge to such an API without one. A
-	// call within one server has none: the server signs it with a
-	// loopback key of its own, which it accepts itself
-	// (docs/stack-model.md, section 9.9).
+	// service clause, and refuses an edge to such an API without one,
+	// unless its call is Off. A call within one server has none: the
+	// server signs it with a loopback key of its own, which it accepts
+	// itself (docs/stack-model.md, section 9.9).
 	Callee any
+
+	// Off reports that the environment makes no call over an http edge,
+	// since a setting of the target turns off the workload at one of its
+	// ends. The callee then has no caller to verify from the edge: Callee
+	// is unset, and the API's callers field holds the other edges'
+	// entries, or no issuers.
+	Off bool
 }
 
 // ConnectorSpec realizes one edge kind between two platforms (section 6.2).

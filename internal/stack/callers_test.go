@@ -2,6 +2,7 @@ package stack_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,9 +149,10 @@ func TestCallersFieldCollisions(t *testing.T) {
 }
 
 // calleeTarget places servers on callee.run, whose http connector gives
-// the callee what callee returns.
+// the callee what callee returns, and says with off that the call is off.
 type calleeTarget struct {
 	callee func(registry.ConnectorContext) any
+	off    bool
 }
 
 func (*calleeTarget) Name() string { return "callee" }
@@ -167,7 +169,7 @@ func (c *calleeTarget) Register(r *registry.Registry) error {
 	if err := r.RegisterConnector(registry.ConnectorSpec{
 		Name: "callee.http", Edge: ir.EdgeHTTP, From: "callee.run", To: "callee.run",
 		Connect: func(ctx registry.ConnectorContext) (registry.Connected, error) {
-			return registry.Connected{Value: ir.ServiceEndpoint{URL: ctx.To.Address}, Callee: c.callee(ctx)}, nil
+			return registry.Connected{Value: ir.ServiceEndpoint{URL: ctx.To.Address}, Callee: c.callee(ctx), Off: c.off}, nil
 		},
 	}); err != nil {
 		return err
@@ -259,6 +261,21 @@ func TestCallerEntryContract(t *testing.T) {
 		_, errs := resolve(t, assemble(t, &calleeTarget{callee: func(ctx registry.ConnectorContext) any { return keyIssuer(ctx) }}), s, services, "Dev")
 		mustFail(t, errs, stack.CodeLowering, "connector callee.http on edge http:Backend->stock-api gives the callee a caller to verify, but only an http edge between two servers has one")
 	})
+}
+
+// TestCallsThatAreOff: an edge whose connector says the call is off gives
+// the callee no caller, so an API no other server calls has a callers field
+// without issuers, and the edge stays in the binding's.
+func TestCallsThatAreOff(t *testing.T) {
+	s, services := calleeStack()
+	env := mustResolve(t, assemble(t, &calleeTarget{off: true, callee: func(registry.ConnectorContext) any { return nil }}), s, services, "Dev")
+	b := callersOf(env, "stock-api", "stock-api")
+	if b == nil || jsonOf(t, b.Value) != `{"issuers":[]}` || !slices.Equal(b.Edges, []string{"http:orders-api->stock-api"}) {
+		t.Errorf("stock-api's callers field = %+v, want no issuers over the edge from orders-api", b)
+	}
+
+	_, errs := resolve(t, assemble(t, &calleeTarget{off: true, callee: func(ctx registry.ConnectorContext) any { return keyIssuer(ctx) }}), s, services, "Dev")
+	mustFail(t, errs, stack.CodeLowering, "connector callee.http on edge http:orders-api->stock-api says the call is off and gives stock-api a caller to verify; a call that is off has none")
 }
 
 // withExternal gives shop-api's settings in the environment named name the

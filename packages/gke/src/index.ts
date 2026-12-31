@@ -320,7 +320,10 @@ export interface GkeEgressRule {
 }
 
 export interface GkeBackgroundSettings {
-  /** Suppresses all Kubernetes resources and connectors for this workload in this environment. */
+  /**
+   * Suppresses all Kubernetes resources and connectors for this workload in this environment. An API it calls does
+   * not have it as a caller there.
+   */
   readonly disabled?: boolean;
   /** Overrides the default `<imageRepository>/<workload>` container image repository path (for shared or multi-binary images). */
   readonly image?: string;
