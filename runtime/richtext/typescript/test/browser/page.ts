@@ -26,6 +26,8 @@ interface Desk {
 
 let desks: Record<string, Desk> = {};
 let up = true;
+/** What each last said of its cursor. */
+let told: Record<string, Record<string, object>> = {};
 let clipboard = new DataTransfer();
 
 function exchange(): void {
@@ -38,6 +40,7 @@ const page = {
     for (const desk of Object.values(desks)) desk.close();
     document.body.replaceChildren();
     desks = {};
+    told = {};
     up = true;
     const seed = new LoroDoc();
     if (blocks) {
@@ -59,6 +62,7 @@ const page = {
         user: { name },
         sendPresence: state => {
           if (!up) return false;
+          told[name] = state as Record<string, object>;
           for (const [other, desk] of Object.entries(desks)) if (other !== name) desk.binding.receivePresence({ clientId: name, state });
           return true;
         },
@@ -110,6 +114,20 @@ const page = {
     });
     if (at < 0) throw new Error(`${text} is not in ${name}'s editor`);
     view.dispatch(view.state.tr.insertText(insert, at));
+  },
+  /**
+   * Moves the browser's own cursor behind a text, as an arrow key does, and
+   * brings the other's cursor, or an edit of theirs, before the browser says
+   * that it moved.
+   */
+  outrun(name: string, text: string, other: string, edit?: string): void {
+    const { view, binding } = desks[name]!;
+    const texts = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode() && !texts.currentNode.textContent!.includes(text));
+    getSelection()!.collapse(texts.currentNode, texts.currentNode.textContent!.indexOf(text) + text.length);
+    // Under another name, for a cursor that is the same is not drawn again.
+    if (edit === undefined) binding.receivePresence({ clientId: other, state: { richText: { ...told[other]!['richText'], user: { name: 'new' } } } });
+    else page.remote(other, edit, 'end', '!');
   },
   run: (name: string, command: Command, given?: unknown): boolean => desks[name]!.run(command, given),
   /** The keys of the clipboard, whose events a browser under test gives no data. */

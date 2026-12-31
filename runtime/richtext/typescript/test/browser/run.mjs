@@ -169,6 +169,25 @@ const tests = {
     assert.equal(await tab.locator('#ann .richtext-cursor').getAttribute('data-name'), 'bob');
   },
 
+  async 'a cursor that moves just as something comes from the other'() {
+    for (const [name, other] of [
+      ['ann', 'bob'],
+      ['bob', 'ann'],
+    ]) {
+      for (const edit of [undefined, 'z']) {
+        await on('open', [p('one'), p('two'), p('z')]);
+        await rest();
+        await on('put', other, 'z');
+        await rest(250);
+        await on('put', name, 'one');
+        await rest(250);
+        await on('outrun', name, 'two', other, edit);
+        await type('X');
+        await settled(`doc(paragraph("one") paragraph("twoX") paragraph("${edit ? 'z!' : 'z'}"))`);
+      }
+    }
+  },
+
   async 'undo by keys takes back only one own edits'() {
     await on('open', [p('one'), p('two')]);
     await rest();

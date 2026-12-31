@@ -7,6 +7,7 @@
 import { Fragment, Slice, type Node as ProseNode } from 'prosemirror-model';
 import { NodeSelection, Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import { AddMarkStep, RemoveMarkStep, ReplaceAroundStep, ReplaceStep } from 'prosemirror-transform';
+import type { EditorView } from 'prosemirror-view';
 
 import { CellSelection } from './cells.js';
 import { diffText, longestIncreasing, mapPosition } from './diff.js';
@@ -26,6 +27,18 @@ const CARRIED: Ids = { of: node => (typeof node.attrs['id'] === 'string' ? node.
 /** Makes a block at a position another with the same id, by the steps that come from one to the other. */
 export function redraw(tr: Transaction, pos: number, old: ProseNode, next: ProseNode): void {
   new Drawing(tr, CARRIED).blocks(old, next, pos + 1);
+}
+
+/**
+ * Takes the browser's own cursor into the editor. An arrow key moves it a
+ * little before the browser says so, and a draw in between would put it back
+ * where it was: the key would be lost, and what is typed next would go to
+ * the old place. A word being composed holds the cursor by itself.
+ * ProseMirror has this step and no name for it in its types.
+ */
+export function readCursor(view: EditorView): void {
+  const { domObserver } = view as unknown as { readonly domObserver?: { flush(): void } };
+  if (!view.composing) domObserver?.flush();
 }
 
 /**

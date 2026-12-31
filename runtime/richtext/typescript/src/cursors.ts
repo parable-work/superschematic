@@ -8,6 +8,7 @@ import { Plugin, PluginKey, type EditorState } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 
 import { areaBetween } from './cells.js';
+import { readCursor } from './draw.js';
 import { cellsOf } from './grid.js';
 
 /** Who is typing, as the others see them. */
@@ -153,7 +154,10 @@ export class Cursors {
    * then writes the word twice, so it waits until the word is done.
    */
   draw(): void {
-    if (this.view && !this.view.isDestroyed && !this.view.composing) this.view.dispatch(this.view.state.tr.setMeta(cursorsKey, true).setMeta('addToHistory', false));
+    const { view } = this;
+    if (!view || view.isDestroyed || view.composing) return;
+    readCursor(view);
+    view.dispatch(view.state.tr.setMeta(cursorsKey, true).setMeta('addToHistory', false));
   }
 
   plugin(isDraw: (tr: EditorState['tr']) => boolean): Plugin {

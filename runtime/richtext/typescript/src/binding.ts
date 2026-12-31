@@ -15,7 +15,7 @@ import { Cursor, type LoroDoc, type LoroEventBatch } from 'loro-crdt';
 import { phraseBetween, type Phrase } from './comments.js';
 import { CellSelection } from './cells.js';
 import { Cursors, type CursorPlace, type PresenceEvent, type RemoteCursor, type RichTextUser, type SendPresence } from './cursors.js';
-import { drawTransaction } from './draw.js';
+import { drawTransaction, readCursor } from './draw.js';
 import { columnCount } from './grid.js';
 import { fromRaw, readText, toRaw } from './inline.js';
 import { clickPlugin, richTextKeys } from './keys.js';
@@ -196,8 +196,12 @@ export class RichTextBinding {
   private receive(batch: LoroEventBatch): void {
     if (batch.origin === this.origin) return;
     if (!this.tree.apply(batch)) return;
-    if (this.busy) this.stale = true;
-    else this.show();
+    if (this.busy) {
+      this.stale = true;
+      return;
+    }
+    if (this.view) readCursor(this.view);
+    this.show();
   }
 
   private show(): void {
