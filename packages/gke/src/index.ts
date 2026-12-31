@@ -418,9 +418,13 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly portName?: string;
   /** Optional Kubernetes Service port `appProtocol` (e.g. `h2c` or `kubernetes.io/h2c`). */
   readonly portAppProtocol?: string;
+  /** Overrides the primary Kubernetes Service name independently of `resourceName` (DNS-1123 label). */
+  readonly serviceName?: string;
   readonly servicePort?: number;
   /** Overrides Kubernetes Service `spec.type` (e.g. `ClusterIP` to keep an exposed service internal when an environment has no Gateway). */
   readonly serviceType?: "ClusterIP" | "LoadBalancer";
+  /** Sets `spec.clusterIP: "None"` to create a headless ClusterIP Service for pod-level DNS discovery. */
+  readonly headless?: boolean;
   /** When false and sidecar or extra ports declare service ports, omits the primary container port from the Service. */
   readonly exposePrimaryPort?: boolean;
   readonly readinessPath?: string;

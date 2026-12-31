@@ -772,3 +772,101 @@ func TestGKEServiceTypeClusterIPOverrideAndExplicitDatabaseURLSuppressesCloudSQL
 		}
 	}
 }
+
+func TestHeadlessServiceNameAndFieldRefEnvOrder(t *testing.T) {
+	reg := assembleGKE(t)
+	workerSvc := ir.ServiceRef{Name: "worker-pool", Kind: ir.SchemaKindAPI}
+	headlessSvc := ir.ServiceRef{Name: "worker-grpc", Kind: ir.SchemaKindAPI}
+	env, err := stack.Resolve(reg, stack.Input{
+		Services: []stack.Service{
+			{Name: "worker-pool", Kind: ir.SchemaKindAPI, Language: registry.APILanguageRust},
+			{Name: "worker-grpc", Kind: ir.SchemaKindAPI, Language: registry.APILanguageRust},
+		},
+		Stack: &ir.Stack{
+			Name:   "data-stack",
+			Deploy: []ir.ServiceRef{workerSvc, headlessSvc},
+			Environments: []*ir.Environment{{
+				Name:   "Staging",
+				Target: gke.Target,
+				Values: map[string]any{
+					"project":   "acme-staging",
+					"region":    "us-east1",
+					"cluster":   "acme-staging-cluster",
+					"namespace": "apps",
+				},
+				Settings: []*ir.DeployableSettings{
+					{
+						Of: ir.DeployableRef{Service: &workerSvc},
+						Values: map[string]any{
+							"resourceName":             "apps-worker-pool",
+							"serviceName":              "apps-worker-pool-fresh",
+							"port":                     8092,
+							"servicePort":              8092,
+							"existingGsaEmail":         "sa-worker@acme-staging.iam.gserviceaccount.com",
+							"existingWorkloadIdentity": true,
+							"existingServiceAccount":   true,
+							"serviceAccountName":       "worker-pool",
+							"fieldRefEnv":              map[string]any{"POD_NAME": "metadata.name"},
+							"extraEnv": map[string]any{
+								"POOL_NAME": "fresh",
+								"WORKER_ID": "$(POOL_NAME)-$(POD_NAME)",
+							},
+						},
+					},
+					{
+						Of: ir.DeployableRef{Service: &headlessSvc},
+						Values: map[string]any{
+							"resourceName":             "apps-worker-grpc",
+							"port":                     8096,
+							"portName":                 "grpc",
+							"portAppProtocol":          "h2c",
+							"servicePort":              8096,
+							"headless":                 true,
+							"existingGsaEmail":         "sa-grpc@acme-staging.iam.gserviceaccount.com",
+							"existingWorkloadIdentity": true,
+							"existingServiceAccount":   true,
+							"serviceAccountName":       "worker-grpc",
+						},
+					},
+				},
+			}},
+		},
+		Environment: "Staging",
+	})
+	if err != nil {
+		t.Fatalf("Resolve(Staging) failed: %v", err)
+	}
+
+	// 1. serviceName overrides the primary Service metadata.name while Deployment stays resourceName.
+	depMeta := env.Resources.Resource("worker-pool.deployment").Properties["metadata"].(map[string]any)
+	if depMeta["name"] != "apps-worker-pool" {
+		t.Fatalf("Deployment name = %#v, want apps-worker-pool", depMeta["name"])
+	}
+	svcMeta := env.Resources.Resource("worker-pool.service").Properties["metadata"].(map[string]any)
+	if svcMeta["name"] != "apps-worker-pool-fresh" {
+		t.Fatalf("Service name = %#v, want apps-worker-pool-fresh", svcMeta["name"])
+	}
+
+	// 2. fieldRefEnv (POD_NAME) appears before extraEnv (WORKER_ID) so $(POD_NAME) expands in Kubernetes.
+	podSpec := env.Resources.Resource("worker-pool.deployment").Properties["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	c := podSpec["containers"].([]any)[0].(map[string]any)
+	envIndex := map[string]int{}
+	for i, raw := range c["env"].([]any) {
+		em := raw.(map[string]any)
+		envIndex[em["name"].(string)] = i
+	}
+	podNameIdx, ok1 := envIndex["POD_NAME"]
+	workerIDIdx, ok2 := envIndex["WORKER_ID"]
+	if !ok1 || !ok2 || podNameIdx >= workerIDIdx {
+		t.Fatalf("expected POD_NAME (idx=%d, ok=%v) before WORKER_ID (idx=%d, ok=%v)", podNameIdx, ok1, workerIDIdx, ok2)
+	}
+
+	// 3. headless: true sets spec.clusterIP: "None" and spec.type: "ClusterIP".
+	headlessSpec := env.Resources.Resource("worker-grpc.service").Properties["spec"].(map[string]any)
+	if headlessSpec["clusterIP"] != "None" {
+		t.Fatalf("expected clusterIP=None, got %#v", headlessSpec["clusterIP"])
+	}
+	if headlessSpec["type"] != "ClusterIP" {
+		t.Fatalf("expected type=ClusterIP, got %#v", headlessSpec["type"])
+	}
+}

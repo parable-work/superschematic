@@ -74,12 +74,20 @@ func servicePortOf(d ir.ResolvedDeployable) (int, bool) {
 	return servicePort, false
 }
 
+func primaryServiceNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	if override, ok := d.Settings["serviceName"].(string); ok && override != "" {
+		return resname.Suffixed(env, override, "-")
+	}
+	return d.ResourceName
+}
+
 func serviceAddress(ctx registry.PlatformContext) any {
 	v := valuesOf(ctx.Environment)
+	svcName := primaryServiceNameOf(ctx.Environment, ctx.Deployable)
 	if sp, ok := servicePortOf(ctx.Deployable); ok && sp != servicePort {
-		return resname.Join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain, fmt.Sprintf(":%d", sp))
+		return resname.Join("http://", svcName, ".", v.namespace, ".svc.", v.clusterDomain, fmt.Sprintf(":%d", sp))
 	}
-	return resname.Join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain)
+	return resname.Join("http://", svcName, ".", v.namespace, ".svc.", v.clusterDomain)
 }
 
 func publicAddress(ctx registry.PlatformContext) any {
@@ -778,6 +786,20 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	// 3. Env bindings + Cloud SQL Auth Proxy instance detection.
 	explicitEnvs := explicitEnvNamesOf(d)
 	envs := slices.Clone(baseEnv)
+	// Emit Downward API fieldRefEnv variables before literal bindings and extraEnv
+	// so Kubernetes $(VAR) substitution in env values can expand them.
+	if rawFieldRefs, ok := d.Settings["fieldRefEnv"].(map[string]any); ok && len(rawFieldRefs) > 0 {
+		for _, k := range slices.Sorted(maps.Keys(rawFieldRefs)) {
+			if fp, ok := rawFieldRefs[k].(string); ok && fp != "" {
+				envs = append(envs, map[string]any{
+					"name": k,
+					"valueFrom": map[string]any{
+						"fieldRef": map[string]any{"fieldPath": fp},
+					},
+				})
+			}
+		}
+	}
 	var cloudSQLInstances []any
 	verifiesCallers := false
 	for _, b := range d.Bindings {
@@ -899,18 +921,6 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				"fieldRef": map[string]any{"fieldPath": "metadata.name"},
 			},
 		})
-	}
-	if rawFieldRefs, ok := d.Settings["fieldRefEnv"].(map[string]any); ok && len(rawFieldRefs) > 0 {
-		for _, k := range slices.Sorted(maps.Keys(rawFieldRefs)) {
-			if fp, ok := rawFieldRefs[k].(string); ok && fp != "" {
-				envs = append(envs, map[string]any{
-					"name": k,
-					"valueFrom": map[string]any{
-						"fieldRef": map[string]any{"fieldPath": fp},
-					},
-				})
-			}
-		}
 	}
 	// Deduplicate env entries by name (last writer wins, preserving first-seen
 	// order) so explicit bindings and existingSecrets/existingConfigMaps cleanly
@@ -1971,6 +1981,11 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	} else if d.Exposed && v.gateway == nil {
 		svcType = "LoadBalancer"
 	}
+	headless, _ := d.Settings["headless"].(bool)
+	if headless && svcType == "LoadBalancer" {
+		return registry.Lowered{}, fmt.Errorf("%s: headless service cannot use serviceType LoadBalancer", d.Name)
+	}
+	primarySvcName := primaryServiceNameOf(env, d)
 	primarySvcPort, explicitSvcPort := servicePortOf(d)
 	exposePrimary := true
 	if ep, ok := d.Settings["exposePrimaryPort"].(bool); ok {
@@ -1994,16 +2009,20 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	}
 	svcPorts = append(svcPorts, extraSvcPorts...)
 	svcPorts = append(svcPorts, p.extraSvcPorts...)
+	svcSpec := map[string]any{
+		"type":     svcType,
+		"selector": selectorOf(env, d),
+		"ports":    svcPorts,
+	}
+	if headless {
+		svcSpec["clusterIP"] = "None"
+	}
 	add(&ir.Resource{
 		ID:   d.Name + ".service",
 		Type: kubernetes.TypeService,
 		Properties: map[string]any{
-			"metadata": metadataOf(env, v, d, d.ResourceName),
-			"spec": map[string]any{
-				"type":     svcType,
-				"selector": selectorOf(env, d),
-				"ports":    svcPorts,
-			},
+			"metadata": metadataOf(env, v, d, primarySvcName),
+			"spec":     svcSpec,
 		},
 	})
 
@@ -2058,7 +2077,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			"rules": []any{map[string]any{
 				"matches": lowerPathMatches(d.Settings),
 				"backendRefs": []any{map[string]any{
-					"name": d.ResourceName,
+					"name": primarySvcName,
 					"port": primarySvcPort,
 				}},
 			}},
@@ -2112,7 +2131,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 						"targetRef": map[string]any{
 							"group": "",
 							"kind":  "Service",
-							"name":  d.ResourceName,
+							"name":  primarySvcName,
 						},
 					},
 				}},
@@ -2134,14 +2153,14 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 							"targetRef": map[string]any{
 								"group": "",
 								"kind":  "Service",
-								"name":  d.ResourceName,
+								"name":  primarySvcName,
 							},
 						},
 					}},
 				},
 			})
 		}
-		if extraRes := lowerExtraRoutes(env, v, d, port, primaryPortName, primarySvcPort, hcPath); len(extraRes) > 0 {
+		if extraRes := lowerExtraRoutes(env, v, d, port, primaryPortName, primarySvcName, primarySvcPort, hcPath); len(extraRes) > 0 {
 			add(extraRes...)
 		}
 	}

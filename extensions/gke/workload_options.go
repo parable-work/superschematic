@@ -497,6 +497,7 @@ func lowerExtraRoutes(
 	d ir.ResolvedDeployable,
 	containerPort int,
 	primaryPortName string,
+	primarySvcName any,
 	primarySvcPort int,
 	defaultHCPath string,
 ) []*ir.Resource {
@@ -518,7 +519,7 @@ func lowerExtraRoutes(
 		rSlug := kebab(rName)
 		routeFullName := resname.Suffixed(env, rName, "-")
 
-		targetSvcName := d.ResourceName
+		targetSvcName := primarySvcName
 		targetSvcNodeID := d.Name + ".service"
 		targetSvcPort := primarySvcPort
 		if sp, ok := settingInt(em, "servicePort"); ok && sp >= 1 {
