@@ -415,6 +415,9 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 				continue
 			}
 			if mid := replaced[t.Name]; mid != nil {
+				if link := d.renamedLinkTrigger(mid); link != nil {
+					mid = link
+				}
 				out = append(out, mid)
 				continue
 			}
@@ -423,7 +426,12 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 	}
 	if phase == Expand {
 		for _, t := range d.from.Triggers {
-			if t.Table == table && !named[t.Name] && !gone[t.Name] && d.renames.table(t.Table) == table {
+			if named[t.Name] || gone[t.Name] || d.renames.table(t.Table) != table {
+				continue
+			}
+			if link := d.renamedLinkTrigger(t); link != nil {
+				out = append(out, link)
+			} else if t.Table == table {
 				out = append(out, t)
 			}
 		}
@@ -442,8 +450,10 @@ func (d *differ) phaseTriggers(phase Phase, table string) []*Trigger {
 //
 // Expand brings each back as it was, for the previous version's servers,
 // and the step that replaces it does so after. One whose text a rename has
-// made stale is left for that step to create. Contract may drop a column
-// that the old one names, so it brings back the new model's, or none.
+// made stale is left for that step to create, but a link's, which comes back
+// with the new names: no step replaces it before contract. Contract may drop
+// a column that the old one names, so it brings back the new model's, or
+// none.
 func (d *differ) takeDownTriggers(phase Phase, changes []*change, rebuilds map[string]*tableRebuild) {
 	if len(rebuilds) == 0 {
 		return
@@ -508,7 +518,7 @@ func (d *differ) takeDownTriggers(phase Phase, changes []*change, rebuilds map[s
 			case phase == Contract:
 				left = after[name]
 			case d.renamed(t):
-				left = nil
+				left = d.renamedLinkTrigger(t)
 			}
 			if left == nil {
 				delete(found, name)
@@ -705,9 +715,7 @@ func (d *differ) renamedConstraint(prevTable string, c *Constraint) *Constraint 
 }
 
 func (d *differ) renamedIndex(prevTable string, idx *Index) *Index {
-	out := *idx
-	out.Columns = d.renamedColumns(prevTable, idx.Columns)
-	return &out
+	return idx.renamed(func(columns []string) []string { return d.renamedColumns(prevTable, columns) })
 }
 
 func (d *differ) renamedFK(prevTable string, fk *ForeignKey) *ForeignKey {
@@ -769,10 +777,10 @@ func (d *differ) betweenPhases(ft, tt *Table) *Table {
 		case opAddCheck:
 			contractChecks[ch.check.Name] = nil
 		case opReplaceCheck:
-			contractChecks[ch.check.Name] = d.renamedCheck(ft.Name, ch.oldCheck, ch.check.Name)
+			contractChecks[ch.check.Name] = ch.oldCheck
 		case opDropColumn:
 			for _, fc := range ft.Checks {
-				if d.renames.column(ft.Name, fc.Column) == ch.column.Name {
+				if fc.Row == nil && d.renames.column(ft.Name, fc.Column) == ch.column.Name {
 					t.Checks = append(t.Checks, d.renamedCheck(ft.Name, fc, fc.Name))
 				}
 			}

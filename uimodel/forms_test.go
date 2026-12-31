@@ -49,6 +49,7 @@ func formSchema() Schemas {
 				{Name: "notes", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
 				{Name: "colors", TypeRef: ir.TypeRef{Name: "Color", IsArray: true}},
 				{Name: "color", TypeRef: ir.TypeRef{Name: "Color"}, Default: ptr("DeepBlue")},
+				{Name: "onlyBlue", TypeRef: ir.TypeRef{Name: "Color"}, ValueRules: ir.ValueRules{ValidateIn: []string{"DeepBlue"}}},
 				{Name: "on", TypeRef: ir.TypeRef{Name: "Temporal.Date"}},
 				{Name: "at", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}},
 				{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Display: &ir.FieldDisplay{Multiline: ptr(true)}},
@@ -120,6 +121,11 @@ func TestAFormHoldsEachKindOfField(t *testing.T) {
 		if got := (want{f.Kind, f.Control, f.Read}); got != w {
 			t.Errorf("%s: %+v, want %+v", name, got, w)
 		}
+	}
+
+	// A field that may hold a part of its enum offers that part.
+	if got := fmt.Sprint(fields["onlyBlue"].Options, fields["color"].Options); got != "[{DeepBlue Navy}] [{red Red} {DeepBlue Navy}]" {
+		t.Errorf("the options are %s", got)
 	}
 
 	// Labels and hints.

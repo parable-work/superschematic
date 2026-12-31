@@ -179,7 +179,7 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("inbound", "boolean", "Whether the agent answers inbound messages from parties (D157) that name no agent."), &off),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
-		{Keys: []string{"name"}, Unique: true, Name: "name"},
+		{Keys: ir.IndexKeys("name"), Unique: true, Name: "name"},
 	}
 }
 
@@ -247,11 +247,11 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("startedAt", dateTimeScalar, "When its sandbox instance started."),
 		fielddef.Optional("endedAt", dateTimeScalar, "When it ended."),
 	}, []ir.IndexDef{
-		{Keys: []string{"status"}, Name: "status"},
-		{Keys: []string{"agent", "createdAt"}, Name: "agent"},
-		{Keys: []string{"triggerTable", "triggerKey"}, Name: "trigger"},
-		{Keys: []string{"parentRunId"}, Name: "parent_run"},
-		{Keys: []string{"rootRunId"}, Name: "root_run"},
+		{Keys: ir.IndexKeys("status"), Name: "status"},
+		{Keys: ir.IndexKeys("agent", "createdAt"), Name: "agent"},
+		{Keys: ir.IndexKeys("triggerTable", "triggerKey"), Name: "trigger"},
+		{Keys: ir.IndexKeys("parentRunId"), Name: "parent_run"},
+		{Keys: ir.IndexKeys("rootRunId"), Name: "root_run"},
 	}
 }
 
@@ -293,7 +293,7 @@ func policyFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("confirmation", jsonScalar, "Optional confirmation tier policy for ask-gated operations: { confirmationMode, maxConversationalAmountCents, requireRefundable, minChannelTrust }."),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
-		{Keys: []string{"agent"}, Name: "agent"},
+		{Keys: ir.IndexKeys("agent"), Name: "agent"},
 	}
 }
 
@@ -321,8 +321,8 @@ func approvalFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("holds", "string", "What the approval releases once approved, or refuses once denied: a message to a party held awaiting it (D157), by its row's key."),
 		fielddef.Optional("ifcDeclassification", jsonScalar, "IFC declassification metadata: observed sources, required reader set, required clearances, and eligible approvers (#924)."),
 	}, []ir.IndexDef{
-		{Keys: []string{"run", "operation"}, Name: "run"},
-		{Keys: []string{"state"}, Name: "state"},
+		{Keys: ir.IndexKeys("run", "operation"), Name: "run"},
+		{Keys: ir.IndexKeys("state"), Name: "state"},
 	}
 }
 
@@ -342,7 +342,7 @@ func controlFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("budgetLimit", int64Scalar, "The budget's limit for its period, in its units, which a Budget meter reads through limitField: budgetLimit; no limit when null."),
 		fielddef.WithDefault(fielddef.Required("warnAt", int64Scalar, "The percent of the limit at which a warning event is raised."), &eighty),
 	}, []ir.IndexDef{
-		{Keys: []string{"agent"}, Unique: true, Name: "agent"},
+		{Keys: ir.IndexKeys("agent"), Unique: true, Name: "agent"},
 	}
 }
 
@@ -372,8 +372,8 @@ func actionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("expiredAt", dateTimeScalar, ""),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
-		{Keys: []string{"run"}, Name: "run"},
-		{Keys: []string{"state", "expiresAt"}, Name: "state_expires"},
+		{Keys: ir.IndexKeys("run"), Name: "run"},
+		{Keys: ir.IndexKeys("state", "expiresAt"), Name: "state_expires"},
 	}
 }
 
@@ -415,7 +415,7 @@ func memoryFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("updatedAt", dateTimeScalar, ""), fielddef.Now()),
 		fielddef.Optional("deletedAt", dateTimeScalar, "Soft-delete tombstone timestamp."),
 	}, []ir.IndexDef{
-		{Keys: []string{"agentId", "scopeKey", "slug"}, Unique: true, Name: "agent_scope_slug"},
-		{Keys: []string{"agentId", "scopeKey", "tier"}, Name: "agent_scope_tier"},
+		{Keys: ir.IndexKeys("agentId", "scopeKey", "slug"), Unique: true, Name: "agent_scope_slug"},
+		{Keys: ir.IndexKeys("agentId", "scopeKey", "tier"), Name: "agent_scope_tier"},
 	}
 }

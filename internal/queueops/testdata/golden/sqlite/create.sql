@@ -1,6 +1,6 @@
 -- Generated SQLite DDL for schema: fixture-queue-db
 -- This file is auto-generated. Do not edit manually.
--- It is the migration plan from an empty database to model a39fb2f1d6907dc19d29ca8491286f1cc6b630cbd623c5b30933cd4681a8be5a.
+-- It is the migration plan from an empty database to model 1f3fd5bb78eb80fbd04682aca1f875e7eb80f3d95bb4eddfb341f8c49f0534f9.
 
 CREATE TABLE "order" (
   "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
@@ -43,7 +43,7 @@ CREATE TABLE "order_placed_queue" (
   "priority" TEXT DEFAULT 'low' NOT NULL CHECK ("priority" IN ('low', 'high')),
   "quantity" INTEGER NOT NULL CHECK ("quantity" >= -9007199254740991 AND "quantity" <= 9007199254740991),
   "note" TEXT CHECK (length("note") <= 200),
-  "ship_to" TEXT NOT NULL,
+  "ship_to" TEXT NOT NULL CHECK (json_type("ship_to") = 'object'),
   "tags" TEXT DEFAULT '[]' NOT NULL,
   "state" TEXT DEFAULT 'ready' NOT NULL,
   "attempts" INTEGER DEFAULT 0 NOT NULL,

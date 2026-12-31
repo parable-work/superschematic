@@ -22,6 +22,7 @@ sdk = FixturePoolApiSDK(config)
 ## Notes
 
 - Runtime is sync-first and uses the standard library HTTP client.
+- An attempt of a call may take 30 seconds, and five seconds more than the operation's `@timeout` when that is longer. `ClientConfig.timeout_seconds` sets one time for every call, and a method's `timeout_seconds` that of one call. An attempt that takes longer raises `RequestTimeoutError`, and the SDK does not send it again. Only the resolution of a host's name cannot be ended: nothing is sent after one that took too long.
 - Runtime dependency: `pydantic` (strict scalar validation).
 - Optional: `pip install schemas_fixture_pool_api_sdk[encryption]` to enable encrypted payload algorithms (`cryptography>=42.0.0`).
 - Install the generated types package `schemas_types_fixture_pool_api` to enable model-based pre-request validation.

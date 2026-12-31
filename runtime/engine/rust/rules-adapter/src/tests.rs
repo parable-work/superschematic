@@ -4271,6 +4271,7 @@ fn behavior_table_fences_advance_on_update_operation_and_soft_delete() {
         type_name: "string".into(),
         list: false,
         convert: None,
+        uuid_version: None,
     });
     table.fences = vec![
         Fence {

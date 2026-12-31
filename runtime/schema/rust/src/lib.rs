@@ -10,6 +10,7 @@
 //! `parse_<type>` needs. The type-specific checks themselves are generated.
 //! Unlike the Go, TypeScript and Python schema runtimes it reads no IR.
 
+mod checks;
 mod errors;
 mod json;
 mod nested;
@@ -21,6 +22,7 @@ mod rules;
 pub mod stream;
 mod text;
 
+pub use checks::{CheckRefusal, Checks};
 pub use errors::{Entry, ScalarResult, ValidationError, ValidationErrors, REQUIRED_MESSAGE};
 pub use json::{
     as_array, as_object, expect_boolean, expect_integer, expect_list, expect_number, expect_object,

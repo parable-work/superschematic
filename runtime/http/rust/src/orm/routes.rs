@@ -421,17 +421,23 @@ pub fn input_of<T: serde::Serialize>(parsed: &T, raw: Option<&Value>) -> Result<
 /// The 400 of one member of a body that breaks a rule, in the shape of an
 /// input the route's own validation refuses.
 pub(crate) fn member_refusal(member: &str, validator: &str, message: &str) -> ApiError {
+    members_refusal(&[member.to_owned()], validator, message)
+}
+
+/// [`member_refusal`] for a rule over several members, whose error stands
+/// under each.
+fn members_refusal(members: &[String], validator: &str, message: &str) -> ApiError {
     let mut details = Map::new();
     details.insert("location".to_owned(), Value::from("body"));
     details.insert("reason".to_owned(), Value::from("validation failed"));
     let mut failure = Map::new();
     failure.insert("validator".to_owned(), Value::from(validator));
     failure.insert("message".to_owned(), Value::from(message));
-    let mut errors = Map::new();
-    errors.insert(
-        member.to_owned(),
-        Value::Array(vec![Value::Object(failure)]),
-    );
+    let failure = Value::Array(vec![Value::Object(failure)]);
+    let errors: Map<String, Value> = members
+        .iter()
+        .map(|member| (member.clone(), failure.clone()))
+        .collect();
     ApiError::bad_request("Request body does not match the declared input")
         .with_details(Value::Object(details))
         .with_errors(Value::Object(errors))
@@ -540,6 +546,7 @@ fn check_constraint_refusal(
 
 fn foreign_key_refusal(
     operation: &TableOperation,
+    table: &Table,
     held: Option<Vec<&Column>>,
     constraint: Option<&str>,
     message: &str,
@@ -547,8 +554,15 @@ fn foreign_key_refusal(
     if operation.kind == Kind::Delete {
         return ApiError::conflict(format!("{} is still referenced", operation.table));
     }
-    for column in held.unwrap_or_default() {
-        let related = column.relation.as_deref().unwrap_or("row");
+    let held = held.unwrap_or_default();
+    // A link of another row holds the value of a column that the write changed:
+    // one of several that it holds equal on both rows, or the one it refers to.
+    let linked = |column: &&Column| table.linked.contains(&column.name);
+    if held.len() > 1 || held.iter().any(linked) {
+        return ApiError::conflict(format!("{} is still referenced", operation.table));
+    }
+    for column in held {
+        let related = column.names().unwrap_or("row");
         if operation.parents.contains(&column.name) {
             return ApiError::not_found(format!("{related} not found"));
         }
@@ -563,6 +577,16 @@ fn foreign_key_refusal(
         "Unhandled foreign key constraint violation"
     );
     ApiError::conflict("Referenced record does not exist or is in use")
+}
+
+/// The answer to a write whose column names no row: 404 for a parent of the
+/// path, and the 400 at the member for any other.
+fn names_none(operation: &TableOperation, column: &Column) -> ApiError {
+    let related = column.names().unwrap_or("row");
+    if operation.parents.contains(&column.name) {
+        return ApiError::not_found(format!("{related} not found"));
+    }
+    member_refusal(&column.name, "reference", &format!("names no {related}"))
 }
 
 fn refused_to_api_error(refusal: Refusal) -> ApiError {
@@ -644,6 +668,14 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
             return member_refusal(member, "reference", &format!("names no {related}"));
         }
     }
+    // A row that breaks a @check of its table is the body's own refusal. An
+    // operation that takes no body, as a delete that keeps the row, has no
+    // member to put it at.
+    if let Error::CheckViolation(broken) = &err {
+        if operation.body.is_empty() {
+            return ApiError::conflict(broken.check.message.clone());
+        }
+    }
     let Error::Constraint(Constraint {
         kind,
         columns,
@@ -671,7 +703,19 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
             )),
         },
         ConstraintKind::ForeignKey => {
-            foreign_key_refusal(operation, held, constraint.as_deref(), &message)
+            // The constraint tells a link whose columns do not: one that lists
+            // the members it holds equal on both rows beside its own column,
+            // and one whose column another row's link holds the value of.
+            let own =
+                table.columns.iter().find(|column| {
+                    column.link.as_ref().is_some_and(|link| {
+                        link.constraint.is_some() && link.constraint == constraint
+                    }) && columns.iter().any(|name| name == column.unquoted())
+                });
+            match own {
+                Some(column) if operation.kind != Kind::Delete => names_none(operation, column),
+                _ => foreign_key_refusal(operation, table, held, constraint.as_deref(), &message),
+            }
         }
         ConstraintKind::NotNull => match held.as_deref() {
             Some([column]) if operation.body.contains(&column.name) => {
@@ -697,8 +741,9 @@ impl From<Error> for ApiError {
     /// A repository's error as a route answers it when nothing more is
     /// known of the operation: 404, 401, the refused cursor's 400, 403 with
     /// what the caller lacks on a row it reads (#1324), 409 for a version
-    /// another write moved and for a constraint, 503 for a busy writer,
-    /// which the caller may try again, and the server's own 500.
+    /// another write moved and for a constraint, the 400 of the body's own
+    /// check for a row that breaks a `@check` of its table, 503 for a busy
+    /// writer, which the caller may try again, and the server's own 500.
     fn from(err: Error) -> Self {
         match err {
             Error::NotFound(message) => ApiError::not_found(message),
@@ -709,6 +754,11 @@ impl From<Error> for ApiError {
             Error::ListLimit(message) => ApiError::unprocessable_entity(message),
             Error::Invalid(message) => ApiError::bad_request(message),
             Error::Constraint(constraint) => sanitized_constraint_error(&constraint),
+            Error::CheckViolation(broken) => members_refusal(
+                &broken.check.under,
+                &broken.check.name,
+                &broken.check.message,
+            ),
             Error::Busy(_) => crate::batch::database_busy(),
             Error::Merge {
                 code: MERGE_OUT_OF_REACH,
@@ -1579,7 +1629,13 @@ impl<C: Client> Routes<'_, C> {
     /// reference that names no row is found by reading each one the write
     /// set: a parent of the path is the 404, and a member of the body the
     /// 400 at that member, as `refusal_of` answers a named one.
-    async fn refused_write(&self, err: Error, written: &Values) -> ApiError {
+    ///
+    /// A link that holds members equal on both rows (within) is read with
+    /// them, each as the write set it or as `row`, the row that an update
+    /// changes, keeps it. When every column of the write names its row, a link
+    /// of another row holds the value of a member that the write changed: the
+    /// 409 of a row still referenced.
+    async fn refused_write(&self, err: Error, written: &Values, row: Option<&Values>) -> ApiError {
         let unnamed = matches!(
             &err,
             Error::Constraint(constraint)
@@ -1587,36 +1643,42 @@ impl<C: Client> Routes<'_, C> {
         );
         if unnamed {
             let operation = self.operation;
+            let table = self.runner.table;
             let members = operation.parents.iter().chain(&operation.body);
-            for member in members {
-                let Some(column) = self.runner.table.column(member) else {
-                    continue;
-                };
-                let (Some(related), Some(value)) = (
-                    column.relation.as_deref(),
-                    written.get(member).filter(|value| !value.is_null()),
-                ) else {
-                    continue;
-                };
-                if self.holds(related, value).await != Some(false) {
-                    continue;
+            for column in members.filter_map(|member| table.column(member)) {
+                if column.paired().is_none() && self.holds(column, written).await == Some(false) {
+                    return names_none(operation, column);
                 }
-                return if operation.parents.contains(member) {
-                    ApiError::not_found(format!("{related} not found"))
-                } else {
-                    member_refusal(member, "reference", &format!("names no {related}"))
+            }
+            let mut held = row.cloned().unwrap_or_default();
+            held.extend(written.clone());
+            for column in &table.columns {
+                let Some(link) = column.paired() else {
+                    continue;
                 };
+                let touched = written.contains_key(&column.name)
+                    || link.within.keys().any(|mine| written.contains_key(mine));
+                if touched && self.holds(column, &held).await == Some(false) {
+                    return names_none(operation, column);
+                }
+            }
+            let changed = |member: &String| written.contains_key(member);
+            if operation.kind != Kind::Create && table.linked.iter().any(changed) {
+                return ApiError::conflict(format!("{} is still referenced", operation.table));
             }
         }
         self.refused(err)
     }
 
-    /// Whether a row of the table type `related` holds the key `value`,
-    /// deleted or not, as a foreign key reads it; none when it cannot be
-    /// read.
-    async fn holds(&self, related: &str, value: &Value) -> Option<bool> {
+    /// Whether a row, deleted or not, is the one `column` names among the
+    /// values of its row, with the members its link holds equal on both; none
+    /// when the column names none, and when it cannot be told: a member with a
+    /// default that the database fills in.
+    async fn holds(&self, column: &Column, values: &Values) -> Option<bool> {
+        let there = |member: &str| values.get(member).filter(|value| !value.is_null()).cloned();
+        let value = there(&column.name)?;
         let plan = &self.runner.plan;
-        let table = plan.definition.table(related).ok()?;
+        let table = plan.definition.table(column.names()?).ok()?;
         let target = Runner {
             plan: super::plan::Plan::new(plan.definition, table, plan.session).ok()?,
             table,
@@ -1626,7 +1688,12 @@ impl<C: Client> Routes<'_, C> {
             include_deleted: true,
             ..Default::default()
         };
-        let filter = condition(&table.key, "eq", value.clone());
+        let link = column.link.as_ref();
+        let key = link.and_then(|link| link.value.as_ref());
+        let mut filter = condition(key.unwrap_or(&table.key), "eq", value);
+        for (mine, theirs) in link.into_iter().flat_map(|link| &link.within) {
+            filter.extend(condition(theirs, "eq", there(mine)?));
+        }
         let found = target.find_one(Some(&filter), &options).await.ok()?;
         Some(found.is_some())
     }
@@ -1872,7 +1939,7 @@ impl<C: Client> Routes<'_, C> {
         };
         let created = match created {
             Ok(created) => created,
-            Err(err) => return Err(self.refused_write(err, &input).await),
+            Err(err) => return Err(self.refused_write(err, &input, None).await),
         };
         // The state the body names for the row to start in (D109): the row
         // is created in its Workflow's initial state, and moved by the
@@ -1936,7 +2003,7 @@ impl<C: Client> Routes<'_, C> {
             .await
         {
             Ok(updated) => updated,
-            Err(err) => return Err(self.refused_write(err, &update).await),
+            Err(err) => return Err(self.refused_write(err, &update, Some(&row)).await),
         };
         self.view(&updated).await
     }
@@ -1998,7 +2065,7 @@ impl<C: Client> Routes<'_, C> {
             .await
         {
             Ok(restored) => restored,
-            Err(err) => return Err(self.refused_write(err, &patch).await),
+            Err(err) => return Err(self.refused_write(err, &patch, Some(&row)).await),
         };
         self.view(&restored).await
     }
@@ -2113,7 +2180,7 @@ impl<C: Client> Routes<'_, C> {
             .await
         {
             Ok(upserted) => upserted,
-            Err(err) => return Err(self.refused_write(err, &input).await),
+            Err(err) => return Err(self.refused_write(err, &input, None).await),
         };
         self.view(&upserted.row).await
     }
@@ -2330,6 +2397,7 @@ mod tests {
         assert_eq!(refused(MERGE_OUT_OF_REACH), http::StatusCode::FORBIDDEN);
         assert_eq!(refused("self"), http::StatusCode::CONFLICT);
         assert_eq!(refused("self_reference"), http::StatusCode::CONFLICT);
+        assert_eq!(refused("parted"), http::StatusCode::CONFLICT);
     }
 
     #[test]
@@ -2360,6 +2428,81 @@ mod tests {
             refused.message,
             "the issuer's directory keeps the Team: only the directory sync writes it"
         );
+    }
+
+    /// A foreign key's refusal is the row's own link, or one of another row
+    /// that holds a value of this one: its constraint and its columns tell.
+    #[test]
+    fn a_link_that_names_no_row_is_told_from_one_of_another_row() {
+        let operation = TableOperation::parse(
+            r#"{"kind":"update","type":"Photo","table":"Photo","view":["id"],"body":["albumId","slot","originalId","author"]}"#,
+        )
+        .unwrap();
+        let column = |name: &str, column: &str, more: Value| {
+            let mut out = serde_json::json!({"name": name, "column": column});
+            if let (Value::Object(out), Value::Object(more)) = (&mut out, more) {
+                out.extend(more);
+            }
+            out
+        };
+        let table: Table = serde_json::from_value(serde_json::json!({
+            "name": "Photo",
+            "table": "photo",
+            "key": "id",
+            "linked": ["albumId", "slot"],
+            "columns": [
+                column("id", "id", serde_json::json!({"key": true})),
+                column("albumId", "album_id", serde_json::json!({"relation": "Album", "link": {"type": "Album", "constraint": "fk_photo_album_id"}})),
+                column("slot", "slot", serde_json::json!({})),
+                column("originalId", "original_id", serde_json::json!({"relation": "Photo", "link": {"type": "Photo", "within": {"albumId": "albumId"}, "constraint": "fk_photo_original_id"}})),
+                column("author", "author", serde_json::json!({"link": {"type": "Member"}})),
+            ],
+            "statements": {
+                "columns": "", "qualifiedColumns": "", "getOne": "", "findOne": "",
+                "findMany": "", "count": ""
+            }
+        }))
+        .unwrap();
+        let answer = |constraint: &str, columns: &[&str]| {
+            let refused = Error::Constraint(super::super::Constraint {
+                kind: ConstraintKind::ForeignKey,
+                columns: columns.iter().map(|&name| name.to_owned()).collect(),
+                constraint: Some(constraint.to_owned()),
+                message: "driver text".to_owned(),
+            });
+            let answered = refusal_of(&operation, &table, refused);
+            let body = serde_json::to_value(&answered.errors).unwrap();
+            (answered.status.as_u16(), answered.message, body)
+        };
+        for (constraint, columns, member, related) in [
+            (
+                "fk_photo_original_id",
+                &["album_id", "original_id"][..],
+                "originalId",
+                "Photo",
+            ),
+            ("fk_photo_album_id", &["album_id"][..], "albumId", "Album"),
+            ("fk_photo_author", &["author"][..], "author", "Member"),
+        ] {
+            let (status, _, errors) = answer(constraint, columns);
+            assert_eq!(status, 400, "{constraint}");
+            assert_eq!(
+                errors[member],
+                serde_json::json!([{"validator": "reference", "message": format!("names no {related}")}])
+            );
+        }
+        for (constraint, columns) in [
+            ("fk_photo_original_id", &["album_id", "id"][..]),
+            ("fk_comment_photo_id", &["album_id", "id"][..]),
+            ("fk_frame_slot", &["slot"][..]),
+        ] {
+            let (status, message, _) = answer(constraint, columns);
+            assert_eq!(
+                (status, message.as_str()),
+                (409, "Photo is still referenced"),
+                "{constraint}"
+            );
+        }
     }
 
     #[test]

@@ -229,7 +229,9 @@ A response outside 2xx raises `APIError`, whose message is the problem's
 `AuthenticationError` (401), `AuthorizationError` (403) and
 `RateLimitError` (429, with `retry_after`) are subclasses of it. The SDK
 retries a 429 up to 3 times after `Retry-After`
-(`max_rate_limit_retries`).
+(`max_rate_limit_retries`). A call that takes longer than its
+[timeout](/superschematic/guides/client-sdks/#how-long-a-call-may-take)
+raises `RequestTimeoutError`.
 
 A method returns `list[T]` for a list, `dict[str, T]` for a map
 (`dict[str, list[T]]` for a map of lists) and `T | None` for a

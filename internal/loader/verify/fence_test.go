@@ -200,14 +200,13 @@ func TestFenceRefusesACoveredRelationTheDatabaseRewrites(t *testing.T) {
 	ownerOnDelete(schema, "SET DEFAULT")
 	wantFenceErrors(t, schema, in, "@fenced on Job.version: covers lists owner, a relation to Owner whose onDelete is SET DEFAULT"+what)
 
-	// A key held in a column of its own, which a relation names the table
-	// of, is rewritten the same way.
+	// A plain ID that a foreign key holds is rewritten the same way.
 	schema, in = fenceSchema()
 	job := jobOf(schema)
 	job.Fields = append(job.Fields, &ir.FieldDef{Name: "reviewerId", TypeRef: ir.TypeRef{Name: "Identity.UUID"},
 		Relation: &ir.RelationDef{Type: "Owner", OnDelete: "SET NULL"}})
 	job.Fences[0].Covers = []string{"label", "reviewerId"}
-	wantFenceErrors(t, schema, in, "@fenced on Job.version: covers lists reviewerId, a relation to Owner whose onDelete is SET NULL, so the database sets reviewerId's column itself when the Owner it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the relation another onDelete (CASCADE, RESTRICT or NO ACTION), or leave it out of covers")
+	wantFenceErrors(t, schema, in, "@fenced on Job.version: covers lists reviewerId, a ForeignKey to Owner whose onDelete is SET NULL, so the database sets reviewerId's column itself when the Owner it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the ForeignKey another onDelete (CASCADE, RESTRICT or NO ACTION), or leave it out of covers")
 
 	// A relation no fence covers is the database's to clear: the write
 	// changes no covered column and keeps both fences.

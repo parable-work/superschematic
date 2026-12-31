@@ -2210,7 +2210,7 @@ export const tastingTable: TableDefinition = {
     { name: "remarks", column: "remarks", field: "remarks", qualified: "tasting.remarks", json: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "tags", column: "tags", field: "tags", qualified: "tasting.tags", list: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
     { name: "helpers", column: "helpers", field: "helpers", qualified: "tasting.helpers", list: true, uuid: true, required: true, filter: ["contains", "overlaps", "eq", "isNull"] },
-    { name: "bites", column: "bites", field: "bites", qualified: "tasting.bites", json: true, required: true },
+    { name: "bites", column: "bites", field: "bites", qualified: "tasting.bites", json: true, jsonKind: "array", required: true },
     { name: "entityKey", column: "entity_key", field: "entityKey", qualified: "tasting.entity_key", uuid: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "refId", column: "ref_id", field: "ref", qualified: "tasting.ref_id", uuid: true, required: true, relation: "RecipeRef", filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "deletedOnRef", column: "deleted_on_ref", field: "deletedOnRef", qualified: "tasting.deleted_on_ref", boolean: true, required: true, default: false, filter: ["eq", "ne", "in", "notIn", "isNull"] },

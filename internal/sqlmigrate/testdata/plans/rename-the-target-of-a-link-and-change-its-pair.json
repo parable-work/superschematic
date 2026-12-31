@@ -1,0 +1,236 @@
+{
+  "dialect": "postgres",
+  "expanded": "daaecff1132844c3f7e188770aaae17fc9baebe0fffefeb0e17d86885d9d0c49",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "6af855b2fe33d8a1d91b5717479b7606e386a2fbedcd7fa1e0d75dc6435c66f3",
+  "renames": [
+    "order=purchase"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/purchase",
+          "reason": "Table order is renamed to purchase: servers built from the previous version still use the old name.",
+          "subject": "table/purchase"
+        }
+      ],
+      "index": 1,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME TO purchase"
+      ],
+      "subject": "table/purchase",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/purchase_label",
+          "reason": "Table order_label is renamed to purchase_label, following --rename order=purchase: servers built from the previous version still use the old name.",
+          "subject": "table/purchase_label"
+        }
+      ],
+      "index": 2,
+      "op": "renameTable",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_label RENAME TO purchase_label"
+      ],
+      "subject": "table/purchase_label",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/purchase_id",
+          "reason": "order_line.order_id is renamed to order_line.purchase_id, following --rename order=purchase: servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/purchase_id"
+        }
+      ],
+      "index": 3,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME COLUMN order_id TO purchase_id"
+      ],
+      "subject": "table/order_line/column/purchase_id",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/purchase_label/column/purchase_id",
+          "reason": "order_label.order_id is renamed to purchase_label.purchase_id, following --rename order=purchase: servers built from the previous version still use the old name.",
+          "subject": "table/purchase_label/column/purchase_id"
+        }
+      ],
+      "index": 4,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase_label RENAME COLUMN order_id TO purchase_id"
+      ],
+      "subject": "table/purchase_label/column/purchase_id",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME CONSTRAINT fk_order_line_order_id TO fk_order_line_purchase_id"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_purchase_id",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT ck_order_code TO ck_purchase_code"
+      ],
+      "subject": "table/purchase/constraint/ck_purchase_code",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT ck_order_total TO ck_purchase_total"
+      ],
+      "subject": "table/purchase/constraint/ck_purchase_total",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT fk_order_customer_id TO fk_purchase_customer_id"
+      ],
+      "subject": "table/purchase/constraint/fk_purchase_customer_id",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT order_pkey TO purchase_pkey"
+      ],
+      "subject": "table/purchase/constraint/purchase_pkey",
+      "transactional": true
+    },
+    {
+      "index": 10,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase RENAME CONSTRAINT order_region_id_key TO purchase_region_id_key"
+      ],
+      "subject": "table/purchase/constraint/purchase_region_id_key",
+      "transactional": true
+    },
+    {
+      "index": 11,
+      "op": "renameIndex",
+      "phase": "expand",
+      "statements": [
+        "ALTER INDEX idx_order_customer_placed_at RENAME TO idx_purchase_customer_placed_at"
+      ],
+      "subject": "table/purchase/index/idx_purchase_customer_placed_at",
+      "transactional": true
+    },
+    {
+      "index": 12,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase_label RENAME CONSTRAINT fk_order_label_label_id TO fk_purchase_label_label_id"
+      ],
+      "subject": "table/purchase_label/constraint/fk_purchase_label_label_id",
+      "transactional": true
+    },
+    {
+      "index": 13,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase_label RENAME CONSTRAINT fk_order_label_order_id TO fk_purchase_label_purchase_id"
+      ],
+      "subject": "table/purchase_label/constraint/fk_purchase_label_purchase_id",
+      "transactional": true
+    },
+    {
+      "index": 14,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase_label RENAME CONSTRAINT order_label_pkey TO purchase_label_pkey"
+      ],
+      "subject": "table/purchase_label/constraint/purchase_label_pkey",
+      "transactional": true
+    },
+    {
+      "index": 15,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE purchase ALTER COLUMN placed_at DROP NOT NULL"
+      ],
+      "subject": "table/purchase/column/placed_at",
+      "transactional": true
+    },
+    {
+      "index": 16,
+      "op": "commentOnTable",
+      "phase": "expand",
+      "statements": [
+        "COMMENT ON TABLE purchase_label IS 'Join table for purchase.labels'"
+      ],
+      "subject": "table/purchase_label",
+      "transactional": true
+    },
+    {
+      "index": 17,
+      "op": "replaceForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from",
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_moved_from FOREIGN KEY (sku, moved_from) REFERENCES purchase (region, id) ON DELETE SET NULL (moved_from) DEFERRABLE INITIALLY IMMEDIATE NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_moved_from",
+          "reason": "Validating fk_order_line_moved_from fails when a row of order_line has a sku, moved_from that purchase(region, id) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_moved_from"
+        }
+      ],
+      "index": 18,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    }
+  ],
+  "to": "a4760d5e520aea57e8a50b771d96c2b5766dd8f23dd01a3b1a4c5254e12006ce",
+  "toModel": null,
+  "version": 1
+}

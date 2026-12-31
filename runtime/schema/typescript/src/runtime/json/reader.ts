@@ -1,5 +1,6 @@
 import type {
   ArgumentDef,
+  CheckDef,
   DefinitionKind,
   EnumDef,
   FieldDef,
@@ -156,6 +157,29 @@ function parseRequiredSet(definition: JsonObject): Set<string> {
   return new Set(values);
 }
 
+/** The keys of an index: each a field's name, after "-" in descending order, or an expression's object. */
+function asIndexKeys(value: unknown, path: string): IndexDef['keys'] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map(key => {
+    if (typeof key === "string") {
+      return key;
+    }
+    if (isObject(key) && typeof key.expression === "string") {
+      return {
+        fields: asStringArray(key.fields, `${path}[].fields`),
+        expression: key.expression,
+        ...(typeof key.ops === "string" ? { ops: key.ops } : {}),
+        ...(key.desc === true ? { desc: true } : {}),
+      };
+    }
+    throw new Error(
+      `runtime schema parse error: expected a field's name or an expression at ${path}`,
+    );
+  });
+}
+
 function parseIndexes(definition: JsonObject): IndexDef[] {
   const indexesRaw = definition["x-indexes"];
   if (!Array.isArray(indexesRaw)) {
@@ -167,7 +191,7 @@ function parseIndexes(definition: JsonObject): IndexDef[] {
       continue;
     }
     indexes.push({
-      keys: asStringArray(indexRaw.keys, "definition.x-indexes[].keys"),
+      keys: asIndexKeys(indexRaw.keys, "definition.x-indexes[].keys"),
       unique: asBoolean(indexRaw.unique),
     });
   }
@@ -344,6 +368,7 @@ function parseFieldDef(
     validatePrecision: asIntOrNull(field["x-validatePrecision"]),
     validateScale: asIntOrNull(field["x-validateScale"]),
     validateDimensions: asIntOrNull(field["x-validateDimensions"]),
+    validateIn: field["x-validateIn"] === undefined ? null : asStringArray(field["x-validateIn"], `${path}.x-validateIn`),
     arguments: parseArguments(field, path),
     key: asBoolean(field["x-key"]),
     unique: asBoolean(field["x-unique"]),
@@ -423,6 +448,7 @@ function parseTypeDefinition(
     indexes: parseIndexes(definition),
     envVars: asBoolean(definition["x-envVars"]),
     ...(asBoolean(definition["x-allowUnknownFields"]) ? { allowUnknownFields: true } : {}),
+    ...(Array.isArray(definition["x-checks"]) ? { checks: definition["x-checks"] as CheckDef[] } : {}),
   };
 }
 

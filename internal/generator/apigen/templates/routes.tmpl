@@ -1512,6 +1512,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		if !checkParam(w, r, "{{ .Name }}", {{ .GoName }}) {
 			return
 		}
+		{{- if .HasIn }}
+		if !checkMember(w, r, "{{ .Name }}", string({{ .GoName }}), {{ .InMembers }}) {
+			return
+		}
+		{{- end }}
 		{{- end }}
 		{{- if .ValidatePrecision }}
 		if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
@@ -1574,6 +1579,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		if {{ .GoName }} != "" && !checkParam(w, r, "{{ .Name }}", {{ .GoName }}) {
 			return
 		}
+		{{- if .HasIn }}
+		if {{ .GoName }} != "" && !checkMember(w, r, "{{ .Name }}", string({{ .GoName }}), {{ .InMembers }}) {
+			return
+		}
+		{{- end }}
 		{{- end }}
 		{{- else }}
 		{{- if .IsInt }}
@@ -1614,6 +1624,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			if !checkParam(w, r, "{{ .Name }}", cast) {
 				return
 			}
+			{{- if .HasIn }}
+			if !checkMember(w, r, "{{ .Name }}", string(cast), {{ .InMembers }}) {
+				return
+			}
+			{{- end }}
 			{{ .GoName }} = &cast
 		}
 		{{- end }}
@@ -2280,6 +2295,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 				return
 			}
 		}
+		{{- if .HasIn }}
+		if !checkMember(w, r, "{{ .Name }}", string({{ .GoName }}), {{ .InMembers }}) {
+			return
+		}
+		{{- end }}
 		{{- if .ValidatePrecision }}
 		if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
 			if broken.Validator == "precision" {
@@ -2329,6 +2349,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 					return
 				}
 			}
+			{{- if .HasIn }}
+			if !checkMember(w, r, "{{ .Name }}", string({{ .GoName }}), {{ .InMembers }}) {
+				return
+			}
+			{{- end }}
 			{{- if .ValidatePrecision }}
 			if broken, ok := bodyargs.CheckDecimalDigits(string({{ .GoName }}), {{ .DecimalIntegerDigits }}, {{ .DecimalScale }}); !ok {
 				if broken.Validator == "precision" {
@@ -2378,6 +2403,11 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 				return
 			}
 		}
+		{{- if .HasIn }}
+		if value := string(requestBody.{{ .GoName }}); value != "" && !checkMember(w, r, "{{ .Name }}", value, {{ .InMembers }}) {
+			return
+		}
+		{{- end }}
 		{{- end }}
 		{{- else }}
 		// Parse body arguments (non-GET endpoints). The body is one JSON
@@ -2843,6 +2873,21 @@ func checkFiniteQueryParam(w gohttp.ResponseWriter, r *gohttp.Request, name stri
 	}
 	parsed, _ := strconv.ParseFloat(val, 64)
 	return checkFiniteParam(w, r, name, parsed)
+}
+{{- end }}
+{{- if routesCheckMembers . }}
+
+// checkMember answers 400 with "in" at name when value, a member of an enum,
+// is none of members, the ones its parameter may hold, and returns false.
+func checkMember(w gohttp.ResponseWriter, r *gohttp.Request, name, value string, members ...string) bool {
+	refused, ok := bodyargs.CheckMember(value, members...)
+	if !ok {
+		refused.Validator = "{{ validatorName "in" }}"
+		validationErrors := types.NewValidationErrors()
+		validationErrors.SetFieldErrors(name, []types.ValidationError{refused})
+		RespondValidationErrors(w, r, validationErrors)
+	}
+	return ok
 }
 {{- end }}
 {{- if .RoutesCheckParams }}

@@ -113,6 +113,11 @@
           "name": "ck_ticket_review"
         },
         {
+          "column": "sign_off",
+          "json": "object",
+          "name": "ck_ticket_sign_off"
+        },
+        {
           "column": "state",
           "in": [
             "open",

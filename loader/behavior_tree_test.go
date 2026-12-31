@@ -41,7 +41,7 @@ func TestPtTreeFixtureLoads(t *testing.T) {
 		}
 		var parents int
 		for _, index := range td.Indexes {
-			if slices.Equal(index.Keys, []string{"parent"}) && index.Origin == ir.OriginBehavior {
+			if index.OverFields("parent") && index.Origin == ir.OriginBehavior {
 				parents++
 			}
 		}

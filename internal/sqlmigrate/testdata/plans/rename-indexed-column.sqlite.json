@@ -1,0 +1,51 @@
+{
+  "dialect": "sqlite",
+  "from": "e8d46727e1f790952f698fedbe79b26b55831bc89b7384eb6acf9ec293ecf744",
+  "hash": "4df1cbbeeeecba4e3f6d5bc9c4145bdd65fca40775fffd573a2129bd9ec80273",
+  "renames": [
+    "customer.email=customer.contact_email"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/customer/column/contact_email",
+          "reason": "customer.email is renamed to customer.contact_email (Customer.contactEmail): servers built from the previous version still use the old name.",
+          "subject": "table/customer/column/contact_email"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"customer\" RENAME COLUMN \"email\" TO \"contact_email\""
+      ],
+      "subject": "table/customer/column/contact_email",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/customer/constraint/customer_contact_email_key",
+          "reason": "SQLite cannot rename an index, so the step drops it and builds it again under its new name holds the database's write lock for time that grows with customer.",
+          "subject": "table/customer/constraint/customer_contact_email_key"
+        }
+      ],
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX \"customer_email_key\"",
+        "CREATE UNIQUE INDEX \"customer_contact_email_key\" ON \"customer\" (\"contact_email\")"
+      ],
+      "subject": "table/customer/constraint/customer_contact_email_key",
+      "transactional": true
+    }
+  ],
+  "to": "1a5609d5e003daf5487f5046248df7d5dbb750c20aee30e53cf060d1ca23aa2a",
+  "toModel": null,
+  "version": 1
+}

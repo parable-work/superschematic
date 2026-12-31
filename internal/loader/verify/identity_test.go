@@ -334,7 +334,7 @@ func TestUserModelTraits(t *testing.T) {
 				s.Types["User"] = &ir.TypeDef{
 					Name: "User", Role: ir.RoleDBTable,
 					Fields:  []*ir.FieldDef{{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Key: true}},
-					Indexes: []ir.IndexDef{{Keys: []string{"id"}, Unique: true, Name: "role_grant_user_role"}},
+					Indexes: []ir.IndexDef{{Keys: ir.IndexKeys("id"), Unique: true, Name: "role_grant_user_role"}},
 				}
 			},
 			want: "User: index uq_user_role_grant_user_role collides with the index the user model adds to UserRoleGrant; give it another name",

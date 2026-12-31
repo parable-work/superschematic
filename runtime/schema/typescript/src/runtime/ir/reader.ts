@@ -1,5 +1,6 @@
 import type {
   ArgumentDef,
+  CheckDef,
   EnumDef,
   FieldDef,
   FileUploadConfig,
@@ -162,6 +163,7 @@ function parseIRField(raw: unknown, path: string): FieldDef {
     validatePrecision: asNumberOrNull(field.validatePrecision),
     validateScale: asNumberOrNull(field.validateScale),
     validateDimensions: asNumberOrNull(field.validateDimensions),
+    validateIn: field.validateIn === undefined ? null : asStringArray(field.validateIn),
     arguments: argumentsRaw.map((argument, index) =>
       parseIRArgument(argument, `${path}.arguments[${index}]`)
     ),
@@ -217,7 +219,9 @@ function parseIRIndexes(raw: unknown): IndexDef[] {
       continue;
     }
     indexes.push({
-      keys: asStringArray(indexRaw.keys),
+      keys: Array.isArray(indexRaw.keys)
+        ? indexRaw.keys.filter((key): key is IndexDef['keys'][number] => typeof key === 'string' || isObject(key))
+        : [],
       unique: asBoolean(indexRaw.unique),
     });
   }
@@ -237,6 +241,7 @@ function parseIRType(name: string, raw: unknown, path: string): TypeDef {
     indexes: parseIRIndexes(definition.indexes),
     envVars: asBoolean(definition.envVars),
     ...(asBoolean(definition.allowUnknownFields) ? { allowUnknownFields: true } : {}),
+    ...(Array.isArray(definition.checks) ? { checks: definition.checks as CheckDef[] } : {}),
   };
 }
 

@@ -1,0 +1,41 @@
+{
+  "dialect": "sqlite",
+  "from": "51ece012e390b9f85b1ad5866206e5c92bd5f31e5c9dd76d5854d8ca56ce1f86",
+  "hash": "cdce270020e12fc50352bd88d07e1c8630b408c19773da592337c89f52d51bf7",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order/index/uq_order_customer_code",
+          "reason": "Building the index holds the database's write lock for time that grows with order.",
+          "subject": "table/order/index/uq_order_customer_code"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order/index/uq_order_customer_code",
+          "reason": "order (customer_id, lower(code), length(note)) becomes unique: servers built from the previous version may write duplicates.",
+          "subject": "table/order/index/uq_order_customer_code"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order/index/uq_order_customer_code",
+          "reason": "Building the unique index fails when order holds duplicate values of order (customer_id, lower(code), length(note)).",
+          "subject": "table/order/index/uq_order_customer_code"
+        }
+      ],
+      "index": 1,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX \"uq_order_customer_code\" ON \"order\" (\"customer_id\", (lower(code)), (length(note)) DESC)"
+      ],
+      "subject": "table/order/index/uq_order_customer_code",
+      "transactional": true
+    }
+  ],
+  "to": "29e5f86a22d2da920361a92010a1d7037b5f23bd929b469a631f91d779a7f28a",
+  "toModel": null,
+  "version": 1
+}

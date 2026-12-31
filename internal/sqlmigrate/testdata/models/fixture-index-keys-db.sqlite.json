@@ -1,0 +1,356 @@
+{
+  "dialect": "sqlite",
+  "service": "fixture-index-keys-db",
+  "tables": [
+    {
+      "checks": [
+        {
+          "column": "title",
+          "maxLength": 200,
+          "minLength": 1,
+          "name": "ck_article_title"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Article.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "space_id",
+          "origin": "Article.space",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Article.title",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "views",
+          "origin": "Article.views",
+          "type": "REAL"
+        },
+        {
+          "name": "edited_at",
+          "nullable": true,
+          "origin": "Article.editedAt",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_at",
+          "nullable": true,
+          "origin": "Article.deletedAt",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_by",
+          "nullable": true,
+          "origin": "Article.deletedBy",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "space_id"
+          ],
+          "name": "fk_article_space_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "space"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "space_id",
+            "edited_at",
+            "id"
+          ],
+          "keys": [
+            {
+              "column": "space_id"
+            },
+            {
+              "column": "edited_at",
+              "desc": true
+            },
+            {
+              "column": "id",
+              "desc": true
+            }
+          ],
+          "method": "BTREE",
+          "name": "idx_article_space_edited_at_desc_id_desc"
+        },
+        {
+          "columns": [
+            "space_id",
+            "title"
+          ],
+          "keys": [
+            {
+              "column": "space_id"
+            },
+            {
+              "expression": "lower(title)"
+            }
+          ],
+          "method": "BTREE",
+          "name": "uq_article_space_title",
+          "unique": true,
+          "where": "deleted_at IS NULL"
+        }
+      ],
+      "kind": "entity",
+      "name": "article",
+      "origin": "Article",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "article_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "ImportRequest.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "space_id",
+          "origin": "ImportRequest.space",
+          "type": "TEXT"
+        },
+        {
+          "name": "token",
+          "origin": "ImportRequest.token",
+          "type": "TEXT"
+        },
+        {
+          "name": "note",
+          "nullable": true,
+          "origin": "ImportRequest.note",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_at",
+          "nullable": true,
+          "origin": "ImportRequest.deletedAt",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_by",
+          "nullable": true,
+          "origin": "ImportRequest.deletedBy",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "space_id"
+          ],
+          "name": "fk_import_request_space_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "space"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "space_id",
+            "token"
+          ],
+          "method": "BTREE",
+          "name": "idx_import_request_space_token",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "import_request",
+      "origin": "ImportRequest",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "import_request_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "ImportRun.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "space_id",
+          "origin": "ImportRun.space",
+          "type": "TEXT"
+        },
+        {
+          "name": "open",
+          "origin": "ImportRun.open",
+          "type": "INTEGER"
+        },
+        {
+          "default": "'start'",
+          "name": "step",
+          "origin": "ImportRun.step",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "space_id"
+          ],
+          "name": "fk_import_run_space_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "space"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "space_id"
+          ],
+          "keys": [
+            {
+              "column": "space_id"
+            },
+            {
+              "expression": "TRUE"
+            }
+          ],
+          "method": "BTREE",
+          "name": "uq_import_run_one_open",
+          "unique": true,
+          "where": "open"
+        }
+      ],
+      "kind": "entity",
+      "name": "import_run",
+      "origin": "ImportRun",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "import_run_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Keyword.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "word",
+          "origin": "Keyword.word",
+          "type": "TEXT"
+        },
+        {
+          "name": "kind",
+          "origin": "Keyword.kind",
+          "type": "TEXT"
+        },
+        {
+          "default": "1",
+          "name": "weight",
+          "origin": "Keyword.weight",
+          "type": "REAL"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "kind",
+            "word"
+          ],
+          "keys": [
+            {
+              "column": "kind"
+            },
+            {
+              "desc": true,
+              "expression": "length(word)"
+            }
+          ],
+          "method": "BTREE",
+          "name": "idx_keyword_kind_word_desc"
+        },
+        {
+          "columns": [
+            "word",
+            "kind"
+          ],
+          "keys": [
+            {
+              "expression": "lower(word)"
+            },
+            {
+              "expression": "kind || ':' || CAST(length(word) AS text)"
+            }
+          ],
+          "method": "BTREE",
+          "name": "uq_keyword_word_kind",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "keyword",
+      "origin": "Keyword",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "keyword_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Space.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "name",
+          "origin": "Space.name",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "space",
+      "origin": "Space",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "space_pkey"
+      }
+    }
+  ],
+  "version": 1
+}

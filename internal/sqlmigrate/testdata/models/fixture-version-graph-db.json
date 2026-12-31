@@ -2161,6 +2161,11 @@
     {
       "checks": [
         {
+          "column": "bites",
+          "json": "array",
+          "name": "ck_tasting_bites"
+        },
+        {
           "column": "servings",
           "max": 9007199254740991,
           "min": -9007199254740991,

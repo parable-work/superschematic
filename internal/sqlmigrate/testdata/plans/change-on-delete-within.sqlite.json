@@ -1,0 +1,22 @@
+{
+  "dialect": "sqlite",
+  "expanded": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "hash": "c697c90538193ef1116979722fcc0775bc516becbad3d406ec2db7a2ca7aa57b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\""
+      ],
+      "subject": "trigger/order/trg_order_line_moved_from_set_null",
+      "transactional": true
+    }
+  ],
+  "to": "555e1c5b4cb0eca0ce9e9069d7ce462de3d1496140633f7728fb0f38adf3185a",
+  "toModel": null,
+  "version": 1
+}

@@ -52,7 +52,7 @@ export abstract class Ticket {
 	if index == nil || schema.Types[ir.SearchIndexTypeName] != nil {
 		t.Fatalf("a database with environmentIndex and no @searchable table has %v and its own index %v", index, schema.Types[ir.SearchIndexTypeName])
 	}
-	if index.Indexes[0].Unique != true || strings.Join(index.Indexes[0].Keys, ",") != "database,sourceTable,sourceKey,object" {
+	if index.Indexes[0].Unique != true || strings.Join(index.Indexes[0].Reads(), ",") != "database,sourceTable,sourceKey,object" {
 		t.Errorf("the environment's index is unique on %v", index.Indexes[0].Keys)
 	}
 

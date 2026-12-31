@@ -155,6 +155,8 @@ class FieldDef:
     validate_precision: int | None = None
     validate_scale: int | None = None
     validate_dimensions: int | None = None
+    # The members of its enum that the value may hold. None means any.
+    validate_in: list[str] | None = None
     arguments: list[ArgumentDef] = field(default_factory=list)
     key: bool = False
     unique: bool = False
@@ -181,8 +183,20 @@ class FieldDef:
 
 
 @dataclass
+class IndexExpression:
+    """A key of an index that is an expression over the table's columns."""
+
+    fields: list[str]
+    expression: str
+    ops: str | None = None
+    desc: bool = False
+
+
+@dataclass
 class IndexDef:
-    keys: list[str] = field(default_factory=list)
+    """An index. Each key is a field's name, after "-" in descending order, or an expression."""
+
+    keys: list[str | IndexExpression] = field(default_factory=list)
     unique: bool = False
 
 
@@ -197,6 +211,9 @@ class TypeDef:
     # @allowUnknownFields (D87): a strict parse or serialize accepts a key
     # the type does not declare, and drops it.
     allow_unknown_fields: bool = False
+    # @check: what must be true of one whole value, across its fields, in the
+    # JSON form of each declaration (validation/checks.py).
+    checks: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -268,6 +285,7 @@ __all__ = [
     "FileUploadConfig",
     "ImageConstraints",
     "IndexDef",
+    "IndexExpression",
     "Import",
     "MiddlewareConfig",
     "OperationSet",

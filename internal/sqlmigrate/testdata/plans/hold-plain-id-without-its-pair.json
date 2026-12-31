@@ -1,0 +1,51 @@
+{
+  "dialect": "postgres",
+  "expanded": "3fd1cb48e906916afe10fd749c7d305628e90ff2f7a3334bd8be1fcdba55fc6b",
+  "from": "3fd1cb48e906916afe10fd749c7d305628e90ff2f7a3334bd8be1fcdba55fc6b",
+  "hash": "f5124509e06153a5e79f099938d582985e6387c32d5c5645cb7244ebb1d927fe",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from",
+        "ALTER TABLE order_line ADD CONSTRAINT fk_order_line_moved_from FOREIGN KEY (moved_from) REFERENCES \"order\" (id) ON DELETE CASCADE NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_moved_from",
+          "reason": "Validating fk_order_line_moved_from fails when a row of order_line has a moved_from that order(id) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_moved_from"
+        }
+      ],
+      "index": 2,
+      "op": "validateForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropUnique",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT order_region_id_key"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    }
+  ],
+  "to": "9ea5dede2ef85de8a1b0b97f2044baefdced32990f7747162291f83e0aed8526",
+  "toModel": null,
+  "version": 1
+}

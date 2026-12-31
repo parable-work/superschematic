@@ -288,6 +288,13 @@ func checkedSeedValue(col *Column, c *Check, dialect seeds) (string, bool) {
 	if c == nil {
 		return "", false
 	}
+	if c.JSON != "" {
+		text := c.JSON.Empty()
+		if c.ListMin != nil && *c.ListMin > 0 {
+			text = "[1" + strings.Repeat(", 1", *c.ListMin-1) + "]"
+		}
+		return dialect.checked(col, text, false), true
+	}
 	if c.ListMin != nil || c.ListMax != nil || len(c.ElementsIn) > 0 {
 		count := 0
 		if c.ListMin != nil && *c.ListMin > 0 {
@@ -371,8 +378,7 @@ func checkedSeed(c *Check) (string, bool, bool) {
 // image per row.
 func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string, []seedCheck) {
 	t.Helper()
-	keys := map[string]string{} // table -> literal of its seeded row's key
-	values := map[string]map[string]string{}
+	values := map[string]map[string]string{} // table -> literal of each column of its seeded row
 	var order []*Table
 	pending := map[string]*Table{}
 	for _, table := range from.Tables {
@@ -406,9 +412,13 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 				}
 				return nil
 			}
-			row, ok := seedRow(table, len(order)+1, keys, func(col *Column, n, i int) (string, bool) {
+			linked := newlyLinked(table, to, r, values)
+			row, ok := seedRow(table, len(order)+1, values, func(col *Column, n, i int) (string, bool) {
 				if accessColumns[col.Name] {
 					return "", false // its default, or what its trigger resolves
+				}
+				if v, ok := linked[col.Name]; ok {
+					return v, true
 				}
 				if v, ok := checkedSeedValue(col, checkOf(col.Name), dialect); ok {
 					return v, true
@@ -420,9 +430,6 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 			}
 			delete(pending, name)
 			values[name] = row
-			if len(table.PrimaryKey.Columns) == 1 {
-				keys[name] = row[table.PrimaryKey.Columns[0]]
-			}
 			order = append(order, table)
 			progress = true
 		}
@@ -453,7 +460,12 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 			if !ok || newCol == nil || newCol.Type != col.Type || newCol.Element != col.Element {
 				continue
 			}
-			conds = append(conds, fmt.Sprintf("%s %s %s", q(newCol.Name), dialect.same, v))
+			column := q(newCol.Name)
+			if col.Type == "JSON" {
+				// Postgres compares no two values of this type.
+				column, v = column+"::text", v+"::text"
+			}
+			conds = append(conds, fmt.Sprintf("%s %s %s", column, dialect.same, v))
 		}
 		checks = append(checks, seedCheck{
 			Name: "row of " + table.Name + " survives",
@@ -483,15 +495,41 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 	return sql.String(), checks
 }
 
-// seedRow picks a value for every column of table it can: a foreign key
-// takes the seeded key of the table it references, which must be seeded
-// first unless the column is nullable.
-func seedRow(table *Table, n int, keys map[string]string, value func(col *Column, n, i int) (string, bool)) (map[string]string, bool) {
+// newlyLinked are the values by which a row of table holds the foreign keys
+// that the plan gives it to other tables, over columns that it has: those of
+// the row they name, which the plan holds the seeded row to. seeded holds each
+// table's row.
+func newlyLinked(table *Table, to *Model, r *renames, seeded map[string]map[string]string) map[string]string {
+	out := map[string]string{}
+	tt := tablesByName(to)[r.table(table.Name)]
+	if tt == nil {
+		return out
+	}
+	for _, fk := range tt.ForeignKeys {
+		target := r.prevTable(fk.RefTable)
+		if target == table.Name {
+			continue
+		}
+		for i, column := range fk.Columns {
+			if v, ok := seeded[target][r.prevColumn(fk.RefTable, fk.RefColumns[i])]; ok {
+				out[r.prevColumn(tt.Name, column)] = v
+			}
+		}
+	}
+	return out
+}
+
+// seedRow picks a value for every column of table it can: a column of a
+// foreign key takes that of the seeded row of the table it references, which
+// must be seeded first unless the column is nullable. seeded holds each
+// table's row.
+func seedRow(table *Table, n int, seeded map[string]map[string]string, value func(col *Column, n, i int) (string, bool)) (map[string]string, bool) {
 	row := map[string]string{}
-	refs := map[string]string{}
+	type ref struct{ table, column string }
+	refs := map[string]ref{}
 	for _, fk := range table.ForeignKeys {
-		if len(fk.Columns) == 1 {
-			refs[fk.Columns[0]] = fk.RefTable
+		for i, column := range fk.Columns {
+			refs[column] = ref{fk.RefTable, fk.RefColumns[i]}
 		}
 	}
 	for i, col := range table.Columns {
@@ -499,8 +537,8 @@ func seedRow(table *Table, n int, keys map[string]string, value func(col *Column
 			continue
 		}
 		if ref, ok := refs[col.Name]; ok {
-			if key, ok := keys[ref]; ok {
-				row[col.Name] = key
+			if held, ok := seeded[ref.table][ref.column]; ok {
+				row[col.Name] = held
 			} else if !col.Nullable {
 				return nil, false
 			}

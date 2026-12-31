@@ -1,0 +1,86 @@
+{
+  "dialect": "postgres",
+  "expanded": "55b71b58e0382ca54bd5b596ee1bc77066e5418604c65ade4db4cce49037ceda",
+  "from": "55b71b58e0382ca54bd5b596ee1bc77066e5418604c65ade4db4cce49037ceda",
+  "hash": "591b85b5be9cea1aaacde0c15a5e51a2770cf7fdd1c95793c2ba46899a685fa8",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (returned \u003c= quantity) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (returned \u003c= quantity) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of order_line gets a CHECK in the database: validating ck_order_line_no_more_than_sent fails when a row of order_line holds values its @check refuses, quantity, returned among them.",
+          "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity) IS TRUE) NOT VALID",
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (returned \u003c= quantity) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (returned \u003c= quantity) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity) IS TRUE) NOT VALID; COMMIT; ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": false
+    },
+    {
+      "index": 3,
+      "op": "addNotNullCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line ADD CONSTRAINT order_line_quantity_not_null_check CHECK (quantity IS NOT NULL) NOT VALID"
+      ],
+      "subject": "table/order_line/column/quantity",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/column/quantity",
+          "reason": "OrderLine.quantity becomes required: the step fails when order_line has a row where quantity is null.",
+          "subject": "table/order_line/column/quantity"
+        }
+      ],
+      "index": 4,
+      "op": "validateNotNullCheck",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT order_line_quantity_not_null_check"
+      ],
+      "subject": "table/order_line/column/quantity",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "setNotNull",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line ALTER COLUMN quantity SET NOT NULL",
+        "ALTER TABLE order_line DROP CONSTRAINT order_line_quantity_not_null_check"
+      ],
+      "subject": "table/order_line/column/quantity",
+      "transactional": true
+    }
+  ],
+  "to": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "toModel": null,
+  "version": 1
+}

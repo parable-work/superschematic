@@ -60,10 +60,12 @@ const (
 	// is written under in the OpenAPI document; an OpenAPIHook renames it.
 	OpenAPIDocsKey = apigen.OpenAPIDocsKey
 
-	// OpenAPIReferenceKey, OpenAPISearchKey and OpenAPISortKey are the
-	// vendor-extension keys a value's reference (D61), a search argument's
-	// mark (D62) and a sort argument's mark (D60, amended) are written
-	// under in the OpenAPI document; an OpenAPIHook renames them.
+	// OpenAPIChecksKey, OpenAPIReferenceKey, OpenAPISearchKey and
+	// OpenAPISortKey are the vendor-extension keys a type's checks
+	// (@check), a value's reference (D61), a search argument's mark (D62)
+	// and a sort argument's mark (D60, amended) are written under in the
+	// OpenAPI document; an OpenAPIHook renames them.
+	OpenAPIChecksKey    = apigen.OpenAPIChecksKey
 	OpenAPIReferenceKey = apigen.OpenAPIReferenceKey
 	OpenAPISearchKey    = apigen.OpenAPISearchKey
 	OpenAPISortKey      = apigen.OpenAPISortKey

@@ -1,0 +1,52 @@
+{
+  "dialect": "postgres",
+  "from": "42e59caa2833e419d2ced03d4756600a9bcc30e46a715e2efa86d4da4afc8dfa",
+  "hash": "ce862426575f64df69b29bba1a2c88e23796d41efc1dbae21ce779ac212723f5",
+  "renames": [
+    "customer.email=customer.contact_email"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/customer/column/contact_email",
+          "reason": "customer.email is renamed to customer.contact_email (Customer.contactEmail): servers built from the previous version still use the old name.",
+          "subject": "table/customer/column/contact_email"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE customer RENAME COLUMN email TO contact_email"
+      ],
+      "subject": "table/customer/column/contact_email",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE customer RENAME CONSTRAINT ck_customer_email TO ck_customer_contact_email"
+      ],
+      "subject": "table/customer/constraint/ck_customer_contact_email",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE customer RENAME CONSTRAINT customer_email_key TO customer_contact_email_key"
+      ],
+      "subject": "table/customer/constraint/customer_contact_email_key",
+      "transactional": true
+    }
+  ],
+  "to": "6bc5c4cd4aea6dea965f42a9a775140029511ee7b9ea9cb51e08fe1a3f419fac",
+  "toModel": null,
+  "version": 1
+}

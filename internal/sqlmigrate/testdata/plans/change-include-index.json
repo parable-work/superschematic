@@ -1,0 +1,27 @@
+{
+  "dialect": "postgres",
+  "from": "3dc0c3c0564b1219073990338d99d40d6c45a9da1aa271e1f27ddefa2e2b48f8",
+  "hash": "302fc579e2484950f83b59ddc6cd768f2e1d444abbdc50b3ec54a7bfbf5b730f",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_placed_at_new",
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_placed_at_old"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_order_placed_at_new ON \"order\" USING BTREE (placed_at) INCLUDE (code, total)",
+        "DO $$ BEGIN ALTER INDEX IF EXISTS idx_order_placed_at RENAME TO idx_order_placed_at_old; ALTER INDEX idx_order_placed_at_new RENAME TO idx_order_placed_at; END $$",
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_placed_at_old"
+      ],
+      "subject": "table/order/index/idx_order_placed_at",
+      "transactional": false
+    }
+  ],
+  "to": "26490ff70a4372e6afc29db7eda6b2ebd018f0fd6ceb21427260080407d0d07a",
+  "toModel": null,
+  "version": 1
+}

@@ -2,7 +2,6 @@ package verify
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -86,8 +85,8 @@ func checkEncryptedField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, own
 		refuse("takes no Default<T, V>", "the database cannot write a ciphertext, and a default the schema holds is no secret; leave the default to the code that creates the row")
 	}
 	for _, idx := range td.Indexes {
-		if slices.Contains(idx.Keys, fd.Name) {
-			refuse("cannot be an @index key", "each write's ciphertext differs, so an index finds nothing by it; drop it from @index(["+strings.Join(idx.Keys, ", ")+"])")
+		if slices.Contains(idx.Reads(), fd.Name) {
+			refuse("cannot be an @index key", "each write's ciphertext differs, so an index finds nothing by it; drop it from "+indexLabel(idx))
 			break
 		}
 	}

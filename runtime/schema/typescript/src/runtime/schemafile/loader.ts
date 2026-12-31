@@ -17,6 +17,7 @@ import coreMetaSchema from '@superschematic/schema-ir/schema-file.json';
 
 import {
   JSONNumber,
+  decimalDigits,
   formatFloat64,
   isJSONObject,
   parseJSON,
@@ -74,6 +75,12 @@ const integerLiteral = /^-?(0|[1-9][0-9]*)$/;
 
 /** Keys whose values Go stores as raw JSON, not decoded into IR types. */
 const RAW_SLOTS = new Set(['extensions', 'documents']);
+
+/** The condition of a check, whose keys are fields' names beside its groups'. */
+const CHECK_CONDITION = 'CheckCondition';
+
+/** The definitions whose numbers Go keeps digit by digit (ir.CheckOperand). */
+const EXACT_NUMBERS = new Set([CHECK_CONDITION, 'CheckTest', 'CheckOperand']);
 
 /** A value Go's decoder refuses after the JSON Schema accepted it. */
 class DecodeFailure {
@@ -206,18 +213,30 @@ export class SchemaFileLoader {
    * decodeDef decodes an object against a $defs entry as Go's encoding/json
    * decodes it into the IR struct and the struct encodes back: a property
    * that holds its default, the value the Go encoder omits, is dropped,
-   * except the invocation policy, which Go keeps once set.
+   * except the invocation policy, which Go keeps once set. A field of a
+   * check's condition that maps to a value alone must equal it, and Go
+   * writes it so.
    */
   private decodeDef(node: JSONNode, def: string, path: string): JSONNode {
-    const props = this.rules.defs[def]?.properties ?? {};
+    const schema = this.rules.defs[def] ?? {};
+    if (schema.oneOf !== undefined) {
+      return this.decode(node, schema, path, def);
+    }
+    const props = schema.properties ?? {};
     const out: JSONObject = new Map();
     for (const [key, child] of node as JSONObject) {
-      const prop = props[key];
-      if (prop === undefined) {
+      const declared = Object.prototype.hasOwnProperty.call(props, key);
+      const prop = declared ? props[key] : schema.additionalProperties;
+      if (prop === undefined || typeof prop === 'boolean') {
         throw new Error(`schema-file loader: $defs/${def} validated a key it does not declare: ${key}`);
       }
       const at = `${path}/${escapePointer(key)}`;
-      const value = RAW_SLOTS.has(key) ? child : this.decode(child, prop, at);
+      if (!declared) {
+        const test = this.decode(child, prop, at, def);
+        out.set(key, def === CHECK_CONDITION && !isJSONObject(test) ? new Map([['eq', test]]) : test);
+        continue;
+      }
+      const value = RAW_SLOTS.has(key) ? child : this.decode(child, prop, at, def);
       const isPolicy = def === this.rules.policy.def && key === this.rules.policy.key;
       if (!isPolicy && prop.default !== undefined && equalsDefault(value, prop.default)) {
         continue;
@@ -227,9 +246,16 @@ export class SchemaFileLoader {
     return out;
   }
 
-  private decode(node: JSONNode, schema: SchemaNode, path: string): JSONNode {
+  /** decode decodes a value of the definition def against its schema there. */
+  private decode(node: JSONNode, schema: SchemaNode, path: string, def: string): JSONNode {
     if (schema.$ref !== undefined) {
       return this.decodeDef(node, schema.$ref.slice('#/$defs/'.length), path);
+    }
+    if (schema.oneOf !== undefined) {
+      // The schemas of a oneOf differ in the JSON type they take.
+      const type = isJSONObject(node) ? 'object' : node instanceof JSONNumber ? 'number' : typeof node;
+      const one = schema.oneOf.find((s) => s.type === type || (type === 'object' && s.$ref !== undefined));
+      return one === undefined ? node : this.decode(node, one, path, def);
     }
     switch (schema.type) {
       case 'object': {
@@ -240,16 +266,16 @@ export class SchemaFileLoader {
         const values = schema.additionalProperties;
         for (const [key, child] of node as JSONObject) {
           const at = `${path}/${escapePointer(key)}`;
-          out.set(key, typeof values === 'object' ? this.decode(child, values, at) : decodeAny(child));
+          out.set(key, typeof values === 'object' ? this.decode(child, values, at, def) : decodeAny(child));
         }
         return out;
       }
       case 'array':
-        return (node as JSONNode[]).map((item, i) => this.decode(item, schema.items as SchemaNode, `${path}/${i}`));
+        return (node as JSONNode[]).map((item, i) => this.decode(item, schema.items as SchemaNode, `${path}/${i}`, def));
       case 'integer':
         return decodeInteger(node as JSONNumber, path);
       case 'number':
-        return new JSONNumber(formatFloat64(Number((node as JSONNumber).literal)));
+        return EXACT_NUMBERS.has(def) ? decodeExact(node as JSONNumber, path) : new JSONNumber(formatFloat64(Number((node as JSONNumber).literal)));
       default:
         return node;
     }
@@ -303,6 +329,15 @@ function decodeInteger(node: JSONNumber, path: string): JSONNumber {
     }
   }
   throw new DecodeFailure({ path, message: `cannot decode number ${literal} into an integer field` });
+}
+
+/** decodeExact decodes a number a check compares with, all its digits kept. */
+function decodeExact(node: JSONNumber, path: string): JSONNumber {
+  const digits = decimalDigits(node.literal);
+  if (digits === undefined) {
+    throw new DecodeFailure({ path, message: `${node.literal} is no number` });
+  }
+  return new JSONNumber(digits);
 }
 
 function equalsDefault(value: JSONNode, fallback: unknown): boolean {

@@ -97,6 +97,58 @@ fn compiled_dispatcher_handles_wide_schemas_over_64_fields() {
 }
 
 #[test]
+fn the_part_of_an_enum_is_judged_and_tells_two_plans_apart() {
+    let schema = |part: Value| {
+        let mut field = json!({"name": "channel", "typeRef": {"name": "Channel"}});
+        if !part.is_null() {
+            field["validateIn"] = part;
+        }
+        json!({
+            "name": "notices",
+            "kind": "General",
+            "enums": {"Channel": {"name": "Channel", "values": [
+                {"name": "Email", "serializedAs": "email"}, {"name": "Push", "serializedAs": "push"}, {"name": "Sms", "serializedAs": "sms"}]}},
+            "types": {"Notice": {"name": "Notice", "fields": [field]}}
+        })
+        .to_string()
+    };
+    let engine = DataplaneEngine::new();
+    let whole = engine
+        .compile_ir_json(&schema(Value::Null), "Notice")
+        .unwrap();
+    let part = engine
+        .compile_ir_json(&schema(json!(["email", "push"])), "Notice")
+        .unwrap();
+    assert_eq!(
+        engine.cached_types(),
+        2,
+        "the part is in the plan's content hash"
+    );
+    let refused = |compiled: &superschematic_dataplane_jit::CompiledType, channel: &str| {
+        let row = json!({ "channel": channel }).to_string();
+        let errors = compiled
+            .validate_json_bytes(row.as_bytes(), UnknownFields::Refuse)
+            .unwrap();
+        errors.flatten().get("channel").map(|found| {
+            (
+                found[0].validator.as_str().to_owned(),
+                found[0].message.clone(),
+            )
+        })
+    };
+    assert_eq!(refused(&whole, "sms"), None);
+    assert_eq!(refused(&part, "push"), None);
+    assert_eq!(
+        refused(&part, "sms"),
+        Some(("in".to_owned(), "must be one of: email, push".to_owned()))
+    );
+    assert_eq!(
+        refused(&part, "fax").map(|(validator, _)| validator),
+        Some("enum".to_owned())
+    );
+}
+
+#[test]
 fn concurrent_execution_and_cache_lifecycle() {
     let schema_json = json!({
         "name": "events",
@@ -173,12 +225,22 @@ fn parity_against_superschematic_validation_corpus() {
         "ScalarRuleMatrix",
         "DigitMatrix",
         "JsonMatrix",
+        "ParityToned",
     ];
     let mut compiled = BTreeMap::new();
     for ty in target_types {
         let plan = TypePlan::from_ir_schema(&doc, ty).unwrap();
         compiled.insert(ty, engine.compile_type_plan(plan).unwrap());
     }
+
+    // A plan judges each field alone, so it takes no rule over several.
+    let refused = TypePlan::from_ir_schema(&doc, "CheckMatrix").unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("\"CheckMatrix\" declares @check window"),
+        "{refused}"
+    );
 
     let mut checked = 0_usize;
     let mut failures = Vec::new();

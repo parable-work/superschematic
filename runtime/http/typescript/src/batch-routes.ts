@@ -1,6 +1,7 @@
 import type { RequestContext } from './operation.js';
 import { HttpProblem, badRequest, gatewayTimeout, notImplemented, problemBody, runtimeServiceUnavailable, statusText } from './problem.js';
-import { databaseError, type TableRequest } from './table-routes.js';
+import { databaseError } from './database-error.js';
+import { type TableRequest } from './table-routes.js';
 import { idKey } from './uuid.js';
 
 /*

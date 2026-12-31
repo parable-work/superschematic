@@ -120,7 +120,7 @@ hits="$(scan -i 'parable' . -- third_party runtime/engine/rust/patches node_modu
   | drop '^\./(README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT)\.md:[0-9]+:.*(Parable Work|maintained by Parable|Parable maintains)' \
   | drop 'authors = \["Parable Work, Inc\."\]' \
   | drop '^\./\.github/workflows/[^:]+:[0-9]+:.*(user|owner): parable-work, repository( name)?: superschematic' \
-  | drop 'comparable|incomparable|separable|inseparable|reparable')"
+  | drop 'comparable|incomparable|ComparableWith|separable|inseparable|reparable')"
 
 if [ -n "$hits" ]; then
   echo "scrub: unexpected mentions:" >&2

@@ -9505,6 +9505,7 @@ pub const POSTGRES: &str = r#"{
           "field": "bites",
           "qualified": "tasting.bites",
           "json": true,
+          "jsonKind": "array",
           "required": true
         },
         {

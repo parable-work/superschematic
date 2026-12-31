@@ -1,0 +1,41 @@
+{
+  "dialect": "postgres",
+  "from": "5e92d9f8fc319e327e732142d91db3dd5b697f7dea70fb1072b157595645b636",
+  "hash": "a0f61d35a0779072f67f2022fb8dd27407398bed6033d274dae4ee1fbdf908b0",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/index/idx_order_line_sku",
+          "reason": "OrderLine.sku becomes unique: servers built from the previous version may write duplicates.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/index/idx_order_line_sku",
+          "reason": "Building the unique index fails when order_line holds duplicate values of OrderLine.sku, deleted rows among them.",
+          "subject": "table/order_line/index/idx_order_line_sku"
+        }
+      ],
+      "index": 1,
+      "op": "replaceIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_line_sku_new",
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_line_sku_old"
+      ],
+      "statements": [
+        "CREATE UNIQUE INDEX CONCURRENTLY idx_order_line_sku_new ON order_line USING BTREE (sku)",
+        "DO $$ BEGIN ALTER INDEX IF EXISTS idx_order_line_sku RENAME TO idx_order_line_sku_old; ALTER INDEX idx_order_line_sku_new RENAME TO idx_order_line_sku; END $$",
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_line_sku_old"
+      ],
+      "subject": "table/order_line/index/idx_order_line_sku",
+      "transactional": false
+    }
+  ],
+  "to": "2a9dc2d43dd6f583d340a4e594c6427d092e5045a402df4de97c0299ebc8ccee",
+  "toModel": null,
+  "version": 1
+}

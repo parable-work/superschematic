@@ -75,10 +75,10 @@ func TestDecoratorCatalogFollowsTheProfile(t *testing.T) {
 	for _, want := range []string{
 		"| `@superschematic/db` | DB |\n",
 		"| `@superschematic/schema` | DB, General |\n",
-		"type Relation<T, Opts extends RelationOptions = {}>",
+		"type Relation<T, Opts extends RelationOptions<T> = {}>",
 		// The types a kept wrapper's arguments name stay with it.
-		"type RelationOptions = { onDelete?: OnDeleteAction }",
-		"type ValidateConfig = {",
+		"type RelationOptions<T = any> = { onDelete?: OnDeleteAction; within?: Within<T> }",
+		"type Within<", "type ValidateConfig<T = unknown> = {",
 	} {
 		if !strings.Contains(catalog, want) {
 			t.Errorf("the catalog lost %q", want)

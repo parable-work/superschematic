@@ -175,11 +175,11 @@ func TestRunRefusesWhatSQLiteDoesNotSupport(t *testing.T) {
 		}, "Tasting is @versioned with a history kept 30 days"},
 		{"projection", "fixture-projection", nil, "is a projection (app.preferences)"},
 		{"GIN index", "", func(s *ir.Schema) {
-			tasting(s).Indexes = []ir.IndexDef{{Keys: []string{"retastedAt"}}}
+			tasting(s).Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("retastedAt")}}
 		}, "is a GIN index"},
 		{"GIST index", "", func(s *ir.Schema) {
 			typed("LTREE")(s)
-			tasting(s).Indexes = []ir.IndexDef{{Keys: []string{"place"}}}
+			tasting(s).Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("place")}}
 		}, "is a GIST index"},
 		{"LTREE", "", typed("LTREE"), "is LTREE, which the sqlite dialect has no storage for"},
 		{"POINT", "", typed("POINT"), "is POINT, which the sqlite dialect has no storage for"},

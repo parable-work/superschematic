@@ -34,7 +34,7 @@ func tenantQuerySchema() *ir.Schema {
 			{Name: "slug", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"slug"}, Unique: true, Expression: "lower(slug)", Name: "lower_slug"},
+			{Keys: []ir.IndexKey{{Fields: []string{"slug"}, Expression: "lower(slug)"}}, Unique: true, Name: "lower_slug"},
 		},
 	}
 	s.Types["Document"] = &ir.TypeDef{
@@ -285,7 +285,7 @@ func TestTableModelAndStatementsTenancyHelpers(t *testing.T) {
 
 	// Test expression unique key on a separate column so it is not deduplicated with @unique slug.
 	s.Types["Folder"].Fields = append(s.Types["Folder"].Fields, &ir.FieldDef{Name: "code", TypeRef: ir.TypeRef{Name: "string"}, Required: true})
-	s.Types["Folder"].Indexes = append(s.Types["Folder"].Indexes, ir.IndexDef{Keys: []string{"code"}, Unique: true, Expression: "lower(code)", Name: "lower_code"})
+	s.Types["Folder"].Indexes = append(s.Types["Folder"].Indexes, ir.IndexDef{Keys: []ir.IndexKey{{Fields: []string{"code"}, Expression: "lower(code)"}}, Unique: true, Name: "lower_code"})
 	tables2, err := TablesOf(s, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +295,22 @@ func TestTableModelAndStatementsTenancyHelpers(t *testing.T) {
 			exprKey := tables2[i].UniqueKeyNamed("code")
 			if exprKey == nil || exprKey.Conflict != "(tenant_id, (lower(code)))" {
 				t.Fatalf("expression unique key = %+v", exprKey)
+			}
+		}
+	}
+
+	// An index of a table that declares the tenant's column names it once.
+	s.Types["Folder"].Fields = append(s.Types["Folder"].Fields, &ir.FieldDef{Name: "tenantId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true})
+	s.Types["Folder"].Indexes = append(s.Types["Folder"].Indexes, ir.IndexDef{Keys: []ir.IndexKey{{Field: "tenantId"}, {Fields: []string{"code"}, Expression: "upper(code)"}}, Unique: true, Name: "upper_code"})
+	tables3, err := TablesOf(s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range tables3 {
+		if tables3[i].Type == "Folder" {
+			exprKey := tables3[i].UniqueKeyNamed("tenantId,code")
+			if exprKey == nil || exprKey.Conflict != "(tenant_id, (upper(code)))" {
+				t.Fatalf("the unique key that begins with the tenant = %+v", exprKey)
 			}
 		}
 	}

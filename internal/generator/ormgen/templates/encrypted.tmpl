@@ -216,7 +216,7 @@ func seal{{ .TypeName }}Values(keys *fieldcrypt.Keyring, input *types.{{ .TypeNa
 	sealed := *input
 	{{- if .GeneratesKey }}
 	if _, ok := {{ $lower }}KeyText(sealed.{{ toGoName .PrimaryKeyField }}); !ok {
-		key := {{ $.UUIDGoType }}(fieldcrypt.NewRowKey())
+		key := {{ $.UUIDGoType }}(fieldcrypt.{{ .NewRowKey }}())
 		sealed.{{ toGoName .PrimaryKeyField }} = {{ if .PrimaryKeyIsPointer }}&key{{ else }}key{{ end }}
 	}
 	{{- end }}
@@ -345,7 +345,7 @@ func seal{{ .TypeName }}(keys *fieldcrypt.Keyring, input *types.{{ .TypeName }})
 	sealed := *input
 	{{- if .GeneratesKey }}
 	if _, ok := {{ $lower }}KeyText(sealed.{{ toGoName .PrimaryKeyField }}); !ok {
-		key := {{ $.UUIDGoType }}(fieldcrypt.NewRowKey())
+		key := {{ $.UUIDGoType }}(fieldcrypt.{{ .NewRowKey }}())
 		sealed.{{ toGoName .PrimaryKeyField }} = {{ if .PrimaryKeyIsPointer }}&key{{ else }}key{{ end }}
 	}
 	{{- end }}

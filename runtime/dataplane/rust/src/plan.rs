@@ -140,6 +140,9 @@ pub struct ValueConstraints {
     pub dimensions: Option<usize>,
     pub list_min: Option<usize>,
     pub list_max: Option<usize>,
+    /// The members of its enum that the value may be, by their wire values;
+    /// empty for any.
+    pub allowed: Vec<String>,
     pub empty_is_missing: bool,
 }
 
@@ -251,6 +254,7 @@ pub struct TypePlan {
 
 impl TypePlan {
     /// Builds a [`TypePlan`] for `type_name` inside a canonical IR [`SchemaDocument`].
+    /// A type with a `@check`, or with a field of such a type, is refused.
     pub fn from_ir_schema(doc: &SchemaDocument, type_name: &str) -> Result<Self, DataplaneError> {
         let mut stack = Vec::new();
         Self::build_from_ir(doc, type_name, &mut stack)
@@ -280,6 +284,14 @@ impl TypePlan {
         td: &TypeDef,
         stack: &mut Vec<String>,
     ) -> Result<Self, DataplaneError> {
+        // A plan judges each field alone. A value that breaks a rule over
+        // several would pass without a word.
+        if let Some(check) = td.checks.first() {
+            return Err(DataplaneError::InvalidSchema(format!(
+                "type {:?} declares @check {}, which reads several fields, and a compiled plan judges each field alone",
+                td.name, check.name
+            )));
+        }
         let mut fields = Vec::with_capacity(td.fields.len());
         for (index, field) in td.fields.iter().enumerate() {
             fields.push(lower_ir_field(doc, field, index, stack)?);
@@ -389,6 +401,7 @@ fn lower_ir_field(
             .validate_scale
             .or_else(|| field.validate_precision.map(|_| 0)),
         dimensions: field.validate_dimensions,
+        allowed: field.validate_in.clone().unwrap_or_default(),
         ..ValueConstraints::default()
     };
     if let Some(pat) = field.validate_pattern.as_deref().filter(|p| !p.is_empty()) {
@@ -913,5 +926,10 @@ fn hash_constraints(hasher: &mut Sha256, c: &ValueConstraints) {
     if let Some(v) = c.list_max {
         hasher.update([16]);
         hasher.update((v as u64).to_le_bytes());
+    }
+    for member in &c.allowed {
+        hasher.update([17]);
+        hasher.update((member.len() as u64).to_le_bytes());
+        hasher.update(member.as_bytes());
     }
 }

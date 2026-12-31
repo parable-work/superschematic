@@ -235,6 +235,7 @@ var {{ $v }} = &sqliteTable{
 		{name: {{ printf "%q" .Name }}, quoted: {{ goRawString .Quoted }}, member: {{ printf "%q" .Member }}
 		{{- if .RelationKey }}, relationKey: {{ printf "%q" .RelationKey }}{{ end }}
 		{{- if .Probe }}, references: {{ printf "%q" .References }}, probe: {{ goRawString .Probe }}{{ if .RefTenantScoped }}, refTenantScoped: true{{ end }}{{ end }}
+		{{- if .Pairs }}, pairs: []string{ {{- range $i, $pair := .Pairs }}{{ if $i }}, {{ end }}{{ goRawString $pair }}{{ end -}} }{{ end }}
 		{{- if .UUID }}, uuid: true{{ end }}
 		{{- if .Timestamp }}, timestamp: true{{ end }}
 		{{- if .Boolean }}, boolean: true{{ end }}
@@ -243,6 +244,7 @@ var {{ $v }} = &sqliteTable{
 		{{- if .Binary }}, binary: true{{ end }}
 		{{- if .JSON }}, json: true{{ end }}
 		{{- if .JSONNull }}, jsonNull: true{{ end }}
+		{{- if .Empty }}, empty: {{ printf "%q" .Empty }}{{ if .Required }}, required: true{{ end }}{{ end }}
 		{{- if .Document }}, document: {{ .Document }}{{ end }}
 		{{- if .List }}, list: true{{ end }}
 		{{- if .Key }}, key: true{{ end }}
@@ -1998,9 +2000,17 @@ ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
 {{- end }}
 {{- if not .Released }}
 
-// stampCreate sets the audit fields of who wrote input, as the Postgres
+// stampCreate sets the audit fields of who wrote input
+{{- if .HasJSONDefaults }}, and its unset lists and
+// maps to their defaults
+{{- end }}, as the Postgres
 // repository's CreateOne does.
 func (r *{{ $repo }}) stampCreate(ctx context.Context, input *types.{{ .TypeName }}) error {
+	{{- if .HasJSONDefaults }}
+	if err := fill{{ .TypeName }}Defaults(input); err != nil {
+		return err
+	}
+	{{- end }}
 	{{- with .SQLite.CreatedBy }}
 	{{- if .GoPointer }}
 	if HasUserID(ctx) {
@@ -3403,7 +3413,7 @@ func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, recor
 			if err != nil {
 				err = sqliteFailure(err)
 				for _, i := range members {
-					err = {{ $v }}.reference(ctx, q, err, rows[i].columns, rows[i].values)
+					err = {{ $v }}.reference(ctx, q, err, rows[i].columns, rows[i].values{{ if $.HasLinkPairs }}, nil{{ end }})
 				}
 				return nil, err
 			}
@@ -3498,6 +3508,17 @@ func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, recor
 {{- end }}
 {{- if .SQLite.Merge }}
 
+{{- if .SQLite.Merge.Parts }}
+// {{ lowerFirst .TypeName }}SQLiteMergeParts are the links that a merge of {{ .TypeName }} could part, in SQLite's dialect.
+var {{ lowerFirst .TypeName }}SQLiteMergeParts = []mergePart{
+{{- range .SQLite.Merge.Parts }}
+	{
+		parted: {{ goRawString .Parted }},
+		why:    {{ printf "%q" .Why }},
+	},
+{{- end }}
+}
+{{ end }}
 // {{ lowerFirst .TypeName }}SQLiteMergeSteps are the relations of the schema that reference {{ .TypeName }}, in SQLite's dialect.
 var {{ lowerFirst .TypeName }}SQLiteMergeSteps = []mergeStep{
 {{- range .SQLite.Merge.Steps }}
@@ -3527,6 +3548,9 @@ var {{ lowerFirst .TypeName }}SQLiteMergeSteps = []mergeStep{
 		{{- if and $.HeldByAccess .Reach }}
 		reachType: {{ printf "%q" .Reach.Type }},
 		reachRows: {{ goRawString .Reach.Rows }},
+		{{- if .Reach.Into }}
+		reachInto: true,
+		{{- end }}
 		{{- end }}
 		{{- if $sq := $.SearchQueueOf .Source }}
 		searchQueue: {{ printf "%q" $sq }},
@@ -3624,6 +3648,11 @@ func (r *{{ $repo }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 				continue
 			}
 			args := []any{fromKey}
+			{{- if $.MergeReachesInto }}
+			if step.reachInto {
+				args = append(args, intoKey)
+			}
+			{{- end }}
 			conditions := sqliteAccessConditions(ctx, step.reachType, &args, true)
 			if len(conditions) == 0 {
 				continue
@@ -3647,6 +3676,29 @@ func (r *{{ $repo }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 			if beyond != 0 {
 				return fmt.Errorf("merge {{ .TypeName }} %v: %s holds a row that references it, which the caller may not write: %w", from, step.reachType, ErrMergeOutOfReach)
 			}
+		}
+		{{- end }}
+		{{- if .SQLite.Merge.Parts }}
+		for _, part := range {{ lowerFirst .TypeName }}SQLiteMergeParts {
+			found, err := q.QueryContext(ctx, part.parted, fromKey, intoKey)
+			if err != nil {
+				return fmt.Errorf("merge {{ .TypeName }}: read what it would part: %w", sqliteFailure(err))
+			}
+			parted := found.Next()
+			_ = found.Close()
+			if err := found.Err(); err != nil {
+				return fmt.Errorf("merge {{ .TypeName }}: read what it would part: %w", err)
+			}
+			if parted {
+				return fmt.Errorf("merge {{ .TypeName }} %v into %v: %s: %w", from, into, part.why, ErrMergeParted)
+			}
+		}
+		{{- end }}
+		{{- if .SQLite.Merge.Defer }}
+		// Both sides of a pair move, one statement after another: SQLite has
+		// the foreign keys of the transaction wait until its commit.
+		if _, err := q.ExecContext(ctx, {{ goRawString .SQLite.Merge.Defer }}); err != nil {
+			return fmt.Errorf("merge {{ .TypeName }}: have the constraints wait: %w", sqliteFailure(err))
 		}
 		{{- end }}
 		res := &MergeResult{Repointed: map[string]int{}, Deleted: map[string]int{}}

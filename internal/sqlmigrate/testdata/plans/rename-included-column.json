@@ -1,0 +1,32 @@
+{
+  "dialect": "postgres",
+  "from": "9800f1ecfe632984fb072148f579aa5e6cba8e469885440987ba842e9fb1e063",
+  "hash": "495bb4ba9339c7d0c85375ba1ae2a7e0f6d8feea40866dd1a3742dfee06254e4",
+  "renames": [
+    "order.note=order.remark"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order/column/remark",
+          "reason": "order.note is renamed to order.remark (Order.remark): servers built from the previous version still use the old name.",
+          "subject": "table/order/column/remark"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME COLUMN note TO remark"
+      ],
+      "subject": "table/order/column/remark",
+      "transactional": true
+    }
+  ],
+  "to": "9048f1fc9ed8fc0e9c0c3c56be4084827c7b9e2e9a114a60b5b46f6d226ffd3c",
+  "toModel": null,
+  "version": 1
+}

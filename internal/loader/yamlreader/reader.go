@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -40,10 +41,12 @@ func ReadWith(data []byte, source string, reg *registry.Registry) (*schemafile.D
 	}
 	mapping := root.Content[0]
 
-	var raw any
-	if err := mapping.Decode(&raw); err != nil {
+	// The JSON has every digit of a number, as a check keeps it.
+	var value ir.YAMLValue
+	if err := mapping.Decode(&value); err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
+	raw := value.Value
 	jsonBytes, err := json.Marshal(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: converting YAML to JSON: %w", source, err)

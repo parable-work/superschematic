@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -210,6 +211,48 @@ func behaviorDatabase(endpoints []EndpointInfo) string {
 func DeclaresTableBehaviors(schema *ir.Schema) bool {
 	_, _, found := schema.FindTableBehavior()
 	return found
+}
+
+// DeclaresChecks reports whether a table of schema (nil for none) has a
+// @check: its Go ORM then has CheckViolation.
+func DeclaresChecks(schema *ir.Schema) bool {
+	if schema == nil {
+		return false
+	}
+	for _, td := range schema.Types {
+		if td != nil && td.Role == ir.RoleDBTable && len(td.Checks) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// DeclaresMergeParts reports whether a merge of schema (nil for none) could
+// part fields that a link holds equal on both rows (within), or meet a row
+// without the value a ForeignKey refers to: its Go ORM then has
+// ErrMergeParted.
+func DeclaresMergeParts(schema *ir.Schema, dependencies map[string]*ir.Schema) (bool, error) {
+	if schema == nil {
+		return false, nil
+	}
+	merges, links := false, false
+	for _, td := range schema.Types {
+		if td == nil {
+			continue
+		}
+		merges = merges || td.Mergeable
+		for _, fd := range td.Fields {
+			links = links || fd != nil && fd.Relation != nil && (len(fd.Relation.Within) > 0 || fd.Relation.Value != "")
+		}
+	}
+	if !merges || !links {
+		return false, nil
+	}
+	tables, err := sqlutil.TablesOf(schema, dependencies)
+	if err != nil {
+		return false, err
+	}
+	return sqlutil.MergesPart(schema, tables)
 }
 
 // behaviorArticle is a behavior's name after its indefinite article ("a

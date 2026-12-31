@@ -1,0 +1,455 @@
+{
+  "dialect": "postgres",
+  "extensions": [
+    "citext",
+    "pgcrypto"
+  ],
+  "service": "fixture-links-db",
+  "tables": [
+    {
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Album.id",
+          "type": "UUID"
+        },
+        {
+          "name": "title",
+          "origin": "Album.title",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "origin": "Album.createdBy",
+          "type": "UUID"
+        }
+      ],
+      "comment": "An album. Two albums of one trip merge.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "created_by"
+          ],
+          "name": "fk_album_created_by",
+          "onDelete": "NO ACTION",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "member"
+        }
+      ],
+      "kind": "entity",
+      "name": "album",
+      "origin": "Album",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "album_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "reviewer",
+          "maxLength": 255,
+          "name": "ck_comment_reviewer"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Comment.id",
+          "type": "UUID"
+        },
+        {
+          "name": "album_id",
+          "origin": "Comment.album",
+          "type": "UUID"
+        },
+        {
+          "name": "photo_id",
+          "origin": "Comment.photo",
+          "type": "UUID"
+        },
+        {
+          "name": "text",
+          "origin": "Comment.text",
+          "type": "TEXT"
+        },
+        {
+          "name": "reply_to",
+          "nullable": true,
+          "origin": "Comment.replyTo",
+          "type": "UUID"
+        },
+        {
+          "name": "author",
+          "origin": "Comment.author",
+          "type": "UUID"
+        },
+        {
+          "name": "reviewer",
+          "nullable": true,
+          "origin": "Comment.reviewer",
+          "type": "CITEXT"
+        },
+        {
+          "default": "CURRENT_TIMESTAMP",
+          "name": "written_at",
+          "origin": "Comment.writtenAt",
+          "type": "TIMESTAMPTZ"
+        }
+      ],
+      "comment": "A comment under a photo, in the photo's own album. It goes with its author.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "album_id"
+          ],
+          "name": "fk_comment_album_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "album"
+        },
+        {
+          "columns": [
+            "author"
+          ],
+          "name": "fk_comment_author",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "member"
+        },
+        {
+          "columns": [
+            "album_id",
+            "photo_id"
+          ],
+          "deferrable": true,
+          "name": "fk_comment_photo_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "album_id",
+            "id"
+          ],
+          "refTable": "photo"
+        },
+        {
+          "columns": [
+            "album_id",
+            "reply_to"
+          ],
+          "deferrable": true,
+          "name": "fk_comment_reply_to",
+          "onDelete": "SET NULL",
+          "refColumns": [
+            "album_id",
+            "id"
+          ],
+          "refTable": "comment",
+          "setNullColumns": [
+            "reply_to"
+          ]
+        },
+        {
+          "columns": [
+            "reviewer"
+          ],
+          "name": "fk_comment_reviewer",
+          "onDelete": "SET NULL",
+          "refColumns": [
+            "email"
+          ],
+          "refTable": "member"
+        }
+      ],
+      "kind": "entity",
+      "name": "comment",
+      "origin": "Comment",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "comment_pkey"
+      },
+      "uniques": [
+        {
+          "columns": [
+            "album_id",
+            "id"
+          ],
+          "name": "comment_album_id_id_key"
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Frame.id",
+          "type": "UUID"
+        },
+        {
+          "name": "wall",
+          "origin": "Frame.wall",
+          "type": "TEXT"
+        },
+        {
+          "name": "place",
+          "origin": "Frame.place",
+          "type": "TEXT"
+        },
+        {
+          "name": "photo",
+          "origin": "Frame.photo",
+          "type": "UUID"
+        }
+      ],
+      "comment": "A frame on a wall, which shows one photo and is named by its place.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "photo"
+          ],
+          "name": "fk_frame_photo",
+          "onDelete": "RESTRICT",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "photo"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "wall",
+            "place"
+          ],
+          "method": "BTREE",
+          "name": "idx_frame_wall_place",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "frame",
+      "origin": "Frame",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "frame_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Label.id",
+          "type": "UUID"
+        },
+        {
+          "name": "wall",
+          "origin": "Label.wall",
+          "type": "TEXT"
+        },
+        {
+          "name": "place",
+          "origin": "Label.place",
+          "type": "TEXT"
+        },
+        {
+          "name": "text",
+          "origin": "Label.text",
+          "type": "TEXT"
+        }
+      ],
+      "comment": "A label under a frame: the frame by its place, on the label's own wall.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "wall",
+            "place"
+          ],
+          "deferrable": true,
+          "name": "fk_label_place",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "wall",
+            "place"
+          ],
+          "refTable": "frame"
+        }
+      ],
+      "kind": "entity",
+      "name": "label",
+      "origin": "Label",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "label_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "email",
+          "maxLength": 255,
+          "name": "ck_member_email"
+        }
+      ],
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Member.id",
+          "type": "UUID"
+        },
+        {
+          "name": "name",
+          "origin": "Member.name",
+          "type": "TEXT"
+        },
+        {
+          "name": "email",
+          "nullable": true,
+          "origin": "Member.email",
+          "type": "CITEXT"
+        },
+        {
+          "name": "invited_by",
+          "nullable": true,
+          "origin": "Member.invitedBy",
+          "type": "UUID"
+        }
+      ],
+      "comment": "Somebody who takes photos and comments on them. Two rows of one person merge.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "invited_by"
+          ],
+          "name": "fk_member_invited_by",
+          "onDelete": "SET NULL",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "member"
+        }
+      ],
+      "kind": "entity",
+      "name": "member",
+      "origin": "Member",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "member_pkey"
+      },
+      "uniques": [
+        {
+          "columns": [
+            "email"
+          ],
+          "name": "member_email_key"
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "default": "gen_random_uuid()",
+          "name": "id",
+          "origin": "Photo.id",
+          "type": "UUID"
+        },
+        {
+          "name": "album_id",
+          "origin": "Photo.album",
+          "type": "UUID"
+        },
+        {
+          "name": "slot",
+          "origin": "Photo.slot",
+          "type": "TEXT"
+        },
+        {
+          "name": "original_id",
+          "nullable": true,
+          "origin": "Photo.original",
+          "type": "UUID"
+        }
+      ],
+      "comment": "A photo of an album. Two photos merge when they are of one album.",
+      "foreignKeys": [
+        {
+          "columns": [
+            "album_id"
+          ],
+          "name": "fk_photo_album_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "album"
+        },
+        {
+          "columns": [
+            "album_id",
+            "original_id"
+          ],
+          "deferrable": true,
+          "name": "fk_photo_original_id",
+          "onDelete": "SET NULL",
+          "refColumns": [
+            "album_id",
+            "id"
+          ],
+          "refTable": "photo",
+          "setNullColumns": [
+            "original_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "album_id",
+            "slot"
+          ],
+          "method": "BTREE",
+          "name": "idx_photo_album_slot",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "photo",
+      "origin": "Photo",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "photo_pkey"
+      },
+      "uniques": [
+        {
+          "columns": [
+            "album_id",
+            "id"
+          ],
+          "name": "photo_album_id_id_key"
+        }
+      ]
+    }
+  ],
+  "version": 1
+}

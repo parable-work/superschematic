@@ -1487,14 +1487,14 @@ impl<C: GenericClient + Sync> PostgresClient<'_, C> {
             .client
             .prepare_cached(&statement.sql)
             .await
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let params = params(table, statement, prepared.params())?;
         let refs: Vec<&(dyn ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
         self.client
             .query(&prepared, &refs)
             .await
-            .map_err(|err| failure(&context(), &err))
+            .map_err(|err| failure(&context(), &err).on(table))
     }
 }
 
@@ -1578,14 +1578,14 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
             .client
             .prepare_cached(&statement.sql)
             .await
-            .map_err(|err| failure(&context(), &err))?;
+            .map_err(|err| failure(&context(), &err).on(table))?;
         let params = params(table, statement, prepared.params())?;
         let refs: Vec<&(dyn ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
         self.client
             .execute(&prepared, &refs)
             .await
-            .map_err(|err| failure(&context(), &err))
+            .map_err(|err| failure(&context(), &err).on(table))
     }
 
     async fn scalar(&self, table: &Table, statement: &Statement) -> Result<Option<i64>, Error> {

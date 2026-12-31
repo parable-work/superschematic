@@ -61,8 +61,8 @@ func (s *SeedRows) KeyOf(td *TypeDef) []string {
 		}
 	}
 	for _, idx := range td.Indexes {
-		if idx.Unique && idx.Expression == "" && idx.Where == "" && given(idx.Keys) {
-			return slices.Clone(idx.Keys)
+		if fields, all := idx.FieldKeys(); idx.Unique && all && idx.Where == "" && given(fields) {
+			return fields
 		}
 	}
 	return nil

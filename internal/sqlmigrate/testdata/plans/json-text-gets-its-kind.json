@@ -1,0 +1,46 @@
+{
+  "dialect": "postgres",
+  "expanded": "29b0dfc645591b6cbec971ee29d1a6d6084f02e014e63338157bea9cff257e41",
+  "from": "29b0dfc645591b6cbec971ee29d1a6d6084f02e014e63338157bea9cff257e41",
+  "hash": "fe0ca38c57132999eace84d1cc0ae9ceb1bcbb0f917a3f2c5ec7c27ffa98b16b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (json_typeof(extras) = 'object') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_extras CHECK (json_typeof(extras) = 'object') NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_extras",
+          "reason": "OrderLine.extras gets a CHECK in the database: validating ck_order_line_extras fails when a row of order_line holds anything but a JSON object. The generated code of earlier versions wrote JSON's null for one without a value: run UPDATE order_line SET extras = '{}' WHERE extras::text = 'null' first, with the members that its type requires in place of {}.",
+          "subject": "table/order_line/constraint/ck_order_line_extras"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_extras",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (json_typeof(extras) = 'object') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_extras CHECK (json_typeof(extras) = 'object') NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_extras; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_extras; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_extras of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_extras'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_extras",
+      "transactional": false
+    }
+  ],
+  "to": "8cf40de3eaf64d98fca6e2811122f9b65c81968d95db934cf545c37d9bda524b",
+  "toModel": null,
+  "version": 1
+}

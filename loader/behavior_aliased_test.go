@@ -70,7 +70,7 @@ func TestAliasedFixtureLoads(t *testing.T) {
 	if !slices.Equal(fields, []string{"normalized:string", "holder:Identity.UUID"}) || !names.Fields[0].Key || !names.Fields[1].Required {
 		t.Errorf("CompanyNameNames' fields = %v", fields)
 	}
-	if len(names.Indexes) != 1 || !slices.Equal(names.Indexes[0].Keys, []string{"holder"}) || names.Indexes[0].Unique {
+	if len(names.Indexes) != 1 || !names.Indexes[0].OverFields("holder") || names.Indexes[0].Unique {
 		t.Errorf("CompanyNameNames' indexes = %s", marshal(t, names.Indexes))
 	}
 	if db.Types["TagLabelAliases"] == nil || db.Types["TagLabelNames"] == nil {

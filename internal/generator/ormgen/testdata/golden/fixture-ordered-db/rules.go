@@ -163,7 +163,8 @@ const rulesLayoutJSON = `{
       "key": {
         "field": "id",
         "column": "id",
-        "type": "Identity.UUID"
+        "type": "Identity.UUID",
+        "uuidVersion": 7
       },
       "version": "_version",
       "own": [
@@ -286,7 +287,8 @@ const rulesLayoutJSON = `{
       "key": {
         "field": "id",
         "column": "id",
-        "type": "Identity.UUID"
+        "type": "Identity.UUID",
+        "uuidVersion": 7
       },
       "version": "_version",
       "own": [

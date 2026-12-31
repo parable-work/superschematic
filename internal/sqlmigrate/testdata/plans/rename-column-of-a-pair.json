@@ -1,0 +1,42 @@
+{
+  "dialect": "postgres",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "521ba6c6af7256392e3ecfa52d9e01fd3bbc720a001e00e99cc21c239b15412c",
+  "renames": [
+    "order.region=order.area"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order/column/area",
+          "reason": "order.region is renamed to order.area (Order.area): servers built from the previous version still use the old name.",
+          "subject": "table/order/column/area"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME COLUMN region TO area"
+      ],
+      "subject": "table/order/column/area",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME CONSTRAINT order_region_id_key TO order_area_id_key"
+      ],
+      "subject": "table/order/constraint/order_area_id_key",
+      "transactional": true
+    }
+  ],
+  "to": "160631e5905e646058121008927a38829b732576f068c341dfc009514e7d8726",
+  "toModel": null,
+  "version": 1
+}

@@ -1,0 +1,125 @@
+{
+  "dialect": "postgres",
+  "expanded": "535773e001ea234bd51ad7ac3c7d6a36159b59f9bd2a85a5966a20114ccea639",
+  "from": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "hash": "e6d3d0249790e272ef88d5179aba3c57a514c55bb8255fae1e7c59c7acc103c1",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN sent BIGINT"
+      ],
+      "subject": "table/order_line/column/sent",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ALTER COLUMN quantity DROP NOT NULL"
+      ],
+      "subject": "table/order_line/column/quantity",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "replaceCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (((returned \u003c= quantity) IS TRUE OR (returned \u003c= sent) IS TRUE)) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "validateCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "addCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sent CHECK (sent \u003e= -9007199254740991 AND sent \u003c= 9007199254740991) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sent",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "validateCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sent",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "replaceCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE ((returned \u003c= sent) IS TRUE) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= sent) IS TRUE) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of order_line gets a CHECK in the database: validating ck_order_line_no_more_than_sent fails when a row of order_line holds values its @check refuses, returned, sent among them.",
+          "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent"
+        }
+      ],
+      "index": 8,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (((returned \u003c= quantity) IS TRUE OR (returned \u003c= sent) IS TRUE)) NOT VALID",
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE ((returned \u003c= sent) IS TRUE) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= sent) IS TRUE) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (((returned \u003c= quantity) IS TRUE OR (returned \u003c= sent) IS TRUE)) NOT VALID; COMMIT; ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": false
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/quantity",
+          "reason": "Dropping order_line.quantity deletes the values of OrderLine.quantity.",
+          "subject": "table/order_line/column/quantity"
+        }
+      ],
+      "index": 9,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP COLUMN quantity"
+      ],
+      "subject": "table/order_line/column/quantity",
+      "transactional": true
+    }
+  ],
+  "to": "ba225900b1d1961887f4c403aef68a4572f12f6197f0319c8a2230d0d51c25f5",
+  "toModel": null,
+  "version": 1
+}

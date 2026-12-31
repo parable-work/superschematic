@@ -2,7 +2,7 @@
   "dialect": "postgres",
   "expanded": "05776bf23656848d08ceccf8204fcba357d584c5cf3187487e48dec3e9d3d4a1",
   "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
-  "hash": "bedda1863e689def1619adc8fb33118a01491caf0fc1d4e41a997782244252ca",
+  "hash": "0bb575b0f19e09fad50734b49646ba735b9530894e630259471bc0ad0673ea82",
   "service": "shop-db",
   "steps": [
     {
@@ -40,6 +40,7 @@
       "op": "addCheck",
       "phase": "contract",
       "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (length(sku) \u003c= 16 AND sku ~ '^\\+[1-9]\\d{1,14}$') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END IF; END $$",
         "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 16 AND sku ~ '^\\+[1-9]\\d{1,14}$') NOT VALID"
       ],
       "subject": "table/order_line/constraint/ck_order_line_sku",
@@ -57,11 +58,16 @@
       "index": 3,
       "op": "validateCheck",
       "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_sku",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (length(sku) \u003c= 16 AND sku ~ '^\\+[1-9]\\d{1,14}$') IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 16 AND sku ~ '^\\+[1-9]\\d{1,14}$') NOT VALID"
+      ],
       "statements": [
-        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_sku"
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_sku; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_sku; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END $$"
       ],
       "subject": "table/order_line/constraint/ck_order_line_sku",
-      "transactional": true
+      "transactional": false
     }
   ],
   "to": "98621175605679f2bb00418b8e6b8ad3155c4aec397233a299dddbcff74aa0b0",

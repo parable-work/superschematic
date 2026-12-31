@@ -668,8 +668,8 @@ impl Live {
         self.resolve(core);
     }
 
-    // resolve gives each relation's member its target's key type, and reads
-    // the specs and the hearing types again.
+    // resolve gives each relation's member its target's key type, a plain ID
+    // the kind of that key, and reads the specs and the hearing types again.
     fn resolve(&mut self, core: &Core) {
         let keys: BTreeMap<String, (String, Kind)> = self
             .models
@@ -683,11 +683,15 @@ impl Live {
             .collect();
         for model in self.models.values_mut() {
             for field in &mut model.fields {
+                let plain = field.is_foreign_key();
                 let Some(relation) = &field.relation else {
                     continue;
                 };
                 if let Some((type_name, kind)) = keys.get(&relation.target) {
-                    field.type_name.clone_from(type_name);
+                    // A plain ID keeps the type that it is written with.
+                    if !plain {
+                        field.type_name.clone_from(type_name);
+                    }
                     field.kind = kind.clone();
                 }
             }
@@ -1502,7 +1506,11 @@ impl<'a> Handler<'a> {
                 "type",
                 format!("{} must be a string", model.key.name),
             )),
-            None if model.key.auto => Ok(base62(context.id)),
+            None if model.key.auto => Ok(base62(if model.key.by_time {
+                at_time(context.id, context.now)
+            } else {
+                context.id
+            })),
             None if model.key.kind == Kind::Text => Ok(hyphenated(context.id)),
             None => Err(ValidationIssue::new(
                 &path,
@@ -1631,7 +1639,7 @@ impl<'a> Handler<'a> {
             && !context.caller.subject.is_empty()
         {
             if let Some(field) = model.field("createdBy") {
-                if !field.list && field.relation.is_none() {
+                if !field.list && (field.relation.is_none() || field.is_foreign_key()) {
                     let valid = match field.kind {
                         Kind::Text => true,
                         Kind::Uuid => uuid_of(&context.caller.subject).is_some(),
@@ -3514,6 +3522,15 @@ fn render_written(model: &Model, rows: &[(String, String, Option<StoredRow>)], i
         .find(|(type_name, key, _)| *type_name == model.name && key == id)
         .and_then(|(_, _, row)| row.as_ref())
         .map_or(Value::Null, |row| filter::render(model, row))
+}
+
+/// The version 7 UUID that begins with `now`, in milliseconds, and ends with
+/// the random bits of `id`, a version 4 one.
+fn at_time(id: u128, now: i64) -> u128 {
+    let time = u128::from(now.max(0).unsigned_abs()) & 0xffff_ffff_ffff;
+    let random = id & ((1 << 76) - 1) & !(0x3 << 62);
+    // The version (7) and the variant (RFC 9562's) in their bits.
+    (time << 80) | (0x7 << 76) | random | (0x2 << 62)
 }
 
 /// A UUID's value as its lowercase hyphenated text: a string key's text

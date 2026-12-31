@@ -23,6 +23,28 @@
   "service": "fixture-nested-arrays-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "labels",
+          "json": "array",
+          "name": "ck_board_labels"
+        },
+        {
+          "column": "scores",
+          "json": "array",
+          "name": "ck_board_scores"
+        },
+        {
+          "column": "states",
+          "json": "array",
+          "name": "ck_board_states"
+        },
+        {
+          "column": "walls",
+          "json": "array",
+          "name": "ck_board_walls"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

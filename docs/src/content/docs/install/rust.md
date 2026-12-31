@@ -243,7 +243,6 @@ use schemas_catalog_sdk::{CatalogSdk, ClientConfig};
 
 let sdk = CatalogSdk::new(ClientConfig {
     base_url: "https://api.example.com".to_string(),
-    timeout_ms: Some(30_000),
     auth_token: Some(token.to_string()),
     ..ClientConfig::default()
 })?;

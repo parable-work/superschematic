@@ -271,6 +271,9 @@ func argRuleOptions(arg Param, kind string) []string {
 				fmt.Sprintf("bodyargs.Scale(%d)", arg.DecimalScale()),
 			)
 		}
+		if arg.HasIn() {
+			options = append(options, "bodyargs.In("+arg.InMembers()+")")
+		}
 	case "Integer", "Number":
 		if arg.ValidateMin != nil {
 			options = append(options, "bodyargs.Min("+strconv.FormatFloat(*arg.ValidateMin, 'g', -1, 64)+")")
@@ -284,6 +287,16 @@ func argRuleOptions(arg Param, kind string) []string {
 		}
 	}
 	return options
+}
+
+// InMembers are the members the parameter's Validate names in in, as Go
+// strings, or "" for a parameter that may hold any.
+func (p Param) InMembers() string {
+	members := make([]string, len(p.ValidateIn))
+	for i, member := range p.ValidateIn {
+		members[i] = strconv.Quote(member)
+	}
+	return strings.Join(members, ", ")
 }
 
 // goStringLiteral writes s as a raw string literal when it can be one, so

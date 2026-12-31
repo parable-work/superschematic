@@ -776,6 +776,15 @@ fn handle_field_value(
             let text = decode_string_span(span, scratch)?;
             if validate && !values.iter().any(|v| v == text) {
                 errors.add(path, "enum", format!("must be a valid {name} value"));
+            } else if validate
+                && !constraints.allowed.is_empty()
+                && !constraints.allowed.iter().any(|v| v == text)
+            {
+                errors.add(
+                    path,
+                    "in",
+                    format!("must be one of: {}", constraints.allowed.join(", ")),
+                );
             }
             if let Some(col) = emit_col {
                 sink.emit_str(col, text).map_err(FieldHandleErr::Sink)?;

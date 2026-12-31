@@ -18,15 +18,60 @@ import type {
 // (a nullable relation without a default resets to NULL).
 export type OnDeleteAction = "CASCADE" | "RESTRICT" | "NO ACTION" | "SET NULL" | "SET DEFAULT";
 
+/**
+ * Pairs of fields that hold the same value on both rows of a link: the name of
+ * a field of the class that holds the link, with the name of the target's.
+ * A relation goes by its own name. `within: { problem: "problem" }` keeps a
+ * reaction's message in the reaction's own problem.
+ *
+ * The foreign key holds each pair beside the reference, so a write on either
+ * side that would part one is refused. Both fields of a pair are required,
+ * since a database compares no pair with an empty one.
+ */
+export type Within<T> = { readonly [field: string]: 0 extends 1 & T ? string : Extract<keyof T, string> };
+
 // Options carried by a relation's second type argument. onDelete controls the
 // generated FK's ON DELETE action; omitting it keeps the default (CASCADE).
-export type RelationOptions = { onDelete?: OnDeleteAction };
+// within names the pairs of fields that both rows share.
+export type RelationOptions<T = any> = { onDelete?: OnDeleteAction; within?: Within<T> };
 
 // Opts is a constrained phantom: the `extends RelationOptions` bound gives the
 // author typecheck and autocomplete on the option value, while the superschematic Go
 // loader reads the actual value from the second type-argument node (mirroring
 // Validate<T, C>). No embed is added because nothing reads a `__relationOpts`.
-export type Relation<T, Opts extends RelationOptions = {}> = T & { readonly __relation: true };
+export type Relation<T, Opts extends RelationOptions<T> = {}> = T & { readonly __relation: true };
+
+/** What a {@link ForeignKey} says of its link. */
+export type ForeignKeyOptions<Target = any> = {
+  /**
+   * What a delete of the row that the ID names does: CASCADE deletes this row
+   * too, RESTRICT and NO ACTION refuse the delete, SET NULL empties the ID,
+   * which then is Nullable, and SET DEFAULT gives it its default. It has to be
+   * written, since a row that goes with its creator is seldom what is meant.
+   */
+  readonly onDelete: OnDeleteAction;
+  /**
+   * The target's field that the ID holds, when it is not the key. The target
+   * says that the value exists once, with @unique or a unique @index that
+   * counts deleted rows.
+   */
+  readonly value?: 0 extends 1 & Target ? string : Extract<keyof Target, string>;
+  /** The fields that hold the same value on both rows. */
+  readonly within?: Within<Target>;
+};
+/**
+ * A plain ID that the database holds to a row of `Target`, a table of the
+ * same database: a write that names no row is refused, and a delete of the
+ * row does what `onDelete` says.
+ *
+ * `createdBy: ForeignKey<Identity.UserID, User, { onDelete: "NO ACTION" }>`
+ *
+ * The field stays the ID that it is, under its own name, in every generated
+ * type, and no read loads the row. A {@link Relation} is the related row
+ * itself, which a read can include. An API's field that refers to a view is a
+ * RefersTo.
+ */
+export type ForeignKey<T, Target, Opts extends ForeignKeyOptions<Target>> = T & { readonly __foreignKey: true };
 // A field of the table T that a behavior's config reads a value of (D103,
 // D104): one of T's own, or a to-one relation by its name or by the field
 // that holds its key, its name and Id (authority or authorityId for
@@ -45,8 +90,25 @@ export type RelationKeyOf<T> = `${RelationNameOf<T>}Id`;
 // The rows of T whose relation points at this row.
 export type HasMany<T> = T[] & { readonly __hasMany: true };
 export type ManyToMany<T> = T[] & { readonly __manyToMany: true };
-// The database generates the value on insert.
-export type AutoGenerate<T> = T & { readonly __autogen: true };
+/**
+ * How a new id is made: `version: 7` (RFC 9562) begins with the time in
+ * milliseconds. Without the option an id is version 4, all random.
+ */
+export type AutoGenerateOptions = { readonly version?: 7 };
+/**
+ * The value is generated when a create sends none: by the column's DEFAULT,
+ * or by the generated code where it makes the key before the insert.
+ *
+ * `AutoGenerate<Identity.UUID, { version: 7 }>` makes ids that begin with
+ * the time, so new rows lie side by side in the key's index, which keeps
+ * inserts into a large table fast. It promises no order: rows made before
+ * have random ids, clocks differ, and a caller may send an id of its own.
+ * Sort by `(createdAt, id)`. Whoever sees such an id reads when the row was
+ * made, so an id that opens something by being known stays random, and the
+ * build refuses the option on a `Secret`. The option only says how a new id
+ * is made: a table may hold ids of both kinds, and may change between them.
+ */
+export type AutoGenerate<T, Opts extends AutoGenerateOptions = {}> = T & { readonly __autogen: true };
 // The field is stored as JSONB.
 export type JsonField<T> = T & { readonly __jsonField: true };
 // The column holds the value encrypted with the DB service's field keys

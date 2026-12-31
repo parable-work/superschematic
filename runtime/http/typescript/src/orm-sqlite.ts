@@ -450,10 +450,13 @@ export function sqliteOrmPool(db: SqlDatabase): OrmPool & { transaction<T>(begin
     transaction: (begin, fn) =>
       turns.run(async () => {
         await client.query({ text: begin, values: [] });
-        let out;
         try {
-          out = await fn(client);
+          const out = await fn(client);
+          await client.query({ text: 'COMMIT', values: [] });
+          return out;
         } catch (error) {
+          // A commit that SQLite refuses, for a foreign key that waited until
+          // it, leaves the transaction open too.
           try {
             await client.query({ text: 'ROLLBACK', values: [] });
           } catch {
@@ -461,8 +464,6 @@ export function sqliteOrmPool(db: SqlDatabase): OrmPool & { transaction<T>(begin
           }
           throw error;
         }
-        await client.query({ text: 'COMMIT', values: [] });
-        return out;
       }),
   };
 }

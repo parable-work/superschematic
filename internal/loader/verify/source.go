@@ -118,6 +118,14 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 					td.Name, f.Name, td.Source.Target)
 				continue
 			}
+			if link, ok := ir.ForeignKeyOf(src, f); ok {
+				name, related := relatedOf(td, link)
+				checkKeyReference(schema, in, td, f, keyReading{
+					says:    fmt.Sprintf("%s.%s reads %s.%s", td.Name, f.Name, td.Source.Target, link.Name),
+					what:    fmt.Sprintf("the field reads %s.%s, a ForeignKey to %s", td.Source.Target, link.Name, name),
+					related: related,
+				}, r)
+			}
 			if !typeRefsCompatible(schema, in, f.TypeRef, sf.TypeRef) {
 				r.errorf(td.Owner, "%s.%s type %q is not assignable to source type %s.%s %q",
 					td.Name, f.Name, typeRefString(f.TypeRef), td.Source.Target, sf.Name, typeRefString(sf.TypeRef))
@@ -314,14 +322,32 @@ func checkRelationKey(schema *ir.Schema, in Input, view *ir.TypeDef, key, relati
 		r.errorf(view.Owner, "%s, a Relation to %s, whose id is %s, not %s", reads, relatedName, typeRefString(id.TypeRef), typeRefString(key.TypeRef))
 		return
 	}
+	checkKeyReference(schema, in, view, key, keyReading{
+		says:    reads,
+		what:    fmt.Sprintf("the field reads the key of %s.%s, a Relation to %s", view.Source.Target, relation.Name, relatedName),
+		related: related,
+	}, r)
+}
+
+// keyReading is what a view's field reads of a table that a foreign key holds:
+// says names both for a warning, what for an error, and related is the type
+// the key names a row of, as a @source names it.
+type keyReading struct {
+	says, what, related string
+}
+
+// checkKeyReference holds what an API's field that reads a foreign key refers
+// to: a RefersTo it writes, and with none, the one type it would refer to.
+func checkKeyReference(schema *ir.Schema, in Input, view *ir.TypeDef, key *ir.FieldDef, reading keyReading, r *Result) {
 	if schema.Kind != ir.SchemaKindAPI {
 		return
 	}
+	reads, related := reading.says, reading.related
 	if key.References != nil {
 		if named, owner := referencedType(schema, in, key.References.Type); named != nil && named.Source != nil {
 			if source := qualifiedTarget(owner, named.Source.Target); source != qualifiedTarget(schema, related) {
-				r.errorf(view.Owner, "%s.%s: RefersTo names %s, which is @source(%s), but the field reads the key of %s.%s, a Relation to %s",
-					view.Name, key.Name, key.References.Type, source, view.Source.Target, relation.Name, relatedName)
+				r.errorf(view.Owner, "%s.%s: RefersTo names %s, which is @source(%s), but %s",
+					view.Name, key.Name, key.References.Type, source, reading.what)
 			}
 		}
 		return

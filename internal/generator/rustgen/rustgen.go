@@ -167,6 +167,10 @@ type TypeInfo struct {
 	// fields declare (D160), written under rust.limit_constants = "on".
 	LimitConsts []LimitConst
 
+	// ChecksID names the static of src/validators.rs that holds the type's
+	// @check declarations, "" for a type with none.
+	ChecksID string
+
 	// ValidateBody is the statements of the type's validate(), written
 	// under rust.validate_methods = "on". Empty for a type with no rule to
 	// check, whose validate() returns an empty map.
@@ -1054,6 +1058,9 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 			// @strictJSON rejects undeclared keys in every language; in Rust
 			// that is the attribute @denyUnknownFields sets.
 			DenyUnknownFields: t.DenyUnknownFields || t.StrictJSON,
+		}
+		if len(t.Checks) > 0 {
+			types[i].ChecksID = checksID(t.Name)
 		}
 
 		hasDefaults := false

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1077,7 +1078,7 @@ func prepared(host Host, table *Table, command Command, opts *ExecuteOptions) (C
 		run.Action.ListOps = merged
 	}
 	if run.Action.Kind == ActionCreate && run.Action.ID == "" {
-		key, err := newKey(table)
+		key, err := newKey(table, host.now())
 		if err != nil {
 			return Command{}, err
 		}
@@ -1086,12 +1087,18 @@ func prepared(host Host, table *Table, command Command, opts *ExecuteOptions) (C
 	return run, nil
 }
 
-// newKey is a key for a create that names none: a random UUID's wire form,
-// or its hyphenated text for a string key.
-func newKey(table *Table) (string, error) {
+// newKey is a key for a create that names none at now: a new UUID's wire form,
+// of the key's version, or a random one's hyphenated text for a string key.
+func newKey(table *Table, now int64) (string, error) {
 	switch {
 	case uuidTypes[table.Key.Type]:
 		raw := uuid.New()
+		if table.Key.UUIDVersion == 7 {
+			// Version 7 (RFC 9562) is the milliseconds in 48 bits and the
+			// version before random ones. The variant is version 4's.
+			copy(raw[:6], binary.BigEndian.AppendUint64(nil, uint64(max(now, 0)))[2:])
+			raw[6] = 0x70 | raw[6]&0x0f
+		}
 		return base62(new(big.Int).SetBytes(raw[:])), nil
 	case table.Key.Type == "string":
 		return uuid.NewString(), nil

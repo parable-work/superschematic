@@ -99,6 +99,24 @@ describe('sqliteOrmPool', () => {
     }
   });
 
+  test('rolls back a transaction whose commit SQLite refuses, and runs the next one', async () => {
+    const db = openSqlite(join(dir, 'refused.sqlite'));
+    try {
+      await db.exec('CREATE TABLE parent (id INTEGER PRIMARY KEY)\nCREATE TABLE child (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parent (id))');
+      const pool = sqliteOrmPool(db);
+      await expect(
+        pool.transaction!('BEGIN', async client => {
+          await client.query({ text: 'PRAGMA defer_foreign_keys = ON', values: [] });
+          await client.query({ text: 'INSERT INTO child VALUES (1, 7)', values: [] });
+        })
+      ).rejects.toThrow(/foreign key/iu);
+      const next = pool.transaction!('BEGIN', async client => (await client.query({ text: 'SELECT count(*) AS n FROM child', values: [] })).rows);
+      expect(await next).toEqual([{ n: 0 }]);
+    } finally {
+      db.close();
+    }
+  });
+
   test('answers a statement the rows it changed, or for a read the rows it read', async () => {
     const db = openSqlite(join(dir, 'counts.sqlite'));
     try {

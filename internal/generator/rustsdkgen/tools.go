@@ -195,7 +195,7 @@ func endpointToTool(
 	if endpoint.Docs != nil {
 		description = endpoint.Docs.Description
 	}
-	description = toolsutil.ToolDescription(description, endpoint.Name, endpoint.Docs, endpoint.RequiresAuth, endpoint.Page, endpoint.Filter)
+	description = toolsutil.ToolDescription(description, endpoint.Name, endpoint.Docs, endpoint.RequiresAuth, endpoint.InputChecks, endpoint.Page, endpoint.Filter)
 
 	pathParams := make([]ToolPathParam, len(endpoint.PathParams))
 	for i, p := range endpoint.PathParams {
@@ -205,6 +205,7 @@ func endpointToTool(
 			Type:        p.Type,
 			Reference:   p.Reference,
 			Description: p.Description,
+			In:          p.ValidateIn,
 		}
 	}
 

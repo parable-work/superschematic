@@ -132,6 +132,41 @@ describe('SQLite (openSqlite)', () => {
     expect([await held(goes), await notes(stays), await pairs(stays)]).toEqual([false, 1, 1]);
   });
 
+  const pin = async (on: string, author: string, place: string) =>
+    (await system.labelPin.createOne({ labelId: on, author, place, audience: 'private' } as never)).id as string;
+  /** A pin of bob's that was taken off the label. */
+  const takenOff = async (on: string, place: string) => {
+    const key = await pin(on, bob, place);
+    await asBob.labelPin.deleteOne(key as never);
+    return key;
+  };
+  /** The pins on a label, and those that were taken off it. */
+  const pins = async (on: string) => [
+    await count('SELECT count(*) AS n FROM label_pin WHERE deleted_at IS NULL AND label_id = ?1', on),
+    await count('SELECT count(*) AS n FROM label_pin WHERE deleted_at IS NOT NULL AND label_id = ?1', on),
+  ];
+
+  test('a user who may not write a pin that was taken off the label that stays merges neither, naming the pins, and writes nothing', async () => {
+    const stays = await label('stuck', alice, 'private');
+    const goes = await label('jammed', alice, 'private');
+    const hidden = await takenOff(stays, 'shelf');
+    await pin(goes, alice, 'shelf');
+    await beyond(asAlice, goes, stays, 'LabelPin', hidden);
+    expect([await held(goes), await pins(goes), await pins(stays)]).toEqual([true, [1, 0], [0, 1]]);
+    // Outside any operation the merge removes it for the pin that moves.
+    const merged = await system.label.mergeInto({ from: goes as never, into: stays as never });
+    expect([merged.repointed, merged.deleted, await pins(stays)]).toEqual([{ LabelPin: 1 }, { LabelPin: 1 }, [1, 0]]);
+  });
+
+  test('a pin that was taken off the label that stays asks nothing of the caller when no pin meets it', async () => {
+    const stays = await label('loud', alice, 'private');
+    const goes = await label('noisy', alice, 'private');
+    await takenOff(stays, 'wall');
+    await pin(goes, alice, 'shelf');
+    const merged = await asAlice.label.mergeInto({ from: goes as never, into: stays as never });
+    expect([merged.repointed, merged.deleted, await pins(stays)]).toEqual([{ LabelPin: 1 }, {}, [1, 1]]);
+  });
+
   test('a party merges two labels only when its grants reach the notes on the one merged away', async () => {
     const stays = await label('tidy', alice, 'everyone');
     const goes = await label('neat', alice, 'everyone');

@@ -32,13 +32,11 @@ import (
 )
 
 type HTTPClient struct {
+	// httpClient has no timeout. sendCall and sendStream give each attempt
+	// its own.
 	httpClient *http.Client
-	// streamClient shares httpClient's transport without its total timeout,
-	// so a stream's body can outlast it. See DoStream.
-	streamClient *http.Client
-	timeout      time.Duration
-	config       SDKConfig
-	baseURL      string
+	config     SDKConfig
+	baseURL    string
 	// clientVersion is the X-Client-Version every call sends (D143), empty
 	// without config.Client.
 	clientVersion string
@@ -57,6 +55,10 @@ type tokenRefreshState struct {
 }
 
 const maxRateLimitSleepSeconds = 300
+
+// defaultTimeout is how long an attempt of a call may take when neither
+// SDKConfig.Timeout nor the operation says it.
+const defaultTimeout = 30 * time.Second
 
 var (
 	// ErrEnvelopeContract matches any strict success-envelope contract failure.
@@ -127,18 +129,13 @@ func NewHTTPClient(config SDKConfig) (*HTTPClient, error) {
 		return nil, fmt.Errorf("AuthConfig: GetToken and TokenProvider are mutually exclusive; use GetToken (TokenProvider is deprecated)")
 	}
 
-	timeout := 30 * time.Second
-	if config.Timeout > 0 {
-		timeout = time.Duration(config.Timeout) * time.Millisecond
-	}
-
 	baseURL := strings.TrimRight(config.BaseURL, "/")
 	token := ""
 	if config.Auth != nil {
 		token = strings.TrimSpace(config.Auth.Token)
 	}
 
-	httpClient := &http.Client{Timeout: timeout}
+	httpClient := &http.Client{}
 	if config.Transport != nil {
 		httpClient.Transport = config.Transport
 	} else {
@@ -159,8 +156,6 @@ func NewHTTPClient(config SDKConfig) (*HTTPClient, error) {
 
 	return &HTTPClient{
 		httpClient:    httpClient,
-		streamClient:  &http.Client{Transport: httpClient.Transport},
-		timeout:       timeout,
 		config:        config,
 		baseURL:       baseURL,
 		clientVersion: clientVersion,
@@ -399,10 +394,9 @@ func (c *HTTPClient) DoFile(
 // an @httpBinaryStream operation's (D167), and returns that body unread:
 // the caller reads it and must close it. A refusal is decoded into the
 // errors DoJSON returns. A success answer of another media type is
-// ErrStreamContentType, with the body closed. Timeout bounds the wait for
-// the response headers, not the body: ctx and closing the body bound
-// reading it. ResponseInterceptor is not applied, since it takes the
-// whole body.
+// ErrStreamContentType, with the body closed. The timeout ends with the
+// response headers: ctx and closing the body bound reading it.
+// ResponseInterceptor is not applied, since it takes the whole body.
 func (c *HTTPClient) DoStream(
 	ctx context.Context,
 	method string,
@@ -531,8 +525,8 @@ func (c *HTTPClient) requestURL(path string, query url.Values) string {
 // send sends one request and returns the last response with its body
 // unread. It retries once after refreshing an expired end-user token, once
 // with a fresh service credential, and up to maxRateLimitRetries times
-// after a 429. A stream request goes through streamClient, with Timeout a
-// deadline on the response headers only.
+// after a 429. Each attempt has the whole timeout, and the wait before the
+// next one counts in none.
 func (c *HTTPClient) send(
 	ctx context.Context,
 	method string,
@@ -548,6 +542,12 @@ func (c *HTTPClient) send(
 	serviceRetried := false
 	freshServiceToken := false
 	rateLimitAttempt := 0
+	timeout := c.attemptTimeout(ctx)
+	{{- if .HasOperationTimeouts}}
+	// It is the timeout of this call alone, not of one that a token source
+	// or an interceptor makes with ctx.
+	ctx = runtime.WithOperationTimeout(ctx, 0)
+	{{- end}}
 	for {
 		req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(requestBody))
 		if err != nil {
@@ -584,15 +584,16 @@ func (c *HTTPClient) send(
 
 		var resp *http.Response
 		if stream {
-			resp, err = c.sendStream(req)
+			resp, err = c.sendStream(req, timeout)
 		} else {
-			resp, err = c.httpClient.Do(req)
+			resp, err = c.sendCall(req, timeout)
 		}
 		if err != nil {
-			return nil, &NetworkError{APIError: &APIError{
-				Message: "request failed",
-				Body:    []byte(err.Error()),
-			}}
+			failed := &APIError{Message: "request failed", Body: []byte(err.Error())}
+			if errors.Is(err, context.DeadlineExceeded) {
+				failed.Code = codeTimeout
+			}
+			return nil, &NetworkError{APIError: failed}
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized {
@@ -626,7 +627,10 @@ func (c *HTTPClient) send(
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests && rateLimitAttempt < c.maxRateLimitRetries() {
-			discardBody(resp)
+			// A call that ran out of time is not sent again.
+			if err := discardBody(resp); errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("read response body: %w", err)
+			}
 			wait := 1 << rateLimitAttempt
 			if retryAfter := parseRetryAfter(resp.Header); retryAfter != nil && *retryAfter > 0 {
 				wait = *retryAfter
@@ -647,32 +651,76 @@ func (c *HTTPClient) send(
 	}
 }
 
-// sendStream sends req through streamClient and cancels it if the response
-// headers take longer than Timeout. The returned body cancels the request
-// when it is closed.
-func (c *HTTPClient) sendStream(req *http.Request) (*http.Response, error) {
-	ctx, cancel := context.WithCancel(req.Context())
-	timer := time.AfterFunc(c.timeout, cancel)
-	resp, err := c.streamClient.Do(req.WithContext(ctx))
-	if !timer.Stop() {
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-		cancel()
-		return nil, fmt.Errorf("no response headers within %s", c.timeout)
+// attemptTimeout is how long an attempt of the call of ctx may take:
+// SDKConfig.Timeout when it is set, else{{if .HasOperationTimeouts}} what the
+// operation needs, else{{end}} 30 seconds.
+func (c *HTTPClient) attemptTimeout(ctx context.Context) time.Duration {
+	if c.config.Timeout > 0 {
+		return time.Duration(c.config.Timeout) * time.Millisecond
 	}
+	{{- if .HasOperationTimeouts}}
+	if timeout, ok := runtime.OperationTimeout(ctx); ok {
+		return timeout
+	}
+	{{- end}}
+	return defaultTimeout
+}
+
+// sendCall sends req and ends it when timeout is over before the last byte
+// of the response is read. Closing the returned body ends it too.
+func (c *HTTPClient) sendCall(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
+	resp, err := c.httpClient.Do(req.WithContext(ctx))
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	resp.Body = &cancelOnClose{ReadCloser: resp.Body, ctx: ctx, cancel: cancel}
 	return resp, nil
 }
 
-// cancelOnClose is a stream's body: closing it ends the request.
+// sendStream sends req and ends it when timeout is over before the response
+// headers came. A refusal is no stream: it ends that one as sendCall does.
+// Closing the returned body ends the request.
+func (c *HTTPClient) sendStream(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	timer := time.AfterFunc(timeout, func() { cancel(context.DeadlineExceeded) })
+	resp, err := c.httpClient.Do(req.WithContext(ctx))
+	refused := err == nil && resp.StatusCode >= http.StatusBadRequest
+	if !refused && !timer.Stop() {
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		cancel(nil)
+		return nil, fmt.Errorf("no response headers within %s: %w", timeout, context.DeadlineExceeded)
+	}
+	if err != nil {
+		cancel(nil)
+		return nil, err
+	}
+	resp.Body = &cancelOnClose{ReadCloser: resp.Body, ctx: ctx, cancel: func() {
+		timer.Stop()
+		cancel(nil)
+	}}
+	return resp, nil
+}
+
+// cancelOnClose is a response's body: closing it ends the request, whose
+// context is ctx.
 type cancelOnClose struct {
 	io.ReadCloser
+	ctx    context.Context
 	cancel context.CancelFunc
+}
+
+// Read names the deadline that ended the request. The context of a stream is
+// cancelled by its timer, and a transport may read that as a cancellation.
+func (b *cancelOnClose) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && errors.Is(context.Cause(b.ctx), context.DeadlineExceeded) {
+		err = context.DeadlineExceeded
+	}
+	return n, err
 }
 
 func (b *cancelOnClose) Close() error {
@@ -681,10 +729,12 @@ func (b *cancelOnClose) Close() error {
 	return err
 }
 
-// discardBody closes a response that is about to be retried.
-func discardBody(resp *http.Response) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+// discardBody closes a response that is about to be retried, and returns what
+// kept its body from being read.
+func discardBody(resp *http.Response) error {
+	_, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
+	return err
 }
 
 func (c *HTTPClient) applyAuth(ctx context.Context, req *http.Request, body []byte) error {

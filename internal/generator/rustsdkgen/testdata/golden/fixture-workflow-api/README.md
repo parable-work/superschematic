@@ -74,6 +74,9 @@ sdk.clear_token();
 ## Request Options
 
 Use `RequestOptions` for per-request timeout overrides or to attach a request hook.
+Without one, an attempt of a call may take `ClientConfig::timeout_ms`, and
+without that 30 seconds, or five seconds more than the operation's `@timeout`
+when that is longer.
 
 ```rust
 use std::sync::Arc;

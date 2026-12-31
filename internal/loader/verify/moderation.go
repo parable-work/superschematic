@@ -96,7 +96,7 @@ func checkModerationBehaviorFields(td *ir.TypeDef, cfg *ir.ModerationBehaviorCon
 			if fd.Name == name {
 				return true
 			}
-			if fd.Relation != nil && fd.Name+"Id" == name {
+			if fd.IsRelation() && fd.Name+"Id" == name {
 				return true
 			}
 		}

@@ -33,8 +33,21 @@ type MergePlan struct {
 	// it does not return.
 	Lock string
 
+	// Parts read what the merge would part, before it writes: one per link
+	// that holds pairs of fields equal on both rows (within) and of which the
+	// merge would move one row or one field alone.
+	Parts []MergePart
+
+	// Defer and Settle run around the steps of a merge that moves both
+	// fields of a pair, or a row and the field it shares, one statement after
+	// another: the database holds the links' constraints once the last step
+	// is done. SQLite holds them at the transaction's commit, and has no
+	// Settle. Both are empty for any other merge.
+	Defer, Settle string
+
 	// Steps are the foreign keys of the schema that reference the table,
-	// by source and then field: one per to-one relation of a table; one
+	// by source and then field: one per to-one relation of a table and per
+	// plain ID that a foreign key holds (ForeignKey); one
 	// per @hasMany of the table whose target declares no relation back,
 	// whose column the build adds to the target; and one per @manyToMany
 	// that names the table or that the table declares, whose rows are a
@@ -55,6 +68,20 @@ type MergePlan struct {
 	// whose tombstone records its actor, which the repository sets for the
 	// merge's transaction before the steps run and clears after.
 	HistoryActor bool
+}
+
+// MergePart reads whether a merge would part a pair of fields that a link
+// holds equal on both rows (within): the merge refuses, before it writes, when
+// Parted finds a row.
+type MergePart struct {
+	// Source and Field are the link: the type of the table that holds it and
+	// its field.
+	Source, Field string
+	// Parted finds a row whose pair the merge would part, taking the key of
+	// `from` as $1 and the key of `into` as $2, both of which it names.
+	Parted string
+	// Why says what the merge would part, a clause of its own.
+	Why string
 }
 
 // MergeStep is one relation that references the merged table.
@@ -80,7 +107,11 @@ type MergeStep struct {
 	// Collisions each delete the rows that reference `from` and that one
 	// unique key of the source would refuse once they referenced `into`: a
 	// row that references `into` already holds the key's other values. One
-	// per unique key that holds the relation's column, in the key's order.
+	// per unique key that holds the relation's column. A unique index that
+	// holds deleted rows too (IndexDef.IncludeDeleted) has two before it: one
+	// for the rows that a live row of `into` refuses, and one that removes the
+	// deleted rows of `into` that a live row of `from` meets, so that no live
+	// row goes for a deleted one. mergeStep says in which order they go.
 	Collisions []MergeStatement
 
 	// Before are statements the step runs before its collisions and its
@@ -118,6 +149,11 @@ type MergeReach struct {
 	// AND and the condition that keeps a write of Type's rows to its
 	// caller, numbering that condition's values from $2.
 	Rows string
+
+	// Into reports that Rows takes the key of `into` too, as $2, so the
+	// condition's values are numbered from $3: the step removes deleted rows
+	// that reference `into` (MergeStep.Collisions).
+	Into bool
 }
 
 // MergeStatement is one statement of a merge.
@@ -165,7 +201,7 @@ func mergePlanOf(schema *ir.Schema, tables []TableModel, name string, sqlite boo
 		}
 		for c := range source.Columns {
 			column := &source.Columns[c]
-			if column.Relation != name {
+			if column.Link == nil || column.Link.Type != name {
 				continue
 			}
 			if td.GraphMember != nil || td.VersionGraph != nil {
@@ -174,7 +210,7 @@ func mergePlanOf(schema *ir.Schema, tables []TableModel, name string, sqlite boo
 				// reference to the row merged away.
 				return nil, fmt.Errorf("sqlutil: %s.%s references %s, which implements Mergeable, and %s is a version graph's table, whose rows a commit versions: a merge writes rows in place, so a commit made before it would still reference the row merged away; keep the reference in a table outside the graph, or leave Mergeable off %s (D147)", source.Type, column.Field, name, source.Type, name)
 			}
-			step, err := mergeStep(td, source, column, name, sqlite)
+			step, err := mergeStep(td, source, target, column, sqlite)
 			if err != nil {
 				return nil, err
 			}
@@ -192,6 +228,9 @@ func mergePlanOf(schema *ir.Schema, tables []TableModel, name string, sqlite boo
 			}
 			plan.Steps = append(plan.Steps, step)
 		}
+	}
+	if err := plan.addParts(tables, target, sqlite); err != nil {
+		return nil, err
 	}
 	plan.Steps = append(plan.Steps, mergeHiddenSteps(schema, tables, target)...)
 	aliased, err := mergeAliasedSteps(schema, tables, target)
@@ -213,37 +252,70 @@ func mergePlanOf(schema *ir.Schema, tables []TableModel, name string, sqlite boo
 	return plan, nil
 }
 
-// mergeStep writes the step of the relation column of source, whose type is
-// td, that references the merged table of type name.
-func mergeStep(td *ir.TypeDef, source *TableModel, column *ColumnModel, name string, sqlite bool) (MergeStep, error) {
+// mergedValue is what a column linked to the merged table holds of the row
+// whose key is param: the key itself, or the value of the field a ForeignKey
+// refers to, read from the row.
+func mergedValue(target *TableModel, link *Link, param string) string {
+	if link.Field == "" {
+		return param
+	}
+	return "(SELECT " + target.Referred(link).Qualified + " FROM " + target.Quoted + " WHERE " + Qualify(target.Name, target.Key) + " = " + param + ")"
+}
+
+// Referred is the column of the table that a link to it holds the value of.
+func (t *TableModel) Referred(link *Link) *ColumnModel {
+	if link.Field != "" {
+		if column := t.columnOfField(link.Field); column != nil {
+			return column
+		}
+	}
+	return t.KeyColumn()
+}
+
+// mergeStep writes the step of the column of source, whose type is td, that
+// references the merged table target.
+func mergeStep(td *ir.TypeDef, source, target *TableModel, column *ColumnModel, sqlite bool) (MergeStep, error) {
 	t := source.Quoted
 	pk := Qualify(source.Name, source.Key)
 	ref := column.Qualified
+	name := target.Type
+	from, stays := mergedValue(target, column.Link, "$1"), mergedValue(target, column.Link, "$2")
 	step := MergeStep{Source: source.Type, Field: column.Field}
 	if source.Type == name {
 		// UNION, not UNION ALL: a row the walk reached once is not walked
 		// again, on Postgres and on SQLite alike.
 		step.SelfReference = "WITH RECURSIVE merge_above(id) AS (SELECT " + ref + " FROM " + t + " WHERE " + pk + " = $2" +
-			" UNION SELECT " + ref + " FROM " + t + " JOIN merge_above ON " + pk + " = merge_above.id)" +
-			" SELECT 1 FROM merge_above WHERE merge_above.id = $1 LIMIT 1"
+			" UNION SELECT " + ref + " FROM " + t + " JOIN merge_above ON " + target.Referred(column.Link).Qualified + " = merge_above.id)" +
+			" SELECT 1 FROM merge_above WHERE merge_above.id = " + from + " LIMIT 1"
 	}
 
 	// The keys that hold the relation's column: the primary key, a @unique
 	// field and each unique @index, as uniqueKeys lists them.
 	seen := map[string]bool{}
+	reached := ref + " = " + from
+	into := false
+	// The collisions go in four turns, each over every key, so the rows that
+	// stay are the same whichever key the schema names first. The rows of `from`
+	// that a live row of `into` refuses go for good. Then go the deleted rows of
+	// `into` that meet a live row of `from`, which stays, and then the rows of
+	// `from` that a deleted one still meets. A row that is stamped deleted is
+	// moved too, so it comes last: a key that holds deleted rows would refuse it
+	// beside a row that has not gone yet.
+	var refused, graves, rest, stamps []MergeStatement
 	add := func(fields []string, idx *ir.IndexDef) error {
 		keyName := strings.Join(fields, ",")
-		// Two unique indexes over the same fields, apart in their where
-		// or their expression, each hold rows of their own.
+		// Two unique indexes over the same fields, apart in their where,
+		// their expressions or whether they hold deleted rows, each hold rows
+		// of their own.
 		seenAs := keyName
 		if idx != nil {
-			seenAs = fmt.Sprintf("%s|%s|%s|%t", keyName, idx.Where, idx.Expression, idx.NullsNotDistinct)
+			seenAs = fmt.Sprintf("%s|%s|%s|%t|%t", keyName, idx.Where, strings.Join(source.indexElements(idx), ","), idx.NullsNotDistinct, idx.IncludeDeleted)
 		}
 		if seen[seenAs] {
 			return nil
 		}
 		seen[seenAs] = true
-		var columns []*ColumnModel
+		columns := map[string]*ColumnModel{}
 		holds := false
 		deletedAt := false
 		for _, field := range fields {
@@ -251,7 +323,7 @@ func mergeStep(td *ir.TypeDef, source *TableModel, column *ColumnModel, name str
 			if keyColumn == nil {
 				return fmt.Errorf("sqlutil: unique key %q names no column of table %s", keyName, source.Name)
 			}
-			columns = append(columns, keyColumn)
+			columns[field] = keyColumn
 			holds = holds || keyColumn.Name == column.Name
 			deletedAt = deletedAt || keyColumn.Audit == AuditDeletedAt
 		}
@@ -262,7 +334,7 @@ func mergeStep(td *ir.TypeDef, source *TableModel, column *ColumnModel, name str
 		live := false
 		if idx != nil {
 			liveCondition := ""
-			if source.SoftDelete && !deletedAt {
+			if source.SoftDelete && !deletedAt && !idx.IncludeDeleted {
 				liveCondition = source.AuditQuoted(AuditDeletedAt) + " IS NULL"
 				live = true
 			}
@@ -279,78 +351,83 @@ func mergeStep(td *ir.TypeDef, source *TableModel, column *ColumnModel, name str
 		if idx != nil && idx.NullsNotDistinct {
 			equal = " IS NOT DISTINCT FROM "
 		}
-		var moved, held, match []string
-		if idx != nil && idx.Expression != "" {
-			// The expression reads the key's columns: over a row of the
-			// moved row's values with the relation's column as `into`, it
-			// is the key the row would hold once repointed.
-			values := make([]string, len(columns))
-			names := make([]string, len(columns))
-			for i, keyColumn := range columns {
-				names[i] = keyColumn.Quoted
-				values[i] = keyColumn.Qualified
-				if keyColumn.Name == column.Name {
-					values[i] = "CAST($2 AS " + keyColumn.SQLType() + ")"
-				}
-			}
-			row := "(VALUES (" + strings.Join(values, ", ") + ")) AS " + t + " (" + strings.Join(names, ", ") + ")"
-			if sqlite {
-				named := make([]string, len(values))
-				for i := range values {
-					named[i] = values[i] + " AS " + names[i]
-				}
-				row = "(SELECT " + strings.Join(named, ", ") + ") AS " + t
-			}
-			moved = append(moved, "(SELECT ("+idx.Expression+") FROM "+row+") AS k1")
-			held = append(held, "("+idx.Expression+") AS k1")
-			match = append(match, "moved.k1"+equal+"held.k1")
-		} else {
-			n := 0
-			for _, keyColumn := range columns {
-				if keyColumn.Name == column.Name {
-					continue
-				}
-				n++
-				alias := fmt.Sprintf("k%d", n)
-				moved = append(moved, keyColumn.Qualified+" AS "+alias)
-				held = append(held, keyColumn.Qualified+" AS "+alias)
-				match = append(match, "moved."+alias+equal+"held."+alias)
-			}
+		keys := ir.IndexKeys(fields...)
+		if idx != nil {
+			keys = idx.Keys
 		}
-		heldList := "1 AS k0"
-		if len(held) > 0 {
-			heldList = strings.Join(held, ", ")
+		var moved, held, match []string
+		for _, key := range keys {
+			movedValue, heldValue := "", ""
+			switch {
+			case key.Expression != "":
+				movedValue, heldValue = "("+key.Expression+")", "("+key.Expression+")"
+				if slices.ContainsFunc(key.Fields, func(field string) bool { return columns[field].Name == column.Name }) {
+					movedValue = "(SELECT (" + key.Expression + ") FROM " + repointedRow(source, column, stays, key, columns, sqlite) + ")"
+				}
+			case columns[key.Field].Name == column.Name:
+				continue
+			default:
+				movedValue, heldValue = columns[key.Field].Qualified, columns[key.Field].Qualified
+			}
+			alias := fmt.Sprintf("k%d", len(match)+1)
+			moved = append(moved, movedValue+" AS "+alias)
+			held = append(held, heldValue+" AS "+alias)
+			match = append(match, "moved."+alias+equal+"held."+alias)
 		}
 		on := ""
 		if len(match) > 0 {
 			on = " WHERE " + strings.Join(match, " AND ")
 		}
-		collide := "WITH moved AS (SELECT " + strings.Join(append([]string{pk + " AS merge_key"}, moved...), ", ") + " FROM " + t + where("$1") + "), " +
-			"held AS (SELECT " + heldList + " FROM " + t + where("$2") + ")"
+		if idx != nil && idx.IncludeDeleted && source.SoftDelete {
+			// The deleted rows of `into` that a live row of `from` meets.
+			deletedAtColumn := source.AuditQuoted(AuditDeletedAt)
+			pair := "WITH moved AS (SELECT " + strings.Join(append([]string{pk + " AS merge_key"}, moved...), ", ") + " FROM " + t + where(from) + " AND " + deletedAtColumn + " IS NULL), " +
+				"held AS (SELECT " + strings.Join(append([]string{pk + " AS merge_key"}, held...), ", ") + " FROM " + t + where(stays) + " AND " + deletedAtColumn + " IS NOT NULL)"
+			rows := "SELECT held.merge_key FROM held WHERE EXISTS (SELECT 1 FROM moved" + on + ")"
+			graves = append(graves, MergeStatement{SQL: pair + " DELETE FROM " + t + " WHERE " + pk + " IN (" + rows + ")"})
+			reached += " OR " + pk + " IN (" + pair + " " + rows + ")"
+			into = true
+		}
+		heldList := "1 AS k0"
+		if len(held) > 0 {
+			heldList = strings.Join(held, ", ")
+		}
+		// collide is the rows of `from` that meet one of `into`, of those that
+		// among leaves.
 		rows := " WHERE " + pk + " IN (SELECT moved.merge_key FROM moved WHERE EXISTS (SELECT 1 FROM held" + on + "))"
+		collide := func(among string) string {
+			return "WITH moved AS (SELECT " + strings.Join(append([]string{pk + " AS merge_key"}, moved...), ", ") + " FROM " + t + where(from) + "), " +
+				"held AS (SELECT " + heldList + " FROM " + t + where(stays) + among + ")"
+		}
 		statement := MergeStatement{}
 		if live {
 			// The key holds live rows alone, so the stamp lifts the
 			// collision, as the source's own delete would.
 			deletedAtColumn, deletedByColumn := source.AuditQuoted(AuditDeletedAt), ""
-			stamps := deletedAtColumn + " = now()"
+			sets := deletedAtColumn + " = now()"
 			written := []string{deletedAtColumn}
 			if source.DeletedBy {
 				deletedByColumn = source.AuditQuoted(AuditDeletedBy)
-				stamps += ", " + deletedByColumn + " = $3"
+				sets += ", " + deletedByColumn + " = $3"
 				written = append(written, deletedByColumn)
 				statement.Actor = AuditDeletedBy
 			}
 			// The stamped row is repointed here too: it is no live row, so
 			// the index no longer holds it, and Repoint, which no longer
 			// finds it, counts only the rows that stay.
-			stamps += ", " + column.Quoted + " = $2"
+			sets += ", " + column.Quoted + " = " + stays
 			written = append(written, column.Quoted)
-			statement.SQL = collide + " UPDATE " + t + " SET " + stamps + source.fenced(written...) + rows
-		} else {
-			statement.SQL = collide + " DELETE FROM " + t + rows
+			statement.SQL = collide("") + " UPDATE " + t + " SET " + sets + source.fenced(written...) + rows
+			stamps = append(stamps, statement)
+			return nil
 		}
-		step.Collisions = append(step.Collisions, statement)
+		statement.SQL = collide("") + " DELETE FROM " + t + rows
+		if idx == nil || !idx.IncludeDeleted || !source.SoftDelete {
+			refused = append(refused, statement)
+			return nil
+		}
+		rest = append(rest, statement)
+		refused = append(refused, MergeStatement{SQL: collide(" AND "+source.AuditQuoted(AuditDeletedAt)+" IS NULL") + " DELETE FROM " + t + rows})
 		return nil
 	}
 	if err := add([]string{source.KeyField}, nil); err != nil {
@@ -369,37 +446,57 @@ func mergeStep(td *ir.TypeDef, source *TableModel, column *ColumnModel, name str
 			continue
 		}
 		if len(idx.Keys) == 0 {
-			// An index that lists no key gives the plan no way to tell
-			// whether it holds the relation's column: a merge that met it
-			// would fail on the database's unique violation.
-			return MergeStep{}, fmt.Errorf("sqlutil: %s has a unique @index that lists no keys%s, and %s.%s references %s, which implements Mergeable: a merge cannot tell whether the index holds that relation's column; list the fields the index reads in its keys (D147)", source.Type, indexLabel(idx), source.Type, column.Field, name)
+			// Verification refuses it. A merge could not tell whether it
+			// holds the relation's column.
+			return MergeStep{}, fmt.Errorf("sqlutil: %s has a unique @index with no keys, and %s.%s references %s, which implements Mergeable (D147)", source.Type, source.Type, column.Field, name)
 		}
-		if err := add(append([]string(nil), idx.Keys...), idx); err != nil {
+		if err := add(idx.Reads(), idx); err != nil {
 			return MergeStep{}, err
 		}
 	}
-	step.Repoint = repointOf(source, column.Quoted, ref)
-	step.Reach = &MergeReach{Type: source.Type, Rows: "SELECT 1 FROM " + t + " WHERE " + ref + " = $1"}
+	step.Collisions = slices.Concat(refused, graves, rest, stamps)
+	step.Repoint = repointOf(source, column.Quoted, ref, from, stays)
+	if into {
+		reached = "(" + reached + ")"
+	}
+	step.Reach = &MergeReach{Type: source.Type, Rows: "SELECT 1 FROM " + t + " WHERE " + reached, Into: into}
 	return step, nil
 }
 
-// indexLabel names an index in a refusal: its name, or its expression.
-func indexLabel(idx *ir.IndexDef) string {
-	switch {
-	case idx.Name != "":
-		return " (" + idx.Name + ")"
-	case idx.Expression != "":
-		return " (over " + idx.Expression + ")"
+// repointedRow is a row of the columns that an expression of an index reads,
+// under the table's name and theirs, with the values of the row a merge
+// moves and, for the relation's column, `into`: the expression over it is the
+// key the row would hold once repointed.
+func repointedRow(source *TableModel, relation *ColumnModel, stays string, key ir.IndexKey, columns map[string]*ColumnModel, sqlite bool) string {
+	values := make([]string, len(key.Fields))
+	names := make([]string, len(key.Fields))
+	for i, field := range key.Fields {
+		keyColumn := columns[field]
+		names[i] = keyColumn.Quoted
+		values[i] = keyColumn.Qualified
+		if keyColumn.Name == relation.Name {
+			values[i] = stays
+			if relation.Link.Field == "" {
+				values[i] = "CAST(" + stays + " AS " + keyColumn.SQLType() + ")"
+			}
+		}
 	}
-	return ""
+	if !sqlite {
+		return "(VALUES (" + strings.Join(values, ", ") + ")) AS " + source.Quoted + " (" + strings.Join(names, ", ") + ")"
+	}
+	for i := range values {
+		values[i] += " AS " + names[i]
+	}
+	return "(SELECT " + strings.Join(values, ", ") + ") AS " + source.Quoted
 }
 
 // repointOf writes the statement that moves every row of source whose
-// column references `from` to `into`, stamping updatedAt and updatedBy
+// column holds from, what `from` is named by, to stays, what `into` is,
+// stamping updatedAt and updatedBy
 // where source keeps them and advancing each fence the write covers.
-func repointOf(source *TableModel, quoted, qualified string) MergeStatement {
+func repointOf(source *TableModel, quoted, qualified, from, stays string) MergeStatement {
 	var out MergeStatement
-	sets := quoted + " = $2"
+	sets := quoted + " = " + stays
 	written := []string{quoted}
 	if updatedAt := source.AuditQuoted(AuditUpdatedAt); source.AuditColumn(AuditUpdatedAt) != nil {
 		sets += ", " + updatedAt + " = now()"
@@ -412,7 +509,7 @@ func repointOf(source *TableModel, quoted, qualified string) MergeStatement {
 		written = append(written, updatedBy)
 		out.Actor = AuditUpdatedBy
 	}
-	out.SQL = "UPDATE " + source.Quoted + " SET " + sets + source.fenced(written...) + " WHERE " + qualified + " = $1"
+	out.SQL = "UPDATE " + source.Quoted + " SET " + sets + source.fenced(written...) + " WHERE " + qualified + " = " + from
 	return out
 }
 
@@ -436,6 +533,10 @@ func SQLiteMergePlanOf(schema *ir.Schema, tables []TableModel, name string) (*Me
 	}
 	out := *plan
 	out.Lock = sqliteMergeSQL(strings.TrimSuffix(plan.Lock, " FOR UPDATE"))
+	out.Parts = slices.Clone(plan.Parts)
+	for i := range out.Parts {
+		out.Parts[i].Parted = sqliteMergeSQL(out.Parts[i].Parted)
+	}
 	out.Steps = make([]MergeStep, len(plan.Steps))
 	for i, step := range plan.Steps {
 		s := step
@@ -444,7 +545,7 @@ func SQLiteMergePlanOf(schema *ir.Schema, tables []TableModel, name string) (*Me
 		s.Collisions = sqliteMergeStatements(step.Collisions)
 		s.Repoint.SQL = sqliteMergeSQL(step.Repoint.SQL)
 		if step.Reach != nil {
-			s.Reach = &MergeReach{Type: step.Reach.Type, Rows: sqliteMergeSQL(step.Reach.Rows)}
+			s.Reach = &MergeReach{Type: step.Reach.Type, Rows: sqliteMergeSQL(step.Reach.Rows), Into: step.Reach.Into}
 		}
 		out.Steps[i] = s
 	}
@@ -468,15 +569,20 @@ var (
 	mergeCast        = regexp.MustCompile(`CAST\(\?([0-9]+) AS [^)]+\)`)
 )
 
-// sqliteMergeSQL is one of a merge's statements in SQLite's dialect.
+// sqliteMergeSQL is one of a merge's statements in SQLite's dialect. A text
+// in single quotes, which an index's expression may hold, stays as it is.
 func sqliteMergeSQL(text string) string {
 	if text == "" {
 		return ""
 	}
-	text = mergePlaceholder.ReplaceAllString(text, "?$1")
-	text = mergeCast.ReplaceAllString(text, "?$1")
-	text = strings.ReplaceAll(text, " IS NOT DISTINCT FROM ", " IS ")
-	return strings.ReplaceAll(text, "now()", sqliteNow)
+	parts := strings.Split(text, "'")
+	for i := 0; i < len(parts); i += 2 {
+		part := mergePlaceholder.ReplaceAllString(parts[i], "?$1")
+		part = mergeCast.ReplaceAllString(part, "?$1")
+		part = strings.ReplaceAll(part, " IS NOT DISTINCT FROM ", " IS ")
+		parts[i] = strings.ReplaceAll(part, "now()", sqliteNow)
+	}
+	return strings.Join(parts, "'")
 }
 
 // The behavior and the tables of an Aliased use whose rows a merge moves
@@ -724,7 +830,7 @@ func mergeHiddenSteps(schema *ir.Schema, tables []TableModel, target *TableModel
 				steps = append(steps, MergeStep{
 					Source:  other.Type,
 					Field:   column,
-					Repoint: repointOf(other, quoted, qualified),
+					Repoint: repointOf(other, quoted, qualified, "$1", "$2"),
 					Reach:   &MergeReach{Type: other.Type, Rows: "SELECT 1 FROM " + other.Quoted + " WHERE " + qualified + " = $1"},
 				})
 			}

@@ -63,6 +63,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -200,6 +201,9 @@ type Arg struct {
 	listMin  int
 	listMax  int
 	rules    []rule
+	// members are the ones of its enum that the argument may hold (In);
+	// nil is any.
+	members []string
 	// checkJSON checks a value's own JSON text (CheckJSON); nil is none.
 	checkJSON func(raw string) error
 }
@@ -257,6 +261,18 @@ func Pattern(expr string) Option {
 		compiled = nil
 	}
 	return func(a *Arg) { a.rules = append(a.rules, rule{kind: rulePattern, pattern: compiled}) }
+}
+
+// In names the members of its enum that the argument may hold ("in").
+func In(members ...string) Option { return func(a *Arg) { a.members = members } }
+
+// CheckMember refuses value, a member of an enum, when it is none of
+// members, the ones its argument may hold. ok is true when it is one.
+func CheckMember(value string, members ...string) (refused validate.ValidationError, ok bool) {
+	if slices.Contains(members, value) {
+		return validate.ValidationError{}, true
+	}
+	return validate.ValidationError{Validator: "in", Message: "must be one of: " + strings.Join(members, ", ")}, false
 }
 
 // Min is the least value of a number ("min").
@@ -616,6 +632,12 @@ func decode[T any](errs validate.ValidationErrors, arg *Arg, path string, raw js
 			errs.AddFieldError(path, "pattern", "invalid format")
 			return
 		}
+		if validateOwn(errs, path, target) && arg.members != nil {
+			if refused, ok := CheckMember(s, arg.members...); !ok {
+				errs.SetFieldErrors(path, []validate.ValidationError{refused})
+			}
+		}
+		return
 	case Number, Integer:
 		if err := json.Unmarshal(raw, target); err != nil {
 			errs.AddFieldError(path, "type", arg.kind.typeMessage())

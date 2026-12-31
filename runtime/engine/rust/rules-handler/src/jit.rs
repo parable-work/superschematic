@@ -473,6 +473,7 @@ fn field_to_plan(field: &Field, index: usize) -> FieldPlan {
         max_f64: field.max,
         list_min: field.list_min.and_then(|v| usize::try_from(v).ok()),
         list_max: field.list_max.and_then(|v| usize::try_from(v).ok()),
+        allowed: field.allowed.clone().unwrap_or_default(),
         ..ValueConstraints::default()
     };
     if matches!(field.kind, Kind::Integer) {
@@ -832,6 +833,7 @@ fn model_fingerprint(model: &Model) -> u64 {
         f.max.map(f64::to_bits).hash(&mut h);
         f.list_min.hash(&mut h);
         f.list_max.hash(&mut h);
+        f.allowed.hash(&mut h);
         if let Kind::Enum(values) = &f.kind {
             values.hash(&mut h);
         }

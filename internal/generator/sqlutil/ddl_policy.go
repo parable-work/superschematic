@@ -36,8 +36,8 @@ func DDLPolicyOf(n naming.Naming) DDLPolicy {
 
 // ColumnDefault is ColumnDefault under the policy: with NoColumnDefaults,
 // only Default<T, "now"> is a DEFAULT.
-func (p DDLPolicy) ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool) (string, bool) {
-	def, ok := ColumnDefault(field, columnType, anyJSON)
+func (p DDLPolicy) ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool, kind JSONKind) (string, bool) {
+	def, ok := ColumnDefault(field, columnType, anyJSON, kind)
 	if ok && p.NoColumnDefaults && !codegen.IsDefaultNow(field.TypeRef.Name, field.Default) {
 		return "", false
 	}
@@ -46,11 +46,11 @@ func (p DDLPolicy) ColumnDefault(field *ir.FieldDef, columnType string, anyJSON 
 
 // ColumnCheck is ColumnCheck under the policy: with NoColumnChecks, no
 // column has one.
-func (p DDLPolicy) ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef, scalar *ir.ScalarDef) (Check, bool) {
+func (p DDLPolicy) ColumnCheck(field *ir.FieldDef, column, columnType string, enum *ir.EnumDef, scalar *ir.ScalarDef, kind JSONKind) (Check, bool) {
 	if p.NoColumnChecks {
 		return Check{}, false
 	}
-	return ColumnCheck(field, column, columnType, enum, scalar)
+	return ColumnCheck(field, column, columnType, enum, scalar, kind)
 }
 
 // ImpliedNowDefault is ImpliedNowDefault under the policy: with

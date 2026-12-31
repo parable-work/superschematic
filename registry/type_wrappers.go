@@ -17,7 +17,7 @@ var coreTypeWrappers = []string{
 	// @superschematic/schema
 	"Default", "PlatformDefault", "Nullable", "Validate", "Secret", "Runtime", "RequiredNull", "Variant", "RichText",
 	// @superschematic/db
-	"Relation", "HasMany", "ManyToMany", "AutoGenerate", "JsonField", "Encrypted",
+	"Relation", "ForeignKey", "HasMany", "ManyToMany", "AutoGenerate", "JsonField", "Encrypted",
 	// @superschematic/api
 	"QueryParam", "EncryptedField", "RefersTo", "SearchQuery", "SortBy", "FilterBy", "FileUpload", "FileDownload",
 }

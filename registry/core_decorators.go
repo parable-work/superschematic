@@ -160,6 +160,10 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// @subscribable read operations (core_subscribable.go, #696).
 	specs = append(specs, queueDecorator(), workerDecorator(), enqueueOnChangeDecorator(), notifyChangesDecorator())
 
+	// What must be true of one whole value of a class, in a schema of any
+	// kind (core_check.go).
+	specs = append(specs, checkDecorator())
+
 	// The moves an enum field of a class may make, in a schema of any kind
 	// (core_state_machine.go, D118).
 	specs = append(specs, stateMachineDecorator())
@@ -590,24 +594,25 @@ func temporalFormat(args []any, fd *ir.FieldDef) (string, error) {
 	return format, nil
 }
 
-// indexDef reads @index<T>(["fieldA", "fieldB"], true?) or
-// @index<T>(["fieldA"], { unique?: boolean, name?: string }). Errors in the
-// options object are ArgErrors so the frontend points at that argument.
+// indexDef reads @index<T>(["fieldA", "-fieldB"], true?) or
+// @index<T>(["fieldA", { fields: ["fieldB"], expression: "lower(field_b)" }],
+// { unique?: boolean, name?: string }). Errors in the options object are
+// ArgErrors so the frontend points at that argument.
 func indexDef(args []any) (ir.IndexDef, error) {
 	if len(args) < 1 || len(args) > 2 {
 		return ir.IndexDef{}, fmt.Errorf("@index takes one array argument and an optional unique flag or options object")
 	}
 	list, ok := args[0].([]any)
 	if !ok || len(list) == 0 {
-		return ir.IndexDef{}, fmt.Errorf("@index requires a non-empty array of field names")
+		return ir.IndexDef{}, fmt.Errorf("@index requires a non-empty array of keys")
 	}
 	idx := ir.IndexDef{}
-	for _, e := range list {
-		s, ok := e.(string)
-		if !ok {
-			return ir.IndexDef{}, fmt.Errorf("@index keys must be string literals")
+	for i, e := range list {
+		key, err := ir.IndexKeyOf(e)
+		if err != nil {
+			return ir.IndexDef{}, ArgErrorf(0, "@index key %d %s", i+1, err)
 		}
-		idx.Keys = append(idx.Keys, s)
+		idx.Keys = append(idx.Keys, key)
 	}
 	if len(args) == 2 {
 		switch v := args[1].(type) {
@@ -650,16 +655,27 @@ func indexDef(args []any) (ir.IndexDef, error) {
 						return ir.IndexDef{}, ArgErrorf(1, "@index ops must name an operator class, a lowercase identifier such as gin_trgm_ops, optionally schema-qualified")
 					}
 					idx.Ops = s
-				case "where", "expression":
+				case "where":
 					s, ok := value.(string)
 					if !ok || strings.TrimSpace(s) == "" {
-						return ir.IndexDef{}, ArgErrorf(1, "@index %s must be a non-empty string of SQL", key)
+						return ir.IndexDef{}, ArgErrorf(1, "@index where must be a non-empty string of SQL")
 					}
-					if key == "where" {
-						idx.Where = strings.TrimSpace(s)
-					} else {
-						idx.Expression = strings.TrimSpace(s)
+					idx.Where = strings.TrimSpace(s)
+				case "expression":
+					s, _ := value.(string)
+					return ir.IndexDef{}, ArgErrorf(1, "@index has no option expression: %s", sqlutil.ExpressionKeyInstead(idx.Reads(), s, false))
+				case "include":
+					fields, err := stringList(value)
+					if err != nil || len(fields) == 0 {
+						return ir.IndexDef{}, ArgErrorf(1, "@index include must be a non-empty list of field names")
 					}
+					idx.Include = fields
+				case "includeDeleted":
+					b, ok := value.(bool)
+					if !ok {
+						return ir.IndexDef{}, ArgErrorf(1, "@index includeDeleted must be a boolean literal")
+					}
+					idx.IncludeDeleted = b
 				case "concurrently":
 					b, ok := value.(bool)
 					if !ok {

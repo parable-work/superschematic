@@ -1503,6 +1503,72 @@ pub fn accounts() -> Value {
     }})
 }
 
+/// A member table whose handle is held apart without regard to case, and whose
+/// list begins with the last one made.
+pub fn members() -> Value {
+    json!({"name": "members-db", "kind": "DB", "scalars": scalars(), "types": {
+        "Member": {
+            "name": "Member",
+            "role": "DBTable",
+            "indexes": [
+                {"name": "idx_member_handle", "keys": [{"fields": ["handle"], "expression": "lower(handle)"}], "unique": true},
+                {"name": "idx_member_seat", "keys": ["-seat"], "unique": true}
+            ],
+            "fields": [
+                key(),
+                {"name": "handle", "typeRef": {"name": "string"}, "required": true},
+                {"name": "seat", "typeRef": {"name": "Generic.Int64"}},
+                {"name": "deletedAt", "typeRef": {"name": "Temporal.DateTime"}},
+                {"name": "deletedBy", "typeRef": {"name": "string"}}
+            ]
+        }
+    }})
+}
+
+/// A unique index holds a row by the fields its keys read, whichever form a
+/// key has: one in descending order as any other, and one that is an expression
+/// by the expression's value. A deleted row gives both free. Each conflict is a
+/// refusal of the request, the ones the database alone sees among them.
+pub fn unique_indexes_of_every_key(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(vec![members()]))
+        .expect("members publish");
+    let mut create = |data: Value| {
+        runtime.answer(
+            &caller(),
+            &json!({"kind": "create", "type": "Member", "data": data}),
+        )
+    };
+    let ada = create(json!({"handle": "Ada", "seat": 1})).expect("ada");
+    let ada = ada["id"].as_str().expect("id").to_owned();
+    create(json!({"handle": "Bob", "seat": 2})).expect("bob");
+    for (what, data) in [
+        ("the handle in other letters", json!({"handle": "ADA"})),
+        ("the same handle", json!({"handle": "Ada"})),
+        ("the seat", json!({"handle": "Cy", "seat": 2})),
+    ] {
+        let refused = create(data).expect_err(what);
+        assert_eq!(refused.code, Code::Conflict, "{what}: {refused:?}");
+    }
+    runtime
+        .answer(
+            &caller(),
+            &json!({"kind": "delete", "type": "Member", "id": ada}),
+        )
+        .expect("delete ada");
+    let mut create = |data: Value| {
+        runtime.answer(
+            &caller(),
+            &json!({"kind": "create", "type": "Member", "data": data}),
+        )
+    };
+    create(json!({"handle": "ADA", "seat": 1})).expect("a deleted row's handle and seat");
+    let refused = create(json!({"handle": "ada"})).expect_err("the handle of the new row");
+    assert_eq!(refused.code, Code::Conflict, "{refused:?}");
+}
+
 /// Partial unique index predicates filter conflict checks (inactive rows do
 /// not collide, activating into a collision is refused), and inserts / soft
 /// deletes stamp `createdBy` and `deletedBy`. Returns `(active_id, deleted_id)`.

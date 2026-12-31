@@ -62,7 +62,7 @@ func ownerField(td *ir.TypeDef) string {
 	}
 	owner := td.Audience.Owner
 	for _, fd := range td.Fields {
-		if fd != nil && fd.Relation != nil && fd.Name == owner {
+		if fd != nil && fd.IsRelation() && fd.Name == owner {
 			return owner + "Id"
 		}
 	}
@@ -98,7 +98,7 @@ func uncopiedFields(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool {
 		if !index.Unique {
 			continue
 		}
-		for _, name := range index.Keys {
+		for _, name := range index.Reads() {
 			indexed[name] = true
 		}
 	}

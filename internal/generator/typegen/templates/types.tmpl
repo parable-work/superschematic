@@ -39,6 +39,10 @@ import (
 {{- range .TypeImports}}
 	{{.Alias}} "{{.Path}}"
 {{- end}}
+{{- if .HasChecks}}
+
+	ir "{{.Naming.SchemaIRGoModule}}"
+{{- end}}
 )
 {{- end}}
 
@@ -2271,6 +2275,10 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
 		}
 		{{end}}
+		{{else if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
 		{{else if eq .Validator "minLength"}}
 		{{if $field.IsArray}}
 		for i, item := range value {
@@ -2361,6 +2369,10 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
 		}
 		{{end}}
+		{{else if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
 		{{else if eq .Validator "minLength"}}
 		{{if $field.IsArray}}
 		for i, item := range value {
@@ -2490,7 +2502,11 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		value := *t.{{.GoName}}
 		{{range .Validations}}
 		{{if ne .Validator "required"}}
-		{{if eq .Validator "minLength"}}
+		{{if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
+		{{else if eq .Validator "minLength"}}
 		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
 			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
 		}
@@ -2519,7 +2535,11 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		value := t.{{.GoName}}
 		{{range .Validations}}
 		{{if ne .Validator "required"}}
-		{{if eq .Validator "minLength"}}
+		{{if eq .Validator "in"}}
+		if {{outsidePart $field "value" .}} {
+			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
+		}
+		{{else if eq .Validator "minLength"}}
 		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
 			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
 		}
@@ -2552,9 +2572,50 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 	{{end}}
 {{- template "reportJSONObjects" .}}
 {{- template "reportDurations" .}}
+{{- if .Checks}}
+
+	for _, refused := range checksOf{{.Name}}().Refused(t.checkedValue, errors) {
+		errors.AddFieldError(refused.Field, refused.Validator, refused.Message)
+	}
+{{- end}}
 
 	return errors
 }
+{{- if .Checks}}
+
+// checksOf{{.Name}} are what must be true of one {{.Name}}, across its
+// fields (@check).
+var checksOf{{.Name}} = sync.OnceValue(func() ir.Checks {
+	return ir.MustChecks(
+{{- range .Checks}}
+		{{.}},
+{{- end}}
+	)
+})
+
+// checkedValue returns the value of a field the checks of {{.Name}} read,
+// and whether the field is there.
+func (t *{{.Name}}) checkedValue(field string) (any, bool) {
+	switch field {
+{{- range .CheckedFields}}
+	case "{{.Name}}":
+{{- if .Null}}
+		if {{.Null}} {
+			return nil, true
+		}
+{{- end}}
+{{- if .Present}}
+		if {{.Present}} {
+			return {{.Value}}, true
+		}
+{{- else}}
+		return {{.Value}}, true
+{{- end}}
+{{- end}}
+	}
+	return nil, false
+}
+{{- end}}
 
 {{if .WriteNullLists -}}
 // MarshalJSON marshals {{.Name}} to JSON. A nil {{range $i, $f := .WriteNullLists}}{{if $i}}, {{end}}{{$f.GoName}}{{end}} is written as

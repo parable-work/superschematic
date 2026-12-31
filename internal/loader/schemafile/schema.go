@@ -167,6 +167,14 @@ func generateDefinition(reg *registry.Registry, profiled bool) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := replaceCheckDefs(defs); err != nil {
+		return nil, err
+	}
+
+	if err := replaceIndexKeyDef(defs); err != nil {
+		return nil, err
+	}
+
 	// After every pass that reads a definition's properties, and before
 	// the single-definition forms copy them.
 	if profiled {
@@ -281,6 +289,84 @@ func constrainEnqueueConditionLists(defs map[string]any) error {
 				map[string]any{"type": "boolean"},
 			},
 		}
+	}
+	return nil
+}
+
+// replaceCheckDefs writes the $defs of a @check's conditions, whose keys are
+// the names of a type's fields beside the groups' (ir.CheckCondition), and
+// of what a test compares with, a value or { field } (ir.CheckOperand). The
+// reflector sees the Go structs, which their own JSON does not look like.
+func replaceCheckDefs(defs map[string]any) error {
+	value := []any{map[string]any{"type": "string"}, map[string]any{"type": "number"}, map[string]any{"type": "boolean"}}
+	oneOf := func(ref string) map[string]any {
+		return map[string]any{"oneOf": append([]any{map[string]any{"$ref": "#/$defs/" + ref}}, value...)}
+	}
+	conditions := map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"$ref": "#/$defs/CheckCondition"}}
+	fields := map[string]any{"type": "array", "minItems": 2, "uniqueItems": true, "items": map[string]any{"type": "string"}, "default": []any{}}
+	for _, name := range []string{"CheckCondition", "CheckOperand", "CheckHas", "CheckTest"} {
+		if _, ok := defs[name]; !ok {
+			return fmt.Errorf("the reflected schema has no $defs/%s", name)
+		}
+	}
+	defs["CheckCondition"] = map[string]any{
+		"type":          "object",
+		"minProperties": 1,
+		"properties": map[string]any{
+			ir.CheckAllOf: conditions, ir.CheckAnyOf: conditions, ir.CheckHasValue: map[string]any{"$ref": "#/$defs/CheckHas"},
+		},
+		"additionalProperties": oneOf("CheckTest"),
+		"description":          "A condition over the fields of one value, all parts of which must hold: tests by the field's name, or a value the field must equal, and the groups allOf, anyOf and hasValue.",
+	}
+	defs["CheckHas"] = map[string]any{
+		"type": "object", "minProperties": 1, "additionalProperties": false,
+		"properties":  map[string]any{ir.CheckExactlyOne: fields, ir.CheckAllOrNone: fields},
+		"description": "Which of several fields have a value, whatever it is: exactly one of them, or all or none. Each list that is set must hold.",
+	}
+	defs["CheckOperand"] = oneOf("CheckFieldRef")
+	defs["CheckOperand"].(map[string]any)["description"] = "What a test compares a field with: another field of the value, or a value."
+	defs["CheckFieldRef"] = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"field"},
+		"properties":  map[string]any{"field": map[string]any{"type": "string", "minLength": 1}},
+		"description": "Another field of the value, by its name.",
+	}
+	props, err := propertiesOf(defs, "CheckTest")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"in", "notIn"} {
+		props[name] = map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": map[string]any{"oneOf": value}, "default": []any{}}
+	}
+	return nil
+}
+
+// replaceIndexKeyDef writes the $defs of an index's key, which is a field's
+// name, after a minus sign in descending order, or an expression's object
+// (ir.IndexKey). The reflector sees the Go struct, which its own JSON does
+// not look like.
+func replaceIndexKeyDef(defs map[string]any) error {
+	if _, ok := defs["IndexKey"]; !ok {
+		return fmt.Errorf("the reflected schema has no $defs/IndexKey")
+	}
+	defs["IndexKey"] = map[string]any{
+		"oneOf": []any{
+			map[string]any{"type": "string", "pattern": "^-?[^-]"},
+			map[string]any{"$ref": "#/$defs/IndexExpression"},
+		},
+		"description": "A key of an index: a field's name, after a minus sign for descending order, or an expression over the table's columns.",
+	}
+	defs["IndexExpression"] = map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"fields", "expression"},
+		"properties": map[string]any{
+			"fields": map[string]any{
+				"type": "array", "uniqueItems": true, "items": map[string]any{"type": "string"},
+				"description": "The fields whose columns the expression reads, each once; none for one that reads none.",
+			},
+			"expression": map[string]any{"type": "string", "minLength": 1, "description": "The SQL expression whose value the key is, over the table's column names."},
+			"ops":        map[string]any{"type": "string", "minLength": 1, "description": "The operator class of this key alone."},
+			"desc":       map[string]any{"type": "boolean", "default": false, "description": "Orders the key from its highest value to its lowest."},
+		},
+		"description": "A key of an index that is an expression over the table's columns.",
 	}
 	return nil
 }

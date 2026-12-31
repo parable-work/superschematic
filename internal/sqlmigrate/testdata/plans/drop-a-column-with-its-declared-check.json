@@ -1,0 +1,50 @@
+{
+  "dialect": "postgres",
+  "expanded": "3defc25f76f8d4f87465034a261e562e5a63c01bcd4ec60e8c99ff1f9a98a7ca",
+  "from": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "hash": "8cd20c57970f2ce73ba79c85fbe02484669148d73eb82306dfeb35775ad01041",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ALTER COLUMN returned DROP NOT NULL"
+      ],
+      "subject": "table/order_line/column/returned",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line/column/returned",
+          "reason": "Dropping order_line.returned deletes the values of OrderLine.returned.",
+          "subject": "table/order_line/column/returned"
+        }
+      ],
+      "index": 3,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP COLUMN returned"
+      ],
+      "subject": "table/order_line/column/returned",
+      "transactional": true
+    }
+  ],
+  "to": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "toModel": null,
+  "version": 1
+}

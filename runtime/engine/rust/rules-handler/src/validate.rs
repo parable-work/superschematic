@@ -156,6 +156,7 @@ pub fn given_at_create(
         max: None,
         list_min: None,
         list_max: None,
+        allowed: None,
         default: None,
         description: String::new(),
         kept: false,
@@ -373,6 +374,21 @@ fn scalar(field: &Field, given: &Value, path: &str) -> Result<Value, ValidationI
                     path,
                     "enum",
                     format!("{} must be one of {}", field.name, values.join(", ")),
+                ));
+            }
+            if !field
+                .members()
+                .iter()
+                .any(|member| given.as_str() == Some(member))
+            {
+                return Err(ValidationIssue::new(
+                    path,
+                    "in",
+                    format!(
+                        "{} must be one of {}",
+                        field.name,
+                        field.members().join(", ")
+                    ),
                 ));
             }
             given.clone()

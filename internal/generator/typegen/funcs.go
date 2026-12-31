@@ -39,11 +39,26 @@ func hasEmittableValidations(validations []codegen.ValidationRule) bool {
 			continue
 		}
 		switch validation.Validator {
-		case "minLength", "maxLength", "listMin", "listMax", "pattern", "min", "max":
+		case "minLength", "maxLength", "listMin", "listMax", "pattern", "min", "max", "in":
 			return true
 		}
 	}
 	return false
+}
+
+// outsidePart is the Go condition that is true for a member of field's enum
+// that its Validate's in leaves out. A value that is no member at all is the
+// enum's own error.
+func outsidePart(field FieldInfo, value string, rule codegen.ValidationRule) string {
+	if strings.HasPrefix(field.GoType, "InputField[*") {
+		value = "(*" + value + ")"
+	}
+	terms := []string{value + ".IsValid()"}
+	members, _ := rule.Value.([]string)
+	for _, member := range members {
+		terms = append(terms, fmt.Sprintf("string(%s) != %q", value, member))
+	}
+	return strings.Join(terms, " && ")
 }
 
 func isZeroListMinimum(validation codegen.ValidationRule) bool {
@@ -449,6 +464,7 @@ func templateFuncs() template.FuncMap {
 			return codegen.GoRichTextVar(typeName, field.Name)
 		},
 		"hasEmittableValidations":     hasEmittableValidations,
+		"outsidePart":                 outsidePart,
 		"isZeroListMinimum":           isZeroListMinimum,
 		"validationStringExpr":        validationStringExpr,
 		"isEnumType":                  isEnumType,

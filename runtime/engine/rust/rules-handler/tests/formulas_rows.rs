@@ -23,7 +23,7 @@ fn rate_doc(more: Value) -> Value {
         ],
         "indexes": [
             {"keys": ["region", "grade"], "unique": true},
-            {"keys": ["region"], "unique": true, "expression": "lower(region)"},
+            {"keys": [{"fields": ["region"], "expression": "lower(region)"}], "unique": true},
             {"keys": ["grade"], "unique": true, "where": "grade > 0"}
         ]
     });

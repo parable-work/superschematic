@@ -234,6 +234,11 @@ func (d *differ) diffTriggers() {
 			d.placeRefusing(ft, tt)
 			continue
 		}
+		if ft != nil && prevName != tt.Name && d.linkTriggerPhase(ft, tt) == Contract {
+			// The link changes in contract, and until then its previous
+			// trigger, which has another name, empties it.
+			ft, prevName = nil, tt.Name
+		}
 		seed := d.seedOf(tt)
 		if ft == nil {
 			if seed != nil {
@@ -241,7 +246,7 @@ func (d *differ) diffTriggers() {
 				continue
 			}
 			c := d.add(&change{
-				op: opCreateTrigger, phase: Expand, subject: triggerSubject(tt.Table, tt.Name),
+				op: opCreateTrigger, phase: d.linkTriggerPhase(nil, tt), subject: triggerSubject(tt.Table, tt.Name),
 				table: tt.Table, trigger: tt,
 			})
 			// A new table has no rows to backfill (D88). On SQLite, if a
@@ -297,7 +302,7 @@ func (d *differ) diffTriggers() {
 		}
 		// A trigger whose old function the plan drops stops doing what the
 		// previous version's servers rely on: contract.
-		phase := Expand
+		phase := d.linkTriggerPhase(ft, tt)
 		if _, fn, ok := parseTrigger(ft); ok && d.droppedFunctions[fn] {
 			phase = Contract
 		}
@@ -332,6 +337,74 @@ func (d *differ) diffTriggers() {
 			return triggerOrder(seed.seed.triggers[i]) < triggerOrder(seed.seed.triggers[j])
 		})
 	}
+}
+
+// linkTriggerPhase is the phase in which a plan creates tt, or replaces ft
+// with it: expand, but for a trigger of SQLite's that empties a link when the
+// row it names goes (sqliteSetNullTriggers), which comes with the link's
+// foreign key. A foreign key over columns that the previous version has comes
+// in contract, and until then its servers may hold the emptied column to a
+// value. Renames alone, which SQLite makes in a trigger itself, change no link.
+func (d *differ) linkTriggerPhase(ft, tt *Trigger) Phase {
+	table, fk := linkOfTrigger(d.to, tt)
+	if fk == nil {
+		return Expand
+	}
+	prev := d.fromTables[d.renames.prevTable(table.Name)]
+	if prev == nil {
+		return Expand
+	}
+	if d.emptyInOldRows(prev, table, fk) {
+		return Expand
+	}
+	if ft != nil {
+		if _, before := linkOfTrigger(d.from, ft); before != nil && d.renames.table(before.RefTable) == fk.RefTable {
+			renamed := func(table string, columns []string) []string {
+				out := make([]string, len(columns))
+				for i, column := range columns {
+					out[i] = d.renames.column(table, column)
+				}
+				return out
+			}
+			if slices.Equal(renamed(prev.Name, before.Columns), fk.Columns) && slices.Equal(renamed(before.RefTable, before.RefColumns), fk.RefColumns) {
+				return Expand
+			}
+		}
+	}
+	return Contract
+}
+
+// linkOfTrigger is the foreign key that t empties when the row it names goes,
+// with the table that holds it, or nil for any other trigger. A plan that
+// renames the table or the link's column leaves t its name until contract, so
+// its statement tells it too.
+func linkOfTrigger(m *Model, t *Trigger) (*Table, *ForeignKey) {
+	for _, table := range m.Tables {
+		for _, fk := range table.ForeignKeys {
+			if fk.RefTable != t.Table || len(fk.Columns) < 2 || fk.OnDelete != "NO ACTION" {
+				continue
+			}
+			if t.Name == sqliteSetNullName(table.Name, fk.Columns[len(fk.Columns)-1]) ||
+				t.Definition == sqliteSetNullTrigger(t.Name, table.Name, fk).Definition {
+				return table, fk
+			}
+		}
+	}
+	return nil, nil
+}
+
+// renamedLinkTrigger is t, a trigger of the previous model that empties a link
+// (linkOfTrigger), as the plan's renames leave it: SQLite follows each of them
+// in the trigger's statement. It is nil for any other trigger.
+func (d *differ) renamedLinkTrigger(t *Trigger) *Trigger {
+	table, fk := linkOfTrigger(d.from, t)
+	if fk == nil {
+		return nil
+	}
+	renamed := sqliteSetNullTrigger(t.Name, d.renames.table(table.Name), d.renamedFK(table.Name, fk))
+	out := *t
+	out.Table, out.Definition = renamed.Table, renamed.Definition
+	return &out
 }
 
 // seedOf is the history seed that creates t, one of the triggers that keep

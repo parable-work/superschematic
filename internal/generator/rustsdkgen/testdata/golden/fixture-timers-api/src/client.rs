@@ -25,6 +25,16 @@ use crate::runtime::{BinaryStream, MultipartBody, RequestInterceptor, RequestOpt
 /// ([`HttpClient::pool_idle_timeout`]).
 pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long an attempt of a call may take when neither
+/// `RequestOptions::timeout_ms`, nor [`ClientConfig::timeout_ms`], nor the
+/// operation says it.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How much longer than the timeout the client waits for a configured
+/// [`Transport`] and its body. reqwest ends its own requests in time, so the
+/// error of one that hands the request on to it comes first, and says more.
+const TRANSPORT_GRACE: Duration = Duration::from_millis(50);
+
 /// How many times a call is sent again after a 429 unless
 /// [`ClientConfig::max_rate_limit_retries`] says otherwise, as in the Go and
 /// Python SDKs.
@@ -152,6 +162,10 @@ impl ClientIdentity {
 #[derive(Clone, Default)]
 pub struct ClientConfig {
     pub base_url: String,
+    /// How long an attempt of a call may take: until the last byte of its
+    /// answer, or, for a stream or an export, until the response headers.
+    /// `None` is [`DEFAULT_TIMEOUT`], and five seconds more than the
+    /// operation's `@timeout` when that is longer.
     pub timeout_ms: Option<u64>,
     pub auth_token: Option<String>,
     pub auth_token_provider: Option<TokenProvider>,
@@ -227,8 +241,9 @@ pub struct HttpClientInner {
     pool: Arc<RwLock<ConnectionPool>>,
     /// What the pool's reqwest client is built with again when its idle
     /// time changes.
-    timeout: Duration,
     follow_redirects: bool,
+    /// `ClientConfig::timeout_ms`.
+    timeout: Option<Duration>,
     base_url: Url,
     auth: Arc<AuthState>,
     request_signer: Option<RequestSigner>,
@@ -250,18 +265,15 @@ struct ConnectionPool {
     idle_timeout: Duration,
 }
 
-fn build_client(
-    timeout: Duration,
-    pool_idle_timeout: Duration,
-    follow_redirects: bool,
-) -> reqwest::Result<reqwest::Client> {
+/// The client has no timeout: `build_request` and `request_stream` give each
+/// attempt its own.
+fn build_client(pool_idle_timeout: Duration, follow_redirects: bool) -> reqwest::Result<reqwest::Client> {
     let redirects = if follow_redirects {
         reqwest::redirect::Policy::default()
     } else {
         reqwest::redirect::Policy::none()
     };
     reqwest::Client::builder()
-        .timeout(timeout)
         .pool_idle_timeout(pool_idle_timeout)
         .redirect(redirects)
         .build()
@@ -302,6 +314,34 @@ struct ServiceState {
     headers: Vec<HeaderName>,
 }
 
+/// When an attempt that a configured [`Transport`] sends is over.
+#[derive(Clone, Copy)]
+struct Ends {
+    at: tokio::time::Instant,
+    timeout: Duration,
+}
+
+/// Waits for a part of an attempt, unless the attempt is over first.
+async fn before<T>(
+    ends: Option<Ends>,
+    part: impl Future<Output = Result<T, reqwest::Error>>,
+) -> Result<T, SDKError> {
+    let Some(ends) = ends else {
+        return part.await.map_err(SDKError::from);
+    };
+    match tokio::time::timeout_at(ends.at, part).await {
+        Ok(answer) => answer.map_err(SDKError::from),
+        Err(_) => Err(SDKError::Timeout(ends.timeout)),
+    }
+}
+
+/// A response whose body is still to be read. reqwest ends the body of its own
+/// request in time, and `ends` that of a configured [`Transport`]'s.
+struct Answer {
+    response: reqwest::Response,
+    ends: Option<Ends>,
+}
+
 /// A response read whole.
 struct ResponseText {
     status: reqwest::StatusCode,
@@ -310,10 +350,11 @@ struct ResponseText {
 }
 
 impl ResponseText {
-    async fn read(response: reqwest::Response) -> Result<Self, SDKError> {
+    async fn read(answer: Answer) -> Result<Self, SDKError> {
+        let Answer { response, ends } = answer;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response.text().await?;
+        let body = before(ends, response.text()).await?;
         Ok(Self {
             status,
             headers,
@@ -356,8 +397,7 @@ impl HttpClient {
         let parsed_base_url = Url::parse(normalized)
             .map_err(|err| SDKError::config(format!("invalid base_url: {err}")))?;
 
-        let timeout = Duration::from_millis(config.timeout_ms.unwrap_or(30_000));
-        let client = build_client(timeout, POOL_IDLE_TIMEOUT, follow_redirects)
+        let client = build_client(POOL_IDLE_TIMEOUT, follow_redirects)
             .map_err(|err| SDKError::request(format!("failed to build http client: {err}")))?;
 
         let auth_header_raw = config
@@ -399,8 +439,8 @@ impl HttpClient {
                     client,
                     idle_timeout: POOL_IDLE_TIMEOUT,
                 })),
-                timeout,
                 follow_redirects,
+                timeout: config.timeout_ms.map(Duration::from_millis),
                 base_url: parsed_base_url,
                 auth: Arc::new(AuthState {
                     token: RwLock::new(config.auth_token),
@@ -478,9 +518,9 @@ impl HttpClient {
     /// an idle connection before the server closes it, with no setting on
     /// the caller's side. The time only goes down: two servers behind one
     /// name can state different times while a release rolls out, and the
-    /// shorter one is safe for both. The new pool has the client's timeout
-    /// and its redirect rule. A request in flight ends on the pool it
-    /// started on. HTTP/2 has no such header.
+    /// shorter one is safe for both. The new pool has the client's redirect
+    /// rule. A request in flight ends on the pool it started on. HTTP/2 has
+    /// no such header.
     fn follow_keep_alive(&self, version: reqwest::Version, headers: &HeaderMap) {
         if !matches!(version, reqwest::Version::HTTP_10 | reqwest::Version::HTTP_11) {
             return;
@@ -493,7 +533,7 @@ impl HttpClient {
             return;
         }
         // A client that cannot be built leaves the current pool in use.
-        let Ok(client) = build_client(self.timeout, idle_timeout, self.follow_redirects) else {
+        let Ok(client) = build_client(idle_timeout, self.follow_redirects) else {
             return;
         };
         let mut pool = self
@@ -568,9 +608,9 @@ impl HttpClient {
     /// `@httpBinaryStream` operation's (D167), and returns the body unread.
     /// It asks for the media type or a problem in `Accept`. A refusal is the
     /// `SDKError::Api` that `request_json` returns, after the same retries; a
-    /// success of another media type is `SDKError::Contract`. The client's
-    /// timeout, or `RequestOptions::timeout_ms`, bounds the whole exchange,
-    /// the body included.
+    /// success of another media type is `SDKError::Contract`. The timeout of
+    /// the call ends with the response headers, `SDKError::Timeout`, and only
+    /// dropping the stream ends the rest.
     pub async fn request_stream(
         &self,
         method: &str,
@@ -581,36 +621,53 @@ impl HttpClient {
         request_options: Option<&RequestOptions>,
     ) -> Result<BinaryStream, SDKError> {
         let accept = format!("{content_type}, application/problem+json");
+        let timeout = request_options
+            .and_then(|options| options.timeout_ms)
+            .map_or_else(|| self.attempt_timeout(), Duration::from_millis);
         let mut retries = Retries::default();
         loop {
             let request = self
-                .build_request(method, path, query, request_options, retries.fresh_service_token)
+                .build_request(method, path, query, request_options, retries.fresh_service_token, true)
                 .await?;
             let request = json_body(request, method, body.clone());
-            let response = self.send(request.header(ACCEPT, accept.as_str())).await?;
-            if response.status().is_success() {
-                let received = response
-                    .headers()
-                    .get(CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let media_type = received.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-                if media_type != content_type {
-                    let received = if received.is_empty() { "no content type" } else { received.as_str() };
-                    return Err(SDKError::contract(format!(
-                        "SDK contract error: expected {content_type} in streamed success response, got {received}"
-                    )));
+            let attempt = async {
+                let answer = self.send(request.header(ACCEPT, accept.as_str())).await?;
+                if answer.response.status().is_success() {
+                    return Ok(Ok(answer.response));
                 }
-                return Ok(BinaryStream {
-                    content_type: content_type.to_string(),
-                    response,
-                });
+                // A refusal is no stream: it is read whole within the timeout.
+                ResponseText::read(answer).await.map(Err)
+            };
+            let answer = match tokio::time::timeout(timeout, attempt).await {
+                Ok(answer) => answer?,
+                Err(_) => return Err(SDKError::Timeout(timeout)),
+            };
+            let response = match answer {
+                Ok(response) => response,
+                Err(refusal) => {
+                    if !self.retry(&refusal, &mut retries, request_options).await? {
+                        return Err(SDKError::api(refusal.status.as_u16(), &refusal.headers, &refusal.body));
+                    }
+                    continue;
+                }
+            };
+            let received = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let media_type = received.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            if media_type != content_type {
+                let received = if received.is_empty() { "no content type" } else { received.as_str() };
+                return Err(SDKError::contract(format!(
+                    "SDK contract error: expected {content_type} in streamed success response, got {received}"
+                )));
             }
-            let response = ResponseText::read(response).await?;
-            if !self.retry(&response, &mut retries, request_options).await? {
-                return Err(SDKError::api(response.status.as_u16(), &response.headers, &response.body));
-            }
+            return Ok(BinaryStream {
+                content_type: content_type.to_string(),
+                response,
+            });
         }
     }
 
@@ -642,7 +699,7 @@ impl HttpClient {
     ) -> Result<ResponseText, SDKError> {
         let mut retries = Retries::default();
         loop {
-            let response = self
+            let answer = self
                 .send_json_once(
                     method,
                     path,
@@ -653,7 +710,7 @@ impl HttpClient {
                     idempotency_key,
                 )
                 .await?;
-            let response = ResponseText::read(response).await?;
+            let response = ResponseText::read(answer).await?;
             if !self.retry(&response, &mut retries, request_options).await? {
                 return Ok(response);
             }
@@ -670,9 +727,9 @@ impl HttpClient {
         request_options: Option<&RequestOptions>,
         fresh_service_token: bool,
         idempotency_key: Option<&str>,
-    ) -> Result<reqwest::Response, SDKError> {
+    ) -> Result<Answer, SDKError> {
         let mut request = self
-            .build_request(method, path, query, request_options, fresh_service_token)
+            .build_request(method, path, query, request_options, fresh_service_token, false)
             .await?;
         if let Some(key) = idempotency_key {
             // A call to an @idempotent operation: each send carries the
@@ -690,7 +747,7 @@ impl HttpClient {
     /// response states, and shows the response to the response observer.
     /// The transport is handed the reqwest client the request was built on,
     /// the pool's at that time.
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, SDKError> {
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Answer, SDKError> {
         let (client, request) = request.build_split();
         let mut built_request = request.map_err(SDKError::from)?;
         if let Some(signer) = &self.request_signer {
@@ -728,17 +785,24 @@ impl HttpClient {
                 }
             }
         }
+        let mut ends = None;
         let response = match &self.transport {
-            Some(transport) => transport(client, built_request)
-                .await
-                .map_err(SDKError::from),
-            None => client.execute(built_request).await.map_err(SDKError::from),
-        }?;
+            Some(transport) => {
+                // The request of a stream has no timeout: `request_stream` ends
+                // it. One that is longer than any clock ends nothing.
+                ends = built_request.timeout().copied().and_then(|timeout| {
+                    let at = tokio::time::Instant::now().checked_add(timeout + TRANSPORT_GRACE)?;
+                    Some(Ends { at, timeout })
+                });
+                before(ends, transport(client, built_request)).await?
+            }
+            None => client.execute(built_request).await.map_err(SDKError::from)?,
+        };
         self.follow_keep_alive(response.version(), response.headers());
         if let Some(observer) = &self.response_observer {
             observer(response.status().as_u16(), response.headers());
         }
-        Ok(response)
+        Ok(Answer { response, ends })
     }
 
     async fn send_multipart_with_refresh(
@@ -751,7 +815,7 @@ impl HttpClient {
     ) -> Result<ResponseText, SDKError> {
         let mut retries = Retries::default();
         loop {
-            let response = self
+            let answer = self
                 .send_multipart_once(
                     method,
                     path,
@@ -761,7 +825,7 @@ impl HttpClient {
                     retries.fresh_service_token,
                 )
                 .await?;
-            let response = ResponseText::read(response).await?;
+            let response = ResponseText::read(answer).await?;
             if !self.retry(&response, &mut retries, request_options).await? {
                 return Ok(response);
             }
@@ -776,9 +840,9 @@ impl HttpClient {
         body: MultipartBody,
         request_options: Option<&RequestOptions>,
         fresh_service_token: bool,
-    ) -> Result<reqwest::Response, SDKError> {
+    ) -> Result<Answer, SDKError> {
         let mut request = self
-            .build_request(method, path, query, request_options, fresh_service_token)
+            .build_request(method, path, query, request_options, fresh_service_token, false)
             .await?;
         let mut form = reqwest::multipart::Form::new();
 
@@ -843,6 +907,15 @@ impl HttpClient {
         self.refresh_token().await
     }
 
+    /// How long an attempt of a call may take when its options do not say it:
+    /// `ClientConfig::timeout_ms`, else 30 seconds.
+    fn attempt_timeout(&self) -> Duration {
+        self.timeout.unwrap_or(DEFAULT_TIMEOUT)
+    }
+
+    /// The request of one attempt, whose timeout holds until the last byte of
+    /// the answer. The one of a `stream` ends with the response headers, so
+    /// `request_stream` applies it itself.
     async fn build_request(
         &self,
         method: &str,
@@ -850,6 +923,7 @@ impl HttpClient {
         query: &[(String, String)],
         request_options: Option<&RequestOptions>,
         fresh_service_token: bool,
+        stream: bool,
     ) -> Result<reqwest::RequestBuilder, SDKError> {
         let parsed_method = Method::from_bytes(method.as_bytes())
             .map_err(|err| SDKError::request(format!("invalid http method {method:?}: {err}")))?;
@@ -859,6 +933,9 @@ impl HttpClient {
         url.set_path(&format!("{base_path}/{endpoint_path}"));
 
         let mut request = self.reqwest_client().request(parsed_method, url);
+        if !stream {
+            request = request.timeout(self.attempt_timeout());
+        }
         if !query.is_empty() {
             request = request.query(query);
         }
@@ -894,7 +971,7 @@ impl HttpClient {
         }
 
         if let Some(options) = request_options {
-            if let Some(timeout_ms) = options.timeout_ms {
+            if let Some(timeout_ms) = options.timeout_ms.filter(|_| !stream) {
                 request = request.timeout(Duration::from_millis(timeout_ms));
             }
             if let Some(request_hook) = &options.request_hook {

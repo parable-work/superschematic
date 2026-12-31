@@ -13,7 +13,8 @@ import { HttpProblem, badRequest, forbidden, payloadTooLarge, problemBody } from
 import type { QueueDefinition } from './queue-core.js';
 import { enqueue, type QueueQueryable } from './queue-orm.js';
 import { Sha256 } from './sha256.js';
-import { databaseError, tableCreate, tableRead, tableUpdate, type TableOperation } from './table-routes.js';
+import { databaseError } from './database-error.js';
+import { tableCreate, tableRead, tableUpdate, type TableOperation } from './table-routes.js';
 import { withStanding } from './people.js';
 import { hasTeamMembers, teamsOf } from './teams.js';
 import { NoTenantError, currentTenant, withSystemBypass } from './tenancy.js';

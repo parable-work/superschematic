@@ -1,0 +1,42 @@
+{
+  "dialect": "postgres",
+  "from": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "hash": "215a0216cc6cd5877fb162bc615772545f185043cf7643a87f44c02fd6e59c95",
+  "renames": [
+    "order_line.quantity=order_line.sent"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/sent",
+          "reason": "order_line.quantity is renamed to order_line.sent (OrderLine.sent): servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/sent"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME COLUMN quantity TO sent"
+      ],
+      "subject": "table/order_line/column/sent",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME CONSTRAINT ck_order_line_quantity TO ck_order_line_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sent",
+      "transactional": true
+    }
+  ],
+  "to": "af4d13e60b0bb52e8d0df264aadd510dd9b9295ac56b4b415a25f9b1e8cf202c",
+  "toModel": null,
+  "version": 1
+}

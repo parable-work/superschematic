@@ -125,8 +125,14 @@ func MarshalBundle(b *Bundle) ([]byte, error) {
 	if err := b.Validate(); err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(b, "", "  ")
+	data, err := json.Marshal(b)
 	if err != nil {
+		return nil, fmt.Errorf("marshal bundle: %w", err)
+	}
+	if data, err = indexesInVersionOne(data); err != nil {
+		return nil, fmt.Errorf("marshal bundle: %w", err)
+	}
+	if data, err = json.MarshalIndent(json.RawMessage(data), "", "  "); err != nil {
 		return nil, fmt.Errorf("marshal bundle: %w", err)
 	}
 	return append(data, '\n'), nil
@@ -134,6 +140,10 @@ func MarshalBundle(b *Bundle) ([]byte, error) {
 
 // UnmarshalBundle decodes and validates a bundle JSON document.
 func UnmarshalBundle(data []byte) (*Bundle, error) {
+	data, err := indexesOfVersionOne(data)
+	if err != nil {
+		return nil, fmt.Errorf("unmarshal bundle: %w", err)
+	}
 	var b Bundle
 	if err := json.Unmarshal(data, &b); err != nil {
 		return nil, fmt.Errorf("unmarshal bundle: %w", err)

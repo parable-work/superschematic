@@ -76,8 +76,8 @@ func multiTenantMigrateSchema(scopeProject bool) *ir.Schema {
 			{Name: "tags", TypeRef: ir.TypeRef{Name: "Tag", IsArray: true}, ManyToMany: true},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"code", "slug"}, Unique: true, Name: "code_slug"},
-			{Keys: []string{"slug"}, Unique: true, Name: "slug_lower", Expression: "lower(slug)"},
+			{Keys: ir.IndexKeys("code", "slug"), Unique: true, Name: "code_slug"},
+			{Keys: []ir.IndexKey{{Fields: []string{"slug"}, Expression: "lower(slug)"}}, Unique: true, Name: "slug_lower"},
 		},
 	}
 	schema.Types["Issue"] = &ir.TypeDef{
@@ -292,6 +292,44 @@ func runSQLiteScript(t *testing.T, dbPath, sql string) (string, error) {
 	cmd.Stdin = strings.NewReader("PRAGMA foreign_keys = ON;\n" + sql + "\n")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// TestTenancySQLiteRebuildOfAReferencedTable: a check on a tenant-scoped table
+// copies it with the tables whose foreign keys name its tenant and its key, and
+// their rows find the copy's unique index over the two.
+func TestTenancySQLiteRebuildOfAReferencedTable(t *testing.T) {
+	model := func(change func(*ir.Schema)) *Model {
+		schema := multiTenantMigrateSchema(true)
+		change(schema)
+		m, err := BuildModel(schema, sqlgen.Options{SchemaName: "saas-db"}, SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	from := model(func(*ir.Schema) {})
+	created, err := CreateSQL(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Diff(from, model(func(s *ir.Schema) { fieldNamed(s, "Project", "code").ValidateMaxLength = intPtr(20) }), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "tenancy.sqlite")
+	script := created + `
+INSERT INTO "workspace" ("id", "domain") VALUES ('w', 'alpha.example');
+INSERT INTO "user" ("id", "email") VALUES ('u', 'ada@example.com');
+INSERT INTO "project" ("tenant_id", "id", "slug", "code", "owner_id") VALUES ('w', 'p', 'core', 'CORE', 'u');
+INSERT INTO "issue" ("tenant_id", "id", "project_id", "reporter_id", "title") VALUES ('w', 'i', 'p', 'u', 'An issue');
+`
+	for _, step := range plan.Steps {
+		script += "BEGIN IMMEDIATE;\n" + strings.Join(step.Statements, ";\n") + ";\nCOMMIT;\n"
+	}
+	script += `SELECT count(*) FROM "issue" JOIN "project" ON "project"."id" = "issue"."project_id";`
+	if out, err := runSQLiteScript(t, dbPath, script); err != nil || strings.TrimSpace(out) != "1" {
+		t.Fatalf("the plan leaves %q, %v, want the issue and its project\n%s", out, err, script)
+	}
 }
 
 func TestTenancySQLiteExecution(t *testing.T) {

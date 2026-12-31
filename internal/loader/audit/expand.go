@@ -183,7 +183,7 @@ func expandAuditChain(td *ir.TypeDef) bool {
 			keys = []string{ir.AuditChainSeqField}
 		}
 		td.Indexes = append(td.Indexes, ir.IndexDef{
-			Keys:   keys,
+			Keys:   ir.IndexKeys(keys...),
 			Name:   ChainSeqIndexName,
 			Unique: true,
 			Origin: ir.OriginAudit,
@@ -226,12 +226,12 @@ func fillDecisionReceipt(td *ir.TypeDef) {
 	}
 	td.Indexes = append(td.Indexes,
 		ir.IndexDef{
-			Keys:   []string{ir.DecisionReceiptScopeIDField, ir.DecisionReceiptCreatedAtField},
+			Keys:   ir.IndexKeys(ir.DecisionReceiptScopeIDField, ir.DecisionReceiptCreatedAtField),
 			Name:   "scope_created",
 			Origin: ir.OriginAudit,
 		},
 		ir.IndexDef{
-			Keys:   []string{ir.DecisionReceiptTargetTypeField, ir.DecisionReceiptTargetIDField, ir.DecisionReceiptCreatedAtField},
+			Keys:   ir.IndexKeys(ir.DecisionReceiptTargetTypeField, ir.DecisionReceiptTargetIDField, ir.DecisionReceiptCreatedAtField),
 			Name:   "target_created",
 			Origin: ir.OriginAudit,
 		},

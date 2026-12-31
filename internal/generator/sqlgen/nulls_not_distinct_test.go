@@ -23,7 +23,7 @@ func nullsNotDistinctSchema() *ir.Schema {
 			{Name: "sku", TypeRef: text},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{"invoiceId", "sku"}, Name: "invoice_sku", Unique: true, NullsNotDistinct: true},
+			{Keys: ir.IndexKeys("invoiceId", "sku"), Name: "invoice_sku", Unique: true, NullsNotDistinct: true},
 		},
 	}
 	return s

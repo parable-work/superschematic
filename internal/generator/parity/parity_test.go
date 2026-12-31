@@ -222,6 +222,10 @@ const parityMatrixSchemaJSON = `{
       "name": "Embedding.Vector",
       "languagePrimitive": "string"
     },
+    "Identity.UUID": {
+      "name": "Identity.UUID",
+      "languagePrimitive": "string"
+    },
     "Temporal.DateTime": {
       "name": "Temporal.DateTime",
       "languagePrimitive": "string"
@@ -368,6 +372,11 @@ const parityMatrixSchemaJSON = `{
           "typeRef": { "name": "ParityShade" }
         },
         {
+          "name": "tone",
+          "typeRef": { "name": "ParityShade" },
+          "validateIn": ["light"]
+        },
+        {
           "name": "point",
           "typeRef": { "name": "ParityPoint" }
         },
@@ -390,6 +399,19 @@ const parityMatrixSchemaJSON = `{
         {
           "name": "color",
           "typeRef": { "name": "Design.Color" }
+        }
+      ]
+    },
+    "ParityToned": {
+      "name": "ParityToned",
+      "role": "EmbeddedStruct",
+      "jsonField": true,
+      "fields": [
+        {
+          "name": "tone",
+          "typeRef": { "name": "ParityShade" },
+          "required": true,
+          "validateIn": ["light"]
         }
       ]
     },
@@ -473,6 +495,43 @@ const parityMatrixSchemaJSON = `{
           "typeRef": { "name": "Generic.JSON", "isArray": true },
           "required": true
         }
+      ]
+    },
+    "CheckMatrix": {
+      "name": "CheckMatrix",
+      "role": "EmbeddedStruct",
+      "checks": [
+        {
+          "name": "window",
+          "when": { "startsAt": { "isNull": false }, "endsAt": { "isNull": false } },
+          "require": { "endsAt": { "gt": { "field": "startsAt" } } },
+          "message": "It has to end after it starts."
+        },
+        {
+          "name": "closing",
+          "require": { "hasValue": { "allOrNone": ["endsAt", "reason"] } },
+          "message": "Say when it ends, and why."
+        },
+        {
+          "name": "second_person",
+          "require": { "approver": { "ne": { "field": "requester" } } },
+          "message": "Nobody approves their own access."
+        },
+        {
+          "name": "large",
+          "when": { "seats": { "gte": 10 } },
+          "require": { "tags": { "isNull": false } },
+          "message": "Tag a large one."
+        }
+      ],
+      "fields": [
+        { "name": "startsAt", "typeRef": { "name": "Temporal.DateTime" } },
+        { "name": "endsAt", "typeRef": { "name": "Temporal.DateTime" } },
+        { "name": "reason", "typeRef": { "name": "string" }, "validateMaxLength": 8 },
+        { "name": "requester", "typeRef": { "name": "Identity.UUID" }, "required": true },
+        { "name": "approver", "typeRef": { "name": "Identity.UUID" } },
+        { "name": "seats", "typeRef": { "name": "Generic.Int64" } },
+        { "name": "tags", "typeRef": { "name": "string", "isArray": true }, "validateMaxLength": 4 }
       ]
     },
     "JsonMatrix": {
@@ -1200,6 +1259,42 @@ var vectors = []parityVector{
 		decodeRejects: []string{"go", "python"},
 	},
 
+	// A part of an enum (Validate's in): another member is "in", also where
+	// the value is required, and a string that is no member stays "enum".
+	{
+		name:    "enum_part_allowed",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": "light"}`,
+		want:    map[string][]string{},
+	},
+	{
+		name:    "enum_part_left_out",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": "dark"}`,
+		want:    map[string][]string{"tone": {"in"}},
+	},
+	{
+		name:     "enum_part_required",
+		typeName: "ParityToned",
+		payload:  `{"tone": "dark"}`,
+		want:     map[string][]string{"tone": {"in"}},
+	},
+	{
+		name:     "enum_part_required_missing",
+		typeName: "ParityToned",
+		payload:  `{}`,
+		want:     map[string][]string{"tone": {"required"}},
+	},
+	{
+		name:    "enum_part_null",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": null}`,
+		want:    map[string][]string{},
+	},
+	{
+		name:          "enum_part_no_member",
+		payload:       `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "tone": "purple"}`,
+		want:          map[string][]string{"tone": {"enum"}},
+		decodeRejects: []string{"go", "python"},
+	},
+
 	// Temporal.Duration's text (D31, amended): the scalar's pattern and
 	// maxLength, then the scalar core, check the text as sent. Go's value
 	// is a time.Duration: its decoder checks the text as the other
@@ -1680,6 +1775,39 @@ var vectors = []parityVector{
 		payload:       `{"reqJson": 1, "jsonList": {"a": 1}, "jsonGrid": "x"}`,
 		want:          map[string][]string{"jsonList": {"type"}, "jsonGrid": {"type"}},
 		decodeRejects: []string{"go", "python"},
+	},
+
+	// CheckMatrix holds @check declarations: what must be true of one whole
+	// value, across its fields. An error stands under each field a check
+	// requires something of, by the check's name. A check that reads a field
+	// with an error of its own is not judged. testdata/check_vectors.json
+	// holds what each test answers for each kind of field.
+	{
+		name:     "check_holds",
+		typeName: "CheckMatrix",
+		payload:  `{"startsAt": "2026-01-01T09:00:00Z", "endsAt": "2026-01-01T09:30:00Z", "reason": "over", "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d", "approver": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7e", "seats": 10, "tags": []}`,
+		want:     map[string][]string{},
+	},
+	{
+		name:     "check_says_nothing_of_what_is_empty",
+		typeName: "CheckMatrix",
+		payload:  `{"startsAt": "2026-01-01T09:00:00Z", "endsAt": null, "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d", "seats": 9}`,
+		want:     map[string][]string{},
+	},
+	{
+		// 10:00 in Berlin is 09:00 in London.
+		name:     "check_refuses",
+		typeName: "CheckMatrix",
+		payload:  `{"startsAt": "2026-01-01T09:00:00Z", "endsAt": "2026-01-01T10:00:00+01:00", "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d", "approver": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d", "seats": 10}`,
+		want:     map[string][]string{"endsAt": {"closing", "window"}, "reason": {"closing"}, "approver": {"second_person"}, "tags": {"large"}},
+	},
+	{
+		// reason and the element of tags break a rule of their own, so only
+		// the checks that read neither are judged.
+		name:     "check_waits_for_its_fields",
+		typeName: "CheckMatrix",
+		payload:  `{"startsAt": "2026-01-01T09:00:00Z", "endsAt": "2026-01-01T08:00:00Z", "reason": "far too long", "requester": "7d9f2c1a-0b3e-4f55-8c1d-2e3f4a5b6c7d", "seats": 10, "tags": ["too long"]}`,
+		want:     map[string][]string{"endsAt": {"window"}, "reason": {"maxLength"}, "tags[0]": {"maxLength"}},
 	},
 
 	// Generic.StringMap and Embedding.Vector hold a JSON object and a JSON
@@ -2451,6 +2579,8 @@ func newParityValue(typeName string) parityValidatable {
 		return &ListMatrix{}
 	case "JsonMatrix":
 		return &JsonMatrix{}
+	case "CheckMatrix":
+		return &CheckMatrix{}
 	case "StructuredMatrix":
 		return &StructuredMatrix{}
 	case "LocationMatrix":
@@ -2463,6 +2593,8 @@ func newParityValue(typeName string) parityValidatable {
 		return &PatternMatrix{}
 	case "VariantMatrix":
 		return &VariantMatrix{}
+	case "ParityToned":
+		return &ParityToned{}
 	}
 	return nil
 }
@@ -2530,6 +2662,7 @@ func TestValidationParityDriver(t *testing.T) {
 
 const tsDriver = `import { readFileSync, writeFileSync } from 'node:fs';
 import {
+  validateCheckMatrix,
   validateDigitMatrix,
   validateJsonMatrix,
   validateListMatrix,
@@ -2539,6 +2672,7 @@ import {
   validateScalarRuleMatrix,
   validateStructuredMatrix,
   validateVariantMatrix,
+  validateParityToned,
 } from './validators/types';
 
 type Errors = { [key: string]: { validator: string }[] | Errors };
@@ -2559,12 +2693,14 @@ const validators: Record<string, (value: never) => true | Errors> = {
   ParityMatrix: validateParityMatrix as never,
   ListMatrix: validateListMatrix as never,
   JsonMatrix: validateJsonMatrix as never,
+  CheckMatrix: validateCheckMatrix as never,
   StructuredMatrix: validateStructuredMatrix as never,
   LocationMatrix: validateLocationMatrix as never,
   ScalarRuleMatrix: validateScalarRuleMatrix as never,
   PatternMatrix: validatePatternMatrix as never,
   DigitMatrix: validateDigitMatrix as never,
   VariantMatrix: validateVariantMatrix as never,
+  ParityToned: validateParityToned as never,
 };
 const vectors = JSON.parse(readFileSync(process.env.PARITY_VECTORS as string, 'utf8'));
 const results: Record<string, Record<string, string[]>> = {};
@@ -2617,12 +2753,14 @@ fn check(type_name: &str, payload: Value) -> Verdicts {
         "ParityMatrix" => verdicts(validators::parse_parity_matrix(payload, Allow)),
         "ListMatrix" => verdicts(validators::parse_list_matrix(payload, Allow)),
         "JsonMatrix" => verdicts(validators::parse_json_matrix(payload, Allow)),
+        "CheckMatrix" => verdicts(validators::parse_check_matrix(payload, Allow)),
         "StructuredMatrix" => verdicts(validators::parse_structured_matrix(payload, Allow)),
         "LocationMatrix" => verdicts(validators::parse_location_matrix(payload, Allow)),
         "ScalarRuleMatrix" => verdicts(validators::parse_scalar_rule_matrix(payload, Allow)),
         "PatternMatrix" => verdicts(validators::parse_pattern_matrix(payload, Allow)),
         "DigitMatrix" => verdicts(validators::parse_digit_matrix(payload, Allow)),
         "VariantMatrix" => verdicts(validators::parse_variant_matrix(payload, Allow)),
+        "ParityToned" => verdicts(validators::parse_parity_toned(payload, Allow)),
         other => panic!("unknown type {other}"),
     }
 }

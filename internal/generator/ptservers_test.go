@@ -35,6 +35,15 @@ func TestPvCoreServersGo(t *testing.T) {
 	})
 }
 
+// TestLinksServersGo runs the scenario of links beyond a relation over the
+// generated Go servers, as TestPtServersGo does a tree's.
+func TestLinksServersGo(t *testing.T) {
+	ptServersEach(t, linksServers, func(t *testing.T, api treetest.API) {
+		ddl, command := ptServersGo(t, api)
+		treetest.RunLinks(t, api, ddl, command)
+	})
+}
+
 // ptServersGo builds api's Go server, and is its database's DDL and the
 // command that starts it.
 func ptServersGo(t *testing.T, api treetest.API) (string, func() *exec.Cmd) {
@@ -67,6 +76,15 @@ func TestPvCoreServersRust(t *testing.T) {
 	ptServersEach(t, pvCoreServers, func(t *testing.T, api treetest.API) {
 		ddl, command := ptServersRust(t, api)
 		treetest.RunRevisions(t, api, ddl, command)
+	})
+}
+
+// TestLinksServersRust is TestLinksServersGo over the generated Rust servers.
+// It skips without cargo.
+func TestLinksServersRust(t *testing.T) {
+	ptServersEach(t, linksServers, func(t *testing.T, api treetest.API) {
+		ddl, command := ptServersRust(t, api)
+		treetest.RunLinks(t, api, ddl, command)
 	})
 }
 
@@ -119,6 +137,7 @@ var (
 		"sqlite": treetest.Servers(true), "postgres": treetest.Servers(false), "versioned": treetest.Versioned(),
 	}
 	pvCoreServers = map[string]treetest.API{"sqlite": treetest.Revisions(true), "postgres": treetest.Revisions(false)}
+	linksServers  = map[string]treetest.API{"sqlite": treetest.Links(true), "postgres": treetest.Links(false)}
 )
 
 // ptServersEach runs run for each of a scenario's APIs.

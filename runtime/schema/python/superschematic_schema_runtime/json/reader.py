@@ -20,6 +20,7 @@ from ..validation.types import (
     ImageConstraints,
     Import,
     IndexDef,
+    IndexExpression,
     MiddlewareConfig,
     OperationSet,
     RelationDef,
@@ -158,6 +159,31 @@ def _parse_required_set(definition: dict[str, Any]) -> set[str]:
     return set(_as_string_array(definition.get("required"), "definition.required"))
 
 
+def _as_index_keys(value: Any, path: str) -> list[str | IndexExpression]:
+    """An index's keys: each a field's name, after "-" in descending order, or an expression's object."""
+    if not isinstance(value, list):
+        return []
+    out: list[str | IndexExpression] = []
+    for key in value:
+        if isinstance(key, str):
+            out.append(key)
+        elif _is_object(key) and isinstance(key.get("expression"), str):
+            ops = key.get("ops")
+            out.append(
+                IndexExpression(
+                    fields=_as_string_array(key.get("fields"), f"{path}[].fields"),
+                    expression=key["expression"],
+                    ops=ops if isinstance(ops, str) else None,
+                    desc=key.get("desc") is True,
+                )
+            )
+        else:
+            raise SchemaParseError(
+                f"runtime schema parse error: expected a field's name or an expression at {path}"
+            )
+    return out
+
+
 def _parse_indexes(definition: dict[str, Any]) -> list[IndexDef]:
     raw = definition.get("x-indexes")
     if not isinstance(raw, list):
@@ -168,7 +194,7 @@ def _parse_indexes(definition: dict[str, Any]) -> list[IndexDef]:
             continue
         indexes.append(
             IndexDef(
-                keys=_as_string_array(entry.get("keys"), "definition.x-indexes[].keys"),
+                keys=_as_index_keys(entry.get("keys"), "definition.x-indexes[].keys"),
                 unique=_as_bool(entry.get("unique")),
             )
         )
@@ -315,6 +341,11 @@ def _parse_field_def(
         validate_precision=_as_int_or_none(field_obj.get("x-validatePrecision")),
         validate_scale=_as_int_or_none(field_obj.get("x-validateScale")),
         validate_dimensions=_as_int_or_none(field_obj.get("x-validateDimensions")),
+        validate_in=(
+            _as_string_array(field_obj["x-validateIn"], f"{path}.x-validateIn")
+            if "x-validateIn" in field_obj
+            else None
+        ),
         arguments=_parse_arguments(field_obj, path),
         key=_as_bool(field_obj.get("x-key")),
         unique=_as_bool(field_obj.get("x-unique")),
@@ -385,6 +416,7 @@ def _parse_type_definition(
         indexes=_parse_indexes(definition),
         env_vars=_as_bool(definition.get("x-envVars")),
         allow_unknown_fields=_as_bool(definition.get("x-allowUnknownFields")),
+        checks=[check for check in definition.get("x-checks") or [] if _is_object(check)],
     )
 
 

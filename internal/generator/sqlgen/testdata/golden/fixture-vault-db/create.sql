@@ -21,7 +21,7 @@ CREATE TABLE api_credential (
 COMMENT ON TABLE api_credential IS 'A service''s credential, whose key the code that creates it chooses or the ORM generates.';
 
 CREATE TABLE plaid_item (
-  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  id UUID DEFAULT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid()) PLACING substring(int8send(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) FROM 3) FROM 1 FOR 6), 52, 1), 53, 1), 'hex')::uuid NOT NULL PRIMARY KEY,
   item_id TEXT NOT NULL,
   institution TEXT NOT NULL,
   access_token TEXT NOT NULL,

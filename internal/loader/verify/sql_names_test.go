@@ -37,6 +37,54 @@ func namingErrors(schema *ir.Schema) []string {
 	return errorStrings(r)
 }
 
+// TestADeclaredCheckHasItsConstraintNameAlone: a refusal says the name of the
+// constraint and not its table, so no other table has a @check, or a column, of
+// the name that a @check has. Two columns may share one, since no answer is told
+// by it.
+func TestADeclaredCheckHasItsConstraintNameAlone(t *testing.T) {
+	str := ir.TypeRef{Name: "string"}
+	long := strings.Repeat("a", 60)
+	for _, tc := range []struct {
+		say, user, role string
+		column          string
+		queue           *ir.QueueDef
+		want            string
+	}{
+		{"two @checks", "role_window", "window", "label", nil, `@check window on UserRole: its constraint is ck_user_role_window, as the one of the @check role_window on User; give one of them another name`},
+		{"a @check and a column", "role_label", "", "label", nil, `@check role_label on User: its constraint is ck_user_role_label, the name of the check of a column of UserRole; give the @check another name`},
+		{"two that Postgres cuts to one", "role_" + long, "", long + "b", nil, "the name of the check of a column of UserRole"},
+		{"other names", "role_window", "row", "label", nil, ""},
+		{"a @check and one of a queue", "role_queue_window", "window", "label", &ir.QueueDef{}, `@check window on UserRole: its constraint is ck_user_role_queue_window, as the one of the @check role_queue_window on User; give one of them another name`},
+		{"a @check and a column of a queue", "role_queue_label", "", "label", &ir.QueueDef{}, `@check role_queue_label on User: its constraint is ck_user_role_queue_label, the name of the check of a column of UserRole; give the @check another name`},
+		{"other names than a queue's", "role_label", "window", "label", &ir.QueueDef{}, ""},
+		{"a @check and a column of its own table", "note", "", "label", nil, `@check note on User: its constraint is ck_user_note, the name of the check of a column of User; give the @check another name`},
+		{"two of one table that Postgres cuts to one", long + "a, " + long + "b", "", "label", nil, "as the one of the @check " + long + "a on User; give one of them another name"},
+	} {
+		schema := ir.NewSchema("people-db", ir.SchemaKindDB)
+		for name, check := range map[string]string{"User": tc.user, "UserRole": tc.role} {
+			td := &ir.TypeDef{Name: name, Role: ir.RoleDBTable, Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: str, Required: true, Key: true}, {Name: "roleNote", TypeRef: str}, {Name: "note", TypeRef: str}, {Name: tc.column, TypeRef: str},
+			}}
+			for _, one := range strings.Split(check, ", ") {
+				if one != "" {
+					td.Checks = append(td.Checks, &ir.CheckDef{Name: one})
+				}
+			}
+			if name == "UserRole" && tc.queue != nil {
+				// A queue keeps an id of its own.
+				td.Role, td.Queue, td.Fields = ir.RoleEmbeddedStruct, tc.queue, td.Fields[1:]
+			}
+			schema.Types[name] = td
+		}
+		switch errs := namingErrors(schema); {
+		case tc.want == "" && len(errs) > 0:
+			t.Errorf("%s: refused: %q", tc.say, errs)
+		case tc.want != "" && (len(errs) != 1 || !strings.Contains(errs[0], tc.want)):
+			t.Errorf("%s: got %q, want %q", tc.say, errs, tc.want)
+		}
+	}
+}
+
 // postedQueue is a queue whose @table names its table and whose @column
 // names its message's field's column.
 func postedQueue(s *ir.Schema) {

@@ -63,7 +63,7 @@ func TestOrderedFixtureLoads(t *testing.T) {
 			t.Errorf("%s's owned fields = %v, want %v", td.Name, owned, want)
 		}
 		indexed := slices.ContainsFunc(td.Indexes, func(index ir.IndexDef) bool {
-			return slices.Equal(index.Keys, []string{"rank"}) && !index.Unique
+			return index.OverFields("rank") && !index.Unique
 		})
 		if !indexed {
 			t.Errorf("%s's indexes = %s, want one on rank", td.Name, marshal(t, td.Indexes))

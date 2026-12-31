@@ -68,10 +68,10 @@ func TestIndexKeys(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			schema := indexSchema()
-			schema.Types[tc.typ].Indexes = []ir.IndexDef{{Keys: tc.keys}}
+			schema.Types[tc.typ].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys(tc.keys...)}}
 
 			r := &Result{}
-			checkIndexKeys(schema, r)
+			checkIndexKeys(schema, Input{}, r)
 			var msgs []string
 			for _, d := range r.Errors {
 				msgs = append(msgs, d.Msg)
@@ -94,7 +94,7 @@ func TestIndexKeyOfNestedTableList(t *testing.T) {
 	schema := indexSchema()
 	post := schema.Types["Post"]
 	post.Fields = append(post.Fields, &ir.FieldDef{Name: "grid", TypeRef: ir.TypeRef{Name: "Author", IsArray: true, IsArrayOfArrays: true}})
-	post.Indexes = []ir.IndexDef{{Keys: []string{"grid"}}}
+	post.Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("grid")}}
 
 	var reported []string
 	for _, msg := range errorStrings(Run(schema, Input{})) {
@@ -153,7 +153,7 @@ func TestIndexTables(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			schema := tableSchema()
-			schema.Types[tc.typ].Indexes = []ir.IndexDef{{Keys: tc.keys}}
+			schema.Types[tc.typ].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys(tc.keys...)}}
 
 			r := &Result{}
 			checkIndexTables(schema, r)
@@ -181,7 +181,7 @@ func TestIndexTablesReportedOnce(t *testing.T) {
 		schema := tableSchema()
 		td := schema.Types[typ]
 		td.Fields = append(td.Fields, &ir.FieldDef{Name: "grid", TypeRef: ir.TypeRef{Name: "string", IsArray: true, IsArrayOfArrays: true}})
-		td.Indexes = []ir.IndexDef{{Keys: []string{"titel", "grid"}}}
+		td.Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("titel", "grid")}}
 
 		var reported []string
 		for _, msg := range errorStrings(Run(schema, Input{})) {

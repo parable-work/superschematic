@@ -1,0 +1,50 @@
+{
+  "dialect": "postgres",
+  "expanded": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "38dec77f0229b42633b2b138a8af73fbc4e1e817a119f00272af9bc0afe6dc31",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropUnique",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT order_region_id_key"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/order_line",
+          "reason": "Dropping table order_line deletes its rows (OrderLine).",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 3,
+      "op": "dropTable",
+      "phase": "contract",
+      "statements": [
+        "DROP TABLE order_line"
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "30b2e58b83e6617525192b95d3d39d14fedd639aa7b81d7b4ee8995c4de6664c",
+  "toModel": null,
+  "version": 1
+}

@@ -186,6 +186,9 @@ func union(a, b []string) []string {
 // executing its function's new name. Postgres follows each rename in the
 // trigger, so the definition is written again only when one applies.
 func (d *differ) renamedTrigger(t *Trigger, table, name string) (*Trigger, error) {
+	if link := d.renamedLinkTrigger(t); link != nil {
+		return link, nil
+	}
 	out := *t
 	out.Table, out.Name = table, name
 	timing, function, ok := parseTrigger(t)

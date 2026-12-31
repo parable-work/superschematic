@@ -138,8 +138,8 @@ func checkFence(schema *ir.Schema, in Input, td *ir.TypeDef, fence *ir.Fence, sc
 			fail("covers lists %s, a %s column, which IS DISTINCT FROM cannot compare, so the fence's trigger could not tell a write that changes it; leave it out", name, column.Type)
 		}
 		if action := setOnDelete(covered); ok && action != "" {
-			fail("covers lists %s, a relation to %s whose onDelete is %s, so the database sets %s's column itself when the %s it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the relation another onDelete (CASCADE, RESTRICT or NO ACTION), or leave it out of covers",
-				name, relationTarget(covered), action, name, relationTarget(covered))
+			fail("covers lists %s, a %s to %s whose onDelete is %s, so the database sets %s's column itself when the %s it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the %s another onDelete (CASCADE, RESTRICT or NO ACTION), or leave it out of covers",
+				name, linkNoun(covered), relationTarget(covered), action, name, relationTarget(covered), linkNoun(covered))
 		}
 	}
 
@@ -154,8 +154,8 @@ func checkFence(schema *ir.Schema, in Input, td *ir.TypeDef, fence *ir.Fence, sc
 			if _, ok := sqlutil.ColumnOf(schema, f, scalarTypes); !ok || action == "" {
 				continue
 			}
-			fail("the fence lists no covers, so it counts every update of %s, and %s is a relation to %s whose onDelete is %s, so the database sets %s's column itself when the %s it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the relation another onDelete (CASCADE, RESTRICT or NO ACTION), or list in covers the fields the fence counts, without %s",
-				td.Name, f.Name, relationTarget(f), action, f.Name, relationTarget(f), f.Name)
+			fail("the fence lists no covers, so it counts every update of %s, and %s is a %s to %s whose onDelete is %s, so the database sets %s's column itself when the %s it names is deleted, an update that advances no fence, which the fence's trigger would refuse, and the delete with it; give the %s another onDelete (CASCADE, RESTRICT or NO ACTION), or list in covers the fields the fence counts, without %s",
+				td.Name, f.Name, linkNoun(f), relationTarget(f), action, f.Name, relationTarget(f), linkNoun(f), f.Name)
 		}
 	}
 }

@@ -69,7 +69,7 @@ func TestDerivedFixtureLoads(t *testing.T) {
 		var keys []string
 		for _, idx := range td.Indexes {
 			if idx.Origin == ir.OriginBehavior {
-				keys = append(keys, strings.Join(idx.Keys, ","))
+				keys = append(keys, strings.Join(idx.Reads(), ","))
 			}
 		}
 		if want := []string{"derivedHasStale", "derivedHasFailed"}; !slices.Equal(keys, want) {

@@ -221,10 +221,11 @@ type sqliteColumnClauses struct {
 	generated string
 }
 
-// sqliteCheckSQL is a CHECK constraint: its predicate as written, and the
-// column whose definition holds it, or "" for one of the table's own.
+// sqliteCheckSQL is a CHECK constraint: its predicate as written, the column
+// whose definition holds it, or "" for one of the table's own, and its name,
+// or "" for one with none.
 type sqliteCheckSQL struct {
-	column, expr string
+	column, expr, name string
 }
 
 // parseSQLiteTable reads a CREATE TABLE statement as sqlite_schema keeps
@@ -315,7 +316,11 @@ func (def *sqliteTableSQL) clauses(sql string, item []sqlToken, column string, c
 			}
 		case t.is("CHECK") && at(i+1).punct("("):
 			if end := closing(item, i+1); end > 0 {
-				def.checks = append(def.checks, sqliteCheckSQL{column: column, expr: strings.TrimSpace(sql[item[i+1].end:item[end].start])})
+				check := sqliteCheckSQL{column: column, expr: strings.TrimSpace(sql[item[i+1].end:item[end].start])}
+				if at(i - 2).is("CONSTRAINT") {
+					check.name, _ = at(i - 1).name()
+				}
+				def.checks = append(def.checks, check)
 				i = end
 			}
 		case t.is("AUTOINCREMENT"):
@@ -331,9 +336,9 @@ func (def *sqliteTableSQL) clauses(sql string, item []sqlToken, column string, c
 }
 
 // parseSQLiteIndex reads the two parts of a CREATE INDEX statement that
-// PRAGMA index_xinfo does not answer: the key list as written, and the
+// PRAGMA index_xinfo does not answer: each key as written, and the
 // predicate after WHERE, or "".
-func parseSQLiteIndex(sql string) (keys, where string, err error) {
+func parseSQLiteIndex(sql string) (keys []string, where string, err error) {
 	tokens := lexSQLite(sql)
 	on := -1
 	for i, t := range tokens {
@@ -354,9 +359,13 @@ func parseSQLiteIndex(sql string) (keys, where string, err error) {
 		end = closing(tokens, open)
 	}
 	if end < 0 {
-		return "", "", fmt.Errorf("its statement is no CREATE INDEX with a key list: %s", sql)
+		return nil, "", fmt.Errorf("its statement is no CREATE INDEX with a key list: %s", sql)
 	}
-	keys = strings.TrimSpace(sql[tokens[open].end:tokens[end].start])
+	for _, key := range splitTop(tokens[open+1:end], func(t sqlToken) bool { return t.punct(",") }) {
+		if len(key) > 0 {
+			keys = append(keys, sql[key[0].start:key[len(key)-1].end])
+		}
+	}
 	if end+1 < len(tokens) && tokens[end+1].is("WHERE") {
 		where = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(sql[tokens[end+1].end:]), ";"))
 	}
@@ -430,7 +439,8 @@ func createdBy(statement string) (kind, name string, body []sqlToken, ok bool) {
 // checks take (sqlutil.Check.SQLiteExpression), over one of columns: col IN
 // ('a', 'b'), or col >= n, col <= n, length(col) >= n, length(col) <= n,
 // json_array_length(col) >= n and json_array_length(col) <= n joined by
-// AND, each at most once (without mixing value, length and list operands).
+// AND, each at most once (without mixing value, length and list operands),
+// or json_type(col) = 'array' or 'object', the first with a list's bounds.
 // ok is false for any other predicate, which the model has no form of. The
 // check's column is spelled as columns spells it.
 func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
@@ -468,7 +478,20 @@ func parseSQLiteCheck(expr string, columns []string) (check *Check, ok bool) {
 	)
 	check = &Check{}
 	seenKind := operandNone
-	for _, term := range splitTop(tokens, func(t sqlToken) bool { return t.is("AND") }) {
+	terms := splitTop(tokens, func(t sqlToken) bool { return t.is("AND") })
+	if len(terms) > 0 {
+		term := unwrap(terms[0])
+		if len(term) == 6 && term[0].is("json_type") && term[1].punct("(") && term[3].punct(")") && term[4].punct("=") && term[5].kind == sqlString {
+			name, ok := column(term[2])
+			kind := sqlutil.JSONKind(term[5].value)
+			if !ok || kind.Empty() == "" || kind != sqlutil.JSONArray && len(terms) > 1 {
+				return nil, false
+			}
+			check.Column, check.JSON = name, kind
+			seenKind, terms = operandListLength, terms[1:]
+		}
+	}
+	for _, term := range terms {
 		term = unwrap(term)
 		kind := operandNumber
 		switch {

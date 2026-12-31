@@ -1,0 +1,67 @@
+{
+  "dialect": "postgres",
+  "expanded": "24d454b6adcd6e1ba8faa37779e246a920d11f99e37cacf9d0ce3e0e13d02f7a",
+  "from": "2f1c5b21d8f356fe1d17c13f88cb1f1f2dda7ec1d80029224c360e774f105039",
+  "hash": "2c55e22f357c060374bf7f37c49c47c413cb95b8d3a83458f5dbbc06b39626fd",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity OR sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "replaceCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE ((sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of order_line gets a CHECK in the database: validating ck_order_line_no_more_than_sent fails when a row of order_line holds values its @check refuses, returned, sku among them.",
+          "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent"
+        }
+      ],
+      "index": 4,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity OR sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID",
+        "ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE ((sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent, ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK ((returned \u003c= quantity OR sku = 'sample' OR (returned \u003e= 0 AND returned \u003c= 8))) NOT VALID; COMMIT; ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": false
+    }
+  ],
+  "to": "7fc9e5ecc41dcc2e508a626d6cbc05cbe80e41c1afa7a28caac44af616325dad",
+  "toModel": null,
+  "version": 1
+}

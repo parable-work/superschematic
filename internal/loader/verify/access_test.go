@@ -254,7 +254,7 @@ func TestAudienceExpansionAddsItsColumns(t *testing.T) {
 		var found bool
 		for _, idx := range schema.Types[table].Indexes {
 			found = found || (idx.Name == access.AudienceIndexName && idx.Method == ir.IndexMethodGIN && idx.Origin == ir.OriginAccess &&
-				len(idx.Keys) == 1 && idx.Keys[0] == ir.EffectiveAudienceField)
+				len(idx.Keys) == 1 && idx.OverFields(ir.EffectiveAudienceField))
 		}
 		if !found {
 			t.Errorf("%s has no GIN index over its effective audience: %+v", table, schema.Types[table].Indexes)
@@ -282,7 +282,7 @@ func TestAudienceQueueExpansion(t *testing.T) {
 	}
 	var parent bool
 	for _, idx := range schema.Types["Document"].Indexes {
-		parent = parent || (idx.Name == access.AudienceParentIndexName && strings.Join(idx.Keys, ",") == "folder,id")
+		parent = parent || (idx.Name == access.AudienceParentIndexName && strings.Join(idx.Reads(), ",") == "folder,id")
 	}
 	if !parent {
 		t.Errorf("Document has no index over its folder and its key: %+v", schema.Types["Document"].Indexes)

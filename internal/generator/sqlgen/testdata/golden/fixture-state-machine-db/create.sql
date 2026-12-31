@@ -20,7 +20,8 @@ CREATE TABLE ticket (
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_ticket_state CHECK (state IN ('open', 'in_progress', 'resolved', 'closed')),
   CONSTRAINT ck_ticket_review CHECK (review IN ('RETRY', 'APPROVED', 'REJECTED')),
-  CONSTRAINT ck_ticket_escalation CHECK (escalation IN ('raised', 'acknowledged'))
+  CONSTRAINT ck_ticket_escalation CHECK (escalation IN ('raised', 'acknowledged')),
+  CONSTRAINT ck_ticket_sign_off CHECK (jsonb_typeof(sign_off) = 'object')
 );
 
 COMMENT ON TABLE ticket IS 'A support ticket. Its state starts open, may be reopened until it is

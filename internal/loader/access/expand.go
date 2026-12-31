@@ -205,13 +205,13 @@ func addAudienceIndex(td *ir.TypeDef) {
 		return slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool { return idx.Name == name })
 	}
 	if !has(AudienceIndexName) {
-		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{ir.EffectiveAudienceField}, Name: AudienceIndexName, Method: ir.IndexMethodGIN, Origin: ir.OriginAccess})
+		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(ir.EffectiveAudienceField), Name: AudienceIndexName, Method: ir.IndexMethodGIN, Origin: ir.OriginAccess})
 	}
 	// Each later level's resolved list is compared as the first is (#1324).
 	a := td.Audience
 	for i, level := range a.Levels {
 		if name := codegen.ToSnakeCase(ir.EffectiveField(level)); i > 0 && !has(name) {
-			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{ir.EffectiveField(level)}, Name: name, Method: ir.IndexMethodGIN, Origin: ir.OriginAccess})
+			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(ir.EffectiveField(level)), Name: name, Method: ir.IndexMethodGIN, Origin: ir.OriginAccess})
 		}
 	}
 	if a.Queue == "" || a.InheritFrom == "" || has(AudienceParentIndexName) {
@@ -219,7 +219,7 @@ func addAudienceIndex(td *ir.TypeDef) {
 	}
 	for _, fd := range td.Fields {
 		if fd != nil && fd.Key {
-			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{a.InheritFrom, fd.Name}, Name: AudienceParentIndexName, Origin: ir.OriginAccess})
+			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(a.InheritFrom, fd.Name), Name: AudienceParentIndexName, Origin: ir.OriginAccess})
 			return
 		}
 	}
@@ -281,8 +281,8 @@ func fillGrants(td *ir.TypeDef) {
 		fd.Origin = ir.OriginAccess
 	}
 	td.Indexes = append(td.Indexes,
-		ir.IndexDef{Keys: []string{ir.AccessGrantHolderField}, Name: "holder", Origin: ir.OriginAccess},
-		ir.IndexDef{Keys: []string{ir.AccessGrantTargetTypeField, ir.AccessGrantTargetIDField}, Name: "target", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.AccessGrantHolderField), Name: "holder", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.AccessGrantTargetTypeField, ir.AccessGrantTargetIDField), Name: "target", Origin: ir.OriginAccess},
 	)
 }
 
@@ -306,8 +306,8 @@ func fillLog(td *ir.TypeDef) {
 		fd.Origin = ir.OriginAccess
 	}
 	td.Indexes = append(td.Indexes,
-		ir.IndexDef{Keys: []string{ir.AccessLogAtField}, Name: "at", Origin: ir.OriginAccess},
-		ir.IndexDef{Keys: []string{ir.AccessLogPrincipalField, ir.AccessLogAtField}, Name: "principal", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.AccessLogAtField), Name: "at", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.AccessLogPrincipalField, ir.AccessLogAtField), Name: "principal", Origin: ir.OriginAccess},
 	)
 }
 
@@ -336,7 +336,7 @@ func fillShareLinks(td *ir.TypeDef) {
 		fd.Origin = ir.OriginAccess
 	}
 	td.Indexes = append(td.Indexes,
-		ir.IndexDef{Keys: []string{ir.ShareLinkTargetTypeField, ir.ShareLinkTargetIDField}, Name: "target", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.ShareLinkTargetTypeField, ir.ShareLinkTargetIDField), Name: "target", Origin: ir.OriginAccess},
 	)
 }
 
@@ -363,11 +363,11 @@ func fillInvitations(td *ir.TypeDef) {
 	column := codegen.ToSnakeCase
 	td.Indexes = append(td.Indexes,
 		ir.IndexDef{
-			Keys: []string{ir.InvitationTargetTypeField, ir.InvitationTargetIDField, ir.InvitationEmailField}, Name: "open", Unique: true,
+			Keys: ir.IndexKeys(ir.InvitationTargetTypeField, ir.InvitationTargetIDField, ir.InvitationEmailField), Name: "open", Unique: true,
 			Where: column(ir.InvitationAcceptedAtField) + " IS NULL AND " + column(ir.InvitationRevokedAtField) + " IS NULL", Origin: ir.OriginAccess,
 		},
-		ir.IndexDef{Keys: []string{ir.InvitationTargetTypeField, ir.InvitationTargetIDField}, Name: "target", Origin: ir.OriginAccess},
-		ir.IndexDef{Keys: []string{ir.InvitationEmailField}, Name: "email", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.InvitationTargetTypeField, ir.InvitationTargetIDField), Name: "target", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.InvitationEmailField), Name: "email", Origin: ir.OriginAccess},
 	)
 }
 
@@ -401,8 +401,8 @@ func fillTeamMembers(td, team *ir.TypeDef) {
 		fd.Origin = ir.OriginAccess
 	}
 	td.Indexes = append(td.Indexes,
-		ir.IndexDef{Keys: []string{ir.TeamMemberTeamField, ir.TeamMemberMemberField}, Name: "membership", Unique: true, Origin: ir.OriginAccess},
-		ir.IndexDef{Keys: []string{ir.TeamMemberMemberField}, Name: "member", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.TeamMemberTeamField, ir.TeamMemberMemberField), Name: "membership", Unique: true, Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: ir.IndexKeys(ir.TeamMemberMemberField), Name: "member", Origin: ir.OriginAccess},
 	)
 }
 
