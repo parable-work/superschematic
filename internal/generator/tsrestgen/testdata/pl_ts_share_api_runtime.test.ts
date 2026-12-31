@@ -468,8 +468,12 @@ describe(`the share operations on ${dialect}`, () => {
   test('what a page in the trash was given is listed and taken back, and nothing new is given to it', async () => {
     const page = await newPage('Trashed', { audience: 'named', audienceNamed: [READER], audienceEdit: [EDITOR] });
     const [links, invitations] = [`page/${page.id}/links`, `page/${page.id}/invitations`];
+    // The list is newest first, and SQLite's times are in milliseconds: two
+    // links made in one would come in the order of their random ids.
     const kept = await linkTo(`page/${page.id}`, 'read');
+    await Bun.sleep(2);
     const read = await linkTo(`page/${page.id}`, 'read');
+    await Bun.sleep(2);
     const edit = await linkTo(`page/${page.id}`, 'edit');
     const invited = await ok('POST', invitations, owner, { email: 'trash@example.test', level: 'read' });
     await ok('DELETE', `pages/${page.id}`, owner);
