@@ -370,3 +370,39 @@ func TestEventRaiseRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestEventNamesNoSecret: an event's payload and title go into each
+// recipient's notice, so neither names a Secret<T> or an Encrypted<T>
+// field. A table may hold a secret its events leave out.
+func TestEventNamesNoSecret(t *testing.T) {
+	reg := registry.New(naming.Default())
+	check := func(event ir.EventDef) []string {
+		db := notificationRoutesSchema(nil)
+		ticket := db.Types["Ticket"]
+		ticket.Fields = append(ticket.Fields,
+			&ir.FieldDef{Name: "pin", TypeRef: ir.TypeRef{Name: "string"}, Secret: true},
+			&ir.FieldDef{Name: "sealed", TypeRef: ir.TypeRef{Name: "string"}, Secret: true, EncryptedAtRest: true},
+		)
+		event.Kind = "ticket.assigned"
+		ticket.Events = []*ir.EventDef{&event}
+		r := &Result{}
+		checkNotifications(db, Input{Registry: reg}, r)
+		return messages(r.Errors)
+	}
+	for name, tc := range map[string]struct {
+		event ir.EventDef
+		want  string
+	}{
+		"a payload":        {ir.EventDef{Payload: []string{"title", "pin"}}, "payload names pin, which is Secret<T>"},
+		"a sealed payload": {ir.EventDef{Payload: []string{"sealed"}}, "payload names sealed, which is Encrypted<T>"},
+		"a title":          {ir.EventDef{Title: "pin"}, "title pin is Secret<T>"},
+		"a sealed title":   {ir.EventDef{Title: "sealed"}, "title sealed is Encrypted<T>"},
+	} {
+		if got := check(tc.event); len(got) != 1 || !strings.Contains(got[0], "@event ticket.assigned on Ticket: "+tc.want) {
+			t.Errorf("%s: %q, want one problem holding %q", name, got, tc.want)
+		}
+	}
+	if got := check(ir.EventDef{Payload: []string{"title", "dueAt"}, Title: "title"}); len(got) != 0 {
+		t.Errorf("an event that leaves the table's secrets out: %q", got)
+	}
+}

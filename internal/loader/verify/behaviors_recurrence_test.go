@@ -110,3 +110,37 @@ func TestCalendarSourceProblems(t *testing.T) {
 		t.Errorf("occurrences with no Recurrence: %+v", r.Errors)
 	}
 }
+
+// An entry shows its title and its dates, so a @calendarSource names no
+// Secret<T> field in any of them. A title may be Encrypted<T>, which the
+// read opens (#616); a date may not.
+func TestCalendarSourceNamesNoSecret(t *testing.T) {
+	check := func(source ir.CalendarSourceDef) []string {
+		schema, duty := recurrenceSchema(`{"anchors": ["calendar"]}`, source)
+		for name, typ := range map[string]string{"pin": "string", "pinOn": "Temporal.Date", "sealed": "string", "sealedOn": "Temporal.Date"} {
+			duty.Fields = append(duty.Fields, &ir.FieldDef{Name: name, TypeRef: ir.TypeRef{Name: typ}, Secret: true, EncryptedAtRest: strings.HasPrefix(name, "sealed")})
+		}
+		r := &Result{}
+		checkCalendarSources(schema, r)
+		return messages(r.Errors)
+	}
+	for _, tc := range []struct {
+		source ir.CalendarSourceDef
+		want   string
+	}{
+		{ir.CalendarSourceDef{Field: "startsOn", Title: "pin", Kind: "x"}, `title "pin" is Secret<T>`},
+		{ir.CalendarSourceDef{Occurrences: true, Title: "pin", Kind: "x"}, `title "pin" is Secret<T>`},
+		{ir.CalendarSourceDef{Field: "pinOn", Title: "title", Kind: "x"}, `field "pinOn" is Secret<T>`},
+		{ir.CalendarSourceDef{Field: "startsOn", End: "pinOn", Title: "title", Kind: "x"}, `end "pinOn" is Secret<T>`},
+		{ir.CalendarSourceDef{Field: "sealedOn", Title: "title", Kind: "x"}, `field "sealedOn" is Encrypted<T>`},
+	} {
+		if got := check(tc.source); len(got) != 1 || !strings.Contains(got[0], tc.want) {
+			t.Errorf("%+v: %q, want one problem holding %q", tc.source, got, tc.want)
+		}
+	}
+	for _, title := range []string{"title", "sealed"} {
+		if got := check(ir.CalendarSourceDef{Field: "startsOn", Title: title, Kind: "x"}); len(got) != 0 {
+			t.Errorf("a source titled by %s: %q", title, got)
+		}
+	}
+}

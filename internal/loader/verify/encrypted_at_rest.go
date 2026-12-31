@@ -112,3 +112,12 @@ func checkEncryptedTableKey(schema *ir.Schema, td *ir.TypeDef, owner string, r *
 		return
 	}
 }
+
+// secretType is the type a secret field is declared with, as a refusal
+// names it.
+func secretType(fd *ir.FieldDef) string {
+	if fd.EncryptedAtRest {
+		return "Encrypted<T>"
+	}
+	return "Secret<T>"
+}

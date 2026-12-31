@@ -5445,7 +5445,10 @@ the read-only `listOccurrences({ from?, to?, states? })`.
 `@calendarSource` puts a table on the calendar: each row dated by a date
 or date-time `field` (to an `end`), or each occurrence of its Recurrence
 (`occurrences: true`), titled by a field, with a `kind` and a `color` key,
-and a `permission` a caller needs to see any of its entries.
+and a `permission` a caller needs to see any of its entries. An entry shows
+its title and its dates, so the build refuses a `Secret<T>` field as any of
+them, and an `Encrypted<T>` one as a date. A title may be `Encrypted<T>`:
+the read opens it for each caller who may see the row.
 `readCalendar(orm, principal, { from, to, sources?, scope? })` from
 `@superschematic/http-runtime/postgres` merges every source in a window.
 It reads each table through its repository as the caller, so a row's
