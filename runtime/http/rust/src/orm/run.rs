@@ -2381,51 +2381,7 @@ impl<C: Client> Runner<'_, C> {
         }
         let mut result = MergeResult::default();
         for step in &merge.steps {
-            if let Some(read) = &step.self_reference {
-                let statement = self.plan.merge_statement(
-                    &super::MergeStatement {
-                        sql: read.clone(),
-                        actor: None,
-                    },
-                    from,
-                    into,
-                )?;
-                if self.client.scalar(self.table, &statement).await?.is_some() {
-                    return Err(Error::Merge {
-                        code: "self_reference",
-                        message: format!(
-                            "{} {into} sits under {from} through {}, and would sit under itself: point it elsewhere first",
-                            self.table.name, step.field
-                        ),
-                    });
-                }
-            }
-            for before in &step.before {
-                self.execute(&self.plan.merge_statement(before, from, into)?)
-                    .await?;
-            }
-            if let Some(documents) = &step.documents {
-                let n = self.repoint_documents(documents, from, into).await?;
-                if n > 0 {
-                    *result.repointed.entry(step.source.clone()).or_default() += n;
-                }
-            }
-            for collision in &step.collisions {
-                let n = self
-                    .execute(&self.plan.merge_statement(collision, from, into)?)
-                    .await?;
-                if n > 0 {
-                    *result.deleted.entry(step.source.clone()).or_default() += n;
-                }
-            }
-            if !step.repoint.sql.is_empty() {
-                let n = self
-                    .execute(&self.plan.merge_statement(&step.repoint, from, into)?)
-                    .await?;
-                if n > 0 {
-                    *result.repointed.entry(step.source.clone()).or_default() += n;
-                }
-            }
+            self.merge_step(step, from, into, &mut result).await?;
         }
         if merge.history_actor {
             self.execute(&super::plan::Statement {
@@ -2439,6 +2395,63 @@ impl<C: Client> Runner<'_, C> {
         }
         self.delete_one(from, &WriteOptions::default()).await?;
         Ok(result)
+    }
+
+    // merge_step runs one relation's statements, and counts in result the
+    // rows they write.
+    async fn merge_step(
+        &self,
+        step: &super::MergeStep,
+        from: &Value,
+        into: &Value,
+        result: &mut MergeResult,
+    ) -> Result<(), Error> {
+        if let Some(read) = &step.self_reference {
+            let statement = self.plan.merge_statement(
+                &super::MergeStatement {
+                    sql: read.clone(),
+                    actor: None,
+                },
+                from,
+                into,
+            )?;
+            if self.client.scalar(self.table, &statement).await?.is_some() {
+                return Err(Error::Merge {
+                    code: "self_reference",
+                    message: format!(
+                        "{} {into} sits under {from} through {}, and would sit under itself: point it elsewhere first",
+                        self.table.name, step.field
+                    ),
+                });
+            }
+        }
+        for before in &step.before {
+            self.execute(&self.plan.merge_statement(before, from, into)?)
+                .await?;
+        }
+        if let Some(documents) = &step.documents {
+            let n = self.repoint_documents(documents, from, into).await?;
+            if n > 0 {
+                *result.repointed.entry(step.source.clone()).or_default() += n;
+            }
+        }
+        for collision in &step.collisions {
+            let n = self
+                .execute(&self.plan.merge_statement(collision, from, into)?)
+                .await?;
+            if n > 0 {
+                *result.deleted.entry(step.source.clone()).or_default() += n;
+            }
+        }
+        if !step.repoint.sql.is_empty() {
+            let n = self
+                .execute(&self.plan.merge_statement(&step.repoint, from, into)?)
+                .await?;
+            if n > 0 {
+                *result.repointed.entry(step.source.clone()).or_default() += n;
+            }
+        }
+        Ok(())
     }
 
     /// Runs a merge's operation on each row whose documents name the row
