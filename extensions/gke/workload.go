@@ -536,12 +536,20 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
+	// When workloadIdentity is explicitly false, omit the GSA and IAM binding so
+	// isolated or non-GCP workloads run with a plain Kubernetes ServiceAccount.
 	var gsaEmailVal any
 	ksaName := ksaNameOf(env, d)
+	workloadIdentityEnabled := true
+	if wi, ok := d.Settings["workloadIdentity"].(bool); ok {
+		workloadIdentityEnabled = wi
+	}
 	existingGsaEmail, _ := d.Settings["existingGsaEmail"].(string)
 	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
 	existingSA, _ := d.Settings["existingServiceAccount"].(bool)
-	if existingGsaEmail != "" {
+	if !workloadIdentityEnabled {
+		// No GCP Service Account or Workload Identity binding requested.
+	} else if existingGsaEmail != "" {
 		gsaEmailVal = existingGsaEmail
 		if !existingWI {
 			add(&ir.Resource{
@@ -588,15 +596,18 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	ksaRef := ksaName
 	if !existingSA {
 		ksaMeta := metadataOf(env, v, d, ksaName)
-		ksaAnn := map[string]any{
-			"iam.gke.io/gcp-service-account": gsaEmailVal,
+		ksaAnn := map[string]any{}
+		if gsaEmailVal != nil {
+			ksaAnn["iam.gke.io/gcp-service-account"] = gsaEmailVal
 		}
 		if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
 			for _, k := range slices.Sorted(maps.Keys(extra)) {
 				ksaAnn[k] = extra[k]
 			}
 		}
-		ksaMeta["annotations"] = ksaAnn
+		if len(ksaAnn) > 0 {
+			ksaMeta["annotations"] = ksaAnn
+		}
 		add(&ir.Resource{
 			ID:         ksaNodeID,
 			Type:       kubernetes.TypeServiceAccount,
@@ -765,6 +776,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 3. Env bindings + Cloud SQL Auth Proxy instance detection.
+	explicitEnvs := explicitEnvNamesOf(d)
 	envs := slices.Clone(baseEnv)
 	var cloudSQLInstances []any
 	verifiesCallers := false
@@ -787,6 +799,16 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			}})
 		case ir.BindingDerived:
 			verifiesCallers = verifiesCallers || b.CallersOf != ""
+			inst := extractCloudSQLInstance(b.Value)
+			if inst != nil {
+				cloudSQLInstances = append(cloudSQLInstances, inst)
+				// When the workload explicitly supplies <PREFIX>_URL (for example via
+				// existingSecrets or extraEnv), omit derived <PREFIX>_CLOUD_SQL_*
+				// variables because database config loaders reject having both set.
+				if explicitEnvs[b.Field+"_URL"] {
+					continue
+				}
+			}
 			vars, err := ir.DerivedVariables(b.Field, b.Value)
 			if err != nil {
 				return registry.Lowered{}, gkePod{}, fmt.Errorf("binding %s: %w", b.Field, err)
@@ -810,9 +832,6 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 					continue
 				}
 				envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
-			}
-			if inst := extractCloudSQLInstance(b.Value); inst != nil {
-				cloudSQLInstances = append(cloudSQLInstances, inst)
 			}
 		}
 	}
@@ -1101,6 +1120,23 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			secSrc := map[string]any{"secretName": secName}
 			if opt, ok := m["optional"].(bool); ok {
 				secSrc["optional"] = opt
+			}
+			if rawItems, ok := m["items"].([]any); ok && len(rawItems) > 0 {
+				var items []any
+				for _, ri := range rawItems {
+					im, ok := ri.(map[string]any)
+					if !ok {
+						continue
+					}
+					k, _ := im["key"].(string)
+					p, _ := im["path"].(string)
+					if k != "" && p != "" {
+						items = append(items, map[string]any{"key": k, "path": p})
+					}
+				}
+				if len(items) > 0 {
+					secSrc["items"] = items
+				}
 			}
 			addVolume(vName, map[string]any{
 				"name":   vName,
@@ -1561,10 +1597,8 @@ func lowerIngressRule(env registry.StackEnvironment, rm map[string]any) map[stri
 			}
 			peer["ipBlock"] = ipBlock
 		}
-		if ns, ok := pm["namespace"].(string); ok && ns != "" {
-			peer["namespaceSelector"] = map[string]any{
-				"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
-			}
+		if nsSel := lowerNamespaceSelector(pm); nsSel != nil {
+			peer["namespaceSelector"] = nsSel
 		}
 		podSel := map[string]any{}
 		if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
@@ -1634,10 +1668,8 @@ func lowerEgressRule(env registry.StackEnvironment, rm map[string]any) map[strin
 				}
 				peer["ipBlock"] = ipBlock
 			}
-			if ns, ok := pm["namespace"].(string); ok && ns != "" {
-				peer["namespaceSelector"] = map[string]any{
-					"matchLabels": map[string]any{"kubernetes.io/metadata.name": ns},
-				}
+			if nsSel := lowerNamespaceSelector(pm); nsSel != nil {
+				peer["namespaceSelector"] = nsSel
 			}
 			podSel := map[string]any{}
 			if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
@@ -1714,6 +1746,35 @@ func lowerEgressRules(env registry.StackEnvironment, d ir.ResolvedDeployable) ([
 	return egress, true
 }
 
+// explicitEnvNamesOf returns the set of environment variable names explicitly
+// configured on a workload via literal/parameter bindings, extraEnv,
+// existingSecrets, or existingConfigMaps.
+func explicitEnvNamesOf(d ir.ResolvedDeployable) map[string]bool {
+	out := map[string]bool{}
+	for _, b := range d.Bindings {
+		if b.Source == ir.BindingLiteral || b.Source == ir.BindingParameter {
+			out[b.Field] = true
+		}
+	}
+	if rawExtra, ok := d.Settings["extraEnv"].(map[string]any); ok {
+		for k := range rawExtra {
+			out[k] = true
+		}
+	}
+	for _, key := range []string{"existingSecrets", "existingConfigMaps"} {
+		if rawList, ok := d.Settings[key].([]any); ok {
+			for _, item := range rawList {
+				if m, ok := item.(map[string]any); ok {
+					if envName, _ := m["env"].(string); envName != "" {
+						out[envName] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 func extractCloudSQLInstance(v any) any {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -1777,7 +1838,11 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			}
 			containerPorts = append(containerPorts, map[string]any{"name": pName, "containerPort": cPort, "protocol": "TCP"})
 			if sPort > 0 {
-				extraSvcPorts = append(extraSvcPorts, map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"})
+				sp := map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"}
+				if ap, ok := m["appProtocol"].(string); ok && ap != "" {
+					sp["appProtocol"] = ap
+				}
+				extraSvcPorts = append(extraSvcPorts, sp)
 			}
 		}
 	}
@@ -1898,9 +1963,12 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		})
 	}
 
-	// Service: ClusterIP when internal or behind GKE Gateway API; LoadBalancer only if exposed without Gateway.
+	// Service: ClusterIP when internal or behind GKE Gateway API; LoadBalancer only if exposed without Gateway
+	// (unless serviceType explicitly overrides it, e.g. ClusterIP in an environment without a Gateway).
 	svcType := "ClusterIP"
-	if d.Exposed && v.gateway == nil {
+	if explicitSvcType, ok := d.Settings["serviceType"].(string); ok && explicitSvcType != "" {
+		svcType = explicitSvcType
+	} else if d.Exposed && v.gateway == nil {
 		svcType = "LoadBalancer"
 	}
 	primarySvcPort, explicitSvcPort := servicePortOf(d)
@@ -1909,10 +1977,19 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		exposePrimary = ep
 	}
 	var svcPorts []any
+	primaryAppProtocol := settingString(d.Settings, "portAppProtocol", "")
 	if exposePrimary || (len(extraSvcPorts) == 0 && len(p.extraSvcPorts) == 0) {
-		svcPorts = append(svcPorts, map[string]any{"name": primaryPortName, "port": primarySvcPort, "targetPort": primaryPortName, "protocol": "TCP"})
+		p1 := map[string]any{"name": primaryPortName, "port": primarySvcPort, "targetPort": primaryPortName, "protocol": "TCP"}
+		if primaryAppProtocol != "" {
+			p1["appProtocol"] = primaryAppProtocol
+		}
+		svcPorts = append(svcPorts, p1)
 		if !explicitSvcPort && port != servicePort && port != defaultContainerPort {
-			svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("%s-%d", primaryPortName, port), "port": port, "targetPort": primaryPortName, "protocol": "TCP"})
+			p2 := map[string]any{"name": fmt.Sprintf("%s-%d", primaryPortName, port), "port": port, "targetPort": primaryPortName, "protocol": "TCP"}
+			if primaryAppProtocol != "" {
+				p2["appProtocol"] = primaryAppProtocol
+			}
+			svcPorts = append(svcPorts, p2)
 		}
 	}
 	svcPorts = append(svcPorts, extraSvcPorts...)
