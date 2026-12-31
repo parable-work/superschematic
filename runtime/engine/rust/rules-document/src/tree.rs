@@ -1062,6 +1062,11 @@ impl Writer<'_> {
             }
             self.attrs(id, want, &data)?;
         }
+        if shown_as == "table" && want.kind != "table" {
+            // What its rows and columns say themselves showed after it, and
+            // would show in it now.
+            self.empty_parts(id)?;
+        }
         match (&want.body, self.spec.holds(&want.kind)) {
             (Body::Blocks(_), Some(Holds::Table)) => self.table(id, shown, want),
             (Body::Text(runs), Some(holds)) => self.text(id, holds, runs),
