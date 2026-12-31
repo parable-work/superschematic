@@ -2,7 +2,7 @@
   "dialect": "postgres",
   "expanded": "aba2a970c029998a962fc7f034e5f789592a48758d8acba5e5155562260000a7",
   "from": "aba2a970c029998a962fc7f034e5f789592a48758d8acba5e5155562260000a7",
-  "hash": "48729942a29e3ee1b287466d033a1608d7200e5ad5054d94b67bf35f0ec25a16",
+  "hash": "6b34ff052d5e0c381687d9e116b1281d7f9a6c04780aa4db5e06332b06b15a16",
   "service": "shop-db",
   "steps": [
     {
@@ -10,6 +10,7 @@
       "op": "addCheck",
       "phase": "contract",
       "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (cardinality(tags) \u003e= 1 AND cardinality(tags) \u003c= 5) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_tags of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_tags'; END IF; END $$",
         "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_tags CHECK (cardinality(tags) \u003e= 1 AND cardinality(tags) \u003c= 5) NOT VALID"
       ],
       "subject": "table/order/constraint/ck_order_tags",
@@ -27,11 +28,16 @@
       "index": 2,
       "op": "validateCheck",
       "phase": "contract",
+      "recovery": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_tags",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (cardinality(tags) \u003e= 1 AND cardinality(tags) \u003c= 5) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_tags of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_tags'; END IF; END $$",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_tags CHECK (cardinality(tags) \u003e= 1 AND cardinality(tags) \u003c= 5) NOT VALID"
+      ],
       "statements": [
-        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_tags"
+        "DO $$ BEGIN BEGIN ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_tags; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_tags; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_tags of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_tags'; END $$"
       ],
       "subject": "table/order/constraint/ck_order_tags",
-      "transactional": true
+      "transactional": false
     }
   ],
   "to": "7afd323c6163838fa74c55e795a3ddf4f319ab3fcad2bfd2779880d9d9a1a931",

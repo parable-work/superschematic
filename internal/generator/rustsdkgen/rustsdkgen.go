@@ -101,6 +101,10 @@ type SDKOutput struct {
 	// src/runtime.rs carries the encryption types and helper, and src/lib.rs
 	// exports them.
 	HasEncryptedEndpoints bool
+	// HasOperationTimeouts reports whether an operation may take longer than
+	// the client's 30 seconds (EndpointInfo.ClientTimeout), which gates the
+	// client's with_operation_timeout.
+	HasOperationTimeouts bool
 	// HasIdempotentEndpoints reports whether an operation carries @idempotent
 	// (D140); Cargo.toml then depends on rand and src/runtime.rs carries
 	// idempotency_key.
@@ -206,6 +210,7 @@ type EndpointInfo struct {
 	PathQueryBindings      []PathQueryBinding
 	InputType              string
 	InputSchemaName        string
+	InputChecks            []string // sentences of the input type's @check declarations
 	OutputType             string
 	OutputRustType         string
 	HasInput               bool
@@ -229,6 +234,10 @@ type EndpointInfo struct {
 	// every send of the call. The loader refuses @idempotent on an
 	// @httpBinaryStream result, so an operation is never both.
 	Idempotent bool
+	// ClientTimeout is how many seconds the client waits for an attempt when
+	// neither the call's options nor ClientConfig say it
+	// (apigen.EndpointInfo.ClientTimeout), 0 for its default.
+	ClientTimeout int
 
 	// BinaryStreamContentType is the media type an @httpBinaryStream
 	// operation streams its success body as (D167), "" for every other:
@@ -608,6 +617,9 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		}
 		if converted.HasEncryptedBody {
 			output.HasEncryptedEndpoints = true
+		}
+		if converted.ClientTimeout > 0 {
+			output.HasOperationTimeouts = true
 		}
 		if converted.Idempotent {
 			output.HasIdempotentEndpoints = true
@@ -991,6 +1003,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		PathArgs:               pathArgs,
 		PathQueryBindings:      pathQueryBindings,
 		InputType:              qualifyType(ep.InputType),
+		InputChecks:            ep.InputChecks,
 		InputSchemaName:        ep.InputType,
 		OutputType:             ep.OutputType,
 		OutputRustType:         outputType(ep.OutputType, ep.OutputArrayDepth(), ep.OutputIsMap, ep.OutputNullable),
@@ -1013,6 +1026,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		FileUploadFields:       fileUploadFields,
 		FilesStructName:        methodPrefix + "Files",
 		Idempotent:             ep.Idempotent != nil,
+		ClientTimeout:          ep.ClientTimeout(),
 		Filter:                 ep.Filter,
 		FilterFields:           filterFields,
 		SupportsListAll:        supportsListAll,

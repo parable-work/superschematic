@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -58,6 +60,56 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 	}
 	checkGraphTableNames(schema, tables, r)
 	checkJoinTableNames(schema, bases, tables, r)
+	checkDeclaredCheckNames(schema, tables, r)
+}
+
+// checkDeclaredCheckNames keeps the constraint name of each @check to it: the
+// database says the name of the check that a row breaks and not its table, and a
+// route answers with the sentence of the @check that has the name. So no other
+// @check, and no column, has a constraint of that name too, as a check
+// role_window of a table user and a column window of a table user_role would.
+// All are cut as Postgres cuts them. tables are the declared tables by name,
+// and a queue keeps its messages in one more.
+func checkDeclaredCheckNames(schema *ir.Schema, tables map[string]string, r *Result) {
+	named := func(table, of string) string {
+		return sqlutil.ServerConstraintName(sqlutil.CheckName(table, of))
+	}
+	tables = maps.Clone(tables)
+	for name, td := range schema.Types {
+		if td.Queue != nil {
+			tables[sqlutil.QueueTableName(td)] = name
+		}
+	}
+	names := slices.Sorted(maps.Keys(tables))
+	columns, declared := map[string][]string{}, map[string]string{} // constraint name -> tables; -> the @check
+	for _, table := range names {
+		for _, fd := range schema.Types[tables[table]].Fields {
+			if fd != nil && (!sqlutil.IsTableRelation(schema, fd) || !fd.TypeRef.IsArray) {
+				name := named(table, sqlutil.ColumnNameIn(schema, fd))
+				columns[name] = append(columns[name], table)
+			}
+		}
+	}
+	for _, table := range names {
+		td := schema.Types[tables[table]]
+		for _, check := range td.Checks {
+			if check == nil {
+				continue
+			}
+			name, own := named(table, check.Name), check.Name+" on "+td.Name
+			if other, taken := declared[name]; taken {
+				// checkChecks refuses one name twice on a type.
+				if other != own {
+					r.errorf(td.Owner, "@check %s: its constraint is %s, as the one of the @check %s; give one of them another name", own, name, other)
+				}
+				continue
+			}
+			declared[name] = own
+			for _, other := range columns[name] {
+				r.errorf(td.Owner, "@check %s: its constraint is %s, the name of the check of a column of %s; give the @check another name", own, name, tables[other])
+			}
+		}
+	}
 }
 
 // graphTables are the suffixes of the tables a version graph's expansion

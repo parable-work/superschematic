@@ -79,11 +79,11 @@ func environmentTable(owner string, fold, piece bool) *ir.TypeDef {
 			{Name: ir.SearchIndexedAtField, Description: "When the copy was written.", TypeRef: ir.TypeRef{Name: dateTimeScalar}, Required: true, Default: text(codegen.DefaultNow)},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{ir.EnvironmentSearchDatabaseField, ir.SearchSourceTableField, ir.SearchSourceKeyField, ir.EnvironmentSearchObjectField}, Unique: true, Name: "source", Origin: ir.OriginSearch},
-			{Keys: []string{ir.SearchTitleField, ir.SearchBodyField, ir.SearchCommentsField, ir.SearchFilesField}, Name: "words", Method: ir.IndexMethodGIN, Expression: ir.SearchDocumentIn(config, ""), Origin: ir.OriginSearch},
-			{Keys: []string{ir.SearchAudienceField}, Name: "audience", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
-			{Keys: []string{ir.EnvironmentSearchReachField}, Name: "reach", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
-			{Keys: []string{ir.SearchScopeField}, Name: "scope", Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.EnvironmentSearchDatabaseField, ir.SearchSourceTableField, ir.SearchSourceKeyField, ir.EnvironmentSearchObjectField), Unique: true, Name: "source", Origin: ir.OriginSearch},
+			{Keys: []ir.IndexKey{{Fields: []string{ir.SearchTitleField, ir.SearchBodyField, ir.SearchCommentsField, ir.SearchFilesField}, Expression: ir.SearchDocumentIn(config, "")}}, Name: "words", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.SearchAudienceField), Name: "audience", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.EnvironmentSearchReachField), Name: "reach", Method: ir.IndexMethodGIN, Origin: ir.OriginSearch},
+			{Keys: ir.IndexKeys(ir.SearchScopeField), Name: "scope", Origin: ir.OriginSearch},
 		},
 	}
 	for _, fd := range td.Fields {

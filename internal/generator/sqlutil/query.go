@@ -1213,7 +1213,7 @@ func QueryValueProblem(schema *ir.Schema, f *ir.FieldDef) string {
 	switch {
 	case f.EncryptedAtRest:
 		return "an Encrypted<T> field; a query reads and binds a column's value, never a sealed one"
-	case f.Relation != nil || f.HasMany || f.ManyToMany || (target != nil && target.Role == ir.RoleDBTable && !target.JsonField && !f.JsonField):
+	case f.IsRelation() || f.HasMany || f.ManyToMany || (target != nil && target.Role == ir.RoleDBTable && !target.JsonField && !f.JsonField):
 		return "a relation; a query's field holds the key's scalar, such as Identity.UUID"
 	case target != nil && !target.JsonField && !f.JsonField && !ref.IsMap && !ref.IsArrayOfArrays:
 		return "an object type; mark the type @jsonField to read and bind it as JSON"

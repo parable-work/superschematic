@@ -37,6 +37,8 @@ var mergeAccessCases = []string{
 	"a user who may not write a note on the label merged away merges neither, naming the notes, and writes nothing",
 	"a user who may not write a board that holds the label merged away merges neither, naming the boards, and writes nothing",
 	"a merge outside any operation repoints the rows no caller is held to",
+	"a user who may not write a pin that was taken off the label that stays merges neither, naming the pins, and writes nothing",
+	"a pin that was taken off the label that stays asks nothing of the caller when no pin meets it",
 	"a party merges two labels only when its grants reach the notes on the one merged away",
 	"resolve answers a caller nothing of a brand it may not read",
 	"a name another brand holds is refused naming nothing of that brand",

@@ -225,3 +225,27 @@ export function tooManyRequests(retryAfterSeconds: number, detail = 'Too Many Re
 export function gatewayTimeout(detail = 'Gateway Timeout', extra: Extra = {}): HttpProblem {
   return new HttpProblem(504, detail, { code: ErrorCode.GATEWAY_TIMEOUT, ...extra });
 }
+
+/** The 400 of a body that breaks a rule over members: the rule's error stands under each. */
+export function membersRefusal(members: readonly string[], validator: string, message: string, cause: unknown): HttpProblem {
+  return badRequest('Request body does not match the declared input', {
+    cause,
+    details: { location: 'body', reason: 'validation failed' },
+    extensions: { errors: Object.fromEntries(members.map(member => [member, [{ validator, message }]])) },
+  });
+}
+
+/**
+ * The 400 of a row that breaks a @check of its table (the repositories'
+ * CheckViolationError), or undefined for any other error. The check of a
+ * body with the same values answers the same, so a form reads one shape
+ * whichever of the two refused.
+ */
+export function refusedCheck(error: unknown): HttpProblem | undefined {
+  // By its name, since a bundle may hold the class twice, and by its members,
+  // since an app may have an error of that name.
+  if (!(error instanceof Error) || error.name !== 'CheckViolationError') return undefined;
+  const { check, fields } = error as Error & { check?: unknown; fields?: unknown };
+  if (typeof check !== 'string' || !Array.isArray(fields)) return undefined;
+  return membersRefusal(fields, check, error.message, error);
+}

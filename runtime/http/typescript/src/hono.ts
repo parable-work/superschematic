@@ -32,6 +32,7 @@ import {
   notImplemented,
   payloadTooLarge,
   problemResponse,
+  refusedCheck,
   serviceUnauthorized,
   tooManyRequests,
   unauthorized,
@@ -942,7 +943,7 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, ctx.requestId);
   }
-  const refused = refusedValue(error) ?? refusedAccess(error);
+  const refused = refusedValue(error) ?? refusedCheck(error) ?? refusedAccess(error);
   if (refused) return problemResponse(refused, ctx.requestId);
   logInternalError(options.logger, failureSiteOf(ctx), error);
   return problemResponse(internal(undefined, { cause: error }), ctx.requestId);
@@ -1549,7 +1550,7 @@ export function errorHandler<E extends Env>(
     const mapped = map?.(error, requestId);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, requestId);
-    const refused = refusedValue(error);
+    const refused = refusedValue(error) ?? refusedCheck(error);
     if (refused) return problemResponse(refused, requestId);
     logInternalError(options.logger, { requestId, method: c.req.method, path: c.req.path }, error);
     return problemResponse(internal(undefined, { cause: error }), requestId);

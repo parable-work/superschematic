@@ -1,0 +1,32 @@
+{
+  "dialect": "postgres",
+  "expanded": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "74981a1a8183fd07a896616a70963b46c6f101ea9dab39c333c53f5c3c220b73",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropForeignKey",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT fk_order_line_moved_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_moved_from",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropUnique",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT order_region_id_key"
+      ],
+      "subject": "table/order/constraint/order_region_id_key",
+      "transactional": true
+    }
+  ],
+  "to": "444e8e5daa1a03c35f86cdb7847a616ace6b68874ad7ac36e00a74337459a570",
+  "toModel": null,
+  "version": 1
+}

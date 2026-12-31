@@ -113,7 +113,7 @@ func TestCatalogOfAProfiledBinaryOmitsWhatTheProfileProhibits(t *testing.T) {
 	}
 
 	decorators := pages[agentcatalog.Decorators]
-	for _, kept := range []string{"### `@table`", "### `@key`", "### `@rest`\n\n```ts\nfunction rest(method: HttpMethod, path?: string): MethodDecorator\n```", "type Validate<T, C extends ValidateConfig>", "type Relation<T, Opts extends RelationOptions = {}>"} {
+	for _, kept := range []string{"### `@table`", "### `@key`", "### `@rest`\n\n```ts\nfunction rest(method: HttpMethod, path?: string): MethodDecorator\n```", "type Validate<T, C extends ValidateConfig<T>>", "type Relation<T, Opts extends RelationOptions<T> = {}>"} {
 		assert.Contains(t, decorators, kept)
 	}
 	for _, gone := range []string{"### `@rawSql`", "### `@stack`", "type Secret<T>", "type FileUpload<", "type Timers<", "## `@superschematic/stack`", "## `@superschematic/tasks`", "## `@superschematic/memory-store`"} {
@@ -132,7 +132,7 @@ func TestCatalogOfAProfiledBinaryOmitsWhatTheProfileProhibits(t *testing.T) {
 
 	capabilities := pages[agentcatalog.Capabilities]
 	assert.Contains(t, capabilities, "# Capability map\n")
-	assert.Contains(t, capabilities, "`Validate<T, { min, max, minLength, maxLength, pattern }>`")
+	assert.Contains(t, capabilities, "`Validate<T, { min, max, minLength, maxLength, pattern, in }>`")
 	assert.Contains(t, capabilities, "with a `@key`")
 	assert.NotContains(t, capabilities, "@requireOwnership")
 

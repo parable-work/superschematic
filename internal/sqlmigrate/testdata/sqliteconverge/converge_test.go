@@ -18,10 +18,10 @@
 // Each case builds two databases: one from from.sql, seed.sql and the plan's
 // steps, run as the runner runs them, and one from to.sql. Their schemas
 // must be the same, compared by name: the objects sqlite_schema lists, each
-// table's columns (pragma table_xinfo, so a generated column with whether
-// it is VIRTUAL or STORED, and each column's collation), its
-// indexes (pragma index_list and index_xinfo) and its foreign keys (pragma
-// foreign_key_list).
+// trigger's statement, each check that has a name, each table's columns
+// (pragma table_xinfo, so a generated column with whether it is VIRTUAL or
+// STORED, and each column's collation), its indexes (pragma index_list and
+// index_xinfo) and its foreign keys (pragma foreign_key_list).
 //
 // Foreign keys stay on throughout, as D1 keeps them (D27, amended): a step
 // that asks for them off (foreignKeysOff) or runs a statement that would
@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -177,7 +178,8 @@ func setsForeignKeys(stmt string) bool {
 // BEGIN IMMEDIATE transaction, with foreign keys on throughout: a step that
 // asks for them off, or with a statement that sets them, fails, and so
 // does a step after which they are off. A foreign key the step leaves
-// violated fails its commit.
+// violated fails its commit, and a trigger that names what is not there fails
+// the step (readTriggers).
 func applyPlan(ctx context.Context, conn *sql.Conn, file string) error {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -223,9 +225,16 @@ func applyPlan(ctx context.Context, conn *sql.Conn, file string) error {
 		if on != 1 {
 			return fmt.Errorf("step %d %s leaves foreign keys off", step.Index, step.Subject)
 		}
+		if err := readTriggers(ctx, conn); err != nil {
+			return fmt.Errorf("step %d %s leaves a trigger that no write passes: %w", step.Index, step.Subject, err)
+		}
 	}
 	return nil
 }
+
+// namedCheck finds the checks that a table's statement names, each on a line of
+// its own: those of the @check declarations, which a route finds by the name.
+var namedCheck = regexp.MustCompile(`(?m)^ *(CONSTRAINT "[^"]+" CHECK .*?),?$`)
 
 // catalog reads the schema of a database as sorted lines, compared by name.
 // Column order is left out, as ADD COLUMN puts a column last; the order of
@@ -247,6 +256,11 @@ func catalog(t *testing.T, ctx context.Context, conn *sql.Conn) []string {
 		virtual[name] = true
 	}
 	for _, table := range tables {
+		for _, statement := range rows(t, ctx, conn, `SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`, table) {
+			for _, check := range namedCheck.FindAllStringSubmatch(statement, -1) {
+				out = append(out, "check "+table+" "+strings.ReplaceAll(check[1], `"`, ""))
+			}
+		}
 		for _, col := range rows(t, ctx, conn, `SELECT name, type, "notnull", dflt_value, pk, hidden FROM pragma_table_xinfo(?)`, table) {
 			name := strings.Fields(col)[0]
 			coll := "virtual"
@@ -269,8 +283,41 @@ func catalog(t *testing.T, ctx context.Context, conn *sql.Conn) []string {
 			out = append(out, fmt.Sprintf("foreign key %s %s", table, strings.Join(fk, "; ")))
 		}
 	}
+	for _, trigger := range rows(t, ctx, conn, `SELECT sql FROM sqlite_schema WHERE type = 'trigger'`) {
+		out = append(out, strings.Join(strings.Fields(strings.ReplaceAll(trigger, `"`, "")), " "))
+	}
 	sort.Strings(out)
 	return out
+}
+
+// readTriggers has SQLite read the statements of every trigger, as a write to
+// its table does: it looks at none of them when it creates one, so a trigger
+// that names a table or a column that is not there fails here.
+func readTriggers(ctx context.Context, conn *sql.Conn) error {
+	found, err := conn.QueryContext(ctx, `SELECT m.name, group_concat('"' || c.name || '" = "' || c.name || '"', ', ')
+		FROM sqlite_schema m JOIN pragma_table_xinfo(m.name) c
+		WHERE m.type = 'table' AND c.hidden = 0 AND m.name IN (SELECT tbl_name FROM sqlite_schema WHERE type = 'trigger') GROUP BY m.name`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = found.Close() }()
+	var writes []string
+	for found.Next() {
+		var table, same string
+		if err := found.Scan(&table, &same); err != nil {
+			return err
+		}
+		writes = append(writes, `INSERT INTO "`+table+`" DEFAULT VALUES`, `UPDATE "`+table+`" SET `+same, `DELETE FROM "`+table+`"`)
+	}
+	if err := found.Err(); err != nil {
+		return err
+	}
+	for _, write := range writes {
+		if _, err := conn.ExecContext(ctx, "EXPLAIN "+write); err != nil {
+			return fmt.Errorf("%w\n%s", err, write)
+		}
+	}
+	return nil
 }
 
 // collation is the collation a column compares with. SQLite reports a

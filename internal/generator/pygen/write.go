@@ -20,6 +20,10 @@ type templateData struct {
 
 	// NeedsYAML is true when types.py is generated (uses _safe_load_yaml).
 	NeedsYAML bool
+
+	// HasChecks is true when a type has a @check: the package then carries
+	// checks.py, which judges it.
+	HasChecks bool
 }
 
 // WriteTypes writes the generated Python package into outputDir: packaging
@@ -30,6 +34,7 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 		ModuleOutput:   output,
 		NeedsScalarLib: output.HasCustomNormalize || output.HasCustomValidate || output.HasCustomParse || output.HasJSONParse,
 		NeedsYAML:      hasTypes,
+		HasChecks:      codegen.HasChecks(output.Types),
 	}
 
 	moduleDir := filepath.Join(outputDir, output.PythonModuleName)
@@ -58,6 +63,7 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 		{Condition: len(output.Scalars) > 0, Template: "scalars.tmpl", Filename: "scalars.py"},
 		{Condition: len(output.Enums) > 0, Template: "enums.tmpl", Filename: "enums.py"},
 		{Condition: hasTypes, Template: "types.tmpl", Filename: "types.py"},
+		{Condition: data.HasChecks, Template: "checks.tmpl", Filename: "checks.py"},
 		{Condition: len(output.Unions) > 0, Template: "unions.tmpl", Filename: "unions.py"},
 		{Condition: len(output.Behaviors) > 0, Template: "behaviors.tmpl", Filename: "behaviors.py"},
 	}

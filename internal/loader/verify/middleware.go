@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"math"
+
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -24,6 +26,11 @@ func checkMiddleware(schema *ir.Schema, r *Result) {
 	}
 }
 
+// maxTimeoutSeconds is the longest @timeout, 24 days. A generated TypeScript
+// client waits five seconds more, by a timer that holds 2^31-1 milliseconds
+// and ends at once when it is set to more.
+const maxTimeoutSeconds = math.MaxInt32/1000 - 5
+
 func checkMiddlewareValues(owner string, mw *ir.MiddlewareConfig, r *Result) {
 	if mw == nil {
 		return
@@ -39,5 +46,8 @@ func checkMiddlewareValues(owner string, mw *ir.MiddlewareConfig, r *Result) {
 		if v.value != nil && *v.value < 1 {
 			r.errorf("", "%s: @%s %s must be at least 1, not %d", owner, v.decorator, v.key, *v.value)
 		}
+	}
+	if mw.Timeout != nil && *mw.Timeout > maxTimeoutSeconds {
+		r.errorf("", "%s: @timeout seconds must be at most %d, which is 24 days, not %d", owner, maxTimeoutSeconds, *mw.Timeout)
 	}
 }

@@ -1526,13 +1526,14 @@ func testDelayedMessagesWait(t *testing.T) {
 }
 
 // testUnreadableRowFailsAlone: for each side, Go enqueues a message and SQL
-// writes a row whose ship_to, a JSON column, holds no address: on
-// Postgres, whose JSONB column refuses text that is not JSON (D83), a JSON
-// string, which Go's and Rust's types refuse and TypeScript's claim by the
-// field's shape, an object; on SQLite, text that is not JSON. The side's
-// claim of both returns the good message alone; the bad row, claimed and
-// unread, is failed with Unreadable and why, ready again after one
-// attempt, and its batch is not stranded.
+// writes a row whose ship_to, a JSON column, holds no address, as one may
+// stand from before the column's check on the kind of its JSON: on Postgres,
+// whose JSONB column refuses text that is not JSON (D83), a JSON string, which
+// Go's and Rust's types refuse and TypeScript's claim by the field's shape, an
+// object; on SQLite, text that is not JSON. The side's claim of both returns
+// the good message alone; the bad row, claimed and unread, is failed with
+// Unreadable and why, ready again after one attempt, and its batch is not
+// stranded.
 func testUnreadableRowFailsAlone(t *testing.T) {
 	for _, name := range []string{"Go", "TypeScript", "Rust"} {
 		t.Run(name, func(t *testing.T) {
@@ -1541,9 +1542,12 @@ func testUnreadableRowFailsAlone(t *testing.T) {
 			const good, bad = "6f1c2f2e-7d1a-4b4a-9d43-3c7a1b2c3d4e", "0c7a0e14-6a43-4f0e-8f1b-5d6c7e8f9a0b"
 			s.enqueue(orderJSON(good))
 			p.exec(p.dialectSQL(
-				"INSERT INTO order_placed_queue (order_id, placed_at, priority, quantity, ship_to) VALUES ($1::uuid, '2026-10-14T12:00:00.000Z', 'low', 1, '\"no address\"')",
-				"INSERT INTO order_placed_queue (order_id, placed_at, priority, quantity, ship_to) VALUES (?1, '2026-10-14T12:00:00.000Z', 'low', 1, '{not json')",
-			), bad)
+				"ALTER TABLE order_placed_queue DROP CONSTRAINT ck_order_placed_queue_ship_to; "+
+					"INSERT INTO order_placed_queue (order_id, placed_at, priority, quantity, ship_to) VALUES ('"+bad+"', '2026-10-14T12:00:00.000Z', 'low', 1, '\"no address\"')",
+				"PRAGMA ignore_check_constraints = ON; "+
+					"INSERT INTO order_placed_queue (order_id, placed_at, priority, quantity, ship_to) VALUES ('"+bad+"', '2026-10-14T12:00:00.000Z', 'low', 1, '{not json'); "+
+					"PRAGMA ignore_check_constraints = OFF",
+			))
 			claims := s.claim(5)
 			if len(claims) != 1 || !sameMessage(claims[0].Message, order(good)) {
 				t.Fatalf("%s claimed %+v, want the good message alone", name, claims)

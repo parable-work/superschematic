@@ -96,7 +96,7 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	out.UniqueKeys = nil
 	for _, k := range t.UniqueKeys {
 		k = k.SQLite()
-		out.UniqueKeys = append(out.UniqueKeys, ORMUniqueKey{Name: k.Name, Fields: k.Fields, Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression})
+		out.UniqueKeys = append(out.UniqueKeys, ORMUniqueKey{Name: k.Name, Fields: k.Fields, Conflict: k.Conflict, Keep: k.Keep, Rows: k.Rows, Held: k.Held, Expression: k.Expression, Batch: k.Batch()})
 	}
 	out.Columns = make([]ORMColumn, len(table.Columns))
 	for i, c := range table.Columns {

@@ -2,11 +2,11 @@ package sqlmigrate
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	ir "github.com/parable-work/superschematic/ir"
 )
 
 // sqliteDialect plans for SQLite. Its ALTER TABLE renames a table or a
@@ -283,7 +283,10 @@ func sqliteReferencesSQL(fk *ForeignKey) string {
 }
 
 // sqliteCreateTableSQL creates table t under name, with its primary key and
-// foreign keys. SQLite names neither, so the statement does not either.
+// foreign keys. SQLite names neither, so the statement does not either. The
+// check of a @check declaration, which reads several columns, is the
+// table's and has its name: SQLite gives it when it refuses a row, and a
+// route answers by it.
 func sqliteCreateTableSQL(t *Table, name string) string {
 	var lines []string
 	for _, col := range t.Columns {
@@ -294,6 +297,14 @@ func sqliteCreateTableSQL(t *Table, name string) string {
 	}
 	for _, fk := range t.ForeignKeys {
 		lines = append(lines, "  FOREIGN KEY ("+qsList(fk.Columns)+") "+sqliteReferencesSQL(fk))
+	}
+	for _, c := range t.Checks {
+		if c.Row == nil {
+			continue
+		}
+		if expr := c.spec().SQLiteExpression(qs); expr != "" {
+			lines = append(lines, "  CONSTRAINT "+qs(c.Name)+" CHECK ("+expr+")")
+		}
 	}
 	return "CREATE TABLE " + qs(name) + " (\n" + strings.Join(lines, ",\n") + "\n)"
 }
@@ -316,15 +327,7 @@ func sqliteIndexSQL(table string, idx *Index) string {
 	if idx.Unique {
 		s += "UNIQUE "
 	}
-	elements := qsList(idx.Columns)
-	if idx.Expression != "" {
-		if idx.LeadTenant {
-			elements = qs(ir.TenantIDColumn) + ", (" + idx.Expression + ")"
-		} else {
-			elements = "(" + idx.Expression + ")"
-		}
-	}
-	s += "INDEX " + qs(idx.Name) + " ON " + qs(table) + " (" + elements + ")"
+	s += "INDEX " + qs(idx.Name) + " ON " + qs(table) + " (" + idx.keysSQL(qs) + ")"
 	if idx.Where != "" {
 		s += " WHERE " + idx.Where
 	}
@@ -334,6 +337,42 @@ func sqliteIndexSQL(table string, idx *Index) string {
 // sqliteUniqueSQL creates the unique index a unique constraint is.
 func sqliteUniqueSQL(table string, u *Constraint) string {
 	return "CREATE UNIQUE INDEX " + qs(u.Name) + " ON " + qs(table) + " (" + qsList(u.Columns) + ")"
+}
+
+// sqliteReferredIndex is a unique index of a copied table: its name, whether
+// the table that is copied has one of that name, and its statement on a table.
+type sqliteReferredIndex struct {
+	name   string
+	held   bool
+	create func(table string) string
+}
+
+// sqliteReferredIndexes are the unique indexes of rt over the columns that a
+// foreign key of a table of copies refers to, but for its key.
+func sqliteReferredIndexes(copies []*rebuiltTable, rt *rebuiltTable) []sqliteReferredIndex {
+	referred := func(columns []string) bool {
+		return slices.ContainsFunc(copies, func(holder *rebuiltTable) bool {
+			return slices.ContainsFunc(holder.after.ForeignKeys, func(fk *ForeignKey) bool {
+				return fk.RefTable == rt.name && slices.Equal(slices.Sorted(slices.Values(fk.RefColumns)), slices.Sorted(slices.Values(columns)))
+			})
+		})
+	}
+	held := func(name string) bool {
+		return slices.ContainsFunc(rt.before.Uniques, func(u *Constraint) bool { return u.Name == name }) ||
+			slices.ContainsFunc(rt.before.Indexes, func(idx *Index) bool { return idx.Name == name })
+	}
+	var out []sqliteReferredIndex
+	for _, u := range rt.after.Uniques {
+		if referred(u.Columns) {
+			out = append(out, sqliteReferredIndex{u.Name, held(u.Name), func(table string) string { return sqliteUniqueSQL(table, u) }})
+		}
+	}
+	for _, idx := range rt.after.Indexes {
+		if idx.Unique && idx.Where == "" && idx.overColumns() && referred(idx.Columns) {
+			out = append(out, sqliteReferredIndex{idx.Name, held(idx.Name), func(table string) string { return sqliteIndexSQL(table, idx) }})
+		}
+	}
+	return out
 }
 
 // sqliteTempPrefix starts the name a table is rebuilt under. A table the
@@ -355,7 +394,8 @@ const sqliteDeferForeignKeys = "PRAGMA defer_foreign_keys = ON"
 // one transaction with foreign keys on, as D1 keeps them (D27, amended).
 // It defers the foreign key checks to the commit; creates each table rb
 // keeps as the phase leaves it, under a temporary name, with its foreign
-// keys naming the other new tables; copies the rows, referenced tables
+// keys naming the other new tables, and the unique index that another
+// new table's foreign key refers to; copies the rows, referenced tables
 // first; drops the old tables (sqliteDrops), referencing ones first, so no
 // ON DELETE action reaches a table the step keeps; renames each new table,
 // which rewrites the foreign keys naming it; and creates the unique
@@ -388,6 +428,19 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	for _, rt := range kept {
 		statements = append(statements, sqliteCreateTableSQL(withTempRefs(rt.after, temp), temp[rt.name]))
 	}
+	// SQLite writes no row whose foreign key names columns without a unique
+	// index, so a copied table that another copy refers to by more than its key
+	// has that index before the rows, which the rename then takes along.
+	early := map[string]bool{}
+	for _, rt := range kept {
+		for _, idx := range sqliteReferredIndexes(kept, rt) {
+			early[idx.name] = true
+			if idx.held {
+				statements = append(statements, "DROP INDEX "+qs(idx.name))
+			}
+			statements = append(statements, idx.create(temp[rt.name]))
+		}
+	}
 	for _, rt := range kept {
 		statements = append(statements, sqliteCopySQL(rt.before, rt.after, temp[rt.name]))
 	}
@@ -398,10 +451,14 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	}
 	for _, rt := range kept {
 		for _, u := range rt.after.Uniques {
-			statements = append(statements, sqliteUniqueSQL(rt.name, u))
+			if !early[u.Name] {
+				statements = append(statements, sqliteUniqueSQL(rt.name, u))
+			}
 		}
 		for _, idx := range rt.after.Indexes {
-			statements = append(statements, sqliteIndexSQL(rt.name, idx))
+			if !early[idx.Name] {
+				statements = append(statements, sqliteIndexSQL(rt.name, idx))
+			}
 		}
 	}
 	// Dropping a table drops its triggers, so the step creates those the
@@ -721,10 +778,22 @@ func sqliteCannot(c *change) string {
 	case opDropForeignKey:
 		return "drop foreign key " + c.foreignKey.Name
 	case opAddCheck:
+		if c.check.Row != nil {
+			return "add the @check " + c.check.Row.Name
+		}
 		return "add a check on " + c.check.Column
 	case opReplaceCheck:
+		if c.check.Row != nil && c.check.Name != c.oldCheck.Name {
+			return "name the @check " + c.check.Row.Name + " " + c.check.Name
+		}
+		if c.check.Row != nil {
+			return "change the @check " + c.check.Row.Name
+		}
 		return "change the check on " + c.check.Column
 	case opDropCheck:
+		if c.oldCheck.Row != nil {
+			return "drop the @check " + c.oldCheck.Row.Name
+		}
 		return "drop the check on " + c.oldCheck.Column
 	case opDropUnmodeled:
 		return "drop what the table's definition holds and the model has no form of (" + strings.Join(c.unmodeled, "; ") + ")"

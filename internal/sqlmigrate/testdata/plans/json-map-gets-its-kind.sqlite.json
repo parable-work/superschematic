@@ -1,0 +1,46 @@
+{
+  "dialect": "sqlite",
+  "expanded": "b3a949b39f8ee929cca3b223abf9487026ea1f4e1ddd544f7870802c56748100",
+  "from": "b3a949b39f8ee929cca3b223abf9487026ea1f4e1ddd544f7870802c56748100",
+  "hash": "ba1f9e37a5602d0509355c31923dcc831ca383c4011e0abdd912fe48433fc038",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_extras",
+          "reason": "OrderLine.extras gets a CHECK in the database: validating ck_order_line_extras fails when a row of order_line holds anything but a JSON object.",
+          "subject": "table/order_line/constraint/ck_order_line_extras"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot add a check on extras, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"extras\" TEXT CHECK (json_type(\"extras\") = 'object'),\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"extras\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"extras\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "fb250ff7b5e681047f607977398ce9b3cdba0cd12646de8184b60bbec82cb277",
+  "toModel": null,
+  "version": 1
+}

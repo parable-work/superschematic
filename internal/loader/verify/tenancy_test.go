@@ -190,7 +190,7 @@ func TestVerifyTenancyTenantKeyAndHostField(t *testing.T) {
 			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
 			{Name: "domain", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
 		}
-		s.Types["Workspace"].Indexes = []ir.IndexDef{{Keys: []string{"domain"}, Unique: true}}
+		s.Types["Workspace"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("domain"), Unique: true}}
 		if err := runVerifyErr(s, verify.Input{}); err != "" {
 			t.Fatalf("unexpected error: %s", err)
 		}

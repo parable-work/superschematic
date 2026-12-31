@@ -211,7 +211,7 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 		}
 		if from := td.Audience.InheritFrom; from != "" {
 			fd := fieldOf(td, from)
-			if fd == nil || fd.Relation == nil {
+			if fd == nil || !fd.IsRelation() {
 				return nil, nil, fmt.Errorf("sqlgen: @audience on %s: inheritFrom %s is no relation", td.Name, from)
 			}
 			parentType := typeNamed(tableTypes, fd.Relation.Type)
@@ -309,7 +309,7 @@ func ownerField(td *ir.TypeDef) string {
 	if owner == "" {
 		return sqlutil.AuditCreatedBy
 	}
-	if fd := fieldOf(td, strings.TrimSuffix(owner, "Id")); fd != nil && fd.Relation != nil {
+	if fd := fieldOf(td, strings.TrimSuffix(owner, "Id")); fd != nil && fd.IsRelation() {
 		return fd.Name
 	}
 	return owner

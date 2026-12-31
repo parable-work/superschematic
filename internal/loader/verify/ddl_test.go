@@ -13,7 +13,7 @@ import (
 func TestIndexOptionsOnATable(t *testing.T) {
 	schema := indexSchema()
 	post := schema.Types["Post"]
-	post.Indexes = []ir.IndexDef{{Keys: []string{"displayTitle"}, Expression: "lower(display_title)"}}
+	post.Indexes = []ir.IndexDef{{Keys: []ir.IndexKey{{Fields: []string{"displayTitle"}, Expression: "lower(display_title)"}}}}
 	r := &Result{}
 	checkIndexOptions(schema, r)
 	if err := r.Err(); err != nil {

@@ -77,6 +77,9 @@ else:
 {{- end}}
 {{end}}
 from .validation_errors import ValidationErrors
+{{- if .HasChecks}}
+from .checks import refused_checks
+{{- end}}
 {{- if .HasDecimal}}
 
 
@@ -278,7 +281,10 @@ class HistoryRecord(BaseModel, Generic[_HistoryValue]):
 {{- end}}
 {{- range .Validations}}
 {{- if ne .Validator "required"}}
-{{- if eq .Validator "listMin"}}
+{{- if eq .Validator "in"}}
+            if "{{$fieldName}}" not in errors.errors and getattr(self.{{$fieldAttr}}, "value", self.{{$fieldAttr}}) not in {{enumPart .}}:
+                errors.add_field_error("{{$fieldName}}", "in", "{{pythonString .Message}}")
+{{- else if eq .Validator "listMin"}}
             if isinstance(self.{{$fieldAttr}}, list) and len(self.{{$fieldAttr}}) < {{.Value}}:
                 errors.add_field_error("{{$fieldName}}", "listMin", "{{pythonString .Message}}")
 {{- else if eq .Validator "listMax"}}
@@ -400,6 +406,15 @@ class HistoryRecord(BaseModel, Generic[_HistoryValue]):
 {{end}}
 
 {{range .Types}}
+{{- if .Checks}}
+
+# What must be true of one {{.Name}}, across its fields (@check).
+_checks_of_{{snakeCase .Name}} = [
+{{- range typeChecks .}}
+    {{.}},
+{{- end}}
+]
+{{end}}
 class {{.Name}}(BaseModel):
     """
     {{if .Doc}}{{pythonDocstring .Doc}}{{else}}{{.Name}} type{{end}}
@@ -628,6 +643,17 @@ class {{.Name}}(BaseModel):
         _add_model_errors(errors, "{{snakeCase .Name}}", self.{{.TargetName}}, by_alias)
         {{- end}}
         {{end}}
+        {{- if .Checks}}
+        # What must be true of the whole value. A field that was never set is
+        # left out.
+        checked: Dict[str, Any] = {}
+        {{- range .CheckReads}}
+        if self.{{.Field.TargetName}} is not None or "{{.Field.TargetName}}" in self.model_fields_set:
+            checked["{{snakeCase .Field.Name}}"] = {{if .RelatedKey}}getattr(self.{{.Field.TargetName}}, "{{pythonFieldName .RelatedKey}}", None){{else}}self.{{.Field.TargetName}}{{end}}
+        {{- end}}
+        for refused in refused_checks(_checks_of_{{snakeCase .Name}}, checked, errors.errors):
+            errors.add_field_error(refused.field, refused.validator, refused.message)
+        {{- end}}
         {{- $renames := wireNameRenames .Fields}}
         {{- if $renames}}
         if by_alias:

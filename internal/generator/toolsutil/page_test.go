@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // A paged endpoint's tool (D60) takes cursor and limit beside its own
@@ -53,6 +54,23 @@ func TestPagedToolParametersReturnsAndDescription(t *testing.T) {
 	}
 	if got := PagedDescription("The items.", nil); got != "The items." {
 		t.Fatalf("unpaged description = %q", got)
+	}
+}
+
+// A model reads what a tool's input is refused for before it calls it: the
+// sentence of each check of the input, each closed with a period.
+func TestCheckedDescription(t *testing.T) {
+	checks := []string{"A grant ends after it starts", "Say why it has no end."}
+	want := "Asks for access. A grant ends after it starts. Say why it has no end."
+	if got := CheckedDescription("Asks for access.", checks); got != want {
+		t.Errorf("CheckedDescription = %q, want %q", got, want)
+	}
+	if got := CheckedDescription("Asks for access.", nil); got != "Asks for access." {
+		t.Errorf("CheckedDescription without a check = %q", got)
+	}
+	page := &apigen.PageInfo{}
+	if got := ToolDescription("Asks for access.", "ask", &ir.OperationDocs{}, true, checks, page, nil); got != want+" "+PageSentence {
+		t.Errorf("ToolDescription = %q, want the checks before the page's sentence", got)
 	}
 }
 

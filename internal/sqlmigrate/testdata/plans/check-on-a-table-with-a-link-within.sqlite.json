@@ -1,0 +1,48 @@
+{
+  "dialect": "sqlite",
+  "expanded": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "hash": "5458d8855d721584006f0d1cb84bc9626e9705815304b5716e8ec98ddcafcb5b",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_sku",
+          "reason": "OrderLine.sku gets a CHECK in the database: validating ck_order_line_sku fails when a row of order_line holds a value longer than 100 characters.",
+          "subject": "table/order_line/constraint/ck_order_line_sku"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot add a check on sku, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\"",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL CHECK (length(\"sku\") \u003c= 100),\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"region\" TEXT NOT NULL,\n  \"moved_from\" TEXT,\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"region\", \"moved_from\") REFERENCES \"order\" (\"region\", \"id\") ON DELETE NO ACTION,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"region\", \"moved_from\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\"",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"moved_from\" = NULL\n    WHERE \"region\" = OLD.\"region\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "8c38f317cddb5add78231ad1bae65ca76e2b7bb8e6a91360086da45a196facc0",
+  "toModel": null,
+  "version": 1
+}

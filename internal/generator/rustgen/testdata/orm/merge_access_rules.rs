@@ -161,6 +161,41 @@ async fn on_postgres(pool: &deadpool_postgres::Pool) -> Result<(), Box<dyn std::
     let merged = as_caller(user(ALICE)).label()?.merge_into(&key(&goes), &key(&stays)).await?;
     assert_eq!(serde_json::to_value(&merged)?, json!({"repointed": {"LabelNote": 2}, "deleted": {}}));
 
+    // A merge removes a pin that was taken off the label that stays when a
+    // pin of the one merged away takes its place, so a user who may not write
+    // it merges neither. Opened for no caller, the merge removes it.
+    let pins = orm.label_pin()?;
+    let pin = |on: &Values, author: &str, place: &str| values(json!({"labelId": on["id"], "author": author, "place": place, "audience": "private"}));
+    let every = FindOptions { include_deleted: true, ..FindOptions::default() };
+    let stays = labels.untyped().create_one(&label("stuck", ALICE, "private")).await?;
+    let goes = labels.untyped().create_one(&label("jammed", ALICE, "private")).await?;
+    let hidden = pins.untyped().create_one(&pin(&stays, BOB, "shelf")).await?;
+    pins.untyped().delete_one(&hidden["id"], &WriteOptions::default()).await?;
+    let kept = pins.untyped().create_one(&pin(&goes, ALICE, "shelf")).await?;
+    let refused = as_caller(user(ALICE)).label()?.merge_into(&key(&goes), &key(&stays)).await;
+    match &refused {
+        Err(Error::Merge { code: "out_of_reach", message }) => {
+            assert!(message.contains("LabelPin"), "{message}");
+            assert!(!message.contains(hidden["id"].as_str().unwrap()), "the refusal names the pin: {message}");
+        }
+        other => panic!("a merge past a pin the caller may not write answered {other:?}"),
+    }
+    assert_eq!(pins.untyped().find_many(Some(&notes_on(&goes)), &every).await?.rows.len(), 1);
+    let merged = labels.merge_into(&key(&goes), &key(&stays)).await?;
+    assert_eq!(serde_json::to_value(&merged)?, json!({"repointed": {"LabelPin": 1}, "deleted": {"LabelPin": 1}}));
+    let left = pins.untyped().find_many(Some(&notes_on(&stays)), &every).await?.rows;
+    assert_eq!(left.iter().map(|row| &row["id"]).collect::<Vec<_>>(), [&kept["id"]]);
+
+    // One that no pin meets asks nothing of the caller.
+    let stays = labels.untyped().create_one(&label("loud", ALICE, "private")).await?;
+    let goes = labels.untyped().create_one(&label("noisy", ALICE, "private")).await?;
+    let hidden = pins.untyped().create_one(&pin(&stays, BOB, "wall")).await?;
+    pins.untyped().delete_one(&hidden["id"], &WriteOptions::default()).await?;
+    pins.untyped().create_one(&pin(&goes, ALICE, "shelf")).await?;
+    let merged = as_caller(user(ALICE)).label()?.merge_into(&key(&goes), &key(&stays)).await?;
+    assert_eq!(serde_json::to_value(&merged)?, json!({"repointed": {"LabelPin": 1}, "deleted": {}}));
+    assert_eq!(pins.untyped().find_many(Some(&notes_on(&stays)), &every).await?.rows.len(), 2);
+
     // A party merges two labels only when its grants reach the notes on
     // the one merged away.
     let stays = labels.untyped().create_one(&label("tidy", ALICE, "everyone")).await?;

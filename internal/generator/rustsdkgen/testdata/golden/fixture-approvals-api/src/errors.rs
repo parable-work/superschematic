@@ -1,5 +1,6 @@
 use reqwest::header::HeaderMap;
 use serde_json::Value;
+use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -10,6 +11,11 @@ pub enum SDKError {
     Request(String),
     #[error("network request failed: {0}")]
     Network(#[from] reqwest::Error),
+    /// The headers of a stream, or the whole answer of a configured
+    /// `Transport`, did not come within the call's timeout. Any other call
+    /// fails with `Network` then: `is_timeout` holds for both.
+    #[error("no answer within {0:?}")]
+    Timeout(Duration),
     #[error("json serialization failed: {0}")]
     Json(#[from] serde_json::Error),
     #[error("api request failed (status {status_code}): {message}")]
@@ -166,12 +172,21 @@ impl SDKError {
         matches!(self, Self::Api { status_code, .. } if *status_code == 401 || *status_code == 403)
     }
 
+    /// The answer did not come within the call's timeout.
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            Self::Network(err) => err.is_timeout(),
+            Self::Timeout(_) => true,
+            _ => false,
+        }
+    }
+
     /// The failure does not prove the request can never succeed: network
     /// errors and timeouts, plus 408 / 429 / 5xx responses. Callers should
     /// treat these as retryable rather than tearing down sessions.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Network(_) => true,
+            Self::Network(_) | Self::Timeout(_) => true,
             Self::Api { status_code, .. } => {
                 *status_code == 408 || *status_code == 429 || *status_code >= 500
             }

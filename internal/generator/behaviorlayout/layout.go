@@ -445,6 +445,11 @@ type Column struct {
 	// a uuid[] (D156), which an adapter converts element by element.
 	// Absent for one value, and for a map.
 	List bool `json:"list,omitempty"`
+
+	// UUIDVersion is 7 for a key of which a create that names none makes a
+	// version 7 UUID (AutoGenerate<T, { version: 7 }>); absent for any
+	// other column, and for a key that is version 4.
+	UUIDVersion int `json:"uuidVersion,omitempty"`
 }
 
 // Use is one use of a behavior on a table: implemented by the table, or
@@ -1221,7 +1226,7 @@ func readTableOf(schema *ir.Schema, name string, tables []sqlutil.TableModel) (*
 	}
 	for _, c := range model.Columns {
 		if c.Key {
-			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c)}
+			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c), UUIDVersion: c.UUIDVersion}
 			t.Key.Convert = ConvertOf(t.Key.Type)
 		}
 	}
@@ -1280,7 +1285,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 	}
 	for _, c := range model.Columns {
 		if c.Key {
-			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c)}
+			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c), UUIDVersion: c.UUIDVersion}
 			t.Key.Convert = ConvertOf(t.Key.Type)
 		}
 	}
@@ -2102,6 +2107,9 @@ func applyValueRules(node map[string]any, rules ir.ValueRules) {
 	}
 	if rules.ValidateMax != nil {
 		node["maximum"] = *rules.ValidateMax
+	}
+	if rules.HasIn() {
+		node["enum"] = rules.ValidateIn
 	}
 }
 

@@ -44,8 +44,8 @@ pub use plan::{
 pub use runtime_helpers::RowSink;
 pub use scanner::ScanError;
 pub use schema::{
-    ArrowProjectionDocument, ArrowProjectionField, EnumDef, EnumValueDef, FieldDef, ScalarDef,
-    SchemaDocument, TypeDef, TypeRef,
+    ArrowProjectionDocument, ArrowProjectionField, CheckDef, EnumDef, EnumValueDef, FieldDef,
+    ScalarDef, SchemaDocument, TypeDef, TypeRef,
 };
 pub use superschematic_schema_runtime::{UnknownFields, ValidationError, ValidationErrors};
 

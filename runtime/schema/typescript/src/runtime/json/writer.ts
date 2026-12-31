@@ -258,6 +258,9 @@ function serializeField(field: FieldDef, scalarNames: Set<string>): JsonObject {
   if (field.validateDimensions !== null && field.validateDimensions !== undefined) {
     output['x-validateDimensions'] = field.validateDimensions;
   }
+  if (field.validateIn) {
+    output['x-validateIn'] = [...field.validateIn];
+  }
   if (field.richText) {
     output['x-rich-text'] = field.richText as unknown as JsonObject;
   }
@@ -376,7 +379,7 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (typeDef.indexes.length > 0) {
       typeOut['x-indexes'] = typeDef.indexes.map(index => ({
-        keys: [...index.keys],
+        keys: [...index.keys] as unknown as JsonValue,
         unique: index.unique,
       }));
     }
@@ -385,6 +388,9 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (typeDef.allowUnknownFields) {
       typeOut['x-allowUnknownFields'] = true;
+    }
+    if (typeDef.checks?.length) {
+      typeOut['x-checks'] = typeDef.checks as unknown as JsonValue;
     }
     output[typeName] = typeOut;
   }
@@ -412,7 +418,7 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (inputDef.indexes.length > 0) {
       inputOut['x-indexes'] = inputDef.indexes.map(index => ({
-        keys: [...index.keys],
+        keys: [...index.keys] as unknown as JsonValue,
         unique: index.unique,
       }));
     }
@@ -421,6 +427,9 @@ function serializeSchemaDefinitions(schema: Schema): JsonObject {
     }
     if (inputDef.allowUnknownFields) {
       inputOut['x-allowUnknownFields'] = true;
+    }
+    if (inputDef.checks?.length) {
+      inputOut['x-checks'] = inputDef.checks as unknown as JsonValue;
     }
     output[inputName] = inputOut;
   }

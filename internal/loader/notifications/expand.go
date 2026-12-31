@@ -167,8 +167,8 @@ func pushDeviceFields(encrypt bool) ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional(ir.PushDeviceRevokedReasonField, "string", "Why: signout, tokenInvalid, failures, evicted, reassigned or user."),
 		fielddef.WithDefault(fielddef.Required(ir.PushDeviceCreatedAtField, dateTimeScalar, "When the device was registered."), fielddef.Now()),
 	}, []ir.IndexDef{
-		{Keys: []string{ir.PushDevicePrincipalField, ir.PushDeviceRevokedAtField}, Name: "active"},
-		{Keys: []string{ir.PushDeviceTokenHashField}, Name: "token"},
+		{Keys: ir.IndexKeys(ir.PushDevicePrincipalField, ir.PushDeviceRevokedAtField), Name: "active"},
+		{Keys: ir.IndexKeys(ir.PushDeviceTokenHashField), Name: "token"},
 	}
 }
 
@@ -198,8 +198,8 @@ func identityFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional(ir.ChannelIdentityOptedOutAtField, dateTimeScalar, "When the address opted out, by a keyword its adapter read (D157): nothing is sent to it after, until it opts in again."),
 		fielddef.WithDefault(fielddef.Required(ir.ChannelIdentityLoginOwnedField, "boolean", "Whether this address tracks the user's login email; changing the login revokes it without affecting addresses added separately."), &falseVal),
 	}, []ir.IndexDef{
-		{Keys: []string{ir.ChannelIdentityKindField, ir.ChannelIdentityAddressField}, Name: "address"},
-		{Keys: []string{ir.ChannelIdentityPrincipalField}, Name: "principal"},
+		{Keys: ir.IndexKeys(ir.ChannelIdentityKindField, ir.ChannelIdentityAddressField), Name: "address"},
+		{Keys: ir.IndexKeys(ir.ChannelIdentityPrincipalField), Name: "principal"},
 	}
 }
 
@@ -231,9 +231,9 @@ func inboxFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("acknowledgedVia", "string", "The channel kind it was acknowledged on: inapp, sms, email."),
 		fielddef.Optional("digestedAt", dateTimeScalar, "When a digest carried it; null for one not batched or not yet sent."),
 	}, []ir.IndexDef{
-		{Keys: []string{"recipient", "reference"}, Unique: true, Name: "reference"},
-		{Keys: []string{"eventId", "recipient"}, Unique: true, Name: "event"},
-		{Keys: []string{"recipient", "state"}, Name: "waiting"},
+		{Keys: ir.IndexKeys("recipient", "reference"), Unique: true, Name: "reference"},
+		{Keys: ir.IndexKeys("eventId", "recipient"), Unique: true, Name: "event"},
+		{Keys: ir.IndexKeys("recipient", "state"), Name: "waiting"},
 	}
 }
 
@@ -264,9 +264,9 @@ func deliveryFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("acknowledgedAt", dateTimeScalar, ""),
 		fielddef.Optional("endedAt", dateTimeScalar, "When it reached a state it leaves no more, which its retention counts from."),
 	}, []ir.IndexDef{
-		{Keys: []string{"notice"}, Name: "notice"},
-		{Keys: []string{"providerMessageId"}, Name: "provider_message"},
-		{Keys: []string{"endedAt"}, Name: "ended"},
+		{Keys: ir.IndexKeys("notice"), Name: "notice"},
+		{Keys: ir.IndexKeys("providerMessageId"), Name: "provider_message"},
+		{Keys: ir.IndexKeys("endedAt"), Name: "ended"},
 	}
 }
 
@@ -287,7 +287,7 @@ func routeFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 		fielddef.Optional("createdBy", uuidScalar, "Who made it."),
 	}, []ir.IndexDef{
-		{Keys: []string{"eventKind"}, Name: "event_kind"},
+		{Keys: ir.IndexKeys("eventKind"), Name: "event_kind"},
 	}
 }
 
@@ -308,7 +308,7 @@ func preferenceFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("timeZone", timeZoneScalar, "The IANA time zone quiet hours and digests are read in; UTC when null."),
 		fielddef.Optional("digest", ruleScalar, "The RRULE a digest goes out on (FREQ=DAILY;BYHOUR=8;BYMINUTE=0); null sends digest notices at once."),
 	}, []ir.IndexDef{
-		{Keys: []string{"principal"}, Name: "principal"},
+		{Keys: ir.IndexKeys("principal"), Name: "principal"},
 	}
 }
 
@@ -367,7 +367,7 @@ func replyFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("undo", jsonScalar, "What undoing it needs; null for what cannot be undone."),
 		fielddef.Optional("undoneAt", dateTimeScalar, "When it was undone."),
 	}, []ir.IndexDef{
-		{Keys: []string{"principal", "receivedAt"}, Name: "principal"},
+		{Keys: ir.IndexKeys("principal", "receivedAt"), Name: "principal"},
 	}
 }
 

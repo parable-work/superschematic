@@ -1,0 +1,46 @@
+{
+  "dialect": "sqlite",
+  "expanded": "282c091793f4698cea2e130aec6f762cbb4d8d870705fa5ceae7e9e4170b2c7f",
+  "from": "282c091793f4698cea2e130aec6f762cbb4d8d870705fa5ceae7e9e4170b2c7f",
+  "hash": "774d38853af67d56087f2440c13a66d7a29fba285c32fa8d86fdff0d72a871a6",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line",
+          "reason": "Copying order_line holds the database's write lock for time that grows with the table.",
+          "subject": "table/order_line"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/fk_order_line_order_code",
+          "reason": "Validating fk_order_line_order_code fails when a row of order_line has a order_code that order(code) does not hold.",
+          "subject": "table/order_line/constraint/fk_order_line_order_code"
+        },
+        {
+          "class": "copy-table",
+          "id": "copy-table:table/order_line",
+          "reason": "SQLite's ALTER TABLE cannot add foreign key fk_order_line_order_code, so the step rebuilds order_line: it copies the rows into a new table, drops the old one and renames the new one.",
+          "subject": "table/order_line"
+        }
+      ],
+      "index": 1,
+      "op": "copyTable",
+      "phase": "contract",
+      "statements": [
+        "PRAGMA defer_foreign_keys = ON",
+        "CREATE TABLE \"_new_order_line\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"sku\" TEXT NOT NULL,\n  \"quantity\" INTEGER NOT NULL CHECK (\"quantity\" \u003e= -9007199254740991 AND \"quantity\" \u003c= 9007199254740991),\n  \"order_code\" TEXT CHECK (length(\"order_code\") \u003e= 2 AND length(\"order_code\") \u003c= 80),\n  \"order_id\" TEXT NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"order_code\") REFERENCES \"order\" (\"code\") ON DELETE RESTRICT,\n  FOREIGN KEY (\"order_id\") REFERENCES \"order\" (\"id\") ON DELETE CASCADE\n)",
+        "INSERT INTO \"_new_order_line\" (\"id\", \"sku\", \"quantity\", \"order_code\", \"order_id\")\nSELECT \"id\", \"sku\", \"quantity\", \"order_code\", \"order_id\"\nFROM \"order_line\"",
+        "DROP TABLE \"order_line\"",
+        "ALTER TABLE \"_new_order_line\" RENAME TO \"order_line\""
+      ],
+      "subject": "table/order_line",
+      "transactional": true
+    }
+  ],
+  "to": "466bd693210e2128527faa60a32c596ca5600c863c5efe34f4d6ee604d8515b5",
+  "toModel": null,
+  "version": 1
+}

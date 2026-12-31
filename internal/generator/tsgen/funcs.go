@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
+	schemaruntime "github.com/parable-work/superschematic/runtime/schema"
 )
 
 // customTemplateFuncs returns template functions specific to the TypeScript
@@ -66,8 +67,10 @@ func customTemplateFuncs() template.FuncMap {
 		"listValidations":    listValidations,
 		"digitRulesCheck":    digitRulesCheck,
 		"elementValidations": elementValidations,
+		"enumPart":           enumPart,
 		"primitiveCheck":     primitiveCheck,
 		"ruleApplies":        ruleApplies,
+		"checksSource":       func() string { return schemaruntime.ChecksTypeScript },
 		// A map value of an any-JSON scalar (Generic.JSON) may be null: the
 		// rule that null is a missing Generic.JSON value covers a field and a
 		// list element, and no validator in the other languages checks map
@@ -120,6 +123,16 @@ func typeHasNormalizableScalars(t *TypeInfo) bool {
 		}
 	}
 	return false
+}
+
+// enumPart renders the members Validate's in allows, as strings.
+func enumPart(rule codegen.ValidationRule) string {
+	members, _ := rule.Value.([]string)
+	out := make([]string, len(members))
+	for i, member := range members {
+		out[i] = tsutil.QuoteDouble(member)
+	}
+	return strings.Join(out, ", ")
 }
 
 // listValidations returns a field's list-size rules (listMin, listMax). On a
@@ -243,6 +256,31 @@ func typePrimitiveHelpers(t *TypeInfo) []string {
 	}
 	sort.Strings(helpers)
 	return helpers
+}
+
+// typeChecks returns the type's @check declarations as literals, and the
+// expression validate<Type> judges by them: the value, with the id of a
+// related row the checks compare in place of the row.
+func typeChecks(t *TypeInfo) (checks []string, value string, err error) {
+	names := codegen.CheckNames(t.CheckReads, func(field codegen.FieldInfo) string { return field.TargetName })
+	for _, check := range t.Checks {
+		literal, err := codegen.CheckJSON(check, names, true)
+		if err != nil {
+			return nil, "", err
+		}
+		checks = append(checks, literal)
+	}
+	value = "value"
+	var ids []string
+	for _, read := range t.CheckReads {
+		if read.RelatedKey != "" {
+			ids = append(ids, fmt.Sprintf("%s: value.%[1]s?.%s", read.Field.TargetName, read.RelatedKey))
+		}
+	}
+	if len(ids) > 0 {
+		value = "{ ...value, " + strings.Join(ids, ", ") + " }"
+	}
+	return checks, value, nil
 }
 
 // digitRulesCheck is the TypeScript that checks field's digit rules (D84)

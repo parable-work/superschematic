@@ -1,6 +1,7 @@
 package apigen
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,17 @@ func bodyArgsAsStruct(router naming.GoAPIConfig, endpoint EndpointInfo) bool {
 		}
 	}
 	return true
+}
+
+// routesCheckMembers gates checkMember in routes.go: a route reads a value
+// whose Validate names a part of its enum from the path, the query string or
+// a body it decodes as one struct.
+func routesCheckMembers(router naming.GoAPIConfig, output *APIOutput) bool {
+	return slices.ContainsFunc(output.HandlerEndpoints(), func(ep EndpointInfo) bool {
+		return slices.ContainsFunc(ep.PathParams, Param.HasIn) || slices.ContainsFunc(ep.ArgQueryParams(), Param.HasIn) ||
+			(!ep.ArgumentsInBody() && slices.ContainsFunc(ep.ScalarArgs, Param.HasIn)) ||
+			(bodyArgsAsStruct(router, ep) && slices.ContainsFunc(ep.BodyArgs, func(arg BodyArg) bool { return arg.HasIn() }))
+	})
 }
 
 // readInputOptions are the bodyargs.ReadOption arguments, each after a

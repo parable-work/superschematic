@@ -29,7 +29,7 @@ func TestArraysOfArraysAcceptedOnDataFields(t *testing.T) {
 			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Key: true},
 			{Name: "cells", TypeRef: nestedRef, Required: true},
 			{Name: "stored", TypeRef: nestedRef, JsonField: true},
-		}, Indexes: []ir.IndexDef{{Keys: []string{"id"}}}}
+		}, Indexes: []ir.IndexDef{{Keys: ir.IndexKeys("id")}}}
 		if msgs := nestedArrayErrors(schema); len(msgs) != 0 {
 			t.Errorf("role %s: %v", role, msgs)
 		}
@@ -50,7 +50,7 @@ func TestArraysOfArraysRejectedOnTypeFields(t *testing.T) {
 		{"unique", func(_ *ir.TypeDef, fd *ir.FieldDef) { fd.Unique = true }, "Grid.cells: an indexed field (@key, @unique or @searchField) cannot be an array of arrays"},
 		{"searchField", func(_ *ir.TypeDef, fd *ir.FieldDef) { fd.SearchField = true }, "Grid.cells: an indexed field (@key, @unique or @searchField) cannot be an array of arrays"},
 		{"index key", func(td *ir.TypeDef, _ *ir.FieldDef) {
-			td.Indexes = []ir.IndexDef{{Keys: []string{"id", "cells"}, Unique: true}}
+			td.Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("id", "cells"), Unique: true}}
 		}, `Grid: @index key "cells" is an array of arrays, which cannot be an index column`},
 	}
 	for _, tc := range cases {

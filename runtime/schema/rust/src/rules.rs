@@ -26,6 +26,8 @@ pub enum Rule {
     Scale(usize, &'static str),
     /// An Embedding.Vector's length, exactly (D84).
     Dimensions(usize, &'static str),
+    /// The members of its enum that a value may hold (`Validate`'s `in`).
+    In(&'static [&'static str], &'static str),
 }
 
 /// Checks the list-size rules (`listMin`, `listMax`) against a list, or a
@@ -43,8 +45,9 @@ pub fn check_list_rules(errors: &mut ValidationErrors, path: &str, len: usize, r
 
 /// Checks the value rules (`minLength`, `maxLength`, `pattern`, `min`,
 /// `max`) on one value at path, in the order the schema declares them, then
-/// the digit rules (`precision`, `scale`, `dimensions`, D84). The list-size
-/// rules are skipped.
+/// the digit rules (`precision`, `scale`, `dimensions`, D84). `in` is checked
+/// on a member of the enum alone: a value that is none has the enum's own
+/// error at path. The list-size rules are skipped.
 pub fn check_value_rules(errors: &mut ValidationErrors, path: &str, value: &Value, rules: &[Rule]) {
     for rule in rules {
         match *rule {
@@ -86,6 +89,12 @@ pub fn check_value_rules(errors: &mut ValidationErrors, path: &str, value: &Valu
             Rule::Dimensions(dimensions, message) => {
                 if vector_len(value).is_some_and(|len| len != dimensions) {
                     errors.add(path, "dimensions", message);
+                }
+            }
+            Rule::In(members, message) => {
+                let outside = value.as_str().is_some_and(|text| !members.contains(&text));
+                if outside && errors.errors_at(path).is_none() {
+                    errors.add(path, "in", message);
                 }
             }
             Rule::ListMin(..) | Rule::ListMax(..) => {}

@@ -159,12 +159,26 @@ func (d *declarations) writeRoot(root map[string]any) error {
 	return nil
 }
 
-// writeDef writes one $defs entry, a closed object, as an interface.
+// writeDef writes one $defs entry: a closed object, or one that types its
+// other keys, as an interface, and one of several types as a type.
 func (d *declarations) writeDef(name string, schema any) error {
 	at := "$defs/" + name
 	node, ok := schema.(map[string]any)
 	if !ok {
 		return fmt.Errorf("%s: a definition must be an object schema", at)
+	}
+	if _, ok := node["oneOf"]; ok {
+		// One of several types, as what a @check compares a field with.
+		typ, err := d.typeOf(node, at)
+		if err != nil {
+			return err
+		}
+		d.out.WriteString("\n")
+		if description, ok := node["description"].(string); ok {
+			d.writeComment("", description)
+		}
+		fmt.Fprintf(&d.out, "export type %s = %s;\n", name, typ)
+		return nil
 	}
 	keys := append([]string{"type", "properties", "required", "additionalProperties", "description", "title"}, valueConstraints...)
 	if name == "BehaviorRef" {
@@ -192,7 +206,10 @@ func (d *declarations) writeDef(name string, schema any) error {
 	if err := onlyKeys(node, at, keys...); err != nil {
 		return err
 	}
-	if node["type"] != "object" || node["additionalProperties"] != false {
+	// An object that names its other keys' type holds values by a key its
+	// author gives, as a @check's condition holds the tests of each field.
+	rest, isOpen := node["additionalProperties"].(map[string]any)
+	if node["type"] != "object" || !isOpen && node["additionalProperties"] != false {
 		return fmt.Errorf("%s: a definition must be a closed object (type object, additionalProperties false)", at)
 	}
 	props, _ := node["properties"].(map[string]any)
@@ -212,6 +229,7 @@ func (d *declarations) writeDef(name string, schema any) error {
 	}
 	fmt.Fprintf(&d.out, "export interface %s {\n", name)
 	policy := false
+	var types []string
 	for _, key := range slices.Sorted(maps.Keys(props)) {
 		propAt := at + "/properties/" + key
 		var typ string
@@ -293,6 +311,17 @@ func (d *declarations) writeDef(name string, schema any) error {
 			optional = ""
 		}
 		fmt.Fprintf(&d.out, "  %s%s: %s;\n", tsKey(key), optional, typ)
+		if !slices.Contains(types, typ) {
+			types = append(types, typ)
+		}
+	}
+	if isOpen {
+		typ, err := d.typeOf(rest, at+"/additionalProperties")
+		if err != nil {
+			return err
+		}
+		// An index signature's type holds every property's.
+		fmt.Fprintf(&d.out, "  [key: string]: %s;\n", strings.Join(append([]string{typ}, append(types, "undefined")...), " | "))
 	}
 	if policy {
 		values, err := d.policyValues(props[d.policyKey], at+"/properties/"+d.policyKey)
@@ -595,7 +624,7 @@ func wrap(text string, width int) string {
 // its type: a string's pattern and length, a number's range, a list's
 // length and uniqueness, an object's size and key names. The types leave
 // them to the validators.
-var valueConstraints = []string{"pattern", "minLength", "maxLength", "minimum", "maximum", "minItems", "uniqueItems", "minProperties", "propertyNames"}
+var valueConstraints = []string{"pattern", "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "minProperties", "propertyNames"}
 
 // onlyKeys fails on any keyword of node outside allowed.
 func onlyKeys(node map[string]any, at string, allowed ...string) error {

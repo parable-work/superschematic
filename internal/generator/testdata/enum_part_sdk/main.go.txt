@@ -1,0 +1,34 @@
+// Command calls calls the SDK of fixture-enum-part-api.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+
+	sdk "example.com/schemas/sdk/go/fixture-enum-part-api"
+	"example.com/schemas/sdk/go/fixture-enum-part-api/namespaces"
+)
+
+func main() {
+	client, err := sdk.New(sdk.SDKConfig{BaseURL: os.Getenv("PART_URL")})
+	if err != nil {
+		panic(err)
+	}
+	letter := "letter"
+	for _, query := range []namespaces.NoticesByChannelQueryParams{{Must: "push"}, {Must: letter}, {Must: "email", Again: &letter}} {
+		view, err := client.NoticesNamespace.ByChannel(context.Background(), "push", &query)
+		var refused *sdk.ValidationError
+		if errors.As(err, &refused) {
+			said, _ := json.Marshal(refused.Errors)
+			fmt.Printf("refused: %s\n", said)
+			continue
+		}
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("sent: %s\n", view.Channel)
+	}
+}

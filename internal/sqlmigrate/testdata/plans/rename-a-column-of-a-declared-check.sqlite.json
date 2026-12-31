@@ -1,0 +1,32 @@
+{
+  "dialect": "sqlite",
+  "from": "cbf77075a93055053b700d9a1dc861587b700b241887055160a3e5c2d75dcb7f",
+  "hash": "b4797f93a4ad45eaebb16672b14de9035359a538d12d264487a7bfd61c2fc109",
+  "renames": [
+    "order_line.quantity=order_line.sent"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/sent",
+          "reason": "order_line.quantity is renamed to order_line.sent (OrderLine.sent): servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/sent"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" RENAME COLUMN \"quantity\" TO \"sent\""
+      ],
+      "subject": "table/order_line/column/sent",
+      "transactional": true
+    }
+  ],
+  "to": "30bb8e71c822f318cae85b8ed7f7cf742a86e6d180917b6fa0baa6fc8367242e",
+  "toModel": null,
+  "version": 1
+}

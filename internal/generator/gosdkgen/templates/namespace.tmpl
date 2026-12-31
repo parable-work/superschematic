@@ -14,6 +14,9 @@ import (
 {{- if .NeedsStrings}}
 	"strings"
 {{- end}}
+{{- if .NeedsTime}}
+	"time"
+{{- end}}
 {{- if .NeedsURL}}
 	"net/url"
 {{- end}}
@@ -432,6 +435,11 @@ func (n *{{$.Namespace.StructName}}) {{if .ExportGoType}}{{.StreamMethodName}}{{
 				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "maxLength", Message: "{{.Name}} must be at most {{.ValidateMaxLength}} characters"})
 			}
 			{{- end}}
+			{{- if .HasIn}}
+			if {{outsidePart . "string(queryParamValue)"}} {
+				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "in", Message: {{printf "%q" .InMessage}}})
+			}
+			{{- end}}
 			{{- if .ValidatePattern}}
 			if re, err := {{patternVar .ValidatePattern}}(); err != nil || !re.MatchString(queryParamValue) {
 				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "pattern", Message: "{{.Name}} has an invalid format"})
@@ -465,6 +473,11 @@ func (n *{{$.Namespace.StructName}}) {{if .ExportGoType}}{{.StreamMethodName}}{{
 		{{- if .ValidateMaxLength}}
 		if len([]rune(queryParamValue)) > {{.ValidateMaxLength}} {
 			queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "maxLength", Message: "{{.Name}} must be at most {{.ValidateMaxLength}} characters"})
+		}
+		{{- end}}
+		{{- if .HasIn}}
+		if {{outsidePart . "string(queryParamValue)"}} {
+			queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "in", Message: {{printf "%q" .InMessage}}})
 		}
 		{{- end}}
 		{{- if .ValidatePattern}}
@@ -688,6 +701,12 @@ func (n *{{$.Namespace.StructName}}) {{if .ExportGoType}}{{.StreamMethodName}}{{
 	// (runtime.WithIdempotencyKey), or a UUID made here, which every send
 	// of the call carries.
 	ctx = runtime.IdempotentCall(ctx)
+	{{- end}}
+	{{- with .ClientTimeout}}
+
+	// The server works on this operation for longer than a client waits by
+	// default, so the client waits five seconds more than its @timeout.
+	ctx = runtime.WithOperationTimeout(ctx, {{.}}*time.Second)
 	{{- end}}
 
 	var requestBody any

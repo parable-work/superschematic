@@ -2,6 +2,7 @@ package ormgen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -86,10 +87,10 @@ func (o *ORMOutput) HasTenantSQLiteQueues() bool {
 // SQLiteQueueField is a field of a queue's message as the SQLite queue
 // converts it between its JSON form, the member Name, and its column, as
 // the TypeScript and Rust clients mark it: a JSON value as its text, a
-// list as a JSON array, an enum's Default for an unset member, a UUID as
-// its lowercase hyphenated text, a timestamp in RFC 3339 in UTC, a boolean
-// as 1 or 0, and a duration, or each element of a list of them, as its
-// canonical text.
+// list as a JSON array, an enum's Default for an unset member, {} for an
+// unset required map (EmptyMap), a UUID as its lowercase hyphenated text, a
+// timestamp in RFC 3339 in UTC, a boolean as 1 or 0, and a duration, or each
+// element of a list of them, as its canonical text.
 type SQLiteQueueField struct {
 	Name       string
 	Column     string
@@ -97,6 +98,7 @@ type SQLiteQueueField struct {
 	List       bool
 	Default    string
 	DefaultNow bool
+	EmptyMap   bool
 	UUID       bool
 	Timestamp  bool
 	Boolean    bool
@@ -157,6 +159,7 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				List:       field.NativeList() && !field.IsVectorList,
 				Default:    field.EnumDefault,
 				DefaultNow: field.DefaultsToNow,
+				EmptyMap:   field.JSONContainer() && field.JSONKind == sqlutil.JSONObject && field.IsRequired,
 				UUID:       kind == sqlutil.QueueKindUUID,
 				Timestamp:  kind == sqlutil.QueueKindTimestamp,
 				Boolean:    kind == sqlutil.QueueKindBoolean,
@@ -179,6 +182,18 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 		queues = append(queues, q)
 	}
 	return queues, nil
+}
+
+// HasJSONDefaults reports whether a list or a map of the message has a default
+// that an enqueue fills in (Field.JSONDefault).
+func (q Queue) HasJSONDefaults() bool { return anyJSONDefault(q.Fields) }
+
+// HasSQLiteQueueMaps reports whether a queue queues_sqlite.go writes has a
+// required map, which a message without one stores as {}.
+func (o *ORMOutput) HasSQLiteQueueMaps() bool {
+	return slices.ContainsFunc(o.SQLiteQueues(), func(q Queue) bool {
+		return slices.ContainsFunc(q.SQLiteFields, func(f SQLiteQueueField) bool { return f.EmptyMap })
+	})
 }
 
 // SQLiteQueues are the queues queues_sqlite.go claims on SQLite.

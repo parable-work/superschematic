@@ -675,6 +675,17 @@ fn a_lookup_reads_the_unique_index_and_not_the_table() {
 }
 
 #[test]
+fn a_unique_index_of_every_key_is_enforced() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let Some(database) = Database::new("unique_keys") else {
+        return;
+    };
+    common::parity::unique_indexes_of_every_key(&database.open(), &binaries);
+}
+
+#[test]
 fn partial_unique_indexes_and_audit_actors_are_enforced_and_stamped() {
     let Some(binaries) = binaries() else {
         return skipped();

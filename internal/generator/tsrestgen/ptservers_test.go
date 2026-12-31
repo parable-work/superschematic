@@ -34,6 +34,15 @@ func TestPvCoreServersTypeScript(t *testing.T) {
 	})
 }
 
+// TestLinksServersTypeScript runs the scenario of links beyond a relation over
+// the generated TypeScript servers, as TestPtServersTypeScript does a tree's.
+func TestLinksServersTypeScript(t *testing.T) {
+	ptServersEach(t, treetest.RunLinks, map[string]ptServer{
+		"sqlite":   {treetest.Links(true), "FixtureLinksDbOrm"},
+		"postgres": {treetest.Links(false), "FixtureLinksDbOrm"},
+	})
+}
+
 // ptServer is an API a scenario runs over, and its database's ORM.
 type ptServer struct {
 	api treetest.API

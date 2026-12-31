@@ -33,6 +33,8 @@ CREATE TABLE checkout (
   number_seq BIGINT,
   number TEXT,
   _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_checkout_lines CHECK (lines IS NULL OR CASE WHEN jsonb_typeof(lines) = 'array' THEN jsonb_array_length(lines) <= 50 ELSE false END),
+  CONSTRAINT ck_checkout_address CHECK (jsonb_typeof(address) = 'object'),
   CONSTRAINT ck_checkout_payments_due CHECK (payments_due >= -9007199254740991 AND payments_due <= 9007199254740991),
   CONSTRAINT ck_checkout_payments_authorized CHECK (payments_authorized >= -9007199254740991 AND payments_authorized <= 9007199254740991),
   CONSTRAINT ck_checkout_payments_captured CHECK (payments_captured >= -9007199254740991 AND payments_captured <= 9007199254740991),
@@ -432,6 +434,7 @@ CREATE TABLE "order" (
   total_cents BIGINT NOT NULL,
   UNIQUE (checkout_id),
   CONSTRAINT ck_order_status CHECK (status IN ('placed', 'fulfilled', 'shipped', 'cancelled')),
+  CONSTRAINT ck_order_shipping_address CHECK (jsonb_typeof(shipping_address) = 'object'),
   CONSTRAINT ck_order_cancel_reason CHECK (length(cancel_reason) <= 500),
   CONSTRAINT ck_order_total_cents CHECK (total_cents >= 0 AND total_cents <= 9007199254740991)
 );

@@ -164,8 +164,8 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("startedAt", dateTimeScalar, "When its first line was settled."),
 		fielddef.Optional("finishedAt", dateTimeScalar, "When it was done, was cancelled or failed."),
 	}, []ir.IndexDef{
-		{Name: "started_by", Keys: []string{"importer", "startedBy", "createdAt"}},
-		{Name: "request", Keys: []string{"importer", "startedBy", "requestKey"}, Unique: true},
+		{Name: "started_by", Keys: ir.IndexKeys("importer", "startedBy", "createdAt")},
+		{Name: "request", Keys: ir.IndexKeys("importer", "startedBy", "requestKey"), Unique: true},
 	}
 }
 
@@ -187,5 +187,5 @@ func lineFields(runs string) ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("detail", "string", "Why the line was refused, for a person."),
 		fielddef.Optional("errors", jsonScalar, "The line's field errors, by path."),
 	}
-	return fields, []ir.IndexDef{{Name: "run_line", Keys: []string{"run", "line"}, Unique: true}}
+	return fields, []ir.IndexDef{{Name: "run_line", Keys: ir.IndexKeys("run", "line"), Unique: true}}
 }

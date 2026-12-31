@@ -14,7 +14,11 @@ CREATE TABLE board (
   labels JSONB NOT NULL,
   states JSONB NOT NULL,
   walls JSONB NOT NULL,
-  scores JSONB
+  scores JSONB,
+  CONSTRAINT ck_board_labels CHECK (jsonb_typeof(labels) = 'array'),
+  CONSTRAINT ck_board_states CHECK (jsonb_typeof(states) = 'array'),
+  CONSTRAINT ck_board_walls CHECK (jsonb_typeof(walls) = 'array'),
+  CONSTRAINT ck_board_scores CHECK (jsonb_typeof(scores) = 'array')
 );
 
 COMMENT ON TABLE board IS 'A game board whose columns are lists of lists.';

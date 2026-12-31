@@ -1,0 +1,38 @@
+{
+  "dialect": "postgres",
+  "from": "201df326ed371359ff6e83f6f560b307e38f0afb7969e4815e0a84f5180debc1",
+  "hash": "38db89d47353e6542d2aaac54dd5fc90b4772b4def5c24e75fdd80c1a9858060",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order/index/uq_order_customer_code",
+          "reason": "order (customer_id, lower(code), length(note)) becomes unique: servers built from the previous version may write duplicates.",
+          "subject": "table/order/index/uq_order_customer_code"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order/index/uq_order_customer_code",
+          "reason": "Building the unique index fails when order holds duplicate values of order (customer_id, lower(code), length(note)).",
+          "subject": "table/order/index/uq_order_customer_code"
+        }
+      ],
+      "index": 1,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS uq_order_customer_code"
+      ],
+      "statements": [
+        "CREATE UNIQUE INDEX CONCURRENTLY uq_order_customer_code ON \"order\" USING BTREE (customer_id, (lower(code)), (length(note)) DESC NULLS LAST)"
+      ],
+      "subject": "table/order/index/uq_order_customer_code",
+      "transactional": false
+    }
+  ],
+  "to": "2887daa36c80a4d99e01805c8612e3d2a3124cef236308a58ba83c7de3a989c9",
+  "toModel": null,
+  "version": 1
+}

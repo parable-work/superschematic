@@ -132,8 +132,8 @@ func taskFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("updatedAt", dateTimeScalar, "Timestamp when this task was last updated."), fielddef.Now()),
 	}
 	indexes := []ir.IndexDef{
-		{Name: "caller_id", Keys: []string{"callerSubject", "id"}},
-		{Name: "expires_at", Keys: []string{"expiresAt"}},
+		{Name: "caller_id", Keys: ir.IndexKeys("callerSubject", "id")},
+		{Name: "expires_at", Keys: ir.IndexKeys("expiresAt")},
 	}
 	return fields, indexes
 }

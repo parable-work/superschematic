@@ -19,6 +19,8 @@ export {
   virtual,
   writeNull,
 } from "./decorators";
+export { check } from "./check";
+export type { CheckCondition, CheckConfig, CheckField, CheckOperand, CheckTests, CheckValue } from "./check";
 export type {
   FenceFieldOf,
   FencedConfig,

@@ -310,7 +310,7 @@ func relationKeyType(schema *ir.Schema, field *ir.FieldDef) string {
 	if target := projectionTable(schema, field.TypeRef.Name); target != nil {
 		return keyTypeName(target)
 	}
-	if field.Relation != nil {
+	if field.IsRelation() {
 		if target := projectionTable(schema, field.Relation.Type); target != nil {
 			return keyTypeName(target)
 		}
@@ -595,7 +595,7 @@ func (s *projectionScope) literalKind(field *ir.FieldDef) string {
 	name := field.TypeRef.Name
 	if key := relationKeyType(s.schema, field); key != "" {
 		name = key
-	} else if field.Relation != nil {
+	} else if field.IsRelation() {
 		// A relation to a table outside this schema stores its key; keys
 		// compare as strings.
 		return "string"

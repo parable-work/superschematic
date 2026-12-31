@@ -712,6 +712,16 @@ class {{.ClassName}}:
 
         if field_errors:
             raise ValidationError({field_name: field_errors})
+{{- if .Namespace.HasMemberRules}}
+
+    @staticmethod
+    def _validate_member(value: Any, field_name: str, *members: str) -> None:
+        """Refuse a member of an enum that the parameter leaves out."""
+        if getattr(value, "value", value) not in members:
+            raise ValidationError(
+                {field_name: [{"validator": "in", "message": f"must be one of: {', '.join(members)}"}]},
+            )
+{{- end}}
 {{- if .Namespace.HasDigitArgRules}}
 
     @staticmethod
@@ -925,6 +935,9 @@ class {{.ClassName}}:
             {{- if .ValidateDimensions}} dimensions={{.ValidateDimensions}},{{- end}}
         )
 {{- end}}
+{{- if .HasIn}}
+        self._validate_member({{.PyName}}, "{{.PyName}}"{{range .ValidateIn}}, {{pyString .}}{{end}})
+{{- end}}
         query_params["{{.Name}}"] = {{.PyName}}
 {{- else}}
         if {{.PyName}}{{if not .EmptyIsAbsent}} is not None{{end}}:
@@ -948,6 +961,9 @@ class {{.ClassName}}:
                 {{- if .ValidatePrecision}} integer_digits={{.DecimalIntegerDigits}}, scale={{.DecimalScale}},{{- end}}
                 {{- if .ValidateDimensions}} dimensions={{.ValidateDimensions}},{{- end}}
             )
+{{- end}}
+{{- if .HasIn}}
+            self._validate_member({{.PyName}}, "{{.PyName}}"{{range .ValidateIn}}, {{pyString .}}{{end}})
 {{- end}}
             query_params["{{.Name}}"] = {{.PyName}}
 {{- end}}
@@ -995,6 +1011,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1023,6 +1042,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1048,6 +1070,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1120,6 +1145,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,
@@ -1141,6 +1169,9 @@ class {{.ClassName}}:
             query_params=query_params,
             requires_auth={{if .RequiresAuth}}True{{else}}False{{end}},
             timeout_seconds=timeout_seconds,
+{{- with .ClientTimeout}}
+            operation_timeout_seconds={{.}},
+{{- end}}
             extra_headers=extra_headers,
 {{- if .FileDownload}}
             response_file=True,

@@ -19,7 +19,7 @@ func TestPtTreeUncopiedFields(t *testing.T) {
 		Name:    "Page",
 		Role:    ir.RoleDBTable,
 		Fences:  []*ir.Fence{{Field: "revision"}},
-		Indexes: []ir.IndexDef{{Keys: []string{"workspace", "number"}, Unique: true}, {Keys: []string{"title"}}},
+		Indexes: []ir.IndexDef{{Keys: ir.IndexKeys("workspace", "number"), Unique: true}, {Keys: ir.IndexKeys("title")}},
 		Behaviors: []ir.BehaviorRef{{
 			Name: "Formulas", Implements: true,
 			Config: json.RawMessage(`{"fields":{"total":{"from":["size"]},"price":{"from":["size"],"overridable":true}}}`),

@@ -78,7 +78,8 @@ export interface TaskRankEnds {
 }
 
 /**
- * View - A view of the workspace, all of them in one order.
+ * View - A view of the workspace, all of them in one order. The behaviors' code
+ * makes its key, a version 7 UUID.
  */
 export interface View {
   id?: IdentityUUID | null;

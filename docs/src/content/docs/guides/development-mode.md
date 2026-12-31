@@ -88,6 +88,8 @@ or its only type. A document may also be the type itself, with `name`,
   (`Identity.UUID`, `Temporal.DateTime`, `Temporal.Date`, `Generic.Int64`,
   `Generic.JSON` and the like), or a scalar, an enum or a type the
   document declares.
+- A row holds a member of an enum by its value, `email` for
+  `Email = "email"`, and a field with `validateIn` holds those members alone.
 - `required`, `unique`, `default` and the validate rules (`validateMaxLength`,
   `validateMin` and the rest) hold each write, as a table's columns and
   their checks hold them.
@@ -98,9 +100,20 @@ or its only type. A document may also be the type itself, with `name`,
   does, so add the decorator when you publish there. A store in which an
   earlier release published such a type answers no request about rows
   until a version without it is published.
+- A link by a `value`, or one that holds fields equal on both rows (`within`),
+  is refused at define: the core finds the row by its key, and compares no
+  fields of two rows
+  ([Database tables](/superschematic/guides/database-tables/#fields-that-both-rows-hold-equal)).
+- A unique index that holds the deleted rows too (`includeDeleted`) is refused
+  at define, in runtime mode too: a unique value is looked for among the live
+  rows
+  ([Database tables](/superschematic/guides/database-tables/#a-unique-index-and-deleted-rows)).
 - A type that declares `@searchable`, `@references` or `@attachments` is
   refused at define, since each keeps tables of its own beside the rows.
   Add the decorator when you publish to runtime mode.
+- A type that declares
+  [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields)
+  is refused at define, in runtime mode too: neither holds a row to one yet.
 - The field marked `key` is the row's key. With none, the key is `id`, a
   UUID the host makes.
 - A field with `relation` holds its target's key under `<field>Id`
@@ -874,6 +887,7 @@ database.
 - A relation refuses an id no row has. Deleting its target deletes the
   rows that point at it, as the foreign key sqlgen writes does
   (`CASCADE`). A relation's `onDelete` may say `SET NULL` or `RESTRICT`.
+  A plain ID that a foreign key holds is refused and deleted in the same way.
 - A list's filter takes the ORMs' grammar: each field's operations (`eq`,
   `ne`, `in`, `notIn`, `ilike`, `gt`, `gte`, `lt`, `lte`, `between`,
   `isNull`), a relation's name holding its target's filter, `allOf` and

@@ -242,6 +242,10 @@ type Column struct {
 	// uuid[] (D156), which the adapter converts element by element. False
 	// for one value, and for a map.
 	List bool `json:"list,omitempty"`
+	// UUIDVersion is 7 for a key of which a create that names none makes a
+	// version 7 UUID, which begins with the time in milliseconds. 0 for any
+	// other column, and for a key that is version 4, all random.
+	UUIDVersion int `json:"uuidVersion,omitempty"`
 }
 
 // OwnedField is a behavior's declared field and the column it takes.

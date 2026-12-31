@@ -55,12 +55,12 @@ func TestColumnDefault(t *testing.T) {
 		{"not a boolean", field("yes", true), "BOOLEAN", ""},
 		{"not an integer", field("1.5", true), "BIGINT", ""},
 	} {
-		got, ok := ColumnDefault(tc.field, tc.column, false)
+		got, ok := ColumnDefault(tc.field, tc.column, false, "")
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
 		}
 	}
-	if _, ok := ColumnDefault(&ir.FieldDef{Name: "f", Required: true}, "TEXT", false); ok {
+	if _, ok := ColumnDefault(&ir.FieldDef{Name: "f", Required: true}, "TEXT", false, ""); ok {
 		t.Error("a field with no default has none")
 	}
 
@@ -85,7 +85,7 @@ func TestColumnDefault(t *testing.T) {
 		{"encrypted", field("[]", true, encrypted), "TEXT", ""},
 		{"a column that holds no JSON", field("[]", true), "TEXT", ""},
 	} {
-		got, ok := ColumnDefault(tc.field, tc.column, true)
+		got, ok := ColumnDefault(tc.field, tc.column, true, "")
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("any JSON, %s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
 		}
@@ -116,6 +116,8 @@ func TestColumnCheck(t *testing.T) {
 	}{
 		{"enum", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status"}}, "TEXT", enum, nil,
 			`status IN ('placed', 'Shipped', 'it''s')`, `status IN ('placed', 'Shipped', 'it''s')`},
+		{"part of an enum, in the enum's own order", &ir.FieldDef{TypeRef: ir.TypeRef{Name: "Status"}, ValueRules: ir.ValueRules{ValidateIn: []string{"it's", "placed"}}}, "TEXT", enum, nil,
+			`status IN ('placed', 'it''s')`, `status IN ('placed', 'it''s')`},
 		{"bounds", &ir.FieldDef{ValidateMin: floatPtr(0), ValidateMax: floatPtr(1.5)}, "DOUBLE PRECISION", nil, nil,
 			"status >= 0 AND status <= 1.5", "status >= 0 AND status <= 1.5"},
 		{"minimum", &ir.FieldDef{ValidateMin: floatPtr(-10)}, "BIGINT", nil, nil,
@@ -155,7 +157,7 @@ func TestColumnCheck(t *testing.T) {
 		{"encrypted text skipped", &ir.FieldDef{EncryptedAtRest: true, ValidateMinLength: intPtr(1), ValidatePattern: "^a$"}, "TEXT", nil, nil, "", ""},
 		{"json", &ir.FieldDef{JsonField: true, ValidateMax: floatPtr(1)}, "JSONB", nil, nil, "", ""},
 	} {
-		check, ok := ColumnCheck(tc.field, "status", tc.column, tc.enum, tc.scalar)
+		check, ok := ColumnCheck(tc.field, "status", tc.column, tc.enum, tc.scalar, "")
 		gotPG, gotSQLite := "", ""
 		if ok {
 			gotPG = check.Expression(QuoteIdentifier)
@@ -168,7 +170,7 @@ func TestColumnCheck(t *testing.T) {
 			t.Errorf("%s: SQLite check %q, want %q", tc.name, gotSQLite, tc.wantSQLite)
 		}
 	}
-	quoted, _ := ColumnCheck(&ir.FieldDef{ValidateMax: floatPtr(5)}, "order", "BIGINT", nil, nil)
+	quoted, _ := ColumnCheck(&ir.FieldDef{ValidateMax: floatPtr(5)}, "order", "BIGINT", nil, nil, "")
 	if got := quoted.Expression(QuoteIdentifier); got != `"order" <= 5` {
 		t.Errorf("a keyword column is quoted: %s", got)
 	}

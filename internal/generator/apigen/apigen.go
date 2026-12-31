@@ -173,6 +173,9 @@ type EndpointInfo struct {
 
 	InputType       string  // input type name when the operation takes an @input-style argument
 	InputTypeFields []Param // fields of the input type (for scaffold docs)
+	// InputChecks are the sentences of the input type's @check
+	// declarations, in the order declared; nil without one.
+	InputChecks []string
 	// RawBodyChecks are the raw-body checks the route runs on the input's
 	// JSON before decoding it (RawBodyCheck), ordered by each one's first
 	// field; nil without an input or a registered check.
@@ -1407,6 +1410,20 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 
 	output.populateTenancy(schema, opts)
 
+	// A row that breaks a @check of the API's database is answered by
+	// errors.go, whichever operation wrote it.
+	if database := output.Deps.Database; database != "" {
+		tables := opts.Dependencies[database]
+		if tables == nil && database == opts.UpstreamSchema {
+			tables = opts.UpstreamIR
+		}
+		output.Deps.Checks = DeclaresChecks(tables)
+		var err error
+		if output.Deps.MergesPart, err = DeclaresMergeParts(tables, opts.Dependencies); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := output.summarizeEndpoints(); err != nil {
 		return nil, err
 	}
@@ -1584,6 +1601,28 @@ func (e EndpointInfo) RateLimitOperation() string {
 	return e.Namespace + "." + e.Name
 }
 
+const (
+	// defaultClientTimeout is how many seconds a generated client waits for
+	// an attempt when neither the call, nor its settings, nor the operation
+	// says it.
+	defaultClientTimeout = 30
+	// clientTimeoutMargin is how many seconds a client waits beyond the
+	// operation's @timeout. The server answers when that is over, and its
+	// answer has to arrive.
+	clientTimeoutMargin = 5
+)
+
+// ClientTimeout is how many seconds a generated client waits for an attempt
+// of the operation when neither the call nor the client's settings say it:
+// its @timeout and five more. It is 0 for an operation without a @timeout,
+// and for one that the clients' default of 30 seconds covers.
+func (e EndpointInfo) ClientTimeout() int {
+	if e.Timeout == nil || *e.Timeout+clientTimeoutMargin <= defaultClientTimeout {
+		return 0
+	}
+	return *e.Timeout + clientTimeoutMargin
+}
+
 // defaultMethodForSet returns the HTTP method for operations that omit an
 // explicit method. Mutation- and action-style sets default to POST.
 func defaultMethodForSet(setName string) string {
@@ -1743,6 +1782,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 
 	inputAllowsUnknownFields := false
 	inputClosed, inputStrictJSON := false, false
+	var inputChecks []string
 	behaviorPreconditions := false
 	var inputShape *codegen.InputShape
 	if inputType != "" {
@@ -1750,6 +1790,9 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 			inputAllowsUnknownFields = InputAllowsUnknownFields(op, typeDef)
 			inputClosed = typeDef.StrictJSON || typeDef.DenyUnknownFields
 			inputStrictJSON = typeDef.StrictJSON
+			for _, check := range typeDef.Checks {
+				inputChecks = append(inputChecks, check.Message)
+			}
 			behaviorPreconditions = carriesBehaviorPreconditions(op, typeDef)
 			if op.Webhook && inputAllowsUnknownFields {
 				inputShape = codegen.BuildInputShape(inputType, types.schema, types.dependencies)
@@ -1791,6 +1834,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		Namespace:                    namespace,
 		InputType:                    inputType,
 		InputTypeFields:              inputTypeFields,
+		InputChecks:                  inputChecks,
 		HasInput:                     hasInput,
 		InputRequired:                inputRequired,
 		InputDefaults:                inputDefaults,

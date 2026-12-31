@@ -298,6 +298,17 @@ func marshalJSONFieldValue(value any) (any, error) {
 	return payload, nil
 }
 
+// marshalJSONContainerFieldValue is marshalJSONFieldValue of a list or a map,
+// whose column holds no JSON null: one that is nil is stored as empty, the
+// JSON of an empty one, as the API sends it.
+func marshalJSONContainerFieldValue(value any, empty string) (any, error) {
+	payload, err := marshalJSONFieldValue(value)
+	if raw, ok := payload.([]byte); ok && string(raw) == "null" {
+		return []byte(empty), nil
+	}
+	return payload, err
+}
+
 // unmarshalJSONFieldValue decodes a JSONB column payload into target.
 func unmarshalJSONFieldValue(raw []byte, target any) error {
 	if len(raw) == 0 {

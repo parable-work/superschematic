@@ -290,6 +290,14 @@ pub struct {{.FilesStructName}} {
 {{- end}}
 {{- end}}
 
+{{- /* operationTimeout tells the client how long the operation may take, when
+that is longer than a client waits by default. */}}
+{{- define "operationTimeout"}}
+{{- with .ClientTimeout}}
+            .with_operation_timeout(std::time::Duration::from_secs({{.}}))
+{{- end}}
+{{- end}}
+
 {{- define "methods"}}
 {{- range .Namespace.Endpoints}}
     /// {{if .Description}}{{.Description | rustDoc}}{{else}}{{.MethodName}} endpoint.{{end}}
@@ -323,8 +331,8 @@ pub struct {{.FilesStructName}} {
 {{- if .Export}}
     ///
     /// Answers every row, as the server sends them (#820):
-    /// `while let Some(row) = rows.next().await`. The timeout bounds the
-    /// whole export, its rows included: give a long one `options.timeout_ms`.
+    /// `while let Some(row) = rows.next().await`. The timeout ends with the
+    /// response headers, and only dropping the rows ends the rest.
 {{- end}}
 {{- if .HasEncryptedBody}}
     ///
@@ -504,7 +512,7 @@ pub struct {{.FilesStructName}} {
 {{- else}}
         if let Some(scalar_arg_value) = &input.{{.RustName}} {
 {{- end}}
-{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision}}
+{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision .HasIn}}
         let scalar_arg_text = scalar_arg_value.to_string();
 {{- end}}
 {{- if or .ValidateMin .ValidateMax}}
@@ -530,6 +538,11 @@ pub struct {{.FilesStructName}} {
 {{- if .ValidateMaxLength}}
         if scalar_arg_text.chars().count() > {{.ValidateMaxLength}} {
             return Err(SDKError::config("{{.Name}} must be at most {{.ValidateMaxLength}} characters"));
+        }
+{{- end}}
+{{- if .HasIn}}
+        if ![{{range $i, $member := .ValidateIn}}{{if $i}}, {{end}}{{rustString $member}}{{end}}].contains(&scalar_arg_text.as_str()) {
+            return Err(SDKError::config({{rustString (print .Name " " .InMessage)}}));
         }
 {{- end}}
 {{- if .ValidatePattern}}
@@ -621,12 +634,12 @@ pub struct {{.FilesStructName}} {
         let encrypted = runtime::encrypt_request_payload(payload, key_override)?;
         let body = Some(serde_json::to_value(encrypted)?);
 
-        self.client
+        self.client{{template "operationTimeout" .}}
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, {{rustString .BinaryStreamContentType}}, request_options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, request_options){{else}}.request_json("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, request_options){{end}}
             .await
 {{- else if .HasInput}}
         let body = Some(input_value);
-        self.client
+        self.client{{template "operationTimeout" .}}
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, {{rustString .BinaryStreamContentType}}, options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await
 {{- else if and .HasScalarArgs (eq .HTTPMethod "GET")}}
@@ -657,17 +670,17 @@ pub struct {{.FilesStructName}} {
 {{- end}}
 {{- end}}
 {{- end}}
-        self.client
+        self.client{{template "operationTimeout" .}}
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, {{rustString .BinaryStreamContentType}}, options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await{{if .Export}}
             .map(|stream| runtime::ExportRows::new("{{.MethodName}}", stream)){{end}}
 {{- else if .HasScalarArgs}}
         let body = Some(serde_json::to_value(input)?);
-        self.client
+        self.client{{template "operationTimeout" .}}
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, {{rustString .BinaryStreamContentType}}, options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await
 {{- else}}
-        self.client
+        self.client{{template "operationTimeout" .}}
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, {{rustString .BinaryStreamContentType}}, options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
             .await{{if .Export}}
             .map(|stream| runtime::ExportRows::new("{{.MethodName}}", stream)){{end}}
@@ -842,7 +855,7 @@ pub struct {{.FilesStructName}} {
         let idempotency_key = runtime::idempotency_key(options);
 {{- end}}
 
-        self.client
+        self.client{{template "operationTimeout" .}}
             .{{if .FileDownload}}request_multipart_file{{else if .Idempotent}}request_multipart_idempotent{{else}}request_multipart{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, body, options{{if .Idempotent}}, &idempotency_key{{end}})
             .await
     }
@@ -1071,7 +1084,7 @@ that is never null, and more filters than a request may hold. */}}
             let query_param_text = query_param_value.iter().map(|value| value.to_string()).collect::<Vec<_>>().join(",");
             query_params.push(("{{.Name}}".to_string(), query_param_text));
 {{- else}}
-{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision}}
+{{- if or .ValidateMin .ValidateMax .ValidateMinLength .ValidateMaxLength .ValidatePattern .ValidateListMin .ValidateListMax .ValidatePrecision .HasIn}}
             let query_param_text = query_param_value.to_string();
 {{- end}}
 {{- if or .ValidateMin .ValidateMax}}
@@ -1097,6 +1110,11 @@ that is never null, and more filters than a request may hold. */}}
 {{- if .ValidateMaxLength}}
             if query_param_text.chars().count() > {{.ValidateMaxLength}} {
                 return Err(SDKError::config("{{.Name}} must be at most {{.ValidateMaxLength}} characters"));
+            }
+{{- end}}
+{{- if .HasIn}}
+            if ![{{range $i, $member := .ValidateIn}}{{if $i}}, {{end}}{{rustString $member}}{{end}}].contains(&query_param_text.as_str()) {
+                return Err(SDKError::config({{rustString (print .Name " " .InMessage)}}));
             }
 {{- end}}
 {{- if .ValidatePattern}}

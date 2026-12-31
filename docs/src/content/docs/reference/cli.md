@@ -855,7 +855,7 @@ superschematic migrate plan --request - < request.json > response.json
 | `--from-documents` | none | a published schema document to compare Behaviors with `--from <model.json>`. Repeat for each document |
 | `--timer-snapshot` | none | JSON file of [pending timers](/superschematic/reference/migrations/#count-pending-timers) for the review |
 | `--from-database` | none | the previous version: a SQLite file built by hand, read into a model through `superschematic-migrate inspect`; needs `--dialect sqlite`, and cannot be combined with `--from` or `--from-ref` |
-| `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>`, `index:<name>` or `virtual-table:<name>`; repeatable |
+| `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>` or `virtual-table:<name>`; repeatable |
 | `--rename` | none | a rename: `old=new` for a table, `oldTable.oldColumn=newTable.newColumn` for a column; repeatable |
 | `--reader` | none | an API or General service directory outside the schemas root whose `@source` views read the database; repeatable |
 | `--dialect` | `postgres` | the database dialect: `postgres`, or `sqlite` for a service whose `outputs.sql.dialects` lists it |

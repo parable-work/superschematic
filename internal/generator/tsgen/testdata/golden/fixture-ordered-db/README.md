@@ -114,7 +114,8 @@ their own that reads after every lane's.
 
 - **TaskRankEnds** - On a table, one row per group, kept for the table as a whole: the lowest and the highest position the group has given, which a delete leaves where they were, and how many placements it has made. Every placement writes it held to the version it read, so two at once never take one position.
 
-- **View** - A view of the workspace, all of them in one order.
+- **View** - A view of the workspace, all of them in one order. The behaviors' code
+makes its key, a version 7 UUID.
 
 - **ViewRankEnds** - On a table, one row per group, kept for the table as a whole: the lowest and the highest position the group has given, which a delete leaves where they were, and how many placements it has made. Every placement writes it held to the version it read, so two at once never take one position.
 

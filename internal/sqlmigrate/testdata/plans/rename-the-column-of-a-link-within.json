@@ -1,0 +1,52 @@
+{
+  "dialect": "postgres",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "f0ea678a4d31bf7ad3f27c328b74f63c1dd25dcfe79e2e895d271ac09f75c93c",
+  "renames": [
+    "order_line.moved_from=order_line.taken_from"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/taken_from",
+          "reason": "order_line.moved_from is renamed to order_line.taken_from (OrderLine.takenFrom): servers built from the previous version still use the old name.",
+          "subject": "table/order_line/column/taken_from"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME COLUMN moved_from TO taken_from"
+      ],
+      "subject": "table/order_line/column/taken_from",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line RENAME CONSTRAINT fk_order_line_moved_from TO fk_order_line_taken_from"
+      ],
+      "subject": "table/order_line/constraint/fk_order_line_taken_from",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropNotNull",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" ALTER COLUMN placed_at DROP NOT NULL"
+      ],
+      "subject": "table/order/column/placed_at",
+      "transactional": true
+    }
+  ],
+  "to": "faef35cf96e7e0870227957483533aba3e5174c728d3d62225b422320878cd30",
+  "toModel": null,
+  "version": 1
+}

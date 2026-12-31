@@ -264,7 +264,8 @@ func TestPlBuildShareDeclarationRefusals(t *testing.T) {
 			audience.Links = ""
 			other.Name, other.Audience = "Shelf", &audience
 			db.Types["Shelf"] = &other
-			field(db.Types["Page"], "parent").Relation.Type = "Shelf"
+			parent := field(db.Types["Page"], "parent")
+			parent.TypeRef.Name, parent.Relation.Type = "Shelf", "Shelf"
 		}, "whose @audience has no links, and this one has links ShareLink"},
 		{"a parent with no public rows", "fixture-share-db", func(db *ir.Schema) {
 			other := *db.Types["Page"]
@@ -272,7 +273,8 @@ func TestPlBuildShareDeclarationRefusals(t *testing.T) {
 			audience.Public = false
 			other.Name, other.Audience = "Shelf", &audience
 			db.Types["Shelf"] = &other
-			field(db.Types["Page"], "parent").Relation.Type = "Shelf"
+			parent := field(db.Types["Page"], "parent")
+			parent.TypeRef.Name, parent.Relation.Type = "Shelf", "Shelf"
 		}, "Page's rows may be public while Shelf's may not"},
 		{"links that is no table of links", "fixture-share-db", func(db *ir.Schema) {
 			db.Types["Page"].Audience.Links = "Board"

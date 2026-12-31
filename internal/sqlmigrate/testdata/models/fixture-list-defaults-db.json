@@ -6,6 +6,18 @@
   "service": "fixture-list-defaults-db",
   "tables": [
     {
+      "checks": [
+        {
+          "column": "flights",
+          "json": "array",
+          "name": "ck_tasting_flights"
+        },
+        {
+          "column": "opened_at",
+          "json": "object",
+          "name": "ck_tasting_opened_at"
+        }
+      ],
       "columns": [
         {
           "default": "gen_random_uuid()",

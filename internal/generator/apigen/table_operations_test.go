@@ -1025,6 +1025,144 @@ func TestFenceConflictMapsTo409(t *testing.T) {
 	}
 }
 
+// TestTheRowsOfATableNameItsForeignKeysInEachForm: a route tells a refusal of
+// its own foreign key from one of a row that names it by the constraint's name.
+// SQLite keeps a long one, which Postgres cuts.
+func TestTheRowsOfATableNameItsForeignKeysInEachForm(t *testing.T) {
+	api, db := loadFixturePair(t, trackerFixtures)
+	long := strings.Repeat("comment_", 7) + "log"
+	db.Types["Comment"].SQLName = long
+	view, err := apigen.ImplementedOutput(generatePairAPI(t, trackerFixtures, api, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string][]string{}
+	for _, rows := range view.Tables.Rows {
+		for _, column := range rows.Columns {
+			keys[rows.Type+"."+column.Column] = column.Keys
+		}
+	}
+	whole := "fk_" + long + "_issue_id"
+	for column, want := range map[string][]string{
+		"Comment.issue_id": {whole[:63], whole},
+		"Issue.team_id":    {"fk_issue_team_id"},
+		"Issue.title":      nil,
+	} {
+		if got := keys[column]; !slices.Equal(got, want) {
+			t.Errorf("the foreign key of %s goes by %q, want %q", column, got, want)
+		}
+	}
+}
+
+// TestCheckViolationAnswersItsSentence holds what a generated API answers
+// when the database refuses a row that breaks a @check: the validator's own
+// errors, under the members a body sets the fields by, for a table operation
+// and for an operation the implementation writes alike, and 409 for a table's
+// delete, which has no body. An API whose database has no check holds none
+// of it.
+func TestCheckViolationAnswersItsSentence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compile check in -short mode")
+	}
+	api, db := loadFixturePair(t, trackerFixtures)
+	plainDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+	for _, name := range []string{"errors.go", "tables.go"} {
+		plain, err := os.ReadFile(filepath.Join(plainDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(plain), "CheckViolation") {
+			t.Fatalf("%s of an API whose database has no check asks for one:\n%s", name, plain)
+		}
+	}
+
+	api, db = loadFixturePair(t, trackerFixtures)
+	check, err := ir.CheckDefOf(map[string]any{
+		"name":    "titled_for_team",
+		"message": "An issue \"in progress\" has a title and a team",
+		"require": map[string]any{
+			"title": map[string]any{"isNull": false},
+			"team":  map[string]any{"isNull": false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Kinds = map[string]ir.CheckKind{"title": ir.CheckText, "team": ir.CheckID}
+	db.Types["Issue"].Checks = []*ir.CheckDef{check}
+	apiDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+
+	checkTest := `package fixturetrackerapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestCheckRefusal(t *testing.T) {
+	refused := &pgconn.PgError{Code: "23514", ConstraintName: "ck_issue_titled_for_team"}
+	const sentence = "An issue \"in progress\" has a title and a team"
+	failure := []map[string]string{{"validator": "titled_for_team", "message": sentence}}
+	under := map[string][]map[string]string{"teamId": failure, "title": failure}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		detail string
+		errors any
+	}{
+		{"a table operation's write", tableWriteError(refused, rowsOfIssue), http.StatusBadRequest, "", under},
+		{"an operation written by hand", fmt.Errorf("move the issue: %w", refused), http.StatusBadRequest, "", under},
+		{"a failure that nobody expected", InternalError(fmt.Errorf("move the issue: %w", refused)), http.StatusBadRequest, "", under},
+		{"a failure with a code of its own", InternalError(refused).WithCode("IS-001"), http.StatusInternalServerError, "", nil},
+		{"an answer inside such a failure", InternalError(ForbiddenError(refused)), http.StatusInternalServerError, "", nil},
+		{"a table's delete", tableDeleteError(refused, rowsOfIssue), http.StatusConflict, sentence, nil},
+		{"an error with an answer of its own", ForbiddenError(refused), http.StatusForbidden, "", nil},
+		{"another constraint", &pgconn.PgError{Code: "23514", ConstraintName: "ck_issue_other"}, http.StatusInternalServerError, "", nil},
+	} {
+		w := httptest.NewRecorder()
+		RespondAppError(w, nil, tc.err)
+		var body struct {
+			Detail string
+			Errors map[string][]map[string]string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: %v in %s", tc.name, err, w.Body)
+		}
+		want := "null"
+		if tc.errors != nil {
+			raw, err := json.Marshal(tc.errors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = string(raw)
+		}
+		got, err := json.Marshal(body.Errors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != tc.status || string(got) != want || tc.detail != "" && body.Detail != tc.detail {
+			t.Errorf("%s: %d %s, want %d with the errors %s", tc.name, w.Code, w.Body, tc.status, want)
+		}
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "check_test.go"), []byte(checkTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	buildGoModule(t, apiDir)
+	cmd := exec.Command("go", "test", "-count=1", "-run", "^TestCheckRefusal$", ".")
+	cmd.Dir = apiDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test in the generated API module: %v\n%s", err, out)
+	}
+}
+
 // TestTableOperationsStateMachinePreWriteAnd409 verifies that tables.go emits
 // pre-write @stateMachine transition checks for both required and nullable
 // guarded fields on @tableOperation updates, returning 409 naming both states

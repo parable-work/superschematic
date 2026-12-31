@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -84,7 +85,7 @@ func TestABehaviorsLongIndexNameIsShortened(t *testing.T) {
 		}
 	}
 	// The author's own index still asks for a purpose name.
-	if _, err := sqlutil.IndexName("merge_requirement_revisions_proposals", []string{"mergeRequirement", "proposal"}, "", true); err == nil {
+	if _, err := sqlutil.IndexName("merge_requirement_revisions_proposals", ir.IndexKeys("mergeRequirement", "proposal"), "", true); err == nil {
 		t.Error("an author's overlong default name passed")
 	}
 }

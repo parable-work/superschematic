@@ -1736,8 +1736,11 @@ so a property stands when the profile allows any construct that writes it:
 `Encrypted<T>`), `encrypted` (`@encrypted`, `EncryptedField<T>`), an
 argument's `isQuery` (`QueryParam<T>`, `SearchQuery<T>`, `SortBy`), the
 `serviceCallers` and `middleware` objects, and the document's `workers`
-and `memoryStoreDeclarations`. Three constructs have no property of their
-own there, so a profile that prohibits one holds in TypeScript alone:
+and `memoryStoreDeclarations`. A field's `relation` is the exception. The
+loader reads whose it is from the field's type: `Relation<T>`'s names a
+table, and `ForeignKey<T, Target, C>`'s is that of an ID. The JSON Schema
+takes the property when the profile allows either. Three constructs have no
+property of their own there, so a profile that prohibits one holds in TypeScript alone:
 `@auth`, whose property an operation set that extends `Authenticated`
 writes too; `@behavior`, whose uses are the type's behaviors, which the
 profile's behaviors narrow in every form; and `Nullable<T>`, which a field

@@ -49,7 +49,7 @@ func validateSeedRowValues(schema *ir.Schema, externalEnums map[string]*ir.EnumD
 					if fd.Required {
 						err = errors.New("it is null, and the field is required")
 					}
-				case fd.Relation != nil && !fd.HasMany && !fd.ManyToMany && !fd.TypeRef.IsArray:
+				case fd.IsRelation() && !fd.HasMany && !fd.ManyToMany && !fd.TypeRef.IsArray:
 					targetName := fd.Relation.Type
 					if targetName == "" {
 						targetName = fd.TypeRef.Name

@@ -87,7 +87,11 @@ func TestWebhookEndpointsTables(t *testing.T) {
 	indexes := func(td *ir.TypeDef) []string {
 		var out []string
 		for _, idx := range td.Indexes {
-			out = append(out, idx.Name+"("+strings.Join(idx.Keys, ",")+")")
+			var keys []string
+			for _, key := range idx.Keys {
+				keys = append(keys, key.Field)
+			}
+			out = append(out, idx.Name+"("+strings.Join(keys, ",")+")")
 			if idx.Origin != ir.OriginMCPEvents {
 				t.Errorf("%s's index %s has the origin %q", td.Name, idx.Name, idx.Origin)
 			}

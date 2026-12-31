@@ -24,7 +24,11 @@ type RequestInterceptor func(ctx context.Context, req *http.Request) error
 type ResponseInterceptor func(ctx context.Context, response *http.Response, body []byte) ([]byte, error)
 
 type SDKConfig struct {
-	BaseURL           string
+	BaseURL string
+	// Timeout is how long an attempt of a call may take, in milliseconds:
+	// until the last byte of its answer, or, for a stream or an export, until
+	// the response headers. Zero is 30 seconds, and five seconds more than the
+	// operation's @timeout when that is longer.
 	Timeout           int
 	MaxResponseSize   int64
 	Auth              *AuthConfig

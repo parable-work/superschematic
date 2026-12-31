@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import base64
+import copy
+import functools
 import http.client
+import io
 import json
 import logging
 import os
 import re
+import socket
 import time
 import uuid
 from dataclasses import asdict, dataclass, is_dataclass
@@ -22,10 +26,16 @@ try:
 except ModuleNotFoundError:
     hashes = serialization = padding = rsa = AESGCM = None
 
-from .errors import APIError, AuthenticationError, AuthorizationError, ClientTooOldError, NetworkError, RateLimitError, SDKError, ValidationError
+from .errors import APIError, AuthenticationError, AuthorizationError, ClientTooOldError, NetworkError, RateLimitError, RequestTimeoutError, SDKError, ValidationError
 
 # Upper bound for Retry-After and fallback sleeps so a hostile or misconfigured server cannot stall a thread indefinitely.
 _MAX_RATE_LIMIT_SLEEP_SECONDS = 300
+# How long an attempt of a call may take when neither the call, nor ClientConfig, nor the operation says it.
+_DEFAULT_TIMEOUT_SECONDS = 30.0
+# How much of a body is sent before the timeout is looked at again: a record of TLS.
+_SENT_AT_ONCE = 16 * 1024
+# urlopen as Python has it (_open).
+_URLOPEN = request.urlopen
 # Methods retried after a network failure. A write may have reached the server before the connection dropped, so only these safe reads are retried.
 _NETWORK_RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -415,7 +425,11 @@ def client_version_header(client: ClientIdentity | None) -> str | None:
 @dataclass(slots=True)
 class ClientConfig:
     base_url: str
-    timeout_seconds: float = 30.0
+    # How long an attempt of a call may take: until the last byte of its
+    # answer, or, for a stream or an export, until the answer's headers. None
+    # is 30 seconds, and five seconds more than the operation's @timeout when
+    # that is longer.
+    timeout_seconds: float | None = None
     auth_token: str | None = None
     auth_token_provider: Callable[[], str | None] | None = None
     auth_token_refresher: Callable[[], str | None] | None = None
@@ -433,6 +447,187 @@ class ClientConfig:
     # X-Client-Version: <name>/<version>, and an API that lists the client
     # answers a version under its minimum with a ClientTooOldError.
     client: ClientIdentity | None = None
+
+
+class _Deadline:
+    """When an attempt ends, whether it connects, sends or reads then.
+
+    A socket's own timeout starts anew with every read, so alone it does not
+    end an answer that comes a few bytes at a time.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._end: float | None = time.monotonic() + seconds
+
+    def left(self) -> float | None:
+        """The seconds that are left, or None after lift().
+
+        Raises TimeoutError when none are, so nothing is sent after the end.
+        """
+        if self._end is None:
+            return None
+        seconds = self._end - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("timed out")
+        return seconds
+
+    def over(self) -> bool:
+        return self._end is not None and time.monotonic() >= self._end
+
+    def lift(self) -> None:
+        """Let what is left of the attempt take as long as it takes."""
+        self._end = None
+
+    def connect(self, address: tuple[str, int], _timeout: Any, source_address: Any) -> socket.socket:
+        """socket.create_connection, whose tries share the time that is left.
+
+        Nothing ends the resolution of a name, so a connection comes after a
+        slow one only when there is time left.
+        """
+        found = socket.getaddrinfo(address[0], address[1], 0, socket.SOCK_STREAM)
+        refused = OSError("getaddrinfo returns an empty list")
+        for index, (family, kind, protocol, _, where) in enumerate(found):
+            left = self.left()
+            made = None
+            try:
+                made = socket.socket(family, kind, protocol)
+                made.settimeout(None if left is None else left / (len(found) - index))
+                if source_address:
+                    made.bind(source_address)
+                made.connect(where)
+                # What comes next, as the handshake of TLS, has all of it.
+                made.settimeout(self.left())
+                return made
+            except OSError as err:
+                refused = err
+                if made is not None:
+                    made.close()
+        raise refused
+
+
+class _Received(io.RawIOBase):
+    """What a socket receives, each read of which gets the time that is left."""
+
+    def __init__(self, connected: socket.socket, deadline: _Deadline) -> None:
+        super().__init__()
+        self._connected = connected
+        self._deadline = deadline
+        self._raw = connected.makefile("rb", buffering=0)
+
+    def makefile(self, _mode: str) -> io.BufferedReader:
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._raw.fileno()
+
+    def readinto(self, buffer: Any) -> int | None:
+        self._connected.settimeout(self._deadline.left())
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
+def _connection_until(deadline: _Deadline, http_class: Any) -> Any:
+    """http_class, a connection of http.client, that ends with the deadline."""
+
+    class Connection(http_class):  # type: ignore[misc]
+        def connect(self) -> None:
+            self._create_connection = deadline.connect
+            super().connect()
+            # The handshake of TLS took its time as well.
+            self.sock.settimeout(deadline.left())
+
+        def send(self, data: Any) -> None:
+            if self.sock is None:
+                self.connect()
+            whole = not isinstance(data, (bytes, bytearray))
+            for at in range(0, 1 if whole else len(data), _SENT_AT_ONCE):
+                self.sock.settimeout(deadline.left())
+                super().send(data if whole else data[at : at + _SENT_AT_ONCE])
+
+        def response_class(self, connected: Any, *args: Any, **kwargs: Any) -> Any:
+            return http_class.response_class(_Received(connected, deadline), *args, **kwargs)
+
+    return Connection
+
+
+def _open(req: request.Request, deadline: _Deadline) -> Any:
+    """request.urlopen, over connections that end with the deadline.
+
+    It has the handlers of the opener that request.install_opener was given,
+    else those of urlopen. A program that put a function of its own in the
+    place of urlopen, as a test does, or an opener of another kind, gets the
+    request there.
+    """
+    installed = getattr(request, "_opener", None)
+    if request.urlopen is not _URLOPEN or not isinstance(installed, (request.OpenerDirector, type(None))):
+        return request.urlopen(req, timeout=deadline.left())
+    if installed is None:
+        installed = request.build_opener()
+        request.install_opener(installed)
+    opener = request.OpenerDirector()
+    opener.addheaders = installed.addheaders
+    for handler in installed.handlers:
+        handler = copy.copy(handler)
+        if isinstance(handler, request.AbstractHTTPHandler):
+            handler.do_open = functools.partial(_do_open, handler.do_open, deadline)
+        opener.add_handler(handler)
+    return opener.open(req, timeout=deadline.left())
+
+
+def _do_open(do_open: Any, deadline: _Deadline, http_class: Any, req: request.Request, **kwargs: Any) -> Any:
+    return do_open(_connection_until(deadline, http_class), req, **kwargs)
+
+
+class _Attempt:
+    """One send of a request, which ends when the timeout is over."""
+
+    def __init__(self, req: request.Request, timeout_seconds: float, *, stream: bool) -> None:
+        # The answer, and its body, which a stream leaves unread.
+        self.response: Any = None
+        self.content = b""
+        self._req = req
+        self._timeout_seconds = timeout_seconds
+        self._stream = stream
+
+    def run(self) -> None:
+        """Send the request and read its answer.
+
+        Raises what urlopen raises, the body of a refusal in content, and
+        RequestTimeoutError when the timeout is over first.
+        """
+        deadline = _Deadline(self._timeout_seconds)
+        try:
+            self._send(deadline)
+        except error.HTTPError:
+            raise
+        except (OSError, http.client.HTTPException) as err:
+            # urlopen wraps a timeout that comes while it connects or sends, and
+            # any other error after the end, as of a name, is one too.
+            late = err.reason if isinstance(err, error.URLError) else err
+            if not isinstance(late, TimeoutError) and not deadline.over():
+                raise
+            raise RequestTimeoutError(f"Network error: no answer within {self._timeout_seconds:g} seconds") from err
+
+    def _send(self, deadline: _Deadline) -> None:
+        try:
+            answer = _open(self._req, deadline)
+        except error.HTTPError as err:
+            # A refusal is no stream: it is read whole here, for both.
+            with err:
+                self.content = err.read()
+            raise
+        self.response = answer
+        if self._stream:
+            deadline.lift()
+            return
+        with answer:
+            self.content = answer.read()
 
 
 class SyncHTTPClient:
@@ -493,7 +688,8 @@ class SyncHTTPClient:
         With stream_content_type, an @httpBinaryStream operation's (D167),
         the success body is a stream of that media type, which it returns
         unread as a BinaryStream; a success of another media type raises
-        SDKError. The timeout then bounds each read, not the whole body.
+        SDKError. The timeout then ends with the answer's headers, and only
+        closing the stream ends the rest.
         """
         if stream_content_type is not None:
             extra_headers = {"Accept": f"{stream_content_type}, application/problem+json", **(extra_headers or {})}
@@ -503,7 +699,7 @@ class SyncHTTPClient:
             body=body,
             query_params=query_params,
             requires_auth=requires_auth,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=self._attempt_timeout(timeout_seconds),
             extra_headers=extra_headers,
             is_multipart=False,
             response_file=response_file,
@@ -529,11 +725,20 @@ class SyncHTTPClient:
             body={"data": dict(data or {}), "files": dict(files)},
             query_params=query_params,
             requires_auth=requires_auth,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=self._attempt_timeout(timeout_seconds),
             extra_headers=extra_headers,
             is_multipart=True,
             response_file=response_file,
         )
+
+    def _attempt_timeout(self, timeout_seconds: float | None) -> float:
+        """How long an attempt of a call may take: what the call says, else
+        what ClientConfig says, else 30 seconds."""
+        if timeout_seconds is not None:
+            return timeout_seconds
+        if self._timeout_seconds is not None:
+            return self._timeout_seconds
+        return _DEFAULT_TIMEOUT_SECONDS
 
     def prepare_multipart_data(self, input_data: Any, strip_fields: list[str]) -> dict[str, Any]:
         payload = self.to_dict(input_data)
@@ -643,7 +848,7 @@ class SyncHTTPClient:
         body: Any,
         query_params: Mapping[str, Any] | None,
         requires_auth: bool,
-        timeout_seconds: float | None,
+        timeout_seconds: float,
         extra_headers: Mapping[str, str] | None,
         is_multipart: bool,
         response_file: bool = False,
@@ -768,6 +973,9 @@ class SyncHTTPClient:
                 _network_attempt=_network_attempt,
                 _service_retried=_service_retried,
             )
+        except RequestTimeoutError:
+            # Asking a server that is too slow again adds to its work.
+            raise
         except NetworkError:
             if (
                 request_context.method not in _NETWORK_RETRY_METHODS
@@ -878,21 +1086,22 @@ class SyncHTTPClient:
     def _execute(
         self,
         req: request.Request,
-        timeout_seconds: float | None,
+        timeout_seconds: float,
         *,
         method: str,
         path: str,
         response_file: bool = False,
         stream_content_type: str | None = None,
     ) -> Any:
-        timeout = self._timeout_seconds if timeout_seconds is None else timeout_seconds
         self._log_debug("Sending HTTP request", method=method, url=req.full_url)
+        attempt = _Attempt(req, timeout_seconds, stream=stream_content_type is not None)
 
         try:
+            attempt.run()
+            response = attempt.response
             if stream_content_type is not None:
                 # An @httpBinaryStream result (D167): the body, unread, not
                 # the envelope.
-                response = request.urlopen(req, timeout=timeout)
                 if response.headers.get_content_type() != stream_content_type:
                     received = response.headers.get("Content-Type") or "no content type"
                     response.close()
@@ -901,41 +1110,43 @@ class SyncHTTPClient:
                     )
                 self._log_debug("Received HTTP stream", method=method, status_code=response.status, path=path)
                 return BinaryStream(response, stream_content_type)
-            with request.urlopen(req, timeout=timeout) as response:
-                raw = response.read()
-                if response_file:
-                    # A FileDownload result (D81): the body is the file, not
-                    # the envelope.
-                    self._log_debug("Received HTTP response", method=method, status_code=response.status, path=path)
-                    return DownloadedFile(
-                        content=raw,
-                        filename=filename_of(response.headers.get("Content-Disposition")),
-                        content_type=response.headers.get("Content-Type", ""),
-                    )
-                decoded_payload = None
-                if raw:
-                    decoded_payload = self._decode_success_payload(
-                        raw,
-                        response.headers.get("Content-Type", ""),
-                    )
-                response_context = self._apply_response_interceptor(
-                    ResponseContext(
-                        method=method,
-                        path=path,
-                        status_code=response.status,
-                        headers=dict(response.headers.items()),
-                        data=decoded_payload,
-                    ),
+            raw = attempt.content
+            if response_file:
+                # A FileDownload result (D81): the body is the file, not
+                # the envelope.
+                self._log_debug("Received HTTP response", method=method, status_code=response.status, path=path)
+                return DownloadedFile(
+                    content=raw,
+                    filename=filename_of(response.headers.get("Content-Disposition")),
+                    content_type=response.headers.get("Content-Type", ""),
                 )
-                self._log_debug(
-                    "Received HTTP response",
+            decoded_payload = None
+            if raw:
+                decoded_payload = self._decode_success_payload(
+                    raw,
+                    response.headers.get("Content-Type", ""),
+                )
+            response_context = self._apply_response_interceptor(
+                ResponseContext(
                     method=method,
-                    status_code=response.status,
                     path=path,
-                )
-                return self._unwrap_envelope(response_context.data)
+                    status_code=response.status,
+                    headers=dict(response.headers.items()),
+                    data=decoded_payload,
+                ),
+            )
+            self._log_debug(
+                "Received HTTP response",
+                method=method,
+                status_code=response.status,
+                path=path,
+            )
+            return self._unwrap_envelope(response_context.data)
+        except RequestTimeoutError as err:
+            self._log_error("Network request failed", method=method, path=path, reason=str(err))
+            raise
         except error.HTTPError as err:
-            payload = self._decode_error_payload(err)
+            payload = self._decode_error_payload(attempt.content)
             message = self._extract_error_message(payload) or str(err.reason or "Request failed")
             code = self._extract_error_code(payload)
             request_id = self._extract_request_id(payload, err.headers)
@@ -1005,8 +1216,7 @@ class SyncHTTPClient:
             )
         return payload["data"]
 
-    def _decode_error_payload(self, err: error.HTTPError) -> Any:
-        raw = err.read()
+    def _decode_error_payload(self, raw: bytes) -> Any:
         if not raw:
             return None
         text = raw.decode("utf-8")

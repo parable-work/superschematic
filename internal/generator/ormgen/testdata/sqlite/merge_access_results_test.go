@@ -201,6 +201,65 @@ func TestMergeIntoKeepsToTheCallerOnSQLite(t *testing.T) {
 		}
 	})
 
+	// pin pins a label at a place, private to its author.
+	pin := func(t *testing.T, on types.IdentityUUID, author uuid.UUID, place string) types.IdentityUUID {
+		t.Helper()
+		row, err := db.LabelPin.CreateOne(ctx, &types.LabelPin{Label: types.Label{Id: &on}, Author: id(t, author), Place: place, Audience: "private", AgentAccess: "readOnly"})
+		if err != nil {
+			t.Fatalf("a pin: %v", err)
+		}
+		return *row.Id
+	}
+	// takenOff is a pin of bob's that was taken off the label.
+	takenOff := func(t *testing.T, on types.IdentityUUID, place string) types.IdentityUUID {
+		t.Helper()
+		key := pin(t, on, bob, place)
+		if err := db.LabelPin.DeleteOne(ctx, key); err != nil {
+			t.Fatalf("take a pin off: %v", err)
+		}
+		return key
+	}
+	// pins counts the pins on a label and those that were taken off it.
+	pins := func(t *testing.T, on types.IdentityUUID) [2]int {
+		t.Helper()
+		var n [2]int
+		if err := raw.QueryRowContext(background, "SELECT count(*) FILTER (WHERE deleted_at IS NULL), count(*) FILTER (WHERE deleted_at IS NOT NULL) FROM label_pin WHERE label_id = ?1", text(on)).Scan(&n[0], &n[1]); err != nil {
+			t.Fatalf("count the pins: %v", err)
+		}
+		return n
+	}
+
+	t.Run("a user who may not write a pin that was taken off the label that stays merges neither, naming the pins, and writes nothing", func(t *testing.T) {
+		stays, goes := label(t, "stuck", ada, "private"), label(t, "jammed", ada, "private")
+		hidden := takenOff(t, stays, "shelf")
+		pin(t, goes, ada, "shelf")
+		beyond(t, asUser(ada), goes, stays, "LabelPin", hidden)
+		if !held(t, goes) || pins(t, goes) != [2]int{1, 0} || pins(t, stays) != [2]int{0, 1} {
+			t.Fatal("a merge the caller may not make wrote")
+		}
+		// Outside any operation the merge removes it for the pin that moves.
+		result, err := db.Label.MergeInto(ctx, goes, stays)
+		if err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+		if result.Repointed["LabelPin"] != 1 || result.Deleted["LabelPin"] != 1 || pins(t, stays) != [2]int{1, 0} {
+			t.Fatalf("the merge repointed %v and deleted %v, and the label holds %v pins", result.Repointed, result.Deleted, pins(t, stays))
+		}
+	})
+
+	t.Run("a pin that was taken off the label that stays asks nothing of the caller when no pin meets it", func(t *testing.T) {
+		stays, goes := label(t, "loud", ada, "private"), label(t, "noisy", ada, "private")
+		takenOff(t, stays, "wall")
+		pin(t, goes, ada, "shelf")
+		result, err := db.Label.MergeInto(asUser(ada), goes, stays)
+		if err != nil {
+			t.Fatalf("merge: %v", err)
+		}
+		if result.Repointed["LabelPin"] != 1 || result.Deleted["LabelPin"] != 0 || pins(t, stays) != [2]int{1, 1} {
+			t.Fatalf("the merge repointed %v and deleted %v, and the label holds %v pins", result.Repointed, result.Deleted, pins(t, stays))
+		}
+	})
+
 	t.Run("a party merges two labels only when its grants reach the notes on the one merged away", func(t *testing.T) {
 		stays, goes := label(t, "tidy", ada, "everyone"), label(t, "neat", ada, "everyone")
 		hidden := note(t, goes, ada, "everyone")

@@ -2,7 +2,7 @@
   "dialect": "postgres",
   "expanded": "beebc2e79c23e0f684ec8098a774d88dcec74e3f0eb967f7debd801c83d78b6e",
   "from": "beebc2e79c23e0f684ec8098a774d88dcec74e3f0eb967f7debd801c83d78b6e",
-  "hash": "a559d78a04146a17c34bc3d379798d63bceea27c69f84b3bf7739561d3adc734",
+  "hash": "543508a73beaa6bd87a00cf5c794b6b3078cebcd24d2004836bc2eaf7c4e382a",
   "service": "shop-db",
   "steps": [
     {
@@ -10,6 +10,7 @@
       "op": "addCheck",
       "phase": "contract",
       "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (length(note) \u003c= 100) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_note of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_note'; END IF; END $$",
         "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_note CHECK (length(note) \u003c= 100) NOT VALID"
       ],
       "subject": "table/order/constraint/ck_order_note",
@@ -27,11 +28,16 @@
       "index": 2,
       "op": "validateCheck",
       "phase": "contract",
+      "recovery": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_note",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (length(note) \u003c= 100) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_note of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_note'; END IF; END $$",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_note CHECK (length(note) \u003c= 100) NOT VALID"
+      ],
       "statements": [
-        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_note"
+        "DO $$ BEGIN BEGIN ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_note; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_note; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_note of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_note'; END $$"
       ],
       "subject": "table/order/constraint/ck_order_note",
-      "transactional": true
+      "transactional": false
     }
   ],
   "to": "0432b92e27212e1e7c20238531f6614412a0ffe67eb2572331db089b100b6566",

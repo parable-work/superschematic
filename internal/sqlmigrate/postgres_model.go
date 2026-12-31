@@ -559,17 +559,15 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 			RefColumns:     append([]string(nil), fk.AllRefColumns()...),
 			OnDelete:       onDelete,
 			SetNullColumns: append([]string(nil), fk.SetNullColumns...),
+			Deferrable:     fk.Deferrable,
 		})
 	}
 	for _, idx := range t.Indexes {
-		columns, err := unquote(idx.Columns)
+		index, err := indexOf(idx, unquote)
 		if err != nil {
 			return nil, err
 		}
-		table.Indexes = append(table.Indexes, &Index{
-			Name: idx.Name, Columns: columns, Method: idx.Type, Opclass: idx.Opclass, Unique: idx.Unique, NullsNotDistinct: idx.NullsNotDistinct, Where: idx.Where,
-			Expression: idx.Expression, InTransaction: idx.InTransaction, With: idx.With, LeadTenant: idx.LeadTenant,
-		})
+		table.Indexes = append(table.Indexes, index)
 	}
 	for _, check := range t.Checks {
 		spec := check.Spec
@@ -577,8 +575,8 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 			Name: check.Name, Column: check.Column,
 			In: append([]string(nil), spec.In...), ElementsIn: append([]string(nil), spec.ElementsIn...),
 			Min: spec.Min, Max: spec.Max, MinLength: spec.MinLength, MaxLength: spec.MaxLength,
-			Pattern: spec.Pattern, ListMin: spec.ListMin, ListMax: spec.ListMax,
-			Variant: spec.Variant,
+			Pattern: spec.Pattern, ListMin: spec.ListMin, ListMax: spec.ListMax, JSON: spec.JSON, JSONAsText: spec.JSONAsText,
+			Variant: spec.Variant, Row: spec.Row,
 		})
 	}
 	if len(t.SearchFields) > 0 {

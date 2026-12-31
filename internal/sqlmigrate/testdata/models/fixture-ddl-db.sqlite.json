@@ -135,6 +135,11 @@
           "max": 1,
           "min": 0,
           "name": "ck_line_item_confidence"
+        },
+        {
+          "column": "merchant",
+          "json": "object",
+          "name": "ck_line_item_merchant"
         }
       ],
       "columns": [

@@ -76,6 +76,28 @@ func (e *EnumDef) MemberSerializedAs(value string) *EnumValueDef {
 	return nil
 }
 
+// States returns every state the machine names, once each, in the order of
+// its transitions, terminal states and fromNull.
+func (m *StateMachine) States() []string {
+	var states []string
+	add := func(names ...string) {
+		for _, name := range names {
+			if !slices.Contains(states, name) {
+				states = append(states, name)
+			}
+		}
+	}
+	for _, tr := range m.Transitions {
+		if tr != nil {
+			add(tr.From)
+			add(tr.To...)
+		}
+	}
+	add(m.Terminal...)
+	add(m.FromNull...)
+	return states
+}
+
 // StateMachineOf returns td's machine on the field named field, or nil
 // when the type declares none on it.
 func (td *TypeDef) StateMachineOf(field string) *StateMachine {

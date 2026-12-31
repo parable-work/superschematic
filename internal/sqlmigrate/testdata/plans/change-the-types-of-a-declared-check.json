@@ -1,0 +1,124 @@
+{
+  "dialect": "postgres",
+  "expanded": "54fe428bcc32b11d15f0e782be27185ec612120a334806861e2694fae0064e86",
+  "from": "8a6b8c9a82bfc55cbca95909577614512145b95af447477d9a49bd1b5bd28b57",
+  "hash": "f08f264142120b466a89d6107fc8738364e66f570c55f878a00462e07a75b0cf",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_no_more_than_sent"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_quantity"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_quantity",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropCheck",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line DROP CONSTRAINT ck_order_line_returned"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_returned",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line/column/quantity",
+          "reason": "The change rewrites order_line and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/order_line/column/quantity"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/quantity",
+          "reason": "OrderLine.quantity changes from BIGINT to TEXT: servers built from the previous version still read and write BIGINT.",
+          "subject": "table/order_line/column/quantity"
+        }
+      ],
+      "index": 4,
+      "op": "alterColumnType",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line\n  ALTER COLUMN quantity TYPE TEXT USING quantity::TEXT"
+      ],
+      "subject": "table/order_line/column/quantity",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order_line/column/returned",
+          "reason": "The change rewrites order_line and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/order_line/column/returned"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/order_line/column/returned",
+          "reason": "OrderLine.returned changes from BIGINT to TEXT: servers built from the previous version still read and write BIGINT.",
+          "subject": "table/order_line/column/returned"
+        }
+      ],
+      "index": 5,
+      "op": "alterColumnType",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line\n  ALTER COLUMN returned TYPE TEXT USING returned::TEXT"
+      ],
+      "subject": "table/order_line/column/returned",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (returned = quantity) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (returned = quantity) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_no_more_than_sent",
+          "reason": "The @check no_more_than_sent of order_line gets a CHECK in the database: validating ck_order_line_no_more_than_sent fails when a row of order_line holds values its @check refuses, quantity, returned among them.",
+          "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent"
+        }
+      ],
+      "index": 7,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (returned = quantity) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_no_more_than_sent CHECK (returned = quantity) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_no_more_than_sent; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_no_more_than_sent; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_no_more_than_sent of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_no_more_than_sent'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_no_more_than_sent",
+      "transactional": false
+    }
+  ],
+  "to": "6a35f3d9f6fa05284f8230a8d3952400f546fb087298197e4d09017a5828d11f",
+  "toModel": null,
+  "version": 1
+}

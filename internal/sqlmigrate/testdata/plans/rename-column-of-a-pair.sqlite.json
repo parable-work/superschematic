@@ -1,0 +1,62 @@
+{
+  "dialect": "sqlite",
+  "from": "7797c6aeed64de508adc74edde2887f7eefd3e7854e786fcbdee040b6c9a50c5",
+  "hash": "bda9e21bee3f36e5d120a8f93f1fff50b5651b42693012351bb82dd3389a00d0",
+  "renames": [
+    "order.region=order.area"
+  ],
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "compat",
+          "id": "compat:table/order/column/area",
+          "reason": "order.region is renamed to order.area (Order.area): servers built from the previous version still use the old name.",
+          "subject": "table/order/column/area"
+        }
+      ],
+      "index": 1,
+      "op": "renameColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order\" RENAME COLUMN \"region\" TO \"area\""
+      ],
+      "subject": "table/order/column/area",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order/constraint/order_area_id_key",
+          "reason": "SQLite cannot rename an index, so the step drops it and builds it again under its new name holds the database's write lock for time that grows with order.",
+          "subject": "table/order/constraint/order_area_id_key"
+        }
+      ],
+      "index": 2,
+      "op": "renameConstraint",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX \"order_region_id_key\"",
+        "CREATE UNIQUE INDEX \"order_area_id_key\" ON \"order\" (\"area\", \"id\")"
+      ],
+      "subject": "table/order/constraint/order_area_id_key",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_moved_from_set_null\"",
+        "CREATE TRIGGER \"trg_order_line_moved_from_set_null\" AFTER DELETE ON \"order\" FOR EACH ROW\nBEGIN\n  UPDATE \"order_line\" SET \"moved_from\" = NULL\n    WHERE \"region\" = OLD.\"area\" AND \"moved_from\" = OLD.\"id\";\nEND"
+      ],
+      "subject": "trigger/order/trg_order_line_moved_from_set_null",
+      "transactional": true
+    }
+  ],
+  "to": "06e8f1867bf18e7e6dab7bd3a580c0ccc07a28037bdfab78437e6b836458b8b8",
+  "toModel": null,
+  "version": 1
+}

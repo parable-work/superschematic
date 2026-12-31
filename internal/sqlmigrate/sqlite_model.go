@@ -90,6 +90,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		name, origin string
 	}
 	var searchTextTables []searchTextTable
+	isKey := func(table, column string) bool {
+		return slices.ContainsFunc(out.Tables, func(t sqlgen.Table) bool {
+			return t.Name == table && slices.ContainsFunc(t.Columns, func(c sqlgen.Column) bool { return c.Name == column && c.IsPrimaryKey })
+		})
+	}
 	for i := range out.Tables {
 		table, err := entityTable(&out.Tables[i], ns)
 		if err != nil {
@@ -105,13 +110,13 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		}
 		table.Queue = queueKeyOf(schema, &out.Tables[i])
 		errs = append(errs, sqliteTable(table))
-		m.Triggers = append(m.Triggers, sqliteSameTenantSetNullTriggers(table)...)
+		m.Triggers = append(m.Triggers, sqliteSetNullTriggers(table, isKey)...)
 		m.Tables = append(m.Tables, table)
 	}
 	for _, jt := range out.JoinTables {
 		table := joinTable(jt, types[jt.LeftTable], ns)
 		errs = append(errs, sqliteTable(table))
-		m.Triggers = append(m.Triggers, sqliteSameTenantSetNullTriggers(table)...)
+		m.Triggers = append(m.Triggers, sqliteSetNullTriggers(table, isKey)...)
 		m.Tables = append(m.Tables, table)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -365,11 +370,33 @@ func sqliteRefusals(out *sqlgen.DDLOutput, types map[string]string) error {
 			if idx.Type != "BTREE" {
 				refuse("the index %s of %s is a %s index", idx.Name, t.OriginalName, idx.Type)
 			}
-			if idx.Opclass != "" {
-				refuse("the index %s of %s names the operator class %s", idx.Name, t.OriginalName, idx.Opclass)
+			var opclasses []string
+			for _, key := range idx.KeyList() {
+				if key.Opclass != "" && !slices.Contains(opclasses, key.Opclass) {
+					opclasses = append(opclasses, key.Opclass)
+					refuse("the index %s of %s names the operator class %s", idx.Name, t.OriginalName, key.Opclass)
+				}
+				if key.Expression == "" {
+					continue
+				}
+				expression, err := sqlutil.ParseIndexExpression(key.Expression)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("sqlmigrate: the index %s of %s is over %s, which %w", idx.Name, t.OriginalName, key.Expression, err))
+				} else if why := expression.SQLiteRefusal(); why != "" {
+					errs = append(errs, fmt.Errorf("sqlmigrate: the sqlite dialect takes no index over %s, as the index %s of %s is: it %s", key.Expression, idx.Name, t.OriginalName, why))
+				}
+			}
+			if len(idx.Include) > 0 {
+				refuse("the index %s of %s keeps columns beside its keys (include)", idx.Name, t.OriginalName)
 			}
 			if idx.NullsNotDistinct {
 				refuse("the index %s of %s makes nulls collide (nullsNotDistinct)", idx.Name, t.OriginalName)
+			}
+		}
+		for _, check := range t.Checks {
+			// SQLite keeps fifteen digits of a decimal.
+			if row := check.Spec.Row; row != nil && len(row.Decimals()) > 0 {
+				refuse("the @check %s of %s compares decimals (%s)", row.Name, t.OriginalName, strings.Join(row.Decimals(), ", "))
 			}
 		}
 	}
@@ -442,6 +469,13 @@ func sqliteTable(t *Table) error {
 		}
 		col.Type, col.Default, col.Holds, col.Element = sqlite, def, sqliteHolds(pg), sqliteElement(pg)
 	}
+	// A descending key ends with the rows that have no value by itself, and
+	// SQLite takes no NULLS LAST in an index.
+	for _, idx := range t.Indexes {
+		for i := range idx.Keys {
+			idx.Keys[i].NullsLast = false
+		}
+	}
 	// Drop Postgres-only check predicates (patterns and enum-list membership)
 	// and any check left empty after dropping them.
 	if len(t.Checks) > 0 {
@@ -462,13 +496,50 @@ func sqliteTable(t *Table) error {
 	return errors.Join(errs...)
 }
 
-// sqliteSameTenantSetNullTriggers rewrites composite same-tenant SET NULL
-// foreign keys on SQLite (which does not support Postgres 15+ ON DELETE SET
-// NULL (<col>)) into a single-column SET NULL foreign key plus BEFORE INSERT
-// and BEFORE UPDATE triggers that enforce same-tenant integrity (#923).
-func sqliteSameTenantSetNullTriggers(t *Table) []*Trigger {
+// sqliteSetNullName is the name of the trigger that empties the column of
+// table that a link holds, once the row it names is gone.
+func sqliteSetNullName(table, column string) string {
+	return "trg_" + table + "_" + column + "_set_null"
+}
+
+// sqliteSetNullTrigger is that trigger, called name, for the foreign key fk of
+// table. The link's own column is the last of the key, after its pairs.
+func sqliteSetNullTrigger(name, table string, fk *ForeignKey) *Trigger {
+	same := make([]string, len(fk.Columns))
+	for i, own := range fk.Columns {
+		same[i] = qs(own) + " = OLD." + qs(fk.RefColumns[i])
+	}
+	return &Trigger{
+		Name:  name,
+		Table: fk.RefTable,
+		Definition: fmt.Sprintf("CREATE TRIGGER %s AFTER DELETE ON %s FOR EACH ROW\nBEGIN\n  UPDATE %s SET %s = NULL\n    WHERE %s;\nEND",
+			qs(name), qs(fk.RefTable), qs(table), qs(fk.Columns[len(fk.Columns)-1]), strings.Join(same, " AND ")),
+	}
+}
+
+// sqliteSetNullTriggers rewrites each foreign key of several columns that is
+// ON DELETE SET NULL, which on SQLite empties every column of the key, where
+// Postgres empties the ones it is given (ON DELETE SET NULL (<col>)).
+//
+// One over the tenant and the reference becomes a single-column SET NULL
+// foreign key plus BEFORE INSERT and BEFORE UPDATE triggers that enforce
+// same-tenant integrity (#923). One that holds a link's pairs too (within), or
+// names a row by a value that each tenant may have once and not by its key,
+// keeps its columns and takes no action, and a trigger empties the reference
+// once the row it names is gone, in the same statement, at whose end SQLite
+// checks the key. isKey says whether a column is the key of a table.
+func sqliteSetNullTriggers(t *Table, isKey func(table, column string) bool) []*Trigger {
 	var out []*Trigger
 	for _, fk := range t.ForeignKeys {
+		fk.Deferrable = false
+		if fk.OnDelete == "SET NULL" && len(fk.Columns) > 1 && len(fk.SetNullColumns) == 1 &&
+			(len(fk.Columns) > 2 || fk.Columns[0] != ir.TenantIDColumn || !isKey(fk.RefTable, fk.RefColumns[1])) {
+			trigger := sqliteSetNullTrigger(sqliteSetNullName(t.Name, fk.SetNullColumns[0]), t.Name, fk)
+			trigger.Origin = t.Origin
+			fk.OnDelete, fk.SetNullColumns = "NO ACTION", nil
+			out = append(out, trigger)
+			continue
+		}
 		if fk.OnDelete == "SET NULL" &&
 			len(fk.Columns) == 2 && fk.Columns[0] == ir.TenantIDColumn &&
 			len(fk.RefColumns) == 2 && fk.RefColumns[0] == ir.TenantIDColumn {

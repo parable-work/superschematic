@@ -1,5 +1,7 @@
 package ir
 
+import "strings"
+
 // ValueRules are the Validate<T, C> rules a field or an argument declares on
 // its own value (D12, amended; D84): min and max bound a number, minLength and
 // maxLength a text's length in code points, pattern is a regular expression
@@ -7,7 +9,7 @@ package ir
 // list of T[][]), precision and scale bound a Generic.Decimal's digits, and
 // dimensions bounds an Embedding.Vector's length. The length, pattern, range,
 // digit and dimension rules apply to a single value and to every element of a
-// list.
+// list. in names the members of its enum that one value may hold.
 //
 // FieldDef and ArgumentDef embed it, so its keys sit flat beside theirs in
 // the IR's JSON and YAML; the generators' parameter models embed it too, so
@@ -53,11 +55,17 @@ type ValueRules struct {
 	// (Validate<Embedding.Vector, { dimensions }>, D84), and a DB column of it
 	// is vector(n). Nil means any length.
 	ValidateDimensions *int `json:"validateDimensions,omitempty" yaml:"validateDimensions,omitempty"`
+
+	// ValidateIn are the members of the value's enum that it may hold, by
+	// their serialized values, in the order the author lists them
+	// (Validate<Kind, { in: [Kind.Album, Kind.Photo] }>). The generated types
+	// stay the whole enum. Nil means any member.
+	ValidateIn []string `json:"validateIn,omitempty" yaml:"validateIn,omitempty" jsonschema:"minItems=1,uniqueItems=true"`
 }
 
 // Any reports whether any of the rules is set.
 func (r ValueRules) Any() bool {
-	return r.HasRange() || r.HasText() || r.HasList() || r.HasDecimal() || r.HasDimensions()
+	return r.HasRange() || r.HasText() || r.HasList() || r.HasDecimal() || r.HasDimensions() || r.HasIn()
 }
 
 // HasRange reports whether min or max bounds a number.
@@ -90,6 +98,16 @@ func (r ValueRules) HasDimensions() bool {
 	return r.ValidateDimensions != nil
 }
 
+// HasIn reports whether in names a part of an enum.
+func (r ValueRules) HasIn() bool {
+	return r.ValidateIn != nil
+}
+
+// InMessage says which members in allows, as every validator does.
+func (r ValueRules) InMessage() string {
+	return "must be one of: " + strings.Join(r.ValidateIn, ", ")
+}
+
 // DecimalScale is the scale of a value with a precision: its ValidateScale,
 // or 0, as NUMERIC(p) means NUMERIC(p,0).
 func (r ValueRules) DecimalScale() int {
@@ -109,9 +127,10 @@ func (r ValueRules) DecimalIntegerDigits() int {
 }
 
 // HasValue reports whether a rule checks a single value, or each element
-// of a list: a range, length, pattern, decimal-digit or dimension rule.
+// of a list: a range, length, pattern, decimal-digit or dimension rule, or
+// the members in allows.
 func (r ValueRules) HasValue() bool {
-	return r.HasRange() || r.HasText() || r.HasDecimal() || r.HasDimensions()
+	return r.HasRange() || r.HasText() || r.HasDecimal() || r.HasDimensions() || r.HasIn()
 }
 
 // Element is the rules an element of a list takes: the value rules, without
@@ -123,7 +142,7 @@ func (r ValueRules) Element() ValueRules {
 
 // Names names the rules that are set, in the order Validate's config lists
 // them: min, max, minLength, maxLength, listMin, listMax, pattern,
-// precision, scale, dimensions.
+// precision, scale, dimensions, in.
 func (r ValueRules) Names() []string {
 	var names []string
 	for _, rule := range []struct {
@@ -140,6 +159,7 @@ func (r ValueRules) Names() []string {
 		{"precision", r.ValidatePrecision != nil},
 		{"scale", r.ValidateScale != nil},
 		{"dimensions", r.ValidateDimensions != nil},
+		{"in", r.HasIn()},
 	} {
 		if rule.set {
 			names = append(names, rule.name)

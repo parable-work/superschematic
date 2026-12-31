@@ -6,6 +6,7 @@ import type { ScalarDef, SchemaInput } from '@superschematic/schema-ir';
 // runtime.
 export type {
   ArgumentDef,
+  CheckDef,
   DefinitionKind,
   EnumDef,
   EnumValueDef,

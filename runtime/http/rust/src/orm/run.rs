@@ -2279,6 +2279,37 @@ impl<C: Client> Runner<'_, C> {
         }
     }
 
+    // refuse_parted refuses a merge that moves a link to a row with another
+    // value in a field that the link holds equal on both rows. It reads with
+    // both rows locked, before a statement writes.
+    async fn refuse_parted(
+        &self,
+        merge: &super::Merge,
+        from: &Value,
+        into: &Value,
+    ) -> Result<(), Error> {
+        for part in &merge.parts {
+            let read = self.plan.merge_statement(
+                &super::MergeStatement {
+                    sql: part.parted.clone(),
+                    actor: None,
+                },
+                from,
+                into,
+            )?;
+            if self.client.scalar(self.table, &read).await?.is_some() {
+                return Err(Error::Merge {
+                    code: super::MERGE_PARTED,
+                    message: format!(
+                        "{} {from} cannot be merged into {into}: {}",
+                        self.table.name, part.why
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     // merge_steps runs a merge's statements in its savepoint.
     async fn merge_steps(
         &self,
@@ -2324,7 +2355,7 @@ impl<C: Client> Runner<'_, C> {
             let Some(reach) = &step.reach else {
                 continue;
             };
-            let Some(read) = self.plan.merge_reach(reach, from)? else {
+            let Some(read) = self.plan.merge_reach(reach, from, into)? else {
                 continue;
             };
             if self.scalar(&read).await?.is_some() {
@@ -2336,6 +2367,14 @@ impl<C: Client> Runner<'_, C> {
                     ),
                 });
             }
+        }
+        self.refuse_parted(merge, from, into).await?;
+        let bare = |sql: &String| super::plan::Statement {
+            sql: sql.clone(),
+            args: Vec::new(),
+        };
+        if let Some(defer) = &merge.defer {
+            self.execute(&bare(defer)).await?;
         }
         if merge.history_actor {
             self.execute(&self.plan.merge_history_actor()).await?;
@@ -2388,6 +2427,9 @@ impl<C: Client> Runner<'_, C> {
                 args: Vec::new(),
             })
             .await?;
+        }
+        if let Some(settle) = &merge.settle {
+            self.execute(&bare(settle)).await?;
         }
         self.delete_one(from, &WriteOptions::default()).await?;
         Ok(result)

@@ -168,8 +168,8 @@ func TestArrayOfArraysJSONUnionDecoder(t *testing.T) {
 }
 
 // TestArrayOfArraysJSONCodec compiles the generated utils.go (stdlib only)
-// and checks the T[][] encoder: a nil outer list is JSON null like any JSON
-// field value, a nil inner list is written as [], ragged lists keep their
+// and checks the T[][] encoder: a nil outer list is written as [], like any
+// required list, and so is a nil inner one, ragged lists keep their
 // shape, the caller's value is not modified, and the JSON decoder reads every
 // case back.
 func TestArrayOfArraysJSONCodec(t *testing.T) {
@@ -238,7 +238,7 @@ func TestArrayOfArraysStrings(t *testing.T) {
 		json  string
 		back  [][]string
 	}{
-		{"nil outer", nil, "null", nil},
+		{"nil outer", nil, "[]", [][]string{}},
 		{"empty outer", [][]string{}, "[]", [][]string{}},
 		{"empty inner", [][]string{{}}, "[[]]", [][]string{{}}},
 		{"nil inner", [][]string{nil, {"a"}, nil}, ` + "`" + `[[],["a"],[]]` + "`" + `, [][]string{{}, {"a"}, {}}},

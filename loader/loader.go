@@ -1527,6 +1527,9 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			return nil, err
 		}
 	}
+	// A type has the checks of the class it extends, and a view or input
+	// those of its table whose fields it holds.
+	verify.InheritChecks(schema, vin)
 	res := verify.Run(schema, vin)
 	for _, warning := range res.Warnings {
 		if o.warn != nil {

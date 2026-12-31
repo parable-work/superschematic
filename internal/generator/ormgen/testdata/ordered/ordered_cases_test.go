@@ -294,6 +294,9 @@ func runOrderedCases(t *testing.T, ctx context.Context, tables orderedTables) {
 			if created.Rank == "" {
 				t.Fatalf("the task %s was created with no position", task[0])
 			}
+			if version := created.Id[6] >> 4; version != 7 {
+				t.Fatalf("the task %s has a version %d UUID as its key, want version 7", task[0], version)
+			}
 		}
 		// Code points order B before a and b, where a language's collation
 		// orders a first; the tasks of no lane are a group, read last.

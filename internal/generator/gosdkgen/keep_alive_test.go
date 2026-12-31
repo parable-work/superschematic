@@ -218,7 +218,6 @@ func TestClientsWithNoTransportShareThePool(t *testing.T) {
 	wrapped := keepAliveClient(t, SDKConfig{BaseURL: "http://api.invalid", Transport: SharedTransport()})
 	for name, transport := range map[string]http.RoundTripper{
 		"the first client":            first.client.httpClient.Transport,
-		"the first client's streams":  first.client.streamClient.Transport,
 		"the second client":           second.client.httpClient.Transport,
 		"a client of SharedTransport": wrapped.client.httpClient.Transport,
 	} {

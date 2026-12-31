@@ -416,6 +416,7 @@ pub const POSTGRES: &str = r#"{
           "field": "labels",
           "qualified": "board.labels",
           "json": true,
+          "jsonKind": "array",
           "required": true
         },
         {
@@ -424,6 +425,7 @@ pub const POSTGRES: &str = r#"{
           "field": "states",
           "qualified": "board.states",
           "json": true,
+          "jsonKind": "array",
           "required": true
         },
         {
@@ -432,6 +434,7 @@ pub const POSTGRES: &str = r#"{
           "field": "walls",
           "qualified": "board.walls",
           "json": true,
+          "jsonKind": "array",
           "required": true
         },
         {
@@ -439,7 +442,8 @@ pub const POSTGRES: &str = r#"{
           "column": "scores",
           "field": "scores",
           "qualified": "board.scores",
-          "json": true
+          "json": true,
+          "jsonKind": "array"
         }
       ],
       "statements": {

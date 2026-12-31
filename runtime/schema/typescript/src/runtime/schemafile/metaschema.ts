@@ -20,6 +20,7 @@ export interface SchemaNode {
   properties?: Record<string, SchemaNode>;
   required?: string[];
   additionalProperties?: SchemaNode | boolean;
+  oneOf?: SchemaNode[];
 }
 
 /**

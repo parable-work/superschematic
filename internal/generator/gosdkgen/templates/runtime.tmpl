@@ -23,7 +23,7 @@ import (
 {{- if .HasQueryLists}}
 	"strings"
 {{- end}}
-{{- if .HasSubscribableEndpoints}}
+{{- if or .HasSubscribableEndpoints .HasOperationTimeouts}}
 	"time"
 {{- end}}
 )
@@ -78,6 +78,27 @@ func newIdempotencyKey() string {
 	h := hex.EncodeToString(b[:])
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
+{{- if .HasOperationTimeouts}}
+
+// operationTimeout is the context key of how long an attempt of a call may
+// take.
+type operationTimeout struct{}
+
+// WithOperationTimeout returns the context of one call to an operation the
+// server works on for longer than a client waits by default: an attempt of the
+// call may take timeout, unless SDKConfig.Timeout is set. The generated
+// methods call it.
+func WithOperationTimeout(ctx context.Context, timeout time.Duration) context.Context {
+	return context.WithValue(ctx, operationTimeout{}, timeout)
+}
+
+// OperationTimeout is the timeout WithOperationTimeout gave the call of ctx,
+// false for none.
+func OperationTimeout(ctx context.Context) (time.Duration, bool) {
+	timeout, _ := ctx.Value(operationTimeout{}).(time.Duration)
+	return timeout, timeout > 0
+}
+{{- end}}
 
 // DownloadedFile is the file a FileDownload operation answers (D81): its
 // bytes, the filename Content-Disposition offered, "" for none, and the

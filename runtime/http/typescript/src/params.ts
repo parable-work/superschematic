@@ -68,6 +68,8 @@ export interface ParamSpec {
   readonly isMap?: boolean;
   /** Serialized member values when kind is 'enum'. */
   readonly enumValues?: readonly string[];
+  /** The ones of enumValues the parameter may hold (Validate's `in`); any when absent. */
+  readonly in?: readonly string[];
   /** Applied when the parameter is absent. */
   readonly defaultValue?: string;
   readonly min?: number;
@@ -169,8 +171,9 @@ function decodeScalar(location: ParamLocation, spec: ParamSpec, raw: string, pat
     }
     case 'enum': {
       if (!spec.enumValues?.includes(raw)) {
-        refuse(location, spec, `expected one of ${(spec.enumValues ?? []).join(', ')}`, null, path);
+        refuse(location, spec, `expected one of ${(spec.in ?? spec.enumValues ?? []).join(', ')}`, null, path);
       }
+      if (spec.in && !spec.in.includes(raw)) refuseAt(location, spec, path, 'in', `must be one of: ${spec.in.join(', ')}`);
       return raw;
     }
     case 'object':

@@ -1,6 +1,8 @@
 package sqlmigrate
 
 import (
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -249,7 +251,7 @@ func addProductEmbedding(s *ir.Schema, dimensions int) {
 	s.Scalars[ir.VectorScalarName] = &ir.ScalarDef{Name: ir.VectorScalarName, LanguagePrimitive: ir.LanguageString}
 	addField(s, "Product", &ir.FieldDef{Name: "embedding", TypeRef: ir.TypeRef{Name: ir.VectorScalarName}, ValueRules: ir.ValueRules{ValidateDimensions: &dimensions}})
 	m, ef := 16, 64
-	typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: []string{"embedding"}, Method: ir.IndexMethodHNSW, Ops: "vector_cosine_ops", M: &m, EFConstruction: &ef}}
+	typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("embedding"), Method: ir.IndexMethodHNSW, Ops: "vector_cosine_ops", M: &m, EFConstruction: &ef}}
 }
 
 // addProductHalfvecEmbedding is addProductEmbedding stored as
@@ -457,10 +459,10 @@ var planCases = []planCase{
 
 	// Indexes and unique fields.
 	{name: "add-index", after: func(s *ir.Schema) {
-		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: []string{"sku"}}}
+		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku")}}
 	}},
 	{name: "add-unique-index", after: func(s *ir.Schema) {
-		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: []string{"sku"}, Unique: true, Name: "sku"}}
+		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku"), Unique: true, Name: "sku"}}
 	}},
 	{name: "drop-index", after: func(s *ir.Schema) { typeNamed(s, "Order").Indexes = nil }},
 	{name: "add-unique", after: func(s *ir.Schema) { fieldNamed(s, "Order", "code").Unique = true }},
@@ -489,6 +491,127 @@ var planCases = []planCase{
 			def := "00000000-0000-4000-8000-000000000001"
 			fieldNamed(s, "OrderLine", "product").Default = &def
 		}},
+	// Links beyond a relation and its onDelete: a plain ID that a foreign key
+	// holds, by the target's key or by one of its values, and a pair of fields
+	// that hold the same value on both rows (within).
+	{name: "hold-plain-id-within",
+		before: linkLine(nil),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		rows:   lineMovedFromOrder},
+	{name: "let-go-of-plain-id-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after:  linkLine(nil),
+		rows:   lineMovedFromOrder},
+	{name: "hold-plain-id-without-its-pair",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "CASCADE", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "CASCADE"}),
+		rows:   lineMovedFromOrder},
+	{name: "change-on-delete-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "NO ACTION", Within: inRegion}),
+		rows:   lineMovedFromOrder},
+	{name: "change-on-delete-within-to-set-null",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "NO ACTION", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		rows:   lineMovedFromOrder},
+	{name: "change-the-pair-of-a-link",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: map[string]string{"sku": "region"}}),
+		rows:   lineMovedFromOrder},
+	{name: "add-plain-id-within",
+		before: linkRegions,
+		after:  linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})},
+	{name: "hold-value-of-a-unique-field",
+		before: func(s *ir.Schema) { linkLineToCode(s, nil) },
+		after: func(s *ir.Schema) {
+			linkLineToCode(s, &ir.RelationDef{Type: "Order", OnDelete: "RESTRICT", Value: "code"})
+		}},
+	{name: "rename-column-of-a-pair",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: map[string]string{"region": "area"}})(s)
+			fieldNamed(s, "Order", "region").Name = "area"
+		},
+		renames: []Rename{{From: "order.region", To: "order.area"}},
+		rows:    lineMovedFromOrder},
+	// SQLite copies a table to give a column a check, and gives the copy no
+	// name that another table's trigger uses: the one that empties a link is
+	// the target's, and names the table that holds the link.
+	{name: "check-on-a-table-with-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "OrderLine", "sku").ValidateMaxLength = intPtr(100)
+		},
+		rows: lineMovedFromOrder},
+	{name: "check-on-the-target-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100)
+		},
+		rows: lineMovedFromOrder},
+	// SQLite follows a rename in the trigger that empties a link, which stays
+	// until contract under the name it had. When expand copies one of its
+	// tables too, the step creates that trigger again, over the new names.
+	{name: "rename-the-table-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "OrderLine", "sku").Required = false
+			renameType(s, "OrderLine", "Item")
+		},
+		renames: []Rename{{From: "order_line", To: "item"}},
+		rows:    movedFrom("item", "moved_from", "order")},
+	{name: "rename-the-column-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			fieldNamed(s, "Order", "placedAt").Required = false
+			fieldNamed(s, "OrderLine", "movedFrom").Name = "takenFrom"
+		},
+		renames: []Rename{{From: "order_line.moved_from", To: "order_line.taken_from"}},
+		rows:    movedFrom("order_line", "taken_from", "order")},
+	{name: "rename-the-target-of-a-link-and-change-its-pair",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: map[string]string{"sku": "region"}})(s)
+			fieldNamed(s, "Order", "placedAt").Required = false
+			renameType(s, "Order", "Purchase")
+		},
+		renames: []Rename{{From: "order", To: "purchase"}},
+		rows:    movedFrom("order_line", "moved_from", "purchase")},
+	{name: "rename-a-table-that-links-to-itself-and-change-its-pair",
+		before: linkReferrer("region"),
+		after: func(s *ir.Schema) {
+			linkReferrer("country")(s)
+			fieldNamed(s, "Customer", "name").Required = false
+			renameType(s, "Customer", "Client")
+		},
+		renames: []Rename{{From: "customer", To: "client"}}},
+	// Contract drops a link's column in the copy of its table, and copies
+	// another table after it: the trigger that emptied the link is gone by then.
+	{name: "drop-the-column-of-a-link-within",
+		before: func(s *ir.Schema) {
+			linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion})(s)
+			addField(s, "Label", &ir.FieldDef{Name: "color", TypeRef: stringRef})
+		},
+		after: func(s *ir.Schema) {
+			linkRegions(s)
+			fieldNamed(s, "OrderLine", "sku").ValidateMaxLength = intPtr(100)
+			addField(s, "Label", &ir.FieldDef{Name: "color", TypeRef: stringRef, Required: true})
+		}},
+	// Contract drops the link of a table that goes before the unique constraint
+	// or index of the table it names, and the table after it.
+	{name: "drop-the-table-of-a-link-within",
+		before: linkLine(&ir.RelationDef{Type: "Order", OnDelete: "SET NULL", Within: inRegion}),
+		after: func(s *ir.Schema) {
+			linkRegions(s)
+			dropLines(s)
+		}},
+	{name: "drop-the-table-of-a-link-by-an-index",
+		before: linkLineToIndex(&ir.RelationDef{Type: "Order", OnDelete: "RESTRICT", Value: "code"}),
+		after:  dropLines},
 	// Expand renames the foreign key with its column, so contract replaces
 	// it under its new name.
 	{name: "rename-column-and-change-on-delete", after: func(s *ir.Schema) {
@@ -651,6 +774,12 @@ var planCases = []planCase{
 	{name: "narrow-enum-check",
 		before: func(s *ir.Schema) { addOrderStatus(s, statusRef, "placed", "shipped", "cancelled") },
 		after:  func(s *ir.Schema) { addOrderStatus(s, statusRef, "placed", "shipped") }},
+	{name: "widen-enum-part-check",
+		before: func(s *ir.Schema) { addOrderStatusPart(s, "placed") },
+		after:  func(s *ir.Schema) { addOrderStatusPart(s, "placed", "shipped") }},
+	{name: "narrow-enum-part-check",
+		before: func(s *ir.Schema) { addOrderStatusPart(s, "shipped", "placed") },
+		after:  func(s *ir.Schema) { addOrderStatusPart(s, "placed") }},
 	{name: "change-validate-check",
 		before: func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100) },
 		after:  func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(50) }},
@@ -659,6 +788,64 @@ var planCases = []planCase{
 	// A column contract drops takes its check with it.
 	{name: "drop-checked-column", before: func(s *ir.Schema) { fieldNamed(s, "Order", "note").ValidateMaxLength = intPtr(100) },
 		after: func(s *ir.Schema) { dropField(s, "Order", "note") }},
+	// The check of a @check declaration, which reads several columns. SQLite
+	// names no other check, and renames none, so it copies a renamed table that
+	// has one.
+	{name: "declare-check", before: countReturned(""), after: countReturned("quantity")},
+	// Between the phases the check takes what either version's takes.
+	{name: "change-declared-check", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		returned := typeNamed(s, "OrderLine").Checks[0].Require.Fields["returned"]
+		returned.Lte, returned.Between = nil, []*ir.CheckOperand{{Literal: json.Number("0")}, {Literal: json.Number("8")}}
+	}},
+	{name: "change-declared-check-to-a-new-column", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		dropField(s, "OrderLine", "quantity")
+		addField(s, "OrderLine", &ir.FieldDef{Name: "sent", TypeRef: int64Ref})
+		countReturned("sent")(s)
+	}, noSeed: "a line has no sent until someone fills it, and the new check wants one"},
+	{name: "change-declared-check-to-one-of-two-ways", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		countReturnedOrSample(s)
+		few := []*ir.CheckOperand{{Literal: json.Number("0")}, {Literal: json.Number("8")}}
+		typeNamed(s, "OrderLine").Checks[0].Require.AnyOf[1] = &ir.CheckCondition{Fields: map[string]*ir.CheckTest{"returned": {Between: few}}}
+	}},
+	// One check that takes all that the other one takes stands in both phases.
+	{name: "widen-declared-check", before: countReturned("quantity"), after: countReturnedOrSample},
+	{name: "narrow-declared-check", before: countReturnedOrSample, after: countReturned("quantity")},
+	// A column that either version leaves out may be null in both phases.
+	{name: "narrow-declared-check-of-an-optional-column", before: countReturnedOrSample, after: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		fieldNamed(s, "OrderLine", "quantity").Required = false
+	}},
+	// SQLite names no check anew, so its table is copied in both phases.
+	{name: "rename-a-table-whose-declared-check-narrows", before: countReturnedOrSample, after: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		renameType(s, "OrderLine", "Item")
+	}, renames: []Rename{{From: "order_line", To: "item"}}},
+	// The old check says nothing of a column's new type, so it goes first.
+	{name: "change-declared-check-and-the-type-it-read", before: countReturned("quantity"), after: func(s *ir.Schema) {
+		nine := "9"
+		fieldNamed(s, "OrderLine", "quantity").TypeRef = stringRef
+		addField(s, "OrderLine", &ir.FieldDef{Name: "sent", TypeRef: int64Ref, Required: true, Default: &nine})
+		countReturned("sent")(s)
+	}},
+	{name: "change-the-types-of-a-declared-check", before: allReturned(int64Ref, ir.CheckWhole), after: allReturned(stringRef, ir.CheckText)},
+	{name: "require-a-column-of-a-declared-check", before: func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		fieldNamed(s, "OrderLine", "quantity").Required = false
+	}, after: countReturned("quantity")},
+	{name: "rename-a-table-with-a-declared-check", before: countReturned("quantity"),
+		after: func(s *ir.Schema) {
+			countReturned("quantity")(s)
+			renameType(s, "OrderLine", "Item")
+		},
+		renames: []Rename{{From: "order_line", To: "item"}}},
+	{name: "rename-a-column-of-a-declared-check", before: countReturned("quantity"),
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "OrderLine", "quantity").Name = "sent"
+			countReturned("sent")(s)
+		},
+		renames: []Rename{{From: "order_line.quantity", To: "order_line.sent"}}},
+	{name: "drop-a-column-with-its-declared-check", before: countReturned("quantity")},
 	// Pattern CHECKs render on Postgres (~) and are omitted on SQLite (D83).
 	{name: "add-pattern-check",
 		after: func(s *ir.Schema) { fieldNamed(s, "Order", "code").ValidatePattern = `^[a-z]+$` }},
@@ -681,19 +868,112 @@ var planCases = []planCase{
 
 	// Richer indexes (D83).
 	{name: "add-expression-index", after: func(s *ir.Schema) {
-		typeNamed(s, "Customer").Indexes = []ir.IndexDef{{Keys: []string{"email"}, Name: "email_lower", Expression: "lower(email)"}}
+		typeNamed(s, "Customer").Indexes = []ir.IndexDef{{Keys: []ir.IndexKey{{Fields: []string{"email"}, Expression: "lower(email)"}}, Name: "email_lower"}}
 	}},
 	{name: "add-index-in-transaction", after: func(s *ir.Schema) {
 		no := false
-		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: []string{"sku"}, Concurrently: &no}}
+		typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku"), Concurrently: &no}}
 	}},
 	{name: "add-partial-brin-index", noSQLite: "sqlite has no BRIN index", after: func(s *ir.Schema) {
 		typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes,
-			ir.IndexDef{Keys: []string{"placedAt"}, Method: ir.IndexMethodBRIN, Where: "total > 0"})
+			ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Method: ir.IndexMethodBRIN, Where: "total > 0"})
 	}},
 	{name: "add-opclass-index", noSQLite: "sqlite has no operator classes", after: func(s *ir.Schema) {
-		typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: []string{"title"}, Name: "title_trgm", Method: ir.IndexMethodGIN, Ops: "gin_trgm_ops"}}
+		typeNamed(s, "Product").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Name: "title_trgm", Method: ir.IndexMethodGIN, Ops: "gin_trgm_ops"}}
 	}},
+
+	// Keys that say more than a column: one in descending order, an
+	// expression beside others, columns kept beside them, and a unique index
+	// that holds the deleted rows too.
+	{name: "add-descending-index", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("customer", "-reference", "-id")})
+	}},
+	{name: "change-index-direction",
+		before: func(s *ir.Schema) {
+			typeNamed(s, "Order").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("customer", "placedAt"), Name: "recent"}}
+		},
+		after: func(s *ir.Schema) {
+			typeNamed(s, "Order").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("customer", "-placedAt"), Name: "recent"}}
+		}},
+	{name: "add-expression-key-index", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Unique: true, Name: "customer_code", Keys: []ir.IndexKey{
+			{Field: "customer"}, {Fields: []string{"code"}, Expression: "lower(code)"}, {Fields: []string{"note"}, Expression: "length(note)", Desc: true},
+		}})
+	}},
+	{name: "add-key-operator-class", noSQLite: "sqlite has no operator classes", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Name: "code_start", Keys: []ir.IndexKey{
+			{Field: "customer"}, {Fields: []string{"code"}, Expression: "lower(code)", Ops: "text_pattern_ops"},
+		}})
+	}},
+	{name: "add-include-index", noSQLite: "sqlite keeps no columns beside an index's keys", after: func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("customer", "-placedAt"), Include: []string{"code", "total"}})
+	}},
+	{name: "change-include-index", noSQLite: "sqlite keeps no columns beside an index's keys",
+		before: func(s *ir.Schema) {
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"code"}})
+		},
+		after: func(s *ir.Schema) {
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"code", "total"}})
+		}},
+	// A column of any JSON value whose type now says a kind, as every column
+	// of a list or a map was before its table held it to one. The generated
+	// code wrote JSON's null for a list without a value, which the plan's
+	// hazard says how to repair, and the case repairs before the plan.
+	{name: "json-list-gets-its-kind",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: anyJSON, Required: true}) },
+		after:  func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true}) },
+		rows: extraRows{
+			seed:   []string{"UPDATE order_line SET extras = 'null'", jsonNullRepairStatement},
+			checks: []seedCheck{{Name: "the JSON null is an empty list", SQL: "SELECT count(*) = 1 FROM order_line WHERE extras = '[]'"}},
+		}},
+	{name: "json-map-gets-its-kind",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: anyJSON}) },
+		after:  func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: ir.TypeRef{Name: "string", IsMap: true}}) }},
+	{name: "json-list-gets-bounds",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true}) },
+		after: func(s *ir.Schema) {
+			rules := ir.ValueRules{ValidateListMin: intPtr(1), ValidateListMax: intPtr(5)}
+			addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true, ValueRules: rules})
+		}},
+	// Postgres's type JSON keeps the text of a value and compares no two.
+	{name: "json-text-gets-its-kind", noSQLite: "sqlite has one type for both",
+		before: func(s *ir.Schema) { keepExtrasAsText(s, anyJSON.Name, ir.JSONSchemaAnyType) },
+		after:  func(s *ir.Schema) { keepExtrasAsText(s, "Shop.Extras", ir.JSONSchemaObjectType) },
+		rows: extraRows{
+			seed:   []string{"UPDATE order_line SET extras = 'null'", "UPDATE order_line SET extras = '{}' WHERE extras::text = 'null'"},
+			checks: []seedCheck{{Name: "the JSON null is an empty object", SQL: "SELECT count(*) = 1 FROM order_line WHERE extras::text = '{}'"}},
+		}},
+	{name: "json-list-loses-its-kind",
+		before: func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true}) },
+		after:  func(s *ir.Schema) { addExtras(s, ir.FieldDef{TypeRef: anyJSON, Required: true}) }},
+	{name: "add-json-list-with-a-default", after: func(s *ir.Schema) {
+		def := `["wrap", "note"]`
+		addExtras(s, ir.FieldDef{TypeRef: jsonList, JsonField: true, Required: true, Default: &def})
+	}},
+	{name: "count-deleted-rows",
+		before: func(s *ir.Schema) { uniqueSKU(s, false) },
+		after:  func(s *ir.Schema) { uniqueSKU(s, true) }},
+	{name: "stop-counting-deleted-rows",
+		before: func(s *ir.Schema) { uniqueSKU(s, true) },
+		after:  func(s *ir.Schema) { uniqueSKU(s, false) }},
+	// The database renames the columns inside an index with the table's, so
+	// the plan builds none of these again.
+	{name: "rename-indexed-column",
+		before: func(s *ir.Schema) { emailIndexes(s, "email", "email") },
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "Customer", "email").Name = "contactEmail"
+			emailIndexes(s, "contactEmail", "contact_email")
+		},
+		renames: []Rename{{From: "customer.email", To: "customer.contact_email"}}},
+	{name: "rename-included-column", noSQLite: "sqlite keeps no columns beside an index's keys",
+		before: func(s *ir.Schema) {
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"note"}})
+		},
+		after: func(s *ir.Schema) {
+			fieldNamed(s, "Order", "note").Name = "remark"
+			addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("placedAt"), Include: []string{"remark"}})
+		},
+		renames: []Rename{{From: "order.note", To: "order.remark"}}},
 
 	// Vectors and decimals (D84). The convergence Postgres has no pgvector,
 	// so the vector cases are not applied to it; TestVectorPlansOnPostgres
@@ -778,6 +1058,14 @@ var planCases = []planCase{
 	{name: "add-enqueue-on-change",
 		before: func(s *ir.Schema) { shipQueue(s, shipKey) },
 		after:  func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") }},
+	// SQLite copies the queue's table, which the trigger of another table names.
+	{name: "change-field-of-a-queue-that-a-trigger-writes",
+		before: func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") },
+		after: func(s *ir.Schema) {
+			shipQueue(s, shipKey)
+			enqueueShip(s, []string{"insert", "update"}, "note")
+			fieldNamed(s, "OrderShipped", "orderId").Required = false
+		}},
 	{name: "change-enqueue-on-change",
 		before: func(s *ir.Schema) { shipQueue(s, shipKey); enqueueShip(s, []string{"insert", "update"}, "note") },
 		after: func(s *ir.Schema) {
@@ -1469,6 +1757,13 @@ func addSupplierAndWarehouse(s *ir.Schema) {
 	}}
 }
 
+// addOrderStatusPart is addOrderStatus with three members, of which the
+// order's status may hold the ones given.
+func addOrderStatusPart(s *ir.Schema, members ...string) {
+	addOrderStatus(s, statusRef, "placed", "shipped", "cancelled")
+	fieldNamed(s, "Order", "status").ValidateIn = members
+}
+
 // statusRef is the OrderStatus enum addOrderStatus declares.
 var statusRef = ir.TypeRef{Name: "OrderStatus"}
 
@@ -1558,10 +1853,117 @@ func addOrderRawSQL(s *ir.Schema) {
 	}
 }
 
+// inRegion pairs the regions of a line and of the order that it names.
+var inRegion = map[string]string{"region": "region"}
+
+// linkRegions gives an order and its lines a region.
+func linkRegions(s *ir.Schema) {
+	addField(s, "Order", &ir.FieldDef{Name: "region", TypeRef: stringRef, Required: true})
+	addField(s, "OrderLine", &ir.FieldDef{Name: "region", TypeRef: stringRef, Required: true})
+}
+
+// linkLine gives an order and its lines a region, and a line the order it was
+// moved from, a plain ID that link holds, nil for one that nothing holds.
+func linkLine(link *ir.RelationDef) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		linkRegions(s)
+		addField(s, "OrderLine", &ir.FieldDef{Name: "movedFrom", TypeRef: uuidRef, Relation: link})
+	}
+}
+
+// lineMovedFromOrder checks that the seeded line still is moved from the
+// seeded order after the plan.
+var lineMovedFromOrder = movedFrom("order_line", "moved_from", "order")
+
+// movedFrom is lineMovedFromOrder for a line and an order that a plan renames:
+// the line's table, the column of its link, and the order's table.
+func movedFrom(line, column, order string) extraRows {
+	return extraRows{checks: []seedCheck{{
+		Name: "the line keeps the order it was moved from",
+		SQL:  fmt.Sprintf(`SELECT count(*) = 1 FROM "%s" l JOIN "%s" o ON l."%s" = o."id"`, line, order, column),
+	}}}
+}
+
+// linkReferrer gives a customer a region and a country, and holds the customer
+// who referred it to be of the same one of the two, named by pair.
+func linkReferrer(pair string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		addField(s, "Customer", &ir.FieldDef{Name: "region", TypeRef: stringRef, Required: true})
+		addField(s, "Customer", &ir.FieldDef{Name: "country", TypeRef: stringRef, Required: true})
+		fieldNamed(s, "Customer", "referrerId").Relation = &ir.RelationDef{Type: "Customer", OnDelete: "SET NULL", Within: map[string]string{pair: pair}}
+	}
+}
+
+// linkLineToCode gives a line the code of an order, which only one order has,
+// as link holds it.
+func linkLineToCode(s *ir.Schema, link *ir.RelationDef) {
+	code := fieldNamed(s, "Order", "code")
+	code.Unique = true
+	addField(s, "OrderLine", &ir.FieldDef{Name: "orderCode", TypeRef: code.TypeRef, Relation: link})
+}
+
+// linkLineToIndex is linkLineToCode with an index that holds the code unique,
+// with include beside it.
+func linkLineToIndex(link *ir.RelationDef, include ...string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		addOrderIndex(s, ir.IndexDef{Keys: ir.IndexKeys("code"), Unique: true, Include: include, Name: "code"})
+		addField(s, "OrderLine", &ir.FieldDef{Name: "orderCode", TypeRef: fieldNamed(s, "Order", "code").TypeRef, Relation: link})
+	}
+}
+
+// dropLines drops the lines of an order.
+func dropLines(s *ir.Schema) {
+	dropField(s, "Order", "lines")
+	delete(s.Types, "OrderLine")
+}
+
 // addLineProduct adds OrderLine.product, a nullable relation to Product
 // with the onDelete action given.
 func addLineProduct(s *ir.Schema, onDelete string) {
 	addField(s, "OrderLine", &ir.FieldDef{Name: "product", TypeRef: ir.TypeRef{Name: "Product"}, Relation: &ir.RelationDef{Type: "Product", OnDelete: onDelete}})
+}
+
+// countReturned gives OrderLine the number that came back, and the @check that
+// it is at most the one the field sent holds, "" for no check.
+func countReturned(sent string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		addField(s, "OrderLine", &ir.FieldDef{Name: "returned", TypeRef: int64Ref, Required: true})
+		if sent == "" {
+			return
+		}
+		typeNamed(s, "OrderLine").Checks = []*ir.CheckDef{{
+			Name:    "no_more_than_sent",
+			Message: "No more comes back than was sent.",
+			Kinds:   map[string]ir.CheckKind{"returned": ir.CheckWhole, sent: ir.CheckWhole},
+			Require: &ir.CheckCondition{Fields: map[string]*ir.CheckTest{"returned": {Lte: &ir.CheckOperand{Field: sent}}}},
+		}}
+	}
+}
+
+// allReturned is countReturned with a check that as many came back as were sent,
+// both fields of the type ref, which compares as kind.
+func allReturned(ref ir.TypeRef, kind ir.CheckKind) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		countReturned("quantity")(s)
+		check := typeNamed(s, "OrderLine").Checks[0]
+		for _, name := range []string{"quantity", "returned"} {
+			fieldNamed(s, "OrderLine", name).TypeRef = ref
+			check.Kinds[name] = kind
+		}
+		check.Require.Fields["returned"] = &ir.CheckTest{Eq: &ir.CheckOperand{Field: "quantity"}}
+	}
+}
+
+// countReturnedOrSample is countReturned over quantity, with a check that also
+// takes every line of a sample.
+func countReturnedOrSample(s *ir.Schema) {
+	countReturned("quantity")(s)
+	check := typeNamed(s, "OrderLine").Checks[0]
+	check.Kinds["sku"] = ir.CheckText
+	check.Require = &ir.CheckCondition{AnyOf: []*ir.CheckCondition{
+		{Fields: map[string]*ir.CheckTest{"sku": {Eq: &ir.CheckOperand{Literal: "sample"}}}},
+		check.Require,
+	}}
 }
 
 // addShippingAddress adds the @jsonField class Address and Order.shipTo,
@@ -1574,11 +1976,62 @@ func addShippingAddress(s *ir.Schema, ref ir.TypeRef) {
 	addField(s, "Order", &ir.FieldDef{Name: "shipTo", TypeRef: ref})
 }
 
+// addOrderIndex adds an index to Order beside its own.
+func addOrderIndex(s *ir.Schema, idx ir.IndexDef) {
+	typeNamed(s, "Order").Indexes = append(typeNamed(s, "Order").Indexes, idx)
+}
+
+var (
+	anyJSON  = ir.TypeRef{Name: "Generic.JSON"}
+	jsonList = ir.TypeRef{Name: "string", IsArray: true}
+)
+
+// jsonNullRepairStatement is what the hazard of json-list-gets-its-kind says
+// to run first, which TestAJSONNullIsNamedWithItsRepair holds it to.
+const jsonNullRepairStatement = "UPDATE order_line SET extras = '[]' WHERE extras = 'null'"
+
+// addExtras gives OrderLine the JSON column extras, a field as f says.
+func addExtras(s *ir.Schema, f ir.FieldDef) {
+	if s.Scalars == nil {
+		s.Scalars = map[string]*ir.ScalarDef{}
+	}
+	s.Scalars[anyJSON.Name] = &ir.ScalarDef{Name: anyJSON.Name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "JSONB", "json_schema": ir.JSONSchemaAnyType}}
+	f.Name = "extras"
+	addField(s, "OrderLine", &f)
+}
+
+// keepExtrasAsText gives OrderLine the column extras of Postgres's type JSON,
+// of the scalar name, whose value is a holds.
+func keepExtrasAsText(s *ir.Schema, name, holds string) {
+	addExtras(s, ir.FieldDef{TypeRef: ir.TypeRef{Name: name}, Required: true})
+	s.Scalars[name] = &ir.ScalarDef{Name: name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "JSON", "json_schema": holds}}
+}
+
+// uniqueSKU gives OrderLine a deletedAt and a unique index over its sku, which
+// holds the deleted rows too when deleted is set.
+func uniqueSKU(s *ir.Schema, deleted bool) {
+	addField(s, "OrderLine", &ir.FieldDef{Name: "deletedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}})
+	typeNamed(s, "OrderLine").Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("sku"), Unique: true, IncludeDeleted: deleted}}
+}
+
+// emailIndexes gives Customer three indexes that read its email, the field
+// named field and its column named column: one over an expression alone, one
+// with it beside another key, and one in descending order.
+func emailIndexes(s *ir.Schema, field, column string) {
+	lower := ir.IndexKey{Fields: []string{field}, Expression: "lower(" + column + ")"}
+	longest := ir.IndexKey{Fields: []string{field, "name"}, Expression: "length(" + column + " || ' email ' || name)", Desc: true}
+	typeNamed(s, "Customer").Indexes = []ir.IndexDef{
+		{Keys: []ir.IndexKey{lower}, Name: "lower"},
+		{Keys: []ir.IndexKey{{Field: "name"}, lower, longest}, Name: "name_lower"},
+		{Keys: ir.IndexKeys("-"+field, "name"), Name: "from_z"},
+	}
+}
+
 // renameCustomerToBuyer renames Order.customer, which a foreign key, an
 // index and the projection's join read.
 func renameCustomerToBuyer(s *ir.Schema) {
 	fieldNamed(s, "Order", "customer").Name = "buyer"
-	typeNamed(s, "Order").Indexes[0].Keys = []string{"buyer", "placedAt"}
+	typeNamed(s, "Order").Indexes[0].Keys = ir.IndexKeys("buyer", "placedAt")
 	typeNamed(s, "OrderSummary").Projection.Joins[0].On[0].Right = "base.buyer"
 }
 

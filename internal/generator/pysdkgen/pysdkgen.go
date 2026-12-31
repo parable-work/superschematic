@@ -73,6 +73,10 @@ type SDKOutput struct {
 	// HasShareLinks gates ClientConfig.share_link, for an API some of whose
 	// operations a share link alone reaches (#1360).
 	HasShareLinks bool
+	// HasOperationTimeouts gates operation_timeout_seconds of
+	// SyncHTTPClient.request, for an operation that may take longer than the
+	// client's 30 seconds (EndpointInfo.ClientTimeout).
+	HasOperationTimeouts bool
 	// MultiplexWebSocketPath is outputs.api.subscriptions.multiplexWebSocket (#927).
 	MultiplexWebSocketPath string
 	// RaisesReaderErrors is python.sdk_response_errors = "reader": a
@@ -128,6 +132,9 @@ type NamespaceInfo struct {
 	// namespace class, for decimal precision/scale and vector dimensions
 	// on operation arguments (D84).
 	HasDigitArgRules bool
+	// HasMemberRules gates the _validate_member helper of the namespace
+	// class, for a query parameter that may hold a part of its enum.
+	HasMemberRules bool
 	// HasPathParams gates the path_segment import, for an endpoint whose
 	// path takes a value.
 	HasPathParams bool
@@ -286,6 +293,10 @@ type EndpointInfo struct {
 	// Idempotent marks an @idempotent operation (D140): the method takes
 	// idempotency_key and sends it as Idempotency-Key, or a UUID it makes.
 	Idempotent bool
+	// ClientTimeout is how many seconds the client waits for an attempt when
+	// neither the call nor ClientConfig says it
+	// (apigen.EndpointInfo.ClientTimeout), 0 for its default.
+	ClientTimeout int
 
 	// OutputIsArrayOfArrays marks a T[][] response; OutputIsArray is also
 	// set.
@@ -632,6 +643,9 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 			if param.ValidatePrecision != nil || param.ValidateDimensions != nil {
 				namespace.HasDigitArgRules = true
 			}
+			if param.HasIn() {
+				namespace.HasMemberRules = true
+			}
 		}
 		if converted.PathIsFString {
 			namespace.HasPathParams = true
@@ -653,6 +667,9 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 		}
 		if converted.Idempotent {
 			namespace.HasIdempotentEndpoints = true
+		}
+		if converted.ClientTimeout > 0 {
+			output.HasOperationTimeouts = true
 		}
 
 		collectNamespaceImports(importsByNamespace[namespaceName], endpoint)
@@ -927,6 +944,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		MultipartStripKeys:   multipartStripKeys,
 		MethodParams:         buildMethodParams(pathParams, endpoint.HasInput, endpoint.InputType, scalarArgs, queryParams, hasFileUpload, hasRequiredFileField, toPythonClassName(endpoint.Name)+"Files", hasEncryptedBody, endpoint.Idempotent != nil),
 		Idempotent:           endpoint.Idempotent != nil,
+		ClientTimeout:        endpoint.ClientTimeout(),
 
 		OutputIsArrayOfArrays: endpoint.OutputIsArrayOfArrays,
 		OutputIsMap:           endpoint.OutputIsMap,

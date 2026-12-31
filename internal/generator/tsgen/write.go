@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -246,7 +247,12 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 				// PrimitiveHelpers are the validators/primitives.ts
 				// helpers validate<Type> imports.
 				PrimitiveHelpers []string
-				Naming           naming.Naming
+				// Checks are the type's @check declarations, each a
+				// literal, and CheckedValue what validate<Type> judges by
+				// them.
+				Checks       []string
+				CheckedValue string
+				Naming       naming.Naming
 			}{
 				Naming:             output.Naming,
 				Type:               t,
@@ -276,6 +282,10 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 			data.ValidatesNestedObjects = typeValidatesNestedObjects(t, data.ParserNestedTypes)
 			data.AppliesDefaults = t.HasDefaults || len(data.DefaultNestedTypes)+len(data.DefaultUnionTypes)+len(data.DefaultVariantTypes) > 0
 			data.AppliesNormalizations = typeHasNormalizableScalars(t) || len(data.NormalizeNestedTypes)+len(data.NormalizeUnionTypes)+len(data.NormalizeVariantTypes) > 0
+			var err error
+			if data.Checks, data.CheckedValue, err = typeChecks(t); err != nil {
+				return fmt.Errorf("failed to write the checks of %s: %w", t.Name, err)
+			}
 			if err := generateFile(generator, "validator_type.tmpl", outPath, data); err != nil {
 				return fmt.Errorf("failed to generate %s: %w", outPath, err)
 			}
@@ -297,8 +307,10 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 			break
 		}
 	}
+	hasChecks := slices.ContainsFunc(output.Types, func(t TypeInfo) bool { return len(t.Checks) > 0 })
 	validatorFiles := []codegen.ConditionalFile{
 		{Condition: hasPrimitiveHelpers, Template: "validator_primitives.tmpl", Filename: "primitives.ts"},
+		{Condition: hasChecks, Template: "validator_checks.tmpl", Filename: "checks.ts"},
 		{Condition: hasScalars, Template: "validators_scalars_index.tmpl", Filename: filepath.Join("scalars", "index.ts")},
 		{Condition: hasEnums, Template: "validator_enums.tmpl", Filename: "enums.ts"},
 		{Condition: hasUnions, Template: "validator_unions.tmpl", Filename: "unions.ts"},

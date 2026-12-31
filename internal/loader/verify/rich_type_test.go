@@ -43,6 +43,11 @@ func TestRichTypeRefusals(t *testing.T) {
 	note := func(edit func(*ir.FieldDef)) func(*ir.Schema) {
 		return func(s *ir.Schema) { edit(s.Types["InvoiceCard"].Fields[1]) }
 	}
+	refersTo := func(name string) func(*ir.TypeDef) {
+		return func(b *ir.TypeDef) {
+			b.Fields[0].TypeRef.Name, b.Fields[0].Relation = name, &ir.RelationDef{Type: name}
+		}
+	}
 	rename := func(name string) func(*ir.Schema) {
 		return func(s *ir.Schema) {
 			block := s.Types["InvoiceCard"]
@@ -56,17 +61,19 @@ func TestRichTypeRefusals(t *testing.T) {
 		edit func(*ir.Schema)
 		want string
 	}{
-		"a list":           {body(func(f *ir.FieldDef) { f.TypeRef.IsArray = true }), "it is no list and no map; keep each document in a row of its own"},
-		"a map":            {body(func(f *ir.FieldDef) { f.TypeRef.IsMap = true }), "it is no list and no map"},
-		"another type":     {body(func(f *ir.FieldDef) { f.TypeRef.Name = "string" }), "write typeRef: { name: Generic.JSON }"},
-		"a key":            {body(func(f *ir.FieldDef) { f.Key = true }), "cannot be the @key: a document names no row; give the table another key"},
-		"unique":           {body(func(f *ir.FieldDef) { f.Unique = true }), "drop @unique"},
-		"a search field":   {body(func(f *ir.FieldDef) { f.SearchField = true }), "name it in the body of @searchable"},
-		"encrypted":        {body(func(f *ir.FieldDef) { f.EncryptedAtRest = true }), "drop Encrypted"},
-		"secret":           {body(func(f *ir.FieldDef) { f.Secret = true }), "drop Secret"},
-		"a default":        {body(func(f *ir.FieldDef) { f.Default = &text }), "make the field optional"},
-		"validated":        {body(func(f *ir.FieldDef) { f.ValidateMaxLength = &one }), "drop Validate"},
-		"a unique index":   {func(s *ir.Schema) { s.Types["Page"].Indexes = []ir.IndexDef{{Keys: []string{"body"}, Unique: true}} }, "drop it from @index([body])"},
+		"a list":         {body(func(f *ir.FieldDef) { f.TypeRef.IsArray = true }), "it is no list and no map; keep each document in a row of its own"},
+		"a map":          {body(func(f *ir.FieldDef) { f.TypeRef.IsMap = true }), "it is no list and no map"},
+		"another type":   {body(func(f *ir.FieldDef) { f.TypeRef.Name = "string" }), "write typeRef: { name: Generic.JSON }"},
+		"a key":          {body(func(f *ir.FieldDef) { f.Key = true }), "cannot be the @key: a document names no row; give the table another key"},
+		"unique":         {body(func(f *ir.FieldDef) { f.Unique = true }), "drop @unique"},
+		"a search field": {body(func(f *ir.FieldDef) { f.SearchField = true }), "name it in the body of @searchable"},
+		"encrypted":      {body(func(f *ir.FieldDef) { f.EncryptedAtRest = true }), "drop Encrypted"},
+		"secret":         {body(func(f *ir.FieldDef) { f.Secret = true }), "drop Secret"},
+		"a default":      {body(func(f *ir.FieldDef) { f.Default = &text }), "make the field optional"},
+		"validated":      {body(func(f *ir.FieldDef) { f.ValidateMaxLength = &one }), "drop Validate"},
+		"a unique index": {func(s *ir.Schema) {
+			s.Types["Page"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("body"), Unique: true}}
+		}, "drop it from @index([\"body\"])"},
 		"no plain table":   {func(s *ir.Schema) { s.Types["Page"].Role = ir.RoleEmbeddedStruct }, "move the field to a plain table"},
 		"an unknown block": {body(func(f *ir.FieldDef) { f.RichText.Blocks = []string{"Nope"} }), "names Nope, which is no class of pages-db"},
 		"a table as block": {body(func(f *ir.FieldDef) { f.RichText.Blocks = []string{"Invoice"} }), "names Invoice, which is no block; declare the class with @block"},
@@ -84,7 +91,7 @@ func TestRichTypeRefusals(t *testing.T) {
 		"the field's rules' name": {rename("PageBodyRichText"), "keep the rules of Page.body's documents under this name"},
 		"other content":           {card(func(b *ir.TypeDef) { b.Block.Content = "text" }), `content is "none" or "blocks"; got "text"`},
 		"a block with a table":    {card(func(b *ir.TypeDef) { b.SQLName = "cards" }), "the class is a @table too"},
-		"a block with an index":   {card(func(b *ir.TypeDef) { b.Indexes = []ir.IndexDef{{Keys: []string{"note"}}} }), "a table with an @index too"},
+		"a block with an index":   {card(func(b *ir.TypeDef) { b.Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("note")}} }), "a table with an @index too"},
 		"an attribute id":         {note(func(f *ir.FieldDef) { f.Name = "id" }), "rename the field"},
 		"a key attribute":         {note(func(f *ir.FieldDef) { f.Key = true }), "drop @key"},
 		"a map attribute":         {note(func(f *ir.FieldDef) { f.TypeRef.IsMap = true }), "an enum or one list of those"},
@@ -95,8 +102,9 @@ func TestRichTypeRefusals(t *testing.T) {
 		"an object attribute":     {note(func(f *ir.FieldDef) { f.TypeRef.Name = "Page" }), "declare a field for each part of it"},
 		"a document attribute":    {note(func(f *ir.FieldDef) { f.TypeRef.Name = "Generic.JSON"; f.RichText = &ir.RichTextDef{} }), `declare the block with @block({ content: "blocks" })`},
 		"many rows":               {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.IsArray = true }), "one block for each row"},
-		"another service's table": {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.Name = "Customer" }), "refers to Customer, which is no table of pages-db"},
-		"a reference to a block":  {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.Name = "InvoiceCard" }), "which is a block and no table"},
+		"another service's table": {card(refersTo("Customer")), "refers to Customer, which is no table of pages-db"},
+		"a reference to a block":  {card(refersTo("InvoiceCard")), "which is a block and no table"},
+		"a plain ID with a key":   {card(func(b *ir.TypeDef) { b.Fields[0].TypeRef.Name = "Identity.UUID" }), "attribute invoice is a ForeignKey, and a block has no foreign key: the document keeps the reference when the row goes; use Relation<Invoice>"},
 		"a reference with a rule": {card(func(b *ir.TypeDef) { b.Fields[0].Relation.OnDelete = "Cascade" }), "drop onDelete"},
 		"a table of two keys": {func(s *ir.Schema) {
 			invoice := s.Types["Invoice"]

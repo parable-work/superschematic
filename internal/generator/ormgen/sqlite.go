@@ -2,6 +2,7 @@ package ormgen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -105,12 +106,16 @@ type SQLiteColumn struct {
 	Member      string
 	RelationKey string
 
-	// References is the table a to-one relation's column points at, and
+	// References is the table that a to-one relation's column, or a plain ID's
+	// (ForeignKey), points at, and
 	// Probe the read of whether a row of it holds a key, ?1, which names
 	// the column a foreign key refused, since SQLite's refusal names none.
 	References      string
 	Probe           string
 	RefTenantScoped bool
+	// Pairs are the columns of the fields that the link holds equal on both
+	// rows (within), quoted, whose values Probe takes after the key.
+	Pairs []string
 
 	// UUID, Timestamp, Boolean, Interval and Numeric say how the column,
 	// or each element of a list, holds its value; JSON is a column that
@@ -126,6 +131,11 @@ type SQLiteColumn struct {
 	JSON      bool
 	JSONNull  bool
 	List      bool
+	// Empty is the JSON of an empty list or map, "[]" or "{}", for a column
+	// that holds that kind of JSON alone (Field.JSONContainer), and Required
+	// says that a create stores it for one left unset.
+	Empty    string
+	Required bool
 
 	// Document is the types package's variable that checks what a RichText
 	// column is written (#1348), "" for any other.
@@ -312,12 +322,7 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 			column.RelationKey = "id"
 			if target, ok := relationTarget(repo, rel); ok {
 				column.RelationKey = target.member
-				column.References = target.table
-				column.Probe = "SELECT 1 FROM " + target.quoted + " WHERE " + target.key + " = ?1"
-				if target.tenantScoped {
-					column.Probe += ` AND "tenant_id" = ?2`
-					column.RefTenantScoped = true
-				}
+				column.probe(repo, target, c.Link)
 			}
 			if !rel.IsArray {
 				out.Relations = append(out.Relations, SQLiteRelation{
@@ -348,6 +353,15 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 			column.Auto = f.IsAuditTimestamp || f.IsInternalMetadata
 			column.ZeroUnset = f.DefaultsToNow
 			column.JSONNull = f.PreservesExplicitJSONNull && f.IsRequired
+			if c.Link != nil {
+				// A plain ID that a foreign key holds.
+				if target, ok := repo.sqliteTargets[c.Link.Type]; ok {
+					column.probe(repo, target, c.Link)
+				}
+			}
+			if f.JSONContainer() {
+				column.Empty, column.Required = f.JSONKind.Empty(), f.IsRequired
+			}
 			if f.IsRichText {
 				column.Document = repo.RichTextVar(*f)
 			}
@@ -446,6 +460,31 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 type sqliteTarget struct {
 	member, table, quoted, key string
 	tenantScoped               bool
+	model                      *sqlutil.TableModel
+}
+
+// probe writes the read of whether a row of target is the one a link's column
+// names: ?1 is what the column holds, then come the values of the link's pairs
+// and the tenant.
+func (c *SQLiteColumn) probe(repo *Repository, target sqliteTarget, link *sqlutil.Link) {
+	column := target.key
+	if link != nil && link.Field != "" {
+		column = target.model.Referred(link).Quoted
+	}
+	c.References = target.table
+	c.Probe = "SELECT 1 FROM " + target.quoted + " WHERE " + column + " = ?1"
+	n := 1
+	if link != nil {
+		for _, pair := range link.Pairs {
+			n++
+			c.Probe += fmt.Sprintf(" AND %s = ?%d", target.model.ColumnOfField(pair.Theirs).Quoted, n)
+			c.Pairs = append(c.Pairs, repo.Table.ColumnOfField(pair.Mine).Quoted)
+		}
+	}
+	if target.tenantScoped {
+		c.Probe += fmt.Sprintf(` AND "tenant_id" = ?%d`, n+1)
+		c.RefTenantScoped = true
+	}
 }
 
 // relationTarget is rel's target table, and whether the repository knows
@@ -602,6 +641,14 @@ func (o *ORMOutput) SQLiteRefused() []Repository {
 // dialect: sqlite.go and a sqlite_<table>.go per repository are written.
 func (o *ORMOutput) HasSQLiteRepositories() bool {
 	return o.SQLite && len(o.Repositories) > 0
+}
+
+// HasSQLiteEmpties reports whether a repository on SQLite has a column that
+// stores a nil list or map as empty (SQLiteColumn.Empty).
+func (o *ORMOutput) HasSQLiteEmpties() bool {
+	return slices.ContainsFunc(o.Repositories, func(repo Repository) bool {
+		return repo.SQLite != nil && slices.ContainsFunc(repo.SQLite.Columns, func(c SQLiteColumn) bool { return c.Empty != "" })
+	})
 }
 
 // HasSQLiteVersionedRepositories reports whether any repository served on

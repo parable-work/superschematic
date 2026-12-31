@@ -124,3 +124,8 @@ class ValidationError(SDKError):
 
 class NetworkError(SDKError):
     """Raised for connection-level failures."""
+
+
+class RequestTimeoutError(NetworkError, TimeoutError):
+    """Raised when the answer to a request does not come within its timeout.
+    The SDK does not send that request again."""

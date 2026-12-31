@@ -1,0 +1,46 @@
+{
+  "dialect": "postgres",
+  "expanded": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "from": "1cccb80280c60dd752ec11c3b517c9bbd98f9d4e9e751fd05dc22455f2a55282",
+  "hash": "92eee0acb1b8a80c3512584b8596dd9252c554ffad846756b30432473d90b3d2",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addCheck",
+      "phase": "contract",
+      "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (length(sku) \u003c= 100) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 100) NOT VALID"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sku",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/order_line/constraint/ck_order_line_sku",
+          "reason": "OrderLine.sku gets a CHECK in the database: validating ck_order_line_sku fails when a row of order_line holds a value longer than 100 characters.",
+          "subject": "table/order_line/constraint/ck_order_line_sku"
+        }
+      ],
+      "index": 2,
+      "op": "validateCheck",
+      "phase": "contract",
+      "recovery": [
+        "ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_sku",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM order_line WHERE (length(sku) \u003c= 100) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END IF; END $$",
+        "ALTER TABLE order_line ADD CONSTRAINT ck_order_line_sku CHECK (length(sku) \u003c= 100) NOT VALID"
+      ],
+      "statements": [
+        "DO $$ BEGIN BEGIN ALTER TABLE order_line VALIDATE CONSTRAINT ck_order_line_sku; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE order_line DROP CONSTRAINT IF EXISTS ck_order_line_sku; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_line_sku of order_line is violated by some row', TABLE = 'order_line', CONSTRAINT = 'ck_order_line_sku'; END $$"
+      ],
+      "subject": "table/order_line/constraint/ck_order_line_sku",
+      "transactional": false
+    }
+  ],
+  "to": "7d495a2147749c49cf130bc9e35676867b807cd825d8459bb182fe686fd53fe7",
+  "toModel": null,
+  "version": 1
+}

@@ -1,6 +1,7 @@
 package {{.PackageName}}
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -109,6 +110,15 @@ func unwrapAPIError(apiErr *APIError) error {
 // Unwrap on purpose: a caller that checks *APIError first must not read a
 // transport failure as an API answer with status 0.
 type NetworkError struct{ *APIError }
+
+// codeTimeout is the Code of a request that ran out of time.
+const codeTimeout = "timeout"
+
+// Is reports a request that ran out of time as context.DeadlineExceeded, as
+// the error of a response whose body took too long is.
+func (e *NetworkError) Is(target error) bool {
+	return e != nil && e.APIError != nil && e.Code == codeTimeout && target == context.DeadlineExceeded
+}
 
 type ValidationError = namespaces.ValidationError
 

@@ -351,7 +351,7 @@ func fillTenantMembers(td, tenant, user *ir.TypeDef) {
 	}
 	if !hasIndex("membership") {
 		td.Indexes = append(td.Indexes, ir.IndexDef{
-			Keys:   []string{ir.TenantMemberTenantField, ir.TenantMemberUserField},
+			Keys:   ir.IndexKeys(ir.TenantMemberTenantField, ir.TenantMemberUserField),
 			Name:   "membership",
 			Unique: true,
 			Origin: ir.OriginTenancy,
@@ -359,7 +359,7 @@ func fillTenantMembers(td, tenant, user *ir.TypeDef) {
 	}
 	if !hasIndex("user") {
 		td.Indexes = append(td.Indexes, ir.IndexDef{
-			Keys:   []string{ir.TenantMemberUserField},
+			Keys:   ir.IndexKeys(ir.TenantMemberUserField),
 			Name:   "user",
 			Origin: ir.OriginTenancy,
 		})

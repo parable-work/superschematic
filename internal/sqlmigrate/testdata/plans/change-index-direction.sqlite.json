@@ -1,0 +1,30 @@
+{
+  "dialect": "sqlite",
+  "from": "5fedf610e468479eb3c1785b3e963e39cb2cce10f900c7550e10608b2a39a9c2",
+  "hash": "387433dd36b486fd9b23a06291bd2b83986c14592067529d4386fedbcc39563c",
+  "service": "shop-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/order/index/idx_order_recent",
+          "reason": "Building the index holds the database's write lock for time that grows with order.",
+          "subject": "table/order/index/idx_order_recent"
+        }
+      ],
+      "index": 1,
+      "op": "replaceIndex",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX \"idx_order_recent\"",
+        "CREATE INDEX \"idx_order_recent\" ON \"order\" (\"customer_id\", \"placed_at\" DESC)"
+      ],
+      "subject": "table/order/index/idx_order_recent",
+      "transactional": true
+    }
+  ],
+  "to": "f14d441f0a43eb6d02267ed8a27e5416f194404fa78600160970735ef7ff873f",
+  "toModel": null,
+  "version": 1
+}

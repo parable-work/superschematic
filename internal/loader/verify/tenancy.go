@@ -232,7 +232,7 @@ func isHostTextField(schema *ir.Schema, fd *ir.FieldDef) bool {
 
 func hasSingleColumnUniqueIndex(td *ir.TypeDef, field string) bool {
 	for _, idx := range td.Indexes {
-		if idx.Unique && len(idx.Keys) == 1 && idx.Keys[0] == field && idx.Expression == "" && idx.Where == "" {
+		if idx.Unique && idx.OverFields(field) && idx.Where == "" {
 			return true
 		}
 	}

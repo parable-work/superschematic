@@ -277,20 +277,20 @@ func TestVersionGraphDeclarations(t *testing.T) {
 		{
 			name: "member with a unique index named as the graph's",
 			mutate: func(s *ir.Schema) {
-				s.Types["Step"].Indexes = []ir.IndexDef{{Keys: []string{"position"}, Unique: true, Name: "entity_ref"}}
+				s.Types["Step"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("position"), Unique: true, Name: "entity_ref"}}
 			},
 			want: `Step: index uq_step_entity_ref collides with the index version graph "Recipe" adds to Step`,
 		},
 		{
 			name: "member with a plain index of the graph's purpose name",
 			mutate: func(s *ir.Schema) {
-				s.Types["Step"].Indexes = []ir.IndexDef{{Keys: []string{"position"}, Name: "entity_ref"}}
+				s.Types["Step"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("position"), Name: "entity_ref"}}
 			},
 		},
 		{
 			name: "an index named as the ref table's",
 			mutate: func(s *ir.Schema) {
-				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: []string{"title"}, Unique: true, Name: "ref_root_name"}}
+				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Unique: true, Name: "ref_root_name"}}
 			},
 			want: `Recipe: index uq_recipe_ref_root_name collides with the index version graph "Recipe" adds to RecipeRef`,
 		},
@@ -298,20 +298,20 @@ func TestVersionGraphDeclarations(t *testing.T) {
 			name: "an index named as another graph's ref table's",
 			mutate: func(s *ir.Schema) {
 				s.Types["Recipe"].VersionGraph.Name = "Cookbook"
-				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: []string{"title"}, Unique: true, Name: "ref_root_name"}}
+				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Unique: true, Name: "ref_root_name"}}
 			},
 		},
 		{
 			name: "an index named as the commit table's",
 			mutate: func(s *ir.Schema) {
-				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: []string{"title"}, Unique: true, Name: "commit_root_sequence"}}
+				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Unique: true, Name: "commit_root_sequence"}}
 			},
 			want: `Recipe: index uq_recipe_commit_root_sequence collides with the index version graph "Recipe" adds to RecipeCommit`,
 		},
 		{
 			name: "an index named as the patch table's entity index",
 			mutate: func(s *ir.Schema) {
-				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: []string{"title"}, Unique: true, Name: "patch_entity"}}
+				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Unique: true, Name: "patch_entity"}}
 			},
 			want: `Recipe: index uq_recipe_patch_entity collides with the index version graph "Recipe" adds to RecipePatch`,
 		},
@@ -319,14 +319,14 @@ func TestVersionGraphDeclarations(t *testing.T) {
 			name: "an unnamed index whose generated name is the patch table's version index",
 			mutate: func(s *ir.Schema) {
 				s.Types["Recipe"].Fields = append(s.Types["Recipe"].Fields, &ir.FieldDef{Name: "patchEntity", TypeRef: ir.TypeRef{Name: "string"}}, &ir.FieldDef{Name: "version", TypeRef: ir.TypeRef{Name: "string"}})
-				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: []string{"patchEntity", "version"}}}
+				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("patchEntity", "version")}}
 			},
 			want: `Recipe: index idx_recipe_patch_entity_version collides with the index version graph "Recipe" adds to RecipePatch`,
 		},
 		{
 			name: "a unique index whose name only shares the patch version index's purpose",
 			mutate: func(s *ir.Schema) {
-				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: []string{"title"}, Unique: true, Name: "patch_entity_version"}}
+				s.Types["Recipe"].Indexes = []ir.IndexDef{{Keys: ir.IndexKeys("title"), Unique: true, Name: "patch_entity_version"}}
 			},
 		},
 		{

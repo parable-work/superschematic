@@ -307,11 +307,11 @@ func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
 				continue
 			}
 			if slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool {
-				return len(idx.Keys) == 1 && idx.Keys[0] == name && !idx.Unique && idx.Where == "" && idx.Method == "" && idx.Ops == ""
+				return idx.OverFields(name) && !idx.Unique && idx.Where == "" && idx.Method == "" && idx.Ops == ""
 			}) {
 				continue
 			}
-			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{name}, Origin: ir.OriginBehavior})
+			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(name), Origin: ir.OriginBehavior})
 		}
 	}
 }
@@ -330,12 +330,21 @@ func indexTreeParent(td *ir.TypeDef, use ir.BehaviorRef) {
 		return
 	}
 	for _, index := range td.Indexes {
-		if len(index.Keys) > 0 && (index.Keys[0] == config.Parent || index.Keys[0] == config.Parent+"Id") &&
-			index.Where == "" && index.Expression == "" && (index.Method == "" || index.Method == "btree") {
+		if len(index.Keys) > 0 && (index.Keys[0].Field == config.Parent || index.Keys[0].Field == config.Parent+"Id") &&
+			index.Where == "" && (index.Method == "" || index.Method == "btree") {
 			return
 		}
 	}
-	td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{config.Parent}, Origin: ir.OriginBehavior})
+	td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(config.Parent), Origin: ir.OriginBehavior})
+}
+
+// startsWith reports whether idx's keys begin with fields, in whichever
+// order of each: a read that compares them finds its rows together.
+func startsWith(idx ir.IndexDef, fields []string) bool {
+	if len(idx.Keys) < len(fields) {
+		return false
+	}
+	return ir.IndexDef{Keys: idx.Keys[:len(fields)]}.OverFields(fields...)
 }
 
 // expandReadIndexes adds the indexes a use's reads of its own table need
@@ -352,11 +361,11 @@ func indexTreeParent(td *ir.TypeDef, use ir.BehaviorRef) {
 func expandReadIndexes(schema *ir.Schema, td *ir.TypeDef) {
 	add := func(keys []string) {
 		if len(keys) == 0 || slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool {
-			return len(idx.Keys) >= len(keys) && slices.Equal(idx.Keys[:len(keys)], keys) && idx.Where == "" && idx.Expression == "" && idx.Method == "" && idx.Ops == ""
+			return startsWith(idx, keys) && idx.Where == "" && idx.Method == "" && idx.Ops == ""
 		}) {
 			return
 		}
-		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: keys, Origin: ir.OriginBehavior})
+		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(keys...), Origin: ir.OriginBehavior})
 	}
 	for _, use := range td.TableBehaviors() {
 		for _, field := range registry.RowOrders(use.Name, use.Config) {
@@ -435,7 +444,7 @@ func expandStorage(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) ([
 			}
 			schema.Types[sub.Name] = sub
 			for _, fd := range sub.Fields {
-				if fd.Relation == nil {
+				if !fd.IsRelation() {
 					note(fd.TypeRef.Name)
 				}
 			}
@@ -706,12 +715,12 @@ func subTable(td *ir.TypeDef, use ir.BehaviorRef, table registry.BehaviorTable) 
 			Required:    true,
 			Relation:    &ir.RelationDef{Type: td.Name, OnDelete: "CASCADE"},
 		}},
-		Indexes: []ir.IndexDef{{Keys: []string{rowField, table.Key}, Unique: true, Origin: ir.OriginBehavior}},
+		Indexes: []ir.IndexDef{{Keys: ir.IndexKeys(rowField, table.Key), Unique: true, Origin: ir.OriginBehavior}},
 	}
 	// The indexes its reads need beside it (Comments' blocks, a GIN of
 	// jsonb_path_ops for D154's containment, #713), Postgres's alone.
 	for _, index := range registry.SubTableIndexes(use.Name, table.Name) {
-		sub.Indexes = append(sub.Indexes, ir.IndexDef{Keys: []string{index.Field}, Method: index.Method, Ops: index.Ops, Origin: ir.OriginBehavior})
+		sub.Indexes = append(sub.Indexes, ir.IndexDef{Keys: ir.IndexKeys(index.Field), Method: index.Method, Ops: index.Ops, Origin: ir.OriginBehavior})
 	}
 	for _, declared := range table.Fields {
 		sub.Fields = append(sub.Fields, &ir.FieldDef{
@@ -755,7 +764,7 @@ func sharedTable(td *ir.TypeDef, use ir.BehaviorRef, table registry.BehaviorTabl
 			// Aliased's holder), so a merge repoints it as it repoints a
 			// foreign key, and an index finds a row's.
 			typeName = key.TypeRef.Name
-			shared.Indexes = append(shared.Indexes, ir.IndexDef{Keys: []string{declared.Name}, Origin: ir.OriginBehavior})
+			shared.Indexes = append(shared.Indexes, ir.IndexDef{Keys: ir.IndexKeys(declared.Name), Origin: ir.OriginBehavior})
 		}
 		shared.Fields = append(shared.Fields, &ir.FieldDef{
 			Name:        declared.Name,
@@ -791,8 +800,8 @@ func deadlineQueue(td *ir.TypeDef, key *ir.FieldDef, arming []string) *ir.TypeDe
 			{Name: behaviorlayout.DeadlinePayloadField, Description: "What the use armed it with, which its deadline hook reads.", TypeRef: ir.TypeRef{Name: "Generic.JSON"}},
 		},
 		Indexes: []ir.IndexDef{
-			{Keys: []string{behaviorlayout.DeadlineRowKeyField, behaviorlayout.DeadlineUseField, behaviorlayout.DeadlineNameField}, Unique: true, Where: "state IN ('ready', 'claimed')", Origin: ir.OriginBehavior},
-			{Keys: []string{behaviorlayout.DeadlineRowKeyField}, Origin: ir.OriginBehavior},
+			{Keys: ir.IndexKeys(behaviorlayout.DeadlineRowKeyField, behaviorlayout.DeadlineUseField, behaviorlayout.DeadlineNameField), Unique: true, Where: "state IN ('ready', 'claimed')", Origin: ir.OriginBehavior},
+			{Keys: ir.IndexKeys(behaviorlayout.DeadlineRowKeyField), Origin: ir.OriginBehavior},
 		},
 	}
 }

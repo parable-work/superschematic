@@ -1006,7 +1006,8 @@ of the set; on a method, to that route.
 - `@bodyLimit({ megabytes })` answers 413 to a larger body before reading
   it.
 - `@timeout({ seconds })` cancels the request's context when the time runs
-  out, and answers 504 with the code `gateway_timeout`.
+  out, and answers 504 with the code `gateway_timeout`. The generated SDKs
+  [wait as long](/superschematic/guides/client-sdks/#how-long-a-call-may-take).
 
 Each refusal is an RFC 9457 problem body, as an implementation's error is.
 The generated route table lists them as middleware on each route, in the
@@ -2023,6 +2024,7 @@ back, and none carries a statement's or the driver's words:
 | a delete of a row another table's row still references | 409 `conflict` |
 | a create, an update or a restore whose relation's key names no row | 400 `bad_request`, at the body's member |
 | an update or a restore that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
+| a create, an update or a restore that leaves a row a [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields) of the table does not allow | 400 `bad_request`, with the check's message at the members it requires something of; 409 `conflict` with the message for a delete |
 | an `add` that would grow an id-list column past `max` | 422 `unprocessable_entity` |
 | a write that stamps its caller, on a route that admitted none | 401 `unauthorized` |
 

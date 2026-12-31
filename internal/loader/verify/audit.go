@@ -122,7 +122,7 @@ func checkAuditScopeField(td *ir.TypeDef, decorator, scopeField string, r *Resul
 	}
 	fd := fieldNamed(td, scopeField)
 	if fd == nil && strings.HasSuffix(scopeField, "Id") {
-		if rel := fieldNamed(td, strings.TrimSuffix(scopeField, "Id")); rel != nil && rel.Relation != nil {
+		if rel := fieldNamed(td, strings.TrimSuffix(scopeField, "Id")); rel != nil && rel.IsRelation() {
 			fd = rel
 		}
 	}

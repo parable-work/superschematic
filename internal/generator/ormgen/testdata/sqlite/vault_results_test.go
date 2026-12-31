@@ -119,6 +119,9 @@ func vaultScript(t *testing.T, f vaultFixture) []vaultCall {
 	if err != nil {
 		t.Fatalf("create the first item: %v", err)
 	}
+	if version := first.Id[6] >> 4; version != 7 {
+		t.Errorf("the key the repository made is a version %d UUID, want version 7", version)
+	}
 	record("the created item's plaintext", []string{first.AccessToken, first.WebhookSecret}, nil)
 	record("the file holds the first item's access token", sealedBy("plaid_item", "access_token", first.Id, "access-1"), nil)
 	record("the file holds the first item's webhook secret", sealedBy("plaid_item", "webhook_secret", first.Id, "whsec-1"), nil)

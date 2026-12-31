@@ -564,6 +564,7 @@ fn blank() -> Field {
         max: None,
         list_min: None,
         list_max: None,
+        allowed: None,
         default: None,
         description: String::new(),
         kept: false,

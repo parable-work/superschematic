@@ -2200,6 +2200,7 @@ fn clone_field_plan(f: &FieldPlan) -> FieldPlan {
             dimensions: f.constraints.dimensions,
             list_min: f.constraints.list_min,
             list_max: f.constraints.list_max,
+            allowed: f.constraints.allowed.clone(),
             empty_is_missing: f.constraints.empty_is_missing,
         },
         metadata: f.metadata.clone(),

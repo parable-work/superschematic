@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -156,7 +157,37 @@ func (v *Validator) validateTypeDef(td *ir.TypeDef, data map[string]any) Validat
 	for _, field := range td.Fields {
 		v.validateField(td, field, data, errs)
 	}
+	validateChecks(td, data, errs)
 	return errs
+}
+
+// validateChecks judges data by the type's @check declarations, once each
+// field they read holds by itself. A check names the fields, and data and
+// errs have their keys.
+func validateChecks(td *ir.TypeDef, data map[string]any, errs ValidationErrors) {
+	if len(td.Checks) == 0 {
+		return
+	}
+	keys := map[string]string{}
+	for _, field := range td.Fields {
+		if key := fieldKey(field); key != field.Name {
+			keys[field.Name] = key
+		}
+	}
+	checks := ir.Checks(td.Checks)
+	if len(keys) > 0 {
+		checks = make(ir.Checks, len(td.Checks))
+		for i, check := range td.Checks {
+			checks[i] = check.Rename(keys)
+		}
+	}
+	values := func(key string) (any, bool) {
+		value, there := data[key]
+		return value, there
+	}
+	for _, refused := range checks.Refused(values, errs) {
+		errs.AddFieldError(refused.Field, refused.Validator, refused.Message)
+	}
 }
 
 // validateField validates a single field, dispatching to array or single-value logic.
@@ -263,6 +294,9 @@ func (v *Validator) validateSingleField(field *ir.FieldDef, key, kind string, re
 	case "enum":
 		enum := v.schema.Enums[field.TypeRef.Name]
 		fieldErrs := v.validateEnumValue(enum, value)
+		if len(fieldErrs) == 0 {
+			fieldErrs = validateEnumPart(field, value)
+		}
 		errs.SetFieldErrors(key, fieldErrs)
 
 	case "type", "input":
@@ -486,6 +520,15 @@ func (v *Validator) validateEnumValue(enum *ir.EnumDef, value any) []ValidationE
 	}
 
 	return []ValidationError{{Validator: "enum", Message: "must be one of the allowed values"}}
+}
+
+// validateEnumPart refuses a member of the field's enum that its Validate's
+// in leaves out.
+func validateEnumPart(field *ir.FieldDef, value any) []ValidationError {
+	if text, ok := value.(string); !field.HasIn() || !ok || slices.Contains(field.ValidateIn, text) {
+		return nil
+	}
+	return []ValidationError{{Validator: "in", Message: field.InMessage()}}
 }
 
 // resolveRefKind determines what category a TypeRef refers to within the schema.

@@ -2,7 +2,7 @@
   "dialect": "postgres",
   "expanded": "1b4afee6e2c413cea61933a03924a194b3aa4fd57055287ef3645af1576ccf21",
   "from": "040216855aac95322db46c1e329f820db54f8f314d4f49771dc5cebf4b43cb43",
-  "hash": "0103143256fd9817ab7d08e25e011a0d1e8ebfa75385c6a3b8ba4455e44821be",
+  "hash": "d796672f232fac27cc3e152a283e97ac50861d7fadb158053b4a7f6acfaab0b9",
   "service": "shop-db",
   "steps": [
     {
@@ -10,6 +10,7 @@
       "op": "addCheck",
       "phase": "contract",
       "statements": [
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (status IN ('placed', 'shipped')) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_status of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_status'; END IF; END $$",
         "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped')) NOT VALID"
       ],
       "subject": "table/order/constraint/ck_order_status",
@@ -27,11 +28,16 @@
       "index": 2,
       "op": "validateCheck",
       "phase": "contract",
+      "recovery": [
+        "ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_status",
+        "DO $$ BEGIN IF EXISTS (SELECT FROM \"order\" WHERE (status IN ('placed', 'shipped')) IS FALSE) THEN RAISE check_violation USING MESSAGE = 'check constraint ck_order_status of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_status'; END IF; END $$",
+        "ALTER TABLE \"order\" ADD CONSTRAINT ck_order_status CHECK (status IN ('placed', 'shipped')) NOT VALID"
+      ],
       "statements": [
-        "ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_status"
+        "DO $$ BEGIN BEGIN ALTER TABLE \"order\" VALIDATE CONSTRAINT ck_order_status; RETURN; EXCEPTION WHEN check_violation THEN NULL; END; ALTER TABLE \"order\" DROP CONSTRAINT IF EXISTS ck_order_status; COMMIT; RAISE check_violation USING MESSAGE = 'check constraint ck_order_status of order is violated by some row', TABLE = 'order', CONSTRAINT = 'ck_order_status'; END $$"
       ],
       "subject": "table/order/constraint/ck_order_status",
-      "transactional": true
+      "transactional": false
     }
   ],
   "to": "6107ef856a7bd12a4b35ec661e2ab2146556b795b72f52e2443eaaaea092c18e",

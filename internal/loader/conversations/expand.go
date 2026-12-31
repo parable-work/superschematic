@@ -86,8 +86,8 @@ func conversationFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 		fielddef.Optional("lastMessageAt", dateTimeScalar, "When its latest message came or went."),
 	}, []ir.IndexDef{
-		{Keys: []string{"channelKind", "address"}, Name: "address"},
-		{Keys: []string{"party", "channelKind"}, Name: "party"},
+		{Keys: ir.IndexKeys("channelKind", "address"), Name: "address"},
+		{Keys: ir.IndexKeys("party", "channelKind"), Name: "party"},
 	}
 }
 
@@ -126,10 +126,10 @@ func messageFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("at", dateTimeScalar, "When it came, or when it was sent."), fielddef.Now()),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
-		{Keys: []string{"conversation", "at"}, Name: "conversation"},
-		{Keys: []string{"messageId"}, Name: "message_id"},
-		{Keys: []string{"providerMessageId"}, Name: "provider_message"},
-		{Keys: []string{"triage"}, Name: "triage"},
+		{Keys: ir.IndexKeys("conversation", "at"), Name: "conversation"},
+		{Keys: ir.IndexKeys("messageId"), Name: "message_id"},
+		{Keys: ir.IndexKeys("providerMessageId"), Name: "provider_message"},
+		{Keys: ir.IndexKeys("triage"), Name: "triage"},
 	}
 }
 

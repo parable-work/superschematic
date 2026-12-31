@@ -84,6 +84,51 @@ func TestErasureOf(t *testing.T) {
 	}
 }
 
+// TestErasureOfPlainIDs plans the erasure of a member whom plain IDs name: a
+// comment goes with its author, by a column of the field's own name, and by the
+// reviewer's address with a reviewer, whose key the last hop reads. An album
+// is kept, whose column the purge empties, and an album's photos with it.
+func TestErasureOfPlainIDs(t *testing.T) {
+	author := sqlutil.ErasureHop{Column: "author", ParentTable: "member", ParentKeyColumn: "id"}
+	for link, path := range map[string][]sqlutil.ErasureHop{
+		"author": {author},
+		"reviewer": {
+			{Column: "reviewer", ParentTable: "member", ParentKeyColumn: "email"},
+			{Column: "id", ParentTable: "member", ParentKeyColumn: "id"},
+		},
+	} {
+		db := loadErasure(t, "fixture-links-db")
+		for part, name := range map[string]string{ir.ErasurePartRequests: "Requests", ir.ErasurePartManifests: "Manifests", ir.ErasurePartServingLeases: "Leases"} {
+			db.Types[name] = &ir.TypeDef{Name: name, Role: ir.RoleDBTable, Erasure: &ir.ErasureDef{Part: part}}
+		}
+		sqlutil.FieldNamed(db.Types["Album"], "createdBy").Required = false
+		for _, name := range []string{"author", "reviewer"} {
+			relation := sqlutil.FieldNamed(db.Types["Comment"], name).Relation
+			if relation.OnDelete = "SET NULL"; name == link {
+				relation.OnDelete = "CASCADE"
+			}
+		}
+		root := db.Types["Member"]
+		root.ErasureRoot = &ir.ErasureRootDef{RetentionExempt: []ir.ErasureRetention{{Table: "Album"}}}
+		var err error
+		if root.ErasureRoot.Graph, err = erasure.BuildGraph(db, root); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := sqlutil.ErasureOf(db, []*ir.ErasureOperation{{Op: ir.ErasureOpSubmit, Database: db.Name, Root: "Member"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []sqlutil.ErasureTable{
+			{Type: "Comment", SQLTable: "comment", KeyColumn: "id", Path: path},
+			{Type: "Album", SQLTable: "album", KeyColumn: "id", Path: []sqlutil.ErasureHop{{Column: "created_by", ParentTable: "member", ParentKeyColumn: "id"}}, Retain: true},
+			{Type: "Member", SQLTable: "member", KeyColumn: "id"},
+		}
+		if got := plan.Roots[0].Tables; !reflect.DeepEqual(got, want) {
+			t.Errorf("by %s, the plan is\n%+v\nwant\n%+v", link, got, want)
+		}
+	}
+}
+
 // TestErasureOfBehaviors finds the messages of a behavior queue by the key
 // of their row, and leaves the table a behavior keeps for a table as a
 // whole.

@@ -143,6 +143,7 @@ type EndpointInfo struct {
 	Path           string             // API path (e.g., "/api/auth/send-magic-link")
 	Method         string             // HTTP method (GET, POST, etc.)
 	InputType      string             // TypeScript input type (if any)
+	InputChecks    []string           // sentences of the input type's @check declarations
 	OutputType     string             // TypeScript output type
 	OutputIsArray  bool               // Whether output is an array
 	HasInput       bool               // Whether endpoint has input
@@ -190,6 +191,10 @@ type EndpointInfo struct {
 	// non-idempotent operations: the method sends an Idempotency-Key, its
 	// options' idempotencyKey or a UUID it makes.
 	Idempotent *ir.IdempotentConfig
+	// ClientTimeout is how many seconds the client waits for the endpoint
+	// when SDKConfig.timeout does not say it
+	// (apigen.EndpointInfo.ClientTimeout), 0 for its default.
+	ClientTimeout int
 	// Subscribable is the endpoint's @subscribable config (#696), nil for
 	// non-subscribable operations.
 	Subscribable *ir.SubscribableConfig
@@ -251,6 +256,7 @@ type PathParam struct {
 	IRType      string            // Original IR type name (for JSON Schema conversion)
 	Reference   *apigen.Reference // the reference it holds (D61), for the tool documents; nil when none
 	Description string            // reader-facing description from the schema argument comment
+	In          []string          // the members of its enum it may hold, for the tool documents; nil for any
 }
 
 // QueryParam represents a query string parameter (from @query directive)
@@ -353,6 +359,7 @@ type SDKOutput struct {
 	HasExports                bool            // Whether any endpoint is an export (gates exportRows, #820)
 	HasPagedEndpoints         bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
 	HasShareLinks             bool            // Whether a share link alone reaches an endpoint (gates SDKConfig.shareLink, #1360)
+	HasOperationTimeouts      bool            // Whether an endpoint may take longer than the client's 30 seconds (gates HttpRequestOptions.operationTimeout)
 	HasSubscribableEndpoints  bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
 	HasCollaborativeEndpoints bool            // Whether any behavior member uses Collaborative (gates collaborative.ts and onSignal, #697)
 	MultiplexWebSocketPath    string          // Configured outputs.api.subscriptions.multiplexWebSocket path (#927), empty when disabled
@@ -552,6 +559,9 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 			namespaceMap[ns].HasPagedEndpoints = true
 			output.HasPagedEndpoints = true
 		}
+		if sdkEndpoint.ClientTimeout > 0 {
+			output.HasOperationTimeouts = true
+		}
 		if sdkEndpoint.Sort != nil {
 			namespaceMap[ns].HasSortedEndpoints = true
 			output.HasSortedEndpoints = true
@@ -639,6 +649,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 			IRType:      param.Type,
 			Reference:   param.Reference,
 			Description: param.Description,
+			In:          param.ValidateIn,
 		}
 	}
 
@@ -715,6 +726,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		Path:             ep.Path,
 		Method:           strings.ToUpper(httpMethod),
 		InputType:        ep.InputType,
+		InputChecks:      ep.InputChecks,
 		OutputType:       ep.OutputType,
 		OutputIsArray:    ep.OutputIsArray,
 		HasInput:         ep.HasInput,
@@ -738,6 +750,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		BinaryStream:     ep.BinaryStream,
 		Export:           ep.Exports(),
 		Idempotent:       ep.Idempotent,
+		ClientTimeout:    ep.ClientTimeout(),
 		Subscribable:     ep.Subscribable,
 		WriteTable:       writeTable(ep.Operation),
 		ReadsByPost:      readsByPost(ep.Operation),
@@ -1262,6 +1275,7 @@ func customTemplateFuncs() template.FuncMap {
 		},
 		// A schema pattern is RE2's syntax: the RegExp matches what RE2
 		// matches (patterndialect).
+		"js_string": tsutil.Quote,
 		"js_regexp": func(pattern string) string {
 			source, flags := patterndialect.JavaScript(pattern)
 			return "new RegExp(" + tsutil.Quote(source) + ", '" + flags + "')"
