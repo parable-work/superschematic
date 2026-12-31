@@ -346,6 +346,33 @@ fn a_block_that_left_comes_back_inside_the_one_it_held() {
 }
 
 #[test]
+fn text_a_divider_shows_after_itself_outlives_the_divider() {
+    let spec = spec();
+    for becomes in [
+        json!({ "type": "callout", "content": [para("in it")] }),
+        json!({ "type": "heading", "content": [{ "type": "text", "text": "in it" }] }),
+        json!({ "type": "image", "attrs": { "src": "/a.png" } }),
+    ] {
+        let doc = draft(1);
+        let quote = json!({ "type": "blockquote", "content": [para("typed")] });
+        let first = written(&doc, &page(vec![quote, para("last")]), &spec);
+        let id = id_at(&first, "/content/0/content/0");
+        let node = loro::TreeID::try_from(id.as_str()).expect("an id");
+        let data = doc.get_tree("body").get_meta(node).expect("its data");
+        data.insert("type", "horizontalRule").expect("set");
+        doc.commit();
+        let mut want = read(&doc, &spec);
+        assert_eq!(want.pointer("/content/0/content/1"), Some(&para("typed")));
+        let mut other = becomes.clone();
+        other["attrs"]["id"] = json!(id);
+        want["content"][0]["content"][0] = other;
+        let after = written(&doc, &want, &spec);
+        let same = Doc::of_json(&after, &spec).same(&Doc::of_json(&want, &spec), &spec);
+        assert!(same, "{becomes}: {after}");
+    }
+}
+
+#[test]
 fn text_an_item_shows_outside_its_list_is_there_once_after_a_write() {
     let spec = spec();
     let doc = draft(1);

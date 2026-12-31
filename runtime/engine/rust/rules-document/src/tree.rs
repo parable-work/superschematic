@@ -863,13 +863,19 @@ impl Writer<'_> {
     // stands says whether a block is under its parent and under no other
     // block the document has: one shown there from inside a block that left
     // would go along with that block, which the document may have elsewhere.
-    // A table whose own text shows after it does not: the text gets a block
-    // of its own.
+    // One whose own text shows after it does not when a write takes that text
+    // from it, as it does from any table, and from a divider that becomes
+    // another block: the text gets a block of its own.
     fn stands(&self, block: &Block, parent: Option<TreeID>) -> bool {
         match block.id.as_deref().and_then(tree_id) {
             Some(id) => {
+                let shown = self.shown.get(&id);
+                let becomes = shown
+                    .is_some_and(|shown| shown.body == Body::Nothing && shown.kind != block.kind);
+                let node = self.held.nodes.get(&id);
                 self.above.get(&id).copied() == parent
                     && !(self.held.is_table(id) && self.held.spills(id))
+                    && !(becomes && node.is_some_and(|node| says(&node.text)))
             }
             None => block
                 .children()
