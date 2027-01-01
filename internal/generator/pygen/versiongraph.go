@@ -34,6 +34,11 @@ type VersionGraphInfo struct {
 	// takes a time.
 	ImportPermission string
 
+	// Epochs are the graph's epoch steps (@versionGraph epochs) as a Python
+	// string literal, the JSON the engine's epochs option reads. Empty for
+	// none, and the facade then carries none.
+	Epochs string
+
 	Kinds []VersionGraphKindInfo
 }
 
@@ -79,6 +84,10 @@ func versionGraphs(schema *ir.Schema, versionField bool, importPermission string
 		if err != nil {
 			return nil, err
 		}
+		epochs, err := g.EpochsJSON()
+		if err != nil {
+			return nil, err
+		}
 		vg := VersionGraphInfo{
 			Name:          g.Name,
 			FileName:      g.FileName,
@@ -89,6 +98,9 @@ func versionGraphs(schema *ir.Schema, versionField bool, importPermission string
 		}
 		if importPermission != "" {
 			vg.ImportPermission = pythonQuote(importPermission)
+		}
+		if epochs != "" {
+			vg.Epochs = pyTripleQuoted(epochs)
 		}
 		members := map[string]string{}
 		for i, member := range g.Members {

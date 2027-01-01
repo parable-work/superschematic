@@ -1436,6 +1436,20 @@ var planCases = []planCase{
 			fieldNamed(s, name, "recipe").SQLName = "part_recipe_id"
 		}
 	}},
+	// The same rename with the epoch step that reads the older commits
+	// (#1254), beside one declared at an epoch the graph has reached: a step
+	// with no SQL on its member, whose hazard says so.
+	{name: "graph-epoch-steps", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
+		for _, name := range []string{"Part", "PartReleased"} {
+			fieldNamed(s, name, "heading").SQLName = "part_heading"
+		}
+		graph := typeNamed(s, "Recipe").VersionGraph
+		graph.SchemaEpoch = 2
+		graph.Epochs = []ir.GraphEpochStep{
+			{Epoch: 1, Kinds: map[string][]ir.GraphEpochTransform{"note": {{Map: &ir.GraphEpochMap{Column: "body", Values: [][]any{{"", "No note"}}}}}}},
+			{Epoch: 2, Kinds: map[string][]ir.GraphEpochTransform{"part": {{Rename: &ir.GraphEpochRename{From: "heading", To: "part_heading"}}}}},
+		}
+	}},
 	// A field leaves the content and no column changes: a step with no SQL.
 	{name: "graph-content-exclude", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
 		fieldNamed(s, "Note", "body").ConflictUnit = ir.ConflictUnitExcluded

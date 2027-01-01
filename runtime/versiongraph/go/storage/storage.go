@@ -77,6 +77,12 @@ type Tx interface {
 	// Images reads the history images of row versions. A pin whose image
 	// history no longer holds is left out.
 	Images(ctx context.Context, kind string, pins []Pin) ([]json.RawMessage, error)
+	// RecordedImages reads what Images reads, for rows an epoch step brings
+	// to the kind's shape afterwards, so an image of an older shape reads
+	// too. columns are the classes to read an image's columns by, each the
+	// class of the column the steps leave its value in. A column columns
+	// lacks, and a value its class refuses, have the JSON history holds.
+	RecordedImages(ctx context.Context, kind string, columns map[string]string, pins []Pin) ([]json.RawMessage, error)
 
 	// ReadCommit reads a commit, or returns ErrNotFound.
 	ReadCommit(ctx context.Context, id string) (Commit, error)

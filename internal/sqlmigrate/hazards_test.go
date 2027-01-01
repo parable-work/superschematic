@@ -234,6 +234,11 @@ func TestHazardClasses(t *testing.T) {
 		{plan: "graph-content-retype", op: "alterColumnType", phase: Expand,
 			want: []HazardClass{blockingClass, compat, dataDependent, history}, reason: "rose from 1 to 2"},
 		{plan: "graph-content-add", op: "addColumn", phase: Expand, want: []HazardClass{history}, reason: "stays 1"},
+		{plan: "graph-epoch-steps", op: "renameColumn", subject: "table/recipe_part/column/part_heading", phase: Expand, want: []HazardClass{compat, history},
+			reason: "The graph's epoch step at 2 renames heading to part_heading in their rows."},
+		{plan: "graph-epoch-steps", op: "changeGraphContent", phase: Expand, want: []HazardClass{history}, reason: "The epoch step at 1 of version graph Recipe gains transforms of note"},
+		{plan: "graph-member-rename-column-by-override", op: "renameColumn", subject: "table/recipe_part/column/part_heading", phase: Expand, want: []HazardClass{compat, history},
+			reason: `declare { epoch: 2, kinds: { part: [{ rename: { from: "heading", to: "part_heading" } }] } } in the graph's @versionGraph epochs`},
 		{plan: "graph-content-exclude", op: "changeGraphContent", phase: Expand, want: []HazardClass{history},
 			reason: "Note.body leaves the content of note in version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch rose from 1 to 2."},
 	})

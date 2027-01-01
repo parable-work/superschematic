@@ -504,12 +504,15 @@ func (v *YAMLValue) UnmarshalYAML(unmarshal func(any) error) error {
 			held[name] = member.Value
 		}
 	case []any:
-		var items []YAMLValue
+		// Pointers, since a decoder leaves a null out of a list of structs.
+		var items []*YAMLValue
 		if err := unmarshal(&items); err != nil {
 			return err
 		}
 		for i, item := range items {
-			held[i] = item.Value
+			if item != nil {
+				held[i] = item.Value
+			}
 		}
 	case float64:
 		var text string

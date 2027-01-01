@@ -52,6 +52,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/runtime/versiongraph/go/canonical"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/descriptor"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/storage"
 )
@@ -1065,6 +1066,22 @@ func (t *tx) Images(ctx context.Context, kindName string, pins []storage.Pin) ([
 		return nil, fmt.Errorf("sqlite: read %s history: %w", k.name, err)
 	}
 	return out, nil
+}
+
+// RecordedImages reads each image as it was stored, and then by columns, as
+// the Postgres adapter reads one: a column whose class has changed since has
+// one form in both for a step to name.
+func (t *tx) RecordedImages(ctx context.Context, kind string, columns map[string]string, pins []storage.Pin) ([]json.RawMessage, error) {
+	rows, err := t.Images(ctx, kind, pins)
+	if err != nil {
+		return nil, err
+	}
+	for i, row := range rows {
+		if rows[i], err = canonical.RecordedRow(columns, row); err != nil {
+			return nil, fmt.Errorf("sqlite: read %s history: %w", kind, err)
+		}
+	}
+	return rows, nil
 }
 
 // hasSnapshot is the SQL that tells whether the commit whose id is idSQL

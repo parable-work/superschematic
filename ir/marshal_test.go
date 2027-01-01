@@ -215,7 +215,13 @@ func TestTypeDefFlagKeyOrder(t *testing.T) {
 // index or enum without them marshals exactly as before they existed.
 func TestVersionGraphIRRoundTrip(t *testing.T) {
 	snapshotEvery := int64(8)
-	root := &TypeDef{Name: "Recipe", Role: RoleDBTable, VersionGraph: &VersionGraphConfig{Name: "Cookbook", SchemaEpoch: 2, SnapshotEvery: &snapshotEvery}}
+	root := &TypeDef{Name: "Recipe", Role: RoleDBTable, VersionGraph: &VersionGraphConfig{
+		Name: "Cookbook", SchemaEpoch: 2, SnapshotEvery: &snapshotEvery,
+		Epochs: []GraphEpochStep{{Epoch: 2, Kinds: map[string][]GraphEpochTransform{
+			"step": {{Rename: &GraphEpochRename{From: "text", To: "instruction"}}, {Drop: &GraphEpochDrop{Column: "draft"}}},
+			"note": {{Fill: &GraphEpochFill{Column: "body", Value: ""}}, {Map: &GraphEpochMap{Column: "unit", Values: [][]any{{"tsp", "teaspoon"}, {nil, "pinch"}}}}},
+		}}},
+	}}
 	member := &TypeDef{
 		Name: "Step", Role: RoleDBTable, Versioned: true,
 		GraphMember: &GraphMemberConfig{

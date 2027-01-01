@@ -119,7 +119,8 @@ The storage interface carries the time as `RowWrite.at` and
 `NewCommit.createdAt`, each optional. A facade's graph names the
 permission (`FacadeGraph.importPermission`), and its `save`, `commit` and
 `merge` pass `at` and `permissions` through; the facade keeps no
-permissions of its own.
+permissions of its own. It names the epoch steps its schema declares too
+(`FacadeGraph.epochs`), which the facade builds its engine with.
 
 `entityHistory(root, kind, key)` lists the commits of the root's primary
 line that changed one entity, newest first, each as

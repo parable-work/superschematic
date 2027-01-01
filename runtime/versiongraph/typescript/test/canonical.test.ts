@@ -1,13 +1,14 @@
 // Runs every canonical vector in runtime/versiongraph/testdata/canonical
 // through the package's canonical rules (canonicalValue and canonicalRow),
 // and, when SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL names a Postgres,
-// checks each vector's postgres member against what Postgres renders and
-// runs the rules on that rendering. The TypeScript counterpart of the Go
+// checks the postgres member of each vector with SQL against what Postgres
+// renders and runs the rules on that rendering. The TypeScript counterpart of the Go
 // module's canonical_test.go and canonical_postgres_test.go.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import {
+  canonicalRecordedRow,
   canonicalRow,
   canonicalValue,
   CanonicalError,
@@ -19,7 +20,8 @@ import { dsn, rawTypes } from "./postgres.js";
 interface ValueCase {
   name: string;
   class: string;
-  sql: string;
+  /** None for JSON Postgres never renders. */
+  sql?: string;
   timeZone?: string;
   postgres: string;
   canonical?: string;
@@ -34,6 +36,8 @@ interface RowCase {
   postgres: string;
   canonical?: string;
   error?: string;
+  /** A refused row as canonicalRecordedRow reads it; any other row it reads as its canonical row. */
+  recorded?: string;
 }
 
 const vectorDir = new URL("../../testdata/canonical/", import.meta.url);
@@ -80,6 +84,7 @@ describe("value vectors", () => {
 describe("row vectors", () => {
   for (const c of rows) {
     test(c.name, () => {
+      expect(canonicalRecordedRow(c.columns, c.postgres)).toBe((c.error !== undefined ? c.recorded : c.canonical)!);
       if (c.error !== undefined) {
         expect(() => canonicalRow(c.columns, c.postgres)).toThrow(CanonicalError);
         return;
@@ -94,6 +99,7 @@ test("an unknown class is refused", () => {
     expect(() => canonicalValue(valueClass, '"x"')).toThrow(UnknownClassError);
   }
   expect(() => canonicalRow({ id: "point" }, '{"id":1}')).toThrow(UnknownClassError);
+  expect(() => canonicalRecordedRow({ id: "point" }, '{"id":1}')).toThrow(UnknownClassError);
 });
 
 test("input that is not one JSON value is refused", () => {
@@ -130,7 +136,7 @@ describe.skipIf(dsn === "")("renderings against Postgres", () => {
     return (result.rows[0] as string[])[0]!;
   }
 
-  for (const c of values) {
+  for (const c of values.filter((c) => c.sql !== undefined)) {
     test(`${c.class}/${c.name}`, async () => {
       const got = await render(c.timeZone, `SELECT to_jsonb(t)::text FROM (SELECT ${c.sql} AS v) AS t`);
       // The member's JSON text as Postgres wrote it: the rendering is

@@ -6,6 +6,9 @@ import {
   transactionClient,
   type Client,
   type Descriptor,
+{{- if $g.Epochs}}
+  type EpochStep,
+{{- end}}
   type FacadeGraph,
   type FacadeOptions,
   type PgQueryable,
@@ -64,6 +67,16 @@ export const {{$g.Name}}GraphSnapshotEvery = {{$g.SnapshotEvery}};
  */
 export const {{$g.Name}}GraphImportPermission = {{jsonString $g.ImportPermission}};
 {{- end}}
+{{- if $g.Epochs}}
+
+/**
+ * {{$g.Name}}GraphEpochs are the epoch steps of the {{$g.Name}} graph, the
+ * schema's @versionGraph epochs: what reading a commit older than
+ * {{$g.Name}}GraphSchemaEpoch does to each row to give it the columns the
+ * graph's tables have now.
+ */
+export const {{$g.Name}}GraphEpochs: readonly EpochStep[] = {{$g.Epochs}};
+{{- end}}
 
 /** The {{$g.Name}} graph's member kinds: the typed value each tree member holds. */
 export interface {{$g.Name}}Kinds {
@@ -116,6 +129,9 @@ const {{lowerFirst $g.Name}}Graph: FacadeGraph<{{$g.Name}}Kinds> = {
   historyActorSetting: {{jsonString .Naming.HistoryActorSetting}},
 {{- if $g.ImportPermission}}
   importPermission: {{$g.Name}}GraphImportPermission,
+{{- end}}
+{{- if $g.Epochs}}
+  epochs: {{$g.Name}}GraphEpochs,
 {{- end}}
   kinds: {
 {{- range $g.Kinds}}

@@ -1,4 +1,4 @@
-//! The integer and number rules.
+//! The integer, number, decimal and vector rules.
 
 use std::sync::LazyLock;
 
@@ -89,25 +89,38 @@ pub(super) fn number_rule(value: &Value) -> Result<String, String> {
     Ok(format!("{sign}{mantissa}e{exponent_sign}{}", e.abs()))
 }
 
+/// Bounds the exponent of a number the decimal rule writes out: the digits a
+/// NUMERIC holds before its point, more than it holds after.
+const MAX_DECIMAL_EXPONENT: usize = 131_072;
+
 /// Writes an exact decimal in plain notation as a JSON string: an optional `-`
 /// (never `+`, never `-0`), no leading zeros except a single `0`, and no
-/// trailing fraction zeros. Reads a JSON string (the schema runtime's form) or
-/// a plain JSON number (`to_jsonb` of `NUMERIC`).
+/// trailing fraction zeros. Reads a JSON string (the schema runtime's form) in
+/// plain notation, or a JSON number: `to_jsonb` of `NUMERIC`, which has no
+/// exponent, or the constant of an epoch step, which may have one (#1254).
 pub(super) fn decimal_rule(value: &Value) -> Result<String, String> {
-    let text = match value {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
+    let (text, pattern) = match value {
+        Value::String(s) => (s.clone(), &DECIMAL_PATTERN),
+        Value::Number(n) => (n.to_string(), &NUMBER_PATTERN),
         _ => return Err(format!("{} is not a decimal", describe(value))),
     };
-    let Some(m) = DECIMAL_PATTERN.captures(&text) else {
+    let Some(m) = pattern.captures(&text) else {
         return Err(format!("{text:?} is not a decimal"));
     };
     let negative = &m[1] == "-";
-    let whole_raw = &m[2];
-    let frac_raw = m.get(3).map_or("", |f| f.as_str());
-    let whole = whole_raw.trim_start_matches('0');
+    let mut whole = m[2].to_owned();
+    let mut frac = m.get(3).map_or("", |f| f.as_str()).to_owned();
+    // Only the number pattern has an exponent.
+    if let Some(exponent) = m.get(4) {
+        let places: i32 = exponent.as_str().parse().unwrap_or(i32::MAX);
+        if places.unsigned_abs() as usize > MAX_DECIMAL_EXPONENT {
+            return Err(format!("the exponent of {text} is out of range"));
+        }
+        move_point(&mut whole, &mut frac, places);
+    }
+    let whole = whole.trim_start_matches('0');
     let whole = if whole.is_empty() { "0" } else { whole };
-    let frac = frac_raw.trim_end_matches('0');
+    let frac = frac.trim_end_matches('0');
     if whole == "0" && frac.is_empty() {
         return Ok("\"0\"".to_owned());
     }
@@ -116,6 +129,19 @@ pub(super) fn decimal_rule(value: &Value) -> Result<String, String> {
         return Ok(format!("\"{sign}{whole}\""));
     }
     Ok(format!("\"{sign}{whole}.{frac}\""))
+}
+
+/// Moves the point of `whole.frac` by `places` digits, to the right when
+/// `places` is positive, writing a 0 where the digits run out.
+fn move_point(whole: &mut String, frac: &mut String, places: i32) {
+    let distance = places.unsigned_abs() as usize;
+    if places >= 0 {
+        frac.push_str(&"0".repeat(distance.saturating_sub(frac.len())));
+        whole.extend(frac.drain(..distance));
+    } else {
+        whole.insert_str(0, &"0".repeat(distance.saturating_sub(whole.len())));
+        frac.insert_str(0, &whole.split_off(whole.len() - distance));
+    }
 }
 
 /// Writes a vector of finite numbers in the schema runtime's JSON array form

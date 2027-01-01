@@ -511,13 +511,30 @@ impl PgTx<'_> {
         sql: &str,
         args: &[SqlValue],
     ) -> Result<Vec<Value>, Error> {
+        self.read_rows(what, kind, None, sql, args).await
+    }
+
+    /// [`PgTx::kind_rows`], or with `recorded` each as history recorded it,
+    /// its columns read by those classes.
+    async fn read_rows(
+        &mut self,
+        what: &str,
+        kind: &str,
+        recorded: Option<&BTreeMap<String, String>>,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<Vec<Value>, Error> {
         let k = self.a.kind(kind)?;
         let (name, columns) = (k.name.clone(), k.columns.clone());
         let rows = self.query(what, sql, args).await?;
         rows.iter()
             .map(|row| {
                 let text = Cells::new(row).text()?;
-                let canonical = canonical::postgres_row(&columns, &text).map_err(|mut e| {
+                let canonical = match recorded {
+                    Some(recorded) => canonical::recorded_row(recorded, &text),
+                    None => canonical::postgres_row(&columns, &text),
+                }
+                .map_err(|mut e| {
                     e.message = format!("{name} row: {}", e.message);
                     Error::Canonical(e)
                 })?;
@@ -525,6 +542,40 @@ impl PgTx<'_> {
                     .map_err(|e| Error::Invalid(format!("postgres: reread a canonical row: {e}")))
             })
             .collect()
+    }
+
+    /// Reads each pinned image, with `recorded` as [`PgTx::read_rows`] does.
+    async fn read_images(
+        &mut self,
+        kind: &str,
+        pins: &[Pin],
+        recorded: Option<&BTreeMap<String, String>>,
+    ) -> Result<Vec<Value>, Error> {
+        let k = self.a.kind(kind)?;
+        if pins.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = pins
+            .iter()
+            .map(|pin| uuid_text(&pin.id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let versions = pins.iter().map(|pin| pin.version).collect();
+        let sql = format!(
+            "SELECT h.data::text FROM {} AS h \
+             JOIN unnest($1::text[]::uuid[], $2::bigint[]) AS p(id, version) ON h.{} = p.id AND h.{} = p.version",
+            quote(&k.history_table),
+            quote(&k.id),
+            quote(&k.version)
+        );
+        let what = format!("read {} history", k.name);
+        self.read_rows(
+            &what,
+            kind,
+            recorded,
+            &sql,
+            &[SqlValue::TextList(ids), SqlValue::IntList(versions)],
+        )
+        .await
     }
 
     async fn scan_one_ref(
@@ -733,30 +784,16 @@ impl Tx for PgTx<'_> {
     }
 
     async fn images(&mut self, kind: &str, pins: &[Pin]) -> Result<Vec<Value>, Error> {
-        let k = self.a.kind(kind)?;
-        if pins.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ids = pins
-            .iter()
-            .map(|pin| uuid_text(&pin.id))
-            .collect::<Result<Vec<_>, _>>()?;
-        let versions = pins.iter().map(|pin| pin.version).collect();
-        let sql = format!(
-            "SELECT h.data::text FROM {} AS h \
-             JOIN unnest($1::text[]::uuid[], $2::bigint[]) AS p(id, version) ON h.{} = p.id AND h.{} = p.version",
-            quote(&k.history_table),
-            quote(&k.id),
-            quote(&k.version)
-        );
-        let what = format!("read {} history", k.name);
-        self.kind_rows(
-            &what,
-            kind,
-            &sql,
-            &[SqlValue::TextList(ids), SqlValue::IntList(versions)],
-        )
-        .await
+        self.read_images(kind, pins, None).await
+    }
+
+    async fn recorded_images(
+        &mut self,
+        kind: &str,
+        columns: &BTreeMap<String, String>,
+        pins: &[Pin],
+    ) -> Result<Vec<Value>, Error> {
+        self.read_images(kind, pins, Some(columns)).await
     }
 
     async fn read_commit(&mut self, id: &str) -> Result<Commit, Error> {

@@ -7746,6 +7746,108 @@
       ],
       "type": "object"
     },
+    "GraphEpochDrop": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "type": "object"
+    },
+    "GraphEpochFill": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "value": {}
+      },
+      "required": [
+        "column",
+        "value"
+      ],
+      "type": "object"
+    },
+    "GraphEpochMap": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "items": {},
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "column",
+        "values"
+      ],
+      "type": "object"
+    },
+    "GraphEpochRename": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "GraphEpochStep": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "type": "integer"
+        },
+        "kinds": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/GraphEpochTransform"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "epoch",
+        "kinds"
+      ],
+      "type": "object"
+    },
+    "GraphEpochTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "drop": {
+          "$ref": "#/$defs/GraphEpochDrop"
+        },
+        "fill": {
+          "$ref": "#/$defs/GraphEpochFill"
+        },
+        "map": {
+          "$ref": "#/$defs/GraphEpochMap"
+        },
+        "rename": {
+          "$ref": "#/$defs/GraphEpochRename"
+        }
+      },
+      "type": "object"
+    },
     "GraphMemberConfig": {
       "additionalProperties": false,
       "properties": {
@@ -11930,6 +12032,13 @@
         "enqueueOnRelease": {
           "default": "",
           "type": "string"
+        },
+        "epochs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/GraphEpochStep"
+          },
+          "type": "array"
         },
         "name": {
           "default": "",

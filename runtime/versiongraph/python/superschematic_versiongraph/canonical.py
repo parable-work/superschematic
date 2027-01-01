@@ -23,6 +23,7 @@ __all__ = [
     "UnknownClassError",
     "canonical_value",
     "canonical_of",
+    "canonical_recorded_row",
     "canonical_row",
     "canonical_row_value",
     "uuid_canonical",
@@ -162,29 +163,51 @@ def _number_rule(value: Any) -> str:
     return f"{sign}{mantissa}e{exponent_sign}{e}"
 
 
+# Bounds the exponent of a number the decimal rule writes out: the digits a
+# NUMERIC holds before its point, more than it holds after.
+_MAX_DECIMAL_EXPONENT = 131072
+
+
 def _decimal_rule(value: Any) -> str:
     """An exact decimal in plain notation as a JSON string: an optional `-`
     (never `+`, never `-0`), no leading zeros except a single `0`, and no
     trailing fraction zeros. Reads a JSON string (the schema runtime's form)
-    or a plain JSON number (`to_jsonb` of `NUMERIC`)."""
+    in plain notation, or a JSON number: `to_jsonb` of `NUMERIC`, which has
+    no exponent, or the constant of an epoch step, which may have one
+    (#1254)."""
+    exponent = 0
     if isinstance(value, str):
-        text = value
+        text, m = value, _decimal_pattern.fullmatch(value)
     elif isinstance(value, JsonNumber):
-        text = value.text
+        text, m = value.text, _number_pattern.fullmatch(value.text)
+        if m is not None and m.group(4) is not None:
+            exponent = int(m.group(4))
     else:
         raise _Refused(f"{_describe(value)} is not a decimal")
-    m = _decimal_pattern.fullmatch(text)
     if m is None:
         raise _Refused(f"{write_string(text)} is not a decimal")
+    if abs(exponent) > _MAX_DECIMAL_EXPONENT:
+        raise _Refused(f"the exponent of {text} is out of range")
     negative = m.group(1) == "-"
-    whole = m.group(2).lstrip("0") or "0"
-    frac = (m.group(3) or "").rstrip("0")
+    whole, frac = _move_point(m.group(2), m.group(3) or "", exponent)
+    whole = whole.lstrip("0") or "0"
+    frac = frac.rstrip("0")
     if whole == "0" and frac == "":
         return '"0"'
     sign = "-" if negative else ""
     if frac == "":
         return f'"{sign}{whole}"'
     return f'"{sign}{whole}.{frac}"'
+
+
+def _move_point(whole: str, frac: str, places: int) -> Tuple[str, str]:
+    """Moves the point of whole.frac by places digits, to the right when
+    places is positive, writing a 0 where the digits run out."""
+    if places >= 0:
+        frac = frac.ljust(places, "0")
+        return whole + frac[:places], frac[places:]
+    whole = whole.rjust(-places, "0")
+    return whole[:places], whole[places:] + frac
 
 
 def _vector_rule(value: Any) -> str:
@@ -785,13 +808,21 @@ def canonical_row_value(columns: Mapping[str, str], row: Any) -> str:
     have the classes in columns: a JSON object with its members sorted by
     column name. A column the row has and columns lacks is refused; one
     columns has and the row lacks stays absent."""
+    return _row_text(columns, row, recorded=False)
+
+
+def _row_text(columns: Mapping[str, str], row: Any, recorded: bool) -> str:
+    """canonical_row_value, or with recorded set canonical_recorded_row of a
+    row given as an exact JSON value."""
     if not isinstance(row, dict):
         raise CanonicalError("", "", "a row is a JSON object")
     out: List[str] = []
     for name in sorted(row):
         value_class = columns.get(name)
         if value_class is None:
-            raise CanonicalError(name, "", "the row has a column its descriptor does not declare")
+            if not recorded:
+                raise CanonicalError(name, "", "the row has a column its descriptor does not declare")
+            value_class = "json"
         try:
             rule, depth = _parse_class(value_class)
         except UnknownClassError as error:
@@ -799,7 +830,9 @@ def canonical_row_value(columns: Mapping[str, str], row: Any) -> str:
         try:
             member = _apply(rule, depth, row[name])
         except _Refused as refused:
-            raise CanonicalError(name, value_class, str(refused)) from None
+            if not recorded:
+                raise CanonicalError(name, value_class, str(refused)) from None
+            member = _json_rule(row[name])
         out.append(write_string(name) + ":" + member)
     return "{" + ",".join(out) + "}"
 
@@ -808,6 +841,15 @@ def canonical_row(columns: Mapping[str, str], text: str) -> str:
     """The canonical row of a row given as JSON text, as to_jsonb renders it
     or as a typed value serializes (a canonical row is a fixed point)."""
     return canonical_row_value(columns, _decode(text, "", ""))
+
+
+def canonical_recorded_row(columns: Mapping[str, str], text: str) -> str:
+    """A row as history recorded it, for epoch steps to bring to its kind's
+    shape. columns are the classes to read its columns by, each the class of
+    the column the steps leave its value in. It is canonical_row, except
+    that a column columns lacks, and a value its class refuses, keep the JSON
+    the row holds, in the json class's canonical form."""
+    return _row_text(columns, _decode(text, "", ""), recorded=True)
 
 
 def _interval_argument(duration: str) -> str:

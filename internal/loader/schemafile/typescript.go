@@ -341,6 +341,10 @@ func (d *declarations) typeOf(schema any, at string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%s: a schema must be an object, got %T", at, schema)
 	}
+	if len(node) == 0 {
+		// Any JSON value, null included, such as an epoch step's fill.
+		return "unknown", nil
+	}
 	if ref, ok := node["$ref"]; ok {
 		if err := onlyKeys(node, at, "$ref"); err != nil {
 			return "", err

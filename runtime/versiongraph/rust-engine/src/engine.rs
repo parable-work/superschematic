@@ -15,8 +15,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::canonical;
 use crate::core::{Change, Conflict, Core, Finding, PreparedTree, Resolution, Tree};
@@ -61,8 +61,10 @@ pub struct Engine {
     pub(crate) kinds: Arc<Vec<KindRoles>>,
     pub(crate) storage: Arc<dyn Storage>,
     pub(crate) schema_epoch: i64,
-    /// Epoch steps checked against this engine's graph.
-    steps: Arc<Vec<superschematic_versiongraph::Step>>,
+    /// The graph's epoch steps ([`Engine::with_epochs`]), checked against its
+    /// graph, and each as the engine reads it.
+    epochs: Arc<Vec<superschematic_versiongraph::Step>>,
+    steps: Arc<Vec<EpochStep>>,
     pub(crate) walk_ceiling: usize,
     pub(crate) snapshot_every: usize,
     /// The permission a write that names a time needs
@@ -78,7 +80,10 @@ impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Engine")
             .field("schema_epoch", &self.schema_epoch)
-            .field("steps", &self.steps)
+            .field(
+                "steps",
+                &self.steps.iter().map(|s| s.epoch).collect::<Vec<_>>(),
+            )
             .field("walk_ceiling", &self.walk_ceiling)
             .field("snapshot_every", &self.snapshot_every)
             .field("import_permission", &self.import_permission)
@@ -214,6 +219,98 @@ impl KindRoles {
             .as_deref()
             .is_some_and(|table| !table.is_empty())
     }
+}
+
+/// One of the graph's epoch steps, as the engine reads it.
+pub(crate) struct EpochStep {
+    epoch: i64,
+    /// By kind, the classes to read a history image by when this is the
+    /// first step above its epoch (see [`step_back`]).
+    columns: HashMap<String, BTreeMap<String, String>>,
+}
+
+/// A transform of an epoch step, which has one member.
+#[derive(Deserialize, Serialize)]
+struct Transform {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rename: Option<Renamed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drop: Option<Dropped>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fill: Option<Filled>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    map: Option<Mapped>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Renamed {
+    from: String,
+    to: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Dropped {
+    column: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Filled {
+    column: String,
+    value: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Mapped {
+    column: String,
+    /// Pairs of an old value and the new one.
+    values: Vec<(Value, Value)>,
+}
+
+/// Gives each column of a row, before `transforms`, the class of the column
+/// its value is in after them: a renamed column has its new name's class,
+/// whatever column has its old name since, so an image has one form for
+/// every step above it to name (#1254). A column the transforms drop, or
+/// leave in one `after` lacks, has none. It reads each constant the
+/// transforms write, a fill's value or a map's new one, by the class its
+/// column has there, so a later step finds it in the form it finds an
+/// image's value in.
+fn step_back(
+    after: &BTreeMap<String, String>,
+    transforms: &mut [Transform],
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut before = after.clone();
+    for t in transforms.iter_mut().rev() {
+        if let Some(filled) = &mut t.fill {
+            filled.value = recorded_value(&before, &filled.column, &filled.value)?;
+        }
+        if let Some(mapped) = &mut t.map {
+            for (_, new) in &mut mapped.values {
+                *new = recorded_value(&before, &mapped.column, new)?;
+            }
+        }
+        if let Some(dropped) = &t.drop {
+            before.remove(&dropped.column);
+        }
+        if let Some(renamed) = &t.rename {
+            match before.get(&renamed.to).cloned() {
+                Some(class) => before.insert(renamed.from.clone(), class),
+                None => before.remove(&renamed.from),
+            };
+        }
+    }
+    Ok(before)
+}
+
+/// `value` as [`canonical::recorded_row_value`] reads it in `column`.
+fn recorded_value(
+    columns: &BTreeMap<String, String>,
+    column: &str,
+    value: &Value,
+) -> Result<Value, Error> {
+    let row = canonical::recorded_row_value(columns, &json!({ column: value }))?;
+    let mut read: BTreeMap<String, Value> = serde_json::from_str(&row)
+        .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
+    Ok(read.remove(column).unwrap_or_default())
 }
 
 /// One kind's edits of a ref. `upsert` writes each row as the ref's row of
@@ -443,6 +540,7 @@ impl Engine {
             kinds: Arc::new(kinds.kinds),
             storage,
             schema_epoch: options.schema_epoch,
+            epochs: Arc::new(Vec::new()),
             steps: Arc::new(Vec::new()),
             walk_ceiling: if options.walk_ceiling == 0 {
                 DEFAULT_WALK_CEILING
@@ -570,16 +668,53 @@ impl Engine {
     pub fn with_epochs(mut self, epochs: &str) -> Result<Self, Error> {
         let epochs: Value = serde_json::from_str(epochs)
             .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
-        self.steps = Arc::new(self.core.steps(epochs, self.schema_epoch)?);
+        self.core.steps(epochs.clone(), self.schema_epoch)?;
+        #[derive(Deserialize, Serialize)]
+        struct Step {
+            epoch: i64,
+            kinds: BTreeMap<String, Vec<Transform>>,
+        }
+        let mut read: Vec<Step> = serde_json::from_value(epochs)
+            .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
+        // After the last step a row has the descriptor's columns, so the
+        // steps are read from the last to the first.
+        let mut columns: HashMap<_, _> = self
+            .kinds
+            .iter()
+            .map(|k| (k.name.clone(), k.columns.clone()))
+            .collect();
+        let mut steps = Vec::with_capacity(read.len());
+        for step in read.iter_mut().rev() {
+            for (kind, transforms) in &mut step.kinds {
+                if let Some(after) = columns.get_mut(kind) {
+                    *after = step_back(after, transforms)?;
+                }
+            }
+            steps.push(EpochStep {
+                epoch: step.epoch,
+                columns: columns.clone(),
+            });
+        }
+        steps.reverse();
+        self.steps = Arc::new(steps);
+        // The steps with their constants in canonical form (see step_back).
+        self.epochs = Arc::new(self.core.steps(json!(read), self.schema_epoch)?);
         Ok(self)
+    }
+
+    /// The index of the first epoch step above `epoch`, or how many steps
+    /// there are when none is. Every step is at most the engine's epoch.
+    fn step_above(&self, epoch: i64) -> usize {
+        self.steps
+            .iter()
+            .position(|step| step.epoch > epoch)
+            .unwrap_or(self.steps.len())
     }
 
     /// Whether an epoch step lies above `from` and at most `to`: whether a
     /// row written at `from` reads differently at `to`.
     fn transforms_between(&self, from: i64, to: i64) -> bool {
-        self.steps
-            .iter()
-            .any(|step| step.epoch > from && step.epoch <= to)
+        self.step_above(from) < self.step_above(to)
     }
 
     /// The engine of the graph `descriptor` describes, as [`Engine::new`]
@@ -1229,21 +1364,23 @@ impl Engine {
     }
 
     /// The entity's row as of `commit`, for an entity's history: the image
-    /// of the row version the commit's `patch` pins, among `images` by row
-    /// id and version, as the engine's epoch reads it. A `DELETE` has none,
-    /// and neither has a row version history no longer holds. A commit from
-    /// a newer epoch than the engine's is [`Error::SchemaEpoch`].
+    /// of the row version the commit's `patch` pins, among `images` by the
+    /// first epoch step above the commit, row id and version, as the
+    /// engine's epoch reads it. A `DELETE` has none, and neither has a row
+    /// version history no longer holds. A commit from a newer epoch than the
+    /// engine's is [`Error::SchemaEpoch`].
     fn entity_row(
         &self,
         kind: &str,
         commit: &Commit,
         patch: &Patch,
-        images: &HashMap<(String, i64), Value>,
+        images: &HashMap<(usize, String, i64), Value>,
     ) -> Result<Option<Value>, Error> {
         if patch.operation == "DELETE" {
             return Ok(None);
         }
-        let Some(image) = images.get(&(patch.entity_id.clone(), patch.entity_version)) else {
+        let step = self.step_above(commit.schema_epoch);
+        let Some(image) = images.get(&(step, patch.entity_id.clone(), patch.entity_version)) else {
             return Ok(None);
         };
         if commit.schema_epoch > self.schema_epoch {
@@ -1252,15 +1389,13 @@ impl Engine {
                 commit.id, commit.schema_epoch, self.schema_epoch
             )));
         }
-        if !self.transforms_between(commit.schema_epoch, self.schema_epoch) {
+        if step == self.steps.len() {
             return Ok(Some(image.clone()));
         }
         let tree = Tree::from([(kind.to_owned(), vec![image.clone()])]);
-        let mut upgraded = self
-            .core
-            .upgrade(&self.steps, commit.schema_epoch, self.schema_epoch, tree)?
-            .into_rows();
-        let row = upgraded
+        let row = self
+            .upgrade(tree, commit.schema_epoch)?
+            .into_rows()
             .remove(kind)
             .and_then(|rows| rows.into_iter().next());
         Ok(Some(row.unwrap_or_else(|| image.clone())))
@@ -1373,8 +1508,29 @@ impl Engine {
         Ok(r)
     }
 
-    /// Reads the history image of every row version a pin set holds.
-    async fn images(&self, tx: &mut dyn Tx, pins: &PinSet) -> Result<Tree, Error> {
+    /// Reads the history images of row versions of a kind that commits
+    /// pinned with `step` the first above their epoch (see `step_above`): as
+    /// the kind's rows when no step is, and else as history recorded them,
+    /// each column by the class of the one the steps leave its value in.
+    async fn read_images(
+        &self,
+        tx: &mut dyn Tx,
+        step: usize,
+        kind: &KindRoles,
+        pins: &[Pin],
+    ) -> Result<Vec<Value>, Error> {
+        match self.steps.get(step) {
+            None => tx.images(&kind.name, pins).await,
+            Some(above) => {
+                let columns = above.columns.get(&kind.name).unwrap_or(&kind.columns);
+                tx.recorded_images(&kind.name, columns, pins).await
+            }
+        }
+    }
+
+    /// Reads the history image of every row version a pin set of a commit
+    /// of `epoch` holds (see `read_images`).
+    async fn images(&self, tx: &mut dyn Tx, pins: &PinSet, epoch: i64) -> Result<Tree, Error> {
         let mut by_kind: HashMap<&str, Vec<Pin>> = HashMap::new();
         for entry in pins.values() {
             by_kind.entry(&entry.kind).or_default().push(Pin {
@@ -1387,7 +1543,9 @@ impl Engine {
             let Some(want) = by_kind.get(k.name.as_str()) else {
                 continue;
             };
-            let images = tx.images(&k.name, want).await?;
+            let images = self
+                .read_images(tx, self.step_above(epoch), k, want)
+                .await?;
             if images.len() != want.len() {
                 return Err(Error::HistoryMissing(format!(
                     "history returned {} images for {} pinned {} rows",
@@ -1437,14 +1595,41 @@ impl Engine {
                 r.oldest
             )));
         }
-        let rows = self.images(tx, &r.pins).await?;
-        let tree = if self.transforms_between(r.epoch, self.schema_epoch) {
-            self.core
-                .upgrade(&self.steps, r.epoch, self.schema_epoch, rows)?
-        } else {
-            rows.into()
-        };
+        let tree = self.upgrade(self.images(tx, &r.pins, r.epoch).await?, r.epoch)?;
         Ok((tree, r))
+    }
+
+    /// A tree of rows written at epoch `from`, as the engine's epoch reads
+    /// them, through every epoch step between. The rows it takes are as
+    /// history recorded them, so each is then read by its kind's columns: a
+    /// renamed column has its new column's class, and a row the steps leave
+    /// in another shape is [`Error::SchemaEpoch`].
+    fn upgrade(&self, tree: Tree, from: i64) -> Result<PreparedTree, Error> {
+        if !self.transforms_between(from, self.schema_epoch) {
+            return Ok(tree.into());
+        }
+        let upgraded = self
+            .core
+            .upgrade(&self.epochs, from, self.schema_epoch, tree)?;
+        let mut read = Tree::new();
+        for (kind, rows) in upgraded.rows() {
+            let rows = rows.iter().map(|row| {
+                self.canonical_row(kind, row).map_err(|e| {
+                    Error::SchemaEpoch(format!(
+                        "the epoch steps above {from} leave a {kind} row epoch {} does not read: {e}",
+                        self.schema_epoch
+                    ))
+                })
+            });
+            read.insert(kind.clone(), rows.collect::<Result<_, _>>()?);
+        }
+        // The core parsed the rows as the steps left them, which serves only
+        // while reading them changed none.
+        Ok(if read == *upgraded.rows() {
+            upgraded
+        } else {
+            read.into()
+        })
     }
 
     /// Whether rows a commit pinned, or a ref's own rows written since it,
@@ -2494,20 +2679,27 @@ impl<'a> EngineOn<'a> {
                 let ids: Vec<String> = commits.iter().map(|c| c.id.clone()).collect();
                 let patches = tx.entity_patches(&ids, kind, &key).await?;
                 // The row versions the patches pin, read from history: each
-                // is the entity's row in its commit's tree.
-                let pins: Vec<Pin> = patches
+                // is the entity's row in its commit's tree, read by that
+                // commit's epoch, those with the same step first above them
+                // together.
+                let steps: HashMap<&str, usize> = commits
                     .iter()
-                    .filter(|p| p.operation != "DELETE")
-                    .map(|p| Pin {
-                        id: p.entity_id.clone(),
-                        version: p.entity_version,
-                    })
+                    .map(|c| (c.id.as_str(), self.engine.step_above(c.schema_epoch)))
                     .collect();
-                let mut images: HashMap<(String, i64), Value> = HashMap::new();
-                if !pins.is_empty() {
-                    for image in tx.images(kind, &pins).await? {
+                let mut pins: BTreeMap<usize, Vec<Pin>> = BTreeMap::new();
+                for p in patches.iter().filter(|p| p.operation != "DELETE") {
+                    if let Some(&step) = steps.get(p.commit.as_str()) {
+                        pins.entry(step).or_default().push(Pin {
+                            id: p.entity_id.clone(),
+                            version: p.entity_version,
+                        });
+                    }
+                }
+                let mut images = HashMap::new();
+                for (step, pins) in pins {
+                    for image in self.engine.read_images(tx, step, roles, &pins).await? {
                         let r = self.engine.read_row(roles, &image)?;
-                        images.insert((r.id, r.version), image);
+                        images.insert((step, r.id, r.version), image);
                     }
                 }
                 let mut by_commit: HashMap<String, Patch> =

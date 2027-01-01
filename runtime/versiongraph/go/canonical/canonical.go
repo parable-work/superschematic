@@ -121,6 +121,20 @@ func Postgres(class string, value json.RawMessage) (json.RawMessage, error) {
 // sorted by column name. A column the row has and columns lacks is refused;
 // one columns has and the row lacks stays absent.
 func PostgresRow(columns map[string]string, row json.RawMessage) (json.RawMessage, error) {
+	return postgresRow(columns, row, false)
+}
+
+// RecordedRow returns a row as history recorded it, for epoch steps to bring
+// to its kind's shape. columns are the classes to read its columns by, each
+// the class of the column the steps leave its value in. It is PostgresRow,
+// except that a column columns lacks, and a value its class refuses, keep the
+// JSON the row holds, in the json class's canonical form.
+func RecordedRow(columns map[string]string, row json.RawMessage) (json.RawMessage, error) {
+	return postgresRow(columns, row, true)
+}
+
+// postgresRow is PostgresRow, or with recorded set RecordedRow.
+func postgresRow(columns map[string]string, row json.RawMessage, recorded bool) (json.RawMessage, error) {
 	decoded, err := decode(row)
 	if err != nil {
 		return nil, fmt.Errorf("canonical: row: %w", err)
@@ -135,13 +149,20 @@ func PostgresRow(columns map[string]string, row json.RawMessage) (json.RawMessag
 	for i, name := range names {
 		class, ok := columns[name]
 		if !ok {
-			return nil, &Error{Column: name, Message: "the row has a column its descriptor does not declare"}
+			if !recorded {
+				return nil, &Error{Column: name, Message: "the row has a column its descriptor does not declare"}
+			}
+			class = JSON
 		}
 		r, depth, err := parseClass(class)
 		if err != nil {
 			return nil, fmt.Errorf("column %s: %w", name, err)
 		}
 		out, err := apply(r, depth, members[name])
+		if err != nil && recorded {
+			class = JSON
+			out, err = apply(jsonRule, 0, members[name])
+		}
 		if err != nil {
 			return nil, &Error{Column: name, Class: class, Message: err.Error()}
 		}

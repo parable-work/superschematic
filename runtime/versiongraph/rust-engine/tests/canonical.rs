@@ -14,12 +14,14 @@ use superschematic_versiongraph_engine::canonical;
 
 /// One value vector: a value of a class as Postgres renders it (`postgres`,
 /// from the SQL in `sql` under `time_zone`), and its canonical JSON, or the
-/// reason its rule refuses it.
+/// reason its rule refuses it. One with no SQL is JSON Postgres never
+/// renders.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ValueCase {
     name: String,
     class: String,
+    #[serde(default)]
     sql: String,
     #[serde(default, rename = "timeZone")]
     time_zone: String,
@@ -31,7 +33,8 @@ struct ValueCase {
 }
 
 /// One row vector: a row as `to_jsonb` renders it, the classes of its
-/// columns, and its canonical row.
+/// columns, and its canonical row. `recorded` is a refused row as the
+/// recorded row rule reads it; any other row it reads as its canonical row.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RowCase {
@@ -45,6 +48,8 @@ struct RowCase {
     canonical: String,
     #[serde(default)]
     error: String,
+    #[serde(default)]
+    recorded: String,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +198,18 @@ fn row_vectors() {
     let (_, rows) = vectors();
     assert!(!rows.is_empty(), "no row vectors");
     for c in &rows {
+        let recorded = canonical::recorded_row(&c.columns, &c.postgres);
+        let want = if c.error.is_empty() {
+            &c.canonical
+        } else {
+            &c.recorded
+        };
+        assert_eq!(
+            recorded.as_deref(),
+            Ok(want.as_str()),
+            "{}: as recorded",
+            c.name
+        );
         let got = canonical::postgres_row(&c.columns, &c.postgres);
         if !c.error.is_empty() {
             assert!(
@@ -207,8 +224,8 @@ fn row_vectors() {
     }
 }
 
-/// Every vector's `postgres` member against a real Postgres: each value's
-/// SQL, in a row, under the vector's session time zone (UTC when it names
+/// The `postgres` member of every vector with SQL against a real Postgres:
+/// each value's SQL, in a row, under the vector's session time zone (UTC when it names
 /// none), renders as the vector says, and each row's `to_jsonb` does. The
 /// rendering then goes through the row rule, so the rules run on what
 /// Postgres returned, not only on text written into a file.
@@ -239,7 +256,7 @@ async fn vectors_render_as_postgres_renders_them() {
     };
     let (values, rows) = vectors();
     let mut checked = 0;
-    for c in &values {
+    for c in values.iter().filter(|c| !c.sql.is_empty()) {
         let got = render(
             c.time_zone.clone(),
             format!("SELECT to_jsonb(t)::text FROM (SELECT {} AS v) AS t", c.sql),

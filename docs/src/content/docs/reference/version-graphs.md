@@ -79,7 +79,7 @@ the core.
 
 | Decorator | Meaning |
 | --- | --- |
-| `@versionGraph({ name?, schemaEpoch?, snapshotEvery?, enqueueOnCommit?, enqueueOnRelease? })` | Marks the root. `enqueueOnCommit` and `enqueueOnRelease` each name a `@queue` class ([Queues](#queues-on-a-commit-and-on-a-release)). The root is never overlaid and is in no commit. `name` prefixes the generated types (PascalCase) and tables (snake_case) and defaults to the root's name. `schemaEpoch`, default 0, is recorded on every commit. `snapshotEvery`, default 64, is how many commits past the nearest snapshot on its chain a commit is snapshotted at ([Snapshots](#snapshots)). |
+| `@versionGraph({ name?, schemaEpoch?, epochs?, snapshotEvery?, enqueueOnCommit?, enqueueOnRelease? })` | Marks the root. `enqueueOnCommit` and `enqueueOnRelease` each name a `@queue` class ([Queues](#queues-on-a-commit-and-on-a-release)). The root is never overlaid and is in no commit. `name` prefixes the generated types (PascalCase) and tables (snake_case) and defaults to the root's name. `schemaEpoch`, default 0, is recorded on every commit, and `epochs` are the steps an older commit is read through ([Schema epochs](#schema-epochs)). `snapshotEvery`, default 64, is how many commits past the nearest snapshot on its chain a commit is snapshotted at ([Snapshots](#snapshots)). |
 | `@graphMember({ graph, parent?, order?, singleton?, released?, conflictUnit?, conflictGroups? })` | Marks an entity kind of the graph. `graph` is the root class. |
 | `parent: { key, of }` | Containment: the UUID field `key` holds the parent row's entity key, and `of` is a member of the same graph, the member itself included. Deleting a parent removes its descendants. |
 | `order` | The field that orders siblings: a `Generic.Int64`, or a `string` that holds an order key ([Order keys](#order-keys)). |
@@ -94,6 +94,8 @@ Verification refuses:
 - a root that is not a DB table, has other than one UUID `@key`, has no
   member, or whose `name` is not PascalCase; a negative `schemaEpoch`; a
   `snapshotEvery` that is not positive;
+- an epoch step an engine would refuse, or that leaves a row with a column
+  its member does not have ([Schema epochs](#schema-epochs));
 - a member that is not `@versioned`, has other than one UUID `@key`, has
   other than exactly one relation to its root, has `deletedAt`, or declares
   `entityKey`, `ref` or `deletedOnRef` or a field whose column is
@@ -480,7 +482,7 @@ their conflicts and their resolutions still name each column by its field
 
 Adding or changing a member's `@column` is a column rename to the
 migration planner, and the rename of a content column is a history hazard
-of the graph: raise `schemaEpoch` with a `rename` step
+of the graph: raise `schemaEpoch` and declare a `rename` step at it
 ([Schema epochs](#schema-epochs)), so the history images written before
 read under the new name.
 
@@ -991,34 +993,97 @@ exclude each other too.
 A commit records the graph's `schemaEpoch`, and every engine refuses to
 read a commit from a newer epoch than its own (`schema_epoch`). Raise the
 epoch when a version changes a member's content in a way a row written
-before cannot be read as written: a column renamed, retyped, or holding
-values that now mean something else. A column a kind gains needs no epoch:
-every row written before reads it as `null`.
+before cannot be read as written: a column renamed, dropped, retyped, or
+holding values that now mean something else. A column a kind gains needs no
+epoch when it may be `null`: every row written before reads it as `null`. A
+required one needs a `fill`, since a typed tree holds no row without it.
 
 History keeps each row version as it was written, and a migration changes
-only the live rows. So the engine is given the graph's *epoch steps*, which
-say how a row written before each epoch reads at it, and reads every
-history image through them:
+only the live rows. So the schema declares the graph's *epoch steps*, which
+say how a row written before each epoch reads at it, and the engine reads
+every history image through them:
 
-```json
-[
-  { "epoch": 2, "kinds": {
-    "part": [
-      { "rename": { "from": "heading", "to": "title" } },
-      { "map": { "column": "unit", "values": [["tsp", "teaspoon"]] } }
-    ],
-    "note": [{ "fill": { "column": "body", "value": "" } }]
-  } }
-]
+```ts
+@versionGraph({
+  schemaEpoch: 2,
+  epochs: [
+    {
+      epoch: 2,
+      kinds: {
+        part: [
+          { rename: { from: "heading", to: "title" } },
+          { map: { column: "unit", values: [["tsp", "teaspoon"]] } }
+        ],
+        note: [{ fill: { column: "body", value: "" } }]
+      }
+    }
+  ]
+})
+export abstract class Recipe {
 ```
 
 A step lists, per kind, transforms applied in order: `rename` moves a
 column's value to another name, `drop` removes a column, `fill` sets a
 column a row lacks or holds as `null`, and `map` replaces a value equal to a
-pair's first with its second. No transform names a role column (the entity
-key, row id, ref, root, tombstone, version or author), renames a kind, or
-splits one. The core applies the steps (its `upgrade` operation), so every
+pair's first with its second. A kind is a member's class name in snake case,
+the name its entity kind enum holds, and a column is named as the database
+names it, not by its field, since a step may name one the schema no longer
+has. No transform names a role column the member has (the entity key, row id,
+ref, root, tombstone, version or author), renames a kind, or splits one. A
+member that no longer declares `updatedBy` has no author, so a step drops its
+`updated_by`. The core applies the steps (its `upgrade` operation), so every
 language reads a tree the same way.
+
+A step reads a column in the canonical form of the column the steps leave
+its value in, so a column has the same form at every step that names it,
+whatever a later step renames it to, and a renamed column needs no `map` to
+its canonical form. The value a `fill` writes, and each new value of a
+`map`, is put in that form too: a later `map` finds a decimal filled with
+`1.5` as `"1.5"`, and a duration filled with `"90m"` as `"1h30m0s"`. A
+column a step drops, or a value the class it ends in does not read, is the
+JSON history holds, or the step wrote: on Postgres a UUID there is
+hyphenated and a `NUMERIC` is a number. Changing a column's type changes the
+form the steps before it read, since a step does not say what type a column
+had: a `map` of a column whose type may change lists each value in both
+forms, as `[["1.5", "9"], [1.5, "9"]]` does for a decimal. A row the steps
+leave with a column its kind does not have, or with a value its column's
+class does not read, is `schema_epoch`.
+
+Three rules keep every commit readable:
+
+- Declare a step in the change that raises `schemaEpoch` to its epoch. A
+  raised epoch with no step at it is allowed: rows written before it read as
+  they were written.
+- Never add, change or remove a step at an epoch a deployed version has
+  reached. Commits at that epoch were written without it, and one that
+  holds a row an older commit pinned is then refused (`schema_epoch`). Put
+  the change in a step at a new epoch.
+- Keep every step for as long as a commit from before it is read.
+
+The migration planner says which step a column needs that a member renames
+or drops, content or not, or that its content gains as required, and reports
+a step that changes behind the deployed epoch
+([Schema migrations](/superschematic/reference/migrations/#versioned-tables-and-version-graphs)).
+
+The build refuses, naming the root and the place (`epochs[0].kinds.part[1]`):
+
+- an epoch that is not an integer from 1 to 2^53 - 1, is above
+  `schemaEpoch`, or does not follow the step before it;
+- a step that names no kind, or one that is no member's, and a kind with no
+  transform;
+- a transform that is not exactly one of `rename`, `drop`, `fill` and
+  `map`, names a role column, or renames a column to itself; a `fill` with
+  `null`; a `map` whose `values` are not `[old, new]` pairs or map one value
+  twice;
+- a column a `rename` or a `fill` writes that no later transform renames or
+  drops and the member does not have;
+- a number past 2^53 - 1 either way, which TypeScript would round.
+
+The generated facades build their engine with the steps, and the file of
+each holds them: `RecipeGraphEpochs` in Go and TypeScript,
+`RECIPE_GRAPH_EPOCHS` in Rust and Python, which a graph that declares none
+does not have. The routes of `@graphOperations` run on those facades. An
+engine you build yourself takes the same document:
 
 | Language | Steps |
 | --- | --- |
@@ -1033,7 +1098,9 @@ core finds malformed (`invalid_transform`) when it is built.
 Write the migration so the live rows end as the steps read the images: a
 rename or retype in the schema renames or retypes the column, and a change
 of what a value means needs a data migration (an `UPDATE` of the member's
-table) that writes the live rows as the step reads the images.
+table) that writes the live rows as the step reads the images. A member
+with `released: true` keeps its released rows in `<Member>Released`, which
+no step reads: migrate that table's rows the same way.
 
 With steps, every tree is read at the engine's epoch: `Materialize` reads a
 commit's images and, when a step lies above the commit's epoch, reads them
@@ -1061,6 +1128,7 @@ What stays refused, as `schema_epoch`:
   between them, which an engine without the step wrote after the epoch
   rose. Declare a step with the epoch it belongs to, not after commits at
   that epoch exist.
+- A row the steps leave in another shape than its kind has.
 
 `engine.ErrorCode(err)` names an error with a code every language's engine
 shares (`version_conflict`, `ref_sealed`, `primary_merge_only`,
@@ -1170,8 +1238,10 @@ column too.
 ceiling. It refuses a commit whose `schemaEpoch` is newer than the one the
 ORM was generated with (`RecipeGraphSchemaEpoch`) with `ErrSchemaEpoch`.
 `RecipeGraphSnapshotEvery` is the graph's snapshot interval, and
-`RecipeGraphImportPermission` its import permission, a constant the ORM
-has only when the DB service sets `outputs.sql.importPermission`:
+`RecipeGraphEpochs` its [epoch steps](#schema-epochs), a constant the ORM
+has only when the graph declares some. `RecipeGraphImportPermission` is its
+import permission, which the ORM has only when the DB service sets
+`outputs.sql.importPermission`:
 
 ```go
 at := RecipeSaveOptions{At: "2019-03-04T05:06:07Z", Permissions: []string{RecipeGraphImportPermission}}
@@ -1452,8 +1522,9 @@ names, at
 [`[paths] versiongraph_typescript`](/superschematic/reference/naming/#pathsversiongraph_typescript)
 when that is set. The file holds `RecipeGraphDescriptor`,
 `RecipeGraphSchemaEpoch`, `RecipeGraphSnapshotEvery`, the typed tree,
-edits, conflict, resolution and change types, and `RecipeGraph`, and
-`RecipeGraphImportPermission` when the DB service sets
+edits, conflict, resolution and change types, and `RecipeGraph`,
+`RecipeGraphEpochs` when the graph declares [epoch steps](#schema-epochs),
+and `RecipeGraphImportPermission` when the DB service sets
 `outputs.sql.importPermission`:
 
 ```ts
@@ -1571,8 +1642,10 @@ crate depends on the engine
 ([`versiongraph_rust_crate`](/superschematic/reference/naming/#versiongraph_rust_crate),
 at [`[paths] versiongraph_rust`](/superschematic/reference/naming/#pathsversiongraph_rust)
 when it is set). The file holds the descriptor
-(`RECIPE_GRAPH_DESCRIPTOR`), the schema epoch and snapshot interval, and a
-typed `RecipeGraph` with the Go facade's operations in Rust's spelling:
+(`RECIPE_GRAPH_DESCRIPTOR`), the schema epoch and snapshot interval, the
+[epoch steps](#schema-epochs) the graph declares (`RECIPE_GRAPH_EPOCHS`),
+and a typed `RecipeGraph` with the Go facade's operations in Rust's
+spelling:
 
 ```rust
 use std::str::FromStr;
@@ -1795,8 +1868,9 @@ names, from a uv path source at
 [`[paths] versiongraph_python`](/superschematic/reference/naming/#pathsversiongraph_python)
 when that is set. The file holds `RECIPE_GRAPH_DESCRIPTOR`, the schema
 epoch and snapshot interval, the typed `RecipeTree` and `RecipeEdits`, and
-`RecipeGraph`, and `RECIPE_GRAPH_IMPORT_PERMISSION` when the DB service
-sets `outputs.sql.importPermission`:
+`RecipeGraph`, `RECIPE_GRAPH_EPOCHS` when the graph declares
+[epoch steps](#schema-epochs), and `RECIPE_GRAPH_IMPORT_PERMISSION` when
+the DB service sets `outputs.sql.importPermission`:
 
 ```python
 from schemas_types_recipes_db.types import Step
@@ -1864,10 +1938,6 @@ SQLite ones among them, on the default Python and on 3.9.
   lists only the kinds ordered by a string key.
 - A member's `parent.of` names one type; a parent of several types is not
   supported.
-- Epoch steps are given to an engine you build: the schema does not declare
-  them yet, and the generated facades build their engine with the epoch
-  alone, so through a facade every older commit reads as it was written
-  ([Schema epochs](#schema-epochs)).
 - A graph's Postgres tables migrate as other tables do
   ([Schema migrations](/superschematic/reference/migrations/#versioned-tables-and-version-graphs)),
   but nothing rewrites history: commits made before a member's content

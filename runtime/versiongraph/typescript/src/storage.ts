@@ -91,6 +91,14 @@ export interface Tx {
   removeRow(kind: string, ref: string, entityKey: string, actor: string): Promise<boolean>;
   /** Reads the history images of row versions. A pin whose image history no longer holds is left out. */
   images(kind: string, pins: readonly Pin[]): Promise<string[]>;
+  /**
+   * Reads what images reads, for rows an epoch step brings to the kind's
+   * shape afterwards, so an image of an older shape reads too. columns are
+   * the classes to read an image's columns by, each the class of the column
+   * the steps leave its value in. A column columns lacks, and a value its
+   * class refuses, have the JSON history holds.
+   */
+  recordedImages(kind: string, columns: Readonly<Record<string, string>>, pins: readonly Pin[]): Promise<string[]>;
 
   /** Reads a commit, or rejects with NotFoundError. */
   readCommit(id: string): Promise<Commit>;
@@ -226,6 +234,14 @@ export interface SyncTx {
   removeRow(kind: string, ref: string, entityKey: string, actor: string): boolean;
   /** Reads the history images of row versions. A pin whose image history no longer holds is left out. */
   images(kind: string, pins: readonly Pin[]): string[];
+  /**
+   * Reads what images reads, for rows an epoch step brings to the kind's
+   * shape afterwards, so an image of an older shape reads too. columns are
+   * the classes to read an image's columns by, each the class of the column
+   * the steps leave its value in. A column columns lacks, and a value its
+   * class refuses, have the JSON history holds.
+   */
+  recordedImages(kind: string, columns: Readonly<Record<string, string>>, pins: readonly Pin[]): string[];
 
   /** Reads a commit, or throws NotFoundError. */
   readCommit(id: string): Commit;

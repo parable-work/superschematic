@@ -46,6 +46,13 @@ type VersionGraphConfig struct {
 	// across. Zero is the first epoch.
 	SchemaEpoch int64 `json:"schemaEpoch,omitempty" yaml:"schemaEpoch,omitempty"`
 
+	// Epochs says how a row a commit of an older epoch pinned reads at a
+	// newer one: the graph's epoch steps, in rising epoch order, as the
+	// version-graph core's upgrade reads them (runtime/versiongraph/README.md,
+	// Schema epochs). Its JSON is the document the generated facades hand
+	// their engines.
+	Epochs []GraphEpochStep `json:"epochs,omitempty" yaml:"epochs,omitempty"`
+
 	// SnapshotEvery is how many commits past the nearest snapshot on its
 	// chain a commit is snapshotted at: its full pin set is stored, so
 	// reading its tree stops there. Nil means DefaultSnapshotEvery; a set
@@ -69,6 +76,56 @@ type VersionGraphConfig struct {
 	// Receipts configures signed, offline-verifiable decision receipts emitted
 	// for releases of this version graph (#925, D138).
 	Receipts *DecisionReceiptsConfig `json:"receipts,omitempty" yaml:"receipts,omitempty"`
+}
+
+// GraphEpochStep is how the rows of each kind it names, written before
+// Epoch, read at it.
+type GraphEpochStep struct {
+	// Epoch is from 1 to the graph's SchemaEpoch.
+	Epoch int64 `json:"epoch" yaml:"epoch"`
+
+	// Kinds holds each changed kind's transforms, in the order they run, by
+	// the kind's name in the graph's descriptor: the member type's name in
+	// snake_case.
+	Kinds map[string][]GraphEpochTransform `json:"kinds" yaml:"kinds"`
+}
+
+// GraphEpochTransform is one change to every row of a kind: exactly one of
+// its members is set. A column is a database column's name as the row has
+// it when the transform runs, which may be one the schema no longer has.
+type GraphEpochTransform struct {
+	Rename *GraphEpochRename `json:"rename,omitempty" yaml:"rename,omitempty"`
+	Drop   *GraphEpochDrop   `json:"drop,omitempty" yaml:"drop,omitempty"`
+	Fill   *GraphEpochFill   `json:"fill,omitempty" yaml:"fill,omitempty"`
+	Map    *GraphEpochMap    `json:"map,omitempty" yaml:"map,omitempty"`
+}
+
+// GraphEpochRename gives column From's value to column To.
+type GraphEpochRename struct {
+	From string `json:"from" yaml:"from"`
+	To   string `json:"to" yaml:"to"`
+}
+
+// GraphEpochDrop takes a column off the row.
+type GraphEpochDrop struct {
+	Column string `json:"column" yaml:"column"`
+}
+
+// GraphEpochFill gives a column that is absent or null a value.
+type GraphEpochFill struct {
+	Column string `json:"column" yaml:"column"`
+
+	// Value is the JSON value, which is not null: a row that lacks the
+	// column already reads as null.
+	Value any `json:"value" yaml:"value"`
+}
+
+// GraphEpochMap replaces a column's value with another.
+type GraphEpochMap struct {
+	Column string `json:"column" yaml:"column"`
+
+	// Values lists [old, new] pairs of JSON values, each old one once.
+	Values [][]any `json:"values" yaml:"values"`
 }
 
 // DefaultSnapshotEvery is a version graph's snapshot interval when

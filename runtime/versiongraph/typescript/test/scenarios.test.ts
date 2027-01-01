@@ -80,7 +80,7 @@ const files = readdirSync(scenarioDir)
 // The members each object of a scenario may have; any other is refused, as
 // the Go runner's decoder refuses it.
 const members = {
-  scenario: ["name", "description", "roots", "importPermission", "steps"],
+  scenario: ["name", "description", "roots", "importPermission", "columns", "steps"],
   step: [
     "op",
     "backends",
@@ -200,11 +200,16 @@ function withJson(value: object, jsonMembers: readonly string[]): JsonValue {
   return out;
 }
 
-/** A scenario as the format says: its name, its roots, its engine's import permission ("" for none), and its steps, each checked. */
+/**
+ * A scenario as the format says: its name, its roots, its engine's import
+ * permission ("" for none), the descriptor its graph has, and its steps, each
+ * checked.
+ */
 interface Scenario {
   name: string;
   roots: string[];
   importPermission: string;
+  descriptor: string;
   steps: JsonObject[];
 }
 
@@ -237,7 +242,7 @@ function names(value: JsonValue, what: string): string[] {
  * statement for it; an importPermission that is not a name; an `at` that is
  * not text; and `permissions` that are not a list of text. A null
  * `backends`, `statement`, `importPermission`, `at` or `permissions` is
- * none.
+ * none. It refuses `columns` of a kind the fixture does not have.
  */
 function readScenario(text: string, where: string, runnerBackend: string): Scenario {
   const scenario = object(parseJson(text), "scenario", where);
@@ -272,7 +277,31 @@ function readScenario(text: string, where: string, runnerBackend: string): Scena
     }
     return step;
   });
-  return { name: str(scenario.get("name")), roots: rootNames, importPermission: importPermission ?? "", steps: checked };
+  return {
+    name: str(scenario.get("name")),
+    roots: rootNames,
+    importPermission: importPermission ?? "",
+    descriptor: descriptorWith(scenario.get("columns") ?? null, where),
+    steps: checked,
+  };
+}
+
+/** The fixture's descriptor with the columns a scenario declares beside the fixture's, by kind, each with its value class. */
+function descriptorWith(columns: JsonValue, where: string): string {
+  if (columns === null) {
+    return descriptor;
+  }
+  const out = parseJson(descriptor) as JsonObject;
+  for (const [name, added] of columns as JsonObject) {
+    const kind = (out.get("kinds") as JsonObject[]).find((k) => k.get("kind") === name);
+    if (kind === undefined) {
+      throw new Error(`${where}: columns of unknown kind ${JSON.stringify(name)}`);
+    }
+    for (const [column, valueClass] of added as JsonObject) {
+      (kind.get("columns") as JsonObject).set(column, valueClass);
+    }
+  }
+  return stringifyJson(out);
 }
 
 /** Checks a step's backends, statement, time and permissions. */
@@ -326,9 +355,10 @@ function runsOn(step: JsonObject, runnerBackend: string): boolean {
 
 /**
  * Opens a backend of a scenario: a database of its own, with its adapter and
- * its engine, which takes the scenario's import permission ("" for none).
+ * its engine, which take the scenario's descriptor and its import permission
+ * ("" for none).
  */
-type Open = (importPermission: string) => Promise<Backend>;
+type Open = (scenario: Scenario) => Promise<Backend>;
 
 /**
  * Opens a backend, seeds the scenario's roots as the backend needs, and runs
@@ -336,7 +366,7 @@ type Open = (importPermission: string) => Promise<Backend>;
  * before the backend closes.
  */
 async function runScenario(scenario: Scenario, open: Open, then?: (runner: Runner) => Promise<void>): Promise<void> {
-  const backend = await open(scenario.importPermission);
+  const backend = await open(scenario);
   const runner = new Runner(backend);
   try {
     await backend.seed(scenario.roots);
@@ -374,17 +404,17 @@ const bun = bunBinding(BunDatabase);
 const node = nodeBinding(DatabaseSync);
 
 const passes: Pass[] = [
-  { backend: "postgres", label: "", open: (importPermission) => PostgresBackend.open(importPermission), skip: dsn === "" },
+  { backend: "postgres", label: "", open: (scenario) => PostgresBackend.open(scenario), skip: dsn === "" },
   {
     backend: "sqlite",
     label: " on SQLite (bun:sqlite)",
-    open: async (importPermission) => SqliteBackend.open(bun, false, importPermission),
+    open: async (scenario) => SqliteBackend.open(bun, false, scenario),
     skip: false,
   },
   {
     backend: "sqlite",
     label: " on SQLite (node:sqlite, in the caller's transaction, under a behavior's names, D16's rules)",
-    open: async (importPermission) => SqliteBackend.open(node, true, importPermission),
+    open: async (scenario) => SqliteBackend.open(node, true, scenario),
     skip: false,
   },
 ];
@@ -606,23 +636,24 @@ class PostgresBackend implements Backend {
     readonly scratch: Scratch,
     readonly adapter: PostgresAdapter,
     readonly engine: Engine,
-    readonly importPermission: string,
+    readonly scenario: Scenario,
   ) {}
 
-  static async open(importPermission: string): Promise<PostgresBackend> {
+  static async open(scenario: Scenario): Promise<PostgresBackend> {
     const scratch = await scratchSchema("vg_scenario_ts");
-    const adapter = new PostgresAdapter(descriptor);
+    const adapter = new PostgresAdapter(scenario.descriptor);
     const engine = replayed(
       core,
-      descriptor,
+      scenario.descriptor,
       adapter.storage(pgPool(scratch.pool)),
-      withImport({ schemaEpoch: fixtureSchemaEpoch, snapshotEvery: fixtureSnapshotEvery }, importPermission),
+      withImport({ schemaEpoch: fixtureSchemaEpoch, snapshotEvery: fixtureSnapshotEvery }, scenario.importPermission),
     );
-    return new PostgresBackend(scratch, adapter, engine, importPermission);
+    return new PostgresBackend(scratch, adapter, engine, scenario);
   }
 
   engineAt(options: EngineOptions): Engine {
-    return replayed(core, descriptor, this.adapter.storage(pgPool(this.scratch.pool)), withImport(options, this.importPermission));
+    const { descriptor, importPermission } = this.scenario;
+    return replayed(core, descriptor, this.adapter.storage(pgPool(this.scratch.pool)), withImport(options, importPermission));
   }
 
   /**
@@ -710,10 +741,10 @@ class SqliteBackend implements Backend {
     readonly engine: SyncEngine,
     /** An sql step's statement as it runs here, written against the layout's default names. */
     readonly statement: (sql: string) => string,
-    readonly importPermission: string,
+    readonly scenario: Scenario,
   ) {}
 
-  static open(binding: Binding, callerTransaction: boolean, importPermission: string): SqliteBackend {
+  static open(binding: Binding, callerTransaction: boolean, scenario: Scenario): SqliteBackend {
     const database = binding.open(":memory:");
     const raw = database.client;
     raw.exec!("PRAGMA foreign_keys = ON");
@@ -724,7 +755,7 @@ class SqliteBackend implements Backend {
       // so D16's checks see the names a behavior's statements would carry;
       // an sql step's statement names the same tables, the released one
       // among them.
-      const adapter = new SqliteAdapter(descriptor, { graph: sqliteGraph, callerTransaction: true, tableName: behaviorTable });
+      const adapter = new SqliteAdapter(scenario.descriptor, { graph: sqliteGraph, callerTransaction: true, tableName: behaviorTable });
       const defaultNames = new RegExp(`\\b${defaultTableName("")}(${[...sqliteTables, sqliteReleasedTable].join("|")})\\b`, "g");
       statement = (sql) => sql.replace(defaultNames, (_, local: string) => behaviorTable(local));
       const checked: SqliteClient = checkedClient(raw, "write");
@@ -732,21 +763,22 @@ class SqliteBackend implements Backend {
       const inner = adapter.storage(checked);
       storage = { transact: (fn) => inCallerTransaction(raw, () => inner.transact(fn)) };
     } else {
-      const adapter = new SqliteAdapter(descriptor, { graph: sqliteGraph });
+      const adapter = new SqliteAdapter(scenario.descriptor, { graph: sqliteGraph });
       adapter.createTables(raw);
       storage = adapter.storage(raw);
     }
     const engine = new SyncEngine(
       syncCore,
-      descriptor,
+      scenario.descriptor,
       storage,
-      withImport({ schemaEpoch: fixtureSchemaEpoch, snapshotEvery: fixtureSnapshotEvery }, importPermission),
+      withImport({ schemaEpoch: fixtureSchemaEpoch, snapshotEvery: fixtureSnapshotEvery }, scenario.importPermission),
     );
-    return new SqliteBackend(database, storage, engine, statement, importPermission);
+    return new SqliteBackend(database, storage, engine, statement, scenario);
   }
 
   engineAt(options: EngineOptions): SyncEngine {
-    return new SyncEngine(syncCore, descriptor, this.storage, withImport(options, this.importPermission));
+    const { descriptor, importPermission } = this.scenario;
+    return new SyncEngine(syncCore, descriptor, this.storage, withImport(options, importPermission));
   }
 
   /** The layout has no root table, so a root needs nothing. */

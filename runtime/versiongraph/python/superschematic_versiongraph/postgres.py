@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
-from .canonical import canonical_of, canonical_row, postgres_input, uuid_canonical, uuid_hyphenated
+from .canonical import canonical_of, canonical_recorded_row, canonical_row, postgres_input, uuid_canonical, uuid_hyphenated
 from .errors import NameTakenError, NotFoundError, VersionConflictError
 from .exactjson import loads, write_string
 from .storage import (
@@ -382,13 +382,14 @@ class _PostgresTx:
             raise ValueError(f"postgres: unknown kind {write_string(name)}")
         return k
 
-    def _rows(self, k: _Kind, sql: str, args: Sequence[Arg]) -> List[str]:
+    def _rows(self, k: _Kind, sql: str, args: Sequence[Arg], read: Optional[Callable[[str], str]] = None) -> List[str]:
         """Runs a statement whose one column is a row's JSON as text, and
-        returns each as the canonical row of kind."""
+        returns each as the canonical row of kind, or as read reads it."""
         out: List[str] = []
         for row in self._conn.query(sql, args).rows:
             try:
-                out.append(canonical_row(k.columns, _text(row[0])))
+                text = _text(row[0])
+                out.append(canonical_row(k.columns, text) if read is None else read(text))
             except ValueError as error:
                 error.args = (f"{k.name} row: {error}",)
                 raise
@@ -566,6 +567,14 @@ class _PostgresTx:
             self._conn.query("SELECT set_config($1, '', true)", [self._a.actor_setting])
 
     def images(self, kind: str, pins: Sequence[Pin]) -> List[str]:
+        return self._images(kind, pins)
+
+    def recorded_images(self, kind: str, columns: Mapping[str, str], pins: Sequence[Pin]) -> List[str]:
+        return self._images(kind, pins, lambda row: canonical_recorded_row(columns, row))
+
+    def _images(self, kind: str, pins: Sequence[Pin], read: Optional[Callable[[str], str]] = None) -> List[str]:
+        """Reads each pinned image with read, or with none as a row of its
+        kind."""
         k = self._kind(kind)
         if not pins:
             return []
@@ -575,7 +584,7 @@ class _PostgresTx:
             f"ON h.{_quote(k.id)} = p.id AND h.{_quote(k.version)} = p.version"
         )
         with _context(f"read {k.name} history"):
-            return self._rows(k, sql, [[uuid_hyphenated(p.id) for p in pins], [p.version for p in pins]])
+            return self._rows(k, sql, [[uuid_hyphenated(p.id) for p in pins], [p.version for p in pins]], read)
 
     def _has_snapshot(self, id_sql: str) -> str:
         """The SQL that tells whether the commit whose id is id_sql has a

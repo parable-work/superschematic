@@ -283,7 +283,7 @@ turns a value from that rendering into its canonical JSON:
 | `date` | `YYYY-MM-DD`. | `YYYY-MM-DD`; `BC`, `infinity` and a day that does not exist are refused. |
 | `time` | `HH:MM:SS` on a 24-hour clock, the fraction of a second without trailing zeros and left out when zero: what Postgres renders for a `time`. | `HH:MM:SS` with an optional fraction, and the other forms the scalar accepts, which a JSON value the ORM stored keeps as written: `HH:MM` (`10:00` is `10:00:00`) and a 12-hour clock (`2:30 pm` is `14:30:00`, `12:05 am` is `00:05:00`), each read as Postgres reads it into a `time`. The scalar has no fraction, but a `time` column written past it can hold one, which is kept. `24:00:00`, which the scalar refuses, is refused. |
 | `duration` | The scalar core's canonical form: under a second, the largest of `ms`, `us` and `ns` that holds it whole (`500ms`, `1500us`); from a second, hours and minutes when present, then seconds with their fraction (`1h30m0s`, `1m30s`, `1.5s`); `0s` for zero. | Interval text (`01:30:00`, `1 day 02:00:00`, `-1 days +02:00:00`), where a day is 24 hours, or a duration string (`1h30m0s`, `1.5ms`, a JSON value the ORM stored). Months and years, which have no fixed length, are refused. |
-| `decimal` | The exact decimal in plain notation as a JSON string: an optional `-` (never `+`, never `-0`), no leading zeros except a single `0`, and no trailing fraction zeros (`"1.5"`, `"0"`, `"-2.25"`). Digits are never rounded and never take an exponent. | A plain JSON number (`to_jsonb` of `NUMERIC`) or a plain decimal JSON string. `NaN`, infinities and exponents are refused. |
+| `decimal` | The exact decimal in plain notation as a JSON string: an optional `-` (never `+`, never `-0`), no leading zeros except a single `0`, and no trailing fraction zeros (`"1.5"`, `"0"`, `"-2.25"`). Digits are never rounded and never take an exponent. | A JSON number, which `to_jsonb` of `NUMERIC` writes plainly and an epoch step's constant may write with an exponent (`5e-7` is `"0.0000005"`), or a plain decimal JSON string. `NaN`, infinities, a string with an exponent and an exponent past 131072 either way are refused. |
 | `vector` | A JSON array of finite numbers (`[0.5,-1,2]`), each formatted as `number`, with no whitespace. | pgvector's text string (`"[0.5,-1,2]"`) or a JSON array of finite numbers. `NaN`, infinities and non-number elements are refused. |
 | `json` | The JSON value with object members sorted by key (by code point, not jsonb's order by length), no whitespace, strings as `string`, and every number as `number`. | Any JSON value. |
 | `<class>[]`, `<class>[][]` | A JSON array of the element class's canonical values, or of such arrays. A null element is refused (D12). | A native array renders as a JSON array; a list of lists is JSONB. |
@@ -297,21 +297,31 @@ out a declared content column that is `null`, so the row hashes as the row
 that holds it `null` and as the row did before its kind declared the
 column.
 
+An image an [epoch step](#schema-epochs) stands above may have an older
+shape, so an adapter reads it as it was recorded (`RecordedImages`), by the
+classes the engine gives it: each column's is the class of the column the
+steps leave its value in (#1254). A column they give no class, and a value
+its class refuses, keep the JSON history holds, in the class `json`'s form,
+and every other value is canonical. The engine hands the rows to the core's
+`upgrade`, and then reads each by its kind's columns under the rules above.
+
 `testdata/canonical` holds the vectors: one file per element class,
-`{"cases": [{"name", "class", "sql", "timeZone"?, "postgres", "canonical"}]}`,
+`{"cases": [{"name", "class", "sql"?, "timeZone"?, "postgres", "canonical"}]}`,
 with `"error"` (why, not compared) in place of `canonical` for a value the
 rule refuses, and `rows.json`, `{"rows": [{"name", "columns", "sql",
-"timeZone"?, "postgres", "canonical"}]}`. `postgres` is the value as it
+"timeZone"?, "postgres", "canonical"}]}`, where a refused row also has
+`recorded`, the row as `RecordedImages` reads it. `postgres` is the value as it
 appears in `to_jsonb` of a row that holds `sql` under the session time zone
-`timeZone` (UTC when absent), and `canonical` is the exact text of its
+`timeZone` (UTC when absent), or with no `sql` JSON that `to_jsonb` never
+renders, and `canonical` is the exact text of its
 canonical JSON. Package `canonical` in the Go module
-(`go/canonical`: `Postgres(class, value)` and `PostgresRow(columns, row)`)
-implements the rules and runs every vector, and checks each `postgres`
-against a real Postgres when `SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL`
-names one; the TypeScript package's `canonicalValue` and `canonicalRow`
-(`typescript/src/canonical.ts`) and the Python package's `canonical_value`
-and `canonical_row` (`python/superschematic_versiongraph/canonical.py`) do
-the same.
+(`go/canonical`: `Postgres(class, value)`, `PostgresRow(columns, row)` and
+`RecordedRow(columns, row)`) implements the rules and runs every vector, and
+checks each `postgres` with `sql` against a real Postgres when `SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL`
+names one; the TypeScript package's `canonicalValue`, `canonicalRow` and
+`canonicalRecordedRow` (`typescript/src/canonical.ts`) and the Python
+package's `canonical_value`, `canonical_row` and `canonical_recorded_row`
+(`python/superschematic_versiongraph/canonical.py`) do the same.
 
 ## Operations
 
@@ -610,10 +620,11 @@ refs with no parent that are not discarded, in the order they were
 created), each line's commits as History does, at most the walk ceiling of
 them, and the entity's patches among those commits (`EntityPatches`). Each
 entry but a `DELETE`'s holds the entity's row as of its commit (#1038):
-the row version the commit's patch pins, read from history (`Images`, one
-read a line, and none for a line whose patches pin no row) and through
-every epoch step above the commit's epoch, which is the row the commit's
-tree holds. An entry whose row version history no longer holds has no row,
+the row version the commit's patch pins, read from history by the commit's
+own epoch and through every epoch step above it, which is the row the
+commit's tree holds. A line's rows are one read for the commits no epoch
+step stands above (`Images`), and one for the commits each step is the
+first above (`RecordedImages`); one that would read no row is not made. An entry whose row version history no longer holds has no row,
 and a commit of a newer epoch than the engine's is `schema_epoch`. It
 reads no tree, takes no actor, and lists nothing for a root with no
 primary line or an entity no commit of one changed. A root's release pointer names a tagged commit and is fenced by its
@@ -681,7 +692,7 @@ version. An engine's errors have stable codes, shared by every language:
 | `ref_sealed` | A write through a sealed ref. |
 | `nothing_to_commit` | A commit of a ref that composes to its last commit's tree (or its base's). |
 | `walk_ceiling` | A commit walk past the engine's ceiling (default 4096). |
-| `schema_epoch` | A commit from a newer schema epoch than the engine's, or one whose tree holds a row a commit of an older epoch pinned, with an epoch step between them ([Schema epochs](#schema-epochs)). |
+| `schema_epoch` | A commit from a newer schema epoch than the engine's, or one whose tree holds a row a commit of an older epoch pinned, with an epoch step between them, or one whose rows the epoch steps leave in another shape than their kind's ([Schema epochs](#schema-epochs)). |
 | `entity_not_found` | A delete of an entity the ref does not hold, or an unset of an override it does not have. |
 | `history_missing` | A row version a commit pins that history no longer holds. |
 | `invalid_tree` | A commit whose tree `validate` finds wrong. |
@@ -811,16 +822,18 @@ through every engine on every backend.
 
 ### Schema epochs
 
-A graph's schema epoch (`@versionGraph({ schemaEpoch })`) is the engine's:
+A graph's schema epoch and its epoch steps
+(`@versionGraph({ schemaEpoch, epochs })`) are the engine's:
 every commit records it, and a read refuses a commit from a newer epoch.
 The epoch rises when a version changes a member's content columns in a way
 a row written before cannot be read as written: a rename, a retype, a value
-that now means something else. A graph's epoch steps (D17, D19, D32) are
-the core's [`upgrade`](#upgrade) steps, which an engine is given beside its
+that now means something else. The epoch steps (D17, D19, D32) are the
+core's [`upgrade`](#upgrade) steps, which an engine is given beside its
 epoch (`Options.Epochs` in Go, `epochs` in TypeScript and Python,
 `Engine::with_epochs` in Rust) and checks through the core when it is
 built: each step says how a row written before its epoch reads at it, and
-none is above the engine's epoch.
+none is above the engine's epoch. A generated facade gives its engine the
+steps its schema declares (#1254), which the build holds to the same rules.
 
 A tree's rows are history images, and history keeps each image as it was
 written. A migration changes the live rows (a rename or retype by `ALTER
@@ -833,7 +846,24 @@ epoch's, untransformed.
 **Reading forward.** A tree is read at its commit's epoch: materialize
 reads the images the commit pins and, when a step lies above the commit's
 epoch, has the core's `upgrade` read them from the commit's epoch to the
-engine's. Compose, diff, merge, rebase, revert and release read every tree
+engine's. The steps read each image as history recorded it
+(`RecordedImages`), each column by the class of the column the steps above
+the commit's epoch leave its value in, found when the engine is built by
+following their renames from the last step to the first. So a column has one
+canonical form for every step to name, whatever a later step renames it to
+and whatever column has its old name since (#1254). The engine reads each
+constant a step writes, a `fill`'s value and a `map`'s new ones, by the
+class its column has at that step, and hands the core the steps so read: a
+later step's `map` finds a decimal filled with the number `1.5` as `"1.5"`,
+as it finds one an image holds. A column a step drops, and a value the class
+it ends in refuses, is history's JSON, so on Postgres a step names an old
+`uuid` by its hyphens and an old `numeric` as a number. The steps do not say
+what class a column had before a retype, so the form an earlier step's `map`
+finds is the class it has now: a `map` of a column that may be retyped lists
+each value in both forms. What the steps leave is then read by the kind's
+columns, and a row left with a column the kind lacks, or a value its class
+refuses, is `schema_epoch`.
+Compose, diff, merge, rebase, revert and release read every tree
 through materialize, so the three trees of a merge, and the two of a diff,
 are all at the engine's epoch whatever epochs their commits are from. A
 commit's recorded `contentHash` is its tree's hash at its own epoch; once a
@@ -870,7 +900,8 @@ and a commit written over a newer chain would pin rows of an older shape
 under a newer tree. A tree whose rows were pinned by commits of different
 epochs with a step between them is `schema_epoch` too: an engine without
 the step wrote it past the epoch with no boundary (an epoch raised before
-its step was declared), and no epoch reads all of its rows right. A step
+its step was declared), and no epoch reads all of its rows right. A row the
+steps leave in another shape than its kind's is `schema_epoch`. A step
 never renames, splits or merges a kind, or names a role column.
 
 **Steps across engines.** The steps are one JSON document read by one
@@ -878,7 +909,14 @@ implementation, the core's, so the Go, TypeScript, Rust and Python engines
 read a tree the same way. The `upgrade` vectors pin each transform, and
 the scenario `schema_epochs` runs a step, a migration of the live rows, a
 boundary, a base row written again, a merge into a primary line of an older
-epoch and both refusals through every engine on every backend.
+epoch and both refusals through every engine on every backend;
+`schema_epochs_rename` reads rows of an older shape, with a column
+renamed, one dropped and values of another class, and refuses a row its
+steps leave in that shape; `schema_epochs_classes` reads commits of
+three epochs, with columns mapped at one step and renamed at the next, a
+column renamed from a name a column of another class has since, and
+decimals `json` writes with an exponent; and `schema_epochs_constants` maps
+at one step the constants the step before it writes in another form.
 
 ### Released rows
 
@@ -971,9 +1009,11 @@ declares as one canonical JSON object, `data`; read back, it is the
 kind's canonical row, keyed by the descriptor's column names, with every
 column the kind declares: one the stored row lacks, because the kind
 gained it after the row was written, reads as `null`, as a Postgres row
-reads a column added after it. An image reads as it was stored, as a
-Postgres history image does: one taken before the kind gained a column
-lacks it, and the core reads it as `null`. Foreign keys
+reads a column added after it. An image reads as it was stored: one taken
+before the kind gained a column lacks it, and the core reads it as `null`.
+`RecordedImages` reads the stored JSON by the classes it is given, as the
+Postgres adapter does, since a column may have another class than the one it
+was stored by. Foreign keys
 check every edge inside the layout, immediately: a ref is written before a
 commit of it, and its head moves to a commit only once the commit is
 written. There is no root table, so no key checks a root; the adapter
@@ -1178,7 +1218,8 @@ plain rusqlite and on Postgres over the synchronous `postgres` crate, with
 ## Scenarios
 
 `testdata/scenarios` holds one scenario per file, named by its `name`:
-`{"name", "description", "roots", "importPermission"?, "steps": [step, ...]}`. A runner runs on
+`{"name", "description", "roots", "importPermission"?, "columns"?,
+"steps": [step, ...]}`. A runner runs on
 one backend. The backends a scenario may name are `postgres` and `sqlite`;
 every runner runs on `postgres`, and every runner on `sqlite` too. A
 backend names a layout: `postgres` the sql generator's tables, and
@@ -1217,6 +1258,13 @@ builds for the scenario ([Write times](#write-times)), the one a step's
 included: a non-empty name. A scenario without the member, or with it
 `null`, runs on engines with no import permission, as every scenario did
 before the member existed. The engines read the host's clock.
+
+`columns` are columns the scenario's graph declares beside the fixture's,
+by kind, each with its value class (`{"tasting": {"weight": "decimal"}}`): a
+runner adds them to the descriptor it builds the adapter and every engine
+from, and refuses a kind the fixture lacks. The fixture's DDL has no such
+column, so on Postgres the scenario adds each to its table with an `sql`
+step before any write.
 
 A step is `{"op", ...arguments, "expect"?}`. `as` names the ref or commit a
 step returns, and later steps name it: `ref`, `from`, `source` and `target`

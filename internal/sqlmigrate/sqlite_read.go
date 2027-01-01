@@ -61,7 +61,9 @@ the rest:
     keys and predicate and a trigger that are the schema's but for space,
     case or quoting are written as the schema writes them;
   - a version graph, which the model carries when the file holds every
-    member table, with the columns the schema does not know as content;
+    member table, with the columns the schema does not know as content, and
+    with the schema's epoch and epoch steps, though the file does not say
+    which epoch its commits were made at;
   - the raw SQL that has run (@rawSql). A table, an index, a view, a
     trigger or a virtual table that a statement of the schema's raw SQL
     creates, by name, is the raw SQL's, so it is in no table of the model
@@ -1050,9 +1052,10 @@ func sqliteTriggerWhen(definition string) string {
 
 // graphs carries each version graph of the schema whose member tables the
 // file all holds, so a plan reports a change to a member's content (the
-// history hazard). A member's content is the schema's, by the file's
-// names, and every column of the file's table the schema does not know,
-// which it cannot tell from content.
+// history hazard). The file does not say which schema epoch its commits are
+// at, so each graph is marked as of none. A member's content is the
+// schema's, by the file's names, and every column of the file's table the
+// schema does not know, which it cannot tell from content.
 func (r *databaseReader) graphs(m *Model) []*Graph {
 	byPeer := map[string]*Table{}
 	for _, t := range m.Tables {
@@ -1061,7 +1064,7 @@ func (r *databaseReader) graphs(m *Model) []*Graph {
 	var out []*Graph
 next:
 	for _, g := range r.schema.Graphs {
-		graph := &Graph{Name: g.Name, SchemaEpoch: g.SchemaEpoch}
+		graph := &Graph{Name: g.Name, SchemaEpoch: g.SchemaEpoch, EpochSteps: g.EpochSteps, epochUnknown: true}
 		for _, member := range g.Members {
 			ft, st := byPeer[member.Table], r.schemaTables[member.Table]
 			if ft == nil || st == nil {

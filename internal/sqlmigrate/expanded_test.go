@@ -82,25 +82,34 @@ func TestExpandedModel(t *testing.T) {
 
 // expandedCases are checked by TestExpandedModel only: a content column of
 // a version graph dropped as the graph's schema epoch rises, whose contract
-// hazard compares the two epochs, with another added and a third leaving
-// the content while its column stays.
+// hazard compares the two epochs and names the epoch step that drops it,
+// with another added, a third leaving the content while its column stays,
+// and a step declared late, which expand reports and contract does not.
 var expandedCases = []planCase{
 	{name: "graph-content-drop", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
 		dropField(s, "Tasting", "remarks")
 		addField(s, "Tasting", &ir.FieldDef{Name: "notes", TypeRef: stringRef})
 		fieldNamed(s, "Note", "body").ConflictUnit = ir.ConflictUnitExcluded
-		typeNamed(s, "Recipe").VersionGraph.SchemaEpoch = 2
+		graph := typeNamed(s, "Recipe").VersionGraph
+		graph.SchemaEpoch = 2
+		graph.Epochs = []ir.GraphEpochStep{
+			{Epoch: 1, Kinds: map[string][]ir.GraphEpochTransform{"note": {{Drop: &ir.GraphEpochDrop{Column: "old"}}}}},
+			{Epoch: 2, Kinds: map[string][]ir.GraphEpochTransform{"tasting": {{Drop: &ir.GraphEpochDrop{Column: "remarks"}}}}},
+		}
 	}},
 }
 
 // TestExpandedGraphs: between the phases a version graph keeps the previous
-// schema epoch, a member's content is the new model's for the columns the
+// schema epoch and has the new model's epoch steps, a member's content is the new model's for the columns the
 // new table has, and the previous model's for a column contract drops.
 func TestExpandedGraphs(t *testing.T) {
 	plan := expandedCases[0].plan(t)
 	expanded := decodeModel(t, plan.ExpandedModel)
 	if len(expanded.Graphs) != 1 || expanded.Graphs[0].SchemaEpoch != 1 {
 		t.Fatalf("graphs between the phases: %+v", expanded.Graphs)
+	}
+	if steps := expanded.Graphs[0].EpochSteps; len(steps) != 2 {
+		t.Errorf("the graph between the phases has the epoch steps %+v", steps)
 	}
 	content := map[string][]string{}
 	for _, m := range expanded.Graphs[0].Members {

@@ -425,7 +425,7 @@ func TestGraphContentWithoutDDL(t *testing.T) {
 		}
 		return &Model{
 			Version: ModelVersion, Dialect: Postgres, Service: "s",
-			Tables: []*Table{{Name: "step", Kind: TableEntity, Columns: columns,
+			Tables: []*Table{{Name: "step", Kind: TableEntity, Origin: "Step", Columns: columns,
 				PrimaryKey: &Constraint{Name: "step_pkey", Columns: []string{"id"}}}},
 			Graphs: []*Graph{{Name: "Recipe", SchemaEpoch: epoch, Members: []*GraphMember{{Table: "step", Content: content}}}},
 		}
@@ -447,7 +447,7 @@ func TestGraphContentWithoutDDL(t *testing.T) {
 		}
 	}
 	want := []string{
-		"renameColumn table/step/column/new 1: Step.old is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1.",
+		"renameColumn table/step/column/new 1: Step.old is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1. No epoch step renames old to new, and without one they may not read: raise schemaEpoch to 2 and declare { epoch: 2, kinds: { step: [{ rename: { from: \"old\", to: \"new\" } }] } } in the graph's @versionGraph epochs.",
 		"addColumn table/step/column/d 1: Step.d is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1.",
 		"changeGraphContent table/step 0: Step.b and Step.c join and Step.a leaves the content of step in version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1.",
 	}

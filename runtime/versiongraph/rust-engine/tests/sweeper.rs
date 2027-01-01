@@ -7,6 +7,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -315,6 +316,14 @@ impl Tx for RacingTx<'_> {
     }
     async fn images(&mut self, kind: &str, pins: &[Pin]) -> Result<Vec<Value>, Error> {
         self.inner.images(kind, pins).await
+    }
+    async fn recorded_images(
+        &mut self,
+        kind: &str,
+        columns: &BTreeMap<String, String>,
+        pins: &[Pin],
+    ) -> Result<Vec<Value>, Error> {
+        self.inner.recorded_images(kind, columns, pins).await
     }
     async fn read_commit(&mut self, id: &str) -> Result<Commit, Error> {
         self.inner.read_commit(id).await

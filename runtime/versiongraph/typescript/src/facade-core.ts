@@ -14,7 +14,7 @@
 // as HH:MM:SS, a duration in the scalar core's form.
 
 import { canonicalRow } from "./canonical.js";
-import type { Descriptor, Finding, Take } from "./contract.js";
+import type { Descriptor, EpochStep, Finding, Take } from "./contract.js";
 import { type VersionGraph } from "./core.js";
 import {
   EngineBase,
@@ -36,7 +36,7 @@ import type { Commit, Ref, Release } from "./storage.js";
 export type { Client, PgQueryable } from "./postgres.js";
 export type { Commit, Ref, Release } from "./storage.js";
 export type { CommitOptions, SaveOptions, SweepReport } from "./engine-core.js";
-export type { Descriptor, Finding, Take } from "./contract.js";
+export type { Descriptor, EpochStep, Finding, Take } from "./contract.js";
 export { DefaultDiscardGrace, DefaultWalkCeiling, errorCode } from "./engine-core.js";
 export * from "./errors.js";
 export { NameTakenError, NotFoundError, VersionConflictError } from "./storage.js";
@@ -98,6 +98,11 @@ export interface FacadeGraph<Kinds> {
    * Absent, no write takes a time.
    */
   importPermission?: string;
+  /**
+   * The graph's epoch steps, which a read of an older commit's tree passes
+   * through (EngineOptions.epochs). Absent, there are none.
+   */
+  epochs?: readonly EpochStep[];
   kinds: { [K in keyof Kinds]: FacadeKind<Kinds[K]> };
 }
 
@@ -301,6 +306,7 @@ export abstract class VersionGraphFacadeBase<
         schemaEpoch: this.#graph.schemaEpoch,
         snapshotEvery: this.#graph.snapshotEvery,
         importPermission: this.#graph.importPermission,
+        epochs: this.#graph.epochs,
       });
       return this.#options.walkCeiling !== undefined ? engine.withWalkCeiling(this.#options.walkCeiling) : engine;
     });

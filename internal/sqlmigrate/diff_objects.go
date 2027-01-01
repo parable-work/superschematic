@@ -1227,8 +1227,9 @@ func (d *differ) sameView(fv, tv *View) bool {
 
 // diffGraphs reports each version graph member whose content columns
 // change while the columns stay, as a column does when
-// @conflictUnit('excluded') is added or taken off it. The change has no
-// SQL: its step carries the history hazard a column change carries
+// @conflictUnit('excluded') is added or taken off it, and each whose epoch
+// steps change behind the deployed schema epoch (lateSteps). The change has
+// no SQL: its step carries the history hazard a column change carries
 // (D27). A column the plan adds, drops, renames or retypes carries that
 // hazard on its own step, so only the columns both models have count.
 func (d *differ) diffGraphs() {
@@ -1241,31 +1242,20 @@ func (d *differ) diffGraphs() {
 				continue
 			}
 			_, toContent := graphOf(d.to, tt)
-			var joins, leaves []string
-			for _, tc := range tt.Columns {
-				fc := columnNamed(ft, d.renames.prevColumn(tt.Name, tc.Name))
-				switch {
-				case fc == nil || fromContent[fc.Name] == toContent[tc.Name]:
-				case toContent[tc.Name]:
-					joins = append(joins, fieldOf(tt, tc))
-				default:
-					leaves = append(leaves, fieldOf(tt, tc))
-				}
-			}
-			if len(joins) == 0 && len(leaves) == 0 {
+			moves := d.graphContentMoves(ft, tt, fromContent, toContent)
+			late := lateSteps(fromGraph, tg, kindOf(ft), kindOf(tt))
+			if moves == "" && len(late) == 0 {
 				continue
 			}
-			var moves []string
-			if len(joins) > 0 {
-				moves = append(moves, joinAnd(joins)+" "+verb(len(joins), "joins", "join"))
-			}
-			if len(leaves) > 0 {
-				moves = append(moves, joinAnd(leaves)+" "+verb(len(leaves), "leaves", "leave"))
-			}
 			c := d.add(&change{op: opGraphContent, phase: Expand, subject: tableSubject(tt.Name)})
-			c.addHazard(HazardHistory, "", fmt.Sprintf(
-				"%s the content of %s in version graph %s: commits made before this change hash and merge rows of the old shape. %s",
-				strings.Join(moves, " and "), tt.Name, tg.Name, epochNote(fromGraph, tg)))
+			if moves != "" {
+				c.addHazard(HazardHistory, "", fmt.Sprintf(
+					"%s the content of %s in version graph %s: commits made before this change hash and merge rows of the old shape. %s",
+					moves, tt.Name, tg.Name, epochNote(fromGraph, tg)))
+			}
+			for _, reason := range late {
+				c.addHazard(HazardHistory, "", reason)
+			}
 		}
 	}
 }

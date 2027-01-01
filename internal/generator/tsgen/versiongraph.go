@@ -30,6 +30,11 @@ type VersionGraphInfo struct {
 	// the facade then carries none: no write takes a time.
 	ImportPermission string
 
+	// Epochs are the graph's epoch steps (@versionGraph epochs), the JSON
+	// the engine's epochs option reads, written as the array literal it also
+	// is. Empty for none, and the facade then carries none.
+	Epochs string
+
 	Kinds []VersionGraphKindInfo
 
 	// Ordered is the type of the members arrange takes, those whose order
@@ -76,6 +81,10 @@ func versionGraphs(schema *ir.Schema, importPermission string) ([]VersionGraphIn
 		if err != nil {
 			return nil, err
 		}
+		epochs, err := g.EpochsJSON()
+		if err != nil {
+			return nil, err
+		}
 		vg := VersionGraphInfo{
 			Name:          g.Name,
 			FileName:      g.FileName,
@@ -84,6 +93,7 @@ func versionGraphs(schema *ir.Schema, importPermission string) ([]VersionGraphIn
 			SnapshotEvery: g.Root.VersionGraph.SnapshotInterval(),
 
 			ImportPermission: importPermission,
+			Epochs:           jsonExpression(epochs),
 		}
 		var ordered []string
 		for i, member := range g.Members {

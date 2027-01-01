@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/goldentest"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // inspectTestdata holds files built by hand, each as the statements that
@@ -228,6 +229,9 @@ func TestReadDatabaseByHand(t *testing.T) {
 	}
 }
 
+// familySteps are the epoch steps of formsSchema's graph family.
+var familySteps = []ir.GraphEpochStep{{Epoch: 3, Kinds: map[string][]ir.GraphEpochTransform{"child": {{Drop: &ir.GraphEpochDrop{Column: "old"}}}}}}
+
 // formsSchema is a model that declares part of what forms.sql builds:
 // child and parent, child's bump trigger, and raw SQL that creates the
 // search table and its trigger, an index and a view.
@@ -276,7 +280,7 @@ func formsSchema() *Model {
 			{Name: "family", SchemaEpoch: 3, Members: []*GraphMember{
 				{Table: "child", Content: []string{"body", "title"}},
 				{Table: "parent", Content: []string{"code"}},
-			}},
+			}, EpochSteps: familySteps},
 			// The file holds no table of this graph's.
 			{Name: "elsewhere", SchemaEpoch: 1, Members: []*GraphMember{{Table: "absent", Content: []string{"name"}}}},
 		},
@@ -440,11 +444,12 @@ func TestReadDatabaseForms(t *testing.T) {
 		t.Errorf("triggers = %s, want the schema's bump trigger alone", describe(db.Model.Triggers))
 	}
 	// A version graph whose member tables the file all holds is carried,
-	// with the columns the schema does not know counted as content.
+	// with the columns the schema does not know counted as content and the
+	// schema's epoch and steps, which the file says nothing of.
 	if want := []*Graph{{Name: "family", SchemaEpoch: 3, Members: []*GraphMember{
 		{Table: "child", Content: []string{"body", "made", "other_id", "ratio", "title"}},
 		{Table: "parent", Content: []string{"code"}},
-	}}}; !reflect.DeepEqual(db.Model.Graphs, want) {
+	}, EpochSteps: familySteps, epochUnknown: true}}; !reflect.DeepEqual(db.Model.Graphs, want) {
 		t.Errorf("graphs = %s", describe(db.Model.Graphs))
 	}
 	var ran []string
@@ -504,6 +509,67 @@ func compactJSONOf(v any) string {
 		return err.Error()
 	}
 	return string(out)
+}
+
+// TestAPlanFromADatabaseReadsTheSchemasEpochSteps: a file does not say which
+// schema epoch its commits were made at, so a step of any epoch covers a
+// change the plan makes, the schema's own epoch too, and the advice for a
+// change none covers names no epoch (#1254). The file's column made is one
+// the schema does not know, which the plan drops, or renames.
+func TestAPlanFromADatabaseReadsTheSchemasEpochSteps(t *testing.T) {
+	step := func(epoch int64, transforms ...ir.GraphEpochTransform) ir.GraphEpochStep {
+		return ir.GraphEpochStep{Epoch: epoch, Kinds: map[string][]ir.GraphEpochTransform{"child": transforms}}
+	}
+	const unknown = " is content of version graph family: commits made before this change hash and merge rows of the old shape. The database does not say which schemaEpoch they were made at."
+	const dropped, renamed = "contract copyTable table/child: child.made" + unknown, "expand renameColumn table/child/column/created: Child.created" + unknown
+	for _, tc := range []struct {
+		name    string
+		steps   []ir.GraphEpochStep
+		renames []Rename
+		want    string
+	}{
+		{name: "a drop at the schema's epoch", steps: []ir.GraphEpochStep{step(3, dropStep("made"))}, want: dropped + " The graph's epoch step at 3 drops made from their rows."},
+		{name: "a drop at an older epoch", steps: []ir.GraphEpochStep{step(1, dropStep("made")), step(3, dropStep("old"))}, want: dropped + " The graph's epoch step at 1 drops made from their rows."},
+		{
+			name: "a drop of a name an older step renames", steps: []ir.GraphEpochStep{step(1, renameStep("made", "title")), step(2, dropStep("made"))},
+			want: dropped + " The graph's epoch step at 2 drops made from their rows.",
+		},
+		{
+			name: "a drop no step makes", steps: familySteps,
+			want: dropped + ` No epoch step drops made, and without one they may not read: declare { drop: { column: "made" } } for child in the graph's @versionGraph epochs, in a step above the epoch they were made at.`,
+		},
+		{
+			name: "a rename at the schema's epoch", steps: []ir.GraphEpochStep{step(3, renameStep("made", "created"))}, renames: []Rename{{From: "child.made", To: "child.created"}},
+			want: renamed + " The graph's epoch step at 3 renames made to created in their rows.",
+		},
+		{
+			name: "a rename no step makes", steps: familySteps, renames: []Rename{{From: "child.made", To: "child.created"}},
+			want: renamed + ` No epoch step renames made to created, and without one they may not read: declare { rename: { from: "made", to: "created" } } for child in the graph's @versionGraph epochs, in a step above the epoch they were made at.`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := formsSchema()
+			schema.Graphs[0].EpochSteps = tc.steps
+			child := tableOf(t, schema, "child")
+			// The plan refuses to make the file's payload, which has no type, JSON.
+			child.Columns = slices.DeleteFunc(child.Columns, func(c *Column) bool { return c.Name == "payload" })
+			if tc.renames != nil {
+				child.Columns = append(child.Columns, &Column{Name: "created", Origin: "Child.created", Type: "TEXT", Nullable: true, Default: "(CURRENT_TIMESTAMP)"})
+				schema.Graphs[0].Members[0].Content = append(schema.Graphs[0].Members[0].Content, "created")
+			}
+			db, err := ReadDatabase(readInspection(t, "forms"), schema, tc.renames, []Drop{{Kind: DropVirtualTable, Name: "stray_fts"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := DiffDatabase(db, schema, Options{Renames: tc.renames})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := historyReasons(plan); !slices.Contains(got, tc.want) {
+				t.Errorf("history hazards:\n%s\nwant among them:\n%s", strings.Join(got, "\n"), tc.want)
+			}
+		})
+	}
 }
 
 // TestReadDatabaseRenames: a table and a column --rename names take what

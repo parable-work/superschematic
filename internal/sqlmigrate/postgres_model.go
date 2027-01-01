@@ -783,7 +783,7 @@ func modelGraphs(schema *ir.Schema, m *Model) ([]*Graph, error) {
 	}
 	var out []*Graph
 	for _, g := range graphs {
-		graph := &Graph{Name: g.Name, SchemaEpoch: int(g.Root.VersionGraph.SchemaEpoch)}
+		graph := &Graph{Name: g.Name, SchemaEpoch: int(g.Root.VersionGraph.SchemaEpoch), EpochSteps: g.Root.VersionGraph.Epochs}
 		for _, kind := range g.Descriptor.Kinds {
 			table := tables[kind.Table]
 			if table == nil {

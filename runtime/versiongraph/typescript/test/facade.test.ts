@@ -9,10 +9,11 @@
 // entityHistory, with each entry's row, a branch at an older commit, and a
 // merge's conflicts and resolutions, which name each unit by field: a
 // field whose column has another name, the fixture's group of a tasting's
-// score and verdict, and a note, which is one unit; and the graph's import
-// permission, with the time and the permissions a write passes.
+// score and verdict, and a note, which is one unit; the graph's epoch
+// steps; and its import permission, with the time and the permissions a
+// write passes.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { errorCode, orderKeys, VersionGraphFacade, type Descriptor, type FacadeGraph } from "../dist/facade.js";
+import { errorCode, orderKeys, VersionGraphFacade, type Client, type Descriptor, type EpochStep, type FacadeGraph } from "../dist/facade.js";
 import { uuidHyphenated } from "../dist/engine.js";
 import { pgPool } from "../dist/postgres.js";
 import { descriptor, dsn, scratchSchema, type Scratch } from "./postgres.js";
@@ -454,6 +455,24 @@ test.skipIf(dsn === "")("the facade names a conflict's unit by field, and takes 
   expect(tree.note.map((row) => row.body)).toEqual(["No salt"]);
   expect(tree.part.find((row) => row.entityKey === knead)!.parent).toEqual({ entityKey: crust! });
   expect(tree.tasting.map((row) => [row.score, row.verdict])).toEqual([[5, "tweak"]]);
+});
+
+// A generated facade's graph carries its schema's epoch steps (#1254): the
+// facade builds its engine with them, which the core checks there, before
+// the client is reached.
+test("the facade gives its engine the graph's epoch steps", async () => {
+  const unreachable: Client = {
+    transact: () => Promise.reject(new Error("the facade reached its client")),
+  };
+  const refusal = (epochs: readonly EpochStep[]) =>
+    new VersionGraphFacade({ ...graph, epochs }, unreachable, { actor }).branch(root, "draft").then(
+      () => "",
+      (err: unknown) => errorCode(err) || String(err),
+    );
+  expect(await refusal([{ epoch: 1, kinds: { part: [{ rename: { from: "title", to: "heading" } }] } }])).toBe(
+    "Error: the facade reached its client",
+  );
+  expect(await refusal([{ epoch: 1, kinds: { part: [{ drop: { column: "entity_key" } }] } }])).toBe("invalid_transform");
 });
 
 // A generated facade's graph names its import permission (#1043), which the

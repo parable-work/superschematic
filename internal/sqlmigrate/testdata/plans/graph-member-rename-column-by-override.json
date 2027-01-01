@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
   "from": "b09af077de7d121d44a7dfcb6e182768b9a459249e4f5b7f3b015bbfb44cbe05",
-  "hash": "6b9a8095dd453826eb402b8bfbd441cfd9f9dffbd3ab9e5fad9c9531064e2654",
+  "hash": "eb9ae9f0f6cbf1fed47cce9a3c0bf14b846892136ef5668c68a236c65fb69875",
   "service": "fixture-version-graph-db",
   "steps": [
     {
@@ -15,7 +15,7 @@
         {
           "class": "history",
           "id": "history:table/recipe_part/column/part_heading",
-          "reason": "recipe_part is versioned: images recorded before this change keep the value under heading, which the history readers no longer read. Part.heading is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1.",
+          "reason": "recipe_part is versioned: images recorded before this change keep the value under heading, which the history readers no longer read. Part.heading is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch stays 1. No epoch step renames heading to part_heading, and without one they may not read: raise schemaEpoch to 2 and declare { epoch: 2, kinds: { part: [{ rename: { from: \"heading\", to: \"part_heading\" } }] } } in the graph's @versionGraph epochs.",
           "subject": "table/recipe_part/column/part_heading"
         }
       ],
@@ -39,7 +39,7 @@
         {
           "class": "history",
           "id": "history:table/recipe_part/column/part_recipe_id",
-          "reason": "recipe_part is versioned: images recorded before this change keep the value under recipe_id, which the history readers no longer read.",
+          "reason": "recipe_part is versioned: images recorded before this change keep the value under recipe_id, which the history readers no longer read. Part.recipe is not content of version graph Recipe, but the history images of commits made before this change hold it. The graph's schemaEpoch stays 1. No epoch step drops recipe_id, and without one they may not read: raise schemaEpoch to 2 and declare { epoch: 2, kinds: { part: [{ drop: { column: \"recipe_id\" } }] } } in the graph's @versionGraph epochs.",
           "subject": "table/recipe_part/column/part_recipe_id"
         }
       ],

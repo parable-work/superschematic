@@ -88,30 +88,42 @@ func numberRule(value any) (string, error) {
 	return sign + mantissa + "e" + exponentSign + strconv.FormatInt(e, 10), nil
 }
 
+// maxDecimalExponent bounds the exponent of a number the decimal rule writes
+// out: the digits a NUMERIC holds before its point, more than it holds after.
+const maxDecimalExponent = 131072
+
 // decimalRule writes an exact decimal in plain notation as a JSON string: an
 // optional minus (never +, never -0), no leading zeros except a single 0, and
 // no trailing fraction zeros. It reads a JSON string (the schema runtime's
-// form) or a plain JSON number (to_jsonb of NUMERIC).
+// form) in plain notation, or a JSON number: to_jsonb of NUMERIC, which has no
+// exponent, or the constant of an epoch step, which may have one (#1254).
 func decimalRule(value any) (string, error) {
 	var text string
+	var m []string
 	switch v := value.(type) {
 	case string:
-		text = v
+		text, m = v, decimalPattern.FindStringSubmatch(v)
 	case json.Number:
-		text = v.String()
+		text, m = v.String(), numberPattern.FindStringSubmatch(v.String())
 	default:
 		return "", fmt.Errorf("%s is not a decimal", describe(value))
 	}
-	m := decimalPattern.FindStringSubmatch(text)
 	if m == nil {
 		return "", fmt.Errorf("%q is not a decimal", text)
 	}
-	negative := m[1] == "-"
-	whole := strings.TrimLeft(m[2], "0")
+	negative, whole, frac := m[1] == "-", m[2], m[3]
+	if len(m) > 4 && m[4] != "" {
+		e, err := strconv.ParseInt(m[4], 10, 32)
+		if err != nil || e < -maxDecimalExponent || e > maxDecimalExponent {
+			return "", fmt.Errorf("the exponent of %s is out of range", text)
+		}
+		whole, frac = movePoint(whole, frac, int(e))
+	}
+	whole = strings.TrimLeft(whole, "0")
 	if whole == "" {
 		whole = "0"
 	}
-	frac := strings.TrimRight(m[3], "0")
+	frac = strings.TrimRight(frac, "0")
 	if whole == "0" && frac == "" {
 		return `"0"`, nil
 	}
@@ -123,6 +135,17 @@ func decimalRule(value any) (string, error) {
 		return `"` + sign + whole + `"`, nil
 	}
 	return `"` + sign + whole + "." + frac + `"`, nil
+}
+
+// movePoint moves the point of whole.frac by places digits, to the right when
+// places is positive, writing a 0 where the digits run out.
+func movePoint(whole, frac string, places int) (string, string) {
+	if places >= 0 {
+		frac += strings.Repeat("0", max(0, places-len(frac)))
+		return whole + frac[:places], frac[places:]
+	}
+	whole = strings.Repeat("0", max(0, -places-len(whole))) + whole
+	return whole[:len(whole)+places], whole[len(whole)+places:] + frac
 }
 
 // vectorRule writes a vector of finite numbers in the schema runtime's JSON

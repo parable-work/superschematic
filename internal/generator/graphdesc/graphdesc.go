@@ -165,6 +165,24 @@ func (d Descriptor) JSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// EpochsJSON is the graph's epoch steps (@versionGraph epochs) as the
+// version-graph core's upgrade operation and each engine's epochs option
+// read them, two-space indented, or "" for a graph that declares none.
+func (g Graph) EpochsJSON() (string, error) {
+	steps := g.Root.VersionGraph.Epochs
+	if len(steps) == 0 {
+		return "", nil
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(steps); err != nil {
+		return "", fmt.Errorf("graphdesc: encode the %s graph's epoch steps: %w", g.Descriptor.Graph, err)
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
 // Graphs returns every version graph schema declares, by root type name. It
 // reads the expanded schema, so each member already has its graph fields.
 // It fails when a member has a column no value class describes.

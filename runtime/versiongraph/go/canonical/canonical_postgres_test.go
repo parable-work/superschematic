@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TestVectorsRenderAsPostgresRendersThem checks every vector's postgres
-// member against a real Postgres: each value's SQL, in a row, under the
+// TestVectorsRenderAsPostgresRendersThem checks the postgres member of every
+// vector with SQL against a real Postgres: each value's SQL, in a row, under the
 // vector's session time zone (UTC when it names none), renders as the
 // vector says, and each row's to_jsonb does. The rendering then goes
 // through PostgresRow, so the rules run on what Postgres returned, not only
@@ -45,6 +45,9 @@ func TestVectorsRenderAsPostgresRendersThem(t *testing.T) {
 
 	values, rows := readVectors(t)
 	for _, c := range values {
+		if c.SQL == "" {
+			continue
+		}
 		t.Run(c.Class+"/"+c.Name, func(t *testing.T) {
 			got := render(t, c.TimeZone, "SELECT to_jsonb(t)::text FROM (SELECT "+c.SQL+" AS v) AS t")
 			var row map[string]json.RawMessage

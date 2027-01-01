@@ -126,8 +126,8 @@ class FacadeKind:
 class FacadeGraph:
     """A generated facade's graph: its descriptor, schema epoch, snapshot
     interval, history actor setting, kinds, the tree type its reads return,
-    built with a list per kind member, content_hash and findings, and its
-    import permission."""
+    built with a list per kind member, content_hash and findings, its import
+    permission and its epoch steps."""
 
     descriptor: str
     schema_epoch: int
@@ -139,6 +139,9 @@ class FacadeGraph:
     #: commit's or a merge's options.at, is held to the permissions passed
     #: with it. "" is none, and then no write takes a time.
     import_permission: str = ""
+    #: The graph's epoch steps, as JSON, which a read of an older commit's
+    #: tree passes through (the engine's epochs). "" is none.
+    epochs: str = ""
 
 
 @dataclass
@@ -267,6 +270,7 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
             snapshot_every=graph.snapshot_every,
             walk_ceiling=walk_ceiling,
             import_permission=graph.import_permission,
+            epochs=graph.epochs or None,
         )
 
     @property

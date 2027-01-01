@@ -34,6 +34,11 @@ type VersionGraphInfo struct {
 	// time.
 	ImportPermission string
 
+	// Epochs are the graph's epoch steps (@versionGraph epochs) as a Rust
+	// raw string literal, the JSON Engine::with_epochs reads. Empty for
+	// none, and the facade then carries none.
+	Epochs string
+
 	// KeyType is the Rust type of an entity key, a root and a ref or commit
 	// id: the member types' entity key type, e.g. "IdentityUUID".
 	KeyType string
@@ -94,6 +99,10 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo, importPermission string)
 		if err != nil {
 			return nil, err
 		}
+		epochs, err := g.EpochsJSON()
+		if err != nil {
+			return nil, err
+		}
 		vg := VersionGraphInfo{
 			Name:          g.Name,
 			FileName:      g.FileName,
@@ -106,6 +115,9 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo, importPermission string)
 		}
 		if importPermission != "" {
 			vg.ImportPermission = rustutil.RawString(importPermission)
+		}
+		if epochs != "" {
+			vg.Epochs = rustutil.RawString(epochs)
 		}
 		for _, member := range g.Members {
 			typ := byName[member.Type.Name]

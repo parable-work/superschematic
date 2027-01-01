@@ -92,11 +92,53 @@
       "error": "Infinity is not a decimal"
     },
     {
-      "name": "refuses scientific notation",
+      "name": "a small number with an exponent is written in plain notation",
+      "class": "decimal",
+      "postgres": "5e-7",
+      "canonical": "\"0.0000005\""
+    },
+    {
+      "name": "a large number with an exponent is written in plain notation",
+      "class": "decimal",
+      "postgres": "1e+21",
+      "canonical": "\"1000000000000000000000\""
+    },
+    {
+      "name": "an exponent moves the point within the digits",
+      "class": "decimal",
+      "postgres": "-120.450E-1",
+      "canonical": "\"-12.045\""
+    },
+    {
+      "name": "an exponent past the fraction's digits adds zeros",
+      "class": "decimal",
+      "postgres": "1.25e03",
+      "canonical": "\"1250\""
+    },
+    {
+      "name": "zero with an exponent is zero",
+      "class": "decimal",
+      "postgres": "-0.0e5",
+      "canonical": "\"0\""
+    },
+    {
+      "name": "list of numbers with exponents",
+      "class": "decimal[]",
+      "postgres": "[5e-7, 1.5E2]",
+      "canonical": "[\"0.0000005\",\"150\"]"
+    },
+    {
+      "name": "refuses an exponent past the digits a NUMERIC holds",
+      "class": "decimal",
+      "postgres": "1e131073",
+      "error": "no NUMERIC has as many digits"
+    },
+    {
+      "name": "refuses scientific notation in a string",
       "class": "decimal",
       "sql": "'\"1e5\"'::jsonb",
       "postgres": "\"1e5\"",
-      "error": "exponents are refused"
+      "error": "a string with an exponent is refused"
     }
   ]
 }

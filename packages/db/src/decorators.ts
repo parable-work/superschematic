@@ -650,6 +650,46 @@ export interface VersionGraphReceiptsOptions {
   readonly signingKeyEnv?: string;
 }
 
+/** A JSON value in a @versionGraph epoch step. */
+export type VersionGraphEpochValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly VersionGraphEpochValue[]
+  | { readonly [key: string]: VersionGraphEpochValue };
+
+/**
+ * One change to every row of a kind written before a step's epoch. Each
+ * names database columns as the row has them when it runs, which may be
+ * ones the schema no longer has.
+ */
+export type VersionGraphEpochTransform =
+  /** Gives the value of column `from` to column `to`. */
+  | { readonly rename: { readonly from: string; readonly to: string } }
+  /** Takes the column off the row. */
+  | { readonly drop: { readonly column: string } }
+  /** Gives the column a value, not null, where it is absent or null. */
+  | { readonly fill: { readonly column: string; readonly value: VersionGraphEpochValue } }
+  /** Replaces a value of the column by its `[old, new]` pair. */
+  | {
+      readonly map: {
+        readonly column: string;
+        readonly values: readonly (readonly [old: VersionGraphEpochValue, new: VersionGraphEpochValue])[];
+      };
+    };
+
+/** How the rows a commit of an older schema epoch pinned read at `epoch`. */
+export interface VersionGraphEpochStep {
+  /** From 1 to the graph's `schemaEpoch`. */
+  readonly epoch: number;
+  /**
+   * The transforms of each kind whose rows change, in the order they run,
+   * by the kind's name: the member class's in snake case.
+   */
+  readonly kinds: Readonly<Record<string, readonly VersionGraphEpochTransform[]>>;
+}
+
 export interface VersionGraphOptions {
   /**
    * Prefixes the generated graph tables (snake_case) and types (PascalCase).
@@ -658,6 +698,21 @@ export interface VersionGraphOptions {
   readonly name?: string;
   /** Recorded on every commit of the graph. Defaults to 0. */
   readonly schemaEpoch?: number;
+  /**
+   * How a commit written at an older schema epoch reads: one step for each
+   * epoch whose rows changed shape, in rising order. Raise `schemaEpoch` and
+   * add its step in the change that changes the member; keep every step
+   * while commits from before it remain, and never add or edit one at an
+   * epoch already deployed.
+   *
+   * ```ts
+   * @versionGraph({
+   *   schemaEpoch: 1,
+   *   epochs: [{ epoch: 1, kinds: { step: [{ rename: { from: "text", to: "instruction" } }] } }],
+   * })
+   * ```
+   */
+  readonly epochs?: readonly VersionGraphEpochStep[];
   /**
    * A commit this many commits past the nearest snapshot on its chain is
    * snapshotted, so reading its tree stops there. Positive; defaults to 64.

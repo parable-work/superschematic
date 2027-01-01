@@ -40,6 +40,14 @@ const {{ .Name }}GraphSnapshotEvery = {{ .SnapshotEvery }}
 // ErrImportForbidden and writes nothing.
 const {{ .Name }}GraphImportPermission = {{ .ImportPermission }}
 {{- end }}
+{{- if .Epochs }}
+
+// {{ .Name }}GraphEpochs are the epoch steps of the {{ .Name }} graph, the schema's
+// @versionGraph epochs: what reading a commit older than
+// {{ .Name }}GraphSchemaEpoch does to each row to give it the columns the
+// graph's tables have now.
+const {{ .Name }}GraphEpochs = {{ goLiteral .Epochs }}
+{{- end }}
 
 var {{ lowerFirst .Name }}GraphRuntime = &graphRuntime{
 	descriptor:    {{ .Name }}GraphDescriptor,
@@ -47,6 +55,9 @@ var {{ lowerFirst .Name }}GraphRuntime = &graphRuntime{
 	snapshotEvery: {{ .Name }}GraphSnapshotEvery,
 {{- if .ImportPermission }}
 	importPermission: {{ .Name }}GraphImportPermission,
+{{- end }}
+{{- if .Epochs }}
+	epochs: {{ .Name }}GraphEpochs,
 {{- end }}
 }
 

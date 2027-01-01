@@ -54,7 +54,8 @@
       },
       "sql": "'5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90'::uuid AS id, 'Chop'::text AS title",
       "postgres": "{\"id\": \"5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90\", \"title\": \"Chop\"}",
-      "error": "every column of a row needs a value class"
+      "error": "every column of a row needs a value class",
+      "recorded": "{\"id\":\"2tLrGjz6ktIRCukXDsqykS\",\"title\":\"Chop\"}"
     },
     {
       "name": "refuses a value its class refuses",
@@ -64,7 +65,22 @@
       },
       "sql": "'5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90'::uuid AS id, '1 mon'::interval AS rested",
       "postgres": "{\"id\": \"5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90\", \"rested\": \"1 mon\"}",
-      "error": "a month has no fixed length"
+      "error": "a month has no fixed length",
+      "recorded": "{\"id\":\"2tLrGjz6ktIRCukXDsqykS\",\"rested\":\"1 mon\"}"
+    },
+    {
+      "name": "refuses a row of an older shape, which reads as recorded",
+      "columns": {
+        "id": "uuid",
+        "servings": "integer",
+        "tags": "string[]",
+        "tasted_at": "dateTime"
+      },
+      "sql": "'5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90'::uuid AS id, '0e7d4b1a-3c2f-4a6e-8b9d-1f2e3d4c5b6a'::uuid AS critic, 'four'::text AS servings, ARRAY['soup', NULL]::text[] AS tags, '2026-09-01 18:30:00.25+00'::timestamptz AS tasted_at, '2026-09-01 18:30:00.25+00'::timestamptz AS sampled_at, '{\"salt\": \"more\", \"heat\": 2.0}'::jsonb AS remarks, NULL::text AS draft",
+      "timeZone": "Europe/Amsterdam",
+      "postgres": "{\"id\": \"5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90\", \"tags\": [\"soup\", null], \"draft\": null, \"critic\": \"0e7d4b1a-3c2f-4a6e-8b9d-1f2e3d4c5b6a\", \"remarks\": {\"heat\": 2.0, \"salt\": \"more\"}, \"servings\": \"four\", \"tasted_at\": \"2026-09-01T20:30:00.25+02:00\", \"sampled_at\": \"2026-09-01T20:30:00.25+02:00\"}",
+      "error": "the row's columns are an older shape's",
+      "recorded": "{\"critic\":\"0e7d4b1a-3c2f-4a6e-8b9d-1f2e3d4c5b6a\",\"draft\":null,\"id\":\"2tLrGjz6ktIRCukXDsqykS\",\"remarks\":{\"heat\":2,\"salt\":\"more\"},\"sampled_at\":\"2026-09-01T20:30:00.25+02:00\",\"servings\":\"four\",\"tags\":[\"soup\",null],\"tasted_at\":\"2026-09-01T18:30:00.25Z\"}"
     }
   ]
 }
