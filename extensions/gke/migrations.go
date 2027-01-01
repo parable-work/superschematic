@@ -179,7 +179,7 @@ func (r migrationRunner) resolveMigrateImage(ctx context.Context, env *ir.Resolv
 		return "", err
 	}
 	bucket, prefix := gcsTarget(v)
-	object := prefixedObject(prefix, buildPrefix+kebab(env.Stack)+"/"+migrateImageName+"/"+version+".tar.gz")
+	object := prefixedObject(prefix, buildPrefix+legacyName(env.Stack)+"/"+migrateImageName+"/"+version+".tar.gz")
 	if err := cloud.WriteObject(ctx, bucket, object, tarBytes); err != nil {
 		return "", err
 	}
@@ -253,7 +253,7 @@ func (r migrationRunner) runSecretApplyJobs(
 			continue
 		}
 		sum := sha256.Sum256(plan.Plan)
-		jobName := sanitizeK8sName(fmt.Sprintf("ss-mig-%s-%s-%s", kebab(plan.Service), req.Phase, hex.EncodeToString(sum[:4])))
+		jobName := sanitizeK8sName(fmt.Sprintf("ss-mig-%s-%s-%s", legacyName(plan.Service), req.Phase, hex.EncodeToString(sum[:4])))
 		cmData := map[string]string{
 			"plan.json": string(plan.Plan),
 		}
@@ -304,14 +304,14 @@ func (r migrationRunner) runCloudSQLIAMJob(
 	for _, plan := range req.Plans {
 		dbName := existingDB
 		if dbName == "" {
-			dbName = strings.ReplaceAll(kebab(plan.Service), "-", "_")
+			dbName = strings.ReplaceAll(legacyName(plan.Service), "-", "_")
 		}
 		target := &gkeMigrateTargetSpec{
 			Service:  plan.Service,
 			Database: dbName,
 		}
 		if len(plan.Plan) > 0 && plan.Steps > 0 {
-			fileName := "plan-" + kebab(plan.Service) + ".json"
+			fileName := "plan-" + legacyName(plan.Service) + ".json"
 			cmData[fileName] = string(plan.Plan)
 			target.Plan = fileName
 		}
@@ -336,7 +336,7 @@ func (r migrationRunner) runCloudSQLIAMJob(
 	}
 	cmData["job.json"] = string(docBytes) + "\n"
 	sum := sha256.Sum256(docBytes)
-	jobName := sanitizeK8sName(fmt.Sprintf("ss-mig-%s-%s-%s", kebab(req.Database), req.Phase, hex.EncodeToString(sum[:4])))
+	jobName := sanitizeK8sName(fmt.Sprintf("ss-mig-%s-%s-%s", legacyName(req.Database), req.Phase, hex.EncodeToString(sum[:4])))
 	args := []string{"job", "--job", migrateMountPath + "/job.json"}
 	logf("run GKE migration job %s for %s (%s)", jobName, req.Database, req.Phase)
 	if err := r.executeK8sJob(ctx, v, jobName, image, serviceAccount, cmData, args, nil, nodeSelector, tolerations); err != nil {
@@ -561,7 +561,7 @@ func workloadResourceNameValue(d *ir.ResolvedDeployable) string {
 	if r := settingString(d.Settings, "resourceName", ""); r != "" {
 		return r
 	}
-	return kebab(d.Name)
+	return legacyName(d.Name)
 }
 
 func resolveCloudSQLInstance(req registry.MigrationRequest, db *ir.ResolvedDeployable, v values) (string, error) {
@@ -577,7 +577,7 @@ func resolveCloudSQLInstance(req registry.MigrationRequest, db *ir.ResolvedDeplo
 			}
 		}
 	}
-	return fmt.Sprintf("%s:%s:%s", v.project, v.region, kebab(req.Database)), nil
+	return fmt.Sprintf("%s:%s:%s", v.project, v.region, legacyName(req.Database)), nil
 }
 
 func resolveMigrationIAMUser(env *ir.ResolvedEnvironment, plans []registry.MigrationPlan, v values) (string, error) {
@@ -590,7 +590,7 @@ func resolveMigrationIAMUser(env *ir.ResolvedEnvironment, plans []registry.Migra
 			}
 		}
 	}
-	return fmt.Sprintf("%s-migrator@%s.iam", kebab(env.Stack), v.project), nil
+	return fmt.Sprintf("%s-migrator@%s.iam", legacyName(env.Stack), v.project), nil
 }
 
 func sanitizeK8sName(raw string) string {
