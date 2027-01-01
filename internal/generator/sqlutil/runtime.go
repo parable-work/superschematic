@@ -79,10 +79,12 @@ func RuntimeParts(db *ir.Schema) RuntimeFacts {
 		}
 	}
 	p.SearchEnvironment = p.Search && db.SearchesEnvironment()
-	for _, queues := range []*[]string{&p.SearchQueues, &p.AudienceQueues, &p.MentionQueues} {
-		slices.Sort(*queues)
-		*queues = slices.Compact(*queues)
-	}
+	slices.Sort(p.SearchQueues)
+	p.SearchQueues = slices.Compact(p.SearchQueues)
+	slices.Sort(p.AudienceQueues)
+	p.AudienceQueues = slices.Compact(p.AudienceQueues)
+	slices.Sort(p.MentionQueues)
+	p.MentionQueues = slices.Compact(p.MentionQueues)
 	return p
 }
 
