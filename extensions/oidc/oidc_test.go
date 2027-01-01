@@ -98,6 +98,41 @@ auth_route_prefix = "/oidc/"
 	}
 }
 
+func TestProviderQuotesConfig(t *testing.T) {
+	// A trailing non-breaking space in role_permission_prefix must survive.
+	const value = "role:\"\\\a\v\u202e\u00a0"
+	cfg, err := oidc.DecodeConfig(map[string]any{
+		"role_permission_prefix": value,
+		"scopes":                 []string{value},
+		"allowed_workspaces":     []string{value},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := oidc.Provider{Config: cfg}
+	out := &registry.APIOutput{Naming: registry.DefaultNaming()}
+	out.Naming.HTTPRuntimeNpmPackage = "pkg'\n"
+	ts, _, err := p.TypeScriptFiles(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src := string(ts[0].Content); strings.Count(src, string(literal)) != 3 || !strings.Contains(src, "from 'pkg\\'\\n/oidc';") {
+		t.Errorf("TypeScript config or import escaped incorrectly:\n%s", src)
+	}
+	rs, _, err := p.RustFiles(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rust = `"role:\"\\\u{7}\u{b}\u{202e}` + "\u00a0\""
+	if src := string(rs[0].Content); strings.Count(src, rust) != 3 {
+		t.Errorf("Rust config escaped incorrectly:\n%s", src)
+	}
+}
+
 func TestTypeScriptAndRustCodegenAndOpenAPIHook(t *testing.T) {
 	toml := `
 auth_provider = "oidc"

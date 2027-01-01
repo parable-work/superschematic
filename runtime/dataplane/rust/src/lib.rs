@@ -16,6 +16,7 @@
 
 #[cfg(feature = "arrow")]
 pub mod arrow_sink;
+mod cache;
 pub mod codegen;
 pub mod engine;
 #[cfg(feature = "ffi")]
@@ -51,7 +52,7 @@ pub use superschematic_schema_runtime::{UnknownFields, ValidationError, Validati
 
 /// Top-level error type for schema lowering, Cranelift compilation, scanning,
 /// and sink execution.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum DataplaneError {
     InvalidSchema(String),
     InvalidFilter(String),

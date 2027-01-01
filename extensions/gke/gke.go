@@ -960,7 +960,7 @@ func valuesOf(env registry.StackEnvironment) values {
 		v.kubeContext = fmt.Sprintf("gke_%s_%s_%s", v.project, v.region, v.cluster)
 	}
 	if v.imageRepository == "" && v.region != "" && v.project != "" {
-		v.imageRepository = fmt.Sprintf("%s-docker.pkg.dev/%s/%s", v.region, v.project, kebab(env.Stack))
+		v.imageRepository = fmt.Sprintf("%s-docker.pkg.dev/%s/%s", v.region, v.project, legacyName(env.Stack))
 	}
 	if v.serviceAccountIssuer == "" && v.project != "" && v.region != "" && v.cluster != "" {
 		v.serviceAccountIssuer = fmt.Sprintf("https://container.googleapis.com/v1/projects/%s/locations/%s/clusters/%s", v.project, v.region, v.cluster)

@@ -5,8 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/generator/rustutil"
-	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestLakeFilesQuoteTheirPaths: a manifest path and a query endpoint that
@@ -18,19 +17,20 @@ func TestLakeFilesQuoteTheirPaths(t *testing.T) {
 	manifest := Manifest{ProtocolVersion: "1", Service: "svc", QueryEndpoint: hostile + "/query"}
 	cfg := Config{ManifestPath: hostile + "/manifest"}
 
-	ts := string(renderTypeScriptLakeFile(manifest, cfg, "@superschematic/http"))
+	ts := string(renderTypeScriptLakeFile(manifest, cfg, "pkg'\n"))
 	rs := string(renderRustLakeFile(manifest, cfg))
 	for _, want := range []string{
-		"export const LAKE_MANIFEST_PATH = " + tsutil.QuoteDouble(cfg.ManifestPath) + ";\n",
-		"export const LAKE_QUERY_PATH = " + tsutil.QuoteDouble(manifest.QueryEndpoint) + ";\n",
+		"} from 'pkg\\'\\n/lake';\n",
+		"export const LAKE_MANIFEST_PATH = " + registry.TSQuote(cfg.ManifestPath) + ";\n",
+		"export const LAKE_QUERY_PATH = " + registry.TSQuote(manifest.QueryEndpoint) + ";\n",
 	} {
 		if !strings.Contains(ts, want) {
 			t.Errorf("the TypeScript lake file lacks %q:\n%s", want, ts)
 		}
 	}
 	for _, want := range []string{
-		"pub const LAKE_MANIFEST_PATH: &str = " + rustutil.Quote(cfg.ManifestPath) + ";\n",
-		"pub const LAKE_QUERY_PATH: &str = " + rustutil.Quote(manifest.QueryEndpoint) + ";\n",
+		"pub const LAKE_MANIFEST_PATH: &str = " + registry.RustQuote(cfg.ManifestPath) + ";\n",
+		"pub const LAKE_QUERY_PATH: &str = " + registry.RustQuote(manifest.QueryEndpoint) + ";\n",
 	} {
 		if !strings.Contains(rs, want) {
 			t.Errorf("the Rust lake file lacks %q:\n%s", want, rs)
@@ -42,7 +42,7 @@ func TestLakeFilesQuoteTheirPaths(t *testing.T) {
 	if strings.ContainsAny(ts, "\r\u2028\u2029") || strings.Contains(rs, "\r") {
 		t.Errorf("a lake file holds a raw line break:\n%q\n%q", ts, rs)
 	}
-	if got, err := strconv.Unquote(tsutil.QuoteDouble(cfg.ManifestPath)); err != nil || got != cfg.ManifestPath {
+	if got, err := strconv.Unquote(registry.TSQuote(cfg.ManifestPath)); err != nil || got != cfg.ManifestPath {
 		t.Errorf("the TypeScript manifest path reads back as %q, %v", got, err)
 	}
 }

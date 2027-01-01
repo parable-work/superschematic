@@ -198,6 +198,7 @@ pub enum FilterExpr {
 pub struct BoundFilterPlan {
     pub root: BoundFilterNode,
     pub string_literals: Vec<String>,
+    /// Identity of the generated code. Literal values belong to this binding only.
     pub hash: SchemaHash,
 }
 
@@ -288,14 +289,14 @@ pub enum BoundFilterNode {
 
 impl BoundFilterPlan {
     /// Resolves every field reference in `expr` against `plan` and computes a
-    /// deterministic content hash for JIT module caching.
+    /// deterministic shape hash for JIT module caching.
     pub fn bind(plan: &TypePlan, expr: &FilterExpr) -> Result<Self, DataplaneError> {
         let mut string_literals = Vec::new();
         let root = bind_node(plan, expr, &mut string_literals)?;
         let mut hasher = Sha256::new();
-        hasher.update(b"superschematic-dataplane-filter-v2\0");
+        hasher.update(b"superschematic-dataplane-filter-v3\0");
         hasher.update(plan.hash.0);
-        hash_node(&mut hasher, &root, &string_literals);
+        hash_node(&mut hasher, &root);
         let digest = hasher.finalize();
         let mut bytes = [0_u8; 32];
         bytes.copy_from_slice(&digest);
@@ -464,7 +465,45 @@ fn bind_node(
     })
 }
 
-fn hash_node(hasher: &mut Sha256, node: &BoundFilterNode, strings: &[String]) {
+// Literal words follow the same depth-first order as emit_filter_branch,
+// including both sides of short-circuit branches. Each UUID uses two words,
+// high first as in ss_rt_row_get_u128. Float bits retain NaNs and signed zero.
+impl BoundFilterNode {
+    pub(crate) fn write_literals(&self, words: &mut Vec<u64>) {
+        match self {
+            Self::AllOf(items) | Self::AnyOf(items) => {
+                for item in items {
+                    item.write_literals(words);
+                }
+            }
+            Self::Not(inner) => inner.write_literals(words),
+            Self::IsNull { is_null, .. } => words.push(u64::from(*is_null)),
+            Self::CmpI64 { value, .. } => words.push(*value as u64),
+            Self::BetweenI64 { lo, hi, .. } => words.extend([*lo as u64, *hi as u64]),
+            Self::InI64 { values, .. } => words.extend(values.iter().map(|&v| v as u64)),
+            Self::CmpF64 { value, .. } => words.push(value.to_bits()),
+            Self::BetweenF64 { lo, hi, .. } => words.extend([lo.to_bits(), hi.to_bits()]),
+            Self::EqBool { value, .. } => words.push(u64::from(*value)),
+            Self::CmpUuid { value, .. } => words.extend([(*value >> 64) as u64, *value as u64]),
+            Self::InUuid { values, .. } => {
+                for &value in values {
+                    words.extend([(value >> 64) as u64, value as u64]);
+                }
+            }
+            Self::ConstBool(_)
+            | Self::CmpStr { .. }
+            | Self::InStr { .. }
+            | Self::CmpColI64 { .. }
+            | Self::CmpColF64 { .. }
+            | Self::CmpColBool { .. }
+            | Self::CmpColStr { .. } => {}
+        }
+    }
+}
+
+// Hash only what determines the emitted instructions. The number of entries
+// in each IN affects unrolling and the offsets of subsequent literals.
+fn hash_node(hasher: &mut Sha256, node: &BoundFilterNode) {
     match node {
         BoundFilterNode::ConstBool(b) => {
             hasher.update([0, u8::from(*b)]);
@@ -473,34 +512,31 @@ fn hash_node(hasher: &mut Sha256, node: &BoundFilterNode, strings: &[String]) {
             hasher.update([1]);
             hasher.update((items.len() as u64).to_le_bytes());
             for item in items {
-                hash_node(hasher, item, strings);
+                hash_node(hasher, item);
             }
         }
         BoundFilterNode::AnyOf(items) => {
             hasher.update([2]);
             hasher.update((items.len() as u64).to_le_bytes());
             for item in items {
-                hash_node(hasher, item, strings);
+                hash_node(hasher, item);
             }
         }
         BoundFilterNode::Not(inner) => {
             hasher.update([3]);
-            hash_node(hasher, inner, strings);
+            hash_node(hasher, inner);
         }
-        BoundFilterNode::IsNull { col, is_null } => {
-            hasher.update([4, u8::from(*is_null)]);
+        BoundFilterNode::IsNull { col, .. } => {
+            hasher.update([4]);
             hasher.update((*col as u64).to_le_bytes());
         }
-        BoundFilterNode::CmpI64 { col, op, value } => {
+        BoundFilterNode::CmpI64 { col, op, .. } => {
             hasher.update([5, op.tag()]);
             hasher.update((*col as u64).to_le_bytes());
-            hasher.update(value.to_le_bytes());
         }
-        BoundFilterNode::BetweenI64 { col, lo, hi } => {
+        BoundFilterNode::BetweenI64 { col, .. } => {
             hasher.update([6]);
             hasher.update((*col as u64).to_le_bytes());
-            hasher.update(lo.to_le_bytes());
-            hasher.update(hi.to_le_bytes());
         }
         BoundFilterNode::InI64 {
             col,
@@ -510,55 +546,37 @@ fn hash_node(hasher: &mut Sha256, node: &BoundFilterNode, strings: &[String]) {
             hasher.update([7, u8::from(*negate)]);
             hasher.update((*col as u64).to_le_bytes());
             hasher.update((values.len() as u64).to_le_bytes());
-            for v in values {
-                hasher.update(v.to_le_bytes());
-            }
         }
-        BoundFilterNode::CmpF64 { col, op, value } => {
+        BoundFilterNode::CmpF64 { col, op, .. } => {
             hasher.update([8, op.tag()]);
             hasher.update((*col as u64).to_le_bytes());
-            hasher.update(value.to_bits().to_le_bytes());
         }
-        BoundFilterNode::BetweenF64 { col, lo, hi } => {
+        BoundFilterNode::BetweenF64 { col, .. } => {
             hasher.update([9]);
             hasher.update((*col as u64).to_le_bytes());
-            hasher.update(lo.to_bits().to_le_bytes());
-            hasher.update(hi.to_bits().to_le_bytes());
         }
-        BoundFilterNode::EqBool { col, value, negate } => {
-            hasher.update([10, u8::from(*value), u8::from(*negate)]);
+        BoundFilterNode::EqBool { col, negate, .. } => {
+            hasher.update([10, u8::from(*negate)]);
             hasher.update((*col as u64).to_le_bytes());
         }
-        BoundFilterNode::CmpStr {
-            col,
-            op,
-            literal_idx,
-        } => {
+        BoundFilterNode::CmpStr { col, op, .. } => {
             hasher.update([11, op.tag()]);
             hasher.update((*col as u64).to_le_bytes());
-            let s = &strings[*literal_idx];
-            hasher.update((s.len() as u64).to_le_bytes());
-            hasher.update(s.as_bytes());
         }
         BoundFilterNode::InStr {
             col,
-            literal_start,
             literal_len,
             negate,
             ignore_case,
+            ..
         } => {
             hasher.update([12, u8::from(*negate), u8::from(*ignore_case)]);
             hasher.update((*col as u64).to_le_bytes());
             hasher.update((*literal_len as u64).to_le_bytes());
-            for s in &strings[*literal_start..(*literal_start + *literal_len)] {
-                hasher.update((s.len() as u64).to_le_bytes());
-                hasher.update(s.as_bytes());
-            }
         }
-        BoundFilterNode::CmpUuid { col, op, value } => {
+        BoundFilterNode::CmpUuid { col, op, .. } => {
             hasher.update([13, op.tag()]);
             hasher.update((*col as u64).to_le_bytes());
-            hasher.update(value.to_le_bytes());
         }
         BoundFilterNode::InUuid {
             col,
@@ -568,9 +586,6 @@ fn hash_node(hasher: &mut Sha256, node: &BoundFilterNode, strings: &[String]) {
             hasher.update([14, u8::from(*negate)]);
             hasher.update((*col as u64).to_le_bytes());
             hasher.update((values.len() as u64).to_le_bytes());
-            for v in values {
-                hasher.update(v.to_le_bytes());
-            }
         }
         BoundFilterNode::CmpColI64 { lhs, op, rhs } => {
             hasher.update([15, op.tag()]);

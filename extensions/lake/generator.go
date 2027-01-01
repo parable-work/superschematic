@@ -12,9 +12,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
-	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -321,10 +319,10 @@ func renderTypeScriptLakeFile(manifest Manifest, cfg Config, runtimePkg string) 
 	fmt.Fprintf(&buf, "  type LakeManifest,\n")
 	fmt.Fprintf(&buf, "  type LakeQueryExecutor,\n")
 	fmt.Fprintf(&buf, "  type LakeRoutesOptions,\n")
-	fmt.Fprintf(&buf, "} from '%s/lake';\n\n", runtimePkg)
+	fmt.Fprintf(&buf, "} from %s;\n\n", registry.TSQuoteSingle(runtimePkg+"/lake"))
 
-	fmt.Fprintf(&buf, "export const LAKE_MANIFEST_PATH = %s;\n", tsutil.QuoteDouble(manifestPath))
-	fmt.Fprintf(&buf, "export const LAKE_QUERY_PATH = %s;\n", tsutil.QuoteDouble(manifest.QueryEndpoint))
+	fmt.Fprintf(&buf, "export const LAKE_MANIFEST_PATH = %s;\n", registry.TSQuote(manifestPath))
+	fmt.Fprintf(&buf, "export const LAKE_QUERY_PATH = %s;\n", registry.TSQuote(manifest.QueryEndpoint))
 	fmt.Fprintf(&buf, "export const LAKE_MAX_ROWS = %d;\n\n", maxRows)
 
 	buf.WriteString("export const LAKE_MANIFEST: LakeManifest = ")
@@ -365,11 +363,11 @@ func renderRustLakeFile(manifest Manifest, cfg Config) []byte {
 	buf.WriteString("#[cfg(feature = \"server\")]\n")
 	buf.WriteString("use superschematic_http_runtime::lake::lake_router;\n\n")
 
-	fmt.Fprintf(&buf, "pub const LAKE_MANIFEST_PATH: &str = %s;\n", rustutil.Quote(manifestPath))
-	fmt.Fprintf(&buf, "pub const LAKE_QUERY_PATH: &str = %s;\n", rustutil.Quote(manifest.QueryEndpoint))
+	fmt.Fprintf(&buf, "pub const LAKE_MANIFEST_PATH: &str = %s;\n", registry.RustQuote(manifestPath))
+	fmt.Fprintf(&buf, "pub const LAKE_QUERY_PATH: &str = %s;\n", registry.RustQuote(manifest.QueryEndpoint))
 	fmt.Fprintf(&buf, "pub const LAKE_MAX_ROWS: usize = %d;\n\n", maxRows)
 
-	fmt.Fprintf(&buf, "pub const LAKE_MANIFEST_JSON: &str = %s;\n\n", rustutil.Quote(string(manifestJSON)))
+	fmt.Fprintf(&buf, "pub const LAKE_MANIFEST_JSON: &str = %s;\n\n", registry.RustQuote(string(manifestJSON)))
 
 	buf.WriteString("pub fn lake_manifest() -> LakeManifest {\n")
 	buf.WriteString("    serde_json::from_str(LAKE_MANIFEST_JSON).expect(\"generated lake manifest is valid JSON\")\n")

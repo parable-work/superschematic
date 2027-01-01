@@ -29,7 +29,7 @@ func cloudSQLName(ctx registry.PlatformContext) any {
 		}
 		return inst
 	}
-	return kebab(ctx.Deployable.Name)
+	return legacyName(ctx.Deployable.Name)
 }
 
 func cloudSQLAddress(ctx registry.PlatformContext) any {

@@ -104,6 +104,8 @@ pub struct EmittedTypeFunctions {
 
 /// Function ID and optional CLIF emitted for a [`BoundFilterPlan`].
 pub struct EmittedFilterFunction {
+    /// Required size of the request's numeric literal table, in u64 words.
+    pub literal_words: usize,
     pub eval_id: FuncId,
     pub eval_symbol: String,
     pub clif_ir: String,
@@ -1138,6 +1140,7 @@ pub fn emit_filter_module<M: Module>(
         )?,
     };
 
+    let literal_words;
     let mut fb_ctx = FunctionBuilderContext::new();
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
@@ -1163,7 +1166,11 @@ pub fn emit_filter_module<M: Module>(
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let scratch_u128_lo =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let slots = FilterSlots {
+        // The first field of repr(C) FilterContext is the per-binding table.
+        let literals = b.ins().load(ptr_ty, MemFlagsData::new(), ctx_ptr, 0);
+        let mut slots = FilterSlots {
+            literals,
+            next_word: 0,
             ptr_ty,
             ctx_ptr,
             i64_slot: scratch_i64,
@@ -1178,7 +1185,13 @@ pub fn emit_filter_module<M: Module>(
 
         let true_blk = b.create_block();
         let false_blk = b.create_block();
-        emit_filter_branch(&mut b, &rt, &slots, &plan.root, true_blk, false_blk);
+        emit_filter_branch(&mut b, &rt, &mut slots, &plan.root, true_blk, false_blk);
+        literal_words = slots.next_word;
+        if literal_words > i32::MAX as usize / size_of::<u64>() {
+            return Err(DataplaneError::InvalidFilter(
+                "literal table too large".into(),
+            ));
+        }
 
         b.switch_to_block(true_blk);
         b.seal_block(true_blk);
@@ -1197,6 +1210,7 @@ pub fn emit_filter_module<M: Module>(
     finalize_function(module, func_id, &eval_symbol, &mut ctx, opts, &mut clif_ir)?;
 
     Ok(EmittedFilterFunction {
+        literal_words,
         eval_id: func_id,
         eval_symbol,
         clif_ir,
@@ -1204,6 +1218,8 @@ pub fn emit_filter_module<M: Module>(
 }
 
 struct FilterSlots {
+    literals: Value,
+    next_word: usize,
     ptr_ty: Type,
     ctx_ptr: Value,
     i64_slot: cranelift_codegen::ir::StackSlot,
@@ -1216,11 +1232,21 @@ struct FilterSlots {
     u128_lo_slot: cranelift_codegen::ir::StackSlot,
 }
 
+impl FilterSlots {
+    // Allocate offsets during code generation, never during evaluation:
+    // short-circuiting a branch must not shift the next node's operands.
+    fn literal(&mut self, b: &mut FunctionBuilder<'_>, ty: Type) -> Value {
+        let offset = (self.next_word * size_of::<u64>()) as i32;
+        self.next_word += 1;
+        b.ins().load(ty, MemFlagsData::new(), self.literals, offset)
+    }
+}
+
 #[allow(clippy::cognitive_complexity)]
 fn emit_filter_branch(
     b: &mut FunctionBuilder<'_>,
     rt: &FilterImports,
-    slots: &FilterSlots,
+    slots: &mut FilterSlots,
     node: &BoundFilterNode,
     true_blk: cranelift_codegen::ir::Block,
     false_blk: cranelift_codegen::ir::Block,
@@ -1259,17 +1285,16 @@ fn emit_filter_branch(
                 }
             }
         }
-        BoundFilterNode::IsNull { col, is_null } => {
+        BoundFilterNode::IsNull { col, .. } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
             let call = b.ins().call(rt.is_null, &[slots.ctx_ptr, col_v]);
             let res = b.inst_results(call)[0];
-            if *is_null {
-                b.ins().brif(res, true_blk, &[], false_blk, &[]);
-            } else {
-                b.ins().brif(res, false_blk, &[], true_blk, &[]);
-            }
+            let word = slots.literal(b, types::I64);
+            let expected = b.ins().ireduce(types::I32, word);
+            let matched = b.ins().icmp(IntCC::Equal, res, expected);
+            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
-        BoundFilterNode::CmpI64 { col, op, value } => {
+        BoundFilterNode::CmpI64 { col, op, .. } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
             let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
             let call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, col_v, out_addr]);
@@ -1290,10 +1315,11 @@ fn emit_filter_branch(
                 CmpOp::Lt => IntCC::SignedLessThan,
                 CmpOp::Lte => IntCC::SignedLessThanOrEqual,
             };
-            let matched = b.ins().icmp_imm_s(cc, val, *value);
+            let rhs = slots.literal(b, types::I64);
+            let matched = b.ins().icmp(cc, val, rhs);
             b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
-        BoundFilterNode::BetweenI64 { col, lo, hi } => {
+        BoundFilterNode::BetweenI64 { col, .. } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
             let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
             let call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, col_v, out_addr]);
@@ -1305,14 +1331,14 @@ fn emit_filter_branch(
             let val = b
                 .ins()
                 .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
-            let ge_lo = b
-                .ins()
-                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, val, *lo);
+            let lo = slots.literal(b, types::I64);
+            let ge_lo = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, val, lo);
             let hi_blk = b.create_block();
             b.ins().brif(ge_lo, hi_blk, &[], false_blk, &[]);
             b.switch_to_block(hi_blk);
             b.seal_block(hi_blk);
-            let le_hi = b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, val, *hi);
+            let hi = slots.literal(b, types::I64);
+            let le_hi = b.ins().icmp(IntCC::SignedLessThanOrEqual, val, hi);
             b.ins().brif(le_hi, true_blk, &[], false_blk, &[]);
         }
         BoundFilterNode::InI64 {
@@ -1336,8 +1362,9 @@ fn emit_filter_branch(
             let val = b
                 .ins()
                 .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
-            for (idx, &target_val) in values.iter().enumerate() {
-                let eq = b.ins().icmp_imm_s(IntCC::Equal, val, target_val);
+            for idx in 0..values.len() {
+                let target = slots.literal(b, types::I64);
+                let eq = b.ins().icmp(IntCC::Equal, val, target);
                 if idx + 1 == values.len() {
                     b.ins().brif(eq, hit_target, &[], miss_target, &[]);
                 } else {
@@ -1348,7 +1375,7 @@ fn emit_filter_branch(
                 }
             }
         }
-        BoundFilterNode::CmpF64 { col, op, value } => {
+        BoundFilterNode::CmpF64 { col, op, .. } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
             let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot, 0);
             let call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, col_v, out_addr]);
@@ -1361,7 +1388,7 @@ fn emit_filter_branch(
             let val = b
                 .ins()
                 .stack_load(slots.ptr_ty, types::F64, slots.f64_slot, 0);
-            let rhs = b.ins().f64const(*value);
+            let rhs = slots.literal(b, types::F64);
             let cc = match op {
                 CmpOp::Eq => FloatCC::Equal,
                 CmpOp::Ne => FloatCC::NotEqual,
@@ -1373,7 +1400,7 @@ fn emit_filter_branch(
             let matched = b.ins().fcmp(cc, val, rhs);
             b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
-        BoundFilterNode::BetweenF64 { col, lo, hi } => {
+        BoundFilterNode::BetweenF64 { col, .. } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
             let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot, 0);
             let call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, col_v, out_addr]);
@@ -1385,17 +1412,17 @@ fn emit_filter_branch(
             let val = b
                 .ins()
                 .stack_load(slots.ptr_ty, types::F64, slots.f64_slot, 0);
-            let lo_v = b.ins().f64const(*lo);
+            let lo_v = slots.literal(b, types::F64);
             let ge_lo = b.ins().fcmp(FloatCC::GreaterThanOrEqual, val, lo_v);
             let hi_blk = b.create_block();
             b.ins().brif(ge_lo, hi_blk, &[], false_blk, &[]);
             b.switch_to_block(hi_blk);
             b.seal_block(hi_blk);
-            let hi_v = b.ins().f64const(*hi);
+            let hi_v = slots.literal(b, types::F64);
             let le_hi = b.ins().fcmp(FloatCC::LessThanOrEqual, val, hi_v);
             b.ins().brif(le_hi, true_blk, &[], false_blk, &[]);
         }
-        BoundFilterNode::EqBool { col, value, negate } => {
+        BoundFilterNode::EqBool { col, negate, .. } => {
             let col_v = b.ins().iconst(types::I32, *col as i64);
             let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.bool_slot, 0);
             let call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, col_v, out_addr]);
@@ -1413,7 +1440,9 @@ fn emit_filter_branch(
             } else {
                 IntCC::Equal
             };
-            let matched = b.ins().icmp_imm_u(cc, val, i64::from(*value));
+            let word = slots.literal(b, types::I64);
+            let rhs = b.ins().ireduce(types::I8, word);
+            let matched = b.ins().icmp(cc, val, rhs);
             b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
         BoundFilterNode::CmpStr {
@@ -1449,15 +1478,24 @@ fn emit_filter_branch(
             let matched = b.inst_results(call)[0];
             b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
-        BoundFilterNode::CmpUuid { col, op, value } => {
-            emit_cmp_uuid(b, rt, slots, *col, *op, *value, true_blk, false_blk);
+        BoundFilterNode::CmpUuid { col, op, .. } => {
+            emit_cmp_uuid(b, rt, slots, *col, *op, true_blk, false_blk);
         }
         BoundFilterNode::InUuid {
             col,
             values,
             negate,
         } => {
-            emit_in_uuid(b, rt, slots, *col, values, *negate, true_blk, false_blk);
+            emit_in_uuid(
+                b,
+                rt,
+                slots,
+                *col,
+                values.len(),
+                *negate,
+                true_blk,
+                false_blk,
+            );
         }
         BoundFilterNode::CmpColI64 { lhs, op, rhs } => {
             emit_cmp_col_i64(b, rt, slots, *lhs, *op, *rhs, true_blk, false_blk);
@@ -1485,10 +1523,9 @@ fn emit_filter_branch(
 fn emit_cmp_uuid(
     b: &mut FunctionBuilder<'_>,
     rt: &FilterImports,
-    slots: &FilterSlots,
+    slots: &mut FilterSlots,
     col: usize,
     op: CmpOp,
-    value: u128,
     true_blk: cranelift_codegen::ir::Block,
     false_blk: cranelift_codegen::ir::Block,
 ) {
@@ -1511,8 +1548,8 @@ fn emit_cmp_uuid(
     let lo = b
         .ins()
         .stack_load(slots.ptr_ty, types::I64, slots.u128_lo_slot, 0);
-    let rhs_hi = b.ins().iconst(types::I64, (value >> 64) as u64 as i64);
-    let rhs_lo = b.ins().iconst(types::I64, value as u64 as i64);
+    let rhs_hi = slots.literal(b, types::I64);
+    let rhs_lo = slots.literal(b, types::I64);
 
     match op {
         CmpOp::Eq | CmpOp::Ne => {
@@ -1560,9 +1597,9 @@ fn emit_cmp_uuid(
 fn emit_in_uuid(
     b: &mut FunctionBuilder<'_>,
     rt: &FilterImports,
-    slots: &FilterSlots,
+    slots: &mut FilterSlots,
     col: usize,
-    values: &[u128],
+    count: usize,
     negate: bool,
     true_blk: cranelift_codegen::ir::Block,
     false_blk: cranelift_codegen::ir::Block,
@@ -1590,14 +1627,14 @@ fn emit_in_uuid(
     let lo = b
         .ins()
         .stack_load(slots.ptr_ty, types::I64, slots.u128_lo_slot, 0);
-    for (idx, &target_val) in values.iter().enumerate() {
-        let t_hi = b.ins().iconst(types::I64, (target_val >> 64) as u64 as i64);
-        let t_lo = b.ins().iconst(types::I64, target_val as u64 as i64);
+    for idx in 0..count {
+        let t_hi = slots.literal(b, types::I64);
+        let t_lo = slots.literal(b, types::I64);
         let d_hi = b.ins().bxor(hi, t_hi);
         let d_lo = b.ins().bxor(lo, t_lo);
         let diff = b.ins().bor(d_hi, d_lo);
         let eq = b.ins().icmp_imm_u(IntCC::Equal, diff, 0);
-        if idx + 1 == values.len() {
+        if idx + 1 == count {
             b.ins().brif(eq, hit_target, &[], miss_target, &[]);
         } else {
             let next_blk = b.create_block();

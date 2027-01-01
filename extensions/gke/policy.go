@@ -10,28 +10,18 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// checkPublicOnlyIfExposed refuses LoadBalancer Services or Gateway HTTPRoutes
-// owned by a deployable that is not exposed.
+// checkPublicOnlyIfExposed also checks routes attached to a GKE Gateway,
+// whether lowered directly or as part of a ConfigGroup.
 func checkPublicOnlyIfExposed(env *ir.ResolvedEnvironment) []string {
-	exposed := map[string]bool{}
-	for _, d := range env.Deployables {
-		if d.Exposed {
-			exposed[d.Name] = true
-		}
-	}
-	anyExposed := func(owners []string) bool {
-		return slices.ContainsFunc(owners, func(o string) bool { return exposed[o] })
+	if env.Resources == nil {
+		return nil
 	}
 	var out []string
 	for _, res := range env.Resources.Resources {
-		if anyExposed(res.Owners) {
+		if res == nil || kubernetes.HasExposedOwner(env, res) {
 			continue
 		}
-		if res.Type == kubernetes.TypeService {
-			if spec, ok := res.Properties["spec"].(map[string]any); ok && spec["type"] == "LoadBalancer" {
-				out = append(out, fmt.Sprintf("%s: LoadBalancer Service created for a deployable that is not exposed", res.ID))
-			}
-		}
+		out = append(out, kubernetes.CheckPrivateResource(res)...)
 		if res.Type == TypeHTTPRoute {
 			out = append(out, fmt.Sprintf("%s: Gateway HTTPRoute created for a deployable that is not exposed", res.ID))
 		}

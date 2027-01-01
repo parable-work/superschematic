@@ -273,7 +273,7 @@ func (Extension) Register(r *registry.Registry) error {
 		Provisioner:   Provisioner,
 		ResourceTypes: types,
 		Policies: []registry.PolicyRule{
-			{Name: PolicyPublicOnlyIfExposed, Check: checkPublicOnlyIfExposed},
+			{Name: PolicyPublicOnlyIfExposed, Check: CheckPublicOnlyIfExposed},
 		},
 	})
 }

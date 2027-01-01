@@ -124,37 +124,24 @@ func ScanQuery(sql string) (QueryScan, error) {
 			for j < len(sql) && isSQLIdentByte(sql[j]) {
 				j++
 			}
-			if sql[i+1:j] == "audience" {
-				alias, end, ok, err := scanAudienceMark(sql, j)
+			name := sql[i+1 : j]
+			if name == "audience" || name == "tenant" {
+				alias, end, ok, err := scanQueryMark(sql, j, name)
 				if err != nil {
 					return scan, err
 				}
 				if ok {
-					if err := statement(); err != nil {
-						return scan, err
+					if name == "audience" {
+						scan.Audience = append(scan.Audience, QueryAudienceUse{Alias: alias, Start: i, End: end})
+					} else {
+						scan.Tenant = append(scan.Tenant, QueryTenantUse{Alias: alias, Start: i, End: end})
 					}
-					scan.Audience = append(scan.Audience, QueryAudienceUse{Alias: alias, Start: i, End: end})
 					words = append(words, queryWord{upper: ":", depth: depth})
 					i = end
 					continue
 				}
 			}
-			if sql[i+1:j] == "tenant" {
-				alias, end, ok, err := scanTenantMark(sql, j)
-				if err != nil {
-					return scan, err
-				}
-				if ok {
-					if err := statement(); err != nil {
-						return scan, err
-					}
-					scan.Tenant = append(scan.Tenant, QueryTenantUse{Alias: alias, Start: i, End: end})
-					words = append(words, queryWord{upper: ":", depth: depth})
-					i = end
-					continue
-				}
-			}
-			scan.Params = append(scan.Params, QueryParamUse{Name: sql[i+1 : j], Start: i, End: j})
+			scan.Params = append(scan.Params, QueryParamUse{Name: name, Start: i, End: j})
 			words = append(words, queryWord{upper: ":", depth: depth})
 			i = j
 			continue

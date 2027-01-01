@@ -81,35 +81,17 @@ func checkPublicOnlyIfExposed(env *ir.ResolvedEnvironment) []string {
 		if res == nil {
 			continue
 		}
-		owners := strings.Join(res.Owners, ", ")
-		spec, _ := res.Properties["spec"].(map[string]any)
-		switch res.Type {
-		case kubernetes.TypeService:
-			if exposed(res) {
-				continue
+		cluster := res.Type == kubernetes.TypeNetworkPolicy && strings.HasSuffix(res.ID, ".cluster-netpol")
+		if !cluster && exposed(res) {
+			continue
+		}
+		violations := kubernetes.CheckPrivateResource(res)
+		if cluster {
+			for range violations {
+				out = append(out, fmt.Sprintf("NetworkPolicy %s admits every peer on the internal workerd cluster port; cluster traffic must be restricted to cluster replicas only", res.ID))
 			}
-			if t := spec["type"]; t == "LoadBalancer" || t == "NodePort" {
-				out = append(out, fmt.Sprintf("Service %s of %s is of type %v, which takes traffic from outside the cluster, but %s is not exposed", res.ID, owners, t, owners))
-			}
-			if ips, ok := spec["externalIPs"].([]any); ok && len(ips) > 0 {
-				out = append(out, fmt.Sprintf("Service %s of %s has external IPs, but %s is not exposed", res.ID, owners, owners))
-			}
-		case kubernetes.TypeNetworkPolicy:
-			isClusterPolicy := strings.HasSuffix(res.ID, ".cluster-netpol")
-			if !isClusterPolicy && exposed(res) {
-				continue
-			}
-			rules, _ := spec["ingress"].([]any)
-			for i, rule := range rules {
-				r, _ := rule.(map[string]any)
-				if peers, ok := r["from"].([]any); !ok || len(peers) == 0 {
-					if isClusterPolicy {
-						out = append(out, fmt.Sprintf("NetworkPolicy %s admits every peer on the internal workerd cluster port; cluster traffic must be restricted to cluster replicas only", res.ID))
-					} else {
-						out = append(out, fmt.Sprintf("NetworkPolicy %s of %s admits every peer in its ingress rule %d, but %s is not exposed", res.ID, owners, i, owners))
-					}
-				}
-			}
+		} else {
+			out = append(out, violations...)
 		}
 	}
 	return out

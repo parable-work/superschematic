@@ -516,7 +516,7 @@ func lowerExtraRoutes(
 		if rName == "" {
 			continue
 		}
-		rSlug := kebab(rName)
+		rSlug := legacyName(rName)
 		routeFullName := resname.Suffixed(env, rName, "-")
 
 		targetSvcName := primarySvcName
@@ -532,7 +532,7 @@ func lowerExtraRoutes(
 			if existingNodeID, exists := createdServices[extraSvcBase]; exists {
 				targetSvcNodeID = existingNodeID
 			} else {
-				svcSlug := kebab(extraSvcBase)
+				svcSlug := legacyName(extraSvcBase)
 				svcNodeID := d.Name + ".extra-service." + svcSlug
 				createdServices[extraSvcBase] = svcNodeID
 				targetSvcNodeID = svcNodeID

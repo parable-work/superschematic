@@ -3,7 +3,7 @@
 //!
 //! Compiles published [`Model`] own-field plans and [`Cond`] filter predicates
 //! into native `x86_64` / `aarch64` machine code via
-//! `superschematic-dataplane-jit`, cached by content hash across requests and
+//! `superschematic-dataplane-jit`, cached by model and filter shape and
 //! pre-warmed on publish. Every fast path preserves 0-diff parity with the
 //! pure-Rust interpreter ([`crate::validate`] and [`crate::filter`]), falling
 //! back seamlessly on relation joins (`Cond::Through`) or unsupported kinds.
@@ -346,7 +346,6 @@ impl FilterRowView for StoredRowView<'_> {
 pub struct JitCache {
     engine: DataplaneEngine,
     models: RwLock<HashMap<u64, Arc<CompiledModel>>>,
-    filters: RwLock<HashMap<u64, Arc<CompiledFilterKernel>>>,
 }
 
 impl Default for JitCache {
@@ -361,7 +360,6 @@ impl JitCache {
         Self {
             engine: DataplaneEngine::new(),
             models: RwLock::new(HashMap::new()),
-            filters: RwLock::new(HashMap::new()),
         }
     }
 
@@ -370,9 +368,9 @@ impl JitCache {
         self.models.read().map_or(0, |g| g.len())
     }
 
-    /// Number of distinct compiled filter kernels currently cached.
+    /// Number of distinct filter shapes cached by the dataplane engine.
     pub fn compiled_filters(&self) -> usize {
-        self.filters.read().map_or(0, |g| g.len())
+        self.engine.cached_filters()
     }
 
     /// Compiles (or returns from cache) the Cranelift kernel for `model`.
@@ -433,19 +431,11 @@ impl JitCache {
         }
         let mut columns = Vec::new();
         let expr = lower_cond_list(conds, &mut columns)?;
-        let cache_key = filter_fingerprint(model, &columns, conds);
-        if let Ok(guard) = self.filters.read() {
-            if let Some(existing) = guard.get(&cache_key) {
-                return Some(Arc::clone(existing));
-            }
-        }
+        // The native code uses dense column indices. This request retains the
+        // mapping to stored fields and the bound values, never the cache.
         let plan = filter_columns_to_plan(&model.name, &columns);
         let compiled = self.engine.compile_filter(&plan, &expr).ok()?;
-        let kernel = Arc::new(CompiledFilterKernel { compiled, columns });
-        if let Ok(mut guard) = self.filters.write() {
-            guard.insert(cache_key, Arc::clone(&kernel));
-        }
-        Some(kernel)
+        Some(Arc::new(CompiledFilterKernel { compiled, columns }))
     }
 }
 
@@ -841,18 +831,6 @@ fn model_fingerprint(model: &Model) -> u64 {
     h.finish()
 }
 
-fn filter_fingerprint(model: &Model, columns: &[FilterColumn], conds: &[Cond]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    model.name.hash(&mut h);
-    columns.len().hash(&mut h);
-    for col in columns {
-        col.name.hash(&mut h);
-        format!("{:?}:{:?}", col.place, col.kind).hash(&mut h);
-    }
-    format!("{conds:?}").hash(&mut h);
-    h.finish()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,6 +1115,39 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "filter parity mismatch for {f}");
         }
-        assert_eq!(cache.compiled_filters(), filters.len());
+        // Three isNull predicates share one shape. Both wildcard ilike
+        // patterns share another. The title/status in and notIn pairs
+        // also share code, each reading its own column through slot c0.
+        assert_eq!(cache.compiled_filters(), filters.len() - 5);
+    }
+
+    #[test]
+    fn list_filters_share_code_but_keep_their_own_values_and_columns() {
+        let model = sample_model();
+        let models = BTreeMap::from([(model.name.clone(), model.clone())]);
+        let cache = JitCache::new();
+        let bind = |value| {
+            let conds = filter::compile(&model, &models, &value).unwrap();
+            cache.compile_filter(&model, &conds).unwrap()
+        };
+        let row = StoredRow {
+            id: "o1".into(),
+            data: json!({"amount": 1}).as_object().cloned().unwrap(),
+            owned: BTreeMap::new(),
+            version: 1,
+        };
+        let first = bind(json!({"amount": {"eq": 1}}));
+        for amount in 2..200 {
+            let other = bind(json!({"amount": {"eq": amount}}));
+            assert!(!other.keeps(&row));
+            assert!(first.keeps(&row));
+        }
+        assert_eq!(cache.compiled_filters(), 1);
+
+        let amount = bind(json!({"amount": {"isNull": true}}));
+        let title = bind(json!({"title": {"isNull": true}}));
+        assert!(!amount.keeps(&row));
+        assert!(title.keeps(&row));
+        assert_eq!(cache.compiled_filters(), 2);
     }
 }

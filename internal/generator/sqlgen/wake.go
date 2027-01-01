@@ -127,7 +127,7 @@ func buildBehaviorWake(name string, schema *ir.Schema, tables []Table) (*Behavio
 	for i := range tables {
 		byName[tables[i].OriginalName+"/"+tables[i].Name] = &tables[i]
 	}
-	wake := &BehaviorWake{Schema: name, QuotedTable: pgQuote(name) + "." + pgQuote(BehaviorWakeTable)}
+	wake := &BehaviorWake{Schema: name, QuotedTable: sqlutil.QuoteIdentifierAlways(name) + "." + sqlutil.QuoteIdentifierAlways(BehaviorWakeTable)}
 	for _, td := range schema.Queues() {
 		if td.BehaviorQueue == nil {
 			continue
@@ -141,7 +141,7 @@ func buildBehaviorWake(name string, schema *ir.Schema, tables []Table) (*Behavio
 			Row:          td.BehaviorQueue.Row,
 			Kind:         td.BehaviorQueue.Kind,
 			Table:        table.Name,
-			QuotedTable:  pgQuote(table.Name),
+			QuotedTable:  sqlutil.QuoteIdentifierAlways(table.Name),
 			TriggerName:  "trg_" + table.Name + "_wake",
 			TenantScoped: table.RLS != nil,
 		}
@@ -165,7 +165,7 @@ func (w *BehaviorWake) TableSQL() []string {
 	return []string{
 		fmt.Sprintf("CREATE TABLE %s (\n  %s TEXT NOT NULL,\n  %s TEXT NOT NULL,\n  %s TIMESTAMPTZ NOT NULL,\n  %s TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY (%s, %s)\n)",
 			w.QuotedTable, BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn, BehaviorWakeDueColumn, BehaviorWakeUpdatedColumn, BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn),
-		fmt.Sprintf("CREATE INDEX %s ON %s (%s)", pgQuote(BehaviorWakeTable+"_"+BehaviorWakeDueColumn), w.QuotedTable, BehaviorWakeDueColumn),
+		fmt.Sprintf("CREATE INDEX %s ON %s (%s)", sqlutil.QuoteIdentifierAlways(BehaviorWakeTable+"_"+BehaviorWakeDueColumn), w.QuotedTable, BehaviorWakeDueColumn),
 	}
 }
 
@@ -173,7 +173,7 @@ func (w *BehaviorWake) TableSQL() []string {
 // tables: one statement, without its semicolon.
 func (w *BehaviorWake) ArmFunctionSQL() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nBEGIN\n", pgQuote(BehaviorWakeArmFunction))
+	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nBEGIN\n", sqlutil.QuoteIdentifierAlways(BehaviorWakeArmFunction))
 	fmt.Fprintf(&b, "  -- Lowers the row of the written queue in %s to the message's\n", w.QuotedTable)
 	b.WriteString("  -- due time, in the writer's transaction, at its commit (#1095). The row\n")
 	b.WriteString("  -- is the queue's own schema's, the table's, whatever the search_path.\n")
@@ -181,13 +181,13 @@ func (w *BehaviorWake) ArmFunctionSQL() string {
 	b.WriteString("  -- writers share and a settle does not pass.\n")
 	fmt.Fprintf(&b, "  PERFORM 1 FROM %s AS w\n", w.QuotedTable)
 	fmt.Fprintf(&b, "    WHERE w.%s = TG_TABLE_SCHEMA::pg_catalog.text AND w.%s = TG_TABLE_NAME::pg_catalog.text\n", BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn)
-	fmt.Fprintf(&b, "      AND w.%s <= NEW.%s\n    FOR KEY SHARE;\n", BehaviorWakeDueColumn, pgQuote(ir.QueueColumnDueAt))
+	fmt.Fprintf(&b, "      AND w.%s <= NEW.%s\n    FOR KEY SHARE;\n", BehaviorWakeDueColumn, sqlutil.QuoteIdentifierAlways(ir.QueueColumnDueAt))
 	b.WriteString("  IF FOUND THEN\n    RETURN NULL;\n  END IF;\n")
 	b.WriteString("  -- A row that is later, or missing, is lowered under the schema's lock,\n")
 	b.WriteString("  -- so writers of two queues take their rows in one order.\n")
 	fmt.Fprintf(&b, "  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(%s), pg_catalog.hashtext(TG_TABLE_SCHEMA::pg_catalog.text));\n", sqlutil.QuoteLiteral(behaviorWakeLock))
 	fmt.Fprintf(&b, "  INSERT INTO %s AS w (%s, %s, %s)\n", w.QuotedTable, BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn, BehaviorWakeDueColumn)
-	fmt.Fprintf(&b, "  VALUES (TG_TABLE_SCHEMA::pg_catalog.text, TG_TABLE_NAME::pg_catalog.text, NEW.%s)\n", pgQuote(ir.QueueColumnDueAt))
+	fmt.Fprintf(&b, "  VALUES (TG_TABLE_SCHEMA::pg_catalog.text, TG_TABLE_NAME::pg_catalog.text, NEW.%s)\n", sqlutil.QuoteIdentifierAlways(ir.QueueColumnDueAt))
 	fmt.Fprintf(&b, "  ON CONFLICT (%s, %s) DO UPDATE\n", BehaviorWakeSchemaColumn, BehaviorWakeQueueColumn)
 	fmt.Fprintf(&b, "    SET %s = EXCLUDED.%s, %s = pg_catalog.clock_timestamp()\n", BehaviorWakeDueColumn, BehaviorWakeDueColumn, BehaviorWakeUpdatedColumn)
 	fmt.Fprintf(&b, "    WHERE w.%s > EXCLUDED.%s;\n", BehaviorWakeDueColumn, BehaviorWakeDueColumn)
@@ -199,7 +199,7 @@ func (w *BehaviorWake) ArmFunctionSQL() string {
 // deferred to the commit, for each message written ready or made ready.
 func (q BehaviorWakeQueue) TriggerSQL() string {
 	return fmt.Sprintf("CREATE CONSTRAINT TRIGGER %s\n  AFTER INSERT OR UPDATE ON %s\n  DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.%s = '%s') EXECUTE FUNCTION %s()",
-		pgQuote(q.TriggerName), q.QuotedTable, pgQuote(ir.QueueColumnState), ir.QueueStateReady, pgQuote(BehaviorWakeArmFunction))
+		sqlutil.QuoteIdentifierAlways(q.TriggerName), q.QuotedTable, sqlutil.QuoteIdentifierAlways(ir.QueueColumnState), ir.QueueStateReady, sqlutil.QuoteIdentifierAlways(BehaviorWakeArmFunction))
 }
 
 // settleFunctionSQL is the settle function's CREATE OR REPLACE FUNCTION
@@ -213,9 +213,9 @@ func (w *BehaviorWake) settleFunctionSQL() string {
 			scoped = append(scoped, sqlutil.QuoteLiteral(q.Table))
 		}
 	}
-	state, due, expires := pgQuote(ir.QueueColumnState), pgQuote(ir.QueueColumnDueAt), pgQuote(ir.QueueColumnClaimExpiresAt)
+	state, due, expires := sqlutil.QuoteIdentifierAlways(ir.QueueColumnState), sqlutil.QuoteIdentifierAlways(ir.QueueColumnDueAt), sqlutil.QuoteIdentifierAlways(ir.QueueColumnClaimExpiresAt)
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s(queue pg_catalog.text) RETURNS pg_catalog.timestamptz AS $$\nDECLARE\n", pgQuote(BehaviorWakeSettleFunction))
+	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s(queue pg_catalog.text) RETURNS pg_catalog.timestamptz AS $$\nDECLARE\n", sqlutil.QuoteIdentifierAlways(BehaviorWakeSettleFunction))
 	b.WriteString("  own pg_catalog.text := pg_catalog.current_schema();\n  held pg_catalog.timestamptz;\n  pending pg_catalog.timestamptz;\nBEGIN\n")
 	fmt.Fprintf(&b, "  -- Moves the row of one of this schema's behavior queues in\n  -- %s to the earliest time a message of it is due\n", w.QuotedTable)
 	b.WriteString("  -- again, once a worker has drained it (#1095). It answers that time,\n")
@@ -249,7 +249,7 @@ func (w *BehaviorWake) settleFunctionSQL() string {
 func (w *BehaviorWake) EnsureSQL() string {
 	create := w.settleFunctionSQL()
 	block, fn := dollarTag("wake", create), dollarTag("fn", create)
-	schema := pgQuote(w.Schema)
+	schema := sqlutil.QuoteIdentifierAlways(w.Schema)
 	var b strings.Builder
 	fmt.Fprintf(&b, "DO %s\nDECLARE\n  path text;\nBEGIN\n", block)
 	b.WriteString("  -- The wake table is the database's: every schema whose behaviors it\n  -- wakes shares it, so it is created when it is missing and never dropped\n  -- (#1095).\n")
@@ -273,8 +273,8 @@ func (w *BehaviorWake) EnsureSQL() string {
 // functions, each without its semicolon.
 func (w *BehaviorWake) DropFunctionsSQL() []string {
 	return []string{
-		fmt.Sprintf("DROP FUNCTION IF EXISTS %s()", pgQuote(BehaviorWakeArmFunction)),
-		fmt.Sprintf("DROP FUNCTION IF EXISTS %s(%s)", pgQuote(BehaviorWakeSettleFunction), BehaviorWakeSettleArguments),
+		fmt.Sprintf("DROP FUNCTION IF EXISTS %s()", sqlutil.QuoteIdentifierAlways(BehaviorWakeArmFunction)),
+		fmt.Sprintf("DROP FUNCTION IF EXISTS %s(%s)", sqlutil.QuoteIdentifierAlways(BehaviorWakeSettleFunction), BehaviorWakeSettleArguments),
 	}
 }
 

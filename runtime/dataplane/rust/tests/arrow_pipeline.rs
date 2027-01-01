@@ -268,6 +268,34 @@ fn streams_ir_schema_jsonl_to_arrow_with_nested_structs_lists_and_raw_json() {
 }
 
 #[test]
+fn type_cache_distinguishes_projection_and_field_metadata() {
+    let engine = DataplaneEngine::new();
+    let compile = |pool, source| {
+        let projection = json!({
+            "metadata": {"superschematic.projection.type": "Note", "pool": pool},
+            "fields": [{
+                "name": "title", "data_type": "Utf8", "nullable": false,
+                "metadata": {"source": source}
+            }]
+        });
+        engine
+            .compile_arrow_projection_json(&projection.to_string(), None)
+            .unwrap()
+    };
+    let first = compile("a", "original");
+    for (pool, source) in [("b", "original"), ("a", "updated"), ("a", "original")] {
+        let compiled = compile(pool, source);
+        let batch = compiled
+            .decode_jsonl_to_arrow(br#"{"title":"Example"}"#)
+            .unwrap();
+        assert_eq!(batch.schema().metadata()["pool"], pool);
+        assert_eq!(batch.schema().field(0).metadata()["source"], source);
+    }
+    assert!(std::sync::Arc::ptr_eq(&first, &compile("a", "original")));
+    assert_eq!(engine.cached_types(), 3);
+}
+
+#[test]
 fn compiles_sqlgen_arrow_projection_schema_json() {
     // Exact serde format emitted by `internal/generator/sqlgen/projection.go:ArrowSchemaJSON`.
     let arrow_json = json!({

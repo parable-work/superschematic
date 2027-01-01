@@ -7,6 +7,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -114,6 +115,23 @@ func EnvConfigOf(schema *ir.Schema, schemaName string) (*EnvConfig, error) {
 // escaped, or fallback when nothing is left: how the Rust server and SDK
 // name an argument's field; see internal/generator/rustutil.Identifier.
 func RustIdentifier(name, fallback string) string { return rustutil.Identifier(name, fallback) }
+
+// RustQuote renders text as a complete Rust string literal.
+func RustQuote(text string) string { return rustutil.Quote(text) }
+
+// RustEscapeFormat escapes literal text inside a Rust format string,
+// doubling braces and leaving the surrounding quotes to the caller.
+func RustEscapeFormat(text string) string { return rustutil.EscapeFormat(text) }
+
+// RustDocText normalizes line breaks and escapes bidirectional controls in
+// Rust comments. The caller must prefix each resulting line with a comment marker.
+func RustDocText(text string) string { return rustutil.DocText(text) }
+
+// TSQuote renders text as a double-quoted TypeScript and JSON string literal.
+func TSQuote(text string) string { return tsutil.QuoteDouble(text) }
+
+// TSQuoteSingle renders text as a single-quoted TypeScript string literal.
+func TSQuoteSingle(text string) string { return tsutil.Quote(text) }
 
 // GoPublicIdentifier converts an arbitrary handle into an exported Go
 // identifier, the way the core generators name generated constants; see

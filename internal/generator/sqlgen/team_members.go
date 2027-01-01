@@ -206,9 +206,6 @@ func (c TeamMemberCheck) FunctionSQL() string {
 	colLiteral := sqlutil.QuoteLiteral(c.MemberColumn)
 	constraintLiteral := sqlutil.QuoteLiteral(c.ConstraintName)
 	detailKey := raiseFormat(c.MemberColumn)
-	quoteTable := func(name string) string {
-		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-	}
 	fmt.Fprintf(&b, "  IF NEW.%s = NEW.%s THEN\n", c.Member, c.Team)
 	fmt.Fprintf(&b, "    RAISE EXCEPTION '%s.%s %% cannot be its own team', NEW.%s\n",
 		raiseFormat(c.Table), raiseFormat(c.MemberColumn), c.Member)
@@ -229,14 +226,14 @@ func (c TeamMemberCheck) FunctionSQL() string {
 		fmt.Fprintf(&b, "    RAISE EXCEPTION '%s.%s %% names no user or team', NEW.%s\n",
 			raiseFormat(c.Table), raiseFormat(c.MemberColumn), c.Member)
 		fmt.Fprintf(&b, "      USING ERRCODE = 'foreign_key_violation',\n        COLUMN = %s,\n        CONSTRAINT = %s,\n        DETAIL = format('Key (%s)=(%%s) is not present in table %s or %s.', NEW.%s);\n",
-			colLiteral, constraintLiteral, detailKey, raiseFormat(quoteTable(c.UserTable)), raiseFormat(quoteTable(c.TeamTable)), c.Member)
+			colLiteral, constraintLiteral, detailKey, raiseFormat(sqlutil.QuoteIdentifierAlways(c.UserTable)), raiseFormat(sqlutil.QuoteIdentifierAlways(c.TeamTable)), c.Member)
 		b.WriteString("  END IF;\n")
 	} else {
 		fmt.Fprintf(&b, "  IF NOT EXISTS (%s) THEN\n", teamCheck)
 		fmt.Fprintf(&b, "    RAISE EXCEPTION '%s.%s %% names no team', NEW.%s\n",
 			raiseFormat(c.Table), raiseFormat(c.MemberColumn), c.Member)
 		fmt.Fprintf(&b, "      USING ERRCODE = 'foreign_key_violation',\n        COLUMN = %s,\n        CONSTRAINT = %s,\n        DETAIL = format('Key (%s)=(%%s) is not present in table %s.', NEW.%s);\n",
-			colLiteral, constraintLiteral, detailKey, raiseFormat(quoteTable(c.TeamTable)), c.Member)
+			colLiteral, constraintLiteral, detailKey, raiseFormat(sqlutil.QuoteIdentifierAlways(c.TeamTable)), c.Member)
 		b.WriteString("  END IF;\n")
 	}
 	b.WriteString("  RETURN NEW;\nEND;\n")

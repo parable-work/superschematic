@@ -427,13 +427,15 @@ func Run(ctx context.Context, opts Options) error {
 	// sourceHash is unchanged.
 	backedOff := map[itemKey]itemBackoff{}
 	for ctx.Err() == nil {
-		if capped, spent := spend.exhausted(now()); capped {
+		// The cap and its UTC day must come from the same clock reading.
+		checkedAt := now()
+		if capped, spent := spend.exhausted(checkedAt); capped {
 			// The day's answers cost the cap: call none until the next day,
 			// looking again each idle wait, so a clock that moves on resumes.
-			if day := dayOf(now()); day != cappedDay {
+			if day := dayOf(checkedAt); day != cappedDay {
 				cappedDay = day
 				logger.Error("deriver reached its daily cost cap and calls no method until the next UTC day; its stale fields wait",
-					zap.Int64("spentMicros", spent), zap.Int64("dailyCostCapMicros", spend.capMicros), zap.Time("resumesAt", nextDay(now())))
+					zap.Int64("spentMicros", spent), zap.Int64("dailyCostCapMicros", spend.capMicros), zap.Time("resumesAt", nextDay(checkedAt)))
 			}
 			timer := time.NewTimer(idle)
 			select {

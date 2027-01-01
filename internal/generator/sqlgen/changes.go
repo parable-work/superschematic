@@ -136,12 +136,6 @@ func buildChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.Sc
 	return out, nil
 }
 
-// pgQuote quotes an identifier as the change trigger's function writes
-// every one: always, its quotes doubled.
-func pgQuote(name string) string {
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
 // changeColumns are the queue's columns the trigger's insert sets, in
 // order: the message's fields (behaviorlayout's change fields, by D79's
 // column rule), then, on Postgres, due_at and created_at.
@@ -213,7 +207,7 @@ func (t ChangeTrigger) image(row string, value func(row, column string) string, 
 // pgImage is the row's image on Postgres: jsonb_build_object, chunks
 // joined with ||.
 func (t ChangeTrigger) pgImage(row string) string {
-	value := func(row, column string) string { return row + "." + pgQuote(column) }
+	value := func(row, column string) string { return row + "." + sqlutil.QuoteIdentifierAlways(column) }
 	return t.image(row, value, "pg_catalog.jsonb_build_object", pgImageChunk, func(chunks []string) string { return strings.Join(chunks, " || ") }, "'{}'::pg_catalog.jsonb")
 }
 
@@ -347,22 +341,22 @@ func (t ChangeTrigger) Trigger() Trigger {
 // write's clock is past the earlier's.
 func (t ChangeTrigger) FunctionSQL() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s %s;\nBEGIN\n", pgQuote(t.FunctionName), pgWritten, pgWrittenType)
+	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s %s;\nBEGIN\n", sqlutil.QuoteIdentifierAlways(t.FunctionName), pgWritten, pgWrittenType)
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each write of a row of %s\n  -- its behaviors hear, whoever makes it (D103).\n", t.Queue, t.Table)
-	b.WriteString(pgOwnTable(t.FunctionName, t.Table, pgQuote(t.Table)))
+	b.WriteString(pgOwnTable(t.FunctionName, t.Table, sqlutil.QuoteIdentifierAlways(t.Table)))
 	if len(t.guarded()) == 0 {
 		fmt.Fprintf(&b, "  IF %s THEN\n    RETURN NULL;\n  END IF;\n", pgTGOp("UPDATE"))
 	} else {
-		fmt.Fprintf(&b, "  IF %s AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", pgTGOp("UPDATE"), t.moved("IS DISTINCT FROM", pgQuote))
+		fmt.Fprintf(&b, "  IF %s AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", pgTGOp("UPDATE"), t.moved("IS DISTINCT FROM", sqlutil.QuoteIdentifierAlways))
 	}
-	key := pgQuote(t.unquoteKey())
-	columns := changeColumns(pgQuote, true, t.TenantScoped)
+	key := sqlutil.QuoteIdentifierAlways(t.unquoteKey())
+	columns := changeColumns(sqlutil.QuoteIdentifierAlways, true, t.TenantScoped)
 	insert := func(row, write, before, after string) string {
 		tenantVal := ""
 		if t.TenantScoped {
-			tenantVal = row + "." + pgQuote(ir.TenantIDColumn) + ", "
+			tenantVal = row + "." + sqlutil.QuoteIdentifierAlways(ir.TenantIDColumn) + ", "
 		}
-		return fmt.Sprintf("    INSERT INTO %s (%s)\n    VALUES (%s%s.%s, '%s', %s, %s, %s, %s, %s);\n", pgQuote(t.QueueTable), columns, tenantVal, row, key, write, pgAt, before, after, pgWritten, pgWritten)
+		return fmt.Sprintf("    INSERT INTO %s (%s)\n    VALUES (%s%s.%s, '%s', %s, %s, %s, %s, %s);\n", sqlutil.QuoteIdentifierAlways(t.QueueTable), columns, tenantVal, row, key, write, pgAt, before, after, pgWritten, pgWritten)
 	}
 	fmt.Fprintf(&b, "  IF %s THEN\n", pgTGOp("INSERT"))
 	b.WriteString(insert("NEW", ir.EnqueueOnInsert, "NULL", t.pgImage("NEW")))

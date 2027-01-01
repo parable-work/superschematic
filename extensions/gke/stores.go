@@ -113,11 +113,11 @@ func prefixedObject(prefix, rel string) string {
 }
 
 func manifestObject(prefix string, run registry.Run) string {
-	return prefixedObject(prefix, manifestPrefix+kebab(run.Environment.Stack)+"/"+run.Name()+".json")
+	return prefixedObject(prefix, manifestPrefix+legacyName(run.Environment.Stack)+"/"+run.Name()+".json")
 }
 
 func lockObject(prefix string, run registry.Run) string {
-	return prefixedObject(prefix, lockPrefix+kebab(run.Environment.Stack)+"/"+run.Name()+".json")
+	return prefixedObject(prefix, lockPrefix+legacyName(run.Environment.Stack)+"/"+run.Name()+".json")
 }
 
 // stateStore keeps Pulumi state, deploy manifests, and deploy locks in GCS
@@ -476,7 +476,7 @@ func (b imageBuilder) Build(ctx context.Context, req registry.BuildRequest) (str
 	}
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, "  "+format+"\n", args...) }
 	hex := strings.TrimPrefix(req.ContextDigest, "sha256:")
-	repo := v.imageRepository + "/" + kebab(req.Deployable)
+	repo := v.imageRepository + "/" + legacyName(req.Deployable)
 	if dep := env.Deployable(req.Deployable); dep != nil {
 		if override, ok := dep.Settings["image"].(string); ok && override != "" {
 			repo = override
@@ -497,7 +497,7 @@ func (b imageBuilder) Build(ctx context.Context, req registry.BuildRequest) (str
 		return "", err
 	}
 	bucket, prefix := gcsTarget(v)
-	object := prefixedObject(prefix, buildPrefix+kebab(env.Stack)+"/"+kebab(req.Deployable)+"/"+hex+".tar.gz")
+	object := prefixedObject(prefix, buildPrefix+legacyName(env.Stack)+"/"+legacyName(req.Deployable)+"/"+hex+".tar.gz")
 	if err := cloud.WriteObject(ctx, bucket, object, data); err != nil {
 		return "", err
 	}
