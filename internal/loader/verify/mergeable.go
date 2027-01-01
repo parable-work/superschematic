@@ -24,11 +24,11 @@ func checkMergeable(schema *ir.Schema, r *Result) {
 		}
 		switch {
 		case td.Queue != nil:
-			r.errorf(td.Owner, "%s: the Mergeable trait is on a queue, whose rows are messages no relation references (D147)", td.Name)
+			r.typeError(td, "%s: the Mergeable trait is on a queue, whose rows are messages no relation references (D147)", td.Name)
 		case td.Source != nil || td.Projection != nil:
-			r.errorf(td.Owner, "%s: the Mergeable trait is on a view, which has no rows of its own to merge (D147)", td.Name)
+			r.typeError(td, "%s: the Mergeable trait is on a view, which has no rows of its own to merge (D147)", td.Name)
 		case td.VersionGraph != nil || td.GraphMember != nil:
-			r.errorf(td.Owner, "%s: the Mergeable trait is on a version graph's table, whose rows a commit versions: mergeInto writes rows in place (D147)", td.Name)
+			r.typeError(td, "%s: the Mergeable trait is on a version graph's table, whose rows a commit versions: mergeInto writes rows in place (D147)", td.Name)
 		}
 	}
 }

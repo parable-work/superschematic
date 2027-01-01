@@ -125,7 +125,7 @@ func (checks *behaviorChecks) checkStateRulesConfig(td *ir.TypeDef, ref ir.Behav
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	workflow, why := flowOf(td, config.Status)
 	if why != "" {
@@ -174,7 +174,7 @@ func (checks *behaviorChecks) checkStateRulesConfig(td *ir.TypeDef, ref ir.Behav
 		} else if all := ""; json.Unmarshal(rule.Frozen, &all) == nil && all == "all" {
 			if unfrozen := fields.unreadFields(); len(unfrozen) > 0 {
 				them := pronoun(len(unfrozen))
-				r.warnf(td.Owner, "type %s: behavior StateRules config: states.%s.frozen is \"all\", which leaves %s unfrozen, since the core reads no value of %s: name the fields %s freezes, or keep %s out of the updates a caller may make while the row is %s (D104)", td.Name, state, strings.Join(unfrozen, ", "), them, state, them, state)
+				r.warnOn(td.Name, td.Owner, "type %s: behavior StateRules config: states.%s.frozen is \"all\", which leaves %s unfrozen, since the core reads no value of %s: name the fields %s freezes, or keep %s out of the updates a caller may make while the row is %s (D104)", td.Name, state, strings.Join(unfrozen, ", "), them, state, them, state)
 			}
 		}
 		if len(rule.By) == 0 {
@@ -196,7 +196,7 @@ func (checks *behaviorChecks) checkStateRulesConfig(td *ir.TypeDef, ref ir.Behav
 		for _, entry := range config.States[state].By {
 			if seat, takeless := takelessSeat(td, entry); takeless && !warned[entry] {
 				warned[entry] = true
-				r.warnf(td.Owner, "type %s: behavior StateRules config: states.%s.by names %q, and Seats' %s names no take permission: any caller may take it and so change what %s freezes; name a take permission for %s (D104)", td.Name, state, entry, seat, state, seat)
+				r.warnOn(td.Name, td.Owner, "type %s: behavior StateRules config: states.%s.by names %q, and Seats' %s names no take permission: any caller may take it and so change what %s freezes; name a take permission for %s (D104)", td.Name, state, entry, seat, state, seat)
 			}
 		}
 	}

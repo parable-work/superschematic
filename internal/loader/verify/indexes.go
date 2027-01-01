@@ -41,7 +41,7 @@ func checkIndexTables(schema *ir.Schema, r *Result) {
 			}
 		}
 		for _, idx := range td.Indexes {
-			r.errorf(td.Owner, "%s: %s is on %s", td.Name, indexLabel(idx), on)
+			r.typeError(td, "%s: %s is on %s", td.Name, indexLabel(idx), on)
 		}
 	}
 }
@@ -100,7 +100,7 @@ func checkIndexKeys(schema *ir.Schema, in Input, r *Result) {
 		t.columns, t.lists = indexColumns(schema, td)
 		for _, idx := range td.Indexes {
 			if len(idx.Keys) == 0 {
-				r.errorf(td.Owner, "%s: @index requires at least one key", td.Name)
+				r.typeError(td, "%s: @index requires at least one key", td.Name)
 				continue
 			}
 			t.check(idx)
@@ -122,7 +122,7 @@ type tableIndexes struct {
 }
 
 func (t *tableIndexes) fail(idx ir.IndexDef, format string, args ...any) {
-	t.r.errorf(t.td.Owner, "%s: %s "+format, append([]any{t.td.Name, indexLabel(idx)}, args...)...)
+	t.r.typeError(t.td, "%s: %s "+format, append([]any{t.td.Name, indexLabel(idx)}, args...)...)
 }
 
 // column returns the column that field, which idx names as role, resolves to,
@@ -348,7 +348,7 @@ func (t *tableIndexes) checkInclude(idx ir.IndexDef, method string, keys map[str
 	case bytes > sqlutil.IndexEntryLimit:
 		t.fail(idx, "may hold an entry of %d bytes, and PostgreSQL refuses a row whose entry has more than %d; give a text a smaller maxLength, which counts four bytes a character, or keep one value less", bytes, sqlutil.IndexEntryLimit)
 	case !known:
-		t.r.warnf(t.td.Owner, "%s: %s keeps values beside its keys, and one of its texts has no maxLength or a key is an expression: PostgreSQL refuses a row whose entry in it has more than %d bytes, all of them together", t.td.Name, indexLabel(idx), sqlutil.IndexEntryLimit)
+		t.r.warnOn(t.td.Name, t.td.Owner, "%s: %s keeps values beside its keys, and one of its texts has no maxLength or a key is an expression: PostgreSQL refuses a row whose entry in it has more than %d bytes, all of them together", t.td.Name, indexLabel(idx), sqlutil.IndexEntryLimit)
 	}
 }
 

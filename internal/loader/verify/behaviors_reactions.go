@@ -116,7 +116,7 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	workflows := workflowUses(td)
 	listed := "none"
@@ -400,7 +400,7 @@ func (checks *behaviorChecks) reactionsNotOwn(reg *registry.Registry, td *ir.Typ
 	switch {
 	case class == fieldOwned:
 		return fmt.Sprintf(", which is behavior %s's field: %s", owner, does)
-	case fd != nil && fd == keyField(td):
+	case fd != nil && fd == td.KeyOrID():
 		return fmt.Sprintf(", which is %s's key: a rule sets and reads the table's own fields", td.Name)
 	case class == fieldAudit:
 		return ", an audit field, which the repositories stamp: a rule sets and reads the table's own fields"
@@ -515,7 +515,7 @@ func reactionsKeyFits(schema *ir.Schema, heard *ir.TypeDef, to *reactionsOwn) st
 		}
 		return fmt.Sprintf("%s is a relation to %s: { key } fits a relation to %s", to.name, to.relation, heard.Name)
 	}
-	key := keyField(heard)
+	key := heard.KeyOrID()
 	if key == nil {
 		return fmt.Sprintf("%s has no key", heard.Name)
 	}
@@ -610,7 +610,7 @@ func reactionsEachOf(schema *ir.Schema, td *ir.TypeDef, each *reactionsEach) str
 	if rows == nil || rows.Role != ir.RoleDBTable || rows.JsonField {
 		return fmt.Sprintf("then.each names %s, which is not a table of %s", each.Schema, schema.Name)
 	}
-	link := fieldNamedIn(rows, each.Link)
+	link := rows.Field(each.Link)
 	switch {
 	case link != nil && !link.Owned() && sqlutil.IsTableRelation(schema, link) && link.TypeRef.IsArray:
 		return fmt.Sprintf("then.each names link %s of %s, which holds a list of targets, and a rule reads the rows that point at the instance", each.Link, each.Schema)
@@ -1138,7 +1138,7 @@ func reactionsLinking(schema *ir.Schema, td *ir.TypeDef, form string, terminal *
 	if linking == nil || linking.Role != ir.RoleDBTable || linking.JsonField {
 		return fmt.Sprintf("when.%s names %s, which is not a table of %s", form, terminal.Schema, schema.Name)
 	}
-	link := fieldNamedIn(linking, terminal.Link)
+	link := linking.Field(terminal.Link)
 	switch {
 	case link != nil && !link.Owned() && sqlutil.IsTableRelation(schema, link) && link.TypeRef.IsArray:
 		return fmt.Sprintf("when.%s names link %s of %s, which holds a list of targets, and the rule reads the one instance it points at", form, terminal.Link, terminal.Schema)
@@ -1158,7 +1158,7 @@ func reactionsLinking(schema *ir.Schema, td *ir.TypeDef, form string, terminal *
 // reactionsLinkTarget is the table td's to-one relation link points at, or
 // why a then's link names none.
 func reactionsLinkTarget(schema *ir.Schema, td *ir.TypeDef, link string) (*ir.TypeDef, string) {
-	field := fieldNamedIn(td, link)
+	field := td.Field(link)
 	if field == nil || field.Owned() || field.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, field) {
 		var relations []string
 		for _, fd := range td.Fields {
@@ -1203,14 +1203,4 @@ func reactionsThenLink(schema *ir.Schema, td *ir.TypeDef, link, transition strin
 		return ""
 	}
 	return fmt.Sprintf("then.transition %q is not a state of %s's Workflow (%s)", transition, target.Name, strings.Join(flow.States, ", "))
-}
-
-// fieldNamedIn is td's field named name, or nil.
-func fieldNamedIn(td *ir.TypeDef, name string) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Name == name {
-			return fd
-		}
-	}
-	return nil
 }

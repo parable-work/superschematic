@@ -235,7 +235,7 @@ func expandType(td *ir.TypeDef, reg *registry.Registry) ([]string, error) {
 			}
 			value := use.FieldAnchored() && declared.Name == behavior.Value
 			name := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), declared.Name, value)
-			if existing := fieldNamed(td, name); existing != nil {
+			if existing := td.Field(name); existing != nil {
 				if existing.Behavior != nil && existing.Behavior.Use == use.UseID() && existing.Behavior.Field == declared.Name {
 					continue
 				}
@@ -300,7 +300,7 @@ func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
 		for _, declared := range registry.OwnedFieldIndexes(use.Name) {
 			value := use.FieldAnchored() && declared == behavior.Value
 			name := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), declared, value)
-			if fieldNamed(td, name) == nil {
+			if td.Field(name) == nil {
 				continue
 			}
 			if slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool {
@@ -323,7 +323,7 @@ func indexTreeParent(td *ir.TypeDef, use ir.BehaviorRef) {
 	var config struct {
 		Parent string `json:"parent"`
 	}
-	if len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || fieldNamed(td, config.Parent) == nil {
+	if len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || td.Field(config.Parent) == nil {
 		return
 	}
 	for _, index := range td.Indexes {
@@ -371,7 +371,7 @@ func readIndexes(models *behaviorlayout.Models, td *ir.TypeDef) []ir.IndexDef {
 		}
 		for _, keys := range registry.LookupKeys(use.Name, use.Config) {
 			unindexed := slices.ContainsFunc(keys, func(key string) bool { return !indexable(models, td, key) })
-			if fd := fieldNamed(td, keys[0]); unindexed || len(keys) == 1 && fd != nil && (fd.Key || fd.Unique) {
+			if fd := td.Field(keys[0]); unindexed || len(keys) == 1 && fd != nil && (fd.Key || fd.Unique) {
 				continue
 			}
 			add(keys)
@@ -393,7 +393,7 @@ func orderKeys(models *behaviorlayout.Models, td *ir.TypeDef, field string) []st
 			continue
 		}
 		position := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), "position", true)
-		if !indexable(models, td, config.Within) || fieldNamed(td, position) == nil {
+		if !indexable(models, td, config.Within) || td.Field(position) == nil {
 			return nil
 		}
 		return []string{config.Within, position}
@@ -405,7 +405,7 @@ func orderKeys(models *behaviorlayout.Models, td *ir.TypeDef, field string) []st
 // a to-one relation, or the own field that holds a relation's key. A field
 // that is none is a problem the verifier reports.
 func indexable(models *behaviorlayout.Models, td *ir.TypeDef, name string) bool {
-	return fieldNamed(td, name) != nil || slices.ContainsFunc(models.SpecFields(td), func(column behaviorlayout.Column) bool {
+	return td.Field(name) != nil || slices.ContainsFunc(models.SpecFields(td), func(column behaviorlayout.Column) bool {
 		return column.Field == name
 	})
 }
@@ -808,19 +808,10 @@ func deadlineQueue(td *ir.TypeDef, key *ir.FieldDef, arming []string) *ir.TypeDe
 // keyField is td's one key field: its @key field, else its field named id,
 // else nil when it has several @key fields or neither.
 func keyField(td *ir.TypeDef) *ir.FieldDef {
-	var keys []*ir.FieldDef
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			keys = append(keys, fd)
-		}
+	if td.FirstKey() == nil {
+		return td.Field("id")
 	}
-	switch len(keys) {
-	case 1:
-		return keys[0]
-	case 0:
-		return fieldNamed(td, "id")
-	}
-	return nil
+	return td.OneKey()
 }
 
 // rowFieldOf is the field a sub-table of td names its row by: td's name
@@ -849,13 +840,4 @@ func lowerFirst(name string) string {
 	r := []rune(name)
 	r[0] = unicode.ToLower(r[0])
 	return string(r)
-}
-
-func fieldNamed(td *ir.TypeDef, name string) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Name == name {
-			return fd
-		}
-	}
-	return nil
 }

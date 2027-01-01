@@ -24,21 +24,21 @@ func checkIndexOptions(schema *ir.Schema, r *Result) {
 		for _, idx := range td.Indexes {
 			label := indexLabel(idx)
 			if idx.NullsNotDistinct && !idx.Unique {
-				r.errorf(td.Owner, "%s: %s nullsNotDistinct requires unique: true", td.Name, label)
+				r.typeError(td, "%s: %s nullsNotDistinct requires unique: true", td.Name, label)
 			}
 			if idx.Method != "" && !slices.Contains(ir.IndexMethods, idx.Method) {
-				r.errorf(td.Owner, "%s: %s method %q is not one of %s", td.Name, label, idx.Method, strings.Join(ir.IndexMethods, ", "))
+				r.typeError(td, "%s: %s method %q is not one of %s", td.Name, label, idx.Method, strings.Join(ir.IndexMethods, ", "))
 			}
 			if idx.Ops != "" && !sqlutil.ValidOpclass(idx.Ops) {
-				r.errorf(td.Owner, "%s: %s ops %q must name an operator class, a lowercase identifier such as gin_trgm_ops", td.Name, label, idx.Ops)
+				r.typeError(td, "%s: %s ops %q must name an operator class, a lowercase identifier such as gin_trgm_ops", td.Name, label, idx.Ops)
 			}
 			if idx.Where != "" {
 				statements, err := sqlutil.SplitStatements(idx.Where)
 				switch {
 				case err != nil:
-					r.errorf(td.Owner, "%s: %s where: %v", td.Name, label, err)
+					r.typeError(td, "%s: %s where: %v", td.Name, label, err)
 				case len(statements) != 1:
-					r.errorf(td.Owner, "%s: %s where must be one SQL expression, with no semicolon", td.Name, label)
+					r.typeError(td, "%s: %s where must be one SQL expression, with no semicolon", td.Name, label)
 				}
 			}
 			checkVectorIndex(schema, scalarTypes, td, idx, label, r)
@@ -78,59 +78,59 @@ var HalfvecOpclasses = []string{"halfvec_cosine_ops", "halfvec_l2_ops", "halfvec
 // metric its queries order by, of the column's type.
 func checkVectorIndex(schema *ir.Schema, scalarTypes map[string]string, td *ir.TypeDef, idx ir.IndexDef, label string, r *Result) {
 	if (idx.M != nil || idx.EFConstruction != nil) && idx.Method != ir.IndexMethodHNSW {
-		r.errorf(td.Owner, "%s: %s sets m or efConstruction, which are the hnsw method's; set method: \"hnsw\" or leave them out", td.Name, label)
+		r.typeError(td, "%s: %s sets m or efConstruction, which are the hnsw method's; set method: \"hnsw\" or leave them out", td.Name, label)
 	}
 	if idx.Lists != nil && idx.Method != ir.IndexMethodIVFFlat {
-		r.errorf(td.Owner, "%s: %s sets lists, which is the ivfflat method's; set method: \"ivfflat\" or leave it out", td.Name, label)
+		r.typeError(td, "%s: %s sets lists, which is the ivfflat method's; set method: \"ivfflat\" or leave it out", td.Name, label)
 	}
 	m := vectorIndexDefaultM
 	if idx.M != nil {
 		m = *idx.M
 		if m < vectorIndexMinM || m > vectorIndexMaxM {
-			r.errorf(td.Owner, "%s: %s m is %d; pgvector takes %d to %d", td.Name, label, m, vectorIndexMinM, vectorIndexMaxM)
+			r.typeError(td, "%s: %s m is %d; pgvector takes %d to %d", td.Name, label, m, vectorIndexMinM, vectorIndexMaxM)
 		}
 	}
 	if ef := idx.EFConstruction; ef != nil && (*ef < vectorIndexMinEFConstruction || *ef > vectorIndexMaxEFConstruction || *ef < 2*m) {
-		r.errorf(td.Owner, "%s: %s efConstruction is %d; pgvector takes %d to %d, and at least twice m (%d)", td.Name, label, *ef, vectorIndexMinEFConstruction, vectorIndexMaxEFConstruction, m)
+		r.typeError(td, "%s: %s efConstruction is %d; pgvector takes %d to %d, and at least twice m (%d)", td.Name, label, *ef, vectorIndexMinEFConstruction, vectorIndexMaxEFConstruction, m)
 	}
 	if lists := idx.Lists; lists != nil && (*lists < vectorIndexMinLists || *lists > vectorIndexMaxLists) {
-		r.errorf(td.Owner, "%s: %s lists is %d; pgvector takes %d to %d", td.Name, label, *lists, vectorIndexMinLists, vectorIndexMaxLists)
+		r.typeError(td, "%s: %s lists is %d; pgvector takes %d to %d", td.Name, label, *lists, vectorIndexMinLists, vectorIndexMaxLists)
 	}
 	if idx.Method != ir.IndexMethodHNSW && idx.Method != ir.IndexMethodIVFFlat {
 		return
 	}
 	switch {
 	case len(idx.Keys) != 1:
-		r.errorf(td.Owner, "%s: %s uses the %s method, which indexes one vector column; list one key", td.Name, label, idx.Method)
+		r.typeError(td, "%s: %s uses the %s method, which indexes one vector column; list one key", td.Name, label, idx.Method)
 	case idx.Keys[0].Expression != "":
-		r.errorf(td.Owner, "%s: %s uses the %s method over an expression; a vector index covers its vector column itself", td.Name, label, idx.Method)
+		r.typeError(td, "%s: %s uses the %s method over an expression; a vector index covers its vector column itself", td.Name, label, idx.Method)
 	case idx.Unique:
-		r.errorf(td.Owner, "%s: %s uses the %s method, which cannot be unique", td.Name, label, idx.Method)
+		r.typeError(td, "%s: %s uses the %s method, which cannot be unique", td.Name, label, idx.Method)
 	}
 	// The operator classes of the key's column type: a halfvec column's
 	// when the key is one, else a vector column's.
 	opclasses, maxDimensions := VectorOpclasses, vectorIndexMaxDimensions
 	for _, key := range idx.Reads() {
-		if fd := indexKeyField(td, key); fd != nil && sqlutil.VectorOpclassPrefix(sqlutil.ColumnType(schema, fd, scalarTypes)) == "halfvec" {
+		if fd := td.Field(key); fd != nil && sqlutil.VectorOpclassPrefix(sqlutil.ColumnType(schema, fd, scalarTypes)) == "halfvec" {
 			opclasses, maxDimensions = HalfvecOpclasses, halfvecIndexMaxDimensions
 		}
 	}
 	if !slices.Contains(opclasses, idx.Ops) {
-		r.errorf(td.Owner, "%s: %s uses the %s method, whose ops names the metric its nearest-neighbour queries order by: %s", td.Name, label, idx.Method, strings.Join(opclasses, ", "))
+		r.typeError(td, "%s: %s uses the %s method, whose ops names the metric its nearest-neighbour queries order by: %s", td.Name, label, idx.Method, strings.Join(opclasses, ", "))
 	}
 	for _, key := range idx.Reads() {
-		fd := indexKeyField(td, key)
+		fd := td.Field(key)
 		if fd == nil {
 			continue // checkIndexKeys refuses the key.
 		}
 		column := sqlutil.ColumnType(schema, fd, scalarTypes)
 		switch {
 		case !isVectorColumn(column):
-			r.errorf(td.Owner, "%s: %s uses the %s method, which indexes a vector column, and %s.%s is %s; a vector column is an Embedding.Vector with dimensions, Validate<Embedding.Vector, { dimensions: 1024 }>", td.Name, label, idx.Method, td.Name, fd.Name, column)
+			r.fieldError(td, fd.Name, "%s: %s uses the %s method, which indexes a vector column, and %s.%s is %s; a vector column is an Embedding.Vector with dimensions, Validate<Embedding.Vector, { dimensions: 1024 }>", td.Name, label, idx.Method, td.Name, fd.Name, column)
 		case sqlutil.VectorDimensions(column) > maxDimensions && !sqlutil.IsHalfvecType(column) && sqlutil.VectorDimensions(column) <= halfvecIndexMaxDimensions:
-			r.errorf(td.Owner, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions, and half-precision ones of at most %d: store it as halfvec(%d) with @halfvec", td.Name, label, idx.Method, td.Name, fd.Name, column, vectorIndexMaxDimensions, halfvecIndexMaxDimensions, sqlutil.VectorDimensions(column))
+			r.fieldError(td, fd.Name, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions, and half-precision ones of at most %d: store it as halfvec(%d) with @halfvec", td.Name, label, idx.Method, td.Name, fd.Name, column, vectorIndexMaxDimensions, halfvecIndexMaxDimensions, sqlutil.VectorDimensions(column))
 		case sqlutil.VectorDimensions(column) > maxDimensions:
-			r.errorf(td.Owner, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions", td.Name, label, idx.Method, td.Name, fd.Name, column, maxDimensions)
+			r.fieldError(td, fd.Name, "%s: %s uses the %s method on %s.%s, a %s; pgvector indexes vectors of at most %d dimensions", td.Name, label, idx.Method, td.Name, fd.Name, column, maxDimensions)
 		}
 	}
 }
@@ -164,7 +164,7 @@ func checkVectorColumns(schema *ir.Schema, r *Result) {
 			case column == "JSONB":
 			case isVectorColumn(column), sqlutil.IsVectorArrayType(column):
 			default:
-				r.errorf(td.Owner, "%s.%s is an %s with no dimensions, so its column has no type: declare them, Validate<%s, { dimensions: 1024 }>, a vector(1024) column", td.Name, fd.Name, ir.VectorScalarName, ir.VectorScalarName)
+				r.fieldError(td, fd.Name, "%s.%s is an %s with no dimensions, so its column has no type: declare them, Validate<%s, { dimensions: 1024 }>, a vector(1024) column", td.Name, fd.Name, ir.VectorScalarName, ir.VectorScalarName)
 			}
 		}
 	}
@@ -179,7 +179,7 @@ func checkVectorColumns(schema *ir.Schema, r *Result) {
 		}
 		for _, fd := range td.Fields {
 			if fd.Halfvec {
-				r.errorf(td.Owner, "%s.%s is @halfvec, which stores a table's or a queue's vector column, and %s gets no column; leave @halfvec out", td.Name, fd.Name, td.Name)
+				r.fieldError(td, fd.Name, "%s.%s is @halfvec, which stores a table's or a queue's vector column, and %s gets no column; leave @halfvec out", td.Name, fd.Name, td.Name)
 			}
 		}
 	}
@@ -192,15 +192,15 @@ func checkVectorColumns(schema *ir.Schema, r *Result) {
 func checkHalfvecField(schema *ir.Schema, scalarTypes map[string]string, td *ir.TypeDef, fd *ir.FieldDef, r *Result) {
 	switch column := sqlutil.ColumnType(schema, fd, scalarTypes); {
 	case fd.TypeRef.Name != ir.VectorScalarName:
-		r.errorf(td.Owner, "%s.%s is @halfvec, which stores an %s, and it is %s; leave @halfvec out", td.Name, fd.Name, ir.VectorScalarName, fd.TypeRef.Name)
+		r.fieldError(td, fd.Name, "%s.%s is @halfvec, which stores an %s, and it is %s; leave @halfvec out", td.Name, fd.Name, ir.VectorScalarName, fd.TypeRef.Name)
 	case fd.EncryptedAtRest:
 		// An Encrypted<T> vector is refused as one (D85).
 	case column == "JSONB":
-		r.errorf(td.Owner, "%s.%s is @halfvec, and JSON holds it, which has no halfvec; leave @halfvec out, or store the vector in a column of its own", td.Name, fd.Name)
+		r.fieldError(td, fd.Name, "%s.%s is @halfvec, and JSON holds it, which has no halfvec; leave @halfvec out, or store the vector in a column of its own", td.Name, fd.Name)
 	case (td.VersionGraph != nil || td.GraphMember != nil) && fd.ConflictUnit != ir.ConflictUnitExcluded:
 		// A version graph hashes and merges a value as it was written,
 		// and halfvec(n) keeps a rounded one.
-		r.errorf(td.Owner, "%s.%s is @halfvec, which rounds each number it stores, and %s is in a version graph, whose content is the value as written; leave @halfvec out, or exclude the field with @conflictUnit(\"excluded\")", td.Name, fd.Name, td.Name)
+		r.fieldError(td, fd.Name, "%s.%s is @halfvec, which rounds each number it stores, and %s is in a version graph, whose content is the value as written; leave @halfvec out, or exclude the field with @conflictUnit(\"excluded\")", td.Name, fd.Name, td.Name)
 	}
 }
 
@@ -208,16 +208,6 @@ func checkHalfvecField(schema *ir.Schema, scalarTypes map[string]string, td *ir.
 // halfvec(n), which the vector index methods read.
 func isVectorColumn(columnType string) bool {
 	return sqlutil.IsVectorType(columnType)
-}
-
-// indexKeyField returns the field of td an @index key resolves to, or nil.
-func indexKeyField(td *ir.TypeDef, key string) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd.Name == key {
-			return fd
-		}
-	}
-	return nil
 }
 
 // checkRawSQL refuses @rawSql on a type that gets no table, which is where
@@ -247,7 +237,7 @@ func checkRawSQL(schema *ir.Schema, r *Result) {
 		default:
 			continue
 		}
-		r.errorf(td.Owner, "%s: @rawSql is on %s, which gets no table; write it on a table of the service", td.Name, on)
+		r.typeError(td, "%s: @rawSql is on %s, which gets no table; write it on a table of the service", td.Name, on)
 	}
 	for _, err := range sqlutil.CheckRawSQL(schema) {
 		r.errorf("", "%s", err)
@@ -273,9 +263,9 @@ func checkRelationSetDefault(schema *ir.Schema, in Input, r *Result) {
 			colType := relationColumnSQLType(schema, f, scalarTypes)
 			if _, ok := policy.ColumnDefault(f, colType, false, ""); !ok {
 				if policy.NoColumnDefaults {
-					r.errorf(td.Owner, `%s.%s %s onDelete "SET DEFAULT" on a required %s needs a column DEFAULT, but sql.column_defaults is off`, td.Name, f.Name, linkNoun(f), linkNoun(f))
+					r.fieldError(td, f.Name, `%s.%s %s onDelete "SET DEFAULT" on a required %s needs a column DEFAULT, but sql.column_defaults is off`, td.Name, f.Name, linkNoun(f), linkNoun(f))
 				} else {
-					r.errorf(td.Owner, `%s.%s %s onDelete "SET DEFAULT" default %q cannot be written as a SQL DEFAULT for foreign key type %s`, td.Name, f.Name, linkNoun(f), *f.Default, colType)
+					r.fieldError(td, f.Name, `%s.%s %s onDelete "SET DEFAULT" default %q cannot be written as a SQL DEFAULT for foreign key type %s`, td.Name, f.Name, linkNoun(f), *f.Default, colType)
 				}
 			}
 		}
@@ -284,17 +274,7 @@ func checkRelationSetDefault(schema *ir.Schema, in Input, r *Result) {
 
 func relationColumnSQLType(schema *ir.Schema, f *ir.FieldDef, scalarTypes map[string]string) string {
 	if target := schema.Types[f.TypeRef.Name]; target != nil && !target.JsonField && target.Role == ir.RoleDBTable {
-		for _, kf := range target.Fields {
-			if kf.Key {
-				return sqlutil.ColumnType(schema, kf, scalarTypes)
-			}
-		}
-		for _, kf := range target.Fields {
-			if kf.Name == "id" {
-				return sqlutil.ColumnType(schema, kf, scalarTypes)
-			}
-		}
-		return "UUID"
+		return sqlutil.KeyColumnType(schema, target, scalarTypes)
 	}
 	return sqlutil.ColumnType(schema, f, scalarTypes)
 }

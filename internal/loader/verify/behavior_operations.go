@@ -9,7 +9,6 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -51,7 +50,7 @@ func SetClauseMessage(set *ir.OperationSet, decorator string) string {
 // operation meets; when it fails, the pass runs over the sets as written
 // and reports its findings among the rest.
 func CheckBehaviorOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkBehaviorOperations(schema, in, r)
 	return r
 }
@@ -79,22 +78,14 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 			// These sets check their own class clauses.
 			continue
 		}
-		if set.Auth {
-			r.errorf("", "%s", SetClauseMessage(set, "@auth"))
-		}
-		if len(set.Permissions) > 0 {
-			r.errorf("", "%s", SetClauseMessage(set, "@requirePermission"))
-		}
-		if set.Public {
-			r.errorf("", "%s", SetClauseMessage(set, "@publicRoute"))
-		}
+		checkSetClauses(set, nil, r)
 	}
 	if len(sets) == 0 {
 		return
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, set := range sets {
-			r.errorf("", "%s: @behaviorOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
+			r.errorOn(set.Name, "", "%s: @behaviorOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
 		}
 		return
 	}
@@ -141,7 +132,7 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if other := served[typeName]; other != nil {
-			r.errorf("", "%s: @behaviorOperations names %s, which %s names too: an API serves a table's behavior operations from one set", set.Name, typeName, other.Name)
+			r.errorOn(set.Name, "", "%s: @behaviorOperations names %s, which %s names too: an API serves a table's behavior operations from one set", set.Name, typeName, other.Name)
 			continue
 		}
 		served[typeName] = set
@@ -150,7 +141,7 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 		}
 		plan, err := planner.PlanSet(set)
 		if err != nil {
-			r.errorf("", "%s: @behaviorOperations(%s): %v", set.Name, typeName, err)
+			r.errorOn(set.Name, "", "%s: @behaviorOperations(%s): %v", set.Name, typeName, err)
 			continue
 		}
 		planned = append(planned, operationPlan{set: set, decorator: "@behaviorOperations(" + typeName + ")", Plan: plan.Expansion()})
@@ -159,65 +150,6 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 		warnOverrideCovered(set, td, r)
 	}
 	checkOrderedOperations(schema, planned, ir.OriginBehavior, (*ir.OperationSet).IsBehaviorOperations, r)
-}
-
-// operationRoute is the method and path the generated servers route op of
-// the namespace at, as apigen builds them: an explicit @rest path below
-// /api, or /api/<namespace>/<operation> and a segment for each argument a
-// path takes. It reports false for an operation that names no method.
-func operationRoute(schema *ir.Schema, namespace string, op *ir.FieldDef) (string, string, bool) {
-	method := strings.ToUpper(op.HTTPMethod)
-	if method == "" {
-		return "", "", false
-	}
-	if op.RestPath != "" {
-		return method, "/api/" + strings.Trim(op.RestPath, "/"), true
-	}
-	parts := []string{"api"}
-	if namespace != "" && namespace != "root" {
-		parts = append(parts, namespace)
-	}
-	parts = append(parts, codegen.ToKebabCase(op.Name))
-	for _, arg := range op.Arguments {
-		if arg != nil && !arg.IsQuery && pathLike(schema, arg.TypeRef) {
-			parts = append(parts, "{"+arg.Name+"}")
-		}
-	}
-	return method, "/" + strings.Join(parts, "/"), true
-}
-
-// pathLike reports whether an argument of type ref travels in the path of
-// an operation with no @rest path, as apigen's isPathParamType says: a
-// scalar that is a path, a UUID, an id or an integer, or a string.
-func pathLike(schema *ir.Schema, ref ir.TypeRef) bool {
-	if ref.IsArray || ref.IsMap {
-		return false
-	}
-	if def := schema.Scalars[ref.Name]; def != nil {
-		traits := codegen.BuildScalarTraits(def, codegen.BuildScalarTokens(ref.Name), def.TypeMappings["go"])
-		return traits.IsPathLike || traits.IsUUIDLike || traits.IsIDLike || traits.IsIntegerLike
-	}
-	return codegen.LanguagePrimitiveTraits(ref.Name).IsPathLike
-}
-
-// routesMatch reports whether two routes' paths reach one request: as many
-// segments, each pair the same text or one a {parameter}.
-func routesMatch(a, b string) bool {
-	as, bs := strings.Split(strings.Trim(a, "/"), "/"), strings.Split(strings.Trim(b, "/"), "/")
-	if len(as) != len(bs) {
-		return false
-	}
-	for i := range as {
-		if as[i] != bs[i] && !isPathParameter(as[i]) && !isPathParameter(bs[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// isPathParameter reports whether a path segment is a {parameter}.
-func isPathParameter(segment string) bool {
-	return len(segment) > 2 && strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}")
 }
 
 // warnQueuesUnrun warns when set serves td, whose behaviors keep
@@ -264,7 +196,7 @@ func warnQueuesUnrun(schema *ir.Schema, set *ir.OperationSet, td *ir.TypeDef, db
 	if len(kept) == 0 || behaviorWorkerOf(schema, td.Name) {
 		return
 	}
-	r.warnf("", "%s: %s's behaviors keep %s for a worker to run, and %s declares no @behaviorWorker(%s): nothing runs them until a worker does; declare one on this API or another over %s (%s)", set.Name, td.Name, joinAnd(kept), schema.Name, td.Name, db.Name, decisions)
+	r.warnOn(set.Name, "", "%s: %s's behaviors keep %s for a worker to run, and %s declares no @behaviorWorker(%s): nothing runs them until a worker does; declare one on this API or another over %s (%s)", set.Name, td.Name, joinAnd(kept), schema.Name, td.Name, db.Name, decisions)
 }
 
 // warnListensUnrun warns when set serves td, whose uses hear another
@@ -299,7 +231,7 @@ func warnListensUnrun(schema *ir.Schema, set *ir.OperationSet, td *ir.TypeDef, d
 		if behaviorWorkerOf(schema, other) {
 			continue
 		}
-		r.warnf("", "%s: %s's %s hear %s's writes through %s, which %s's change queue carries, and %s declares no @behaviorWorker(%s): %s's rules over %s do not run until a worker of %s does; declare one on this API or another over %s (D103)",
+		r.warnOn(set.Name, "", "%s: %s's %s hear %s's writes through %s, which %s's change queue carries, and %s declares no @behaviorWorker(%s): %s's rules over %s do not run until a worker of %s does; declare one on this API or another over %s (D103)",
 			set.Name, td.Name, strings.Join(behaviors[other], ", "), other, strings.Join(links[other], ", "), other, schema.Name, other, td.Name, other, other, db.Name)
 	}
 }
@@ -339,13 +271,13 @@ func behaviorOperationsTable(set *ir.OperationSet, db *ir.Schema, reg *registry.
 	td := db.Types[typeName]
 	switch {
 	case td == nil:
-		r.errorf("", "%s: @behaviorOperations names %s, which %s does not declare", set.Name, typeName, db.Name)
+		r.errorOn(set.Name, "", "%s: @behaviorOperations names %s, which %s does not declare", set.Name, typeName, db.Name)
 		return nil, false
 	case td.Role != ir.RoleDBTable || td.JsonField:
-		r.errorf("", "%s: @behaviorOperations names %s, which is not a table of %s: a set serves a table one of whose fields is a behavior (D103)", set.Name, typeName, db.Name)
+		r.errorOn(set.Name, "", "%s: @behaviorOperations names %s, which is not a table of %s: a set serves a table one of whose fields is a behavior (D103)", set.Name, typeName, db.Name)
 		return nil, false
 	case len(td.TableBehaviors()) == 0:
-		r.errorf("", "%s: @behaviorOperations names %s, a table of %s that composes no behavior; a set serves a table that does, such as status: Workflow<{ ... }> or implements Timers<%s, { ... }> (D103)", set.Name, typeName, db.Name, typeName)
+		r.errorOn(set.Name, "", "%s: @behaviorOperations names %s, a table of %s that composes no behavior; a set serves a table that does, such as status: Workflow<{ ... }> or implements Timers<%s, { ... }> (D103)", set.Name, typeName, db.Name, typeName)
 		return nil, false
 	}
 	var keys []string
@@ -356,10 +288,10 @@ func behaviorOperationsTable(set *ir.OperationSet, db *ir.Schema, reg *registry.
 	}
 	switch {
 	case len(keys) == 0:
-		r.errorf("", "%s: @behaviorOperations names %s, which has no @key field: its operations' routes address a row by its key", set.Name, typeName)
+		r.errorOn(set.Name, "", "%s: @behaviorOperations names %s, which has no @key field: its operations' routes address a row by its key", set.Name, typeName)
 		return nil, false
 	case len(keys) > 1:
-		r.errorf("", "%s: @behaviorOperations names %s, whose key is %d fields (%s): its operations' routes address a row by one", set.Name, typeName, len(keys), strings.Join(keys, ", "))
+		r.errorOn(set.Name, "", "%s: @behaviorOperations names %s, whose key is %d fields (%s): its operations' routes address a row by one", set.Name, typeName, len(keys), strings.Join(keys, ", "))
 		return nil, false
 	}
 	ok := true
@@ -381,18 +313,18 @@ func behaviorOperationsTable(set *ir.OperationSet, db *ir.Schema, reg *registry.
 		if len(preconditioned) > 0 {
 			for _, op := range declaration.Operations {
 				if takesParameter(op.ParamsSchema, behaviorops.PreconditionsMember) {
-					r.errorf("", "%s: %s's %s is %s, whose operation %s takes a parameter %s, the member every behavior operation's input on %s presents the caller's preconditions in, since its uses %s take one (D16, D104): rename the parameter, or serve the table's operations from code of the project's own", set.Name, typeName, ref.UseID(), behaviortypes.An(ref.Name), op.Name, behaviorops.PreconditionsMember, typeName, strings.Join(preconditioned, ", "))
+					r.errorOn(set.Name+"."+op.Name, "", "%s: %s's %s is %s, whose operation %s takes a parameter %s, the member every behavior operation's input on %s presents the caller's preconditions in, since its uses %s take one (D16, D104): rename the parameter, or serve the table's operations from code of the project's own", set.Name, typeName, ref.UseID(), behaviortypes.An(ref.Name), op.Name, behaviorops.PreconditionsMember, typeName, strings.Join(preconditioned, ", "))
 					ok = false
 				}
 			}
 		}
 		for _, op := range declaration.Operations {
 			if !behaviorops.Serves(op) {
-				r.warnf("", "%s: %s's %s is %s, whose operation %s runs on a namespace as a whole: @behaviorOperations serves the operations a behavior runs on a row or on its table, and leaves %s out (D103, D104)", set.Name, typeName, ref.UseID(), behaviortypes.An(ref.Name), op.Name, op.Name)
+				r.warnOn(set.Name+"."+op.Name, "", "%s: %s's %s is %s, whose operation %s runs on a namespace as a whole: @behaviorOperations serves the operations a behavior runs on a row or on its table, and leaves %s out (D103, D104)", set.Name, typeName, ref.UseID(), behaviortypes.An(ref.Name), op.Name, op.Name)
 				continue
 			}
 			if why := registry.TableLeavesOut(ref.Name, op.Name); why != "" {
-				r.warnf("", "%s: %s's %s is %s, whose operation %s a table leaves out: %s, and @behaviorOperations leaves it out (D104)", set.Name, typeName, ref.UseID(), behaviortypes.An(ref.Name), op.Name, why)
+				r.warnOn(set.Name+"."+op.Name, "", "%s: %s's %s is %s, whose operation %s a table leaves out: %s, and @behaviorOperations leaves it out (D104)", set.Name, typeName, ref.UseID(), behaviortypes.An(ref.Name), op.Name, why)
 			}
 		}
 	}
@@ -412,24 +344,6 @@ func takesParameter(paramsSchema json.RawMessage, name string) bool {
 	return ok
 }
 
-// setNamespace is the namespace the generators put a set's operations in,
-// as apigen names it (codegen.OperationNamespace): its name without a Queries,
-// Mutations, Operations or Actions suffix, in kebab case; root for Query
-// and Mutation.
-func setNamespace(set string) string {
-	if set == "Query" || set == "Mutation" {
-		return "root"
-	}
-	name := set
-	for _, suffix := range []string{"Queries", "Mutations", "Operations", "Actions"} {
-		name = strings.TrimSuffix(name, suffix)
-	}
-	if name == "" {
-		name = set
-	}
-	return codegen.ToKebabCase(name)
-}
-
 // checkBehaviorOperationsMCPStructure validates the structural and policy
 // invariants of set.BehaviorOperations.MCP (for both TS and JSON/YAML forms).
 func checkBehaviorOperationsMCPStructure(set *ir.OperationSet, reg *registry.Registry, r *Result) {
@@ -438,24 +352,24 @@ func checkBehaviorOperationsMCPStructure(set *ir.OperationSet, reg *registry.Reg
 	checkRule := func(path string, hidden bool, reason, inv, writeInv string, allowWrite bool) {
 		if hidden {
 			if strings.TrimSpace(reason) == "" {
-				r.errorf("", "%s: @behaviorOperations %s: hidden: true requires a non-empty reason", set.Name, path)
+				r.errorOn(set.Name, "", "%s: @behaviorOperations %s: hidden: true requires a non-empty reason", set.Name, path)
 			}
 			if inv != "" || writeInv != "" {
-				r.errorf("", "%s: @behaviorOperations %s: hidden: true cannot be combined with invocationPolicy or writeInvocationPolicy", set.Name, path)
+				r.errorOn(set.Name, "", "%s: @behaviorOperations %s: hidden: true cannot be combined with invocationPolicy or writeInvocationPolicy", set.Name, path)
 			}
 		} else if reason != "" {
-			r.errorf("", "%s: @behaviorOperations %s: reason applies only when hidden is true", set.Name, path)
+			r.errorOn(set.Name, "", "%s: @behaviorOperations %s: reason applies only when hidden is true", set.Name, path)
 		}
 		if inv != "" {
 			if err := policy.CheckValue(inv); err != nil {
-				r.errorf("", "%s: @behaviorOperations %s.invocationPolicy: %v", set.Name, path, err)
+				r.errorOn(set.Name, "", "%s: @behaviorOperations %s.invocationPolicy: %v", set.Name, path, err)
 			}
 		}
 		if writeInv != "" {
 			if !allowWrite {
-				r.errorf("", "%s: @behaviorOperations %s does not take writeInvocationPolicy; use invocationPolicy on an individual operation", set.Name, path)
+				r.errorOn(set.Name, "", "%s: @behaviorOperations %s does not take writeInvocationPolicy; use invocationPolicy on an individual operation", set.Name, path)
 			} else if err := policy.CheckValue(writeInv); err != nil {
-				r.errorf("", "%s: @behaviorOperations %s.writeInvocationPolicy: %v", set.Name, path, err)
+				r.errorOn(set.Name, "", "%s: @behaviorOperations %s.writeInvocationPolicy: %v", set.Name, path, err)
 			}
 		}
 	}
@@ -519,7 +433,7 @@ func checkBehaviorOperationsMCPTargets(set *ir.OperationSet, td *ir.TypeDef, reg
 	ok := true
 	for _, use := range slices.Sorted(maps.Keys(mcp.Behaviors)) {
 		if !uses[use] {
-			r.errorf("", "%s: @behaviorOperations(%s) mcp.behaviors names %q, which is not a behavior of %s (have: %s)", set.Name, td.Name, use, td.Name, strings.Join(useList, ", "))
+			r.errorOn(set.Name, "", "%s: @behaviorOperations(%s) mcp.behaviors names %q, which is not a behavior of %s (have: %s)", set.Name, td.Name, use, td.Name, strings.Join(useList, ", "))
 			ok = false
 		}
 	}
@@ -527,12 +441,12 @@ func checkBehaviorOperationsMCPTargets(set *ir.OperationSet, td *ir.TypeDef, reg
 	for _, key := range slices.Sorted(maps.Keys(mcp.Operations)) {
 		target, exists := canonical[key]
 		if !exists {
-			r.errorf("", "%s: @behaviorOperations(%s) mcp.operations names %q, which is not a served operation of %s (have: %s)", set.Name, td.Name, key, td.Name, strings.Join(canonicalList, ", "))
+			r.errorOn(set.Name, "", "%s: @behaviorOperations(%s) mcp.operations names %q, which is not a served operation of %s (have: %s)", set.Name, td.Name, key, td.Name, strings.Join(canonicalList, ", "))
 			ok = false
 			continue
 		}
 		if prev, dup := seenOp[target]; dup {
-			r.errorf("", "%s: @behaviorOperations(%s) mcp.operations names %q and %q, which both refer to %s", set.Name, td.Name, prev, key, target)
+			r.errorOn(set.Name, "", "%s: @behaviorOperations(%s) mcp.operations names %q and %q, which both refer to %s", set.Name, td.Name, prev, key, target)
 			ok = false
 			continue
 		}

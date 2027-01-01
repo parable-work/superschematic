@@ -22,7 +22,7 @@ func checkMemoryStore(schema *ir.Schema, in Input, r *Result) {
 	if schema.Kind != ir.SchemaKindMemoryStore {
 		for _, decl := range schema.MemoryStoreDeclarations {
 			if decl != nil {
-				r.errorf(decl.File, "declaration %s (class %s): only a %s schema declares channels and keys, and %s is a %s service", decl.Name, decl.Symbol, ir.SchemaKindMemoryStore, schema.Name, schema.Kind)
+				r.errorOn(decl.Name, decl.File, "declaration %s (class %s): only a %s schema declares channels and keys, and %s is a %s service", decl.Name, decl.Symbol, ir.SchemaKindMemoryStore, schema.Name, schema.Kind)
 			}
 		}
 		return
@@ -36,18 +36,18 @@ func checkMemoryStore(schema *ir.Schema, in Input, r *Result) {
 			part := &decl.Parts[i]
 			format, err := memoryStorePartFormat(schema, in, part.Type)
 			if err != nil {
-				r.errorf(decl.File, "%s part %s: %v", where, part.Name, err)
+				r.errorOn(decl.Name, decl.File, "%s part %s: %v", where, part.Name, err)
 				continue
 			}
 			if part.Format != "" && part.Format != format {
-				r.errorf(decl.File, "%s part %s has format %s, but its type %s is written as %s", where, part.Name, part.Format, part.Type.Name, format)
+				r.errorOn(decl.Name, decl.File, "%s part %s has format %s, but its type %s is written as %s", where, part.Name, part.Format, part.Type.Name, format)
 				continue
 			}
 			part.Format = format
 		}
 		if decl.Payload != nil {
 			if err := checkMemoryStorePayload(schema, in, decl.Payload.Name); err != nil {
-				r.errorf(decl.File, "%s payload: %v", where, err)
+				r.errorOn(decl.Name, decl.File, "%s payload: %v", where, err)
 			}
 		}
 	}

@@ -27,7 +27,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if schema.Kind != ir.SchemaKindDB || td.Role != ir.RoleDBTable || td.JsonField || td.Queue != nil || td.Projection != nil || td.Source != nil {
-			r.errorf(td.Owner, "%s: @seedRows seeds the rows of a table of a DB service, and %s is not one", td.Name, td.Name)
+			r.typeError(td, "%s: @seedRows seeds the rows of a table of a DB service, and %s is not one", td.Name, td.Name)
 			continue
 		}
 		checkSeedRowsTenant(schema, td, r)
@@ -53,7 +53,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 				why = "it holds a secret, which a migration's SQL would carry in plain text"
 			}
 			if why != "" {
-				r.errorf(td.Owner, "%s: @seedRows names %s.%s: %s", td.Name, td.Name, field, why)
+				r.typeError(td, "%s: @seedRows names %s.%s: %s", td.Name, td.Name, field, why)
 				badField[field] = true
 				return false
 			}
@@ -65,7 +65,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			listed := map[string]bool{}
 			for _, field := range td.SeedRows.Key {
 				if listed[field] {
-					r.errorf(td.Owner, "%s: @seedRows's key lists %s twice", td.Name, field)
+					r.typeError(td, "%s: @seedRows's key lists %s twice", td.Name, field)
 					keyOK = false
 				}
 				listed[field] = true
@@ -74,7 +74,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 				}
 			}
 		} else if key == nil {
-			r.errorf(td.Owner, "%s: @seedRows finds no fields that identify a seeded row: no row gives the table's key, and no unique field or unique index of %s is given by every row; name them with @seedRows([...], { key: [\"field\"] })", td.Name, td.Name)
+			r.typeError(td, "%s: @seedRows finds no fields that identify a seeded row: no row gives the table's key, and no unique field or unique index of %s is given by every row; name them with @seedRows([...], { key: [\"field\"] })", td.Name, td.Name)
 			keyOK = false
 		}
 
@@ -92,10 +92,10 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 					continue
 				}
 				if fd.Key {
-					r.errorf(td.Owner, "%s: @seedRows row %d gives no %s, the table's key, which nothing generates; give it", td.Name, i, fd.Name)
+					r.fieldError(td, fd.Name, "%s: @seedRows row %d gives no %s, the table's key, which nothing generates; give it", td.Name, i, fd.Name)
 					continue
 				}
-				r.errorf(td.Owner, "%s: @seedRows row %d gives no %s, which is required and has no default its column carries; give it, make it optional or give it a Default<T, V>", td.Name, i, fd.Name)
+				r.fieldError(td, fd.Name, "%s: @seedRows row %d gives no %s, which is required and has no default its column carries; give it, make it optional or give it a Default<T, V>", td.Name, i, fd.Name)
 			}
 			if !keyOK {
 				continue
@@ -105,7 +105,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			for j, field := range key {
 				value, given := row[field]
 				if !given {
-					r.errorf(td.Owner, "%s: @seedRows row %d gives no %s, which its key names", td.Name, i, field)
+					r.typeError(td, "%s: @seedRows row %d gives no %s, which its key names", td.Name, i, field)
 					complete = false
 				}
 				values[j] = value
@@ -115,7 +115,7 @@ func checkSeedRows(schema *ir.Schema, in Input, r *Result) {
 			}
 			data, _ := json.Marshal(values)
 			if first, ok := seen[string(data)]; ok {
-				r.errorf(td.Owner, "%s: @seedRows rows %d and %d have one key (%s = %s); a key names one row", td.Name, first, i, strings.Join(key, ", "), data)
+				r.typeError(td, "%s: @seedRows rows %d and %d have one key (%s = %s); a key names one row", td.Name, first, i, strings.Join(key, ", "), data)
 				continue
 			}
 			seen[string(data)] = i
@@ -139,5 +139,5 @@ func checkSeedRowsTenant(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		why = fmt.Sprintf("tenancy.defaultScoped makes %s tenant-scoped, as it does every table not marked @tenantGlobal()", td.Name)
 		way = fmt.Sprintf("mark %s @tenantGlobal() to seed it", td.Name)
 	}
-	r.errorf(td.Owner, "%s: @seedRows seeds rows of the deployment, which the migration writes with no tenant, and %s: its tenant_id column takes no row without one; %s", td.Name, why, way)
+	r.typeError(td, "%s: @seedRows seeds rows of the deployment, which the migration writes with no tenant, and %s: its tenant_id column takes no row without one; %s", td.Name, why, way)
 }

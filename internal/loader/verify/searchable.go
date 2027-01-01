@@ -33,12 +33,12 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 	}
 	bases := codegen.BaseTypeNames(schema)
 	if index := schema.Types[ir.SearchIndexTypeName]; index == nil || !index.SearchIndex {
-		r.errorf(tables[0].Owner, "@searchable on %s: the type %s is the search index the database's @searchable tables share; rename the schema's own %s", tables[0].Name, ir.SearchIndexTypeName, ir.SearchIndexTypeName)
+		r.typeError(tables[0], "@searchable on %s: the type %s is the search index the database's @searchable tables share; rename the schema's own %s", tables[0].Name, ir.SearchIndexTypeName, ir.SearchIndexTypeName)
 		return
 	}
 	for _, td := range tables {
 		fail := func(format string, args ...any) {
-			r.errorf(td.Owner, "@searchable on %s: %s", td.Name, fmt.Sprintf(format, args...))
+			r.typeError(td, "@searchable on %s: %s", td.Name, fmt.Sprintf(format, args...))
 		}
 		switch {
 		case schema.Kind != ir.SchemaKindDB:
@@ -50,7 +50,7 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 		case !plainTable(td):
 			fail("%s is no plain table of the database, whose rows the generated repositories read with statements of their own", td.Name)
 			continue
-		case oneKey(td) == nil:
+		case td.OneKey() == nil:
 			fail("%s's key is not one field, and an index row names its record by one key", td.Name)
 			continue
 		}
@@ -61,7 +61,7 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 			if i == 0 {
 				role = "title"
 			}
-			fd := fieldNamed(td, name)
+			fd := td.Field(name)
 			switch {
 			case fd == nil:
 				fail("%s names %s, which is no field of %s", role, name, td.Name)
@@ -78,7 +78,7 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 			}
 		}
 		if s.Scope != "" {
-			fd := fieldNamed(td, s.Scope)
+			fd := td.Field(s.Scope)
 			switch {
 			case fd == nil:
 				fail("scope names %s, which is no field of %s", s.Scope, td.Name)

@@ -1,8 +1,6 @@
 package verify
 
 import (
-	"strings"
-
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -28,82 +26,32 @@ import (
 // The checks of the operations an expansion adds (checkAddedRoutes)
 // refuse the overlaps with those.
 //
-// Also mirrors apigen's validateHandlerNameCollisions: no two operations in
-// an API may generate the same handler factory name
-// (ToPascalCase(namespace) + ToPascalCase(operation) + "Handler").
+// An API's handler factories also need unique names, across all methods.
 func checkOperationRoutes(schema *ir.Schema, r *Result) {
-	type route struct {
-		owner, path string
-	}
-	first := map[string]route{}
-	handlers := map[string]string{}
+	var index codegen.OperationIndex
 	for _, set := range schema.OperationSets {
 		if set == nil || set.IsMCPEvents() {
 			continue
 		}
-		namespace := setNamespace(set.Name)
+		routes := codegen.RoutesFor(set.Name)
 		for _, op := range set.Operations {
 			if op == nil {
 				continue
 			}
 			owner := set.Name + "." + op.Name
-			handler := codegen.OperationLimitStem(set.Name, op.Name) + "Handler"
-			if existing, taken := handlers[handler]; taken {
-				r.errorf("", "handler name collision: %q is generated for both %s and %s; rename one of the operations or its operation set", handler, existing, owner)
-			} else {
-				handlers[handler] = owner
+			if err := index.ClaimHandler(owner, codegen.HandlerName(routes.Namespace, op.Name)); err != nil {
+				r.errorOn(owner, "", "%s; rename one of the operations or its operation set", err)
 			}
-			method, path, ok := setOperationRoute(schema, set, namespace, op)
-			if !ok {
-				continue
-			}
-			key := method + " " + routeShape(path)
-			held, taken := first[key]
+			route := routes.Resolve(schema, op)
+			held, path, taken := index.ClaimRoute(owner, route.Method, route.Path)
 			if !taken {
-				first[key] = route{owner: owner, path: path}
 				continue
 			}
 			at := ""
-			if path != held.path {
-				at = ", at " + path
+			if route.Path != path {
+				at = ", at " + route.Path
 			}
-			r.errorf("", "%s is routed at %s %s, and so is %s%s: a route serves one operation, and a request would reach only one of the two; give one another method or path", held.owner, method, held.path, owner, at)
+			r.errorOn(owner, "", "%s is routed at %s %s, and so is %s%s: a route serves one operation, and a request would reach only one of the two; give one another method or path", held, route.Method, path, owner, at)
 		}
 	}
-}
-
-// setOperationRoute applies the same method default to authored routes
-// when checking them against each other and against generated routes.
-func setOperationRoute(schema *ir.Schema, set *ir.OperationSet, namespace string, op *ir.FieldDef) (string, string, bool) {
-	if set.IsMCPEvents() {
-		return "", "", false
-	}
-	if op.HTTPMethod == "" {
-		routed := *op
-		routed.HTTPMethod = defaultSetMethod(set.Name)
-		op = &routed
-	}
-	return operationRoute(schema, namespace, op)
-}
-
-// defaultSetMethod is the HTTP method of an operation of the set that
-// names none, as apigen's defaultMethodForSet gives it: POST in a set of
-// mutations or actions, GET in any other.
-func defaultSetMethod(set string) string {
-	if strings.HasSuffix(set, "Mutations") || strings.HasSuffix(set, "Actions") {
-		return "POST"
-	}
-	return "GET"
-}
-
-// routeShape is a route's path with each {parameter} written without its
-// name: two paths of one shape reach the same requests.
-func routeShape(path string) string {
-	segments := strings.Split(strings.Trim(path, "/"), "/")
-	for i, segment := range segments {
-		if isPathParameter(segment) {
-			segments[i] = "{}"
-		}
-	}
-	return strings.Join(segments, "/")
 }

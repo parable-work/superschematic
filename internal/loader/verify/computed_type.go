@@ -67,16 +67,16 @@ func checkComputedType(schema, owner *ir.Schema, view, table *ir.TypeDef, f *ir.
 	if !typer.fits(shape.Schema, f.TypeRef, map[string]bool{}) {
 		expected := typer.label(shape.Schema)
 		if expected == computedJSON {
-			r.errorf(view.Owner, "%s is @computed(%q) and declares %s, and %s as a value of more than one shape: declare it Generic.JSON, which holds any value (#1008)",
+			r.errorOn(view.Name, view.Owner, "%s is @computed(%q) and declares %s, and %s as a value of more than one shape: declare it Generic.JSON, which holds any value (#1008)",
 				where, f.Computed, typeRefString(f.TypeRef), computes)
 			return
 		}
-		r.errorf(view.Owner, "%s is @computed(%q) and declares %s, and %s as %s: declare it %s, or Generic.JSON, which holds any value (#1008)",
+		r.errorOn(view.Name, view.Owner, "%s is @computed(%q) and declares %s, and %s as %s: declare it %s, or Generic.JSON, which holds any value (#1008)",
 			where, f.Computed, typeRefString(f.TypeRef), computes, expected, expected)
 		return
 	}
 	if f.Required && (!shape.Present || typer.nullable(shape.Schema)) {
-		r.errorf(view.Owner, "%s is @computed(%q) and is required, and %s on some reads alone: a read that leaves it out answers null, so declare the field optional (Nullable<%s>), or Generic.JSON (#1008)",
+		r.errorOn(view.Name, view.Owner, "%s is @computed(%q) and is required, and %s on some reads alone: a read that leaves it out answers null, so declare the field optional (Nullable<%s>), or Generic.JSON (#1008)",
 			where, f.Computed, computes, typeRefString(f.TypeRef))
 	}
 }

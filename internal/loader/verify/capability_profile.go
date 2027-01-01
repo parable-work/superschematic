@@ -43,7 +43,7 @@ type CapabilityUse struct {
 // behaviors, so a schema that uses what the profile prohibits fails on that
 // and nothing is built from the prohibited construct.
 func CheckCapabilityProfile(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	// A nil registry is the core's, which has no profile.
 	if in.Registry != nil {
 		checkCapabilityProfile(schema, in, in.Registry, r)

@@ -30,7 +30,7 @@ func checkCalendarSources(schema *ir.Schema, r *Result) {
 		for i, source := range td.CalendarSources {
 			name := ir.CalendarSourceName(td, i)
 			fail := func(format string, args ...any) {
-				r.errorf(td.Owner, "type %s: @calendarSource %s: %s", td.Name, name, fmt.Sprintf(format, args...))
+				r.typeError(td, "type %s: @calendarSource %s: %s", td.Name, name, fmt.Sprintf(format, args...))
 			}
 			if td.Role != ir.RoleDBTable {
 				fail("only a DB table is a calendar source")

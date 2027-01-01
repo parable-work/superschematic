@@ -1694,7 +1694,7 @@ func structuredSpec(schema *ir.Schema, td *ir.TypeDef, t *Table) {
 		return
 	}
 	for i := range t.Spec.Fields {
-		fd := fieldNamed(td, t.Spec.Fields[i].Name)
+		fd := td.Field(t.Spec.Fields[i].Name)
 		t.Spec.Fields[i].Structured = fd != nil && structured(schema, fd)
 	}
 }
@@ -1752,7 +1752,7 @@ func DerivedOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 			derived = false
 		}
 	}
-	field := fieldNamed(td, name)
+	field := td.Field(name)
 	if !derived || field == nil {
 		return nil
 	}
@@ -1772,7 +1772,7 @@ func FormulaOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 	computed := slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool {
 		return ref.Name == "Formulas" && !ref.FieldAnchored() && writesField(ref, name)
 	})
-	field := fieldNamed(td, name)
+	field := td.Field(name)
 	if !computed || field == nil {
 		return nil
 	}
@@ -1803,15 +1803,6 @@ func writesField(ref ir.BehaviorRef, name string) bool {
 	}
 	_, writes := config.Fields[name]
 	return writes
-}
-
-func fieldNamed(td *ir.TypeDef, name string) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Name == name {
-			return fd
-		}
-	}
-	return nil
 }
 
 // outputKind is the JSON Schema type of a value of the type typeName, by

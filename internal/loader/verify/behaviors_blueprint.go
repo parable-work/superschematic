@@ -58,7 +58,7 @@ func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.Behavi
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	if len(config.From) > 0 {
 		fail("from reads its steps from the revision a pinned link records, and a table's relation pins none: a table's Blueprint takes inline steps (D149)")
@@ -84,7 +84,7 @@ func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.Behavi
 			return
 		}
 	}
-	link := fieldNamedIn(child, config.ParentLink)
+	link := child.Field(config.ParentLink)
 	if link == nil || link.Owned() || !sqlutil.IsTableRelation(schema, link) || link.TypeRef.IsArray || link.TypeRef.Name != td.Name {
 		fail("%s has no to-one relation %s to %s, through which its children point at their parent", at, config.ParentLink, td.Name)
 		return
@@ -144,8 +144,8 @@ func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 	}
 	for _, name := range config.CopyLinks {
-		own := fieldNamedIn(td, name)
-		copied := fieldNamedIn(child, name)
+		own := td.Field(name)
+		copied := child.Field(name)
 		if copied == nil || copied.Owned() || !sqlutil.IsTableRelation(schema, copied) || copied.TypeRef.IsArray {
 			fail("copyLinks: %s has no to-one relation %s", at, name)
 			return
@@ -210,7 +210,7 @@ func blueprintKey(child *ir.TypeDef) string {
 
 // blueprintList reports whether the own field name of td holds a list.
 func blueprintList(td *ir.TypeDef, name string) bool {
-	fd := fieldNamedIn(td, name)
+	fd := td.Field(name)
 	return fd != nil && fd.TypeRef.IsArray
 }
 

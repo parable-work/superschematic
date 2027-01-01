@@ -21,9 +21,9 @@ const nameRule = "a name is ASCII letters, digits and underscores, not starting 
 // the derivers and the apps. A scalar's name is the catalog's, qualified
 // with its namespace, and is not checked here.
 func checkNames(schema *ir.Schema, r *Result) {
-	check := func(owner, what, name string) {
+	check := func(owner, path, what, name string) {
 		if !fieldName.MatchString(name) {
-			r.errorf(owner, "%s %q: %s", what, name, nameRule)
+			r.errorOn(path, owner, "%s %q: %s", what, name, nameRule)
 		}
 	}
 	types := func(defs map[string]*ir.TypeDef, what string) {
@@ -32,13 +32,13 @@ func checkNames(schema *ir.Schema, r *Result) {
 			if td == nil {
 				continue
 			}
-			check(td.Owner, what, td.Name)
+			check(td.Owner, td.Name, what, td.Name)
 			if key != td.Name {
-				check(td.Owner, what, key)
+				check(td.Owner, td.Name, what, key)
 			}
 			for _, fd := range td.Fields {
 				if fd != nil {
-					check(td.Owner, what+" "+td.Name+": field", fd.Name)
+					check(td.Owner, td.Name+"."+fd.Name, what+" "+td.Name+": field", fd.Name)
 				}
 			}
 		}
@@ -50,51 +50,51 @@ func checkNames(schema *ir.Schema, r *Result) {
 		if e == nil {
 			continue
 		}
-		check(e.Owner, "enum", e.Name)
+		check(e.Owner, e.Name, "enum", e.Name)
 		for _, v := range e.Values {
-			check(e.Owner, "enum "+e.Name+": member", v.Name)
+			check(e.Owner, e.Name+"."+v.Name, "enum "+e.Name+": member", v.Name)
 		}
 	}
 	for _, key := range sortedTypeNames(schema.Unions) {
 		if u := schema.Unions[key]; u != nil {
-			check("", "union", u.Name)
+			check("", u.Name, "union", u.Name)
 		}
 	}
 	for _, set := range schema.OperationSets {
 		if set == nil {
 			continue
 		}
-		check("", "operation set", set.Name)
+		check("", set.Name, "operation set", set.Name)
 		for _, op := range set.Operations {
 			if op == nil {
 				continue
 			}
-			check("", "operation set "+set.Name+": operation", op.Name)
+			check("", set.Name+"."+op.Name, "operation set "+set.Name+": operation", op.Name)
 			for _, arg := range op.Arguments {
 				if arg != nil {
-					check("", "operation "+set.Name+"."+op.Name+": argument", arg.Name)
+					check("", set.Name+"."+op.Name+"."+arg.Name, "operation "+set.Name+"."+op.Name+": argument", arg.Name)
 				}
 			}
 		}
 	}
 	for _, job := range schema.Jobs {
 		if job != nil {
-			check("", "job", job.Name)
+			check("", job.Name, "job", job.Name)
 		}
 	}
 	for _, worker := range schema.Workers {
 		if worker != nil {
-			check("", "worker", worker.Name)
+			check("", worker.Name, "worker", worker.Name)
 		}
 	}
 	for _, deriver := range schema.Derivers {
 		if deriver != nil {
-			check("", "deriver", deriver.Name)
+			check("", deriver.Name, "deriver", deriver.Name)
 		}
 	}
 	for _, app := range schema.Apps {
 		if app != nil {
-			check("", "app", app.Name)
+			check("", app.Name, "app", app.Name)
 		}
 	}
 }

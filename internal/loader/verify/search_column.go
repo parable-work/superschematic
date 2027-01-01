@@ -45,7 +45,7 @@ func checkSearchColumns(schema *ir.Schema, r *Result) {
 			continue
 		}
 		for _, fd := range clashes {
-			r.errorf(td.Owner, "%s.%s: its column is %s, the column @searchField generates", td.Name, fd.Name, searchTextColumn)
+			r.fieldError(td, fd.Name, "%s.%s: its column is %s, the column @searchField generates", td.Name, fd.Name, searchTextColumn)
 		}
 	}
 }

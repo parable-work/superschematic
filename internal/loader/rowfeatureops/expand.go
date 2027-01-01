@@ -277,20 +277,6 @@ func BucketOf(set *ir.OperationSet, api *ir.Schema) string {
 	return ""
 }
 
-// keyField is td's one @key field, or nil.
-func keyField(td *ir.TypeDef) *ir.FieldDef {
-	var key *ir.FieldDef
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			if key != nil {
-				return nil
-			}
-			key = fd
-		}
-	}
-	return key
-}
-
 // PlanSet works out what the expansion adds for set, a
 // @rowFeatureOperations set of api whose table db, the API's database,
 // declares. It assumes the set passed verify.CheckRowFeatureOperations: the
@@ -302,7 +288,7 @@ func PlanSet(set *ir.OperationSet, api, db *ir.Schema, reg *registry.Registry) (
 	if td == nil {
 		return nil, fmt.Errorf("rowfeatureops: %s: %s declares no type %s", set.Name, db.Name, cfg.Type)
 	}
-	key := keyField(td)
+	key := td.OneKey()
 	if key == nil {
 		return nil, fmt.Errorf("rowfeatureops: %s: %s has no one @key field", set.Name, td.Name)
 	}

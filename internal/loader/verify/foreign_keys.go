@@ -55,7 +55,7 @@ type link struct {
 }
 
 func (l *link) fail(format string, args ...any) {
-	l.r.errorf(l.td.Owner, "%s.%s "+format, append([]any{l.td.Name, l.fd.Name}, args...)...)
+	l.r.fieldError(l.td, l.fd.Name, "%s.%s "+format, append([]any{l.td.Name, l.fd.Name}, args...)...)
 }
 
 // linkNoun is what a field that a foreign key holds is called.
@@ -135,7 +135,7 @@ func (l *link) checkPlainID() bool {
 // checkValue checks the field that value names, which the link then holds.
 func (l *link) checkValue() bool {
 	value := l.fd.Relation.Value
-	named := fieldNamed(l.target, value)
+	named := l.target.Field(value)
 	switch named {
 	case nil:
 		l.fail("names %s.%s, and %s has no field of that name", l.target.Name, value, l.target.Name)
@@ -276,9 +276,9 @@ func (l *link) checkWithin() {
 // partner is the field name of td that a pair names, with what is wrong with
 // it reported to refuse.
 func (l *link) partner(refuse func(string, ...any), td *ir.TypeDef, name string) (*ir.FieldDef, bool) {
-	fd := fieldNamed(td, name)
+	fd := td.Field(name)
 	if fd == nil {
-		if relation := fieldNamed(td, strings.TrimSuffix(name, "Id")); relation != nil && relation.IsRelation() {
+		if relation := td.Field(strings.TrimSuffix(name, "Id")); relation != nil && relation.IsRelation() {
 			refuse("says within, which names %s.%s; a relation goes by its own name, %s", td.Name, name, relation.Name)
 		} else {
 			refuse("says within, which names %s.%s, and %s has no field of that name", td.Name, name, td.Name)
@@ -305,7 +305,7 @@ func (l *link) failNotUnique() {
 	}
 	keys = append(keys, strconv.Quote(value))
 	options, counted := "{ unique: true }", ""
-	if fieldNamed(l.target, sqlutil.AuditDeletedAt) != nil {
+	if l.target.Field(sqlutil.AuditDeletedAt) != nil {
 		options, counted = "{ unique: true, includeDeleted: true }", ", deleted ones counted"
 	}
 	l.fail("names %s.%s, and %s does not say that one row alone holds a value of it%s: mark it @unique, or declare @index<%s>([%s], %s) there",

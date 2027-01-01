@@ -203,7 +203,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 		for _, name := range sortedTypeNames(schema) {
 			td := schema.Types[name]
 			t := byType[name]
-			if t == nil || members[name] == "" || !referenceTarget(td) {
+			if t == nil || members[name] == "" || !td.IsReferenceTarget() {
 				continue
 			}
 			target := ormReferenceTarget{Member: members[name], Table: t.Quoted, Key: t.KeyColumn().Quoted, UUID: uuidKey(name)}
@@ -301,23 +301,6 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 		attsJSON = string(data)
 	}
 	return refsJSON, attsJSON, nil
-}
-
-// referenceTarget reports whether a reference may point at td's rows: a
-// plain table of the database with one key, as sqlgen's clear trigger
-// reads it.
-func referenceTarget(td *ir.TypeDef) bool {
-	if td == nil || td.Role != ir.RoleDBTable || td.Queue != nil || td.Projection != nil || td.JsonField || td.GraphMember != nil ||
-		td.BehaviorTable != nil || td.BehaviorQueue != nil || td.RowTable != nil || td.SearchIndex {
-		return false
-	}
-	keys := 0
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			keys++
-		}
-	}
-	return keys == 1
 }
 
 func sortedTypeNames(schema *ir.Schema) []string {

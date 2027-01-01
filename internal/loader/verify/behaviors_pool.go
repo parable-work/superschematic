@@ -37,7 +37,7 @@ func (checks *behaviorChecks) checkPoolConfig(td *ir.TypeDef, ref ir.BehaviorRef
 		return
 	}
 	if why := poolProblem(checks.tableFieldsOf(td, uses), config.Order); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

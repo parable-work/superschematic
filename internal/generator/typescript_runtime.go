@@ -251,11 +251,8 @@ func mcpTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTa
 	out := tsrestgen.MCPTable{Type: td.Name, Table: sqlutil.TableName(td)}
 	for _, member := range members {
 		column := sqlutil.ColumnNameOf(member)
-		for _, f := range td.Fields {
-			if f != nil && f.Name == member {
-				column = sqlutil.ColumnNameIn(db, f)
-				break
-			}
+		if f := td.Field(member); f != nil {
+			column = sqlutil.ColumnNameIn(db, f)
 		}
 		out.Columns = append(out.Columns, tsrestgen.MCPColumn{Member: member, Column: column})
 	}

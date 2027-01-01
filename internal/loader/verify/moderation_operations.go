@@ -24,7 +24,7 @@ func ModerationOperationsMessage(set *ir.OperationSet, problem OperationsProblem
 // CheckModerationOperations runs the checks of @moderationOperations sets before
 // moderationops.Expand fills them.
 func CheckModerationOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkModerationOperations(schema, in, r)
 	return r
 }
@@ -41,7 +41,7 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, set := range sets {
-			r.errorf("", "%s: @moderationOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
+			r.errorOn(set.Name, "", "%s: @moderationOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
 		}
 		return
 	}
@@ -55,11 +55,11 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 			return op.ModerationOperation != nil
 		}, r)
 		if set.Public {
-			r.errorf("", "%s: @publicRoute on a @moderationOperations class would open moderation routes to anonymous callers (#931)", set.Name)
+			r.errorOn(set.Name, "", "%s: @publicRoute on a @moderationOperations class would open moderation routes to anonymous callers (#931)", set.Name)
 		}
 		table := set.ModerationOperations.Table
 		if prev, dup := seenTables[table]; dup {
-			r.errorf("", "%s: @moderationOperations(%s) is already declared on %s (#931)", set.Name, table, prev)
+			r.errorOn(set.Name, "", "%s: @moderationOperations(%s) is already declared on %s (#931)", set.Name, table, prev)
 		} else {
 			seenTables[table] = set.Name
 		}
@@ -67,7 +67,7 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if !hasDB {
-			r.errorf("", "%s: @moderationOperations(%s) requires a DB dependency declaring %s and @moderation tables (#931)", set.Name, table, table)
+			r.errorOn(set.Name, "", "%s: @moderationOperations(%s) requires a DB dependency declaring %s and @moderation tables (#931)", set.Name, table, table)
 			continue
 		}
 		if !importedFromDatabase(schema, db, set.Name, "@moderationOperations", table, moderationImport, r) || in.Database == nil {
@@ -78,7 +78,7 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 		}
 		plan, err := moderationops.PlanSet(set, in.Database, in.registry(), i == 0)
 		if err != nil {
-			r.errorf("", "%s: @moderationOperations(%s): %v", set.Name, table, strings.TrimPrefix(err.Error(), "moderationops: "+set.Name+": "))
+			r.errorOn(set.Name, "", "%s: @moderationOperations(%s): %v", set.Name, table, strings.TrimPrefix(err.Error(), "moderationops: "+set.Name+": "))
 			continue
 		}
 		planned = append(planned, operationPlan{
@@ -93,10 +93,10 @@ func moderationTablesPresent(set *ir.OperationSet, db *ir.Schema, r *Result) boo
 	td := db.Types[table]
 	ok := true
 	if td == nil {
-		r.errorf("", "%s: @moderationOperations(%s): %s declares no table %s (#931)", set.Name, table, db.Name, table)
+		r.errorOn(set.Name, "", "%s: @moderationOperations(%s): %s declares no table %s (#931)", set.Name, table, db.Name, table)
 		ok = false
 	} else if _, hasMod := td.ModerationConfig(); !hasMod {
-		r.errorf("", "%s: @moderationOperations(%s): %s does not implement Moderation (#931)", set.Name, table, table)
+		r.errorOn(set.Name, "", "%s: @moderationOperations(%s): %s does not implement Moderation (#931)", set.Name, table, table)
 		ok = false
 	}
 	var missing []string
@@ -106,7 +106,7 @@ func moderationTablesPresent(set *ir.OperationSet, db *ir.Schema, r *Result) boo
 		}
 	}
 	if len(missing) > 0 {
-		r.errorf("", "%s: @moderationOperations(%s) needs %s in %s (#931)", set.Name, table, strings.Join(missing, ", "), db.Name)
+		r.errorOn(set.Name, "", "%s: @moderationOperations(%s) needs %s in %s (#931)", set.Name, table, strings.Join(missing, ", "), db.Name)
 		ok = false
 	}
 	return ok

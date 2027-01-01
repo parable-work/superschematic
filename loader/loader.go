@@ -375,6 +375,9 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 
 	var errs []error
 	if err := o.profile.Measure("loader.data-merge", func() error {
+		if vin.Locations == nil {
+			vin.Locations = make(map[string]verify.SourceLocation)
+		}
 		for _, rel := range dataFiles {
 			abs := filepath.Join(servicePath, filepath.FromSlash(rel))
 			var doc *schemafile.Document
@@ -382,14 +385,16 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 			if strings.HasSuffix(rel, ".schema.json") {
 				doc, err = jsonreader.ReadFileWith(abs, rel, reg)
 			} else {
-				doc, err = yamlreader.ReadFileWith(abs, rel, reg)
+				doc, err = yamlreader.ReadFileWithLocations(abs, rel, reg, func(path string, line, col int) {
+					vin.Locations[path] = verify.SourceLocation{File: rel, Line: line, Col: col}
+				})
 			}
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			// The data formats carry no per-statement locations; import sites
-			// anchor at the declaring file.
+			recordDocumentLocations(vin.Locations, doc, rel)
+			// Import sites in the data formats anchor at the declaring file.
 			for _, imp := range doc.Imports {
 				vin.ImportSites = append(vin.ImportSites, verify.ImportSite{Package: imp.Package, File: rel})
 			}

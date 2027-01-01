@@ -57,14 +57,14 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if kind, _ := in.registry().Kind(string(schema.Kind)); kind.SourceProjectionRole == "" {
-			r.errorf(td.Owner, "%s: @source projections are only allowed in API or General schemas (this service is kind %s)", td.Name, schema.Kind)
+			r.typeError(td, "%s: @source projections are only allowed in API or General schemas (this service is kind %s)", td.Name, schema.Kind)
 			continue
 		}
 
 		src, ok := resolveSourceType(schema, in, td.Source.Target)
 		if !ok {
 			if !importedTypeNames(schema)[td.Source.Target] {
-				r.errorf(td.Owner, "%s: cannot resolve @source target %q", td.Name, td.Source.Target)
+				r.typeError(td, "%s: cannot resolve @source target %q", td.Name, td.Source.Target)
 			}
 			continue
 		}
@@ -114,7 +114,7 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 				continue
 			}
 			if !onSource {
-				r.errorf(td.Owner, "%s.%s is not in source type %s and is not marked @virtual",
+				r.fieldError(td, f.Name, "%s.%s is not in source type %s and is not marked @virtual",
 					td.Name, f.Name, td.Source.Target)
 				continue
 			}
@@ -127,7 +127,7 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 				}, r)
 			}
 			if !typeRefsCompatible(schema, in, f.TypeRef, sf.TypeRef) {
-				r.errorf(td.Owner, "%s.%s type %q is not assignable to source type %s.%s %q",
+				r.fieldError(td, f.Name, "%s.%s type %q is not assignable to source type %s.%s %q",
 					td.Name, f.Name, typeRefString(f.TypeRef), td.Source.Target, sf.Name, typeRefString(sf.TypeRef))
 			}
 		}
@@ -139,7 +139,7 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 			}
 			omitted = append(omitted, sf.Name)
 			if sf.SourceMustProject {
-				r.warnf(td.Owner, "%s omits %s.%s, which is marked @sourceMustProject",
+				r.warnOn(td.Name, td.Owner, "%s omits %s.%s, which is marked @sourceMustProject",
 					td.Name, td.Source.Target, sf.Name)
 			}
 		}
@@ -166,10 +166,10 @@ func checkRowVersion(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.F
 	_, table := behaviorsOf(schema, in, view.Source.Target, src)
 	switch {
 	case table == nil || (!table.Versioned && !table.Optimistic):
-		r.errorf(view.Owner, "%s.%s reads a row's version, which a @versioned or @optimistic table keeps, and %s is neither; mark the table @optimistic, or leave the field out of the view",
+		r.errorOn(view.Name+"."+f.Name, view.Owner, "%s.%s reads a row's version, which a @versioned or @optimistic table keeps, and %s is neither; mark the table @optimistic, or leave the field out of the view",
 			view.Name, f.Name, view.Source.Target)
 	case f.TypeRef.Name != rowVersionType || f.TypeRef.IsArray || f.TypeRef.IsArrayOfArrays || f.TypeRef.IsMap:
-		r.errorf(view.Owner, "%s.%s holds %s; the version of a row of %s is one %s",
+		r.errorOn(view.Name+"."+f.Name, view.Owner, "%s.%s holds %s; the version of a row of %s is one %s",
 			view.Name, f.Name, typeRefString(f.TypeRef), view.Source.Target, rowVersionType)
 	}
 }
@@ -189,13 +189,13 @@ func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.Fie
 	use, field, _ := strings.Cut(f.Computed, ".")
 	switch {
 	case f.Virtual:
-		r.errorf(view.Owner, "%s is @computed and @virtual: a behavior of %s fills a computed field, and the implementation a virtual one; mark it one of them", owner, view.Source.Target)
+		r.errorOn(view.Name, view.Owner, "%s is @computed and @virtual: a behavior of %s fills a computed field, and the implementation a virtual one; mark it one of them", owner, view.Source.Target)
 		return
 	case f.Decrypted:
-		r.errorf(view.Owner, "%s is @computed and @decrypted: a computed field reads no Encrypted<T> column", owner)
+		r.errorOn(view.Name, view.Owner, "%s is @computed and @decrypted: a computed field reads no Encrypted<T> column", owner)
 		return
 	case onSource:
-		r.errorf(view.Owner, "%s is @computed(%q), and %s has a field %s: a computed field holds a value no column holds; name it otherwise", owner, f.Computed, view.Source.Target, f.Name)
+		r.errorOn(view.Name+"."+f.Name, view.Owner, "%s is @computed(%q), and %s has a field %s: a computed field holds a value no column holds; name it otherwise", owner, f.Computed, view.Source.Target, f.Name)
 		return
 	}
 	declaring, table := behaviorsOf(schema, in, view.Source.Target, src)
@@ -222,17 +222,17 @@ func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.Fie
 			}
 		}
 		if len(computed) == 0 {
-			r.errorf(view.Owner, "%s is @computed(%q), and %s computes no field at a read: a computed field holds one the behaviors' core computes as the caller, as Rollups' values, Dependencies' blocked or Comments' unread", owner, f.Computed, ref.Name)
+			r.errorOn(view.Name, view.Owner, "%s is @computed(%q), and %s computes no field at a read: a computed field holds one the behaviors' core computes as the caller, as Rollups' values, Dependencies' blocked or Comments' unread", owner, f.Computed, ref.Name)
 			return
 		}
-		r.errorf(view.Owner, "%s is @computed(%q), and %s's %s, %s, computes no field %s at a read; it computes %s", owner, f.Computed, view.Source.Target, use, ref.Name, field, strings.Join(computed, ", "))
+		r.errorOn(view.Name, view.Owner, "%s is @computed(%q), and %s's %s, %s, computes no field %s at a read; it computes %s", owner, f.Computed, view.Source.Target, use, ref.Name, field, strings.Join(computed, ", "))
 		return
 	}
 	if len(members) == 0 {
-		r.errorf(view.Owner, "%s is @computed(%q), and %s composes no behavior: a computed field holds a value a behavior of its table computes at a read", owner, f.Computed, view.Source.Target)
+		r.errorOn(view.Name, view.Owner, "%s is @computed(%q), and %s composes no behavior: a computed field holds a value a behavior of its table computes at a read", owner, f.Computed, view.Source.Target)
 		return
 	}
-	r.errorf(view.Owner, "%s is @computed(%q), and %s has no behavior use %s; its uses are %s", owner, f.Computed, view.Source.Target, use, strings.Join(members, ", "))
+	r.errorOn(view.Name, view.Owner, "%s is @computed(%q), and %s has no behavior use %s; its uses are %s", owner, f.Computed, view.Source.Target, use, strings.Join(members, ", "))
 }
 
 // behaviorsOf is the type whose behavior uses a view of target reads, and
@@ -262,10 +262,10 @@ func checkDecrypted(view *ir.TypeDef, f, sf *ir.FieldDef, reads bool, r *Result)
 	encrypted := reads && sf != nil && sf.EncryptedAtRest
 	switch {
 	case encrypted && !f.Decrypted:
-		r.errorf(view.Owner, "%s.%s reads %s.%s, which is Encrypted<T>: a response of %s would carry its plaintext. Leave the field out of the view, or mark it @decrypted to send it",
+		r.errorOn(view.Name+"."+f.Name, view.Owner, "%s.%s reads %s.%s, which is Encrypted<T>: a response of %s would carry its plaintext. Leave the field out of the view, or mark it @decrypted to send it",
 			view.Name, f.Name, view.Source.Target, sf.Name, view.Name)
 	case f.Decrypted && !encrypted:
-		r.errorf(view.Owner, "%s.%s is @decrypted, which marks a field that reads an Encrypted<T> field of %s, and it reads none", view.Name, f.Name, view.Source.Target)
+		r.errorOn(view.Name+"."+f.Name, view.Owner, "%s.%s is @decrypted, which marks a field that reads an Encrypted<T> field of %s, and it reads none", view.Name, f.Name, view.Source.Target)
 	}
 }
 
@@ -314,12 +314,12 @@ func checkRelationKey(schema *ir.Schema, in Input, view *ir.TypeDef, key, relati
 	relatedName, related := relatedOf(view, relation)
 	reads := fmt.Sprintf("%s.%s reads the key of %s.%s", view.Name, key.Name, view.Source.Target, relation.Name)
 	if key.TypeRef.IsArray || key.TypeRef.IsMap {
-		r.errorf(view.Owner, "%s, a Relation to %s; a key is one value, not a list or a map", reads, relatedName)
+		r.errorOn(view.Name, view.Owner, "%s, a Relation to %s; a key is one value, not a list or a map", reads, relatedName)
 		return
 	}
 	if target, ok := resolveSourceType(schema, in, related); ok && !ir.RelationKeyFits(target, key) {
 		id := ir.RelatedKeyField(target)
-		r.errorf(view.Owner, "%s, a Relation to %s, whose id is %s, not %s", reads, relatedName, typeRefString(id.TypeRef), typeRefString(key.TypeRef))
+		r.errorOn(view.Name, view.Owner, "%s, a Relation to %s, whose id is %s, not %s", reads, relatedName, typeRefString(id.TypeRef), typeRefString(key.TypeRef))
 		return
 	}
 	checkKeyReference(schema, in, view, key, keyReading{
@@ -346,7 +346,7 @@ func checkKeyReference(schema *ir.Schema, in Input, view *ir.TypeDef, key *ir.Fi
 	if key.References != nil {
 		if named, owner := referencedType(schema, in, key.References.Type); named != nil && named.Source != nil {
 			if source := qualifiedTarget(owner, named.Source.Target); source != qualifiedTarget(schema, related) {
-				r.errorf(view.Owner, "%s.%s: RefersTo names %s, which is @source(%s), but %s",
+				r.errorOn(view.Name, view.Owner, "%s.%s: RefersTo names %s, which is @source(%s), but %s",
 					view.Name, key.Name, key.References.Type, source, reading.what)
 			}
 		}
@@ -362,7 +362,7 @@ func checkKeyReference(schema *ir.Schema, in Input, view *ir.TypeDef, key *ir.Fi
 		if len(names) == 2 {
 			all = "both"
 		}
-		r.warnf(view.Owner, "%s and refers to nothing: %s are %s @source(%s); name one with RefersTo", reads, joinAnd(names), all, related)
+		r.warnOn(view.Name, view.Owner, "%s and refers to nothing: %s are %s @source(%s); name one with RefersTo", reads, joinAnd(names), all, related)
 	}
 }
 

@@ -43,7 +43,7 @@ func (checks *behaviorChecks) checkFormulasConfig(td *ir.TypeDef, ref ir.Behavio
 		return
 	}
 	if why := checks.formulasProblem(td, config); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
@@ -499,7 +499,7 @@ func (checks *behaviorChecks) formulaLookupProblem(td *ir.TypeDef, config formul
 	for i, key := range lookup.key {
 		theirs[i] = key.theirs
 	}
-	own := keyFieldOf(found)
+	own := found.FirstKey()
 	if len(theirs) != 1 || own == nil || theirs[0] != own.Name {
 		if !checks.uniqueOver(found, theirs) {
 			return fmt.Sprintf("lookups: %s: %s is no unique key of %s: a lookup names every field of its key, or of one unique key with no condition and no expression, so it finds one row", name, strings.Join(theirs, ", "), found.Name)
@@ -554,16 +554,6 @@ func numberWords(kind string) string {
 		return "a number"
 	}
 	return "a " + kind
-}
-
-// keyFieldOf is the @key field of a table, or nil.
-func keyFieldOf(td *ir.TypeDef) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			return fd
-		}
-	}
-	return nil
 }
 
 // uniqueOver says whether one unique key of td is over exactly the fields
@@ -730,7 +720,7 @@ func (checks *behaviorChecks) formulaSetProblem(td *ir.TypeDef, name string, set
 	if linking == nil || linking.Role != ir.RoleDBTable || linking.JsonField {
 		return fmt.Sprintf("sets: %s: %s is not a table of %s", name, set.Schema, schema.Name)
 	}
-	link := fieldNamedIn(linking, set.Link)
+	link := linking.Field(set.Link)
 	if link == nil || link.Owned() || !sqlutil.IsTableRelation(schema, link) || link.TypeRef.IsArray || link.TypeRef.Name != td.Name {
 		var pointing []string
 		for _, fd := range toOneRelations(schema, linking) {

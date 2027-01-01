@@ -1284,11 +1284,10 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		if set.IsMCPEvents() {
 			continue
 		}
-		namespace := codegen.OperationNamespace(set.Name)
-		defaultMethod := defaultMethodForSet(set.Name)
+		routes := codegen.RoutesFor(set.Name)
 
 		for _, op := range set.Operations {
-			endpoint, err := operationToEndpoint(op, namespace, defaultMethod, set, types, schema, opts.Provider, opts.ToolInvocation)
+			endpoint, err := operationToEndpoint(op, routes, set, types, schema, opts.Provider, opts.ToolInvocation)
 			if err != nil {
 				return nil, err
 			}
@@ -1300,7 +1299,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		}
 		if set.IsImporter() {
 			importer, err := importerRowsOf(set, func(op *ir.FieldDef) (*EndpointInfo, error) {
-				endpoint, err := operationToEndpoint(op, namespace, defaultMethod, set, types, schema, opts.Provider, opts.ToolInvocation)
+				endpoint, err := operationToEndpoint(op, routes, set, types, schema, opts.Provider, opts.ToolInvocation)
 				if err == nil {
 					endpoint.RawBodyChecks = rawBodyCheckCalls(endpoint.InputTypeFields, opts.RawBodyChecks)
 				}
@@ -1625,29 +1624,9 @@ func (e EndpointInfo) ClientTimeout() int {
 	return *e.Timeout + clientTimeoutMargin
 }
 
-// defaultMethodForSet returns the HTTP method for operations that omit an
-// explicit method. Mutation- and action-style sets default to POST.
-func defaultMethodForSet(setName string) string {
-	if strings.HasSuffix(setName, "Mutations") || strings.HasSuffix(setName, "Actions") {
-		return "POST"
-	}
-	return "GET"
-}
-
-// implementationName is an operation's implementation name, its namespace
-// and its name in PascalCase ("CatalogListItems").
-func implementationName(namespace, operation string) string {
-	return codegen.ToPascalCase(namespace) + codegen.ToPascalCase(operation)
-}
-
-// handlerName is an operation's handler name, its OpenAPI operationId
-// ("CatalogListItemsHandler").
-func handlerName(namespace, operation string) string {
-	return implementationName(namespace, operation) + "Handler"
-}
-
 // operationToEndpoint converts an operation FieldDef into an endpoint.
-func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *ir.OperationSet, types *typeMapper, schema *ir.Schema, provider AuthProvider, invocation ToolInvocationPolicy) (*EndpointInfo, error) {
+func operationToEndpoint(op *ir.FieldDef, routes codegen.OperationRoutes, set *ir.OperationSet, types *typeMapper, schema *ir.Schema, provider AuthProvider, invocation ToolInvocationPolicy) (*EndpointInfo, error) {
+	namespace := routes.Namespace
 	if err := ir.ValidateOperationDocs(op.Docs); err != nil {
 		return nil, fmt.Errorf("apigen: operation %s.%s has invalid docs: %w", namespace, op.Name, err)
 	}
@@ -1660,15 +1639,11 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 	if err != nil {
 		return nil, err
 	}
-	method := strings.ToUpper(op.HTTPMethod)
-	if method == "" {
-		method = defaultMethod
-	}
+	route := routes.Resolve(schema, op)
+	method := route.Method
 
 	shortImplName := codegen.ToPascalCase(op.Name)
-	implName := implementationName(namespace, op.Name)
-
-	embeddedParams := extractEmbeddedParams(op.RestPath)
+	implName := codegen.ImplementationName(namespace, op.Name)
 
 	var pathParams, queryParams, scalarArgs []Param
 	var inputType string
@@ -1715,7 +1690,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		// A @query argument whose name is also embedded in the rest path is a
 		// contradiction: the path placeholder would never be substituted and the
 		// handler would look for the value in the query string instead.
-		if arg.IsQuery && op.RestPath != "" && embeddedParams[arg.Name] {
+		if arg.IsQuery && op.RestPath != "" && route.Params[arg.Name] {
 			return nil, fmt.Errorf(
 				"apigen: operation %s.%s argument %s is declared @query but is also embedded in rest path %q; "+
 					"drop the QueryParam<> wrapper so it is treated as a path parameter",
@@ -1727,9 +1702,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		case arg.IsQuery:
 			param.QueryParameter = true
 			queryParams = append(queryParams, param)
-		case op.RestPath != "" && embeddedParams[arg.Name]:
-			pathParams = append(pathParams, param)
-		case op.RestPath == "" && types.isPathParamType(arg.TypeRef):
+		case route.Params[arg.Name]:
 			pathParams = append(pathParams, param)
 		case types.isInputType(arg.TypeRef):
 			if hasInput {
@@ -1764,7 +1737,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		return nil, fmt.Errorf("apigen: operation %s.%s mixes input type %s with undecorated scalar args (%s); decorate them with @query or fold them into the input type", namespace, op.Name, inputType, strings.Join(names, ", "))
 	}
 
-	path := buildPath(op, namespace, pathParams, embeddedParams)
+	path := route.Path
 
 	var inputTypeFields []Param
 	var fileUploadFields []FileUploadField
@@ -1830,7 +1803,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		Path:                         path,
 		RoutePath:                    strings.TrimPrefix(path, "/api"),
 		Method:                       method,
-		HandlerName:                  handlerName(namespace, op.Name),
+		HandlerName:                  codegen.HandlerName(namespace, op.Name),
 		ImplName:                     implName,
 		ShortImplName:                shortImplName,
 		Namespace:                    namespace,
@@ -1928,29 +1901,6 @@ func InputAllowsUnknownFields(op *ir.FieldDef, input *ir.TypeDef) bool {
 	return op != nil && op.Webhook && !input.StrictJSON && !input.DenyUnknownFields
 }
 
-// buildPath assembles the full route path. An explicit @rest path wins;
-// otherwise the path is /api/<namespace>/<kebab-name> plus path-param
-// suffixes not already embedded in the segment.
-func buildPath(op *ir.FieldDef, namespace string, pathParams []Param, embeddedParams map[string]bool) string {
-	parts := []string{"api"}
-
-	if op.RestPath != "" {
-		parts = append(parts, strings.Trim(op.RestPath, "/"))
-		return "/" + strings.Join(parts, "/")
-	}
-
-	if namespace != "" && namespace != "root" {
-		parts = append(parts, namespace)
-	}
-	parts = append(parts, codegen.ToKebabCase(op.Name))
-	for _, param := range pathParams {
-		if !embeddedParams[param.Name] {
-			parts = append(parts, "{"+param.Name+"}")
-		}
-	}
-	return "/" + strings.Join(parts, "/")
-}
-
 // resolveMiddleware merges set-level middleware defaults with field-level
 // overrides. The rate limit's key travels with it: an operation's own
 // @rateLimit replaces the set's, key and all (D131).
@@ -1974,27 +1924,6 @@ func resolveMiddleware(setMW, fieldMW *ir.MiddlewareConfig) (rateLimit *int, rat
 		}
 	}
 	return rateLimit, rateLimitKey, bodyLimit, timeout
-}
-
-// extractEmbeddedParams returns the set of parameter names embedded in a
-// @rest path template (e.g. "orders/{id}" -> {"id"}).
-func extractEmbeddedParams(restPath string) map[string]bool {
-	params := make(map[string]bool)
-	for i := 0; i < len(restPath); i++ {
-		if restPath[i] != '{' {
-			continue
-		}
-		end := strings.IndexByte(restPath[i:], '}')
-		if end < 0 {
-			break
-		}
-		name := restPath[i+1 : i+end]
-		if name != "" {
-			params[name] = true
-		}
-		i += end
-	}
-	return params
 }
 
 // endpointNeedsTypesImport reports whether the endpoint scaffold references
@@ -2078,23 +2007,15 @@ func resolveUUIDTypeExpr(schema *ir.Schema) string {
 	return fallback
 }
 
-// validateRouteCollisions checks that no two endpoints claim the same
-// (path, method) pair, a manual one included, which RegisterRoutes mounts
-// with its handler from Config.ManualRoutes. Chi silently replaces handlers
-// on collision.
+// validateRouteCollisions guards raw IR too. Chi silently replaces handlers
+// for the same method and path shape, including manual routes.
 func validateRouteCollisions(endpoints []EndpointInfo) error {
-	type routeKey struct {
-		path   string
-		method string
-	}
-
-	registered := make(map[routeKey]string)
+	var index codegen.OperationIndex
 	for _, ep := range endpoints {
-		key := routeKey{path: ep.Path, method: ep.Method}
-		if existing, ok := registered[key]; ok && existing != ep.Name {
-			return fmt.Errorf("apigen: route collision: %s %s is claimed by both %q and %q", ep.Method, ep.Path, existing, ep.Name)
+		owner := ep.Namespace + "." + ep.Name
+		if existing, _, taken := index.ClaimRoute(owner, ep.Method, ep.Path); taken {
+			return fmt.Errorf("apigen: route collision: %s %s is claimed by both %q and %q", ep.Method, ep.Path, existing, owner)
 		}
-		registered[key] = ep.Name
 	}
 	return nil
 }
@@ -2102,12 +2023,11 @@ func validateRouteCollisions(endpoints []EndpointInfo) error {
 // validateHandlerNameCollisions checks that no two endpoints produce the
 // same handler factory name.
 func validateHandlerNameCollisions(endpoints []EndpointInfo) error {
-	seen := make(map[string]string)
+	var index codegen.OperationIndex
 	for _, ep := range endpoints {
-		if existing, ok := seen[ep.HandlerName]; ok {
-			return fmt.Errorf("apigen: handler name collision: %q is generated for both %s and %s", ep.HandlerName, existing, ep.Path)
+		if err := index.ClaimHandler(ep.Path, ep.HandlerName); err != nil {
+			return fmt.Errorf("apigen: %w", err)
 		}
-		seen[ep.HandlerName] = ep.Path
 	}
 	return nil
 }
@@ -2175,19 +2095,6 @@ func (m *typeMapper) findTypeDef(name string) (*ir.TypeDef, bool) {
 		}
 	}
 	return nil, false
-}
-
-// isPathParamType reports whether an argument of this type can appear as a
-// URL path parameter when no explicit @rest path positions the arguments.
-// A list is never one path segment, whatever its element type.
-func (m *typeMapper) isPathParamType(ref ir.TypeRef) bool {
-	if ref.IsArray {
-		return false
-	}
-	if entry, ok := m.scalars[ref.Name]; ok {
-		return entry.traits.IsPathLike || entry.traits.IsUUIDLike || entry.traits.IsIDLike || entry.traits.IsIntegerLike
-	}
-	return codegen.LanguagePrimitiveTraits(ref.Name).IsPathLike
 }
 
 // mapArgument converts an IR argument into a Param with its Go type and
@@ -2330,10 +2237,8 @@ func (m *typeMapper) fieldDescription(holder *ir.TypeDef, field *ir.FieldDef) st
 	if src == nil {
 		return ""
 	}
-	for _, sf := range src.Fields {
-		if sf != nil && sf.Name == field.Name {
-			return fieldDocText(sf)
-		}
+	if sf := src.Field(field.Name); sf != nil {
+		return fieldDocText(sf)
 	}
 	if rel, ok := ir.RelationKey(src, field); ok {
 		return fieldDocText(rel)

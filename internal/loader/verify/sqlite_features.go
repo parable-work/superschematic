@@ -67,7 +67,7 @@ func refuseSQLiteReaders(schema *ir.Schema, in Input, td *ir.TypeDef, decorator 
 	for _, lang := range serves {
 		serving = append(serving, registry.LanguageName(lang))
 	}
-	r.errorf(td.Owner, "%s on %s: %s lists the sqlite dialect and enables the %s types, whose repositories read %s's rows on SQLite without it; on SQLite only the %s repositories serve %s so far (D182). Build %s for postgres alone (outputs.sql.dialects: [\"postgres\"]), or leave its %s types out",
+	r.typeError(td, "%s on %s: %s lists the sqlite dialect and enables the %s types, whose repositories read %s's rows on SQLite without it; on SQLite only the %s repositories serve %s so far (D182). Build %s for postgres alone (outputs.sql.dialects: [\"postgres\"]), or leave its %s types out",
 		decorator, td.Name, schema.Name, strings.Join(others, " and "), td.Name, strings.Join(serving, ", "), decorator, schema.Name, strings.Join(others, " and "))
 }
 
@@ -97,7 +97,7 @@ func checkSQLiteVersioned(schema *ir.Schema, in Input, r *Result) {
 		if td == nil || !td.Versioned || td.Role != ir.RoleDBTable {
 			continue
 		}
-		r.errorf(td.Owner, "@versioned on %s: %s lists the sqlite dialect and enables the %s types, whose repositories read a history with Postgres's statements alone; on SQLite only the TypeScript, Go and Rust repositories serve a @versioned table so far (D189, #618). Build %s for postgres alone (outputs.sql.dialects: [\"postgres\"]), or leave its %s types out",
+		r.typeError(td, "@versioned on %s: %s lists the sqlite dialect and enables the %s types, whose repositories read a history with Postgres's statements alone; on SQLite only the TypeScript, Go and Rust repositories serve a @versioned table so far (D189, #618). Build %s for postgres alone (outputs.sql.dialects: [\"postgres\"]), or leave its %s types out",
 			td.Name, schema.Name, strings.Join(others, " and "), schema.Name, strings.Join(others, " and "))
 	}
 }

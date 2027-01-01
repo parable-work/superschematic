@@ -75,7 +75,7 @@ func (checks *behaviorChecks) checkBudgetConfig(td *ir.TypeDef, ref ir.BehaviorR
 		return
 	}
 	if why := checks.budgetProblem(td, uses, config.Meters, len(config.OnExceeded) > 0, config.Escalate, config.Status); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

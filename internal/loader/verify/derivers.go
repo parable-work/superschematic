@@ -39,27 +39,27 @@ func checkDerivers(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if err := registry.CheckDeriver(deriver); err != nil {
-			r.errorf("", "deriver %s: %v", deriver.Name, err)
+			r.errorOn(deriver.Name, "", "deriver %s: %v", deriver.Name, err)
 			continue
 		}
 		switch {
 		case seen[deriver.Name]:
-			r.errorf("", "deriver %s is declared twice", deriver.Name)
+			r.errorOn(deriver.Name, "", "deriver %s is declared twice", deriver.Name)
 			continue
 		case schema.Types[deriver.Name] != nil:
-			r.errorf("", "deriver %s takes the name of a type of the schema; a deriver's class is no type, so give one of them another name", deriver.Name)
+			r.errorOn(deriver.Name, "", "deriver %s takes the name of a type of the schema; a deriver's class is no type, so give one of them another name", deriver.Name)
 		case sets[deriver.Name]:
-			r.errorf("", "deriver %s takes the name of an operation set of the schema; give one of them another name", deriver.Name)
+			r.errorOn(deriver.Name, "", "deriver %s takes the name of an operation set of the schema; give one of them another name", deriver.Name)
 		case schema.Job(deriver.Name) != nil:
-			r.errorf("", "deriver %s takes the name of a job of the schema, and both would be the deployable %s; give one of them another name", deriver.Name, ir.DeriverDeployableName(schema.Name, deriver.Name))
+			r.errorOn(deriver.Name, "", "deriver %s takes the name of a job of the schema, and both would be the deployable %s; give one of them another name", deriver.Name, ir.DeriverDeployableName(schema.Name, deriver.Name))
 		case schema.Worker(deriver.Name) != nil:
-			r.errorf("", "deriver %s takes the name of a worker of the schema, and both would be the deployable %s; give one of them another name", deriver.Name, ir.DeriverDeployableName(schema.Name, deriver.Name))
+			r.errorOn(deriver.Name, "", "deriver %s takes the name of a worker of the schema, and both would be the deployable %s; give one of them another name", deriver.Name, ir.DeriverDeployableName(schema.Name, deriver.Name))
 		}
 		seen[deriver.Name] = true
 		formed = append(formed, deriver)
 		member := tsutil.ToCamelCase(deriver.Name)
 		if other, clash := members[member]; clash {
-			r.errorf("", "derivers %s and %s are both the member %s of the API's Derivers; give one of them another name", other, deriver.Name, member)
+			r.errorOn(deriver.Name, "", "derivers %s and %s are both the member %s of the API's Derivers; give one of them another name", other, deriver.Name, member)
 			continue
 		}
 		members[member] = deriver.Name
@@ -77,10 +77,10 @@ func checkDerivers(schema *ir.Schema, in Input, r *Result) {
 		}
 		for _, deriver := range formed {
 			if deps > 1 {
-				r.errorf("", "deriver %s of %s fills the Derived fields of tables of its database, and %s names %d DB dependencies and no authDb: set its authDb to the DB service whose tables implement Derived (D146)", deriver.Name, schema.Name, schema.Name, deps)
+				r.errorOn(deriver.Name, "", "deriver %s of %s fills the Derived fields of tables of its database, and %s names %d DB dependencies and no authDb: set its authDb to the DB service whose tables implement Derived (D146)", deriver.Name, schema.Name, schema.Name, deps)
 				continue
 			}
-			r.errorf("", "deriver %s of %s fills the Derived fields of tables of its database, and %s connects to no database: set its authDb, or give it one DB dependency, the DB service whose tables implement Derived (D146)", deriver.Name, schema.Name, schema.Name)
+			r.errorOn(deriver.Name, "", "deriver %s of %s fills the Derived fields of tables of its database, and %s connects to no database: set its authDb, or give it one DB dependency, the DB service whose tables implement Derived (D146)", deriver.Name, schema.Name, schema.Name)
 		}
 		return
 	}
@@ -101,13 +101,13 @@ func checkDerivers(schema *ir.Schema, in Input, r *Result) {
 	for _, deriver := range formed {
 		if len(deriver.Schemas) == 0 {
 			if len(derived) == 0 {
-				r.errorf("", "deriver %s of %s fills the derived fields of %s, and no table of %s implements Derived; implement Derived on a table, or remove the deriver (D146)", deriver.Name, schema.Name, db, db)
+				r.errorOn(deriver.Name, "", "deriver %s of %s fills the derived fields of %s, and no table of %s implements Derived; implement Derived on a table, or remove the deriver (D146)", deriver.Name, schema.Name, db, db)
 			}
 			continue
 		}
 		for _, name := range deriver.Schemas {
 			if byName[name] == nil {
-				r.errorf("", "deriver %s of %s fills the derived fields of %s, which is no table of %s that implements Derived (its tables that do: %s) (D146)", deriver.Name, schema.Name, name, db, declared)
+				r.errorOn(deriver.Name, "", "deriver %s of %s fills the derived fields of %s, which is no table of %s that implements Derived (its tables that do: %s) (D146)", deriver.Name, schema.Name, name, db, declared)
 			}
 		}
 	}

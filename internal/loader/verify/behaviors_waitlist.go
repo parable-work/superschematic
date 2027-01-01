@@ -72,7 +72,7 @@ func (checks *behaviorChecks) waitlistProblem(td *ir.TypeDef, ref ir.BehaviorRef
 	if cfg.Claimant == link+"Id" {
 		return "claimant must differ from the linked resource key"
 	}
-	relation := fieldNamedIn(td, link)
+	relation := td.Field(link)
 	if relation == nil || relation.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, relation) {
 		return fmt.Sprintf("Holds link %q must name a to-one Stock relation", link)
 	}

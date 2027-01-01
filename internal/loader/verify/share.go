@@ -19,7 +19,7 @@ func checkShare(schema *ir.Schema, in Input, r *Result) {
 	checkAccessTable(schema, in, "@invitations", func(td *ir.TypeDef) bool { return td.Invitations != nil }, r)
 	if schema.Kind != ir.SchemaKindDB {
 		for _, td := range schema.MentionsTables() {
-			r.errorf(td.Owner, "@mentions on %s: it is a table's, and %s is a %s service; declare it on the table, in the DB service's schema", td.Name, schema.Name, schema.Kind)
+			r.typeError(td, "@mentions on %s: it is a table's, and %s is a %s service; declare it on the table, in the DB service's schema", td.Name, schema.Name, schema.Kind)
 		}
 		return
 	}
@@ -38,17 +38,17 @@ func checkShare(schema *ir.Schema, in Input, r *Result) {
 func checkInvitations(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	user := schema.UserTable()
 	if user == nil {
-		r.errorf(td.Owner, "@invitations on %s: an invitation is claimed by the user who confirms its address, and %s declares no User table; implement User on the table of users (D50)", td.Name, schema.Name)
+		r.typeError(td, "@invitations on %s: an invitation is claimed by the user who confirms its address, and %s declares no User table; implement User on the table of users (D50)", td.Name, schema.Name)
 		return
 	}
 	if key := keyScalar(user); key != "Identity.UUID" {
-		r.errorf(td.Owner, "@invitations on %s: an audience names principals by their ids, so %s's key must be an Identity.UUID, and it is %s", td.Name, user.Name, key)
+		r.typeError(td, "@invitations on %s: an audience names principals by their ids, so %s's key must be an Identity.UUID, and it is %s", td.Name, user.Name, key)
 	}
-	if login := fieldNamed(user, user.User.Login); login != nil && !ir.IsEmailScalar(login.TypeRef.Name) {
-		r.errorf(td.Owner, "@invitations on %s: an invitation is claimed by the user whose confirmed address it names, so %s's login must be a %s, and it is %s", td.Name, user.Name, ir.EmailScalar, login.TypeRef.Name)
+	if login := user.Field(user.User.Login); login != nil && !ir.IsEmailScalar(login.TypeRef.Name) {
+		r.typeError(td, "@invitations on %s: an invitation is claimed by the user whose confirmed address it names, so %s's login must be a %s, and it is %s", td.Name, user.Name, ir.EmailScalar, login.TypeRef.Name)
 	}
 	if members := schema.TenantMembersTable(); members != nil && !members.TenantMembers.Guests {
-		r.errorf(td.Owner, "@invitations on %s: a person who claims an invitation to a row of a tenant they are no member of joins it as a guest, and %s's memberships mark none, so they would see every row shared with everyone; declare @tenantMembers({ guests: true }) on %s", td.Name, schema.Name, members.Name)
+		r.typeError(td, "@invitations on %s: a person who claims an invitation to a row of a tenant they are no member of joins it as a guest, and %s's memberships mark none, so they would see every row shared with everyone; declare @tenantMembers({ guests: true }) on %s", td.Name, schema.Name, members.Name)
 	}
 }
 
@@ -62,8 +62,8 @@ func checkGuests(schema *ir.Schema, r *Result) {
 	}
 	opens := schema.InvitationsTable() != nil || schema.ShareLinksTable() != nil ||
 		slices.ContainsFunc(schema.AudienceTables(), func(td *ir.TypeDef) bool { return td.Audience.Public })
-	if fd := fieldNamed(user, "guest"); opens && fd != nil && fd.TypeRef.Name == "boolean" {
-		r.errorf(user.Owner, "%s.guest: the User trait does not name the field, so it marks no caller a guest; name it (User<{ login: %q; guest: \"guest\" }>), or rename the field", user.Name, user.User.Login)
+	if fd := user.Field("guest"); opens && fd != nil && fd.TypeRef.Name == "boolean" {
+		r.errorOn(user.Name, user.Owner, "%s.guest: the User trait does not name the field, so it marks no caller a guest; name it (User<{ login: %q; guest: \"guest\" }>), or rename the field", user.Name, user.User.Login)
 	}
 }
 
@@ -73,14 +73,14 @@ func checkUserGuest(td *ir.TypeDef, r *Result) {
 	if td.User.Guest == "" {
 		return
 	}
-	guest := fieldNamed(td, td.User.Guest)
+	guest := td.Field(td.User.Guest)
 	switch {
 	case guest == nil:
-		r.errorf(td.Owner, "%s: the User trait's guest %q is not a field of %s", td.Name, td.User.Guest, td.Name)
+		r.typeError(td, "%s: the User trait's guest %q is not a field of %s", td.Name, td.User.Guest, td.Name)
 	case guest.TypeRef.Name != "boolean" || guest.TypeRef.IsArray || guest.TypeRef.IsMap:
-		r.errorf(td.Owner, "%s.%s: the User trait's guest must be a boolean, and it is %s", td.Name, guest.Name, typeRefString(guest.TypeRef))
+		r.typeError(td, "%s.%s: the User trait's guest must be a boolean, and it is %s", td.Name, guest.Name, typeRefString(guest.TypeRef))
 	case !guest.Required || guest.Default == nil || *guest.Default != "false":
-		r.errorf(td.Owner, "%s.%s: the User trait's guest must be required and false by default, so that each user is one or not; declare %s: Default<boolean, false>", td.Name, guest.Name, guest.Name)
+		r.typeError(td, "%s.%s: the User trait's guest must be required and false by default, so that each user is one or not; declare %s: Default<boolean, false>", td.Name, guest.Name, guest.Name)
 	}
 }
 
@@ -93,14 +93,14 @@ func checkShareAudience(schema *ir.Schema, td *ir.TypeDef, fail func(string, ...
 		if links := schema.Types[a.Links]; links == nil || links.ShareLinks == nil {
 			fail("links names %s, which is no @shareLinks class of %s; mark the class whose rows are the links @shareLinks()", a.Links, schema.Name)
 		}
-		if key := oneKey(td); key == nil || key.TypeRef.Name != "Identity.UUID" {
+		if key := td.OneKey(); key == nil || key.TypeRef.Name != "Identity.UUID" {
 			fail("links opens a row by its key, which must be one Identity.UUID")
 		}
 	}
 	if a.InheritFrom == "" {
 		return
 	}
-	relation := fieldNamed(td, a.InheritFrom)
+	relation := td.Field(a.InheritFrom)
 	if relation == nil || !relation.IsRelation() {
 		return // checkAudience names it
 	}
@@ -143,13 +143,13 @@ func checkMentions(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		fail := func(format string, args ...any) {
-			r.errorf(td.Owner, "@mentions on %s: %s", td.Name, fmt.Sprintf(format, args...))
+			r.typeError(td, "@mentions on %s: %s", td.Name, fmt.Sprintf(format, args...))
 		}
 		if !slices.ContainsFunc(td.Fields, func(fd *ir.FieldDef) bool { return fd.IsRichText() }) {
 			fail("%s has no RichText field, and a mention is a part of a document (#1348)", td.Name)
 		}
 		for _, name := range []string{sqlutil.AuditCreatedBy, sqlutil.AuditUpdatedBy} {
-			if fd := fieldNamed(td, name); fd == nil || fd.TypeRef.Name != "Identity.UUID" || fd.TypeRef.IsArray {
+			if fd := td.Field(name); fd == nil || fd.TypeRef.Name != "Identity.UUID" || fd.TypeRef.IsArray {
 				fail("%s declares no %s as an Identity.UUID, which says who wrote a mention, so that nobody is told of their own; declare createdBy and updatedBy", td.Name, name)
 			}
 		}
@@ -157,7 +157,7 @@ func checkMentions(schema *ir.Schema, in Input, r *Result) {
 		switch {
 		case people == nil || !plainTable(people) || bases[people.Name]:
 			fail("people names %s, which is no table of %s; name the table whose rows a document mentions, as User", td.Mentions.People, schema.Name)
-		case oneKey(people) == nil || oneKey(people).TypeRef.Name != "Identity.UUID":
+		case people.OneKey() == nil || people.OneKey().TypeRef.Name != "Identity.UUID":
 			fail("people names %s, whose key is not one Identity.UUID, and a notification names its recipient by one", people.Name)
 		}
 		checkFilledQueue(schema, td, "@mentions", "queue", td.Mentions.Queue, ir.OriginMentions, ir.MentionQueueFields, r)
@@ -183,6 +183,6 @@ func checkMentions(schema *ir.Schema, in Input, r *Result) {
 	}
 	if len(missing) == len(ir.NotifierRequiredParts) {
 		// Some and not all is checkNotifications' own refusal.
-		r.errorf(tables[0].Owner, "@mentions on %s: the notifier tells the people a document mentions, and %s declares none; declare an empty class for each of %s (D153)", tables[0].Name, schema.Name, strings.Join(missing, ", "))
+		r.typeError(tables[0], "@mentions on %s: the notifier tells the people a document mentions, and %s declares none; declare an empty class for each of %s (D153)", tables[0].Name, schema.Name, strings.Join(missing, ", "))
 	}
 }

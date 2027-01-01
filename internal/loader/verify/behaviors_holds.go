@@ -63,7 +63,7 @@ func checkHoldsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, reg
 	}
 	for i, name := range names {
 		if why := holdProblem(schema, td, reg, name, specs[i]); why != "" {
-			r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+			r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 			return
 		}
 	}
@@ -99,7 +99,7 @@ func holdProblem(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, name
 	var supply string
 	switch {
 	case spec.Each != nil:
-		list := fieldNamedIn(td, spec.Each.Field)
+		list := td.Field(spec.Each.Field)
 		if list == nil || list.Owned() {
 			// The core refuses a field the table lacks, in its words.
 			return ""
@@ -111,7 +111,7 @@ func holdProblem(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, name
 		if element == nil || element.Role == ir.RoleDBTable && !element.JsonField {
 			return fmt.Sprintf("%s.each.field %q is a list of %s, which is no struct whose elements name a supply: an each hold reads its target from each element", at, spec.Each.Field, list.TypeRef.Name)
 		}
-		if fieldNamedIn(element, spec.Each.Target) == nil {
+		if element.Field(spec.Each.Target) == nil {
 			var known []string
 			for _, fd := range element.Fields {
 				if fd != nil {
@@ -122,7 +122,7 @@ func holdProblem(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, name
 		}
 		supply = spec.Schema
 	case spec.Link != "":
-		link := fieldNamedIn(td, spec.Link)
+		link := td.Field(spec.Link)
 		if link == nil || link.Owned() || link.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, link) {
 			// The core refuses a link that is no to-one relation, in its
 			// words.

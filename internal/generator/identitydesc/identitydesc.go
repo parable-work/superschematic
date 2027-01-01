@@ -996,39 +996,25 @@ func columnsOf(schema *ir.Schema, table *ir.TypeDef) *columns {
 
 // key is the table's @key field, else its field named id.
 func (c *columns) key() *ir.FieldDef {
-	for _, fd := range c.table.Fields {
-		if fd.Key {
-			return fd
-		}
+	fd := c.table.KeyOrID()
+	if fd == nil {
+		c.fail(fmt.Errorf("table %s has no key field", c.table.Name))
 	}
-	for _, fd := range c.table.Fields {
-		if fd.Name == "id" {
-			return fd
-		}
-	}
-	c.fail(fmt.Errorf("table %s has no key field", c.table.Name))
-	return nil
+	return fd
 }
 
 // field is the table's field named name.
 func (c *columns) field(name string) *ir.FieldDef {
-	for _, fd := range c.table.Fields {
-		if fd.Name == name {
-			return fd
-		}
+	fd := c.table.Field(name)
+	if fd == nil {
+		c.fail(fmt.Errorf("table %s has no field %s", c.table.Name, name))
 	}
-	c.fail(fmt.Errorf("table %s has no field %s", c.table.Name, name))
-	return nil
+	return fd
 }
 
 // optionalField is the table's field named name, or nil if absent.
 func (c *columns) optionalField(name string) *ir.FieldDef {
-	for _, fd := range c.table.Fields {
-		if fd.Name == name {
-			return fd
-		}
-	}
-	return nil
+	return c.table.Field(name)
 }
 
 // relation is the column of the table's field named name, which must be a

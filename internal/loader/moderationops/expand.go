@@ -71,7 +71,7 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry, includ
 	if !ok {
 		return nil, fmt.Errorf("moderationops: %s: %s does not implement Moderation", set.Name, cfg.Table)
 	}
-	keyField := tableKeyField(td)
+	keyField := td.FirstKey()
 	if keyField == nil {
 		return nil, fmt.Errorf("moderationops: %s: %s has no @key field", set.Name, cfg.Table)
 	}
@@ -132,15 +132,6 @@ func Expand(schema *ir.Schema, db *ir.Schema, reg *registry.Registry) ([]string,
 		addedScalars = opsexpand.AppendScalars(addedScalars, plan.Scalars...)
 	}
 	return addedScalars, nil
-}
-
-func tableKeyField(td *ir.TypeDef) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			return fd
-		}
-	}
-	return nil
 }
 
 type builder struct {

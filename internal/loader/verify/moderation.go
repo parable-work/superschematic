@@ -43,7 +43,7 @@ func checkModeration(schema *ir.Schema, _ Input, r *Result) {
 		}
 	}
 	if schema.Kind != ir.SchemaKindDB {
-		r.errorf(first.Owner, "%s: @moderation tables and the Moderation behavior are a DB service's, and %s is a %s service (#931)", first.Name, schema.Name, schema.Kind)
+		r.typeError(first, "%s: @moderation tables and the Moderation behavior are a DB service's, and %s is a %s service (#931)", first.Name, schema.Name, schema.Kind)
 		return
 	}
 	for _, name := range sortedTypeNames(schema.Types) {
@@ -53,7 +53,7 @@ func checkModeration(schema *ir.Schema, _ Input, r *Result) {
 		}
 		decorator := `@moderation("` + td.Moderation.Part + `")`
 		if other := parts[td.Moderation.Part]; other != nil {
-			r.errorf(td.Owner, "%s marks %s and %s; a schema has at most one", decorator, other.Name, td.Name)
+			r.typeError(td, "%s marks %s and %s; a schema has at most one", decorator, other.Name, td.Name)
 			continue
 		}
 		parts[td.Moderation.Part] = td
@@ -61,17 +61,17 @@ func checkModeration(schema *ir.Schema, _ Input, r *Result) {
 		isQueue := td.Moderation.Part == ir.ModerationEscalations
 		switch {
 		case isQueue && td.Queue == nil:
-			r.errorf(td.Owner, "%s on %s: escalations is a durable queue; mark the class @queue() too (#931)", decorator, td.Name)
+			r.typeError(td, "%s on %s: escalations is a durable queue; mark the class @queue() too (#931)", decorator, td.Name)
 		case !isQueue && (td.Role != ir.RoleDBTable || td.Queue != nil):
-			r.errorf(td.Owner, "%s on %s: the class is a table of the database, and no queue (#931)", decorator, td.Name)
+			r.typeError(td, "%s on %s: the class is a table of the database, and no queue (#931)", decorator, td.Name)
 		case td.Searchable != nil:
-			r.errorf(td.Owner, "%s on %s: structural moderation tables must not be @searchable, so private reporter identities and internal notes never leak through search (#931)", decorator, td.Name)
+			r.typeError(td, "%s on %s: structural moderation tables must not be @searchable, so private reporter identities and internal notes never leak through search (#931)", decorator, td.Name)
 		case td.Audience != nil || td.RowReferences != nil || td.Attachments != nil || len(td.TableBehaviors()) > 0:
-			r.errorf(td.Owner, "%s on %s: structural moderation tables take no @audience, @references, @attachments or behavior (#931)", decorator, td.Name)
+			r.typeError(td, "%s on %s: structural moderation tables take no @audience, @references, @attachments or behavior (#931)", decorator, td.Name)
 		}
 		for _, fd := range td.Fields {
 			if fd != nil && fd.Origin != ir.OriginModeration {
-				r.errorf(td.Owner, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty (#931)", decorator, td.Name, fd.Name)
+				r.fieldError(td, fd.Name, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty (#931)", decorator, td.Name, fd.Name)
 				break
 			}
 		}
@@ -80,10 +80,10 @@ func checkModeration(schema *ir.Schema, _ Input, r *Result) {
 
 func checkModerationBehaviorFields(td *ir.TypeDef, cfg *ir.ModerationBehaviorConfig, r *Result) {
 	if strings.TrimSpace(cfg.ModeratorPermission) == "" {
-		r.errorf(td.Owner, "%s: Moderation requires a non-empty moderatorPermission (#931)", td.Name)
+		r.typeError(td, "%s: Moderation requires a non-empty moderatorPermission (#931)", td.Name)
 	}
 	if len(cfg.Reasons) == 0 {
-		r.errorf(td.Owner, "%s: Moderation requires at least one entry in reasons (#931)", td.Name)
+		r.typeError(td, "%s: Moderation requires at least one entry in reasons (#931)", td.Name)
 	}
 	hasField := func(name string) bool {
 		if name == "createdBy" {
@@ -103,9 +103,9 @@ func checkModerationBehaviorFields(td *ir.TypeDef, cfg *ir.ModerationBehaviorCon
 		return false
 	}
 	if !hasField(cfg.TombstoneField) {
-		r.errorf(td.Owner, "%s: Moderation tombstoneField %q is not a field of %s (#931)", td.Name, cfg.TombstoneField, td.Name)
+		r.typeError(td, "%s: Moderation tombstoneField %q is not a field of %s (#931)", td.Name, cfg.TombstoneField, td.Name)
 	}
 	if !hasField(cfg.AuthorField) {
-		r.errorf(td.Owner, "%s: Moderation authorField %q is not a field of %s (#931)", td.Name, cfg.AuthorField, td.Name)
+		r.typeError(td, "%s: Moderation authorField %q is not a field of %s (#931)", td.Name, cfg.AuthorField, td.Name)
 	}
 }

@@ -31,11 +31,11 @@ func checkEncryptedArguments(schema *ir.Schema, r *Result) {
 				}
 				switch {
 				case arg.IsQuery || op.ParamType == "query":
-					r.errorf("", "%s: query parameter %q cannot be EncryptedField<T>: the query string travels outside the encrypted request body", owner, arg.Name)
+					r.errorOn(owner, "", "%s: query parameter %q cannot be EncryptedField<T>: the query string travels outside the encrypted request body", owner, arg.Name)
 				case pathParams[arg.Name]:
-					r.errorf("", "%s: path parameter %q cannot be EncryptedField<T>: the path travels outside the encrypted request body", owner, arg.Name)
+					r.errorOn(owner, "", "%s: path parameter %q cannot be EncryptedField<T>: the path travels outside the encrypted request body", owner, arg.Name)
 				case method != "POST" && method != "PUT" && method != "PATCH":
-					r.errorf("", "%s: argument %q is EncryptedField<T>, which only a POST, PUT or PATCH request body carries encrypted; declare one of those methods", owner, arg.Name)
+					r.errorOn(owner, "", "%s: argument %q is EncryptedField<T>, which only a POST, PUT or PATCH request body carries encrypted; declare one of those methods", owner, arg.Name)
 				}
 			}
 		}
@@ -66,7 +66,7 @@ func checkEncryptedOperations(schema *ir.Schema, r *Result) {
 			if set.Encrypted {
 				why = "its operation set is Encrypted"
 			}
-			r.errorf("", "%s.%s: %s, but a %s request has no body to encrypt; declare POST, PUT or PATCH, or drop the encryption", set.Name, op.Name, why, method)
+			r.errorOn(set.Name+"."+op.Name, "", "%s.%s: %s, but a %s request has no body to encrypt; declare POST, PUT or PATCH, or drop the encryption", set.Name, op.Name, why, method)
 		}
 	}
 }

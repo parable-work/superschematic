@@ -131,7 +131,7 @@ func addAudience(td *ir.TypeDef) bool {
 	fields = append(fields, levelFields(a)...)
 	added := false
 	for _, fd := range fields {
-		if hasField(td, fd.Name) {
+		if td.Field(fd.Name) != nil {
 			continue
 		}
 		fd.Origin = ir.OriginAccess
@@ -212,11 +212,8 @@ func addAudienceIndex(td *ir.TypeDef) {
 	if a.Queue == "" || a.InheritFrom == "" || has(AudienceParentIndexName) {
 		return
 	}
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(a.InheritFrom, fd.Name), Name: AudienceParentIndexName, Origin: ir.OriginAccess})
-			return
-		}
+	if fd := td.FirstKey(); fd != nil {
+		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(a.InheritFrom, fd.Name), Name: AudienceParentIndexName, Origin: ir.OriginAccess})
 	}
 }
 
@@ -399,15 +396,6 @@ func fillTeamMembers(td, team *ir.TypeDef) {
 		ir.IndexDef{Keys: ir.IndexKeys(ir.TeamMemberTeamField, ir.TeamMemberMemberField), Name: "membership", Unique: true, Origin: ir.OriginAccess},
 		ir.IndexDef{Keys: ir.IndexKeys(ir.TeamMemberMemberField), Name: "member", Origin: ir.OriginAccess},
 	)
-}
-
-func hasField(td *ir.TypeDef, name string) bool {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // ExpandExternal adds the audience columns to each @audience table of

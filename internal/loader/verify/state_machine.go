@@ -41,7 +41,7 @@ func checkStateMachines(schema *ir.Schema, in Input, r *Result) {
 func checkStateMachine(schema *ir.Schema, in Input, td *ir.TypeDef, machine *ir.StateMachine, r *Result) {
 	where := fmt.Sprintf("@stateMachine on %s.%s", td.Name, machine.Field)
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "%s: %s", where, fmt.Sprintf(format, args...))
+		r.typeError(td, "%s: %s", where, fmt.Sprintf(format, args...))
 	}
 	if schema.Kind == ir.SchemaKindDB {
 		switch {
@@ -50,7 +50,7 @@ func checkStateMachine(schema *ir.Schema, in Input, td *ir.TypeDef, machine *ir.
 			return
 		}
 	}
-	field := fieldNamed(td, machine.Field)
+	field := td.Field(machine.Field)
 	// A field a behavior owns joins the table before this pass; when the
 	// behaviors' own checks fail it does not, and its use still names it.
 	owner := ""

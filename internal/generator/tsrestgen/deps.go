@@ -513,14 +513,8 @@ func (w WorkerInfo) Dispatcher() bool { return w.Runtime == WorkerAgents }
 // then given the key in its wire form (#1096).
 func eventKeyIsUUID(schema *ir.Schema, w *ir.Worker) bool {
 	for _, event := range w.Events {
-		td := schema.Types[event.Event]
-		if td == nil {
-			continue
-		}
-		for _, fd := range td.Fields {
-			if fd != nil && fd.Name == "key" {
-				return fd.TypeRef.Name == ir.CanonicalUUIDScalarName || fd.TypeRef.Name == "Identity.UserID"
-			}
+		if fd := schema.Types[event.Event].Field("key"); fd != nil {
+			return fd.TypeRef.Name == ir.CanonicalUUIDScalarName || fd.TypeRef.Name == "Identity.UserID"
 		}
 	}
 	return false

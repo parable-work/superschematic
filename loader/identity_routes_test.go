@@ -420,7 +420,7 @@ func accountsConfig(name string) string {
 func TestLoadRefusesAnEnvVarsFieldThatTakesTheIdentityConfigField(t *testing.T) {
 	for _, name := range []string{"FIXTURE_USER_ROUTES_API_IDENTITY", "FIXTURE_USER_ROUTES_API_IDENTITY_TTL"} {
 		_, err := LoadService(userRoutesDataService(t, "src/config.schema.json", accountsConfig(name)))
-		want := "@envVars field " + name + " of AccountsConfig collides with FIXTURE_USER_ROUTES_API_IDENTITY, the identity config field of fixture-user-routes-api, whose authDb fixture-user-model-db has a User table; a stack's platform sets it, so rename the setting"
+		want := "src/config.schema.json: @envVars field " + name + " of AccountsConfig collides with FIXTURE_USER_ROUTES_API_IDENTITY, the identity config field of fixture-user-routes-api, whose authDb fixture-user-model-db has a User table; a stack's platform sets it, so rename the setting"
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: LoadService = %v, want %q", name, err, want)
 		}

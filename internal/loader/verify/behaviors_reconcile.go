@@ -34,7 +34,7 @@ func checkReconcileConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 		return
 	}
 	if why := reconcileProblem(td, config.Status, config.Unreachable, config.StaleAfterMs != nil); why != "" {
-		r.errorf(td.Owner, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
+		r.typeError(td, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
 	}
 }
 

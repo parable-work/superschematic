@@ -195,7 +195,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		names := holder.RowReferences.Tables
 		if len(names) == 0 {
 			for _, td := range tableTypes {
-				if referenceTarget(td) && td.Borrowed == "" {
+				if td.IsReferenceTarget() && td.Borrowed == "" {
 					names = append(names, td.Name)
 				}
 			}
@@ -280,22 +280,6 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 	}
 	slices.SortStableFunc(releases, func(a, b AttachmentsRelease) int { return strings.Compare(a.Table, b.Table) })
 	return clears, documents, releases, nil
-}
-
-// referenceTarget reports whether a reference that names no tables may
-// point at td's rows: a plain table of the database with one key.
-func referenceTarget(td *ir.TypeDef) bool {
-	if td.Role != ir.RoleDBTable || td.Queue != nil || td.Projection != nil || td.JsonField || td.GraphMember != nil ||
-		td.BehaviorTable != nil || td.BehaviorQueue != nil || td.RowTable != nil || td.SearchIndex {
-		return false
-	}
-	keys := 0
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			keys++
-		}
-	}
-	return keys == 1
 }
 
 // Trigger is the statement trigger that clears a deleted row's references.

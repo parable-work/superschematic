@@ -34,9 +34,9 @@ func checkVersioned(schema *ir.Schema, r *Result) {
 		if td.Optimistic {
 			switch {
 			case td.Role != ir.RoleDBTable:
-				r.errorf(td.Owner, "%s: @optimistic is only allowed on DB table types (this type has role %s)", td.Name, td.Role)
+				r.typeError(td, "%s: @optimistic is only allowed on DB table types (this type has role %s)", td.Name, td.Role)
 			case td.Versioned:
-				r.errorf(td.Owner, "%s: @versioned implies @optimistic; declare one of them", td.Name)
+				r.typeError(td, "%s: @versioned implies @optimistic; declare one of them", td.Name)
 			default:
 				checkVersionFieldCollision(td, "@optimistic", r)
 			}
@@ -46,7 +46,7 @@ func checkVersioned(schema *ir.Schema, r *Result) {
 		}
 
 		if td.Role != ir.RoleDBTable {
-			r.errorf(td.Owner, "%s: @versioned is only allowed on DB table types (this type has role %s)", td.Name, td.Role)
+			r.typeError(td, "%s: @versioned is only allowed on DB table types (this type has role %s)", td.Name, td.Role)
 			continue
 		}
 		checkVersionFieldCollision(td, "@versioned", r)
@@ -58,7 +58,7 @@ func checkVersioned(schema *ir.Schema, r *Result) {
 			}
 		}
 		if keyCount != 1 {
-			r.errorf(td.Owner, "%s: @versioned requires exactly one @key field, found %d", td.Name, keyCount)
+			r.typeError(td, "%s: @versioned requires exactly one @key field, found %d", td.Name, keyCount)
 		}
 
 		if td.VersionedConfig != nil {
@@ -72,7 +72,7 @@ func checkVersioned(schema *ir.Schema, r *Result) {
 func checkVersionFieldCollision(td *ir.TypeDef, decorator string, r *Result) {
 	for _, fd := range td.Fields {
 		if fd.Name == "version" || fd.Name == "_version" {
-			r.errorf(td.Owner, "%s.%s: a %s type cannot declare a field named %s; it collides with the generated _version field", td.Name, fd.Name, decorator, fd.Name)
+			r.fieldError(td, fd.Name, "%s.%s: a %s type cannot declare a field named %s; it collides with the generated _version field", td.Name, fd.Name, decorator, fd.Name)
 		}
 	}
 }
@@ -80,16 +80,16 @@ func checkVersionFieldCollision(td *ir.TypeDef, decorator string, r *Result) {
 func checkVersionedConfig(schema *ir.Schema, td *ir.TypeDef, singleKey bool, r *Result) {
 	cfg := td.VersionedConfig
 	if cfg.RetentionDays != nil && *cfg.RetentionDays <= 0 {
-		r.errorf(td.Owner, "%s: @versioned retentionDays must be greater than 0", td.Name)
+		r.typeError(td, "%s: @versioned retentionDays must be greater than 0", td.Name)
 	}
 	if cfg.RetentionDays != nil && *cfg.RetentionDays > maxRetentionDays {
-		r.errorf(td.Owner, "%s: @versioned retentionDays must be at most %d, the largest Postgres INTEGER the prune function takes, got %d", td.Name, maxRetentionDays, *cfg.RetentionDays)
+		r.typeError(td, "%s: @versioned retentionDays must be at most %d, the largest Postgres INTEGER the prune function takes, got %d", td.Name, maxRetentionDays, *cfg.RetentionDays)
 	}
 	if cfg.PartitionBy != "" && cfg.PartitionBy != "month" {
-		r.errorf(td.Owner, "%s: @versioned partitionBy must be \"month\" when set", td.Name)
+		r.typeError(td, "%s: @versioned partitionBy must be \"month\" when set", td.Name)
 	}
 	if len(cfg.PruneKeepReferencedBy) > 0 && cfg.RetentionDays == nil {
-		r.errorf(td.Owner, "%s: @versioned pruneKeepReferencedBy requires retentionDays (it only shapes the generated prune function)", td.Name)
+		r.typeError(td, "%s: @versioned pruneKeepReferencedBy requires retentionDays (it only shapes the generated prune function)", td.Name)
 	}
 	seen := map[ir.PruneReference]bool{}
 	for _, pin := range cfg.PruneKeepReferencedBy {
@@ -104,11 +104,11 @@ func checkVersionedConfig(schema *ir.Schema, td *ir.TypeDef, singleKey bool, r *
 			{"versionColumn", pin.VersionColumn},
 		} {
 			if !sqlIdentifierPattern.MatchString(part.value) {
-				r.errorf(td.Owner, "%s: @versioned pruneKeepReferencedBy %s must be a snake_case SQL identifier, got %q", td.Name, part.name, part.value)
+				r.typeError(td, "%s: @versioned pruneKeepReferencedBy %s must be a snake_case SQL identifier, got %q", td.Name, part.name, part.value)
 			}
 		}
 		if seen[*pin] {
-			r.errorf(td.Owner, "%s: @versioned pruneKeepReferencedBy repeats %s(%s, %s)", td.Name, pin.Table, pin.KeyColumn, pin.VersionColumn)
+			r.typeError(td, "%s: @versioned pruneKeepReferencedBy repeats %s(%s, %s)", td.Name, pin.Table, pin.KeyColumn, pin.VersionColumn)
 		}
 		seen[*pin] = true
 		if singleKey {
@@ -137,15 +137,15 @@ func checkPinColumns(schema *ir.Schema, td *ir.TypeDef, pin *ir.PruneReference, 
 	}
 	switch keyColumn, ok := columns[pin.KeyColumn]; {
 	case !ok:
-		r.errorf(td.Owner, "%s: keyColumn %s is not a column of %s", where, pin.KeyColumn, pinned.Name)
+		r.typeError(td, "%s: keyColumn %s is not a column of %s", where, pin.KeyColumn, pinned.Name)
 	case !sameColumnType(schema, keyColumn, key.TypeRef.Name):
-		r.errorf(td.Owner, "%s: keyColumn %s must hold the key type of %s (%s)", where, pin.KeyColumn, td.Name, key.TypeRef.Name)
+		r.typeError(td, "%s: keyColumn %s must hold the key type of %s (%s)", where, pin.KeyColumn, td.Name, key.TypeRef.Name)
 	}
 	switch versionColumn, ok := columns[pin.VersionColumn]; {
 	case !ok:
-		r.errorf(td.Owner, "%s: versionColumn %s is not a column of %s", where, pin.VersionColumn, pinned.Name)
+		r.typeError(td, "%s: versionColumn %s is not a column of %s", where, pin.VersionColumn, pinned.Name)
 	case versionColumn != int64Column:
-		r.errorf(td.Owner, "%s: versionColumn %s must be a Generic.Int64 column", where, pin.VersionColumn)
+		r.typeError(td, "%s: versionColumn %s must be a Generic.Int64 column", where, pin.VersionColumn)
 	}
 }
 
@@ -258,24 +258,24 @@ func checkExclude(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	seen := map[string]bool{}
 	for _, name := range td.VersionedConfig.Exclude {
 		if seen[name] {
-			r.errorf(td.Owner, "%s: @versioned exclude repeats %s", td.Name, name)
+			r.typeError(td, "%s: @versioned exclude repeats %s", td.Name, name)
 			continue
 		}
 		seen[name] = true
-		fd := fieldNamed(td, name)
+		fd := td.Field(name)
 		switch {
 		case fd == nil:
-			r.errorf(td.Owner, "%s: @versioned exclude %q is not a field of %s", td.Name, name, td.Name)
+			r.typeError(td, "%s: @versioned exclude %q is not a field of %s", td.Name, name, td.Name)
 		case fd.Key:
-			r.errorf(td.Owner, "%s: @versioned exclude cannot name the key %s: history rows are found by it", td.Name, name)
+			r.typeError(td, "%s: @versioned exclude cannot name the key %s: history rows are found by it", td.Name, name)
 		case name == "deletedAt":
-			r.errorf(td.Owner, "%s: @versioned exclude cannot name deletedAt: the history readers tell a soft-deleted image by it", td.Name)
+			r.typeError(td, "%s: @versioned exclude cannot name deletedAt: the history readers tell a soft-deleted image by it", td.Name)
 		case isTableRelation(schema, fd):
-			r.errorf(td.Owner, "%s: @versioned exclude cannot name the relation %s: its as-of reader finds history rows by it", td.Name, name)
+			r.typeError(td, "%s: @versioned exclude cannot name the relation %s: its as-of reader finds history rows by it", td.Name, name)
 		case td.GraphMember != nil && fd.ConflictUnit != ir.ConflictUnitExcluded && !auditFields[name]:
-			r.errorf(td.Owner, "%s: a @graphMember may exclude only audit fields and fields with @conflictUnit(\"excluded\"), and %s is content its commits read back from history", td.Name, name)
+			r.typeError(td, "%s: a @graphMember may exclude only audit fields and fields with @conflictUnit(\"excluded\"), and %s is content its commits read back from history", td.Name, name)
 		case td.GraphMember != nil && fd.Required && !auditFields[name]:
-			r.errorf(td.Owner, "%s: a @graphMember may exclude only nullable fields besides its audit fields, and %s is required: Revert and Merge rebuild rows from history images, which would write it as NULL", td.Name, name)
+			r.typeError(td, "%s: a @graphMember may exclude only nullable fields besides its audit fields, and %s is required: Revert and Merge rebuild rows from history images, which would write it as NULL", td.Name, name)
 		}
 	}
 }

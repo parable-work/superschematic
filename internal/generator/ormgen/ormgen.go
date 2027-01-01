@@ -2975,18 +2975,12 @@ func extractRelationship(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[s
 }
 
 func targetPrimaryKeyIsPointer(targetType string, schema *ir.Schema, scalars map[string]scalarLookup, unionNames map[string]bool, shapes codegen.GoOptionalShapes) bool {
-	typeDef := schema.Types[targetType]
-	if typeDef == nil {
+	key := schema.Types[targetType].FirstKey()
+	if key == nil {
 		return false
 	}
-	for _, fieldDef := range typeDef.Fields {
-		if fieldDef == nil || !fieldDef.Key {
-			continue
-		}
-		field := extractField(fieldDef, schema, scalars, unionNames, shapes)
-		return field.GoPointer()
-	}
-	return false
+	field := extractField(key, schema, scalars, unionNames, shapes)
+	return field.GoPointer()
 }
 
 // HasManyBack is the to-one relation of a hasMany relationship's target

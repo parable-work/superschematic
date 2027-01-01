@@ -32,7 +32,7 @@ func checkServiceClock(td *ir.TypeDef, config json.RawMessage, r *Result) {
 		return
 	}
 	fail := func(reason string) {
-		r.errorf(td.Owner, "type %s: behavior ServiceClock config: %s", td.Name, reason)
+		r.typeError(td, "type %s: behavior ServiceClock config: %s", td.Name, reason)
 	}
 	workflow, why := flowOf(td, clock.Status)
 	if why != "" {

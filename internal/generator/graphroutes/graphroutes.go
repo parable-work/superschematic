@@ -146,15 +146,5 @@ func RelationTarget(db *ir.Schema, fd *ir.FieldDef) *ir.TypeDef {
 
 // KeyField returns td's @key field, else its field named id, or nil.
 func KeyField(td *ir.TypeDef) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd
-		}
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd
-		}
-	}
-	return nil
+	return td.KeyOrID()
 }

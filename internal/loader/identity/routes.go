@@ -755,19 +755,15 @@ func field(name, typeName string, required bool, comment string) *ir.FieldDef {
 
 // keyOf returns the type of td's key.
 func keyOf(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd.TypeRef.Name
-		}
+	if key := td.FirstKey(); key != nil {
+		return key.TypeRef.Name
 	}
 	return "string"
 }
 
 func fieldOf(td *ir.TypeDef, name string) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd.Name == name {
-			return fd
-		}
+	if fd := td.Field(name); fd != nil {
+		return fd
 	}
 	return &ir.FieldDef{Name: name, TypeRef: ir.TypeRef{Name: "string"}, Required: true}
 }

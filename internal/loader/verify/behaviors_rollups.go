@@ -59,7 +59,7 @@ func (checks *behaviorChecks) checkRollupsConfig(td *ir.TypeDef, ref ir.Behavior
 	}
 	for i, name := range names {
 		if why := checks.rollupProblem(td, specs[i]); why != "" {
-			r.errorf(td.Owner, "type %s: behavior %s config: rollup %s: %s", td.Name, ref.Name, name, why)
+			r.typeError(td, "type %s: behavior %s config: rollup %s: %s", td.Name, ref.Name, name, why)
 			return
 		}
 	}
@@ -99,7 +99,7 @@ func (checks *behaviorChecks) rollupProblem(td *ir.TypeDef, spec rollupSpec) str
 	if linking == nil || linking.Role != ir.RoleDBTable || linking.JsonField {
 		return fmt.Sprintf("%s is not a table of %s", spec.Schema, schema.Name)
 	}
-	link := fieldNamedIn(linking, spec.Link)
+	link := linking.Field(spec.Link)
 	if link == nil || link.Owned() || !sqlutil.IsTableRelation(schema, link) || link.TypeRef.IsArray || link.TypeRef.Name != td.Name {
 		var pointing []string
 		for _, fd := range linking.Fields {

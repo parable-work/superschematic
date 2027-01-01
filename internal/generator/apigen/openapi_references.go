@@ -117,7 +117,7 @@ func resolveReference(schema *ir.Schema, dependencies map[string]*ir.Schema, ref
 // (handlerName), and its tool name (ToolName), as the SDKs name it.
 func endpointNames(set *ir.OperationSet, op *ir.FieldDef) (operationID, tool string) {
 	namespace := codegen.OperationNamespace(set.Name)
-	return handlerName(namespace, op.Name), ToolName(namespace, op.Name)
+	return codegen.HandlerName(namespace, op.Name), ToolName(namespace, op.Name)
 }
 
 // fieldReference is the reference field of holder holds, written or

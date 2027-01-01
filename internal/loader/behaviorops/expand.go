@@ -285,7 +285,7 @@ func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
 	if td == nil {
 		return nil, fmt.Errorf("behaviorops: %s: %s declares no type %s", set.Name, db.Name, set.BehaviorOperations.Type)
 	}
-	key := keyField(td)
+	key := td.OneKey()
 	if key == nil {
 		return nil, fmt.Errorf("behaviorops: %s: %s has no @key field", set.Name, td.Name)
 	}
@@ -701,10 +701,8 @@ func (b *builder) presentPreconditions(name string) {
 		if td.Name != name {
 			continue
 		}
-		for _, fd := range td.Fields {
-			if fd.Name == PreconditionsMember {
-				return
-			}
+		if td.Field(PreconditionsMember) != nil {
+			return
 		}
 		fd := &ir.FieldDef{
 			Name:    PreconditionsMember,
@@ -976,19 +974,4 @@ func stringValues(values []any) ([]string, bool) {
 		out = append(out, text)
 	}
 	return out, true
-}
-
-// keyField returns td's one @key field, or nil when it has none or
-// several.
-func keyField(td *ir.TypeDef) *ir.FieldDef {
-	var key *ir.FieldDef
-	for _, fd := range td.Fields {
-		if fd.Key {
-			if key != nil {
-				return nil
-			}
-			key = fd
-		}
-	}
-	return key
 }

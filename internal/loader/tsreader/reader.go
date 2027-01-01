@@ -226,6 +226,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *Sch
 		deps[dep.Name] = dep.Kind
 	}
 	in := &verify.Input{
+		Locations:      w.locations,
 		Dependencies:   deps,
 		ImportSites:    w.importSites,
 		CapabilityUses: w.capabilityUses,

@@ -2585,13 +2585,8 @@ func (b *builder) buildTableIncludes(dbName string, includes []ir.TableOperation
 		}
 		keyField := ""
 		if db != nil {
-			if target := db.Types[inc.Type]; target != nil {
-				for _, f := range target.Fields {
-					if f != nil && f.Key {
-						keyField = f.Name
-						break
-					}
-				}
+			if key := db.Types[inc.Type].FirstKey(); key != nil {
+				keyField = key.Name
 			}
 		}
 		item := TableInclude{

@@ -16,9 +16,9 @@ func checkUnknownFields(schema *ir.Schema, r *Result) {
 		}
 		switch {
 		case td.StrictJSON:
-			r.errorf(td.Owner, "%s: @allowUnknownFields contradicts @strictJSON: one accepts a key the type does not declare, the other refuses it", td.Name)
+			r.typeError(td, "%s: @allowUnknownFields contradicts @strictJSON: one accepts a key the type does not declare, the other refuses it", td.Name)
 		case td.DenyUnknownFields:
-			r.errorf(td.Owner, "%s: @allowUnknownFields contradicts @denyUnknownFields: one accepts a key the type does not declare, the other refuses it", td.Name)
+			r.typeError(td, "%s: @allowUnknownFields contradicts @denyUnknownFields: one accepts a key the type does not declare, the other refuses it", td.Name)
 		}
 	}
 }

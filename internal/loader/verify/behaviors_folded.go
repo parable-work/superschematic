@@ -33,7 +33,7 @@ func checkFoldedBehaviors(td *ir.TypeDef, r *Result) bool {
 	for _, ref := range td.Behaviors {
 		if replacement, ok := registry.FoldedBehavior(ref.Name); ok && !slices.Contains(refused, ref.Name) {
 			refused = append(refused, ref.Name)
-			r.errorf(td.Owner, "type %s composes %s, which is no longer a behavior (D103): %s", td.Name, ref.Name, replacement)
+			r.typeError(td, "type %s composes %s, which is no longer a behavior (D103): %s", td.Name, ref.Name, replacement)
 		}
 	}
 	return len(refused) > 0

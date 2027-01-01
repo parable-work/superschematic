@@ -58,26 +58,26 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 	filter := op.Filter
 	name := filter.Argument
 	if name == "" {
-		r.errorf("", "%s: its filter names no argument; a filter is an argument of the operation, filter: FilterBy<Item, Fields>", owner)
+		r.errorOn(owner, "", "%s: its filter names no argument; a filter is an argument of the operation, filter: FilterBy<Item, Fields>", owner)
 		name = ir.FilterParam
 	}
 	if !strings.EqualFold(op.HTTPMethod, "GET") || !op.TypeRef.IsArray || op.TypeRef.IsMap || op.TypeRef.IsArrayOfArrays {
-		r.errorf("", "%s: filter argument %s filters a list, and the operation is not a GET whose result is a list", owner, name)
+		r.errorOn(owner, "", "%s: filter argument %s filters a list, and the operation is not a GET whose result is a list", owner, name)
 	}
 	for _, arg := range op.Arguments {
 		switch {
 		case arg == nil:
 		case arg.Name == name:
-			r.errorf("", "%s: filter argument %s has the name of another argument", owner, name)
+			r.errorOn(owner, "", "%s: filter argument %s has the name of another argument", owner, name)
 		case arg.Name == ir.FilterParam:
-			r.errorf("", "%s: argument %s has the name of the query parameter the filter %s travels under, %s[field]; give it another name", owner, arg.Name, name, ir.FilterParam)
+			r.errorOn(owner, "", "%s: argument %s has the name of the query parameter the filter %s travels under, %s[field]; give it another name", owner, arg.Name, name, ir.FilterParam)
 		}
 	}
 	if op.Page != nil && slices.Contains(ir.PageParameterNames, name) {
-		r.errorf("", "%s: filter argument %s has the name of a page's parameter (%s)", owner, name, strings.Join(ir.PageParameterNames, ", "))
+		r.errorOn(owner, "", "%s: filter argument %s has the name of a page's parameter (%s)", owner, name, strings.Join(ir.PageParameterNames, ", "))
 	}
 	if len(filter.Fields) == 0 {
-		r.errorf("", "%s: filter argument %s names no field", owner, name)
+		r.errorOn(owner, "", "%s: filter argument %s names no field", owner, name)
 		return
 	}
 
@@ -85,7 +85,7 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 	item, itemSchema, found := sortItem(schema, in, itemName)
 	if !found {
 		if importedType(schema, itemName) {
-			r.errorf("", "%s: filter argument %s filters %s, which the loader could not read from the service that declares it; a filter's fields are held to their item", owner, name, itemName)
+			r.errorOn(owner, "", "%s: filter argument %s filters %s, which the loader could not read from the service that declares it; a filter's fields are held to their item", owner, name, itemName)
 			return
 		}
 		// A primitive, an enum or a union declares no field.
@@ -93,7 +93,7 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 		for _, field := range filter.Fields {
 			if field != nil && !seen[field.Name] {
 				seen[field.Name] = true
-				r.errorf("", "%s: filter argument %s names %s, which %s does not declare", owner, name, field.Name, itemName)
+				r.errorOn(owner, "", "%s: filter argument %s names %s, which %s does not declare", owner, name, field.Name, itemName)
 			}
 		}
 		return
@@ -102,30 +102,30 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 	seen := map[string]bool{}
 	for _, field := range filter.Fields {
 		if field == nil {
-			r.errorf("", "%s: filter argument %s holds an empty field", owner, name)
+			r.errorOn(owner, "", "%s: filter argument %s holds an empty field", owner, name)
 			continue
 		}
 		if seen[field.Name] {
-			r.errorf("", "%s: filter argument %s names %s twice", owner, name, field.Name)
+			r.errorOn(owner, "", "%s: filter argument %s names %s twice", owner, name, field.Name)
 			continue
 		}
 		seen[field.Name] = true
 		if filter.Or && field.Name == ir.FilterOr {
-			r.errorf("", "%s: filter argument %s names %s, which is where its groups travel when FilterBy takes { or: true } (filter[or][0][field]); filter by it under another name, or leave the groups out", owner, name, field.Name)
+			r.errorOn(owner, "", "%s: filter argument %s names %s, which is where its groups travel when FilterBy takes { or: true } (filter[or][0][field]); filter by it under another name, or leave the groups out", owner, name, field.Name)
 			continue
 		}
 		if field.Path != "" {
 			kind, operators, ref, problem := filterPathField(schema, in, paths, item, field)
 			if problem != "" {
-				r.errorf("", "%s: filter argument %s names %s, %s", owner, name, field.Name, problem)
+				r.errorOn(owner, "", "%s: filter argument %s names %s, %s", owner, name, field.Name, problem)
 				continue
 			}
 			fillFilterField(r, owner, name, field, kind, operators, ref, "the path "+field.Path)
 			continue
 		}
-		declared := ownField(item, field.Name)
+		declared := item.Field(field.Name)
 		if declared == nil {
-			r.errorf("", "%s: filter argument %s names %s, which %s does not declare", owner, name, field.Name, item.Name)
+			r.errorOn(owner, "", "%s: filter argument %s names %s, which %s does not declare", owner, name, field.Name, item.Name)
 			continue
 		}
 		kind, problem := FilterFieldKind(schema, itemSchema, in, item, declared)
@@ -133,7 +133,7 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 			problem = "which says when or by whom a row was deleted; a list of deleted rows is sorted by when, and filters by neither"
 		}
 		if problem != "" {
-			r.errorf("", "%s: filter argument %s names %s.%s, %s", owner, name, item.Name, declared.Name, problem)
+			r.errorOn(owner, "", "%s: filter argument %s names %s.%s, %s", owner, name, item.Name, declared.Name, problem)
 			continue
 		}
 		fillFilterField(r, owner, name, field, kind, ir.FilterOperators(kind, !declared.Required), ir.TypeRef{Name: declared.TypeRef.Name}, item.Name+"."+declared.Name)
@@ -145,15 +145,15 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 // a path; a data form that wrote others is refused.
 func fillFilterField(r *Result, owner, name string, field *ir.FilterField, kind string, operators []string, ref ir.TypeRef, from string) bool {
 	if field.Kind != "" && field.Kind != kind {
-		r.errorf("", "%s: filter argument %s gives %s the kind %s, and %s is %s; leave the kind out, the loader fills it", owner, name, field.Name, field.Kind, from, kind)
+		r.errorOn(owner, "", "%s: filter argument %s gives %s the kind %s, and %s is %s; leave the kind out, the loader fills it", owner, name, field.Name, field.Kind, from, kind)
 		return false
 	}
 	if field.Operators != nil && !slices.Equal(field.Operators, operators) {
-		r.errorf("", "%s: filter argument %s gives %s the operators %s, and a field of kind %s takes %s; leave them out, the loader fills them", owner, name, field.Name, strings.Join(field.Operators, ", "), kind, strings.Join(operators, ", "))
+		r.errorOn(owner, "", "%s: filter argument %s gives %s the operators %s, and a field of kind %s takes %s; leave them out, the loader fills them", owner, name, field.Name, strings.Join(field.Operators, ", "), kind, strings.Join(operators, ", "))
 		return false
 	}
 	if field.TypeRef != nil && *field.TypeRef != ref {
-		r.errorf("", "%s: filter argument %s gives %s the type %s, and %s holds %s; leave the type out, the loader fills it", owner, name, field.Name, typeLabel(*field.TypeRef), from, ref.Name)
+		r.errorOn(owner, "", "%s: filter argument %s gives %s the type %s, and %s holds %s; leave the type out, the loader fills it", owner, name, field.Name, typeLabel(*field.TypeRef), from, ref.Name)
 		return false
 	}
 	field.Kind = kind

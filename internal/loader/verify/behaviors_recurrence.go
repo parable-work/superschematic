@@ -51,7 +51,7 @@ func checkRecurrenceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef
 		return
 	}
 	if why := recurrenceProblem(schema, td, config); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

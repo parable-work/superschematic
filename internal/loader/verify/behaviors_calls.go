@@ -36,7 +36,7 @@ func checkBehaviorCalls(td *ir.TypeDef, owner registry.Behavior, reg *registry.R
 		}
 	}
 	if err := json.Unmarshal(owner.BehaviorDeclaration.Rules, &rules); err != nil {
-		r.errorf(td.Owner, "type %s: behavior %s operation rules: %v", td.Name, owner.Name, err)
+		r.typeError(td, "type %s: behavior %s operation rules: %v", td.Name, owner.Name, err)
 		return
 	}
 	for _, name := range slices.Sorted(maps.Keys(rules.Operations)) {
@@ -51,23 +51,23 @@ func checkBehaviorCalls(td *ir.TypeDef, owner registry.Behavior, reg *registry.R
 			at := fmt.Sprintf("type %s: %s.%s.effects[%d].call", td.Name, owner.Name, name, i)
 			calls++
 			if calls > 16 {
-				r.errorf(td.Owner, "%s: at most 16 calls per operation", at)
+				r.typeError(td, "%s: at most 16 calls per operation", at)
 				break
 			}
 			target, op, ok := callTarget(td, reg, call.Use, call.Operation)
 			if !ok || target.Name == owner.Name || !registry.RunsOnTheCore(target.Name) || registry.TableLeavesOut(target.Name, op.Name) != "" {
-				r.errorf(td.Owner, "%s: %s.%s must name a built-in row operation on this type", at, call.Use, call.Operation)
+				r.typeError(td, "%s: %s.%s must name a built-in row operation on this type", at, call.Use, call.Operation)
 				continue
 			}
 			if call.LeaseFrom != "" && !labels[call.LeaseFrom].acquiredLease {
-				r.errorf(td.Owner, "%s: leaseFrom %q must name an earlier Lease.acquire", at, call.LeaseFrom)
+				r.typeError(td, "%s: leaseFrom %q must name an earlier Lease.acquire", at, call.LeaseFrom)
 			}
 			if err := checkCallParams(target.Name, op, call.Params, labels, owner, name); err != nil {
-				r.errorf(td.Owner, "%s: %s.%s: %v", at, call.Use, call.Operation, err)
+				r.typeError(td, "%s: %s.%s: %v", at, call.Use, call.Operation, err)
 			}
 			if call.As != "" {
 				if _, exists := labels[call.As]; exists {
-					r.errorf(td.Owner, "%s: repeated label %q", at, call.As)
+					r.typeError(td, "%s: repeated label %q", at, call.As)
 				}
 				labels[call.As] = callLabel{op, target.Name == "Lease" && call.Use == "Lease" && op.Name == "acquire"}
 			}
@@ -76,10 +76,10 @@ func checkBehaviorCalls(td *ir.TypeDef, owner registry.Behavior, reg *registry.R
 			continue
 		}
 		if moves {
-			r.errorf(td.Owner, "type %s: %s.%s mixes call and move, use call for Workflow.transition", td.Name, owner.Name, name)
+			r.typeError(td, "type %s: %s.%s mixes call and move, use call for Workflow.transition", td.Name, owner.Name, name)
 		}
 		if err := checkReturnedCalls(rules.Operations[name].Result, labels, owner, name); err != nil {
-			r.errorf(td.Owner, "type %s: %s.%s.result: %v", td.Name, owner.Name, name, err)
+			r.typeError(td, "type %s: %s.%s.result: %v", td.Name, owner.Name, name, err)
 		}
 	}
 }

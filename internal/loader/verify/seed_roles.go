@@ -26,7 +26,7 @@ func checkSeedRoles(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if schema.Kind != ir.SchemaKindDB || td.UserRole == nil {
-			r.errorf(td.Owner, "%s: @seedRoles seeds the roles of the table that implements UserRole from @superschematic/db, and %s does not", td.Name, td.Name)
+			r.typeError(td, "%s: @seedRoles seeds the roles of the table that implements UserRole from @superschematic/db, and %s does not", td.Name, td.Name)
 			continue
 		}
 		seen := map[string]bool{}
@@ -36,18 +36,18 @@ func checkSeedRoles(schema *ir.Schema, in Input, r *Result) {
 			}
 			switch {
 			case strings.TrimSpace(seed.Name) == "":
-				r.errorf(td.Owner, "%s: @seedRoles holds a role with no name", td.Name)
+				r.typeError(td, "%s: @seedRoles holds a role with no name", td.Name)
 			case seen[seed.Name]:
-				r.errorf(td.Owner, "%s: @seedRoles names the role %q twice", td.Name, seed.Name)
+				r.typeError(td, "%s: @seedRoles names the role %q twice", td.Name, seed.Name)
 			}
 			seen[seed.Name] = true
 			listed := map[string]bool{}
 			for _, permission := range seed.Permissions {
 				switch {
 				case !identityPermission.MatchString(permission):
-					r.errorf(td.Owner, "%s: @seedRoles role %q's permission %q is not dotted segments of letters, digits, _ and -, such as orders.read", td.Name, seed.Name, permission)
+					r.typeError(td, "%s: @seedRoles role %q's permission %q is not dotted segments of letters, digits, _ and -, such as orders.read", td.Name, seed.Name, permission)
 				case listed[permission]:
-					r.errorf(td.Owner, "%s: @seedRoles role %q lists the permission %q twice", td.Name, seed.Name, permission)
+					r.typeError(td, "%s: @seedRoles role %q lists the permission %q twice", td.Name, seed.Name, permission)
 				}
 				listed[permission] = true
 			}
@@ -58,7 +58,7 @@ func checkSeedRoles(schema *ir.Schema, in Input, r *Result) {
 			if fd == nil || fd.Key || written[fd.Name] || !needsValueOnCreate(schema, td, fd, scalarTypes, policy) {
 				continue
 			}
-			r.errorf(td.Owner, "%s: @seedRoles inserts each role with its name and permissions alone, and %s.%s is required and has no default its column carries; make it optional or give it a Default<T, V>", td.Name, td.Name, fd.Name)
+			r.fieldError(td, fd.Name, "%s: @seedRoles inserts each role with its name and permissions alone, and %s.%s is required and has no default its column carries; make it optional or give it a Default<T, V>", td.Name, td.Name, fd.Name)
 		}
 	}
 }
@@ -108,7 +108,7 @@ func checkSeededRoles(schema, authDB *ir.Schema, sessions *ir.OperationSet, pref
 	cfg := sessions.UserSessions
 	for _, role := range cfg.DefaultRoles {
 		if seeded[role] == nil {
-			r.warnf("", "%s: @userSessions defaultRoles grants %s, which %s's @seedRoles does not seed: the first registration creates it with no permissions, so a user approved into it can do nothing until an administrator gives it some; seed it with @seedRoles on %s", sessions.Name, role, authDB.Name, roles.Name)
+			r.warnOn(sessions.Name, "", "%s: @userSessions defaultRoles grants %s, which %s's @seedRoles does not seed: the first registration creates it with no permissions, so a user approved into it can do nothing until an administrator gives it some; seed it with @seedRoles on %s", sessions.Name, role, authDB.Name, roles.Name)
 		}
 	}
 	first := cfg.FirstUser
@@ -119,7 +119,7 @@ func checkSeededRoles(schema, authDB *ir.Schema, sessions *ir.OperationSet, pref
 	if seed := seeded[first.Role]; seed != nil {
 		admin = seed.Permissions
 		if strings.Join(seed.Permissions, ",") != strings.Join(first.Permissions, ",") {
-			r.warnf("", "%s: @userSessions firstUser gives %s the permissions %s, and %s's @seedRoles seeds it with %s, which hold: firstUser's apply only to a role register creates", sessions.Name, first.Role, strings.Join(first.Permissions, ", "), authDB.Name, strings.Join(seed.Permissions, ", "))
+			r.warnOn(sessions.Name, "", "%s: @userSessions firstUser gives %s the permissions %s, and %s's @seedRoles seeds it with %s, which hold: firstUser's apply only to a role register creates", sessions.Name, first.Role, strings.Join(first.Permissions, ", "), authDB.Name, strings.Join(seed.Permissions, ", "))
 		}
 	}
 	if !cfg.Approval() {
@@ -137,7 +137,7 @@ func checkSeededRoles(schema, authDB *ir.Schema, sessions *ir.OperationSet, pref
 			}
 		}
 		if len(uncovered) > 0 {
-			r.warnf("", "%s: the first administrator's role %s does not cover %s, which the default role %s carries: approveUser needs the approver's permissions to cover the user's, so that administrator can approve no one", sessions.Name, first.Role, strings.Join(uncovered, ", "), role)
+			r.warnOn(sessions.Name, "", "%s: the first administrator's role %s does not cover %s, which the default role %s carries: approveUser needs the approver's permissions to cover the user's, so that administrator can approve no one", sessions.Name, first.Role, strings.Join(uncovered, ", "), role)
 		}
 	}
 }

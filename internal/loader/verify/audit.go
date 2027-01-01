@@ -50,7 +50,7 @@ func checkDBAudit(schema *ir.Schema, r *Result) {
 
 func checkAuditChainTable(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, r *Result) {
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "@auditChain on %s: %s", td.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "@auditChain on %s: %s", td.Name, fmt.Sprintf(format, args...))
 	}
 	switch {
 	case td.Role != ir.RoleDBTable || td.Projection != nil:
@@ -104,7 +104,7 @@ func checkAuditChainTable(schema *ir.Schema, td *ir.TypeDef, bases map[string]bo
 func checkChainedAccessLog(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	cfg := td.AccessLog
 	if cfg.RetentionDays < 0 {
-		r.errorf(td.Owner, "@accessLog on %s: retentionDays must be positive; got %d", td.Name, cfg.RetentionDays)
+		r.typeError(td, "@accessLog on %s: retentionDays must be positive; got %d", td.Name, cfg.RetentionDays)
 	}
 	if cfg.ScopeField != "" {
 		checkAuditScopeField(td, "@accessLog", cfg.ScopeField, r)
@@ -120,18 +120,18 @@ func checkAuditScopeField(td *ir.TypeDef, decorator, scopeField string, r *Resul
 	if td.TenantScoped && scopeField == ir.TenantIDField {
 		return
 	}
-	fd := fieldNamed(td, scopeField)
+	fd := td.Field(scopeField)
 	if fd == nil && strings.HasSuffix(scopeField, "Id") {
-		if rel := fieldNamed(td, strings.TrimSuffix(scopeField, "Id")); rel != nil && rel.IsRelation() {
+		if rel := td.Field(strings.TrimSuffix(scopeField, "Id")); rel != nil && rel.IsRelation() {
 			fd = rel
 		}
 	}
 	if fd == nil {
-		r.errorf(td.Owner, "%s on %s: scopeField %q is not a field of %s", decorator, td.Name, scopeField, td.Name)
+		r.typeError(td, "%s on %s: scopeField %q is not a field of %s", decorator, td.Name, scopeField, td.Name)
 		return
 	}
 	if fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField {
-		r.errorf(td.Owner, "%s on %s: scopeField %q must be a scalar or to-one relation, not a list, map, or JSON field", decorator, td.Name, scopeField)
+		r.typeError(td, "%s on %s: scopeField %q must be a scalar or to-one relation, not a list, map, or JSON field", decorator, td.Name, scopeField)
 	}
 }
 
@@ -139,7 +139,7 @@ func checkVersionGraphReceipts(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	rc := td.VersionGraph.Receipts
 	target := schema.Types[rc.Table]
 	if target == nil || target.Role != ir.RoleDBTable || target.JsonField || target.Projection != nil {
-		r.errorf(td.Owner, "%s: @versionGraph receipts.table names %q, which is not a DB table of %s", td.Name, rc.Table, schema.Name)
+		r.typeError(td, "%s: @versionGraph receipts.table names %q, which is not a DB table of %s", td.Name, rc.Table, schema.Name)
 	}
 	if rc.SigningKeyEnv != "" {
 		checkSigningKeyEnvInSchema(schema, td.Owner, td.Name, rc.SigningKeyEnv, r)

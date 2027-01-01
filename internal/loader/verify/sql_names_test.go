@@ -450,10 +450,10 @@ func TestIdentityAPIKeyOAuthAndProposalNamingOverrides(t *testing.T) {
 			t.Errorf("%s.SQLName = %q, want %q", table, got, want)
 		}
 	}
-	if got := fieldNamed(s.Types[ir.IdentityAPIKeyTable], "tokenHash").SQLName; got != "key_hash" {
+	if got := s.Types[ir.IdentityAPIKeyTable].Field("tokenHash").SQLName; got != "key_hash" {
 		t.Errorf("UserApiKey.tokenHash.SQLName = %q, want key_hash", got)
 	}
-	if got := fieldNamed(s.Types[ir.IdentityRoleProposalTable], "decidedBy").SQLName; got != "decider_id" {
+	if got := s.Types[ir.IdentityRoleProposalTable].Field("decidedBy").SQLName; got != "decider_id" {
 		t.Errorf("UserRoleProposal.decidedBy.SQLName = %q, want decider_id", got)
 	}
 

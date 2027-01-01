@@ -50,7 +50,7 @@ func (checks *behaviorChecks) checkLeaseConfig(td *ir.TypeDef, ref ir.BehaviorRe
 	}
 	if why := checks.leaseProblem(td, config.TTLMs, config.HeartbeatMs, config.MaxHoldField, config.Status, config.OnExpiry, config.Escalate,
 		config.MaxExpiries, config.Exempt, len(config.DirectOn) > 0, len(config.SweepMs) > 0, uses); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

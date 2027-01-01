@@ -181,7 +181,7 @@ func (checks *behaviorChecks) checkConstantsConfig(td *ir.TypeDef, ref ir.Behavi
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	// fields may be left out beside oneWay, a table whose one rule is a
 	// field that only moves forward (a read mark); a config with neither

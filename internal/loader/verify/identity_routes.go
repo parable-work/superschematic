@@ -59,6 +59,37 @@ func IdentityRoutesMessage(set *ir.OperationSet, problem IdentityRoutesProblem) 
 	return ""
 }
 
+// CheckIdentityClass checks the user model's empty route class at the
+// supplied syntax positions before the AST is discarded.
+func CheckIdentityClass(set *ir.OperationSet, previous []*ir.OperationSet, source OperationClassSource) []*Diagnostic {
+	r := &Result{}
+	checkIdentitySource(set, source, r)
+	for _, other := range previous {
+		switch {
+		case set.UserSessions != nil && other.UserSessions != nil:
+			r.classError(source.Class, IdentityRoutesSecond(set, other, "@userSessions"))
+		case set.UserAdministration != nil && other.UserAdministration != nil:
+			r.classError(source.Class, IdentityRoutesSecond(set, other, "@userAdministration"))
+		}
+	}
+	return r.Errors
+}
+
+func checkIdentitySource(set *ir.OperationSet, source OperationClassSource, r *Result) {
+	if source.Authenticated != (SourceLocation{}) {
+		r.classError(source.Authenticated, IdentityRoutesMessage(set, IdentityRoutesAuthenticated))
+	}
+	if set.Encrypted {
+		r.classError(source.Encrypted, IdentityRoutesMessage(set, IdentityRoutesEncrypted))
+	}
+	if set.ServiceCallers != nil {
+		r.classError(source.ServiceClause, IdentityRoutesMessage(set, IdentityRoutesServiceClause))
+	}
+	for _, member := range source.Members {
+		r.classError(member, IdentityRoutesMessage(set, IdentityRoutesMember))
+	}
+}
+
 // IdentityRoutesSecond words the refusal of set, a second route set of
 // other's decorator in one API.
 func IdentityRoutesSecond(set, other *ir.OperationSet, decorator string) string {
@@ -85,40 +116,40 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 		declared = true
 		decorator := IdentityRoutesDecorator(set)
 		if schema.Kind != ir.SchemaKindAPI {
-			r.errorf("", "%s: %s is only allowed in an API schema (this schema has kind %s)", set.Name, decorator, schema.Kind)
+			r.errorOn(set.Name, "", "%s: %s is only allowed in an API schema (this schema has kind %s)", set.Name, decorator, schema.Kind)
 		}
 		if set.UserSessions != nil && set.UserAdministration != nil {
-			r.errorf("", "%s: a class takes @userSessions or @userAdministration, not both", set.Name)
+			r.errorOn(set.Name, "", "%s: a class takes @userSessions or @userAdministration, not both", set.Name)
 		}
 		if cfg := set.UserSessions; cfg != nil {
 			if cfg.NoPasswords && !cfg.NoLogin && in.Registry.ExternalUsers() {
-				r.errorf("", "%s: @userSessions({ passwords: false }) serves the API's own sessions, and the auth provider %s signs the API's users in; set login: false in place of passwords: false", set.Name, in.Naming.OrDefault().AuthProvider)
+				r.errorOn(set.Name, "", "%s: @userSessions({ passwords: false }) serves the API's own sessions, and the auth provider %s signs the API's users in; set login: false in place of passwords: false", set.Name, in.Naming.OrDefault().AuthProvider)
 			} else if !cfg.NoLogin && in.Registry.ExternalUsers() {
-				r.errorf("", "%s: @userSessions has a password login, and the auth provider %s signs the API's users in; set login: false", set.Name, in.Naming.OrDefault().AuthProvider)
+				r.errorOn(set.Name, "", "%s: @userSessions has a password login, and the auth provider %s signs the API's users in; set login: false", set.Name, in.Naming.OrDefault().AuthProvider)
 			}
 			if cfg.APIKeys && in.Registry.ExternalUsers() {
-				r.errorf("", "%s: @userSessions makes API keys, and the auth provider %s authenticates every caller, so no key would be accepted; drop apiKeys", set.Name, in.Naming.OrDefault().AuthProvider)
+				r.errorOn(set.Name, "", "%s: @userSessions makes API keys, and the auth provider %s authenticates every caller, so no key would be accepted; drop apiKeys", set.Name, in.Naming.OrDefault().AuthProvider)
 			}
 			if cfg.NoPasswords && cfg.NoLogin {
-				r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityNoPasswordsNoLogin)
+				r.errorOn(set.Name, "", "%s: @userSessions: %s", set.Name, ir.IdentityNoPasswordsNoLogin)
 			}
 			if cfg.NoPasswords && cfg.Register {
-				r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityNoPasswordsRegister)
+				r.errorOn(set.Name, "", "%s: @userSessions: %s", set.Name, ir.IdentityNoPasswordsRegister)
 			}
 			if cfg.NoLogin && cfg.Register {
-				r.errorf("", "%s: @userSessions: register needs the login; drop register: true or login: false", set.Name)
+				r.errorOn(set.Name, "", "%s: @userSessions: register needs the login; drop register: true or login: false", set.Name)
 			}
 			if cfg.NoLogin && cfg.EmailConfirmation != "" {
-				r.errorf("", "%s: @userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false", set.Name)
+				r.errorOn(set.Name, "", "%s: @userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false", set.Name)
 			}
 			if cfg.NoLogin && cfg.APIKeys {
-				r.errorf("", "%s: @userSessions: apiKeys needs the login, since a key is made by a caller signed in with a session; drop apiKeys: true or login: false", set.Name)
+				r.errorOn(set.Name, "", "%s: @userSessions: apiKeys needs the login, since a key is made by a caller signed in with a session; drop apiKeys: true or login: false", set.Name)
 			}
 			checkIdentityRoutesPath(set, "@userSessions", cfg.Path, r)
 			checkIdentityRegistration(set, cfg, r)
 			checkIdentityOAuth(set, cfg, in, r)
 			if sessions != nil {
-				r.errorf("", "%s", IdentityRoutesSecond(set, sessions, "@userSessions"))
+				r.errorOn(set.Name, "", "%s", IdentityRoutesSecond(set, sessions, "@userSessions"))
 			} else {
 				sessions = set
 			}
@@ -128,31 +159,19 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 			if cfg.Review != nil {
 				switch {
 				case cfg.Review.Permission == "":
-					r.errorf("", "%s: @userAdministration review needs permission, the permission reviewers must hold", set.Name)
+					r.errorOn(set.Name, "", "%s: @userAdministration review needs permission, the permission reviewers must hold", set.Name)
 				case !identityPermission.MatchString(cfg.Review.Permission):
-					r.errorf("", "%s: @userAdministration review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", set.Name, cfg.Review.Permission)
+					r.errorOn(set.Name, "", "%s: @userAdministration review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", set.Name, cfg.Review.Permission)
 				}
 			}
 			if admin != nil {
-				r.errorf("", "%s", IdentityRoutesSecond(set, admin, "@userAdministration"))
+				r.errorOn(set.Name, "", "%s", IdentityRoutesSecond(set, admin, "@userAdministration"))
 			} else {
 				admin = set
 			}
 		}
-		if set.Encrypted {
-			r.errorf("", "%s", IdentityRoutesMessage(set, IdentityRoutesEncrypted))
-		}
-		if set.ServiceCallers != nil {
-			r.errorf("", "%s", IdentityRoutesMessage(set, IdentityRoutesServiceClause))
-		}
-		for _, op := range set.Operations {
-			// An operation the expansion added is the set's own; any other
-			// was authored.
-			if op.IdentityOperation == "" {
-				r.errorf("", "%s", IdentityRoutesMessage(set, IdentityRoutesMember))
-				break
-			}
-		}
+		source := r.classSource(set, func(op *ir.FieldDef) bool { return op.IdentityOperation != "" })
+		checkIdentitySource(set, source, r)
 	}
 	if !declared {
 		return
@@ -177,7 +196,7 @@ func checkIdentityOAuth(set *ir.OperationSet, cfg *ir.UserSessionsConfig, in Inp
 		return
 	}
 	if cfg.NoLogin {
-		r.errorf("", "%s: @userSessions: oauth needs the login, since a person signs in to consent; drop oauth or login: false", set.Name)
+		r.errorOn(set.Name, "", "%s: @userSessions: oauth needs the login, since a person signs in to consent; drop oauth or login: false", set.Name)
 	}
 	for _, ttl := range []struct {
 		key   string
@@ -188,40 +207,40 @@ func checkIdentityOAuth(set *ir.OperationSet, cfg *ir.UserSessionsConfig, in Inp
 		{"grantMaxTtlSeconds", oauth.GrantMaxTTLSeconds},
 	} {
 		if ttl.value < 0 {
-			r.errorf("", "%s: @userSessions oauth.%s must be a positive whole number of seconds", set.Name, ttl.key)
+			r.errorOn(set.Name, "", "%s: @userSessions oauth.%s must be a positive whole number of seconds", set.Name, ttl.key)
 		}
 	}
 	switch {
 	case oauth.AccessTokenTTL() >= oauth.RefreshTokenTTL():
-		r.errorf("", "%s: @userSessions oauth: an access token's lifetime (%d s) must be shorter than a refresh token's (%d s)", set.Name, oauth.AccessTokenTTL(), oauth.RefreshTokenTTL())
+		r.errorOn(set.Name, "", "%s: @userSessions oauth: an access token's lifetime (%d s) must be shorter than a refresh token's (%d s)", set.Name, oauth.AccessTokenTTL(), oauth.RefreshTokenTTL())
 	case oauth.RefreshTokenTTL() > oauth.GrantMaxTTL():
-		r.errorf("", "%s: @userSessions oauth: a refresh token's lifetime (%d s) must be no longer than a grant's (%d s)", set.Name, oauth.RefreshTokenTTL(), oauth.GrantMaxTTL())
+		r.errorOn(set.Name, "", "%s: @userSessions oauth: a refresh token's lifetime (%d s) must be no longer than a grant's (%d s)", set.Name, oauth.RefreshTokenTTL(), oauth.GrantMaxTTL())
 	}
 	if oauth.SignInPath != "" {
 		if !ir.ValidOAuthSignInPath(oauth.SignInPath) {
-			r.errorf("", "%s: @userSessions oauth.signInPath %q must be a path on the API's own origin: one leading /, then path characters, such as /auth/start", set.Name, oauth.SignInPath)
+			r.errorOn(set.Name, "", "%s: @userSessions oauth.signInPath %q must be a path on the API's own origin: one leading /, then path characters, such as /auth/start", set.Name, oauth.SignInPath)
 		}
 		if !cfg.NoPasswords {
-			r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityOAuthSignInPathPasswords)
+			r.errorOn(set.Name, "", "%s: @userSessions: %s", set.Name, ir.IdentityOAuthSignInPathPasswords)
 		}
 		if oauth.ConsentPath != "" {
-			r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityOAuthSignInPathConsent)
+			r.errorOn(set.Name, "", "%s: @userSessions: %s", set.Name, ir.IdentityOAuthSignInPathConsent)
 		}
 	}
 	if !oauth.MetadataDocuments() && !oauth.Registration() {
-		r.errorf("", "%s: @userSessions oauth.clients turns off both kinds of client, so no client could connect; keep metadataDocuments or registration", set.Name)
+		r.errorOn(set.Name, "", "%s: @userSessions oauth.clients turns off both kinds of client, so no client could connect; keep metadataDocuments or registration", set.Name)
 	}
 	switch {
 	case in.GoServer:
-		r.errorf("", "%s: @userSessions oauth: the Go server does not serve an OAuth authorization server yet (#695); serve the API in TypeScript or Rust, or drop oauth", set.Name)
+		r.errorOn(set.Name, "", "%s: @userSessions oauth: the Go server does not serve an OAuth authorization server yet (#695); serve the API in TypeScript or Rust, or drop oauth", set.Name)
 	case (in.TypeScriptServer || in.RustOutput != "") && !in.MCPServer:
-		r.errorf("", "%s: @userSessions oauth signs clients in to the API's MCP endpoint, which this API does not serve; set outputs.api.mcp: true, or drop oauth", set.Name)
+		r.errorOn(set.Name, "", "%s: @userSessions oauth signs clients in to the API's MCP endpoint, which this API does not serve; set outputs.api.mcp: true, or drop oauth", set.Name)
 	}
 }
 
 func checkIdentityRoutesPath(set *ir.OperationSet, decorator, path string, r *Result) {
 	if path != "" && !identityRoutesPath.MatchString(path) {
-		r.errorf("", "%s: %s path %q must be route segments joined by /, with no leading or trailing / and no {parameter}", set.Name, decorator, path)
+		r.errorOn(set.Name, "", "%s: %s path %q must be route segments joined by /, with no leading or trailing / and no {parameter}", set.Name, decorator, path)
 	}
 }
 
@@ -238,7 +257,7 @@ func checkIdentityRegistration(set *ir.OperationSet, cfg *ir.UserSessionsConfig,
 	switch cfg.Registration {
 	case "", ir.IdentityRegistrationOpen, ir.IdentityRegistrationApproval:
 	default:
-		r.errorf("", "%s: @userSessions registration %q must be %q or %q", set.Name, cfg.Registration, ir.IdentityRegistrationOpen, ir.IdentityRegistrationApproval)
+		r.errorOn(set.Name, "", "%s: @userSessions registration %q must be %q or %q", set.Name, cfg.Registration, ir.IdentityRegistrationOpen, ir.IdentityRegistrationApproval)
 	}
 	var keys []string
 	if cfg.Registration != "" {
@@ -255,34 +274,34 @@ func checkIdentityRegistration(set *ir.OperationSet, cfg *ir.UserSessionsConfig,
 		if len(keys) > 1 {
 			verb = "configure"
 		}
-		r.errorf("", "%s: @userSessions: %s %s register, which passwords: false does not serve; drop %s or passwords: false", set.Name, joinAnd(keys), verb, joinAnd(keys))
+		r.errorOn(set.Name, "", "%s: @userSessions: %s %s register, which passwords: false does not serve; drop %s or passwords: false", set.Name, joinAnd(keys), verb, joinAnd(keys))
 	} else if len(keys) > 0 && (!cfg.Register || cfg.NoLogin) {
 		verb := "configures"
 		if len(keys) > 1 {
 			verb = "configure"
 		}
-		r.errorf("", "%s: @userSessions %s %s register, which needs register: true and the login", set.Name, joinAnd(keys), verb)
+		r.errorOn(set.Name, "", "%s: @userSessions %s %s register, which needs register: true and the login", set.Name, joinAnd(keys), verb)
 	}
 	seen := map[string]bool{}
 	for _, role := range cfg.DefaultRoles {
 		switch {
 		case role == "":
-			r.errorf("", "%s: @userSessions defaultRoles holds an empty role name", set.Name)
+			r.errorOn(set.Name, "", "%s: @userSessions defaultRoles holds an empty role name", set.Name)
 		case seen[role]:
-			r.errorf("", "%s: @userSessions defaultRoles names %q twice", set.Name, role)
+			r.errorOn(set.Name, "", "%s: @userSessions defaultRoles names %q twice", set.Name, role)
 		}
 		seen[role] = true
 	}
 	if first := cfg.FirstUser; first != nil {
 		if first.Role == "" {
-			r.errorf("", "%s: @userSessions firstUser needs role, the name of the administrator's role", set.Name)
+			r.errorOn(set.Name, "", "%s: @userSessions firstUser needs role, the name of the administrator's role", set.Name)
 		}
 		if len(first.Permissions) == 0 {
-			r.errorf("", "%s: @userSessions firstUser needs permissions, at least one, which the role carries when register creates it", set.Name)
+			r.errorOn(set.Name, "", "%s: @userSessions firstUser needs permissions, at least one, which the role carries when register creates it", set.Name)
 		}
 		for _, permission := range first.Permissions {
 			if !identityPermission.MatchString(permission) {
-				r.errorf("", "%s: @userSessions firstUser permission %q is not dotted segments of letters, digits, _ and -, such as orders.read", set.Name, permission)
+				r.errorOn(set.Name, "", "%s: @userSessions firstUser permission %q is not dotted segments of letters, digits, _ and -, such as orders.read", set.Name, permission)
 			}
 		}
 	}
@@ -349,7 +368,7 @@ func checkIdentityRouteNames(schema, authDB *ir.Schema, r *Result) {
 		default:
 			continue
 		}
-		r.errorf(owner, "%s: the user model's routes add a type named %s, which the schema already defines; rename it", name, name)
+		r.errorOn(name, owner, "%s: the user model's routes add a type named %s, which the schema already defines; rename it", name, name)
 	}
 }
 
@@ -366,35 +385,35 @@ func checkIdentityRoutesAuthDB(schema, authDB *ir.Schema, sessions, admin *ir.Op
 	decorator := IdentityRoutesDecorator(first)
 	switch {
 	case schema.AuthDB == "":
-		r.errorf("", "%s: %s needs the API's config to name its authDb, the DB schema whose User table holds its users", first.Name, decorator)
+		r.errorOn(first.Name, "", "%s: %s needs the API's config to name its authDb, the DB schema whose User table holds its users", first.Name, decorator)
 		return
 	case authDB == nil:
-		r.errorf("", "%s: %s reads the User table of the authDb %s, which this load did not read", first.Name, decorator, schema.AuthDB)
+		r.errorOn(first.Name, "", "%s: %s reads the User table of the authDb %s, which this load did not read", first.Name, decorator, schema.AuthDB)
 		return
 	case authDB.Kind != ir.SchemaKindDB:
-		r.errorf("", "%s: %s needs the authDb %s to be a DB schema, and it has kind %s", first.Name, decorator, schema.AuthDB, authDB.Kind)
+		r.errorOn(first.Name, "", "%s: %s needs the authDb %s to be a DB schema, and it has kind %s", first.Name, decorator, schema.AuthDB, authDB.Kind)
 		return
 	}
 	user := authDB.UserTable()
 	if user == nil {
-		r.errorf("", "%s: %s needs a User table in the authDb %s, a table that implements User from @superschematic/db, and it has none", first.Name, decorator, schema.AuthDB)
+		r.errorOn(first.Name, "", "%s: %s needs a User table in the authDb %s, a table that implements User from @superschematic/db, and it has none", first.Name, decorator, schema.AuthDB)
 		return
 	}
 	if admin != nil && authDB.UserRoleTable() == nil {
-		r.errorf("", "%s: @userAdministration needs a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", admin.Name, schema.AuthDB)
+		r.errorOn(admin.Name, "", "%s: @userAdministration needs a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", admin.Name, schema.AuthDB)
 	}
 	if admin != nil && admin.UserAdministration.Review != nil {
 		if role := authDB.UserRoleTable(); role != nil {
 			switch {
 			case role.UserRole == nil || role.UserRole.Review == nil:
-				r.errorf("", "%s: @userAdministration review needs the UserRole table %s in authDb %s to declare review ({ review: { permission: %q } }) so the UserRoleProposal table exists", admin.Name, role.Name, schema.AuthDB, admin.UserAdministration.Review.Permission)
+				r.errorOn(admin.Name, "", "%s: @userAdministration review needs the UserRole table %s in authDb %s to declare review ({ review: { permission: %q } }) so the UserRoleProposal table exists", admin.Name, role.Name, schema.AuthDB, admin.UserAdministration.Review.Permission)
 			case role.UserRole.Review.Permission != admin.UserAdministration.Review.Permission:
-				r.errorf("", "%s: @userAdministration review.permission %q does not match %s's UserRole review.permission %q in authDb %s", admin.Name, admin.UserAdministration.Review.Permission, role.Name, role.UserRole.Review.Permission, schema.AuthDB)
+				r.errorOn(admin.Name, "", "%s: @userAdministration review.permission %q does not match %s's UserRole review.permission %q in authDb %s", admin.Name, admin.UserAdministration.Review.Permission, role.Name, role.UserRole.Review.Permission, schema.AuthDB)
 			}
 		}
 	}
 	if sessions != nil && (len(sessions.UserSessions.DefaultRoles) > 0 || sessions.UserSessions.FirstUser != nil) && authDB.UserRoleTable() == nil {
-		r.errorf("", "%s: @userSessions defaultRoles and firstUser grant roles, which need a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", sessions.Name, schema.AuthDB)
+		r.errorOn(sessions.Name, "", "%s: @userSessions defaultRoles and firstUser grant roles, which need a UserRole table in the authDb %s, a table that implements UserRole from @superschematic/db, and it has none", sessions.Name, schema.AuthDB)
 	}
 	if sessions != nil && sessions.UserSessions.EmailConfirmation != "" {
 		checkEmailConfirmation(sessions, authDB, user, schema.AuthDB, r)
@@ -481,22 +500,20 @@ func checkEmailConfirmation(sessions *ir.OperationSet, authDB *ir.Schema, user *
 		if login != nil {
 			name = login.TypeRef.Name
 		}
-		r.errorf("", "%s: @userSessions emailConfirmation confirms the email address that is a user's login, and %s.%s in the authDb %s is %s; make the login a Contact.Email, or drop emailConfirmation", sessions.Name, user.Name, user.User.Login, authDBName, name)
+		r.errorOn(sessions.Name, "", "%s: @userSessions emailConfirmation confirms the email address that is a user's login, and %s.%s in the authDb %s is %s; make the login a Contact.Email, or drop emailConfirmation", sessions.Name, user.Name, user.User.Login, authDBName, name)
 	}
 	if authDB.ChannelIdentitiesTable() == nil {
-		r.errorf("", "%s: @userSessions emailConfirmation holds the code on the login's channel identity, and the authDb %s declares no @channelIdentities table; declare one, or drop emailConfirmation", sessions.Name, authDBName)
+		r.errorOn(sessions.Name, "", "%s: @userSessions emailConfirmation holds the code on the login's channel identity, and the authDb %s declares no @channelIdentities table; declare one, or drop emailConfirmation", sessions.Name, authDBName)
 	}
 	if key := userKeyType(user); key != ir.IdentityAPIKeyKeyScalar {
-		r.errorf("", "%s: @userSessions emailConfirmation writes the login's channel identity, whose principal is an Identity.UUID, and %s's key in the authDb %s is %s", sessions.Name, user.Name, authDBName, key)
+		r.errorOn(sessions.Name, "", "%s: @userSessions emailConfirmation writes the login's channel identity, whose principal is an Identity.UUID, and %s's key in the authDb %s is %s", sessions.Name, user.Name, authDBName, key)
 	}
 }
 
 // userKeyType returns the type of td's key field.
 func userKeyType(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd.TypeRef.Name
-		}
+	if key := td.FirstKey(); key != nil {
+		return key.TypeRef.Name
 	}
 	return "string"
 }

@@ -45,7 +45,7 @@ func checkNumberingConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		return
 	}
 	if why := numberingProblem(schema, td, config.Format, config.Scope != nil, scopeLink(config.Scope), config.Reset == "yearly"); why != "" {
-		r.errorf(td.Owner, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
+		r.typeError(td, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
 	}
 }
 

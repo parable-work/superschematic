@@ -53,8 +53,8 @@ func userModel() *ir.Schema {
 func TestUserModelTraits(t *testing.T) {
 	account := func(s *ir.Schema) *ir.TypeDef { return s.Types["Account"] }
 	role := func(s *ir.Schema) *ir.TypeDef { return s.Types["Role"] }
-	accountField := func(s *ir.Schema, name string) *ir.FieldDef { return fieldNamed(s.Types["Account"], name) }
-	roleField := func(s *ir.Schema, name string) *ir.FieldDef { return fieldNamed(s.Types["Role"], name) }
+	accountField := func(s *ir.Schema, name string) *ir.FieldDef { return s.Types["Account"].Field(name) }
+	roleField := func(s *ir.Schema, name string) *ir.FieldDef { return s.Types["Role"].Field(name) }
 	cases := []struct {
 		name   string
 		mutate func(s *ir.Schema)

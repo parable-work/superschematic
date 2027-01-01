@@ -40,7 +40,7 @@ func (checks *behaviorChecks) checkPresenceConfig(td *ir.TypeDef, ref ir.Behavio
 		return
 	}
 	if why := checks.presenceProblem(td, uses, config.PrincipalField, config.OnMissed, config.OnBeat, config.ReleaseLeases, len(config.SweepMs) > 0, config.TTLByState, config.Status); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

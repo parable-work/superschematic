@@ -30,7 +30,7 @@ func (checks *behaviorChecks) checkOrderedConfig(td *ir.TypeDef, ref ir.Behavior
 		return
 	}
 	if why := checks.orderedProblem(td, *config.Within); why != "" {
-		r.errorf(td.Owner, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
+		r.typeError(td, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
 	}
 }
 

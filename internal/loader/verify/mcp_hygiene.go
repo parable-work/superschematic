@@ -54,7 +54,7 @@ func checkMCPHygiene(schema *ir.Schema, in Input, r *Result) {
 			if op.Docs != nil && op.Docs.ReplayMode == ir.DocsReplayModeReadOnly {
 				invVal := op.MCP.Invocation.Value
 				if invVal != "" && policy.Confirms(invVal) {
-					r.warnf("", "%s: visible @mcp tool %s declares replayMode read_only with %s %q; requiring human confirmation on a read-only tool slows autonomous agent loops without protecting state—prefer %q unless the read itself is sensitive", owner, handle, policy.Key, invVal, policy.Default)
+					r.warnOn(owner, "", "%s: visible @mcp tool %s declares replayMode read_only with %s %q; requiring human confirmation on a read-only tool slows autonomous agent loops without protecting state—prefer %q unless the read itself is sensitive", owner, handle, policy.Key, invVal, policy.Default)
 				}
 			}
 

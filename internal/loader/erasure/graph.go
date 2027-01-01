@@ -382,10 +382,8 @@ func checkFollowedValue(schema *ir.Schema, root, td *ir.TypeDef, node *ir.Erasur
 
 // keyFieldName is the field that holds td's key.
 func keyFieldName(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			return fd.Name
-		}
+	if key := td.FirstKey(); key != nil {
+		return key.Name
 	}
 	return "id"
 }

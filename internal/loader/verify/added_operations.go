@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	ir "github.com/parable-work/superschematic/ir"
@@ -33,26 +34,23 @@ func indexOperations(schema *ir.Schema, own func(*ir.OperationSet) bool, default
 		if set == nil || own(set) {
 			continue
 		}
-		namespace := setNamespace(set.Name)
+		routes := codegen.RoutesFor(set.Name)
 		for _, op := range set.Operations {
 			if op == nil {
 				continue
 			}
 			owner := set.Name + "." + op.Name
-			index.operations[namespace+"."+op.Name] = owner
+			index.operations[routes.Namespace+"."+op.Name] = owner
 			if op.MCP != nil && !op.MCP.Hidden && op.MCP.Handle != "" {
 				index.handles[op.MCP.Handle] = owner
 			}
-			var method, path string
-			var ok bool
-			if defaultMethods {
-				method, path, ok = setOperationRoute(schema, set, namespace, op)
-			} else {
-				method, path, ok = operationRoute(schema, namespace, op)
+			// Ordered expansions compare only explicit methods. Other expansions
+			// include default methods, except for MCP event declarations.
+			if (defaultMethods && set.IsMCPEvents()) || (!defaultMethods && op.HTTPMethod == "") {
+				continue
 			}
-			if ok {
-				index.routes = append(index.routes, addedRoute{owner, method, path})
-			}
+			route := routes.Resolve(schema, op)
+			index.routes = append(index.routes, addedRoute{owner, route.Method, route.Path})
 		}
 	}
 	return index
@@ -105,7 +103,7 @@ func checkOrderedOperations(schema *ir.Schema, plans []operationPlan, origin str
 // exclusively. Row features may share definitions between sets.
 func (index *operationIndex) checkAddedNames(schema *ir.Schema, p operationPlan, origin string, r *Result) {
 	report := func(kind, name, detail string) {
-		r.errorf("", "%s: %s adds the %s %s%s, and %s already declares or imports one of that name; rename it", p.set.Name, p.decorator, kind, name, detail, schema.Name)
+		r.errorOn(p.set.Name, "", "%s: %s adds the %s %s%s, and %s already declares or imports one of that name; rename it", p.set.Name, p.decorator, kind, name, detail, schema.Name)
 	}
 	if origin != "" && origin != ir.OriginAccessGrantsOperations {
 		for _, a := range p.Added {
@@ -170,7 +168,7 @@ func (index *operationIndex) declared(schema *ir.Schema, origin, name string) bo
 
 func (index *operationIndex) checkOperation(p operationPlan, op *ir.FieldDef, origin string, r *Result) {
 	name := p.set.Name
-	namespace := setNamespace(name)
+	namespace := codegen.OperationNamespace(name)
 	owner, key := name+"."+op.Name, namespace+"."+op.Name
 	// Triage and access grants each supply one fixed set. Their names,
 	// handles and routes only need comparing with other sets.
@@ -193,7 +191,7 @@ func (index *operationIndex) checkOperation(p operationPlan, op *ir.FieldDef, or
 		toolDetail = ", for " + subject
 	}
 	if other, taken := index.operations[key]; taken {
-		r.errorf("", "%s: %s adds the operation %s%s to the namespace %s, where %s takes that name; rename that operation, or name the set for another namespace", name, p.decorator, op.Name, operationDetail, namespace, other)
+		r.errorOn(p.set.Name, "", "%s: %s adds the operation %s%s to the namespace %s, where %s takes that name; rename that operation, or name the set for another namespace", name, p.decorator, op.Name, operationDetail, namespace, other)
 	}
 	if !fixed {
 		index.operations[key] = owner
@@ -203,10 +201,10 @@ func (index *operationIndex) checkOperation(p operationPlan, op *ir.FieldDef, or
 	}
 	handle := op.MCP.Handle
 	if !fixed && len(handle) > ir.MCPHandleMaxLength {
-		r.errorf("", "%s: the MCP handle of %s, %q, is longer than %d characters (D11)", name, subject, handle, ir.MCPHandleMaxLength)
+		r.errorOn(p.set.Name, "", "%s: the MCP handle of %s, %q, is longer than %d characters (D11)", name, subject, handle, ir.MCPHandleMaxLength)
 	}
 	if other, taken := index.handles[handle]; taken {
-		r.errorf("", "%s: %s adds the MCP tool %q%s, and %s's @mcp takes that handle; rename that handle (D11)", name, p.decorator, handle, toolDetail, other)
+		r.errorOn(p.set.Name, "", "%s: %s adds the MCP tool %q%s, and %s's @mcp takes that handle; rename that handle (D11)", name, p.decorator, handle, toolDetail, other)
 	}
 	if !fixed {
 		index.handles[handle] = owner
@@ -258,9 +256,9 @@ func (index *operationIndex) checkAddedRoutes(plans []operationPlan, origin stri
 
 func (index *operationIndex) checkRoute(p operationPlan, op *ir.FieldDef, route addedRoute, advice string, skipSelf bool, r *Result) {
 	for _, other := range index.routes {
-		if (skipSelf && other.owner == route.owner) || other.method != route.method || !routesMatch(route.path, other.path) {
+		if (skipSelf && other.owner == route.owner) || other.method != route.method || !codegen.RoutesOverlap(route.path, other.path) {
 			continue
 		}
-		r.errorf("", "%s: the operation %s it adds is routed at %s %s, which %s's %s %s also matches: %s", p.set.Name, op.Name, route.method, route.path, other.owner, other.method, other.path, advice)
+		r.errorOn(p.set.Name, "", "%s: the operation %s it adds is routed at %s %s, which %s's %s %s also matches: %s", p.set.Name, op.Name, route.method, route.path, other.owner, other.method, other.path, advice)
 	}
 }

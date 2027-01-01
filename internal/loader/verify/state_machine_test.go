@@ -123,11 +123,11 @@ func TestStateMachineRefusesAFieldNoEnumTypes(t *testing.T) {
 
 func TestStateMachineRefusesAListOrAMapOfAnEnum(t *testing.T) {
 	schema, in := machineSchema()
-	fieldNamed(ticketOf(schema), "state").TypeRef.IsArray = true
+	ticketOf(schema).Field("state").TypeRef.IsArray = true
 	wantMachineErrors(t, schema, in, "@stateMachine on Ticket.state: state is a list of TicketState, and a machine governs a field that holds one state; type it by the enum itself, as E, Nullable<E> or Default<E, V>")
 
 	schema, in = machineSchema()
-	fieldNamed(ticketOf(schema), "state").TypeRef.IsMap = true
+	ticketOf(schema).Field("state").TypeRef.IsMap = true
 	wantMachineErrors(t, schema, in, "@stateMachine on Ticket.state: state is a map of TicketState, and a machine governs a field that holds one state; type it by the enum itself, as E, Nullable<E> or Default<E, V>")
 }
 
@@ -174,7 +174,7 @@ func TestStateMachineRefusesAStateThatIsNoMember(t *testing.T) {
 
 func TestStateMachineRefusesANullStartOnARequiredField(t *testing.T) {
 	schema, in := machineSchema()
-	fieldNamed(ticketOf(schema), "review").Required = true
+	ticketOf(schema).Field("review").Required = true
 	wantMachineErrors(t, schema, in,
 		"@stateMachine on Ticket.review: fromNull lists the states a null takes, and review is required, so it is never null; type it Nullable<Review>, or leave fromNull out",
 		`@stateMachine on Ticket.review: "RETRY" returns the field to null, and review is required; type it Nullable<Review>, or take null out of the state's transitions`,
@@ -210,7 +210,7 @@ func TestStateMachineRefusesAStateNoMoveReachesFromNull(t *testing.T) {
 func TestStateMachineReachesAStateThroughAReturnToNull(t *testing.T) {
 	schema, in := machineSchema()
 	retry := "RETRY"
-	fieldNamed(ticketOf(schema), "review").Default = &retry
+	ticketOf(schema).Field("review").Default = &retry
 	review := machineOf(schema, "review")
 	review.FromNull = []string{"APPROVED", "REJECTED"}
 	review.Transitions = []*ir.StateTransition{{From: "RETRY", ToNull: true}}
@@ -229,7 +229,7 @@ func TestStateMachineReachesAStateThroughAReturnToNull(t *testing.T) {
 // born in whatever state their writer gives them.
 func TestStateMachineWithNoStartIsNotWalked(t *testing.T) {
 	schema, in := machineSchema()
-	fieldNamed(ticketOf(schema), "state").Default = nil
+	ticketOf(schema).Field("state").Default = nil
 	machineOf(schema, "state").Transitions = []*ir.StateTransition{{From: "resolved", To: []string{"closed"}}}
 	wantMachineErrors(t, schema, in)
 }

@@ -26,23 +26,23 @@ func checkTeams(schema *ir.Schema, in Input, r *Result) {
 		for i, td := range teams {
 			names[i] = td.Name
 		}
-		r.errorf(teams[1].Owner, "@team marks %s; a schema has one table of teams", strings.Join(names, " and "))
+		r.typeError(teams[1], "@team marks %s; a schema has one table of teams", strings.Join(names, " and "))
 	}
 	members := schema.TeamMembersTable()
 	checkAccessTable(schema, in, "@teamMembers", func(td *ir.TypeDef) bool { return td.TeamMembers != nil }, r)
 	for _, td := range teams {
 		switch {
 		case schema.Kind != ir.SchemaKindDB || td.Role != ir.RoleDBTable || td.Projection != nil:
-			r.errorf(td.Owner, "@team on %s: the class is a table of a DB service, whose rows are teams", td.Name)
+			r.typeError(td, "@team on %s: the class is a table of a DB service, whose rows are teams", td.Name)
 		case keyScalar(td) != "Identity.UUID":
-			r.errorf(td.Owner, "@team on %s: its key is %s, and an audience names a team by its id, an Identity.UUID; key the table by an Identity.UUID", td.Name, keyScalarOrNone(td))
+			r.typeError(td, "@team on %s: its key is %s, and an audience names a team by its id, an Identity.UUID; key the table by an Identity.UUID", td.Name, keyScalarOrNone(td))
 		case members == nil:
-			r.errorf(td.Owner, "@team on %s: the schema has no @teamMembers class, so the teams have no members; declare one (@teamMembers() export abstract class TeamMember {})", td.Name)
+			r.typeError(td, "@team on %s: the schema has no @teamMembers class, so the teams have no members; declare one (@teamMembers() export abstract class TeamMember {})", td.Name)
 		}
 		refuseSQLiteReaders(schema, in, td, "@team", r)
 	}
 	if members != nil && len(teams) == 0 {
-		r.errorf(members.Owner, "@teamMembers on %s: the schema has no @team table, whose teams the membership holds; mark the table of teams @team", members.Name)
+		r.typeError(members, "@teamMembers on %s: the schema has no @team table, whose teams the membership holds; mark the table of teams @team", members.Name)
 	}
 }
 

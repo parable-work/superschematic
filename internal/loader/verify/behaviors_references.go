@@ -34,7 +34,7 @@ func (checks *behaviorChecks) configReferencesHold(td *ir.TypeDef, ref ir.Behavi
 		return true
 	}
 	fail := func(format string, args ...any) bool {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 		return false
 	}
 	workflows := workflowUses(td)

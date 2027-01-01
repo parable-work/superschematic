@@ -43,7 +43,7 @@ func checkDerivedFields(schema *ir.Schema, in Input, r *Result) {
 			}
 			for _, d := range derived {
 				if ir.DerivedFieldClaims(d.name, field.Name) {
-					r.errorf("", "@envVars field %s of %s collides with %s, %s; a stack's platform sets it, so rename the setting", field.Name, typ.Name, d.name, d.from)
+					r.errorOn(typ.Name+"."+field.Name, "", "@envVars field %s of %s collides with %s, %s; a stack's platform sets it, so rename the setting", field.Name, typ.Name, d.name, d.from)
 				}
 			}
 		}

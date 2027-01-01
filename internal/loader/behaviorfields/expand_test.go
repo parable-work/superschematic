@@ -258,3 +258,20 @@ func TestExpandDerivedOwnedIndexes(t *testing.T) {
 		t.Fatalf("second Expand left %d indexes, want 2: %+v", len(ticket.Indexes), ticket.Indexes)
 	}
 }
+
+func TestKeyFieldRequiresUnambiguousKey(t *testing.T) {
+	id := &ir.FieldDef{Name: "id"}
+	key := &ir.FieldDef{Name: "code", Key: true}
+	td := &ir.TypeDef{Fields: []*ir.FieldDef{nil, id}}
+	if keyField(td) != id {
+		t.Fatal("expected id fallback when there is no explicit key")
+	}
+	td.Fields = append(td.Fields, key)
+	if keyField(td) != key {
+		t.Fatal("expected the sole explicit key")
+	}
+	td.Fields = append(td.Fields, &ir.FieldDef{Name: "region", Key: true})
+	if keyField(td) != nil {
+		t.Fatal("id must not hide an ambiguous key")
+	}
+}
