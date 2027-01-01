@@ -94,8 +94,9 @@ func conflictsOf(t *testing.T, p pair) []string {
 // TestConflicts: two environments that would make Google Cloud resources
 // under one name in one project, or workloads under one name in one
 // namespace, are reported with the way out. Ones that would not are not,
-// nor is what both adopt, nor a member of a parameterized environment
-// beside its parent.
+// nor is an account or an instance both adopt, nor a member of a
+// parameterized environment beside its parent. Grants both make to an
+// account they adopt are, unless both leave them to be made elsewhere.
 func TestConflicts(t *testing.T) {
 	const (
 		project   = "environments Staging and Production of stack pods-stack are both in project acme-pods and name resources alike: "
@@ -104,6 +105,11 @@ func TestConflicts(t *testing.T) {
 	ownNamespace := map[string]any{"namespace": "pods-production"}
 	account := map[string]any{"existingGsaEmail": "pods@acme-pods.iam.gserviceaccount.com"}
 	instance := map[string]any{"existingInstance": "acme-pods:us-east1:shared-db"}
+	madeElsewhere := map[string]any{"existingGsaEmail": "pods@acme-pods.iam.gserviceaccount.com", "existingWorkloadIdentity": true}
+	grants := []string{
+		"environments Staging and Production of stack pods-stack make the same IAM grants to account pods@acme-pods.iam.gserviceaccount.com (roles/cloudsql.client, roles/cloudsql.instanceUser);",
+		"destroying one environment takes them from the other", "give each an account of its own", "set existingWorkloadIdentity in both",
+	}
 	for _, c := range []struct {
 		name string
 		pair pair
@@ -120,10 +126,19 @@ func TestConflicts(t *testing.T) {
 		{"two projects", pair{values: map[string]any{"project": "acme-prod"}, store: true}, nil},
 		{"an instance both adopt", pair{values: ownNamespace, db: instance}, [][]string{{project, "alike: service account pods-stack-pods-api;"}}},
 		{"an account both adopt", pair{values: ownNamespace, api: account}, [][]string{{project, "alike: Cloud SQL instance pods-db;"}}},
-		{"an account and an instance both adopt", pair{values: ownNamespace, api: account, db: instance}, nil},
-		{"adopted resources and one namespace", pair{api: account, db: instance}, [][]string{{namespace, "workload pods-api;"}}},
-		{"adopted resources and one namespace's name in two clusters", pair{values: map[string]any{"cluster": "acme-prod-gke"}, api: account, db: instance}, nil},
-		{"adopted resources and workloads named apart", pair{api: account, db: instance, production: map[string]any{"resourceName": "pods-api-production"}}, nil},
+		{"an account and an instance both adopt", pair{values: ownNamespace, api: account, db: instance}, [][]string{grants}},
+		{"grants to both made elsewhere", pair{values: ownNamespace, api: madeElsewhere, db: instance}, nil},
+		{"grants one leaves to the other", pair{values: ownNamespace, api: account, db: instance, production: madeElsewhere}, nil},
+		{"two accounts and an instance both adopt", pair{values: ownNamespace, api: account, db: instance, production: map[string]any{"existingGsaEmail": "pods-production@acme-pods.iam.gserviceaccount.com"}}, nil},
+		{"an account both adopt, in two projects", pair{values: map[string]any{"project": "acme-prod"}, api: account, db: instance}, nil},
+		// Both run as one Kubernetes account, which is bound once too.
+		{"adopted resources and one namespace", pair{api: account, db: instance}, [][]string{
+			{"(roles/cloudsql.client, roles/cloudsql.instanceUser, roles/iam.workloadIdentityUser);"},
+			{namespace, "workload pods-api;"},
+		}},
+		// The clusters of a project share its workload identity pool.
+		{"adopted resources and one namespace's name in two clusters", pair{values: map[string]any{"cluster": "acme-prod-gke"}, api: account, db: instance}, [][]string{{"roles/iam.workloadIdentityUser);"}}},
+		{"adopted resources and workloads named apart", pair{api: account, db: instance, production: map[string]any{"resourceName": "pods-api-production"}}, [][]string{grants}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := conflictsOf(t, c.pair)
@@ -133,6 +148,55 @@ func TestConflicts(t *testing.T) {
 			for i, wants := range c.want {
 				if missing := slices.DeleteFunc(slices.Clone(wants), func(want string) bool { return strings.Contains(got[i], want) }); len(missing) > 0 {
 					t.Errorf("the conflict %q does not say %q", got[i], missing)
+				}
+			}
+		})
+	}
+}
+
+// TestMembersThatMakeTheSameGrants: the members of a parameterized
+// environment that names an account its parent does not use each make the
+// same grants to it on the parent's instances, which is reported once, with
+// two ways out. Members with accounts of their own, and ones that inherit
+// the parent's grants, are not.
+func TestMembersThatMakeTheSameGrants(t *testing.T) {
+	previews := map[string]any{"existingGsaEmail": "previews@acme-shop.iam.gserviceaccount.com"}
+	orders := map[string]any{"existingGsaEmail": "orders@acme-shop.iam.gserviceaccount.com"}
+	bound := map[string]any{"existingGsaEmail": "previews@acme-shop.iam.gserviceaccount.com", "serviceAccountName": "runner", "existingServiceAccount": true}
+	off := map[string]any{"existingGsaEmail": "previews@acme-shop.iam.gserviceaccount.com", "disabled": true}
+	const roles = "roles/cloudsql.client, roles/cloudsql.instanceUser, "
+	for _, c := range []struct {
+		name string
+		holder
+		want string
+	}{
+		{"an account Preview names", holder{previewOrders: previews}, "(" + roles + "roles/memorystore.dbConnectionUser);"},
+		{"one Preview names in place of its parent's", holder{orders: orders, previewOrders: previews}, "(" + roles + "roles/memorystore.dbConnectionUser);"},
+		{"one Kubernetes account for every member", holder{previewOrders: bound}, "(" + roles + "roles/iam.workloadIdentityUser, roles/memorystore.dbConnectionUser);"},
+		{"one of a workload the parent turns off", holder{orders: off, previewOrders: map[string]any{"disabled": false}}, "(" + roles + "roles/memorystore.dbConnectionUser);"},
+		{"the parent's account", holder{orders: orders}, ""},
+		{"an account of each member's own", holder{}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			staging, preview := c.holder.mustResolve(t, "Staging"), c.holder.mustResolve(t, "Preview")
+			target, _ := assembleGKE(t).Target(gke.Target)
+			for _, got := range [][]string{target.Conflicts(staging, preview), target.Conflicts(preview, staging)} {
+				if c.want == "" {
+					if len(got) > 0 {
+						t.Errorf("conflicts = %q, want none", got)
+					}
+					continue
+				}
+				if len(got) != 1 {
+					t.Fatalf("conflicts = %q, want one", got)
+				}
+				for _, want := range []string{
+					"the members of environment Preview of stack shop-stack each make the same IAM grants to account previews@acme-shop.iam.gserviceaccount.com " + c.want,
+					"destroying one member takes them from the others", "leave existingGsaEmail out of the settings", "name the account the workload has in Staging",
+				} {
+					if !strings.Contains(got[0], want) {
+						t.Errorf("the conflict %q does not say %q", got[0], want)
+					}
 				}
 			}
 		})

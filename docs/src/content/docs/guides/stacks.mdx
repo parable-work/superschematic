@@ -2244,11 +2244,32 @@ project, with empty databases. A second warning is of workloads with one name
 in one namespace of one cluster: give each environment a `namespace` of its
 own. An account an environment names in `existingGsaEmail` and an instance it
 names in `existingInstance` are not its own to make, so two environments may
-share them without a warning. A member of a parameterized environment that
-takes its parent's account inherits the grants its parent makes to it, and
-its destroy leaves them. A value `stack secrets set` stores in Secret
-Manager is one for every environment of the stack in the project, and no
-warning says so.
+share either one without a warning.
+
+A third warning is of IAM grants. Google Cloud holds two equal grants as one,
+so where two environments make the same grants to an account both adopt, as
+they do when they share an `existingInstance` too, destroying one takes them
+from the other. Give each an account of its own. Or make the grants and the
+IAM database user where the account is made, and set
+`existingWorkloadIdentity: true` in both environments on each workload that
+runs as it.
+
+A member of a parameterized environment that takes its parent's account
+inherits the grants its parent makes to it, and its destroy leaves them. Where
+the parameterized environment names another account, each of its members makes
+the same grants on the parent's instances, and the same warning says so: leave
+`existingGsaEmail` out, and each member has an account of its own, or name the
+one the workload has in the parent.
+
+On an environment that is already deployed, each of these changes has the next
+deploy delete grants that the others use. Take them out of its Pulumi state
+first, with `pulumi state delete <urn>` for each, and the deploy leaves them in
+place. They are the nodes `<workload>.cloudsql-client.<database>`,
+`<workload>.cloudsql-login.<database>`, `<workload>.memorystore.<store>` and
+`<workload>.workload-identity`.
+
+A value `stack secrets set` stores in Secret Manager is one for every
+environment of the stack in the project, and no warning says so.
 
 ### Scale a worker with its queue
 

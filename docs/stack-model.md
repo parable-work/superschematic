@@ -1716,6 +1716,11 @@ and deploy one. The `gke` target's hook says the same of the Google
 Cloud resources two environments in one project would both make, and of
 workloads under one name in one namespace of a cluster. It has no
 `resourceNames`, so its way out is a project, or a namespace, for each.
+It also names the IAM grants two environments, or the members of a
+parameterized one, would each make to an account they adopt. Google Cloud
+holds equal grants as one and the provider deletes it for whichever asks
+first, so the way out is an account for each, one owner outside both
+(`existingWorkloadIdentity`), or the grants a member inherits (section 5.4).
 
 Every node sets its `project`, so the provisioner needs no provider
 configuration, and the network lives in the environment's graph rather
