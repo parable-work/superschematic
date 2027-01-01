@@ -498,24 +498,6 @@ const SERVERS: ReadonlyArray<{ readonly name: string; readonly handler: WorkerHa
 	b.WriteString("\n" + renderWorkerdRoute(in))
 
 	b.WriteString(`
-async function checkReady(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
-  const unavailable: string[] = [];
-  for (const s of SERVERS) {
-    const res = await s.handler.fetch(new Request(new URL('/readyz', request.url)), env, ctx);
-    if (res.status !== 200) unavailable.push(s.name);
-  }
-  if (unavailable.length > 0) {
-    return new Response(JSON.stringify({ status: 'unavailable', unavailable }), {
-      status: 503,
-      headers: { 'content-type': 'application/json' },
-    });
-  }
-  return new Response(JSON.stringify({ status: 'ready' }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
 // The admin hook's token, empty when the process was given none: a Secrets
 // Store binding, whose get() then throws, or a var.
 async function migrateToken(env: Record<string, unknown>): Promise<string> {
@@ -563,15 +545,9 @@ async function handleD1AdminMigrate(request: Request, env: Record<string, unknow
 export default {
   async fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === '/healthz') {
-      return new Response(JSON.stringify({ status: 'ok' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    if (url.pathname === '/readyz') {
-      return checkReady(request, env, ctx);
-    }
+    const server = (name: string): Fetch => forwarded => SERVERS.find(s => s.name === name)!.handler.fetch(forwarded, env, ctx);
+    if (url.pathname === '/healthz') return healthy();
+    if (url.pathname === '/readyz') return ready(request, SERVERS.map(s => s.name), server);
     if (request.method === 'POST' && url.pathname === '/__superschematic/admin/d1-migrate') {
       return handleD1AdminMigrate(request, env);
     }
@@ -581,7 +557,7 @@ export default {
 	if in.Site != nil {
 		siteEnv = ", env"
 	}
-	fmt.Fprintf(&b, "    const server = (name: string): Fetch => forwarded => SERVERS.find(s => s.name === name)!.handler.fetch(forwarded, env, ctx);\n    return route(request, server%s);\n", siteEnv)
+	fmt.Fprintf(&b, "    return route(request, server%s);\n", siteEnv)
 	b.WriteString(`  },
 
   async scheduled(controller: ScheduledController, env: Record<string, unknown>, ctx: ExecutionContext): Promise<void> {

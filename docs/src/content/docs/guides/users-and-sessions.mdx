@@ -925,9 +925,9 @@ exposed API on no site's origin, from its host under the environment's
 domain. An API reached at its `run.app` URL has it left out, since only the
 deploy tells that URL, and answers for the request's own host; to pin it,
 set `<API>_IDENTITY` in the environment's `env`. `stack dev`,
-Cloudflare sites, and GCP sites route the site's root `/.well-known` discovery
-paths to the API. Claude reaches the server from `160.79.104.0/21`, discovery
-included: no WAF rule may block it.
+Cloudflare sites, GCP sites and self-hosted `workerd` bundles route the root
+`/.well-known` discovery paths to the API. Claude reaches the server from
+`160.79.104.0/21`, discovery included: no WAF rule may block it.
 
 ## What it does not do
 

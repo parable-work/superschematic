@@ -86,11 +86,14 @@ func renderWorkerdRoute(in WorkerdInput) string {
 	b.WriteString(`/** Answers a request. */
 type Fetch = (request: Request) => Response | Promise<Response>;
 
+/** The servers a request reaches under one path. */
+type Mount = { readonly prefix: string; readonly servers: readonly string[] };
+
 /**
  * The servers a request from outside reaches by its path, the exposed ones,
  * under the routePrefix each is mounted at: the longest first, and '' last.
  */
-const MOUNTS: ReadonlyArray<{ readonly prefix: string; readonly servers: readonly string[] }> = [
+const MOUNTS: readonly Mount[] = [
 `)
 	for _, m := range in.mounts() {
 		fmt.Fprintf(&b, "  { prefix: %s, servers: %s },\n", tsQuote(m.prefix), workerdModulesTS(m.servers))
@@ -102,14 +105,14 @@ const MOUNTS: ReadonlyArray<{ readonly prefix: string; readonly servers: readonl
  * The APIs the site has on its own origin, each at its path there, with the
  * server of it, exposed or not. One that runs elsewhere has no server here.
  */
-const SITE_ORIGINS: ReadonlyArray<{ readonly path: string; readonly server?: string }> = [
+const SITE_ORIGINS: readonly Mount[] = [
 `)
 		for _, o := range in.Site.Origin {
-			server := ""
+			var servers []string
 			if slices.ContainsFunc(in.Servers, func(s WorkerdServerInput) bool { return s.Deployable == o.Deployable }) {
-				server = ", server: " + tsQuote(o.Deployable)
+				servers = []string{o.Deployable}
 			}
-			fmt.Fprintf(&b, "  { path: %s%s },\n", tsQuote(o.Path), server)
+			fmt.Fprintf(&b, "  { prefix: %s, servers: %s },\n", tsQuote(o.Path), workerdModulesTS(servers))
 		}
 		b.WriteString("];\n")
 	}
@@ -134,12 +137,13 @@ function under(pathname: string, prefix: string): boolean {
 
 /**
  * The request a server mounted at prefix takes: its path without the prefix,
- * which x-forwarded-prefix names. A proxy in front of the bundle has already
- * said whether the client's own request was https.
+ * which x-forwarded-prefix names, or pathname in place of that path. A proxy
+ * in front of the bundle has already said whether the client's own request
+ * was https.
  */
-function unmounted(request: Request, prefix: string): Request {
+function unmounted(request: Request, prefix: string, pathname?: string): Request {
   const url = new URL(request.url);
-  url.pathname = url.pathname.slice(prefix.length) || '/';
+  url.pathname = pathname ?? (url.pathname.slice(prefix.length) || '/');
   const forwarded = new Request(url.toString(), request);
   forwarded.headers.set('x-forwarded-host', url.host);
   if (!forwarded.headers.has('x-forwarded-proto')) forwarded.headers.set('x-forwarded-proto', url.protocol.slice(0, -1));
@@ -165,15 +169,78 @@ async function unrouted(response: Response): Promise<boolean> {
 
 /**
  * The answer of the first of the servers that routes the request, or the
- * last one's when none does. Each but the last takes a copy, since a request
- * is sent once.
+ * last one's when none does, and a 404 without a server. Each but the last
+ * takes a copy, since a request is sent once.
  */
 async function ask(request: Request, servers: readonly string[], server: (name: string) => Fetch): Promise<Response> {
   for (const name of servers.slice(0, -1)) {
     const response = await server(name)(request.clone());
     if (!(await unrouted(response))) return response;
   }
-  return server(servers.at(-1)!)(request);
+  const last = servers.at(-1);
+  return last === undefined ? nothing() : server(last)(request);
+}
+
+const WELL_KNOWN = '/.well-known/';
+
+/**
+ * Whether pathname is an OAuth or OpenID Connect discovery path, which is at
+ * the root whatever path the API is under (#695).
+ */
+function isDiscovery(pathname: string): boolean {
+  return pathname.startsWith(WELL_KNOWN + 'oauth-') || under(pathname, WELL_KNOWN + 'openid-configuration');
+}
+
+/**
+ * Answers a discovery path, which a server gets as it is. What follows the
+ * document's name, /shelf/api/mcp in
+ * /.well-known/oauth-protected-resource/shelf/api/mcp, says which mount has
+ * it. When nothing does, each mount may: the one at the root is asked first,
+ * since an issuer there has its document at no other path. The first server
+ * with the document answers, or else the last one's 404 does.
+ */
+async function discover(request: Request, pathname: string, mounts: readonly Mount[], server: (name: string) => Fetch): Promise<Response> {
+  const slash = pathname.indexOf('/', WELL_KNOWN.length);
+  const asked =
+    slash < 0
+      ? [...mounts.filter(mount => mount.prefix === ''), ...mounts.filter(mount => mount.prefix !== '')]
+      : mounts.filter(mount => under(pathname.slice(slash), mount.prefix)).slice(0, 1);
+  let answer = nothing();
+  for (const { prefix, servers } of asked) {
+    for (const name of servers) {
+      const copy = request.clone();
+      answer = await server(name)(prefix === '' ? copy : unmounted(copy, prefix, pathname));
+      if (answer.status !== 404) return answer;
+    }
+  }
+  return answer;
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+/** Answers /healthz: the process runs, whatever its servers can reach. */
+function healthy(): Response {
+  return json(200, { status: 'ok' });
+}
+
+/**
+ * Answers /readyz for every server of the bundle, exposed or not: 503 with
+ * the names of those whose own /readyz is no 200.
+ */
+async function ready(request: Request, servers: readonly string[], server: (name: string) => Fetch): Promise<Response> {
+  const unavailable: string[] = [];
+  for (const name of servers) {
+    try {
+      const response = await server(name)(new Request(new URL('/readyz', request.url)));
+      if (response.status !== 200) unavailable.push(name);
+    } catch (error) {
+      console.error(name + ' did not answer /readyz:', error);
+      unavailable.push(name);
+    }
+  }
+  return unavailable.length > 0 ? json(503, { status: 'unavailable', unavailable }) : json(200, { status: 'ready' });
 }
 `
 
@@ -181,6 +248,7 @@ const workerdRouteTS = `
 /** Answers a request from outside: the servers mounted at its path do. */
 async function route(request: Request, server: (name: string) => Fetch): Promise<Response> {
   const { pathname } = new URL(request.url);
+  if (isDiscovery(pathname)) return discover(request, pathname, MOUNTS, server);
   for (const mount of MOUNTS) {
     if (mount.prefix === '') return ask(request, mount.servers, server);
     if (under(pathname, mount.prefix)) return ask(unmounted(request, mount.prefix), mount.servers, server);
@@ -194,14 +262,28 @@ const workerdRouteSiteTS = `
  * Answers a request from outside: the APIs on the site's origin and the
  * servers mounted at a prefix each by their path, then the site's files, the
  * servers mounted at none, and the site's fallback for a path that is
- * nobody's.
+ * nobody's. A discovery path is the servers' first, then a file's, and never
+ * the fallback's, which is a page.
  */
 async function route(request: Request, server: (name: string) => Fetch, env: Record<string, unknown>): Promise<Response> {
   const url = new URL(request.url);
   const reads = request.method === 'GET' || request.method === 'HEAD';
+  const assets = env.ASSETS as { fetch(request: Request): Promise<Response> } | undefined;
+  const file = async (pathname: string): Promise<Response | undefined> => {
+    if (!assets || !reads) return undefined;
+    const at = new URL(url);
+    at.pathname = pathname;
+    at.search = '';
+    const response = await assets.fetch(new Request(at.toString(), { method: request.method, headers: request.headers }));
+    return response.status === 404 ? undefined : response;
+  };
+
+  if (isDiscovery(url.pathname)) {
+    const answer = await discover(request, url.pathname, [...SITE_ORIGINS, ...MOUNTS], server);
+    return (answer.status === 404 ? await file(url.pathname) : undefined) ?? answer;
+  }
   for (const origin of SITE_ORIGINS) {
-    if (!under(url.pathname, origin.path)) continue;
-    return origin.server === undefined ? nothing() : server(origin.server)(unmounted(request, origin.path));
+    if (under(url.pathname, origin.prefix)) return ask(unmounted(request, origin.prefix), origin.servers, server);
   }
   if (reads && url.pathname === '/__superschematic/config.json') {
     return new Response(request.method === 'HEAD' ? null : String(env.SITE_CONFIG ?? '{}'), {
@@ -212,15 +294,6 @@ async function route(request: Request, server: (name: string) => Fetch, env: Rec
     if (mount.prefix !== '' && under(url.pathname, mount.prefix)) return ask(unmounted(request, mount.prefix), mount.servers, server);
   }
 
-  const assets = env.ASSETS as { fetch(request: Request): Promise<Response> } | undefined;
-  const file = async (pathname: string): Promise<Response | undefined> => {
-    if (!assets || !reads) return undefined;
-    const at = new URL(url);
-    at.pathname = pathname;
-    at.search = '';
-    const response = await assets.fetch(new Request(at.toString(), { method: request.method, headers: request.headers }));
-    return response.status === 404 ? undefined : response;
-  };
   const page = (await file(url.pathname)) ?? (await file(url.pathname.replace(/\/?$/u, '/index.html')));
   if (page) return page;
 
