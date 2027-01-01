@@ -18,11 +18,11 @@ import (
 //   - identity: the caller's derived value is the callee's in-cluster
 //     address and a token-file credential, the projected service account
 //     token whose audience is that address, which the caller's pods mount
-//     (tokenVolumes) and its source reads again each minute. The callee's
+//     (TokenVolumes) and its source reads again each minute. The callee's
 //     callers field lists the cluster's issuer, whose keys it fetches from
 //     the API server with its own pod's token under the cluster's CA, and
 //     the caller by its service account, `system:serviceaccount:<namespace>:
-//     <caller>`, in `sub`, with tokens of at most tokenLifetime seconds.
+//     <caller>`, in `sub`, with tokens of at most TokenLifetime seconds.
 //
 // With the environment's jwksUrl set, the callee fetches the keys there
 // with the system's roots and no token: a public key set, such as GKE's
@@ -39,27 +39,54 @@ import (
 func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	if from.Name == to.Name {
-		return registry.Connected{Value: ir.ServiceEndpoint{URL: fmt.Sprintf("http://127.0.0.1:%d", containerPort)}}, nil
+		return registry.Connected{Value: ir.ServiceEndpoint{URL: fmt.Sprintf("http://127.0.0.1:%d", ContainerPort)}}, nil
 	}
 	env := ctx.Environment
 	v := valuesOf(env)
+	conn := ServiceAccountConnection(ctx, ServiceAccount{
+		Name: from.ResourceName, Namespace: v.namespace, Issuer: v.issuer,
+		JWKSURL: v.jwksURL, TokenName: kebab(to.Name),
+	})
+	if from.App == nil || from.App.Enabled {
+		metadata := map[string]any{
+			"name":      resname.Join(from.ResourceName, "-calls-", to.ResourceName),
+			"namespace": v.namespace,
+			"labels":    map[string]any{PartOfLabel: kebab(env.Stack), ManagedByLabel: ManagedBy},
+		}
+		conn.Resources = []*ir.Resource{CallPolicy(ctx, metadata, selector(from), selector(to), ContainerPort)}
+	}
+	return conn, nil
+}
+
+// ServiceAccount names the caller, the cluster that issues its credentials,
+// and the directory of the callee's projected token.
+type ServiceAccount struct {
+	Name, Namespace any
+	Issuer, JWKSURL any
+	TokenName       string
+}
+
+// ServiceAccountConnection wires the endpoint and the callee's trust in
+// this caller. Targets decide which edges also need an admission policy.
+func ServiceAccountConnection(ctx registry.ConnectorContext, account ServiceAccount) registry.Connected {
+	from, to := ctx.From, ctx.To
 	serves := make([]string, len(from.Services))
 	for i, ref := range from.Services {
 		serves[i] = ref.Name
 	}
 	issuer := ir.ServiceAuthIssuer{
-		Issuer:             v.issuer,
+		Issuer:             account.Issuer,
 		Audience:           to.Address,
 		Algorithms:         []string{ir.AlgorithmRS256, ir.AlgorithmES256},
-		JWKSURL:            v.jwksURL,
-		MaxLifetimeSeconds: tokenLifetime,
+		JWKSURL:            account.JWKSURL,
+		MaxLifetimeSeconds: TokenLifetime,
 		Callers: []ir.ServiceAuthCaller{{
-			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", from.ResourceName),
+			Subject:    resname.Join("system:serviceaccount:", account.Namespace, ":", account.Name),
 			Deployable: from.Name,
 			Serves:     serves,
 		}},
 	}
-	if v.jwksURL == DefaultJWKSURL {
+	if account.JWKSURL == DefaultJWKSURL {
 		issuer.JWKSBearerTokenFile = PodTokenFile
 		issuer.JWKSCAFile = ClusterCAFile
 	}
@@ -67,34 +94,32 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		URL: to.Address,
 		Credential: &ir.ServiceCredential{
 			Source:    ir.CredentialTokenFile,
-			TokenFile: callsTokenDir + "/" + kebab(to.Name) + "/token",
+			TokenFile: CallsTokenDir + "/" + account.TokenName + "/token",
 		},
 	}
-	if from.App != nil && !from.App.Enabled {
-		return registry.Connected{Value: endpoint, Callee: issuer}, nil
+	return registry.Connected{Value: endpoint, Callee: issuer}
+}
+
+// CallPolicy admits only the caller's pods to the callee. A zero port
+// leaves the destination ports unrestricted for targets with custom ports.
+func CallPolicy(ctx registry.ConnectorContext, metadata, caller, callee map[string]any, port int) *ir.Resource {
+	ingress := map[string]any{
+		"from": []any{map[string]any{"podSelector": map[string]any{"matchLabels": caller}}},
 	}
-	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:    from.Name + ".calls." + to.Name,
-			Type:  TypeNetworkPolicy,
-			Phase: ir.PhaseInfrastructure,
-			Properties: map[string]any{
-				"metadata": map[string]any{
-					"name":      resname.Join(from.ResourceName, "-calls-", to.ResourceName),
-					"namespace": v.namespace,
-					"labels":    map[string]any{partOfLabel: kebab(env.Stack), managedByLabel: managedBy},
-				},
-				"spec": map[string]any{
-					"podSelector": map[string]any{"matchLabels": selector(to)},
-					"policyTypes": []any{"Ingress"},
-					"ingress": []any{map[string]any{
-						"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": selector(from)}}},
-						"ports": []any{map[string]any{"port": containerPort, "protocol": "TCP"}},
-					}},
-				},
+	if port != 0 {
+		ingress["ports"] = []any{map[string]any{"port": port, "protocol": "TCP"}}
+	}
+	return &ir.Resource{
+		ID:    ctx.From.Name + ".calls." + ctx.To.Name,
+		Type:  TypeNetworkPolicy,
+		Phase: ir.PhaseInfrastructure,
+		Properties: map[string]any{
+			"metadata": metadata,
+			"spec": map[string]any{
+				"podSelector": map[string]any{"matchLabels": callee},
+				"policyTypes": []any{"Ingress"},
+				"ingress":     []any{ingress},
 			},
-		}},
-		Value:  endpoint,
-		Callee: issuer,
-	}, nil
+		},
+	}
 }

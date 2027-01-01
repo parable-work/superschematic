@@ -56,42 +56,13 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
-	run := d.Job
-	if run == nil {
-		return registry.Lowered{}, fmt.Errorf("job %s has no run", d.Name)
-	}
-	if n, _ := resname.LiteralLength(d.ResourceName); n > cronJobNameMax {
-		return registry.Lowered{}, registry.Unrealizable("job %s: its name on kubernetes, %s, is %d characters before any parameter's value, and a CronJob's name is at most %d, since each Job it starts takes its name and eleven characters more; rename the job's class or its API", d.Name, kebab(d.Name), n, cronJobNameMax)
-	}
 	out, p, err := lowerPod(ctx, nil)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	timeout := run.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = ir.DefaultJobTimeoutSeconds
-	}
-	p.spec["restartPolicy"] = "Never"
-	p.spec["activeDeadlineSeconds"] = timeout
-	schedule, suspend := run.Schedule, false
-	if schedule == "" {
-		schedule, suspend = onDemandSchedule, true
-	}
-	spec := map[string]any{
-		"schedule":          schedule,
-		"suspend":           suspend,
-		"concurrencyPolicy": "Allow",
-		"jobTemplate": map[string]any{
-			"metadata": map[string]any{"labels": labels(env, d)},
-			"spec": map[string]any{
-				// Kubernetes' default is 6 retries, so none is written as 0.
-				"backoffLimit": run.Retries,
-				"template":     p.template(),
-			},
-		},
-	}
-	if run.TimeZone != "" {
-		spec["timeZone"] = run.TimeZone
+	spec, err := CronJobSpec(d, p)
+	if err != nil {
+		return registry.Lowered{}, err
 	}
 	out.Resources = append(out.Resources,
 		&ir.Resource{ID: d.Name + ".cronjob", Type: TypeCronJob, Properties: map[string]any{
@@ -101,6 +72,54 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 		ingressPolicy(env, v, d, false),
 	)
 	return out, nil
+}
+
+// CronJobSpec builds a CronJob from the resolved run and its pod. The
+// deadline bounds one try, so it belongs to the pod, and each retry
+// starts a new pod. An on-demand job keeps a suspended template.
+func CronJobSpec(d ir.ResolvedDeployable, p Pod) (map[string]any, error) {
+	run := d.Job
+	if run == nil {
+		return nil, fmt.Errorf("job %s has no run", d.Name)
+	}
+	if n, _ := resname.LiteralLength(d.ResourceName); n > cronJobNameMax {
+		return nil, registry.Unrealizable("job %s: its Kubernetes name is %d characters before any parameter's value, and a CronJob's name is at most %d, since each Job it starts takes its name and eleven characters more; rename the job's class or its API", d.Name, n, cronJobNameMax)
+	}
+	timeout := run.TimeoutSeconds
+	if timeout <= 0 {
+		timeout = ir.DefaultJobTimeoutSeconds
+	}
+	p.Spec["restartPolicy"] = "Never"
+	p.Spec["activeDeadlineSeconds"] = timeout
+	schedule, suspend := run.Schedule, false
+	if schedule == "" {
+		schedule, suspend = onDemandSchedule, true
+	}
+	spec := map[string]any{
+		"schedule":          schedule,
+		"suspend":           suspend,
+		"concurrencyPolicy": "Allow",
+		"jobTemplate": map[string]any{
+			"metadata": map[string]any{"labels": p.Metadata["labels"]},
+			"spec": map[string]any{
+				// Kubernetes' default is 6 retries, so none is written as 0.
+				"backoffLimit": run.Retries,
+				"template":     p.Template(),
+			},
+		},
+	}
+	if run.TimeZone != "" {
+		spec["timeZone"] = run.TimeZone
+	}
+	return spec, nil
+}
+
+// LoopSpec is the Deployment of a worker or a deriver. Zero instances
+// retain its image without running pods.
+type LoopSpec struct {
+	Instances    int
+	Variables    []any
+	GraceSeconds int
 }
 
 // lowerWorker lowers a worker (D53) to what lowerPod makes of it, a
@@ -115,22 +134,31 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 // start, and one whose settings give it a range of instances, which a
 // scaler moves with its queues' depth, are unrealizable here yet.
 func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
-	d := ctx.Deployable
+	spec, err := WorkerSpec(ctx.Deployable)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	return lowerLoop(ctx, spec)
+}
+
+// WorkerSpec resolves the worker pod settings and refuses modes that a
+// fixed-size Deployment cannot implement.
+func WorkerSpec(d ir.ResolvedDeployable) (LoopSpec, error) {
 	run := d.Worker
 	if run == nil {
-		return registry.Lowered{}, fmt.Errorf("worker %s has no run", d.Name)
+		return LoopSpec{}, fmt.Errorf("worker %s has no run", d.Name)
 	}
 	if run.Drains() {
-		return registry.Lowered{}, registry.Unrealizable("worker %s runs in drain mode, as a job its wakes and its tick start (D145), which the kubernetes target does not run yet (#634); leave its mode out, and its instances keep running", d.Name)
+		return LoopSpec{}, registry.Unrealizable("worker %s runs in drain mode, as a job its wakes and its tick start (D145), which a Kubernetes Deployment does not run (#634); leave its mode out, and its instances keep running", d.Name)
 	}
 	if run.TickSeconds > 0 {
-		return registry.Lowered{}, registry.Unrealizable("worker %s sets tick, how often a worker in drain mode is run; on kubernetes its instances keep running, so leave tick out (D145)", d.Name)
+		return LoopSpec{}, registry.Unrealizable("worker %s sets tick, how often a worker in drain mode is run; on Kubernetes its instances keep running, so leave tick out (D145)", d.Name)
 	}
 	if run.Scales() {
-		return registry.Lowered{}, registry.Unrealizable("worker %s may run from %d to %d instances, and the kubernetes target scales no worker with its queues' depth yet (#634); set instances alone", d.Name, run.Instances, run.MaxInstances)
+		return LoopSpec{}, registry.Unrealizable("worker %s may run from %d to %d instances, and Kubernetes Deployments do not scale with their queues' depth here (#634); set instances alone", d.Name, run.Instances, run.MaxInstances)
 	}
 	vars := []any{map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)}}
-	return lowerLoop(ctx, run.Instances, vars, run.GraceSeconds+workerReleaseSeconds)
+	return LoopSpec{Instances: run.Instances, Variables: vars, GraceSeconds: run.GraceSeconds + workerReleaseSeconds}, nil
 }
 
 // lowerDeriver lowers a deriver (D74) to what lowerPod makes of it, a
@@ -141,24 +169,32 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 // cost cap as ir.DeriverModelsVariable and ir.DeriverDailyCostCapVariable
 // (#651).
 func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
-	d := ctx.Deployable
+	spec, err := DeriverSpec(ctx.Deployable)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	return lowerLoop(ctx, spec)
+}
+
+// DeriverSpec sets the deriver's concurrency, models and daily cost cap.
+func DeriverSpec(d ir.ResolvedDeployable) (LoopSpec, error) {
 	run := d.Deriver
 	if run == nil {
-		return registry.Lowered{}, fmt.Errorf("deriver %s has no run", d.Name)
+		return LoopSpec{}, fmt.Errorf("deriver %s has no run", d.Name)
 	}
 	vars := []any{map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)}}
 	variables := run.Variables()
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
 		vars = append(vars, map[string]any{"name": name, "value": variables[name]})
 	}
-	return lowerLoop(ctx, run.Instances, vars, 0)
+	return LoopSpec{Instances: run.Instances, Variables: vars}, nil
 }
 
 // lowerLoop lowers what runs until it is stopped and serves no HTTP, a
 // worker or a deriver: a Deployment of instances of its pods, with vars
 // after its config, and a stopping pod's grace, Kubernetes' own unless
 // graceSeconds is set; and a NetworkPolicy that admits no peer.
-func lowerLoop(ctx registry.PlatformContext, instances int, vars []any, graceSeconds int) (registry.Lowered, error) {
+func lowerLoop(ctx registry.PlatformContext, loop LoopSpec) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
@@ -166,11 +202,11 @@ func lowerLoop(ctx registry.PlatformContext, instances int, vars []any, graceSec
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	envs, _ := p.container["env"].([]any)
-	p.container["env"] = append(envs, vars...)
-	if graceSeconds > 0 {
-		p.spec["terminationGracePeriodSeconds"] = graceSeconds
+	envs, _ := p.Container["env"].([]any)
+	p.Container["env"] = append(envs, loop.Variables...)
+	if loop.GraceSeconds > 0 {
+		p.Spec["terminationGracePeriodSeconds"] = loop.GraceSeconds
 	}
-	out.Resources = append(out.Resources, deploymentNode(env, v, d, instances, p), ingressPolicy(env, v, d, false))
+	out.Resources = append(out.Resources, deploymentNode(env, v, d, loop.Instances, p), ingressPolicy(env, v, d, false))
 	return out, nil
 }

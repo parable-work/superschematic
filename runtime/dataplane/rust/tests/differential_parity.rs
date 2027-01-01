@@ -1493,6 +1493,122 @@ fn gen_filter_expr(rng: &mut Rng, depth: usize) -> FilterExpr {
 }
 
 #[test]
+fn concurrent_bindings_share_code_and_keep_all_literals_after_eviction() {
+    let engine = DataplaneEngine::new();
+    let compiled = engine
+        .compile_ir_json(&filter_schema_json(), "FilterRow")
+        .unwrap();
+    let plan = compiled.plan();
+    let rows: Vec<_> = UUID_POOL
+        .iter()
+        .enumerate()
+        .map(|(i, uuid)| FilterTestRow {
+            a: Some(i64::MIN + i as i64),
+            b: (i % 2 == 0).then_some(1),
+            x: Some(i as f64 + 0.25),
+            y: None,
+            flag1: Some(i % 2 == 0),
+            flag2: None,
+            s1: Some(format!("name-{i}")),
+            s2: None,
+            u1: Some((*uuid).to_owned()),
+            u2: None,
+        })
+        .collect();
+    let expression = |row: &FilterTestRow| {
+        let a = row.a.unwrap();
+        let x = row.x.unwrap();
+        let uuid = row.get_uuid(8).unwrap();
+        let name = row.s1.clone().unwrap();
+        FilterExpr::AllOf(vec![
+            FilterExpr::CmpI64 {
+                field: "a".into(),
+                op: CmpOp::Eq,
+                value: a,
+            },
+            FilterExpr::BetweenI64 {
+                field: "a".into(),
+                lo: a,
+                hi: a,
+            },
+            FilterExpr::InI64 {
+                field: "a".into(),
+                values: vec![0, a],
+                negate: false,
+            },
+            FilterExpr::BetweenF64 {
+                field: "x".into(),
+                lo: x,
+                hi: x,
+            },
+            FilterExpr::CmpF64 {
+                field: "x".into(),
+                op: CmpOp::Eq,
+                value: x,
+            },
+            FilterExpr::EqBool {
+                field: "flag1".into(),
+                value: row.flag1.unwrap(),
+                negate: false,
+            },
+            FilterExpr::IsNull {
+                field: "b".into(),
+                is_null: row.b.is_none(),
+            },
+            FilterExpr::CmpStr {
+                field: "s1".into(),
+                op: StrOp::Eq,
+                value: name.clone(),
+            },
+            FilterExpr::InStr {
+                field: "s1".into(),
+                values: vec!["other".into(), name],
+                negate: false,
+                ignore_case: false,
+            },
+            FilterExpr::CmpUuid {
+                field: "u1".into(),
+                op: CmpOp::Eq,
+                value: uuid,
+            },
+            FilterExpr::InUuid {
+                field: "u1".into(),
+                values: vec![0, uuid],
+                negate: false,
+            },
+        ])
+    };
+    let start = std::sync::Barrier::new(rows.len());
+    let kernels = std::thread::scope(|scope| {
+        let handles: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                scope.spawn(|| {
+                    let expr = expression(row);
+                    start.wait();
+                    let kernel = engine.compile_filter(plan, &expr).unwrap();
+                    assert!(kernel.eval_row(row));
+                    kernel
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(engine.cached_filters(), 1);
+    engine.clear_cache();
+    assert_eq!(engine.cached_filters(), 0);
+    drop(engine);
+    for (i, kernel) in kernels.iter().enumerate() {
+        for (j, row) in rows.iter().enumerate() {
+            assert_eq!(kernel.eval_row(row), i == j);
+        }
+    }
+}
+
+#[test]
 fn randomized_filter_predicates_match_reference_oracle() {
     let engine = DataplaneEngine::with_options(CompileOptions {
         verify_ir: true,

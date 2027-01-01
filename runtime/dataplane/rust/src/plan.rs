@@ -349,7 +349,7 @@ impl TypePlan {
                 required_mask[f.index / 64] |= 1_u64 << (f.index % 64);
             }
         }
-        let hash = compute_plan_hash(&name, strict_json, allow_unknown_fields, &fields);
+        let hash = compute_plan_hash(&name, strict_json, allow_unknown_fields, &fields, &metadata);
         Self {
             name,
             strict_json,
@@ -789,16 +789,30 @@ fn compute_plan_hash(
     strict_json: bool,
     allow_unknown_fields: bool,
     fields: &[FieldPlan],
+    metadata: &BTreeMap<String, String>,
 ) -> SchemaHash {
     let mut hasher = Sha256::new();
-    hasher.update(b"superschematic-dataplane-plan-v1\0");
+    hasher.update(b"superschematic-dataplane-plan-v2\0");
     hasher.update(name.as_bytes());
     hasher.update([u8::from(strict_json), u8::from(allow_unknown_fields)]);
     hash_fields(&mut hasher, fields);
+    hash_metadata(&mut hasher, metadata);
     let digest = hasher.finalize();
     let mut bytes = [0_u8; 32];
     bytes.copy_from_slice(&digest);
     SchemaHash(bytes)
+}
+
+// Arrow exposes both schema and field metadata. BTreeMap provides a stable
+// order and length prefixes keep arbitrary keys and values unambiguous.
+fn hash_metadata(hasher: &mut Sha256, metadata: &BTreeMap<String, String>) {
+    hasher.update((metadata.len() as u64).to_le_bytes());
+    for (key, value) in metadata {
+        for part in [key, value] {
+            hasher.update((part.len() as u64).to_le_bytes());
+            hasher.update(part.as_bytes());
+        }
+    }
 }
 
 fn hash_fields(hasher: &mut Sha256, fields: &[FieldPlan]) {
@@ -814,6 +828,7 @@ fn hash_fields(hasher: &mut Sha256, fields: &[FieldPlan]) {
         }
         hash_kind(hasher, &f.kind);
         hash_constraints(hasher, &f.constraints);
+        hash_metadata(hasher, &f.metadata);
     }
 }
 

@@ -3,7 +3,6 @@ package gke
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,24 +16,15 @@ import (
 )
 
 const (
-	defaultContainerPort = 8080
-	servicePort          = 80
-	defaultReplicas      = 1
-	defaultCPU           = "250m"
-	defaultMemory        = "256Mi"
-	readinessPath        = "/readyz"
-	livenessPath         = "/healthz"
-	secretKey            = "value"
-	tokenLifetime        = 600
-	callsTokenDir        = "/var/run/secrets/superschematic.dev/calls"
-
-	nameLabel      = "app.kubernetes.io/name"
-	partOfLabel    = "app.kubernetes.io/part-of"
-	managedByLabel = "app.kubernetes.io/managed-by"
-	managedBy      = "superschematic"
+	defaultReplicas = 1
+	defaultCPU      = "250m"
+	defaultMemory   = "256Mi"
 )
 
-func kebab(s string) string {
+// legacyName retains the spelling used by deployed GKE resources,
+// accounts, paths and labels. It lowercases without splitting words:
+// ShopAPIServer is shopapiserver. Switching to ir.Kebab would rename them.
+func legacyName(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
@@ -50,7 +40,7 @@ func kebab(s string) string {
 }
 
 func workloadResourceName(ctx registry.PlatformContext) any {
-	base := kebab(ctx.Deployable.Name)
+	base := legacyName(ctx.Deployable.Name)
 	if override, ok := ctx.Deployable.Settings["resourceName"].(string); ok && override != "" {
 		base = override
 	}
@@ -64,14 +54,14 @@ func containerPortOf(d ir.ResolvedDeployable) int {
 	if i, ok := d.Settings["port"].(int); ok && i >= 1 {
 		return i
 	}
-	return defaultContainerPort
+	return kubernetes.ContainerPort
 }
 
 func servicePortOf(d ir.ResolvedDeployable) (int, bool) {
 	if p, ok := settingInt(d.Settings, "servicePort"); ok && p >= 1 {
 		return p, true
 	}
-	return servicePort, false
+	return kubernetes.ServicePort, false
 }
 
 func primaryServiceNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
@@ -84,7 +74,7 @@ func primaryServiceNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable
 func serviceAddress(ctx registry.PlatformContext) any {
 	v := valuesOf(ctx.Environment)
 	svcName := primaryServiceNameOf(ctx.Environment, ctx.Deployable)
-	if sp, ok := servicePortOf(ctx.Deployable); ok && sp != servicePort {
+	if sp, ok := servicePortOf(ctx.Deployable); ok && sp != kubernetes.ServicePort {
 		return resname.Join("http://", svcName, ".", v.namespace, ".svc.", v.clusterDomain, fmt.Sprintf(":%d", sp))
 	}
 	return resname.Join("http://", svcName, ".", v.namespace, ".svc.", v.clusterDomain)
@@ -228,7 +218,7 @@ const (
 // leave too little of the name to shorten, it stays whole, and checkGSAID
 // refuses the id.
 func gsaID(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
-	name := kebab(env.Stack) + "-" + kebab(d.Name)
+	name := legacyName(env.Stack) + "-" + legacyName(d.Name)
 	params, _ := resname.LiteralLength(resname.Suffixed(env, "", "-"))
 	fits := len(name) <= accountNameMax && len(name)+params < accountIDMax
 	if keep := accountNameMax - params; !fits && keep > len("-")+resname.HashDigits {
@@ -299,11 +289,7 @@ func ksaNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
 }
 
 func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
-	out := map[string]any{
-		nameLabel:      labelNameOf(env, d),
-		partOfLabel:    kebab(env.Stack),
-		managedByLabel: managedBy,
-	}
+	out := kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack))
 	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
 		for _, k := range slices.Sorted(maps.Keys(sel)) {
 			out[k] = sel[k]
@@ -321,16 +307,12 @@ func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable
 	return map[string]any{
 		"name":      name,
 		"namespace": v.namespace,
-		"labels": map[string]any{
-			nameLabel:      labelNameOf(env, d),
-			partOfLabel:    kebab(env.Stack),
-			managedByLabel: managedBy,
-		},
+		"labels":    kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack)),
 	}
 }
 
 func selectorOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
-	out := map[string]any{nameLabel: labelNameOf(env, d)}
+	out := map[string]any{kubernetes.NameLabel: labelNameOf(env, d)}
 	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
 		for _, k := range slices.Sorted(maps.Keys(sel)) {
 			out[k] = sel[k]
@@ -347,19 +329,13 @@ func settingString(m map[string]any, key, def string) string {
 }
 
 func secretName(stack, secret string) string {
-	return kebab(stack) + "-" + kebab(secret)
+	return legacyName(stack) + "-" + legacyName(secret)
 }
 
 type gkePod struct {
-	metadata         map[string]any
-	spec             map[string]any
-	container        map[string]any
+	kubernetes.Pod
 	extraSvcPorts    []any
 	configMapNodeIDs []string
-}
-
-func (p gkePod) template() map[string]any {
-	return map[string]any{"metadata": p.metadata, "spec": p.spec}
 }
 
 func isEnabled(d ir.ResolvedDeployable) bool {
@@ -442,7 +418,7 @@ func namespaceResource(env registry.StackEnvironment) *ir.Resource {
 		v.namespaceLabels, _ = env.BaseValues["namespaceLabels"].(map[string]any)
 	}
 	labels := map[string]any{
-		managedByLabel: managedBy,
+		kubernetes.ManagedByLabel: kubernetes.ManagedBy,
 	}
 	for _, k := range slices.Sorted(maps.Keys(v.namespaceLabels)) {
 		labels[k] = v.namespaceLabels[k]
@@ -688,12 +664,8 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				Phase: ir.PhaseInfrastructure,
 				Properties: map[string]any{
 					"metadata": map[string]any{
-						"name": crName,
-						"labels": map[string]any{
-							nameLabel:      labelNameOf(env, d),
-							partOfLabel:    kebab(env.Stack),
-							managedByLabel: managedBy,
-						},
+						"name":   crName,
+						"labels": kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack)),
 					},
 					"rules": rawClusterRules,
 				},
@@ -705,12 +677,8 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				DependsOn: crbDeps,
 				Properties: map[string]any{
 					"metadata": map[string]any{
-						"name": crName,
-						"labels": map[string]any{
-							nameLabel:      labelNameOf(env, d),
-							partOfLabel:    kebab(env.Stack),
-							managedByLabel: managedBy,
-						},
+						"name":   crName,
+						"labels": kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack)),
 					},
 					"subjects": []any{map[string]any{
 						"kind":      "ServiceAccount",
@@ -768,7 +736,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 					}
 				}
 			}
-			cmNodeID := d.Name + ".configmap." + kebab(cmName)
+			cmNodeID := d.Name + ".configmap." + legacyName(cmName)
 			add(&ir.Resource{
 				ID:    cmNodeID,
 				Type:  TypeConfigMap,
@@ -813,62 +781,35 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		}
 	}
 	var cloudSQLInstances []any
-	verifiesCallers := false
+	var bindings []*ir.Binding
 	for _, b := range d.Bindings {
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			value, err := envValue(b.Value)
-			if err != nil {
-				return registry.Lowered{}, gkePod{}, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			envs = append(envs, map[string]any{"name": b.Field, "value": value})
-		case ir.BindingParameter:
-			envs = append(envs, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
-		case ir.BindingSecret:
-			if v.secretsMode == "kubernetes" {
-				continue
-			}
-			envs = append(envs, map[string]any{"name": b.Field, "valueFrom": map[string]any{
-				"secretKeyRef": map[string]any{"name": secretName(env.Stack, b.Secret), "key": secretKey},
-			}})
-		case ir.BindingDerived:
-			verifiesCallers = verifiesCallers || b.CallersOf != ""
-			inst := extractCloudSQLInstance(b.Value)
-			if inst != nil {
+		if b.Source == ir.BindingDerived {
+			if inst := extractCloudSQLInstance(b.Value); inst != nil {
 				cloudSQLInstances = append(cloudSQLInstances, inst)
-				// When the workload explicitly supplies <PREFIX>_URL (for example via
-				// existingSecrets or extraEnv), omit derived <PREFIX>_CLOUD_SQL_*
-				// variables because database config loaders reject having both set.
+				// Keep the proxy even when an explicit URL replaces the
+				// derived CLOUD_SQL_* variables. The loader refuses both.
 				if explicitEnvs[b.Field+"_URL"] {
 					continue
 				}
 			}
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return registry.Lowered{}, gkePod{}, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, variable := range vars {
-				if variable.Secret {
-					secNodeID := d.Name + ".secret." + strings.ToLower(variable.Name)
-					secName := resname.Join(d.ResourceName, "-", kebab(variable.Name))
-					add(&ir.Resource{
-						ID:    secNodeID,
-						Type:  kubernetes.TypeSecret,
-						Phase: ir.PhaseInfrastructure,
-						Properties: map[string]any{
-							"metadata":   metadataOf(env, v, d, secName),
-							"stringData": map[string]any{secretKey: variable.Value},
-						},
-					})
-					envs = append(envs, map[string]any{"name": variable.Name, "valueFrom": map[string]any{
-						"secretKeyRef": map[string]any{"name": ir.Output{Resource: secNodeID, Name: "metadata.name"}, "key": secretKey},
-					}})
-					continue
-				}
-				envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
-			}
 		}
+		bindings = append(bindings, b)
 	}
+	bound, err := kubernetes.BindingEnv(bindings, func(id string) string {
+		if v.secretsMode == "kubernetes" {
+			return ""
+		}
+		return secretName(env.Stack, id)
+	}, func(variable ir.DerivedVariable) *ir.Resource {
+		id := d.Name + ".secret." + strings.ToLower(variable.Name)
+		name := resname.Join(d.ResourceName, "-", legacyName(variable.Name))
+		return kubernetes.SecretMemberNode(id, metadataOf(env, v, d, name), variable)
+	})
+	if err != nil {
+		return registry.Lowered{}, gkePod{}, err
+	}
+	add(bound.Secrets...)
+	envs = append(envs, bound.Env...)
 
 	// Target-level extra plain environment variables (for example passwordless
 	// Cloud SQL IAM database URLs whose schema field is typed as Secret<string>).
@@ -940,12 +881,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	envs = dedupeEnvVars(envs)
 
 	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
-	img := v.imageRepository + "/" + kebab(d.Name)
+	img := v.imageRepository + "/" + legacyName(d.Name)
 	if override, ok := d.Settings["image"].(string); ok && override != "" {
 		img = override
-	}
-	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
-		img = d.Prebuilt.Image
 	}
 	readOnlyRootFS := true
 	if ro, ok := d.Settings["readOnlyRootFilesystem"].(bool); ok {
@@ -972,84 +910,28 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	if sp, ok := d.Settings["seccompProfile"].(string); ok && sp != "" {
 		containerSecCtx["seccompProfile"] = map[string]any{"type": sp}
 	}
-	container := map[string]any{
-		"name":  kebab(d.Name),
-		"image": img,
-		"resources": map[string]any{
-			"requests": requests,
-			"limits":   limits,
-		},
-		"securityContext": containerSecCtx,
-	}
+	container := kubernetes.MainContainer(legacyName(d.Name), img, d.Prebuilt, envs)
+	container["resources"] = map[string]any{"requests": requests, "limits": limits}
+	container["securityContext"] = containerSecCtx
 	if cmds, ok := settingStringSlice(d.Settings, "command"); ok && len(cmds) > 0 {
-		container["command"] = cmds
-	} else if d.Prebuilt != nil && len(d.Prebuilt.Command) > 0 {
-		cmds := make([]any, len(d.Prebuilt.Command))
-		for i, c := range d.Prebuilt.Command {
-			cmds[i] = c
-		}
 		container["command"] = cmds
 	}
 	if args, ok := settingStringSlice(d.Settings, "args"); ok {
 		container["args"] = args
-	} else if d.Prebuilt != nil && len(d.Prebuilt.Args) > 0 {
-		args := make([]any, len(d.Prebuilt.Args))
-		for i, a := range d.Prebuilt.Args {
-			args[i] = a
-		}
-		container["args"] = args
-	}
-	if len(envs) > 0 {
-		container["env"] = envs
 	}
 
 	containers := []any{container}
-	var volumes []any
-	var mounts []any
-
-	// Projected tokens for in-cluster service-to-service calls.
-	for _, b := range d.Bindings {
-		if b.Source != ir.BindingDerived || b.Edge == "" {
-			continue
-		}
-		m, ok := b.Value.(map[string]any)
-		if !ok {
-			continue
-		}
-		cred, ok := m["credential"].(map[string]any)
-		if !ok {
-			continue
-		}
-		tokFile, _ := cred["tokenFile"].(string)
-		urlVal := m["url"]
-		if tokFile == "" || urlVal == nil {
-			continue
-		}
-		dir := strings.TrimSuffix(tokFile, "/token")
-		slug := kebab(strings.TrimPrefix(dir, callsTokenDir+"/"))
-		volName := "call-token-" + slug
-		volumes = append(volumes, map[string]any{
-			"name": volName,
-			"projected": map[string]any{
-				"sources": []any{map[string]any{
-					"serviceAccountToken": map[string]any{
-						"audience":          urlVal,
-						"expirationSeconds": tokenLifetime,
-						"path":              "token",
-					},
-				}},
-			},
-		})
-		mounts = append(mounts, map[string]any{
-			"name":      volName,
-			"mountPath": dir,
-			"readOnly":  true,
-		})
+	volumes, mounts, err := kubernetes.TokenVolumes(d, "call-token-")
+	if err != nil {
+		return registry.Lowered{}, gkePod{}, err
 	}
 
 	// Track declared pod volume names so main container and sidecars can share
 	// volumes without emitting duplicate entries in pod.spec.volumes.
 	volumeSet := map[string]bool{}
+	for _, volume := range volumes {
+		volumeSet[volume.(map[string]any)["name"].(string)] = true
+	}
 	addVolume := func(name string, vol map[string]any) {
 		if name == "" || volumeSet[name] {
 			return
@@ -1325,7 +1207,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	clusterRbacList, _ := d.Settings["clusterRbac"].([]any)
 	if explicitAutomount, ok := d.Settings["automountServiceAccountToken"].(bool); ok {
 		spec["automountServiceAccountToken"] = explicitAutomount
-	} else if verifiesCallers || len(rbacList) > 0 || len(clusterRbacList) > 0 {
+	} else if bound.VerifiesCallers || len(rbacList) > 0 || len(clusterRbacList) > 0 {
 		spec["automountServiceAccountToken"] = true
 	}
 	if rc, ok := d.Settings["runtimeClassName"].(string); ok && rc != "" {
@@ -1375,13 +1257,12 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			annOut[k] = ann[k]
 		}
 	}
+	maps.Copy(annOut, bound.Annotations)
 	if len(annOut) > 0 {
 		meta["annotations"] = annOut
 	}
 	return out, gkePod{
-		metadata:         meta,
-		spec:             spec,
-		container:        container,
+		Pod:              kubernetes.Pod{Metadata: meta, Spec: spec, Container: container},
 		extraSvcPorts:    sidecarSvcPorts,
 		configMapNodeIDs: configMapNodeIDs,
 	}, nil
@@ -1636,7 +1517,7 @@ func lowerIngressRule(env registry.StackEnvironment, rm map[string]any) map[stri
 		}
 		if names, ok := settingStringSlice(pm, "podNames"); ok && len(names) > 0 {
 			podSel["matchExpressions"] = []any{map[string]any{
-				"key":      nameLabel,
+				"key":      kubernetes.NameLabel,
 				"operator": "In",
 				"values":   podNameValues(env, pm, names),
 			}}
@@ -1707,7 +1588,7 @@ func lowerEgressRule(env registry.StackEnvironment, rm map[string]any) map[strin
 			}
 			if names, ok := settingStringSlice(pm, "podNames"); ok && len(names) > 0 {
 				podSel["matchExpressions"] = []any{map[string]any{
-					"key":      nameLabel,
+					"key":      kubernetes.NameLabel,
 					"operator": "In",
 					"values":   podNameValues(env, pm, names),
 				}}
@@ -1868,9 +1749,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			}
 		}
 	}
-	p.container["ports"] = containerPorts
+	p.Container["ports"] = containerPorts
 	readyPath := settingString(d.Settings, "readinessPath", probePath)
-	livePath := settingString(d.Settings, "livenessPath", livenessPath)
+	livePath := settingString(d.Settings, "livenessPath", kubernetes.LivenessPath)
 	readyPort := any(primaryPortName)
 	if rp, ok := d.Settings["readinessPort"]; ok && rp != nil && rp != "" {
 		readyPort = rp
@@ -1881,10 +1762,10 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	}
 	if rawReady, ok := d.Settings["readinessProbe"].(map[string]any); ok {
 		if rp := lowerProbe(rawReady, readyPort); rp != nil {
-			p.container["readinessProbe"] = rp
+			p.Container["readinessProbe"] = rp
 		}
 	} else if readyPath != "" {
-		p.container["readinessProbe"] = map[string]any{
+		p.Container["readinessProbe"] = map[string]any{
 			"httpGet":          map[string]any{"path": readyPath, "port": readyPort},
 			"periodSeconds":    5,
 			"timeoutSeconds":   4,
@@ -1893,10 +1774,10 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	}
 	if rawLive, ok := d.Settings["livenessProbe"].(map[string]any); ok {
 		if lp := lowerProbe(rawLive, livePort); lp != nil {
-			p.container["livenessProbe"] = lp
+			p.Container["livenessProbe"] = lp
 		}
 	} else if readyPath != "" {
-		p.container["livenessProbe"] = map[string]any{
+		p.Container["livenessProbe"] = map[string]any{
 			"httpGet":          map[string]any{"path": livePath, "port": livePort},
 			"periodSeconds":    15,
 			"timeoutSeconds":   4,
@@ -1905,7 +1786,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	}
 	if rawStart, ok := d.Settings["startupProbe"].(map[string]any); ok {
 		if sp := lowerProbe(rawStart, readyPort); sp != nil {
-			p.container["startupProbe"] = sp
+			p.Container["startupProbe"] = sp
 		}
 	}
 
@@ -1915,11 +1796,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	} else if n, ok := d.Settings["minReplicas"]; ok {
 		replicas = n
 	}
-	deploySpec := map[string]any{
-		"replicas": replicas,
-		"selector": map[string]any{"matchLabels": selectorOf(env, d)},
-		"template": p.template(),
-	}
+	deploySpec := p.DeploymentSpec(replicas, selectorOf(env, d))
 	if strat, ok := d.Settings["strategy"].(string); ok && strat != "" {
 		deploySpec["strategy"] = map[string]any{"type": strat}
 	}
@@ -2011,7 +1888,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			p1["appProtocol"] = primaryAppProtocol
 		}
 		svcPorts = append(svcPorts, p1)
-		if !explicitSvcPort && port != servicePort && port != defaultContainerPort {
+		if !explicitSvcPort && port != kubernetes.ServicePort && port != kubernetes.ContainerPort {
 			p2 := map[string]any{"name": fmt.Sprintf("%s-%d", primaryPortName, port), "port": port, "targetPort": primaryPortName, "protocol": "TCP"}
 			if primaryAppProtocol != "" {
 				p2["appProtocol"] = primaryAppProtocol
@@ -2181,7 +2058,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 }
 
 func lowerDeployment(ctx registry.PlatformContext) (registry.Lowered, error) {
-	return lowerServing(ctx, readinessPath)
+	return lowerServing(ctx, kubernetes.ReadinessPath)
 }
 
 func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
@@ -2190,27 +2067,28 @@ func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, nil
 	}
 	if !d.App.IsHTTP() {
-		return lowerBackgroundDeployment(ctx, any(defaultReplicas))
+		return lowerBackgroundDeployment(ctx, kubernetes.LoopSpec{Instances: defaultReplicas})
 	}
 	path := d.App.Readiness
 	if path == "" {
-		path = readinessPath
+		path = kubernetes.ReadinessPath
 	}
 	return lowerServing(ctx, path)
 }
 
-func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (registry.Lowered, error) {
+func lowerBackgroundDeployment(ctx registry.PlatformContext, loop kubernetes.LoopSpec) (registry.Lowered, error) {
 	d := ctx.Deployable
-	if !isEnabled(d) {
-		return registry.Lowered{}, nil
-	}
 	env := ctx.Environment
 	v := valuesOf(env)
-	out, p, err := lowerPod(ctx, nil, false)
+	out, p, err := lowerPod(ctx, loop.Variables, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	if n, ok := d.Settings["replicas"]; ok {
+	if _, set := p.Spec["terminationGracePeriodSeconds"]; !set && loop.GraceSeconds > 0 {
+		p.Spec["terminationGracePeriodSeconds"] = loop.GraceSeconds
+	}
+	replicas := any(loop.Instances)
+	if n, ok := d.Settings["replicas"]; ok && loop.Instances > 0 {
 		replicas = n
 	}
 	bgIngress := []any{}
@@ -2241,11 +2119,7 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 			DependsOn: slices.Clone(p.configMapNodeIDs),
 			Properties: map[string]any{
 				"metadata": metadataOf(env, v, d, d.ResourceName),
-				"spec": map[string]any{
-					"replicas": replicas,
-					"selector": map[string]any{"matchLabels": selectorOf(env, d)},
-					"template": p.template(),
-				},
+				"spec":     p.DeploymentSpec(replicas, selectorOf(env, d)),
 			},
 		},
 		{
@@ -2266,58 +2140,56 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, replicas any) (regi
 }
 
 func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
-	w := ctx.Deployable.Worker
-	if w == nil || w.Instances == 0 {
+	if !isEnabled(ctx.Deployable) {
 		return registry.Lowered{}, nil
 	}
-	return lowerBackgroundDeployment(ctx, w.Instances)
+	spec, err := kubernetes.WorkerSpec(ctx.Deployable)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	return lowerBackgroundDeployment(ctx, spec)
 }
 
 func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
-	dr := ctx.Deployable.Deriver
-	if dr == nil || dr.Instances == 0 {
+	if !isEnabled(ctx.Deployable) {
 		return registry.Lowered{}, nil
 	}
-	return lowerBackgroundDeployment(ctx, dr.Instances)
+	spec, err := kubernetes.DeriverSpec(ctx.Deployable)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	return lowerBackgroundDeployment(ctx, spec)
 }
 
 func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
-	if !isEnabled(d) || d.Job == nil {
+	if !isEnabled(d) {
 		return registry.Lowered{}, nil
 	}
 	out, p, err := lowerPod(ctx, nil, true)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	p.spec["restartPolicy"] = "OnFailure"
-	schedule := d.Job.Schedule
-	if s, ok := d.Settings["schedule"].(string); ok && s != "" {
-		schedule = s
+	cronSpec, err := kubernetes.CronJobSpec(d, p.Pod)
+	if err != nil {
+		return registry.Lowered{}, err
 	}
-	suspend := false
-	if schedule == "" {
-		schedule = "0 0 1 1 *"
-		suspend = true
+	// Apply GKE overrides after the resolved run. A Job-level deadline
+	// bounds the entire run, in addition to each pod's timeout.
+	if schedule, ok := d.Settings["schedule"].(string); ok && schedule != "" {
+		cronSpec["schedule"], cronSpec["suspend"] = schedule, false
 	}
-	if s, ok := d.Settings["suspend"].(bool); ok {
-		suspend = s
+	if suspend, ok := d.Settings["suspend"].(bool); ok {
+		cronSpec["suspend"] = suspend
 	}
-	jobSpec := map[string]any{
-		"template": p.template(),
-	}
+	jobSpec := cronSpec["jobTemplate"].(map[string]any)["spec"].(map[string]any)
 	if deadline, ok := settingInt(d.Settings, "activeDeadlineSeconds"); ok && deadline > 0 {
 		jobSpec["activeDeadlineSeconds"] = deadline
 	}
 	if backoff, ok := settingInt(d.Settings, "backoffLimit"); ok {
 		jobSpec["backoffLimit"] = backoff
-	}
-	cronSpec := map[string]any{
-		"schedule":    schedule,
-		"suspend":     suspend,
-		"jobTemplate": map[string]any{"spec": jobSpec},
 	}
 	if cp, ok := d.Settings["concurrencyPolicy"].(string); ok && cp != "" {
 		cronSpec["concurrencyPolicy"] = cp
@@ -2399,14 +2271,4 @@ func dedupeEnvVars(envs []any) []any {
 		out = append(out, item)
 	}
 	return out
-}
-
-func envValue(v any) (any, error) {
-	switch v := v.(type) {
-	case string, ir.Parameter, ir.Output, ir.Concat:
-		return v, nil
-	default:
-		data, err := json.Marshal(v)
-		return string(data), err
-	}
 }

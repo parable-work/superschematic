@@ -3,7 +3,6 @@ package sqlutil
 import (
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -62,80 +61,7 @@ func (m QueryTenantMark) PrepareCondition() string {
 // directive replaced by fill(n), its % doubled so the text stays a format
 // string; %% and every other directive are left as they are.
 func FillTenantMarks(text string, fill func(int) string) string {
-	var b strings.Builder
-	for i := 0; i < len(text); i++ {
-		if text[i] != '%' || i+1 >= len(text) {
-			b.WriteByte(text[i])
-			continue
-		}
-		if text[i+1] == '%' {
-			b.WriteString("%%")
-			i++
-			continue
-		}
-		if text[i+1] == 'T' && i+2 < len(text) && text[i+2] == '{' {
-			if end := strings.IndexByte(text[i+3:], '}'); end >= 0 {
-				if n, err := strconv.Atoi(text[i+3 : i+3+end]); err == nil {
-					b.WriteString(strings.ReplaceAll(fill(n), "%", "%%"))
-					i += 3 + end
-					continue
-				}
-			}
-		}
-		b.WriteByte(text[i])
-	}
-	return b.String()
-}
-
-// scanTenantMark reads a :tenant mark whose name ends at i, the byte after
-// "tenant": its alias, between parentheses, and the byte past the closing
-// one. ok is false where no parenthesis follows, leaving :tenant as a normal
-// parameter.
-func scanTenantMark(sql string, i int) (alias string, end int, ok bool, err error) {
-	j := i
-	for j < len(sql) && (sql[j] == ' ' || sql[j] == '\t') {
-		j++
-	}
-	if j >= len(sql) || sql[j] != '(' {
-		return "", i, false, nil
-	}
-	j++
-	for j < len(sql) && isQuerySpace(sql[j]) {
-		j++
-	}
-	switch {
-	case j < len(sql) && sql[j] == '"':
-		k := j + 1
-		var name strings.Builder
-		for ; k < len(sql); k++ {
-			if sql[k] == '"' {
-				if k+1 < len(sql) && sql[k+1] == '"' {
-					name.WriteByte('"')
-					k++
-					continue
-				}
-				break
-			}
-			name.WriteByte(sql[k])
-		}
-		if k >= len(sql) {
-			return "", i, true, fmt.Errorf("the :tenant mark at byte %d has an unclosed quoted alias", i-len("tenant")-1)
-		}
-		alias, j = name.String(), k+1
-	case j < len(sql) && isQueryIdentStart(sql[j]):
-		k := j
-		for k < len(sql) && isSQLIdentByte(sql[k]) {
-			k++
-		}
-		alias, j = strings.ToLower(sql[j:k]), k
-	}
-	for j < len(sql) && isQuerySpace(sql[j]) {
-		j++
-	}
-	if alias == "" || j >= len(sql) || sql[j] != ')' {
-		return "", i, true, fmt.Errorf("the :tenant mark at byte %d names no alias; write :tenant(d) for the alias d of a @tenantScoped table the query reads", i-len("tenant")-1)
-	}
-	return alias, j + 1, true, nil
+	return fillQueryMarks(text, 'T', fill)
 }
 
 // tenantRead describes a @tenantScoped table or a projection view over one,

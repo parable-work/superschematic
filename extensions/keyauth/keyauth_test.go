@@ -101,6 +101,41 @@ max_voucher_ttl_seconds = 1800
 	}
 }
 
+func TestProviderQuotesConfig(t *testing.T) {
+	const value = "https://example.test/a\"\\\a\v\u00a0\u202eend"
+	cfg, err := keyauth.DecodeConfig(map[string]any{
+		"nonce_replay_store": value,
+		"federated_issuer": map[string]any{
+			"enabled": true, "jwks_url": value, "issuer": value, "audience": value,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := keyauth.Provider{Config: cfg}
+	out := &registry.APIOutput{Naming: registry.DefaultNaming()}
+	out.Naming.HTTPRuntimeNpmPackage = "pkg'\n"
+	ts, _, err := p.TypeScriptFiles(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src := string(ts[0].Content); strings.Count(src, string(literal)) != 4 || !strings.Contains(src, "from 'pkg\\'\\n/keysig';") {
+		t.Errorf("TypeScript config or import escaped incorrectly:\n%s", src)
+	}
+	rs, _, err := p.RustFiles(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rust = `"https://example.test/a\"\\\u{7}\u{b}` + "\u00a0" + `\u{202e}end"`
+	if src := string(rs[0].Content); strings.Count(src, rust) != 4 {
+		t.Errorf("Rust config escaped incorrectly:\n%s", src)
+	}
+}
+
 func TestPublicKeyBindingsDecoratorAndThreeLanguageAPIGeneration(t *testing.T) {
 	tomlData := `
 auth_provider = "keyauth"

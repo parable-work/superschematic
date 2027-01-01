@@ -121,7 +121,10 @@ impl<'a> DecodeContext<'a> {
 }
 
 /// Execution context passed into `ss_eval_filter_*`.
+#[repr(C)]
 pub struct FilterContext<'a> {
+    /// Must remain first: CLIF loads this pointer at offset zero.
+    pub numeric_literals: *const u64,
     pub plan: &'a BoundFilterPlan,
     pub row: &'a dyn FilterRowView,
 }

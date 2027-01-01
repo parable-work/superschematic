@@ -66,7 +66,7 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 		if existingDatabase != "" {
 			dbName = existingDatabase
 		} else {
-			dbName = strings.ReplaceAll(kebab(ctx.Edge.Service.Name), "-", "_")
+			dbName = strings.ReplaceAll(legacyName(ctx.Edge.Service.Name), "-", "_")
 		}
 	} else {
 		dbName = ir.Output{Resource: to.Name + ".database." + ctx.Edge.Service.Name, Name: "name"}
@@ -207,59 +207,19 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	if !isEnabled(from) || !isEnabled(to) {
 		return registry.Connected{Value: ir.ServiceEndpoint{URL: to.Address}, Off: true}, nil
 	}
-	policy := &ir.Resource{
-		ID:    from.Name + ".calls." + to.Name,
-		Type:  kubernetes.TypeNetworkPolicy,
-		Phase: ir.PhaseInfrastructure,
-		Properties: map[string]any{
-			"metadata": metadataOf(ctx.Environment, v, to, resname.Join(from.ResourceName, "-calls-", to.ResourceName)),
-			"spec": map[string]any{
-				"podSelector": map[string]any{"matchLabels": selectorOf(ctx.Environment, to)},
-				"policyTypes": []any{"Ingress"},
-				"ingress": []any{map[string]any{
-					"from": []any{map[string]any{
-						"podSelector": map[string]any{"matchLabels": selectorOf(ctx.Environment, from)},
-					}},
-				}},
-			},
-		},
-	}
+	metadata := metadataOf(ctx.Environment, v, to, resname.Join(from.ResourceName, "-calls-", to.ResourceName))
+	policy := kubernetes.CallPolicy(ctx, metadata, selectorOf(ctx.Environment, from), selectorOf(ctx.Environment, to), 0)
 	attachK8sProvider(v, policy)
 	connResources := []*ir.Resource{k8sProviderResource(v), policy}
 	if v.createNamespace {
 		connResources = append(connResources, namespaceResource(ctx.Environment))
 	}
-	serves := make([]string, len(from.Services))
-	for i, ref := range from.Services {
-		serves[i] = ref.Name
-	}
-	issuer := ir.ServiceAuthIssuer{
-		Issuer:             v.serviceAccountIssuer,
-		Audience:           to.Address,
-		Algorithms:         []string{ir.AlgorithmRS256, ir.AlgorithmES256},
-		JWKSURL:            v.jwksURL,
-		MaxLifetimeSeconds: tokenLifetime,
-		Callers: []ir.ServiceAuthCaller{{
-			Deployable: from.Name,
-			Serves:     serves,
-			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", ksaNameOf(ctx.Environment, from)),
-		}},
-	}
-	if v.jwksURL == kubernetes.DefaultJWKSURL {
-		issuer.JWKSBearerTokenFile = kubernetes.PodTokenFile
-		issuer.JWKSCAFile = kubernetes.ClusterCAFile
-	}
-	return registry.Connected{
-		Resources: connResources,
-		Value: ir.ServiceEndpoint{
-			URL: to.Address,
-			Credential: &ir.ServiceCredential{
-				Source:    ir.CredentialTokenFile,
-				TokenFile: callsTokenDir + "/" + kebab(to.Name) + "/token",
-			},
-		},
-		Callee: issuer,
-	}, nil
+	conn := kubernetes.ServiceAccountConnection(ctx, kubernetes.ServiceAccount{
+		Name: ksaNameOf(ctx.Environment, from), Namespace: v.namespace, Issuer: v.serviceAccountIssuer,
+		JWKSURL: v.jwksURL, TokenName: legacyName(to.Name),
+	})
+	conn.Resources = connResources
+	return conn, nil
 }
 
 func connectSite(ctx registry.ConnectorContext) (registry.Connected, error) {

@@ -75,7 +75,7 @@ func addPartners(tableTypes []*ir.TypeDef, tables map[string]*Table) error {
 			fk.Deferrable = true
 			if fk.OnDelete == "SET NULL" {
 				fk.SetNullColumns = []string{own.Name}
-				fk.QuotedSetNullColumns = []string{pgQuote(own.Name)}
+				fk.QuotedSetNullColumns = []string{sqlutil.QuoteIdentifierAlways(own.Name)}
 			}
 			if !sameColumns([]string{target.PrimaryKey}, fk.QuotedRefColumns) && uniqueIndexOver(target, fk.QuotedRefColumns) == nil && !uniqueConstraintOver(target, fk.QuotedRefColumns) {
 				target.Unique = append(target.Unique, slices.Clone(fk.QuotedRefColumns))

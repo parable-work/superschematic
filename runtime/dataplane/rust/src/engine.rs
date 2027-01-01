@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::mem;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use cranelift_jit::{JITBuilder, JITModule};
 use superschematic_schema_runtime::{UnknownFields, ValidationErrors};
@@ -11,6 +11,7 @@ use superschematic_schema_runtime::{UnknownFields, ValidationErrors};
 #[cfg(feature = "arrow")]
 use arrow_array::{BooleanArray, RecordBatch};
 
+use crate::cache::ModuleCache;
 use crate::codegen::{emit_filter_module, emit_type_module, native_isa, CompileOptions};
 use crate::filter::{BoundFilterPlan, FilterExpr, FilterRowView};
 use crate::plan::{SchemaHash, TypePlan, DEFAULT_METADATA_KEY_PREFIX};
@@ -263,21 +264,31 @@ impl CompiledType {
     }
 }
 
-/// Native machine-code filter predicate compiled via Cranelift.
+/// One request's immutable binding to a shared native predicate. The module
+/// cache never owns the plan or either table of request literals.
 pub struct CompiledFilter {
     plan: BoundFilterPlan,
+    words: Vec<u64>,
+    code: Arc<FilterCode>,
+}
+
+struct FilterCode {
+    literal_words: usize,
     module: Option<JITModule>,
     eval_fn: EvalFilterFn,
     symbol: String,
     clif_ir: String,
 }
 
-unsafe impl Send for CompiledFilter {}
-unsafe impl Sync for CompiledFilter {}
+// SAFETY: Finalized code is immutable. All mutable state and operands are
+// supplied by the caller's FilterContext on each evaluation.
+unsafe impl Send for FilterCode {}
+unsafe impl Sync for FilterCode {}
 
-impl Drop for CompiledFilter {
+impl Drop for FilterCode {
     fn drop(&mut self) {
         if let Some(module) = self.module.take() {
+            // SAFETY: Every binding retains its own Arc while using eval_fn.
             unsafe {
                 module.free_memory();
             }
@@ -285,14 +296,14 @@ impl Drop for CompiledFilter {
     }
 }
 
-impl CompiledFilter {
-    pub fn compile(plan: BoundFilterPlan, opts: &CompileOptions) -> Result<Self, DataplaneError> {
+impl FilterCode {
+    fn compile(plan: &BoundFilterPlan, opts: &CompileOptions) -> Result<Self, DataplaneError> {
         let isa = native_isa(opts, true)?;
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         register_runtime_symbols(&mut builder);
         let mut module = JITModule::new(builder);
 
-        let emitted = emit_filter_module(&mut module, &plan, opts)?;
+        let emitted = emit_filter_module(&mut module, plan, opts)?;
         module
             .finalize_definitions()
             .map_err(|e| DataplaneError::Codegen(format!("finalize filter JIT: {e}")))?;
@@ -301,30 +312,51 @@ impl CompiledFilter {
         let eval_fn: EvalFilterFn = unsafe { mem::transmute(ptr) };
 
         Ok(Self {
-            plan,
+            literal_words: emitted.literal_words,
             module: Some(module),
             eval_fn,
             symbol: emitted.eval_symbol,
             clif_ir: emitted.clif_ir,
         })
     }
+}
+
+impl CompiledFilter {
+    pub fn compile(plan: BoundFilterPlan, opts: &CompileOptions) -> Result<Self, DataplaneError> {
+        let code = Arc::new(FilterCode::compile(&plan, opts)?);
+        Self::bind(plan, code)
+    }
+
+    fn bind(plan: BoundFilterPlan, code: Arc<FilterCode>) -> Result<Self, DataplaneError> {
+        let mut words = Vec::with_capacity(code.literal_words);
+        plan.root.write_literals(&mut words);
+        if words.len() != code.literal_words {
+            return Err(DataplaneError::Codegen(
+                "filter literal layout mismatch".into(),
+            ));
+        }
+        Ok(Self { plan, words, code })
+    }
 
     pub fn symbol(&self) -> &str {
-        &self.symbol
+        &self.code.symbol
     }
 
     pub fn clif_ir(&self) -> &str {
-        &self.clif_ir
+        &self.code.clif_ir
     }
 
     /// Evaluates the compiled filter against one [`FilterRowView`].
     #[inline]
     pub fn eval_row(&self, row: &dyn FilterRowView) -> bool {
         let ctx = FilterContext {
+            numeric_literals: self.words.as_ptr(),
             plan: &self.plan,
             row,
         };
-        unsafe { (self.eval_fn)(&ctx) != 0 }
+        // SAFETY: The borrow keeps the code and both literal tables alive.
+        // bind verified every fixed-offset numeric load fits in words.
+        unsafe { (self.code.eval_fn)(&ctx) != 0 }
     }
 
     /// Evaluates the compiled filter across every row of an Apache Arrow
@@ -366,8 +398,8 @@ pub struct AotArtifact {
 /// and filters into Cranelift native code.
 pub struct DataplaneEngine {
     opts: CompileOptions,
-    types: RwLock<HashMap<SchemaHash, Arc<CompiledType>>>,
-    filters: RwLock<HashMap<SchemaHash, Arc<CompiledFilter>>>,
+    types: ModuleCache<CompiledType>,
+    filters: ModuleCache<FilterCode>,
 }
 
 impl Default for DataplaneEngine {
@@ -384,8 +416,8 @@ impl DataplaneEngine {
     pub fn with_options(opts: CompileOptions) -> Self {
         Self {
             opts,
-            types: RwLock::new(HashMap::new()),
-            filters: RwLock::new(HashMap::new()),
+            types: ModuleCache::new(),
+            filters: ModuleCache::new(),
         }
     }
 
@@ -417,37 +449,21 @@ impl DataplaneEngine {
 
     /// Compiles (or returns from cache) a pre-built [`TypePlan`].
     pub fn compile_type_plan(&self, plan: TypePlan) -> Result<Arc<CompiledType>, DataplaneError> {
-        let hash = plan.hash;
-        if let Ok(guard) = self.types.read() {
-            if let Some(existing) = guard.get(&hash) {
-                return Ok(Arc::clone(existing));
-            }
-        }
-        let compiled = Arc::new(CompiledType::compile(plan, &self.opts)?);
-        if let Ok(mut guard) = self.types.write() {
-            guard.insert(hash, Arc::clone(&compiled));
-        }
-        Ok(compiled)
+        self.types
+            .get_or_compile(plan.hash, || CompiledType::compile(plan, &self.opts))
     }
 
-    /// Compiles (or returns from cache) a [`FilterExpr`] bound to `plan`.
+    /// Binds this request's literals to code shared by filters of the same shape.
     pub fn compile_filter(
         &self,
         plan: &TypePlan,
         expr: &FilterExpr,
     ) -> Result<Arc<CompiledFilter>, DataplaneError> {
         let bound = BoundFilterPlan::bind(plan, expr)?;
-        let hash = bound.hash;
-        if let Ok(guard) = self.filters.read() {
-            if let Some(existing) = guard.get(&hash) {
-                return Ok(Arc::clone(existing));
-            }
-        }
-        let compiled = Arc::new(CompiledFilter::compile(bound, &self.opts)?);
-        if let Ok(mut guard) = self.filters.write() {
-            guard.insert(hash, Arc::clone(&compiled));
-        }
-        Ok(compiled)
+        let code = self
+            .filters
+            .get_or_compile(bound.hash, || FilterCode::compile(&bound, &self.opts))?;
+        Ok(Arc::new(CompiledFilter::bind(bound, code)?))
     }
 
     /// Compiles a single-pass exploded JSONL -> Apache Arrow pipeline that
@@ -510,18 +526,19 @@ impl DataplaneEngine {
 
     /// Number of cached compiled type modules currently held by this engine.
     pub fn cached_types(&self) -> usize {
-        self.types.read().map_or(0, |g| g.len())
+        self.types.len()
+    }
+
+    /// Number of cached native filter shapes, independent of bound values.
+    pub fn cached_filters(&self) -> usize {
+        self.filters.len()
     }
 
     /// Evicts all cached compiled modules, reclaiming their executable JIT pages
     /// once active callers drop their [`Arc`] handles.
     pub fn clear_cache(&self) {
-        if let Ok(mut guard) = self.types.write() {
-            guard.clear();
-        }
-        if let Ok(mut guard) = self.filters.write() {
-            guard.clear();
-        }
+        self.types.clear();
+        self.filters.clear();
     }
 }
 

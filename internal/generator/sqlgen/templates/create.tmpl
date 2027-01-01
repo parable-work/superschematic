@@ -47,11 +47,11 @@ COMMENT ON TABLE {{ $table.QuotedName }} IS '{{ if $table.Doc }}{{ replace $tabl
 
 CREATE TABLE {{ $jt.QuotedName }} (
 {{- if $jt.TenantScoped }}
-  "tenant_id" UUID NOT NULL,
+  {{ tenantColumn }} UUID NOT NULL,
 {{- end }}
   {{ $jt.QuotedLeftColumn }} {{ $jt.LeftColumnType }} NOT NULL,
   {{ $jt.QuotedRightColumn }} {{ $jt.RightColumnType }} NOT NULL,
-  PRIMARY KEY ({{ if $jt.TenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedLeftColumn }}, {{ $jt.QuotedRightColumn }})
+  PRIMARY KEY ({{ if $jt.TenantScoped }}{{ tenantColumn }}, {{ end }}{{ $jt.QuotedLeftColumn }}, {{ $jt.QuotedRightColumn }})
 );
 
 COMMENT ON TABLE {{ $jt.QuotedName }} IS 'Join table for {{ $jt.LeftTable }}.{{ $jt.OriginalField }}';
@@ -72,11 +72,11 @@ CREATE TABLE {{ $history.QuotedDefaultPartition }} PARTITION OF {{ $history.Quot
 {{ end -}}
 
 {{- if eq $history.PartitionBy "month" }}
-CREATE INDEX {{ quote $history.VersionIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version);
+CREATE INDEX {{ quote $history.VersionIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}{{ tenantColumn }}, {{ end }}{{ $history.QuotedKeyColumn }}, _version);
 {{- else }}
-CREATE UNIQUE INDEX {{ quote $history.UniqueIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version);
+CREATE UNIQUE INDEX {{ quote $history.UniqueIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}{{ tenantColumn }}, {{ end }}{{ $history.QuotedKeyColumn }}, _version);
 {{- end }}
-CREATE INDEX {{ quote $history.RecordedIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, recorded_at);
+CREATE INDEX {{ quote $history.RecordedIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}{{ tenantColumn }}, {{ end }}{{ $history.QuotedKeyColumn }}, recorded_at);
 {{- if gt $history.RetentionDays 0 }}
 -- The prune function filters on recorded_at alone; the index above leads with
 -- the row key and cannot serve it, so retention would seq-scan the whole
@@ -119,21 +119,21 @@ ALTER TABLE {{ $table.QuotedName }}
 
 ALTER TABLE {{ $jt.QuotedName }}
   ADD CONSTRAINT {{ quote $jt.TenantConstraintName }}
-  FOREIGN KEY ("tenant_id")
+  FOREIGN KEY ({{ tenantColumn }})
   REFERENCES {{ $jt.QuotedTenantTable }}({{ $jt.QuotedTenantRef }})
   ON DELETE CASCADE;
 {{- end }}
 
 ALTER TABLE {{ $jt.QuotedName }}
   ADD CONSTRAINT {{ quote $jt.LeftConstraintName }}
-  FOREIGN KEY ({{ if $jt.LeftTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedLeftColumn }})
-  REFERENCES {{ $jt.QuotedLeftTable }}({{ if $jt.LeftTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedLeftRef }})
+  FOREIGN KEY ({{ if $jt.LeftTenantScoped }}{{ tenantColumn }}, {{ end }}{{ $jt.QuotedLeftColumn }})
+  REFERENCES {{ $jt.QuotedLeftTable }}({{ if $jt.LeftTenantScoped }}{{ tenantColumn }}, {{ end }}{{ $jt.QuotedLeftRef }})
   ON DELETE CASCADE;
 
 ALTER TABLE {{ $jt.QuotedName }}
   ADD CONSTRAINT {{ quote $jt.RightConstraintName }}
-  FOREIGN KEY ({{ if $jt.RightTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedRightColumn }})
-  REFERENCES {{ $jt.QuotedRightTable }}({{ if $jt.RightTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedRightRef }})
+  FOREIGN KEY ({{ if $jt.RightTenantScoped }}{{ tenantColumn }}, {{ end }}{{ $jt.QuotedRightColumn }})
+  REFERENCES {{ $jt.QuotedRightTable }}({{ if $jt.RightTenantScoped }}{{ tenantColumn }}, {{ end }}{{ $jt.QuotedRightRef }})
   ON DELETE CASCADE;
 {{- end }}
 {{- end }}

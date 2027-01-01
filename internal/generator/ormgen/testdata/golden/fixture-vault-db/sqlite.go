@@ -46,6 +46,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	scalars "github.com/parable-work/superscalar/go"
+	irsearch "github.com/parable-work/superschematic/ir/search"
 	"github.com/parable-work/superschematic/runtime/schema/go/fieldcrypt"
 )
 
@@ -2217,17 +2218,17 @@ func sqliteRewriteSearch(ctx context.Context, q sqliteQuerier, query string, arg
 			i = afterClause
 			continue
 		}
-		term, ok := sqliteUnescapeLikePattern(pattern)
+		term, ok := irsearch.UnescapeLikePattern(pattern)
 		if !ok {
 			i = afterClause
 			continue
 		}
-		ftsQuery, ok := sqliteFTSTrigramQuery(term)
+		ftsQuery, ok := irsearch.FTSTrigramQuery(term)
 		if !ok {
 			i = afterClause
 			continue
 		}
-		ftsName := tableName + "_search_fts"
+		ftsName := irsearch.FTSTrigramTable(tableName)
 		hasFTS, seen := checked[ftsName]
 		if !seen {
 			hasFTS = sqliteHasFTSTable(ctx, q, ftsName)
@@ -2385,50 +2386,6 @@ func sqliteHasFTSTable(ctx context.Context, q sqliteQuerier, ftsName string) boo
 	}
 	defer func() { _ = rows.Close() }()
 	return rows.Next()
-}
-
-func sqliteFTSTrigramQuery(term string) (string, bool) {
-	runes := 0
-	for _, r := range term {
-		if r == 0 {
-			return "", false
-		}
-		runes++
-	}
-	if runes < 3 {
-		return "", false
-	}
-	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`, true
-}
-
-func sqliteUnescapeLikePattern(pattern string) (string, bool) {
-	if len(pattern) < 2 || pattern[0] != '%' {
-		return "", false
-	}
-	var b strings.Builder
-	b.Grow(len(pattern) - 2)
-	for i := 1; i < len(pattern); i++ {
-		ch := pattern[i]
-		if ch == '\\' {
-			if i+1 >= len(pattern) {
-				return "", false
-			}
-			i++
-			b.WriteByte(pattern[i])
-			continue
-		}
-		if ch == '%' {
-			if i == len(pattern)-1 {
-				return b.String(), true
-			}
-			return "", false
-		}
-		if ch == '_' {
-			return "", false
-		}
-		b.WriteByte(ch)
-	}
-	return "", false
 }
 
 // sqliteRefused is the error of a table that SQLite does not hold.

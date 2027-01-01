@@ -18,8 +18,12 @@ import (
 
 // objectTemplates holds the named templates of templates/objects.tmpl.
 var objectTemplates = template.Must(
-	template.New("objects.tmpl").Funcs(codegen.BaseTemplateFuncs()).Funcs(template.FuncMap{"quote": sqlutil.QuoteIdentifier}).ParseFS(templatesFS, "templates/objects.tmpl"),
+	template.New("objects.tmpl").Funcs(codegen.BaseTemplateFuncs()).Funcs(template.FuncMap{"quote": sqlutil.QuoteIdentifier, "tenantColumn": quotedTenantColumn}).ParseFS(templatesFS, "templates/objects.tmpl"),
 )
+
+func quotedTenantColumn() string {
+	return sqlutil.QuoteIdentifierAlways(ir.TenantIDColumn)
+}
 
 func renderObject(name string, data any) (string, error) {
 	var b strings.Builder

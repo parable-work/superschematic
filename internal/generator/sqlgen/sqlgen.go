@@ -66,7 +66,7 @@ const (
 func buildTenantRLS(tableName string) *RLSPolicy {
 	return &RLSPolicy{
 		TableName:       tableName,
-		QuotedTableName: pgQuote(tableName),
+		QuotedTableName: sqlutil.QuoteIdentifierAlways(tableName),
 		PolicyName:      serverConstraintName(tableName + "_tenant_isolation"),
 		UsingExpr:       tenantRLSIsolation,
 		WithCheckExpr:   tenantRLSIsolation,
@@ -1702,7 +1702,7 @@ func applyTenantScoping(table *Table, typeDef *ir.TypeDef, tenantTable *ir.TypeD
 			fk.QuotedRefColumns = append([]string{tenantIDQuoted}, fk.AllQuotedRefColumns()...)
 			if fk.OnDelete == "SET NULL" {
 				fk.SetNullColumns = []string{fk.Column}
-				fk.QuotedSetNullColumns = []string{pgQuote(fk.Column)}
+				fk.QuotedSetNullColumns = []string{sqlutil.QuoteIdentifierAlways(fk.Column)}
 			}
 		}
 	}
