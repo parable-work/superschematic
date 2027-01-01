@@ -1,6 +1,6 @@
 {
   "name": "core-reactions-set",
-  "description": "Reactions' set (#818): a rule's then sets own fields of the row itself, or of the row its to-one relation link points at, in one update of that row, which its validation, every behavior's guard and its change queue meet as they meet any update. A value is a string, a number, a boolean, null, which clears the field, { field }, an own field of the row whose write the rule heard: the row itself for an enters or a changes rule, the linking row for an allTerminal or an anyTerminal rule, or { next: { by, within } } on a relation, the row that follows the one it points at by by among those that share within. The row's own rules hear the write from its change queue; a set that leaves the fields as they are writes nothing; a guard's veto of the update leaves the target as it is and the rule's other effects standing. A then holds a transition or a set, one of the two. With each, the then sets the rows of another table that point at the row, those whose status has no outcome when unfinished, each in an update of its own. Cases written by hand in the recorded format, since no engine ran a set. The relations are the engine's Links, which the replay reads as a table's relations. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words; what only the engine's store answers (sequence numbers, versions, timestamps, the document a define echoes) is left out.",
+  "description": "Reactions' set (#818): a rule's then sets own fields of the row itself, or of the row its to-one relation link points at, in one update of that row, which its validation, every behavior's guard and its change queue meet as they meet any update. A value is a string, a number, a boolean, null, which clears the field, { field }, an own field of the row whose write the rule heard: the row itself for an enters or a changes rule, the linking row for an allTerminal or an anyTerminal rule, or { next: { by, within } } on a relation, the row that follows the one it points at by by among those that share within. The row's own rules hear the write from its change queue; a set that leaves the fields as they are writes nothing; a guard's veto of the update leaves the target as it is and the rule's other effects standing. A then that holds a transition and a set does both as one step (#1253), the fields first, and neither where the move cannot be made or a guard vetoes either. With each, the then sets the rows of another table that point at the row, those whose status has no outcome when unfinished, each in an update of its own. Cases written by hand in the recorded format, since no engine ran a set. The relations are the engine's Links, which the replay reads as a table's relations. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words; what only the engine's store answers (sequence numbers, versions, timestamps, the document a define echoes) is left out.",
   "source": "written by hand (#818): runtime/engine/testdata/rules/scenarios/core-reactions-set.json",
   "shared": {},
   "scenarios": [
@@ -1425,6 +1425,846 @@
       ]
     },
     {
+      "name": "Reactions set > a then that moves and sets does both as one step: on the row itself, and on the row its link points at, into a state that requires one of the fields and freezes another; a target a guard vetoes the move of, or with no transition to the state, keeps its fields",
+      "behaviors": [
+        "Workflow",
+        "StateRules",
+        "Reactions"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": []
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded",
+              "runner": {
+                "principal": {
+                  "subject": "runner",
+                  "permissions": []
+                }
+              }
+            }
+          ],
+          "now": 1000000
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Project",
+              "types": {
+                "Project": {
+                  "name": "Project",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "name",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "headline",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    },
+                    {
+                      "name": "stage",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    },
+                    {
+                      "name": "contact",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "lead": {
+                            "schema": "User"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "planned",
+                          "active",
+                          "failed"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "planned",
+                            "to": "active"
+                          },
+                          {
+                            "from": "active",
+                            "to": "failed"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "StateRules",
+                      "config": {
+                        "states": {
+                          "failed": {
+                            "required": [
+                              "stage",
+                              "contact"
+                            ],
+                            "frozen": [
+                              "headline"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Project",
+            "version": null,
+            "instanceType": "Project"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Project"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Project",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "alice",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Task",
+              "types": {
+                "Task": {
+                  "name": "Task",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    },
+                    {
+                      "name": "note",
+                      "typeRef": {
+                        "name": "string"
+                      }
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "project": {
+                            "schema": "Project"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "todo",
+                          "doing",
+                          "failed"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "todo",
+                            "to": "doing"
+                          },
+                          {
+                            "from": "doing",
+                            "to": "failed"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "Reactions",
+                      "config": {
+                        "rules": [
+                          {
+                            "when": {
+                              "changes": {
+                                "field": "note",
+                                "to": "go"
+                              }
+                            },
+                            "then": {
+                              "transition": "doing",
+                              "set": {
+                                "note": "started"
+                              }
+                            }
+                          },
+                          {
+                            "when": {
+                              "enters": "failed"
+                            },
+                            "then": {
+                              "link": "project",
+                              "transition": "failed",
+                              "set": {
+                                "headline": {
+                                  "field": "title"
+                                },
+                                "stage": "broken"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Task",
+            "version": null,
+            "instanceType": "Task"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "alice",
+          "args": [
+            "Task"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Task",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Project",
+            {
+              "name": "Site",
+              "headline": "Old",
+              "contact": "ann"
+            },
+            {
+              "id": "p1"
+            }
+          ],
+          "now": 1001000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Project",
+            "id": "p1",
+            "data": {
+              "name": "Site",
+              "headline": "Old",
+              "contact": "ann"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "planned",
+                "enteredAt": 1001000
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Project",
+            "p1",
+            "transition",
+            {
+              "to": "active"
+            }
+          ],
+          "now": 1001100,
+          "expect": {
+            "from": "planned",
+            "to": "active"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Task",
+            {
+              "title": "Deploy",
+              "note": "go"
+            },
+            {
+              "id": "t1",
+              "behaviors": {
+                "Links": {
+                  "project": "p1"
+                }
+              }
+            }
+          ],
+          "now": 1001200,
+          "expect": {
+            "namespace": "default",
+            "schema": "Task",
+            "id": "t1",
+            "data": {
+              "title": "Deploy",
+              "note": "go"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1001200
+              },
+              "Links": {
+                "targets": {
+                  "project": {
+                    "schema": "Project",
+                    "id": "p1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1001500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Task",
+            "id": "t1",
+            "data": {
+              "title": "Deploy",
+              "note": "started"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "doing",
+                "enteredAt": 1001500
+              },
+              "Links": {
+                "targets": {
+                  "project": {
+                    "schema": "Project",
+                    "id": "p1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t1",
+            "transition",
+            {
+              "to": "failed"
+            }
+          ],
+          "now": 1002000,
+          "expect": {
+            "from": "doing",
+            "to": "failed"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1002500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Project",
+            "p1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Project",
+            "id": "p1",
+            "data": {
+              "name": "Site",
+              "headline": "Deploy",
+              "contact": "ann",
+              "stage": "broken"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "failed",
+                "enteredAt": 1002500
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Project",
+            {
+              "name": "Docs",
+              "headline": "Kept"
+            },
+            {
+              "id": "p2"
+            }
+          ],
+          "now": 1003000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Project",
+            "id": "p2",
+            "data": {
+              "name": "Docs",
+              "headline": "Kept"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "planned",
+                "enteredAt": 1003000
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Project",
+            "p2",
+            "transition",
+            {
+              "to": "active"
+            }
+          ],
+          "now": 1003100,
+          "expect": {
+            "from": "planned",
+            "to": "active"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Task",
+            {
+              "title": "Draft"
+            },
+            {
+              "id": "t2",
+              "behaviors": {
+                "Links": {
+                  "project": "p2"
+                }
+              }
+            }
+          ],
+          "now": 1003200,
+          "expect": {
+            "namespace": "default",
+            "schema": "Task",
+            "id": "t2",
+            "data": {
+              "title": "Draft"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1003200
+              },
+              "Links": {
+                "targets": {
+                  "project": {
+                    "schema": "Project",
+                    "id": "p2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t2",
+            "transition",
+            {
+              "to": "doing"
+            }
+          ],
+          "now": 1003300,
+          "expect": {
+            "from": "todo",
+            "to": "doing"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t2",
+            "transition",
+            {
+              "to": "failed"
+            }
+          ],
+          "now": 1003400,
+          "expect": {
+            "from": "doing",
+            "to": "failed"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1003500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Project",
+            "p2"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Project",
+            "id": "p2",
+            "data": {
+              "name": "Docs",
+              "headline": "Kept"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "active",
+                "enteredAt": 1003100
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Project",
+            {
+              "name": "Shop",
+              "headline": "Kept",
+              "contact": "bo"
+            },
+            {
+              "id": "p3"
+            }
+          ],
+          "now": 1004000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Project",
+            "id": "p3",
+            "data": {
+              "name": "Shop",
+              "headline": "Kept",
+              "contact": "bo"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "planned",
+                "enteredAt": 1004000
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "alice",
+          "args": [
+            "Task",
+            {
+              "title": "Sell"
+            },
+            {
+              "id": "t3",
+              "behaviors": {
+                "Links": {
+                  "project": "p3"
+                }
+              }
+            }
+          ],
+          "now": 1004200,
+          "expect": {
+            "namespace": "default",
+            "schema": "Task",
+            "id": "t3",
+            "data": {
+              "title": "Sell"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "todo",
+                "enteredAt": 1004200
+              },
+              "Links": {
+                "targets": {
+                  "project": {
+                    "schema": "Project",
+                    "id": "p3"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t3",
+            "transition",
+            {
+              "to": "doing"
+            }
+          ],
+          "now": 1004300,
+          "expect": {
+            "from": "todo",
+            "to": "doing"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t3",
+            "transition",
+            {
+              "to": "failed"
+            }
+          ],
+          "now": 1004400,
+          "expect": {
+            "from": "doing",
+            "to": "failed"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1004500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Project",
+            "p3"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Project",
+            "id": "p3",
+            "data": {
+              "name": "Shop",
+              "headline": "Kept",
+              "contact": "bo"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "planned",
+                "enteredAt": 1004000
+              },
+              "Links": {}
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.update",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t1",
+            {
+              "note": "go"
+            },
+            {}
+          ],
+          "now": 1005000,
+          "expect": {
+            "namespace": "default",
+            "schema": "Task",
+            "id": "t1",
+            "data": {
+              "title": "Deploy",
+              "note": "go"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "failed",
+                "enteredAt": 1002000
+              },
+              "Links": {
+                "targets": {
+                  "project": {
+                    "schema": "Project",
+                    "id": "p1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1005500,
+          "expect": {
+            "failed": 0
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.get",
+          "principal": "alice",
+          "args": [
+            "Task",
+            "t1"
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Task",
+            "id": "t1",
+            "data": {
+              "title": "Deploy",
+              "note": "go"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "failed",
+                "enteredAt": 1002000
+              },
+              "Links": {
+                "targets": {
+                  "project": {
+                    "schema": "Project",
+                    "id": "p1"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Reactions set > a completed cycle hands each of its unfinished issues to the next cycle of its team by week, each in an update of its own: not a done or a dropped one, nor one of another cycle, and none follows the last",
       "behaviors": [
         "Workflow",
@@ -2570,7 +3410,7 @@
       ]
     },
     {
-      "name": "Reactions set > a define refuses a set of a field the type lacks or a behavior owns, a field of the heard row the type lacks, a then that moves and sets, a then with each that moves, a next of a field that is no relation, and rules on the row itself that set one another off",
+      "name": "Reactions set > a define refuses a set of a field the type lacks or a behavior owns, a field of the heard row the type lacks, a then that neither moves nor sets, a then with each that moves, a next of a field that is no relation, and rules on the row itself that set one another off",
       "behaviors": [
         "Workflow",
         "Reactions"
@@ -2929,10 +3769,7 @@
                               "enters": "doing"
                             },
                             "then": {
-                              "transition": "done",
-                              "set": {
-                                "note": "x"
-                              }
+                              "link": "project"
                             }
                           }
                         ]
@@ -2946,7 +3783,7 @@
           "error": {
             "class": "SchemaDocumentError",
             "code": "invalid_schema",
-            "message": "schema: /types/Task/behaviors/1: must match \"then\" schema; /types/Task/behaviors/1/config/rules/0/then: must match exactly one schema in oneOf",
+            "message": "schema: /types/Task/behaviors/1: must match \"then\" schema; /types/Task/behaviors/1/config/rules/0/then: must match a schema in anyOf; /types/Task/behaviors/1/config/rules/0/then: must have required property 'set'; /types/Task/behaviors/1/config/rules/0/then: must have required property 'transition'",
             "details": {
               "issues": [
                 {
@@ -2955,7 +3792,15 @@
                 },
                 {
                   "path": "/types/Task/behaviors/1/config/rules/0/then",
-                  "message": "must match exactly one schema in oneOf"
+                  "message": "must match a schema in anyOf"
+                },
+                {
+                  "path": "/types/Task/behaviors/1/config/rules/0/then",
+                  "message": "must have required property 'set'"
+                },
+                {
+                  "path": "/types/Task/behaviors/1/config/rules/0/then",
+                  "message": "must have required property 'transition'"
                 }
               ]
             }

@@ -233,8 +233,8 @@ pub use pool::{Pool, PoolConfig};
 pub use presence::{Presence, PresenceConfig};
 pub use provenance::{Provenance, ProvenanceConfig, ProvenanceReview};
 pub use reactions::{
-    Reactions, ReactionsChanges, ReactionsConfig, ReactionsEffect, ReactionsField, ReactionsRule,
-    ReactionsSet, ReactionsTerminal, ReactionsThen, ReactionsValue, ReactionsWhen,
+    Reactions, ReactionsChanges, ReactionsConfig, ReactionsField, ReactionsRule, ReactionsSet,
+    ReactionsTerminal, ReactionsThen, ReactionsValue, ReactionsWhen,
 };
 pub use reconcile::{Reconcile, ReconcileConfig};
 pub use recurrence::{Recurrence, RecurrenceConfig};

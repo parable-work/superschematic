@@ -29,7 +29,13 @@ const workflowEnteredAt = "enteredAt"
 // JSON so non-string values are caught when field anchors a Workflow.
 type reactionsChanges = behaviorconfig.ReactionsRulesItemWhenChanges
 
-// reactionsRule is one rule of a Reactions config as the build reads it.
+// reactionsConfig is a Reactions config as the build reads it.
+type reactionsConfig = behaviorconfig.Reactions
+
+// reactionsRule is one rule of a Reactions config as the build reads it. A
+// then with a transition and a set does both as one step (#1253); its set
+// holds each field's value raw: a string, a number, a boolean, null, { field
+// }, { key }, { next } or { literal }.
 type reactionsRule = behaviorconfig.ReactionsRulesItem
 
 // reactionsEach is a then's each (#818): the table whose rows a set writes,
@@ -44,8 +50,8 @@ type reactionsNext struct {
 	Within string `json:"within"`
 }
 
-// reactionsTerminal is an allTerminal or anyTerminal rule's linking table
-// and its relation to the table.
+// reactionsTerminal is an allTerminal or anyTerminal rule's linking table,
+// its relation to the table and the outcomes that count, every one when nil.
 type reactionsTerminal = behaviorconfig.ReactionsRulesItemWhenAllTerminal
 
 // checkReactionsConfig holds the config of a Reactions use a table
@@ -59,14 +65,16 @@ type reactionsTerminal = behaviorconfig.ReactionsRulesItemWhenAllTerminal
 // version graph), then each rule's read of the status, then each rule's
 // Workflow states, cross-table facts, a then's each (reactionsEachOf), the
 // fields a then sets and the values it gives them, { next } among them
-// (#818, reactionsSet), transition reachability, and cycles
+// (#818, reactionsSet), transition reachability, a then whose set keeps its
+// own move from being made (#1253, reactionsOneStep), and cycles
 // among self-rules: the states their moves go round, and the rules whose
-// sets and moves set one another off in a circle. A config the
-// configSchema refuses is reported by checkTypeBehaviors and left alone
-// here.
+// sets and moves set one another off in a circle. Circles through other
+// rows and tables are checkReactionsCircles's, once every table's own
+// checks hold. A config the configSchema refuses is reported by
+// checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry, r *Result) {
 	schema := checks.schema
-	config, read := behaviorconfig.Read[behaviorconfig.Reactions](ref)
+	config, read := behaviorconfig.Read[reactionsConfig](ref)
 	if len(ref.Config) == 0 || !read {
 		return
 	}
@@ -105,8 +113,8 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 			if rule.When.Enters != nil {
 				places = append(places, "when.enters")
 			}
-			// A then that sets reads no status (#818).
-			if rule.Then.Link == nil && rule.Then.Set == nil {
+			// A then that only sets reads no status (#818).
+			if rule.Then.Link == nil && rule.Then.Transition != nil {
 				places = append(places, "then")
 			}
 			for _, place := range places {
@@ -178,7 +186,7 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 		if rule.Then.Each != nil {
 			switch {
-			case rule.Then.Set == nil:
+			case rule.Then.Transition != nil || rule.Then.Set == nil:
 				fail("rule %d: then.each names the rows a set writes, and the then moves: a then with each sets their fields", n)
 				return
 			case rule.Then.Link != nil:
@@ -216,8 +224,14 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 				fail("rule %d: %s", n, why)
 				return
 			}
-		} else if rule.Then.Link != nil {
-			if why := reactionsThenLink(schema, td, *rule.Then.Link, behaviorconfig.OrZero(rule.Then.Transition)); why != "" {
+		}
+		if rule.Then.Link != nil && rule.Then.Transition != nil {
+			why := reactionsThenLink(schema, td, *rule.Then.Link, *rule.Then.Transition)
+			if why == "" {
+				target, _ := reactionsLinkTarget(schema, td, *rule.Then.Link)
+				why = checks.reactionsOneStep(target, reactionsStatusUse(target, nil), nil, *rule.Then.Transition, rule.Then.Set)
+			}
+			if why != "" {
 				fail("rule %d: %s", n, why)
 				return
 			}
@@ -227,10 +241,10 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 		onOwnStatus := onStatus != nil && statusUse != nil && onStatus.UseID() == statusUse.UseID()
 		selves = append(selves, reactionsSelfOf(n, rule, onOwnStatus, checks.reactionsChangesOwn(td, rule.When.Changes)))
-		if rule.Then.Set != nil || flow == nil {
+		if rule.Then.Transition == nil || flow == nil {
 			continue
 		}
-		to := behaviorconfig.OrZero(rule.Then.Transition)
+		to := *rule.Then.Transition
 		if !slices.Contains(flow.States, to) {
 			fail("rule %d: then.transition %s", n, notState(flow, to))
 			return
@@ -254,15 +268,19 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 			}
 			return false
 		}
-		if from != nil {
-			if !leads(from, to) {
-				fail("rule %d: no transition of the type's Workflow leads from %s to %s, so the rule could never move the instance", n, *from, to)
-				return
-			}
-			moves = append(moves, [2]string{*from, to})
+		if from != nil && !leads(from, to) {
+			fail("rule %d: no transition of the type's Workflow leads from %s to %s, so the rule could never move the instance", n, *from, to)
+			return
 		} else if !leads(nil, to) {
 			fail("rule %d: no transition of the type's Workflow leads to %s, so the rule could never move the instance", n, to)
 			return
+		}
+		if why := checks.reactionsOneStep(td, statusUse, from, to, rule.Then.Set); why != "" {
+			fail("rule %d: %s", n, why)
+			return
+		}
+		if from != nil {
+			moves = append(moves, [2]string{*from, to})
 		} else if onOwnStatus {
 			// Without to it hears every move of the status, so it moves the
 			// row on from each state a transition to its state leaves.
@@ -284,6 +302,188 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 		fail("its rules on the instance itself set one another off for ever: %s", strings.Join(names, ", "))
 	}
+}
+
+// reactionsOneStep is why a then that sets fields of target and moves it
+// through flow to a state, as one step, could not move it whenever its set
+// changes one of them, or "" (#1253). The core sets the fields first, so a
+// guard judges the change in the state the row leaves and the move after it,
+// and a veto of either undoes both. The row leaves from, where the rule hears
+// it enter that state itself, and else any state a transition leads to the
+// state from. A field is refused when its change is vetoed in each of those,
+// whoever the worker is:
+//
+//   - StateRules of the same Workflow freezes it in the state, with no by
+//     there and no permission, either of which may let a worker change it, or
+//     requires it there, and the set clears it;
+//   - Approvals of the same Workflow gates the move, and the change spends
+//     the sign-offs the gate counts (reactionsGate).
+//
+// Two rules do what this one cannot, the one that moves first: the field is
+// then set in the state the row enters. They cannot do it either for a field
+// the set clears and StateRules requires in the state entered, which is
+// refused whatever state the row leaves: the move finds no value, and no by or
+// permission lifts that.
+func (checks *behaviorChecks) reactionsOneStep(target *ir.TypeDef, flow *ir.BehaviorRef, from *string, to string, set map[string]json.RawMessage) string {
+	if target == nil || flow == nil || len(set) == 0 {
+		return ""
+	}
+	id := flow.UseID()
+	workflow, why := flowOf(target, &id)
+	if why != "" {
+		return ""
+	}
+	var left []string
+	for _, edge := range workflow.transitions {
+		if edge[1] == to && edge[0] != to && (from == nil || edge[0] == *from) && !slices.Contains(left, edge[0]) {
+			left = append(left, edge[0])
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	columns := map[string]string{}
+	for _, own := range checks.reactionsOwnFields(target) {
+		columns[own.name] = own.column.Field
+	}
+	var states reactionsStates
+	if !reactionsConfigOf(target, stateRulesBehavior, id, &states) {
+		states = reactionsStates{}
+	}
+	gate := reactionsGateOf(target, id, to)
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		literal, known := reactionsLiteralOf(set[name])
+		clears := known && string(literal) == "null"
+		if clears && slices.Contains(states.States[to].Required, columns[name]) {
+			return fmt.Sprintf("then sets %s to null before it moves to %s, and StateRules requires it in %s, so the rule could never move the instance: leave it out of the set", name, to, to)
+		}
+		var reasons []string
+		vetoed, spent := 0, false
+		for _, state := range left {
+			reason := ""
+			if keeps := states.keeps(state, columns[name], clears); keeps != "" {
+				reason = "StateRules " + keeps + " it in " + state
+			} else if gate.spentBy(columns[name], state) {
+				reason, spent = "it spends the sign-offs Approvals counts for "+to, true
+			} else {
+				break
+			}
+			vetoed++
+			if !slices.Contains(reasons, reason) {
+				reasons = append(reasons, reason)
+			}
+		}
+		if vetoed < len(left) {
+			continue
+		}
+		out := "set it in a second rule, after one that moves"
+		if from != nil {
+			// A second rule on the state left finds the row moved on.
+			out = "set it in a rule that enters " + to
+		}
+		if keeps := states.keeps(to, columns[name], clears); keeps != "" {
+			out = "leave it out of the set, as " + to + " " + keeps + " it too"
+		}
+		if spent {
+			out += ", or give the gate a resetOn that leaves it out"
+		}
+		return fmt.Sprintf("then sets %s before it moves to %s, and a change of %s undoes the move, since %s: %s", name, to, name, strings.Join(reasons, " and "), out)
+	}
+	return ""
+}
+
+// reactionsStates is a StateRules config as reactionsOneStep reads it. It
+// names a field by its column, a relation by the one that holds its key.
+type reactionsStates struct {
+	Permission string `json:"permission"`
+	States     map[string]struct {
+		Required []string        `json:"required"`
+		Frozen   json.RawMessage `json:"frozen"`
+		By       []string        `json:"by"`
+	} `json:"states"`
+}
+
+// keeps is how a state keeps a field as it is from every caller: freezes, or
+// requires for one a set clears; "" where it does not.
+func (config *reactionsStates) keeps(state, column string, clears bool) string {
+	rule := config.States[state]
+	var frozen []string
+	all := ""
+	if json.Unmarshal(rule.Frozen, &frozen) != nil {
+		_ = json.Unmarshal(rule.Frozen, &all)
+	}
+	switch {
+	case config.Permission == "" && len(rule.By) == 0 && (all == "all" || slices.Contains(frozen, column)):
+		return "freezes"
+	case clears && slices.Contains(rule.Required, column):
+		return "requires"
+	}
+	return ""
+}
+
+// reactionsGate is an Approvals gate that a move needs a sign-off of however
+// the row's other fields read: one with a requirement of its own and no when.
+// A gate that takes its requirements from rows alone may find none that
+// applies, and so may one with a when. A change of a field its resetOn names,
+// or with none of any field unless resetOnChange is false, spends every
+// sign-off it counts (D104). Its pinOn is for signOff to read, and holds no
+// move.
+type reactionsGate struct {
+	from    []string
+	resetOn []string
+	any     bool
+}
+
+// spentBy reports whether a change of a field spends the sign-offs a move
+// from a state needs.
+func (gate *reactionsGate) spentBy(column, state string) bool {
+	return gate != nil && (gate.from == nil || slices.Contains(gate.from, state)) && (gate.any || slices.Contains(gate.resetOn, column))
+}
+
+// reactionsGateOf is the gate td's Approvals of the Workflow use id holds
+// moves to a state by, or nil.
+func reactionsGateOf(td *ir.TypeDef, id, to string) *reactionsGate {
+	var config struct {
+		ResetOnChange *bool                                 `json:"resetOnChange"`
+		Gates         map[string]map[string]json.RawMessage `json:"gates"`
+	}
+	if !reactionsConfigOf(td, approvalsBehavior, id, &config) {
+		return nil
+	}
+	members := config.Gates[to]
+	if !slices.ContainsFunc(approvalsRowMembers, func(member string) bool { return members[member] != nil }) {
+		return nil
+	}
+	var when []json.RawMessage
+	gate := &reactionsGate{any: members["resetOn"] == nil && (config.ResetOnChange == nil || *config.ResetOnChange)}
+	for _, member := range []struct {
+		raw  json.RawMessage
+		into any
+	}{{members["when"], &when}, {members["from"], &gate.from}, {members["resetOn"], &gate.resetOn}} {
+		if member.raw != nil && json.Unmarshal(member.raw, member.into) != nil {
+			return nil
+		}
+	}
+	if len(when) > 0 {
+		return nil
+	}
+	return gate
+}
+
+// reactionsConfigOf reads the config of td's use of a behavior into config,
+// and reports whether it has one that is of the Workflow use id.
+func reactionsConfigOf(td *ir.TypeDef, behavior, id string, config any) bool {
+	for _, use := range td.ImplementsBehaviors() {
+		var of struct {
+			Status *string `json:"status"`
+		}
+		if use.Name != behavior || json.Unmarshal(use.Config, &of) != nil {
+			continue
+		}
+		flow, why := flowOf(td, of.Status)
+		return why == "" && flow.id == id && json.Unmarshal(use.Config, config) == nil
+	}
+	return false
 }
 
 // reactionsOwn is an own field of a table as a Reactions rule names it
@@ -714,7 +914,8 @@ var reactionsWallText = regexp.MustCompile(`^\d{4,}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(
 // read it (#818): its number; what it hears of the row, a move of the
 // status the config reads (status, into a state when to is set) or a move
 // of an own field (field, to a value when to is set); and what it does, a
-// move to a state or a set of fields, each with its raw value.
+// move to a state (transition, when not ""), a set of fields, each with its
+// raw value, or both.
 type reactionsSelf struct {
 	n          int
 	status     bool
@@ -762,20 +963,27 @@ func reactionsSelfOf(n int, rule reactionsRule, onStatus bool, own string) react
 
 // reactionsFires reports whether what one rule on the row itself does can
 // set another off, as superschematic_rules_behaviors::reactions::fires
-// does: a move into the state the other hears, or any state when it names
-// none; a set of the field the other hears, to the value it names (a {
-// literal }'s value among them), to any value when it names none, or to a
-// { field }, a { next } or a { key }. A set of null moves a field to no
-// value, which no to names.
+// does: its move (reactionsMoveFires) or its set (reactionsSetFires).
 func reactionsFires(from, to reactionsSelf) bool {
-	given := len(bytes.TrimSpace(to.to)) > 0
-	if from.set == nil {
-		if !to.status {
-			return false
-		}
-		state, _ := jsonStringValue(to.to)
-		return !given || state == from.transition
+	return reactionsMoveFires(from, to) || reactionsSetFires(from, to)
+}
+
+// reactionsMoveFires reports whether a rule's move can set another off: one
+// into the state the other hears, or any state when it names none.
+func reactionsMoveFires(from, to reactionsSelf) bool {
+	if from.transition == "" || !to.status {
+		return false
 	}
+	state, _ := jsonStringValue(to.to)
+	return len(bytes.TrimSpace(to.to)) == 0 || state == from.transition
+}
+
+// reactionsSetFires reports whether a rule's set can set another off: one of
+// the field the other hears, to the value it names (a { literal }'s value
+// among them), to any value when it names none, or to a { field }, a { next }
+// or a { key }, whose value no config knows. A set of null moves a field to
+// no value, which no to names.
+func reactionsSetFires(from, to reactionsSelf) bool {
 	if to.status || to.field == "" {
 		return false
 	}
@@ -783,20 +991,32 @@ func reactionsFires(from, to reactionsSelf) bool {
 	if !sets {
 		return false
 	}
-	raw = bytes.TrimSpace(raw)
-	var literal struct {
-		Literal json.RawMessage `json:"literal"`
-	}
-	if len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &literal) == nil && literal.Literal != nil {
-		raw = bytes.TrimSpace(literal.Literal)
-	}
+	given := len(bytes.TrimSpace(to.to)) > 0
+	literal, known := reactionsLiteralOf(raw)
 	switch {
-	case len(raw) > 0 && raw[0] == '{' && literal.Literal == nil:
+	case !known:
 		return true
-	case string(raw) == "null":
+	case string(literal) == "null":
 		return !given
 	}
-	return !given || reactionsJSONEqual(to.to, raw)
+	return !given || reactionsJSONEqual(to.to, literal)
+}
+
+// reactionsLiteralOf is the literal a set's raw value gives, a { literal }'s
+// value among them, or false for a { field }, a { next } or a { key }, whose
+// value the config does not say.
+func reactionsLiteralOf(raw json.RawMessage) (json.RawMessage, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return raw, true
+	}
+	var value struct {
+		Literal json.RawMessage `json:"literal"`
+	}
+	if json.Unmarshal(raw, &value) != nil || value.Literal == nil {
+		return nil, false
+	}
+	return bytes.TrimSpace(value.Literal), true
 }
 
 // reactionsJSONEqual compares two JSON values as the core's json_equal
@@ -810,15 +1030,21 @@ func reactionsJSONEqual(a, b json.RawMessage) bool {
 }
 
 // reactionsCircle finds rules on the row itself that set one another off
-// in a circle with a set in it (#818), from the first rule that sets, in
-// superschematic_rules_behaviors::reactions::circle's order: each rule's
-// number, the first again at the end. A circle of moves alone is
-// reactionsCycle's.
+// in a circle with a set in it (#818), from the first rule whose set sets
+// one off, in superschematic_rules_behaviors::reactions::circle's order:
+// each rule's number, the first again at the end. A circle of moves alone is
+// reactionsCycle's, which knows a move into the state a row is in changes
+// nothing.
 func reactionsCircle(selves []reactionsSelf) []int {
 	var visit func(at, goal int, path *[]int, seen []bool) bool
 	visit = func(at, goal int, path *[]int, seen []bool) bool {
 		for next := range selves {
-			if !reactionsFires(selves[at], selves[next]) {
+			// The circle leaves the rule it starts at by that rule's set.
+			fires := reactionsFires
+			if len(*path) == 1 {
+				fires = reactionsSetFires
+			}
+			if !fires(selves[at], selves[next]) {
 				continue
 			}
 			if next == goal {
@@ -837,9 +1063,6 @@ func reactionsCircle(selves []reactionsSelf) []int {
 		return false
 	}
 	for start := range selves {
-		if selves[start].set == nil {
-			continue
-		}
 		path := []int{start}
 		seen := make([]bool, len(selves))
 		seen[start] = true

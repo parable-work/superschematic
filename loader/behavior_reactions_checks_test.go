@@ -2,6 +2,7 @@ package loader
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -392,9 +393,10 @@ func setFields(doc, project, task map[string]any) {
 // link too; when a { next } sets a field that is no optional to-one
 // relation, or its by or within names no field of the relation's table, or
 // its by one next cannot order; and when the rules on the row itself set
-// one another off in a circle. The readers hold a config to its schema
-// before any of these, which refuses a then that holds a transition and a
-// set.
+// one another off in a circle, by a move or a set of a then that holds both
+// (#1253), whose halves are each checked as they are alone. The readers hold
+// a config to its schema before any of these, which refuses a then that
+// neither moves nor sets.
 func TestReactionsSetChecks(t *testing.T) {
 	enters := map[string]any{"enters": "done"}
 	changes := func(field string, to any) map[string]any {
@@ -551,8 +553,42 @@ func TestReactionsSetChecks(t *testing.T) {
 			at + "then.set.team.next.by names active, which holds boolean: next orders by a number, a string, a date or a date-time"},
 		{"next by a relation", onTask(set(map[string]any{"team": next("lead", "name")})),
 			at + "then.set.team.next.by names lead, which holds a relation to User: next orders by a number, a string, a date or a date-time"},
-		{"a transition and a set", onTask(map[string]any{"transition": "done", "set": map[string]any{"note": "x"}}),
-			"at '/rules/0/then': 'oneOf' failed, subschemas 0, 1 matched"},
+		{"neither a transition nor a set", onTask(map[string]any{"link": "project"}),
+			"at '/rules/0/then': 'anyOf' failed"},
+		{"each that moves and sets", onProject(map[string]any{"each": each("Task", "project", false), "transition": "done", "set": map[string]any{"note": nil}}),
+			"type Project: behavior Reactions config: rule 1: then.each names the rows a set writes, and the then moves: a then with each sets their fields"},
+		{"a move and a set of a field the table lacks", onTask(map[string]any{"transition": "done", "set": map[string]any{"colour": "red"}}),
+			at + "then.set names colour, which is not a field of Task"},
+		{"a move to no state and a set", func(doc, project, task map[string]any) {
+			setFields(doc, project, task)
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "points"}}, map[string]any{"transition": "gone", "set": map[string]any{"note": "x"}})})
+		}, at + `then.transition "gone" is not a state of the type's Workflow (todo, done)`},
+		{"a move no transition makes and a set", onTask(map[string]any{"transition": "done", "set": map[string]any{"note": "x"}}),
+			at + "no transition of the type's Workflow leads from done to done, so the rule could never move the instance"},
+		{"a linked move to no state and a set", onTask(map[string]any{"link": "project", "transition": "todo", "set": map[string]any{"headline": "x"}}),
+			at + `then.transition "todo" is not a state of Project's Workflow (active, done)`},
+		{"a linked move and a set of a field the target lacks", onTask(map[string]any{"link": "project", "transition": "done", "set": map[string]any{"note": "x"}}),
+			at + "then.set names note, which is not a field of Project (name, headline, stage, budget, lead)"},
+		{"a move and a set with no Workflow to move", func(doc, project, task map[string]any) {
+			setFields(doc, project, task)
+			task["behaviors"] = task["behaviors"].([]any)[:1]
+			delete(project, "behaviors")
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "points"}}, map[string]any{"transition": "done", "set": map[string]any{"note": "x"}})})
+		}, at + "then reads the status of Workflow, which the type does not list"},
+		{"a set beside a move that sets another rule off", func(doc, project, task map[string]any) {
+			setFields(doc, project, task)
+			reactionsRules(task, []any{
+				rule(changes("note", "go"), map[string]any{"transition": "done", "set": map[string]any{"points": 1}}),
+				rule(map[string]any{"changes": map[string]any{"field": "points"}}, set(map[string]any{"note": "go"})),
+			})
+		}, "type Task: behavior Reactions config: its rules on the instance itself set one another off for ever: rule 1, rule 2, rule 1"},
+		{"a move beside a set that sets another rule off", func(doc, project, task map[string]any) {
+			setFields(doc, project, task)
+			reactionsRules(task, []any{
+				rule(changes("note", "go"), map[string]any{"transition": "done", "set": map[string]any{"points": 1}}),
+				rule(enters, set(map[string]any{"note": "go"})),
+			})
+		}, "type Task: behavior Reactions config: its rules on the instance itself set one another off for ever: rule 2, rule 1, rule 2"},
 		{"two sets that set one another off", func(doc, project, task map[string]any) {
 			setFields(doc, project, task)
 			reactionsRules(task, []any{
@@ -585,7 +621,8 @@ func TestReactionsSetChecks(t *testing.T) {
 // field is the target's own and each value fits it: a literal of the
 // field's type, null for an optional field, and a field of the heard row
 // of the field's type, on the table itself, through a link and from a
-// terminal rule, whose heard row is the linking table's; each unfinished
+// terminal rule, whose heard row is the linking table's; beside a move, on
+// the table itself and through a link (#1253); each unfinished
 // row of a table that points here, with a { next } of an optional relation
 // by a date-time or a string within a field or a relation of its table. A
 // set that names another value than the one its rule hears is no circle,
@@ -618,6 +655,10 @@ func TestReactionsSetLoads(t *testing.T) {
 				"headline": read("title"), "stage": "started", "lead": read("owner"), "budget": 0,
 			}}),
 			rule(map[string]any{"changes": map[string]any{"field": "note", "to": "a"}}, map[string]any{"set": map[string]any{"note": "b"}}),
+			rule(map[string]any{"changes": map[string]any{"field": "priority", "to": "none"}}, map[string]any{"transition": "done", "set": map[string]any{"points": 0}}),
+			rule(map[string]any{"changes": map[string]any{"field": "priority", "to": "none"}}, map[string]any{
+				"link": "project", "transition": "done", "set": map[string]any{"headline": read("title"), "lead": nil},
+			}),
 			rule(map[string]any{"changes": map[string]any{"field": "priority", "to": "low"}}, map[string]any{"set": map[string]any{"priority": nil}}),
 			rule(map[string]any{"changes": map[string]any{"field": "flagged", "to": true}}, map[string]any{"set": map[string]any{"team": next("startsAt", "lead")}}),
 		})
@@ -637,4 +678,396 @@ func TestReactionsSetLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid sets rejected: %v", err)
 	}
+}
+
+// TestReactionsOneStep (#1253): a then that sets a field and moves its target
+// is refused when the set's own change vetoes the move in every state the row
+// can leave: StateRules freezes the field there, or requires one the set
+// clears, or the change spends the sign-offs Approvals counts for the move. So
+// is one that clears a field StateRules requires in the state entered. It
+// loads where one of them may let the change by: another state the row may
+// leave, a by or a permission a worker may hold, a gate that asks for no
+// sign-off or keeps those it has, or the rules of another Workflow. What the
+// core does with the two is a_then_whose_set_vetoes_its_move_leaves_the_target's,
+// in rules-behaviors.
+func TestReactionsOneStep(t *testing.T) {
+	read := map[string]any{"field": "title"}
+	// moves is a Task rule that moves its project to a state and sets a
+	// field of it, and own a Project rule that does it to itself.
+	moves := func(to, field string, value any) func(project, task map[string]any) {
+		return func(project, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"enters": "done"}, map[string]any{"link": "project", "transition": to, "set": map[string]any{field: value}})})
+		}
+	}
+	own := func(when map[string]any, to, field string, value any) func(project, task map[string]any) {
+		return func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(when, map[string]any{"transition": to, "set": map[string]any{field: value}})})
+		}
+	}
+	states := func(states map[string]any, more ...any) map[string]any {
+		config := map[string]any{"states": states}
+		for i := 0; i < len(more); i += 2 {
+			config[more[i].(string)] = more[i+1]
+		}
+		return map[string]any{"name": "StateRules", "implements": true, "config": config}
+	}
+	frozen := func(fields ...any) map[string]any { return map[string]any{"frozen": fields} }
+	gate := func(members map[string]any, more ...any) map[string]any {
+		done := map[string]any{"count": 1, "permission": "project:sign", "excludeCreator": false}
+		for name, value := range members {
+			if done[name] = value; value == nil {
+				delete(done, name)
+			}
+		}
+		config := map[string]any{"gates": map[string]any{"done": done}}
+		for i := 0; i < len(more); i += 2 {
+			config[more[i].(string)] = more[i+1]
+		}
+		return map[string]any{"name": "Approvals", "implements": true, "config": config}
+	}
+	allDone := map[string]any{"allTerminal": map[string]any{"schema": "Task", "link": "project"}}
+	// floor is a gate whose requirements are the rows of another table.
+	floor := map[string]any{"count": nil, "permission": nil, "excludeCreator": nil, "resetOn": []any{"headline"}, "requirementsFrom": map[string]any{"schema": "Policy", "link": "project"}}
+	const (
+		through = "type Task: behavior Reactions config: rule 1: "
+		itself  = "type Project: behavior Reactions config: rule 1: "
+		// A second Workflow of Project, which its status names.
+		payment = "payment"
+	)
+	for _, tc := range []struct {
+		name string
+		uses []any
+		edit func(project, task map[string]any)
+		want string // "" for a then that loads
+	}{
+		{"a field the one state left freezes", []any{states(map[string]any{"failed": frozen("headline")})}, moves("active", "headline", nil),
+			through + "then sets headline before it moves to active, and a change of headline undoes the move, since StateRules freezes it in failed: set it in a second rule, after one that moves"},
+		{"every field frozen, in the state the rule heard", []any{states(map[string]any{"failed": map[string]any{"frozen": "all"}})}, own(map[string]any{"enters": "failed"}, "active", "stage", "started"),
+			itself + "then sets stage before it moves to active, and a change of stage undoes the move, since StateRules freezes it in failed: set it in a rule that enters active"},
+		{"the state a changes rule on the status heard", []any{states(map[string]any{"active": frozen("headline")})}, own(map[string]any{"changes": map[string]any{"field": "status", "to": "active"}}, "done", "headline", "x"),
+			itself + "then sets headline before it moves to done, and a change of headline undoes the move, since StateRules freezes it in active: set it in a rule that enters done"},
+		{"a relation, frozen by the field that holds its key", []any{states(map[string]any{"failed": frozen("leadId")})}, moves("active", "lead", nil),
+			through + "then sets lead before it moves to active, and a change of lead undoes the move, since StateRules freezes it in failed: set it in a second rule, after one that moves"},
+		{"a field the state left requires, cleared", []any{states(map[string]any{"failed": map[string]any{"required": []any{"headline"}}})}, moves("active", "headline", map[string]any{"literal": nil}),
+			through + "then sets headline before it moves to active, and a change of headline undoes the move, since StateRules requires it in failed: set it in a second rule, after one that moves"},
+		{"a field the state entered requires, cleared", []any{states(map[string]any{"active": map[string]any{"required": []any{"headline"}}}, "permission", "project:fix")}, moves("active", "headline", nil),
+			through + "then sets headline to null before it moves to active, and StateRules requires it in active, so the rule could never move the instance: leave it out of the set"},
+		{"a relation the state entered requires, cleared, in a rule on the row itself", []any{states(map[string]any{"active": map[string]any{"required": []any{"name", "leadId"}}})}, own(map[string]any{"enters": "failed"}, "active", "lead", map[string]any{"literal": nil}),
+			itself + "then sets lead to null before it moves to active, and StateRules requires it in active, so the rule could never move the instance: leave it out of the set"},
+		// A second rule could not clear it either, since active requires it.
+		{"a field both states require, cleared", []any{states(map[string]any{"failed": map[string]any{"required": []any{"headline"}}, "active": map[string]any{"required": []any{"headline"}}})}, moves("active", "headline", nil),
+			through + "then sets headline to null before it moves to active, and StateRules requires it in active, so the rule could never move the instance: leave it out of the set"},
+		{"a field both states freeze", []any{states(map[string]any{"failed": frozen("headline"), "active": frozen("headline")})}, moves("active", "headline", read),
+			through + "then sets headline before it moves to active, and a change of headline undoes the move, since StateRules freezes it in failed: leave it out of the set, as active freezes it too"},
+		{"any change spends the gate's sign-offs", []any{gate(nil)}, own(allDone, "done", "headline", read),
+			itself + "then sets headline before it moves to done, and a change of headline undoes the move, since it spends the sign-offs Approvals counts for done: set it in a second rule, after one that moves, or give the gate a resetOn that leaves it out"},
+		{"a change of a field resetOn names", []any{gate(map[string]any{"resetOn": []any{"name", "leadId"}}, "resetOnChange", false)}, moves("done", "lead", nil),
+			through + "then sets lead before it moves to done, and a change of lead undoes the move, since it spends the sign-offs Approvals counts for done: set it in a second rule, after one that moves, or give the gate a resetOn that leaves it out"},
+		{"each state left, for its own reason", []any{states(map[string]any{"blocked": frozen("headline")}), gate(map[string]any{"from": []any{"active"}})}, moves("done", "headline", read),
+			through + "then sets headline before it moves to done, and a change of headline undoes the move, since it spends the sign-offs Approvals counts for done and StateRules freezes it in blocked: set it in a second rule, after one that moves, or give the gate a resetOn that leaves it out"},
+
+		{"a field one of two states left freezes", []any{states(map[string]any{"blocked": frozen("headline")})}, moves("done", "headline", read), ""},
+		{"a field the state entered freezes and requires", []any{states(map[string]any{"active": map[string]any{"required": []any{"headline"}, "frozen": []any{"headline"}}})}, moves("active", "headline", read), ""},
+		{"a field the state left requires, given a value", []any{states(map[string]any{"failed": map[string]any{"required": []any{"headline"}}})}, moves("active", "headline", read), ""},
+		{"a frozen field a permission lets a worker change", []any{states(map[string]any{"failed": frozen("headline")}, "permission", "project:fix")}, moves("active", "headline", nil), ""},
+		{"a frozen field a by lets a worker change", []any{states(map[string]any{"failed": map[string]any{"frozen": []any{"headline"}, "by": []any{"name"}}})}, moves("active", "headline", nil), ""},
+		{"a gate no change resets", []any{gate(nil, "resetOnChange", false)}, moves("done", "headline", read), ""},
+		{"a gate another field resets", []any{gate(map[string]any{"resetOn": []any{"name"}})}, moves("done", "headline", read), ""},
+		{"a gate nothing resets, pinned on the field", []any{gate(map[string]any{"resetOn": []any{}, "pinOn": []any{"headline"}})}, moves("done", "headline", read), ""},
+		{"a gate one state left does not meet", []any{gate(map[string]any{"from": []any{"active"}})}, moves("done", "headline", read), ""},
+		{"a gate of another state", []any{gate(nil)}, moves("blocked", "headline", read), ""},
+		{"a gate that may not apply", []any{gate(map[string]any{"when": []any{map[string]any{"field": "name", "test": "contains", "values": []any{"x"}}}})}, moves("done", "headline", read), ""},
+		{"a gate whose rows may ask for nothing", []any{gate(floor)}, moves("done", "headline", read), ""},
+		{"the rules of another Workflow", []any{states(map[string]any{"active": frozen("headline")}, "status", payment), gate(nil, "status", payment)}, func(project, task map[string]any) {
+			flow := project["behaviors"].([]any)[len(project["behaviors"].([]any))-1].(map[string]any)["config"]
+			project["behaviors"] = append(project["behaviors"].([]any), map[string]any{"name": "Workflow", "field": payment, "config": flow})
+			reactionsRules(project, []any{rule(map[string]any{"enters": "active"}, map[string]any{"transition": "done", "set": map[string]any{"headline": "x"}})}, "status", "status")
+		}, ""},
+		{"a move and a set as two rules", []any{states(map[string]any{"failed": frozen("headline")})}, func(project, task map[string]any) {
+			when := map[string]any{"enters": "done"}
+			reactionsRules(task, []any{
+				rule(when, map[string]any{"link": "project", "transition": "active"}),
+				rule(when, map[string]any{"link": "project", "set": map[string]any{"headline": nil}}),
+			})
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadProjects(t, func(doc, project, task map[string]any) {
+				setFields(doc, project, task)
+				flowOf(project, []any{"active", "blocked", "failed", "done"}, []string{"active blocked", "active failed", "active done", "blocked done", "failed active"})
+				doc["types"].(map[string]any)["Policy"] = map[string]any{"name": "Policy", "role": "DBTable",
+					"behaviors": []any{map[string]any{"name": "Revisions", "implements": true}},
+					"fields": []any{
+						map[string]any{"name": "id", "typeRef": map[string]any{"name": "Identity.UUID"}, "required": true, "key": true, "autoGenerated": true},
+						map[string]any{"name": "permission", "typeRef": map[string]any{"name": "string"}, "required": true},
+						map[string]any{"name": "project", "typeRef": map[string]any{"name": "Project"}, "required": true, "relation": map[string]any{"type": "Project"}},
+					},
+				}
+				reactionsRules(project, []any{})
+				reactionsRules(task, []any{})
+				project["behaviors"] = slices.Concat(project["behaviors"].([]any)[:1], tc.uses, project["behaviors"].([]any)[1:])
+				tc.edit(project, task)
+				noRules(project)
+				noRules(task)
+			})
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("LoadService = %v, want the schema", err)
+			case tc.want != "" && (err == nil || !strings.HasSuffix(strings.TrimSpace(err.Error()), tc.want)):
+				t.Fatalf("LoadService = %v, want an error ending %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// flowOf gives a table's Workflow its states, the transitions between them,
+// each "from to", and the outcomes of the terminal ones.
+func flowOf(table map[string]any, states []any, transitions []string, more ...map[string]any) {
+	moves := []any{}
+	for _, transition := range transitions {
+		from, to, _ := strings.Cut(transition, " ")
+		moves = append(moves, map[string]any{"from": from, "to": to})
+	}
+	config := map[string]any{"states": states, "transitions": moves}
+	for _, members := range more {
+		for name, value := range members {
+			config[name] = value
+		}
+	}
+	for _, use := range table["behaviors"].([]any) {
+		if use := use.(map[string]any); use["name"] == "Workflow" {
+			use["config"] = config
+		}
+	}
+}
+
+// TestReactionsCircles (#1253): rules of several tables, or of the rows of
+// one that point at one another, that can set one another off for ever are
+// refused, one error for each circle, named from its first rule. What the
+// rules do is TestReactionsCirclesEnd's, in internal/loader/verify.
+func TestReactionsCircles(t *testing.T) {
+	changes := func(field string) map[string]any {
+		return map[string]any{"changes": map[string]any{"field": field}}
+	}
+	changesTo := func(field, to string) map[string]any {
+		return map[string]any{"changes": map[string]any{"field": field, "to": to}}
+	}
+	enters := func(state string) map[string]any { return map[string]any{"enters": state} }
+	read := func(field string) map[string]any { return map[string]any{"field": field} }
+	link := func(relation string, set map[string]any) map[string]any {
+		return map[string]any{"link": relation, "set": set}
+	}
+	each := func(schema, relation string, set map[string]any) map[string]any {
+		return map[string]any{"each": map[string]any{"schema": schema, "link": relation}, "set": set}
+	}
+	next := map[string]any{"next": map[string]any{"by": "startsAt", "within": "lead"}}
+	allTerminal := func(schema, relation string) map[string]any {
+		return map[string]any{"allTerminal": map[string]any{"schema": schema, "link": relation}}
+	}
+	moves := func(relation, state string) map[string]any {
+		if relation == "" {
+			return map[string]any{"transition": state}
+		}
+		return map[string]any{"link": relation, "transition": state}
+	}
+	// handOn is a project that hands its unfinished tasks to the next one as
+	// it is done, is done once they all are, and is active again as one comes.
+	handOn := func(project, task map[string]any, more ...any) {
+		flowOf(project, []any{"active", "done"}, []string{"active done", "done active"})
+		for _, field := range task["fields"].([]any) {
+			if field := field.(map[string]any); field["name"] == "project" {
+				field["required"] = false
+			}
+		}
+		reactionsRules(project, []any{
+			rule(enters("done"), map[string]any{
+				"each": map[string]any{"schema": "Task", "link": "project", "unfinished": true},
+				"set":  map[string]any{"project": map[string]any{"next": map[string]any{"by": "headline", "within": "lead"}}},
+			}),
+			rule(allTerminal("Task", "project"), moves("", "done")),
+		})
+		reactionsRules(task, append([]any{rule(changes("project"), moves("project", "active"))}, more...))
+	}
+	// worksOut is a use of Formulas or Derived that gives a field its value.
+	worksOut := func(behavior, field string, how map[string]any) map[string]any {
+		return map[string]any{"name": behavior, "implements": true, "config": map[string]any{"permission": "project:compute", "fields": map[string]any{field: how}}}
+	}
+	const across = "type Project: behavior Reactions config: its rules and other tables' can set one another off for ever: "
+	const apart = "type Task: behavior Reactions config: its rules can set one another off from row to row for ever: "
+	for _, tc := range []struct {
+		name string
+		edit func(project, task map[string]any)
+		want string // "" for rules that load
+	}{
+		{"a field and its copies that say different things", func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(changes("headline"), each("Task", "project", map[string]any{"note": read("headline")}))})
+			reactionsRules(task, []any{rule(changes("note"), link("project", map[string]any{"headline": read("title")}))})
+		}, across + "Project rule 1, Task rule 1, Project rule 1"},
+		{"two tables' moves", func(project, task map[string]any) {
+			flowOf(project, []any{"active", "done"}, []string{"active done", "done active"})
+			flowOf(task, []any{"todo", "done"}, []string{"todo done", "done todo"}, map[string]any{"finished": map[string]any{"done": "success"}})
+			project["fields"] = append(project["fields"].([]any), map[string]any{"name": "main", "typeRef": map[string]any{"name": "Task"}, "relation": map[string]any{"type": "Task"}})
+			reactionsRules(project, []any{
+				rule(allTerminal("Task", "project"), moves("", "done")),
+				rule(enters("done"), moves("main", "todo")),
+				rule(enters("active"), moves("main", "done")),
+			})
+			reactionsRules(task, []any{rule(enters("todo"), moves("project", "active"))})
+		}, across + "Project rule 1, Project rule 2, Task rule 1, Project rule 3, Project rule 1"},
+		{"a field given two literals", func(project, task map[string]any) {
+			reactionsRules(project, []any{
+				rule(changesTo("headline", "x"), each("Task", "project", map[string]any{"note": "a"})),
+				rule(changesTo("headline", "y"), each("Task", "project", map[string]any{"note": "b"})),
+			})
+			reactionsRules(task, []any{
+				rule(changesTo("note", "a"), link("project", map[string]any{"headline": "y"})),
+				rule(changesTo("note", "b"), link("project", map[string]any{"headline": "x"})),
+			})
+		}, across + "Project rule 1, Task rule 1, Project rule 2, Task rule 2, Project rule 1"},
+		// The third rule sets nothing off, but lets the first set its literal
+		// again: without it the circle ends, as below.
+		{"a rule outside the circle that resets its field", func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(changes("headline"), each("Task", "project", map[string]any{"note": "a"}))})
+			reactionsRules(task, []any{
+				rule(changesTo("note", "a"), link("project", map[string]any{"headline": read("title")})),
+				rule(changesTo("note", "a"), map[string]any{"set": map[string]any{"note": nil}}),
+			})
+		}, across + "Project rule 1, Task rule 1, Project rule 1"},
+		{"a next by a field a rule writes", func(_, task map[string]any) {
+			reactionsRules(task, []any{
+				rule(changes("team"), each("Task", "parent", map[string]any{"team": next})),
+				rule(changes("team"), link("team", map[string]any{"startsAt": read("dueAt")})),
+			})
+		}, apart + "rule 1, rule 1; these alone would end, but rule 2 keeps Task.team changing"},
+		// The rule that keeps the circle going is another table's.
+		{"tasks handed on to a project whose order they change", func(project, task map[string]any) {
+			handOn(project, task, rule(changes("project"), link("project", map[string]any{"headline": read("note")})))
+		}, "type Project: behavior Reactions config: its rules can set one another off from row to row for ever: rule 1, rule 2, rule 1; these alone would end, but Task rule 1 and Task rule 2 keep Task.project and Project.status changing"},
+		// No rule writes the order, which Formulas or Derived works out.
+		{"tasks handed on by a field Formulas works out", func(project, task map[string]any) {
+			handOn(project, task)
+			project["behaviors"] = append(project["behaviors"].([]any), worksOut("Formulas", "headline", map[string]any{"from": []any{"name"}, "function": "projects.headline"}))
+		}, "type Project: behavior Reactions config: its rules can set one another off from row to row for ever: rule 1, rule 2, rule 1; these alone would end, but Task rule 1 keeps Project.status changing"},
+		{"tasks handed on by a field Derived works out", func(project, task map[string]any) {
+			handOn(project, task)
+			project["behaviors"] = append(project["behaviors"].([]any), worksOut("Derived", "headline", map[string]any{"from": []any{"name"}, "instruction": "Say what the project is.", "model": "small"}))
+		}, "type Project: behavior Reactions config: its rules can set one another off from row to row for ever: rule 1, rule 2, rule 1; these alone would end, but Task rule 1 keeps Project.status changing"},
+		{"up and down a self relation", func(_, task map[string]any) {
+			reactionsRules(task, []any{
+				rule(changes("note"), each("Task", "parent", map[string]any{"note": read("title")})),
+				rule(changes("note"), link("parent", map[string]any{"note": read("title")})),
+			})
+		}, apart + "rule 1, rule 2, rule 1"},
+		{"two circles that each end alone", func(project, task map[string]any) {
+			flowOf(project, []any{"active", "done"}, []string{"active done", "done active"})
+			flowOf(task, []any{"todo", "done"}, []string{"todo done", "done todo"}, map[string]any{"finished": map[string]any{"done": "success"}})
+			project["fields"] = append(project["fields"].([]any), map[string]any{"name": "main", "typeRef": map[string]any{"name": "Task"}, "relation": map[string]any{"type": "Task"}})
+			reactionsRules(project, []any{
+				rule(enters("active"), moves("main", "todo")),
+				rule(enters("done"), moves("main", "done")),
+			})
+			reactionsRules(task, []any{
+				rule(enters("todo"), moves("project", "active")),
+				rule(enters("done"), moves("project", "done")),
+			})
+		}, across + "Project rule 2, Task rule 2, Project rule 2"},
+		// A move and a set as one step pass on by either (#1253).
+		{"a circle through the set of a then that moves", func(project, task map[string]any) {
+			flowOf(project, []any{"active", "done"}, []string{"active done", "done active"})
+			reactionsRules(project, []any{
+				rule(changes("headline"), each("Task", "project", map[string]any{"note": read("headline")})),
+				rule(enters("done"), moves("", "active")),
+			})
+			reactionsRules(task, []any{rule(changes("note"), map[string]any{"link": "project", "transition": "done", "set": map[string]any{"headline": read("title")}})})
+		}, across + "Project rule 1, Task rule 1, Project rule 1"},
+		{"a circle through the move of a then that sets", func(project, task map[string]any) {
+			flowOf(project, []any{"active", "done"}, []string{"active done", "done active"})
+			reactionsRules(project, []any{
+				rule(enters("done"), each("Task", "project", map[string]any{"note": read("headline")})),
+				rule(enters("done"), moves("", "active")),
+			})
+			reactionsRules(task, []any{rule(changes("note"), map[string]any{"link": "project", "transition": "done", "set": map[string]any{"budget": 0}})})
+		}, across + "Project rule 1, Task rule 1, Project rule 1; these alone would end, but Project rule 2 keeps Project.status changing"},
+
+		// What ends, and loads.
+		{"a parent done when its children are", func(_, task map[string]any) {
+			reactionsRules(task, []any{rule(allTerminal("Task", "parent"), moves("", "done"))})
+		}, ""},
+		{"a parent done when its children are, and open again when one is", func(_, task map[string]any) {
+			flowOf(task, []any{"todo", "done"}, []string{"todo done", "done todo"}, map[string]any{"finished": map[string]any{"done": "success"}})
+			reactionsRules(task, []any{
+				rule(allTerminal("Task", "parent"), moves("", "done")),
+				rule(enters("todo"), moves("parent", "todo")),
+			})
+		}, ""},
+		{"a project whose tasks are handed on once they are all done", func(project, task map[string]any) {
+			reactionsRules(project, []any{
+				rule(allTerminal("Task", "project"), moves("", "done")),
+				rule(enters("done"), map[string]any{
+					"each": map[string]any{"schema": "Task", "link": "project", "unfinished": true},
+					"set":  map[string]any{"team": next, "note": read("headline")},
+				}),
+			})
+		}, ""},
+		{"tasks handed on to the next project, which opens again as one comes", func(project, task map[string]any) { handOn(project, task) }, ""},
+		{"tasks handed on by a field beside one Formulas works out", func(project, task map[string]any) {
+			handOn(project, task)
+			project["behaviors"] = append(project["behaviors"].([]any), worksOut("Formulas", "stage", map[string]any{"from": []any{"headline"}, "function": "projects.stage"}))
+		}, ""},
+		{"next along a self relation", func(_, task map[string]any) {
+			reactionsRules(task, []any{rule(changes("team"), each("Task", "parent", map[string]any{"team": next}))})
+		}, ""},
+		{"a field copied down a tree", func(_, task map[string]any) {
+			reactionsRules(task, []any{rule(changes("note"), each("Task", "parent", map[string]any{"note": read("note")}))})
+		}, ""},
+		{"a literal set down a tree", func(_, task map[string]any) {
+			reactionsRules(task, []any{rule(changes("flagged"), each("Task", "parent", map[string]any{"flagged": true}))})
+		}, ""},
+		{"a field and its copies kept the same", func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(changes("headline"), each("Task", "project", map[string]any{"note": read("headline")}))})
+			reactionsRules(task, []any{rule(changes("note"), link("project", map[string]any{"headline": read("note")}))})
+		}, ""},
+		{"a literal passed round once", func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(changes("headline"), each("Task", "project", map[string]any{"note": "a"}))})
+			reactionsRules(task, []any{rule(changesTo("note", "a"), link("project", map[string]any{"headline": read("title")}))})
+		}, ""},
+		{"a circle a changes rule's to breaks", func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(changes("headline"), each("Task", "project", map[string]any{"note": "a"}))})
+			reactionsRules(task, []any{rule(changesTo("note", "b"), link("project", map[string]any{"headline": read("title")}))})
+		}, ""},
+		// The task moves its project once, and what it sets it sets with the
+		// move.
+		{"a set that waits on a move made once", func(project, task map[string]any) {
+			reactionsRules(project, []any{rule(changes("headline"), each("Task", "project", map[string]any{"note": read("headline")}))})
+			reactionsRules(task, []any{rule(changes("note"), map[string]any{"link": "project", "transition": "done", "set": map[string]any{"headline": read("title")}})})
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadProjects(t, func(doc, project, task map[string]any) {
+				setFields(doc, project, task)
+				reactionsRules(project, []any{})
+				reactionsRules(task, []any{})
+				tc.edit(project, task)
+				for _, table := range []map[string]any{project, task} {
+					noRules(table)
+				}
+			})
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("LoadService = %v, want the schema", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("LoadService = %v, want an error holding %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// noRules drops Reactions from a table with no rules, which its schema
+// refuses.
+func noRules(table map[string]any) {
+	table["behaviors"] = slices.DeleteFunc(table["behaviors"].([]any), func(use any) bool {
+		config, _ := use.(map[string]any)["config"].(map[string]any)
+		rules, ok := config["rules"].([]any)
+		return ok && len(rules) == 0
+	})
 }

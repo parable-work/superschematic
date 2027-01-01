@@ -7,21 +7,25 @@
 //! target's own rule hearing the write, and a guard of the target (a
 //! StateRules state that freezes a field) vetoing an update, which leaves
 //! the target and lets the rule's other set stand; an anyTerminal rule
-//! that sets a field to one of the linking row it heard; a completed cycle
+//! that sets a field to one of the linking row it heard; a rule that moves
+//! and sets as one step (#1253), on the row and through a link, into a state
+//! that requires one of the fields and freezes another, and a target whose
+//! move is vetoed or has no transition keeping its fields; a completed cycle
 //! that hands each of its unfinished issues to the next cycle of its team
 //! by week (each, unfinished, next), the last cycle handing them to none;
-//! and the define refusals, a then with each that moves and a next of a
-//! field that is no relation among them. No engine ran a set, so no
-//! recording holds these. Every step must answer as the file writes, and
-//! the steps the replayer maps must not drop below the floor.
+//! and the define refusals, a then that neither moves nor sets, a then with
+//! each that moves and a next of a field that is no relation among them. No
+//! engine ran a set, so no recording holds these. Every step must answer as
+//! the file writes, and the steps the replayer maps must not drop below the
+//! floor.
 
 use superschematic_rules_testkit::{hand_written_path, ported, replay_path};
 
 /// The steps of `core-reactions-set.json` the replayer maps and compares:
-/// all 98 of its 5 scenarios', the 5 `open` steps among them, which count
+/// all 127 of its 6 scenarios', the 6 `open` steps among them, which count
 /// and compare nothing, and the runDues, which count once the changes they
 /// ran answered. None is left out.
-const FLOOR: usize = 98;
+const FLOOR: usize = 127;
 
 #[test]
 fn reactions_set_scenarios_replay_on_the_core() {

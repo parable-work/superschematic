@@ -285,12 +285,14 @@ export type ReactionRuleOn<T> =
     };
 
 /**
- * What a rule of ReactionsOn<T> does, one of the two (#818): move the row, or
- * the row its to-one relation link points at, to a state; or set own fields
- * of it, in one update of that row, which its validation, every behavior's
- * guard, Revisions and its change queue meet as they meet any update. A row
- * whose guards refuse the update is left as it is. Two rules with one when
- * do both, in the order the config lists them. Heard names the fields a
+ * What a rule of ReactionsOn<T> does: move the row, or the row its to-one
+ * relation link points at, to a state; set own fields of it (#818), in one
+ * update of that row, which its validation, every behavior's guard,
+ * Revisions and its change queue meet as they meet any update; or both as
+ * one step (#1253), the fields first. A row whose guards refuse the update is
+ * left as it is, and one with both keeps its fields where it cannot be moved
+ * and its state where it cannot be set. Two rules with one when each do what
+ * they can alone, in the order the config lists them. Heard names the fields a
  * `{ field }` may read. With each, a set writes the rows of another table
  * whose relation link points at the row, only those whose status has no
  * outcome when unfinished, each in an update of its own; a command writes
@@ -299,7 +301,7 @@ export type ReactionRuleOn<T> =
  */
 export type ReactionThenOn<T, Heard extends string = string> =
   | { readonly transition: string; readonly link?: Extract<keyof T, string>; readonly set?: never; readonly each?: never }
-  | { readonly set: ReactionSetOn<T, Heard>; readonly link?: never; readonly transition?: never; readonly each?: never }
+  | { readonly set: ReactionSetOn<T, Heard>; readonly link?: never; readonly transition?: string; readonly each?: never }
   | {
       readonly each: { readonly schema: string; readonly link: string; readonly unfinished?: boolean };
       readonly set: { readonly [field: string]: ReactionValueOn<Heard> | ReactionNextOn<unknown> };
@@ -310,7 +312,7 @@ export type ReactionThenOn<T, Heard extends string = string> =
       [L in RelationNameOf<T>]: {
         readonly link: L;
         readonly set: ReactionSetOn<NonNullable<T[L]>, Heard>;
-        readonly transition?: never;
+        readonly transition?: string;
         readonly each?: never;
       };
     }[RelationNameOf<T>];

@@ -725,9 +725,9 @@ export type ProvenanceConfigSchema = {
 export type ReactionsConfigSchema = {
   /** The rules, each one when and one then, in the order they run. */
   readonly rules: ReadonlyArray<{
-    /** What the rule does, one of the two: move the instance, or the instance its link points to, to a state through Workflow's transition, or set own fields of it, as an update of its own. */
+    /** What the rule does: move the instance, or the instance its link points to, to a state through Workflow's transition; set own fields of it, as an update of its own; or both as one step, all or nothing: the fields are set, then the instance is moved, and where it cannot be moved, or a guard refuses either, its fields stay as they are. */
     readonly then: {
-      /** With a set and no link: the targets are the instances of schema that link to this one through link, those whose status has no outcome when unfinished is true, each set in an update of its own. A command sets 200 at most and goes on with the rest in another, from a deadline on the instance that is due at once. */
+      /** With a set, and no transition or link: the targets are the instances of schema that link to this one through link, those whose status has no outcome when unfinished is true, each set in an update of its own. A command sets 200 at most and goes on with the rest in another, from a deadline on the instance that is due at once. */
       readonly each?: {
         /** The link of that schema that points to this type's schema. */
         readonly link: string;

@@ -1786,8 +1786,9 @@ impl<'a> Run<'a> {
     // undoing runs a call and undoes its effects when it stops: refused, or
     // waiting on a read or a lock, so a hook that goes on past it (D104,
     // Stop::is_waiting) goes on from the state before it. The reads and
-    // locks it asked for stay asked for (missing).
-    fn undoing<T>(&self, call: impl FnOnce() -> Hook<T>) -> Hook<T> {
+    // locks it asked for stay asked for (missing). Cx::together runs several
+    // as one.
+    pub(crate) fn undoing<T>(&self, call: impl FnOnce() -> Hook<T>) -> Hook<T> {
         let saved = self.save();
         let result = call();
         if result.is_err() {

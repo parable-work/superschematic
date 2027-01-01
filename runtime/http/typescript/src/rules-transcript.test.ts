@@ -195,7 +195,7 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   // that points at it, to the next row by a field within a scope, in the
   // change command of the row it heard, each update heard in turn from the
   // row's own queue.
-  { file: 'core-reactions-set', floor: 96 },
+  { file: 'core-reactions-set', floor: 124 },
   // The declarative vocabulary (D103's step 5): test.Votes, whose
   // declaration states its rules, which the transcript holds whole and the
   // core is handed (declare) before the replay.

@@ -62,6 +62,21 @@ export abstract class Card implements Reactions<Card, {
   status: Workflow<{ states: ["doing", "done"]; transitions: [{ from: "doing"; to: "done" }] }>;
 }
 
+// A then may move and set as one step (#1253), the row or the row its link
+// points at, whose own fields the set names.
+export abstract class Step implements Reactions<Step, {
+  rules: [
+    { when: { changes: { field: "log"; to: "go" } }; then: { transition: "failed"; set: { log: null; cause: { field: "log" } } } },
+    { when: { enters: "failed" }; then: { link: "sprint"; transition: "closed"; set: { headline: { field: "cause" }; open: false } } }
+  ];
+}> {
+  id: string;
+  log?: string;
+  cause?: string;
+  sprint: Relation<Sprint>;
+  status: Workflow<{ states: ["running", "failed"]; transitions: [{ from: "running"; to: "failed" }] }>;
+}
+
 // A then with each sets the fields of the rows of another table whose
 // relation points at the row, the unfinished ones alone with unfinished;
 // next sets a relation to the row that follows the one it points at, by a
@@ -124,10 +139,12 @@ type NoSuchLink = Reactions<Task, { rules: [{ when: { enters: "doing" }; then: {
 type NoSuchStatus = Reactions<Task, { rules: [{ when: { enters: "doing" }; then: { transition: "doing" } }]; status: "phase" }>;
 // @ts-expect-error an anyTerminal rule lists its outcomes
 type NoOutcomes = Reactions<Project, { rules: [{ when: { anyTerminal: { schema: "Task"; link: "project" } }; then: { transition: "failed" } }] }>;
-// @ts-expect-error a then names its transition or its set
+// @ts-expect-error a then names its transition, its set or both
 type NoTransition = Reactions<Task, { rules: [{ when: { enters: "doing" }; then: { link: "project" } }] }>;
-// @ts-expect-error a then moves or sets, one of the two
-type Both = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { transition: "done"; set: { note: "x" } } }] }>;
+// @ts-expect-error a set beside a transition names a field of its target too
+type NoSuchSetBesideAMove = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { link: "sprint"; transition: "closed"; set: { note: "x" } } }] }>;
+// @ts-expect-error a transition beside a set is a state
+type NoStateBesideASet = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { transition: 1; set: { note: "x" } } }] }>;
 // @ts-expect-error a set names a field of the table
 type NoSuchSet = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { colour: "red" } } }] }>;
 // @ts-expect-error a set through a link names a field of the table it points at
@@ -140,6 +157,8 @@ type NoSuchHeard = Reactions<Card, { rules: [{ when: { enters: "done" }; then: {
 type NoSuchValue = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { set: { note: ["x"] } } }] }>;
 // @ts-expect-error each sets, and moves nothing
 type EachMoves = Reactions<Sprint, { rules: [{ when: { enters: "closed" }; then: { each: { schema: "Card"; link: "sprint" }; transition: "closed" } }] }>;
+// @ts-expect-error each sets, and moves nothing beside the set
+type EachMovesAndSets = Reactions<Sprint, { rules: [{ when: { enters: "closed" }; then: { each: { schema: "Card"; link: "sprint" }; transition: "closed"; set: { note: "x" } } }] }>;
 // @ts-expect-error each names its rows, and no link too
 type EachAndLink = Reactions<Card, { rules: [{ when: { enters: "done" }; then: { each: { schema: "Card"; link: "sprint" }; link: "sprint"; set: { note: "x" } } }] }>;
 // @ts-expect-error next names by and within
@@ -155,13 +174,15 @@ export type Refused =
   | NoSuchStatus
   | NoOutcomes
   | NoTransition
-  | Both
+  | NoSuchSetBesideAMove
+  | NoStateBesideASet
   | NoSuchSet
   | NoSuchLinkedSet
   | NoSuchSetLink
   | NoSuchHeard
   | NoSuchValue
   | EachMoves
+  | EachMovesAndSets
   | EachAndLink
   | NoWithin
   | NoSuchNextField

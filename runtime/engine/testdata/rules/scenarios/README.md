@@ -158,11 +158,16 @@ writes them, and `test/corpus.test.ts` does not list them.
   hearing the write, and a StateRules state that freezes a field vetoing
   the update, which leaves the target and lets the rule's other set stand;
   an anyTerminal rule setting a field to one of the linking row it heard;
+  a `then` that moves and sets as one step (#1253), on the row itself and
+  through a `link`, into a state that requires one of the fields and
+  freezes another, and a target whose move a guard vetoes, or with no
+  transition to the state, keeping its fields;
   a completed cycle handing each of its unfinished issues to the next
   cycle of its team by week (`each` with `unfinished`, `{ next }`), each an
   update of its own, and the last cycle handing them to none; and the
-  define refusals, a `then` with `each` that moves and a `{ next }` of a
-  field that is no relation among them. The relations are the engine's
+  define refusals, a `then` that neither moves nor sets, a `then` with
+  `each` that moves and a `{ next }` of a field that is no relation among
+  them. The relations are the engine's
   Links, which the replay reads as a table's relations. No engine ran a
   set.
 - `core-declarative.json` (D103, step 5): the declarative vocabulary over

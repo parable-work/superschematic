@@ -1258,6 +1258,14 @@ impl<'r, C> Cx<'r, C> {
         )
     }
 
+    /// Runs several calls and writes as one (#1253): when `work` stops,
+    /// refused or waiting, what all of them did is undone, as a refused
+    /// [`Cx::call`] is undone alone, and the stop returns. Writes of this
+    /// row's own state in it ([`Cx::set`]) are undone too.
+    pub fn together<T>(&self, work: impl FnOnce() -> Hook<T>) -> Hook<T> {
+        self.view.run.undoing(work)
+    }
+
     /// Creates a row of a type, this one or another, by its key, its own
     /// fields and its uses' create parameters by use id, as a caller's
     /// create runs: the create parameters, the type's validation, guards,

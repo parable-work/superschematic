@@ -152,7 +152,7 @@ var transcriptFiles = []transcriptFile{
 	// type that points at it, to the next row by a field within a scope, in
 	// the change command of the row it heard, each update heard in turn
 	// from the row's own queue.
-	{"../../engine/testdata/rules/core-reactions-set.transcript.json", 96},
+	{"../../engine/testdata/rules/core-reactions-set.transcript.json", 124},
 	// The declarative vocabulary (D103's step 5): test.Votes, whose
 	// declaration states its rules, which the transcript holds whole and
 	// the core is handed (Declare) before the replay.
