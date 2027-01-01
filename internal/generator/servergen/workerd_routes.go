@@ -152,6 +152,22 @@ function unmounted(request: Request, prefix: string, pathname?: string): Request
 }
 
 /**
+ * The answer of a server mounted at prefix, with the prefix put back on a
+ * location that is a path of the server's own, as a site's Worker on
+ * Cloudflare does. One that has the prefix stays as it is, and so does a URL,
+ * on the browser's own host too: that is the host the server is asked at, so
+ * it names the client's path in full. A socket's answer is never made anew.
+ */
+function prefixed(response: Response, prefix: string): Response {
+  const location = response.headers.get('location');
+  if (response.status === 101 || !location?.startsWith('/') || location.startsWith('//')) return response;
+  if (under(location.replace(/[?#].*$/u, ''), prefix)) return response;
+  const answer = new Response(response.body, response);
+  answer.headers.set('location', prefix + location);
+  return answer;
+}
+
+/**
  * Whether response is what a server answers when no route of it takes the
  * request: the runtime's 404 problem that says nothing more. Any other 404,
  * of a row that is not there, is the server's own answer.
@@ -179,6 +195,11 @@ async function ask(request: Request, servers: readonly string[], server: (name: 
   }
   const last = servers.at(-1);
   return last === undefined ? nothing() : server(last)(request);
+}
+
+/** The answer of the servers mounted at a prefix. */
+async function askUnder(request: Request, mount: Mount, server: (name: string) => Fetch): Promise<Response> {
+  return prefixed(await ask(unmounted(request, mount.prefix), mount.servers, server), mount.prefix);
 }
 
 const WELL_KNOWN = '/.well-known/';
@@ -209,7 +230,7 @@ async function discover(request: Request, pathname: string, mounts: readonly Mou
   for (const { prefix, servers } of asked) {
     for (const name of servers) {
       const copy = request.clone();
-      answer = await server(name)(prefix === '' ? copy : unmounted(copy, prefix, pathname));
+      answer = prefix === '' ? await server(name)(copy) : prefixed(await server(name)(unmounted(copy, prefix, pathname)), prefix);
       if (answer.status !== 404) return answer;
     }
   }
@@ -251,7 +272,7 @@ async function route(request: Request, server: (name: string) => Fetch): Promise
   if (isDiscovery(pathname)) return discover(request, pathname, MOUNTS, server);
   for (const mount of MOUNTS) {
     if (mount.prefix === '') return ask(request, mount.servers, server);
-    if (under(pathname, mount.prefix)) return ask(unmounted(request, mount.prefix), mount.servers, server);
+    if (under(pathname, mount.prefix)) return askUnder(request, mount, server);
   }
   return nothing();
 }
@@ -283,7 +304,7 @@ async function route(request: Request, server: (name: string) => Fetch, env: Rec
     return (answer.status === 404 ? await file(url.pathname) : undefined) ?? answer;
   }
   for (const origin of SITE_ORIGINS) {
-    if (under(url.pathname, origin.prefix)) return ask(unmounted(request, origin.prefix), origin.servers, server);
+    if (under(url.pathname, origin.prefix)) return askUnder(request, origin, server);
   }
   if (reads && url.pathname === '/__superschematic/config.json') {
     return new Response(request.method === 'HEAD' ? null : String(env.SITE_CONFIG ?? '{}'), {
@@ -291,7 +312,7 @@ async function route(request: Request, server: (name: string) => Fetch, env: Rec
     });
   }
   for (const mount of MOUNTS) {
-    if (mount.prefix !== '' && under(url.pathname, mount.prefix)) return ask(unmounted(request, mount.prefix), mount.servers, server);
+    if (mount.prefix !== '' && under(url.pathname, mount.prefix)) return askUnder(request, mount, server);
   }
 
   const page = (await file(url.pathname)) ?? (await file(url.pathname.replace(/\/?$/u, '/index.html')));
